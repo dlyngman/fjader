@@ -280,6 +280,9 @@
 						y: 'y',
 						...(hasExtent && { xLow: typeof x1 === 'number' ? x1 : 'x1', xHigh: 'x2' })
 					},
+					// A rule across the plot has no x: the nearest one is by y alone
+					// (the default, both axes, asked its table for an x column).
+					proximityAxis: hasExtent ? 'xy' : 'y',
 					channelFields: setup!.channelFieldMap,
 					colorColumn: 'stroke',
 					markColor,
