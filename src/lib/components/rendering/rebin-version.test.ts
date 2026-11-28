@@ -76,6 +76,9 @@ function setup() {
 		registerMorphWork: () => {},
 		removeMorphWork: () => {},
 		retire: (buffer: { destroy(): void }) => buffer.destroy(),
+		// Applied at once: these tests are about what a write does, not when.
+		stageWrites: (r: { flush(): void }) => r.flush(),
+		unstageWrites: () => {},
 		addAnimatedSource: (c: { finish(): void }) => clocks.add(c),
 		removeAnimatedSource: (c: { finish(): void }) => clocks.delete(c)
 	};
