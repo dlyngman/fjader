@@ -163,6 +163,43 @@ const OP_RELEASE = 6;
 const OP_BINNING = 7;
 const OP_LANDED = 8;
 const OP_FADE_REST = 9;
+const OP_COMMIT = 10;
+
+/** A column of a commit: a binding and the rows for it. */
+export type CommitColumn = readonly [binding: number, data: AllowSharedBufferSource];
+
+/**
+ * One data version of a mark, as its renderer draws it: the columns, the
+ * layout (how its rows follow rebins, how many there are) and the uniforms,
+ * which reach the GPU together (BaseGPURenderer.commit).
+ */
+export interface RendererCommit {
+	/** How the rows follow a binned mark's rebins (setBinning). null: as it is. */
+	binning: { source: RebinSource | null; options: BinningOptions } | null;
+	/**
+	 * The channels that travel from what is drawn to this version
+	 * (writeMorphed). null: none does, and every column is replaced.
+	 */
+	morphed: {
+		bandAxis: 'x' | 'y';
+		bandIds: ArrayLike<number>;
+		channels: readonly CommitColumn[];
+		land?: readonly number[] | 'all';
+		scaled?: readonly number[];
+	} | null;
+	/** The columns that are replaced. One the mark does not use is left out. */
+	columns: readonly CommitColumn[];
+	/** The uniforms, each written whole. */
+	uniforms: readonly (readonly [binding: number, data: Uint8Array])[];
+	count: number;
+}
+
+/** Whether two byte arrays hold the same bytes. */
+function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
+	if (a.length !== b.length) return false;
+	for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+	return true;
+}
 
 /**
  * One staged call: its kind, a number (a binding, a slot, a count, a
@@ -281,6 +318,28 @@ export class BaseGPURenderer {
 	#flushing = false;
 	/** A buffer the bind group binds was replaced: rebuilt at the end of the flush. */
 	#bindGroupStale = false;
+
+	// ===== COMMITS =====
+	//
+	// A renderer whose mark hands it one commit per data version
+	// (`commit`) is told what belongs together, where the separate writes
+	// above leave it to be inferred. A commit skips what the GPU already
+	// holds, so it can be made again whole when one prop changes. What the
+	// GPU holds is recorded where a write reaches it, never where one is
+	// staged or held: a commit replaced before its frame uploaded nothing.
+
+	/** Whether this renderer has been handed a commit: its uniforms are then remembered. */
+	#commits = false;
+	/** The morphed write last applied to the channels by a commit, or null. */
+	#morphOnGpu: NonNullable<RendererCommit['morphed']> | null = null;
+	/** The bytes last written to each uniform: copies, so a reused array is never compared with itself. */
+	#uniformOnGpu = new Map<number, Uint8Array>();
+	/**
+	 * Uniforms a partial write has changed since their bytes were kept (a
+	 * rung's radius): the copy is then not what the GPU holds, and a commit
+	 * writes the uniform whole again, as the mark's own value for those bytes.
+	 */
+	#uniformPatched = new Set<number>();
 
 	// State management
 	#resourcesCreated = $state(false);
@@ -636,7 +695,9 @@ export class BaseGPURenderer {
 	#applyRelease(binding: number): void {
 		this.#hold?.attributes.delete(binding);
 		this.#lastStatic.delete(binding);
-		this.#morphed?.drop(binding);
+		this.#uniformOnGpu.delete(binding);
+		this.#uniformPatched.delete(binding);
+		if (this.#morphed?.drop(binding)) this.#morphOnGpu = null;
 		const buffer = this.#ownedResources.buffers.get(binding);
 		if (!buffer) return;
 		this.#ownedResources.buffers.delete(binding);
@@ -750,6 +811,9 @@ export class BaseGPURenderer {
 					case OP_FADE_REST:
 						this.#onFadeRest(op.n);
 						break;
+					case OP_COMMIT:
+						this.#applyCommit(op.a as RendererCommit);
+						break;
 				}
 			}
 			for (const range of this.#ranges.values()) {
@@ -764,6 +828,7 @@ export class BaseGPURenderer {
 						range.dataOffset,
 						range.size
 					);
+					if (this.#uniformOnGpu.has(range.binding)) this.#uniformPatched.add(range.binding);
 				}
 				range.data = null;
 			}
@@ -798,8 +863,114 @@ export class BaseGPURenderer {
 		for (let i = 0; i < this.#opCount; i++) {
 			const op = this.#ops[i];
 			if ((op.kind === OP_ATTRIBUTE || op.kind === OP_UNIFORM) && op.n === binding) return true;
+			if (op.kind === OP_COMMIT) {
+				const commit = op.a as RendererCommit;
+				for (const [b] of commit.uniforms) if (b === binding) return true;
+				for (const [b] of commit.columns) if (b === binding) return true;
+			}
 		}
 		return false;
+	}
+
+	// ===== THE COMMIT =====
+
+	/**
+	 * One data version, whole: staged as a unit and applied in the frame's
+	 * flush in one order (the binning, the channels that travel, the columns,
+	 * the uniforms, the count). A commit made before the last one reached a
+	 * frame takes its place.
+	 *
+	 * A column, a morphed write or a uniform the GPU already holds is skipped
+	 * (by the arrays' identity; a uniform by its bytes), so the caller hands
+	 * over everything each time and only what changed is uploaded.
+	 */
+	commit(commit: RendererCommit): void {
+		if (!this.#device) return;
+		if (this.#flushing) {
+			this.#applyCommit(commit);
+			return;
+		}
+		for (let i = 0; i < this.#opCount; i++) {
+			const op = this.#ops[i];
+			if (op.kind !== OP_COMMIT) continue;
+			// The one it replaces never reached the GPU. If its rows were to
+			// land at once (a catch-up result), so are these: the caller says
+			// so once per data version, and has said it.
+			const before = (op.a as RendererCommit).morphed;
+			if (before?.land === 'all' && commit.morphed && commit.morphed.land === undefined) {
+				commit = { ...commit, morphed: { ...commit.morphed, land: 'all' } };
+			}
+			op.a = commit;
+			this.#requestFlush();
+			return;
+		}
+		this.#stage(OP_COMMIT, 0, commit);
+	}
+
+	#applyCommit(commit: RendererCommit): void {
+		this.#commits = true;
+		if (commit.binning) this.#applyBinning(commit.binning.source, commit.binning.options);
+		// The rebin decision, once for the commit. During a hold nothing below
+		// is skipped: a hold keeps the latest of each write, not what the GPU
+		// has, and keeping costs no upload.
+		this.#beginWrite();
+
+		const morphed = commit.morphed;
+		if (!morphed) {
+			this.#morphOnGpu = null;
+		} else if (this.#hold || !this.#isMorphOnGpu(morphed)) {
+			this.#applyMorphed(
+				morphed.bandAxis,
+				morphed.bandIds,
+				morphed.channels,
+				morphed.land,
+				morphed.scaled ?? NO_SCALED
+			);
+			// Held (gathered onto the layout drawn), it is not what the GPU has.
+			this.#morphOnGpu = this.#hold ? null : morphed;
+		}
+		for (const [binding, data] of commit.columns) {
+			if (this.#hold || this.#lastStatic.get(binding) !== data) {
+				this.#applyAttribute(binding, data);
+			}
+		}
+		for (const [binding, data] of commit.uniforms) {
+			const onGpu = this.#uniformOnGpu.get(binding);
+			if (this.#hold || !onGpu || this.#uniformPatched.has(binding) || !sameBytes(onGpu, data)) {
+				this.#applyUniform(binding, data);
+			}
+		}
+		if (this.#hold || commit.count !== this.#instanceCount) this.#applyCount(commit.count);
+	}
+
+	/**
+	 * Whether `morphed` is the write the channels last took: the same arrays,
+	 * on the same bindings and axis. A binding written plain since (a column,
+	 * a hold's release) is not in `#morphOnGpu` any more.
+	 */
+	#isMorphOnGpu(morphed: NonNullable<RendererCommit['morphed']>): boolean {
+		const on = this.#morphOnGpu;
+		if (!on || on.bandAxis !== morphed.bandAxis || on.bandIds !== morphed.bandIds) return false;
+		if (on.channels.length !== morphed.channels.length) return false;
+		for (let i = 0; i < on.channels.length; i++) {
+			if (on.channels[i][0] !== morphed.channels[i][0]) return false;
+			if (on.channels[i][1] !== morphed.channels[i][1]) return false;
+		}
+		return true;
+	}
+
+	/** Keep a copy of what a uniform now holds, for a renderer that commits. */
+	#rememberUniform(binding: number, data: AllowSharedBufferSource): void {
+		const bytes = ArrayBuffer.isView(data)
+			? new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
+			: new Uint8Array(data);
+		let kept = this.#uniformOnGpu.get(binding);
+		if (!kept || kept.length !== bytes.length) {
+			kept = new Uint8Array(bytes.length);
+			this.#uniformOnGpu.set(binding, kept);
+		}
+		kept.set(bytes);
+		this.#uniformPatched.delete(binding);
 	}
 
 	#attributeVersion = 0;
@@ -828,7 +999,10 @@ export class BaseGPURenderer {
 
 		// A channel that morphed and does not any more gives its buffers back, and
 		// the binding needs rebinding to the static buffer allocated below.
-		if (this.#morphed?.drop(binding)) this.#bindGroupStale = true;
+		if (this.#morphed?.drop(binding)) {
+			this.#bindGroupStale = true;
+			this.#morphOnGpu = null;
+		}
 
 		let buffer = this.#ownedResources.buffers.get(binding);
 		const requiredSize = data.byteLength;
@@ -1021,6 +1195,7 @@ export class BaseGPURenderer {
 		}
 
 		this.#device.queue.writeBuffer(buffer, 0, data as ArrayBufferView<ArrayBuffer>);
+		if (this.#commits) this.#rememberUniform(binding, data);
 		// The mark rewrote its uniform whole: a seam fade's value goes back on top.
 		if (this.#seamsWritten && this.#binning?.seamFade?.binding === binding) {
 			this.#setFade(this.#fadeNow);
@@ -1381,6 +1556,8 @@ export class BaseGPURenderer {
 		this.#stopFade();
 		this.#dropSeams();
 		this.#binning = source ? { source, geometry, edges, seams, seamFade, curve } : null;
+		// Another source's first result is not the write the channels took.
+		this.#morphOnGpu = null;
 		this.#rebinVersion = -1;
 		this.#pendingRemap = null;
 	}
@@ -1580,7 +1757,14 @@ export class BaseGPURenderer {
 		}
 		const morph = hold.morph;
 		this.#endHoldNow();
-		if (morph) this.#applyMorphed(morph[0], morph[1], morph[2], morph[3], morph[4] ?? NO_SCALED);
+		if (morph) {
+			this.#applyMorphed(morph[0], morph[1], morph[2], morph[3], morph[4] ?? NO_SCALED);
+			// What the hold kept is now what the channels took: a commit of the
+			// same arrays after the swap has nothing to write.
+			if (this.#commits && !this.#hold) {
+				this.#morphOnGpu = { bandAxis: morph[0], bandIds: morph[1], channels: morph[2] };
+			}
+		}
 	}
 
 	/**
