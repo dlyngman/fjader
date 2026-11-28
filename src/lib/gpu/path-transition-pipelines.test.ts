@@ -2,14 +2,18 @@ import { describe, it, expect, beforeAll } from 'vitest';
 import {
 	extractLayoutEntries,
 	mergeLayoutEntries,
+	packLayoutEntries,
 	packExtractParams,
-	packMergeParams
+	packMergeParams,
+	packPackParams
 } from './PathTransitionPipelines';
 import {
 	EXTRACT_PARAMS_BYTES,
 	MERGE_PARAMS_BYTES,
+	PACK_PARAMS_BYTES,
 	extractShader,
 	mergeShader,
+	packShader,
 	type ExtractVariant
 } from './PathTransitionShader';
 import { CURVE_CONFIGS } from './CurveShaderLib';
@@ -80,6 +84,22 @@ describe('the kernels’ bind group layouts', () => {
 			const v = { dimKind: 'linear' as const, valueKind: 'log' as const, area };
 			expect(laidOut(mergeLayoutEntries(v))).toEqual(declared(mergeShader(v)));
 		}
+	});
+});
+
+describe('pack’s layout and params', () => {
+	it('are its bindings, for a line and an area', () => {
+		for (const area of [false, true]) {
+			const v = { dimKind: 'log' as const, valueKind: 'symlog' as const, area };
+			expect(laidOut(packLayoutEntries(v))).toEqual(declared(packShader(v)));
+		}
+	});
+
+	it('are its struct', () => {
+		const bytes = packPackParams({ slots: 3, inStride: 64, outStride: 40, dimC: 1.5, valueC: 2.5 });
+		expect(bytes.byteLength).toBe(PACK_PARAMS_BYTES);
+		expect(Array.from(new Uint32Array(bytes, 0, 4))).toEqual([3, 64, 40, 0]);
+		expect(Array.from(new Float32Array(bytes, 16, 4))).toEqual([1.5, 2.5, 0, 0]);
 	});
 });
 

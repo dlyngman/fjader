@@ -3,11 +3,15 @@ import {
 	EXTRACT_PARAMS_BYTES,
 	MERGE_BINDINGS,
 	MERGE_PARAMS_BYTES,
+	PACK_BINDINGS,
+	PACK_PARAMS_BYTES,
 	extractShader,
 	mergeShader,
+	packShader,
 	type ExtractLayout,
 	type ExtractVariant,
 	type MergeVariant,
+	type PackVariant,
 	type PathScale
 } from './PathTransitionShader';
 
@@ -76,6 +80,22 @@ export function mergeLayoutEntries(v: MergeVariant): GPUBindGroupLayoutEntry[] {
 	return entries;
 }
 
+/** The bindings pack's shader declares for `v`, in binding order. */
+export function packLayoutEntries(v: PackVariant): GPUBindGroupLayoutEntry[] {
+	const B = PACK_BINDINGS;
+	const entries = [
+		uniform(B.PARAMS),
+		writes(B.OUT),
+		reads(B.SLOT_MAP),
+		reads(B.DIM),
+		reads(B.A),
+		reads(B.COLOUR)
+	];
+	if (v.area) entries.push(reads(B.B));
+	return entries;
+}
+
+const PACK = new WeakMap<GPUDevice, Map<string, KernelPipeline>>();
 const EXTRACT = new WeakMap<GPUDevice, Map<string, KernelPipeline>>();
 const MERGE = new WeakMap<GPUDevice, Map<string, KernelPipeline>>();
 
@@ -119,6 +139,33 @@ export function mergePipelineFor(device: GPUDevice, v: MergeVariant): KernelPipe
 	return cached(MERGE, device, key, () =>
 		build(device, `path-merge-${key}`, mergeShader(v), mergeLayoutEntries(v))
 	);
+}
+
+export function packPipelineFor(device: GPUDevice, v: PackVariant): KernelPipeline {
+	const key = `${v.dimKind}|${v.valueKind}|${v.area}`;
+	return cached(PACK, device, key, () =>
+		build(device, `path-pack-${key}`, packShader(v), packLayoutEntries(v))
+	);
+}
+
+/**
+ * Pack's uniform: 32 bytes. `slots` are the new transition's; `inStride` the
+ * samples' per slot, `outStride` the vertices'.
+ */
+export function packPackParams(
+	params: { slots: number; inStride: number; outStride: number; dimC: number; valueC: number },
+	out: ArrayBuffer = new ArrayBuffer(PACK_PARAMS_BYTES)
+): ArrayBuffer {
+	const view = new DataView(out);
+	view.setUint32(0, params.slots, true);
+	view.setUint32(4, params.inStride, true);
+	view.setUint32(8, params.outStride, true);
+	view.setUint32(12, 0, true);
+	view.setFloat32(16, params.dimC, true);
+	view.setFloat32(20, params.valueC, true);
+	view.setFloat32(24, 0, true);
+	view.setFloat32(28, 0, true);
+	return out;
 }
 
 /** What one extract dispatch reads, beside its buffers. */

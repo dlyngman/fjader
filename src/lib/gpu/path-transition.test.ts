@@ -12,8 +12,11 @@ import {
 	extractReference,
 	extractShader,
 	linearize,
+	NO_SLOT,
 	mergeReference,
 	mergeShader,
+	packReference,
+	packShader,
 	transitionBudget,
 	type ExtractSide,
 	type ExtractVariant,
@@ -656,6 +659,191 @@ describe('extract, then merge', () => {
 	});
 });
 
+/** One slot's samples, padded to `stride` with a NaN dim. */
+function samples(points: [number, number, number?, number?][], stride: number) {
+	const dim = new Float32Array(stride).fill(NaN);
+	const a = new Float32Array(stride).fill(NaN);
+	const b = new Float32Array(stride).fill(NaN);
+	const colour = new Float32Array(stride);
+	points.forEach(([d, va, vb = 0, c = 0], k) => {
+		dim[k] = d;
+		a[k] = va;
+		b[k] = vb;
+		colour[k] = c;
+	});
+	return { dim, a, b, colour };
+}
+
+describe('pack', () => {
+	const packed = (
+		points: [number, number, number?, number?][],
+		outStride: number,
+		inStride = points.length + 2
+	) =>
+		slot(
+			packReference(LINEAR, samples(points, inStride), { slotMap: [0], inStride, outStride }, NO_C),
+			outStride
+		);
+
+	it('is the samples as vertices when they fit: nothing lost', () => {
+		const v = packed(
+			[
+				[0, 1, 0, 7],
+				[5, 2, 0, 7],
+				[10, 3, 0, 8]
+			],
+			8
+		);
+		expect(v).toEqual([
+			{ dim: 0, a: 1, b: 0, colour: 7 },
+			{ dim: 5, a: 2, b: 0, colour: 7 },
+			{ dim: 10, a: 3, b: 0, colour: 8 }
+		]);
+	});
+
+	it('linearizes: the samples are in data units, the vertices are not', () => {
+		const out = packReference(
+			{ dimKind: 'linear', valueKind: 'log', area: true },
+			samples([[0, 100, 10]], 4),
+			{ slotMap: [0], inStride: 4, outStride: 4 },
+			NO_C
+		);
+		const [v] = slot(out, 4);
+		expect(v.a).toBeCloseTo(Math.log(100), 5);
+		expect(v.b).toBeCloseTo(Math.log(10), 5);
+	});
+
+	it('keeps merge’s rule for gaps: none first, none last, never two in a row', () => {
+		// The resolve wrote NaN wherever a gap opened: at either end, and twice running.
+		const v = packed(
+			[
+				[0, NaN],
+				[1, 5],
+				[2, NaN],
+				[3, NaN],
+				[4, 6],
+				[5, NaN]
+			],
+			16
+		);
+		expect(dims(v)).toEqual([1, 2, 4]);
+		expect(as(v)).toEqual([5, NaN, 6]);
+		// All gaps: nothing.
+		expect(
+			packed(
+				[
+					[0, NaN],
+					[1, NaN]
+				],
+				8
+			)
+		).toEqual([]);
+	});
+
+	it('keeps every k-th sample when they do not fit, and always the ends', () => {
+		const many = Array.from({ length: 100 }, (_, k): [number, number] => [k, k * 2]);
+		const v = packed(many, 20);
+		// 100 into 20: every tenth, and the last.
+		expect(dims(v)).toEqual([0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 99]);
+		expect(v.length).toBeLessThanOrEqual(20);
+	});
+
+	it('keeps the samples beside a gap when it decimates', () => {
+		const many = Array.from({ length: 100 }, (_, k): [number, number] => [k, k === 43 ? NaN : 1]);
+		const v = packed(many, 20);
+		expect(dims(v)).toEqual([0, 10, 20, 30, 40, 42, 43, 44, 50, 60, 70, 80, 90, 99]);
+		expect(as(v)[6]).toBeNaN();
+	});
+
+	it('never writes past its stride, however many gaps there are', () => {
+		// Every other sample a gap: all of the rest are beside one.
+		const many = Array.from({ length: 100 }, (_, k): [number, number] => [k, k % 2 ? NaN : 1]);
+		const out = packReference(
+			LINEAR,
+			samples(many, 100),
+			{ slotMap: [0, 0], inStride: 100, outStride: 12 },
+			NO_C
+		);
+		expect(slot(out, 12, 0).length).toBeLessThanOrEqual(12);
+		// The slot after it starts where it should.
+		expect(slot(out, 12, 1)[0]).toMatchObject({ dim: 0, a: 1 });
+		// And a slot cut short still does not end in a gap.
+		expect(as(slot(out, 12, 0)).at(-1)).not.toBeNaN();
+	});
+
+	it('routes each new slot from its old one, and leaves a series this side never had empty', () => {
+		const stride = 4;
+		const two = {
+			dim: Float32Array.from([0, 1, NaN, NaN, 0, 1, NaN, NaN]),
+			a: Float32Array.from([10, 11, NaN, NaN, 20, 21, NaN, NaN]),
+			b: new Float32Array(8),
+			colour: new Float32Array(8)
+		};
+		// New slots: the old slot 1, a new series, the old slot 0.
+		const out = packReference(
+			LINEAR,
+			two,
+			{ slotMap: [1, NO_SLOT, 0], inStride: stride, outStride: stride },
+			NO_C
+		);
+		expect(as(slot(out, stride, 0))).toEqual([20, 21]);
+		expect(slot(out, stride, 1)).toEqual([]);
+		expect(as(slot(out, stride, 2))).toEqual([10, 11]);
+	});
+
+	it('gives merge an old side: a transition restarted from where it is', () => {
+		// Half way between two paths, as the resolve would have left it.
+		const first = mergeReference(
+			LINEAR,
+			polyline(
+				[
+					[0, 0],
+					[10, 10]
+				],
+				4
+			),
+			polyline(
+				[
+					[0, 4],
+					[5, 9],
+					[10, 14]
+				],
+				4
+			),
+			{ stride: 4, slots: 1 },
+			NO_C
+		);
+		const half = first.fromA.map((f, k) => (f + first.toA[k]) / 2);
+		const old = packReference(
+			LINEAR,
+			{ dim: first.dim, a: half, colour: first.colour },
+			{ slotMap: [0], inStride: 8, outStride: 8 },
+			NO_C
+		);
+		const next = mergeReference(
+			LINEAR,
+			old,
+			polyline(
+				[
+					[0, 20],
+					[10, 20]
+				],
+				8
+			),
+			{
+				stride: 8,
+				slots: 1
+			},
+			NO_C
+		);
+		const n = Array.from(next.dim).findIndex(Number.isNaN);
+		expect(Array.from(next.dim.slice(0, n))).toEqual([0, 5, 10]);
+		// It starts from the shape on screen, the vertex at 5 included.
+		expect(Array.from(next.fromA.slice(0, n))).toEqual([2, 7, 12]);
+		expect(Array.from(next.toA.slice(0, n))).toEqual([20, 20, 20]);
+	});
+});
+
 // ----- The WGSL, where naga is installed -----
 
 const naga = spawnSync('naga', ['--version']).status === 0;
@@ -712,6 +900,19 @@ describe.skipIf(!naga)('the kernels’ WGSL (naga)', () => {
 		}
 	});
 
+	it('pack, a line and an area, every scale kind', () => {
+		for (const dimKind of kinds) {
+			for (const valueKind of kinds) {
+				for (const area of [false, true]) {
+					validate(
+						`pack-${dimKind}-${valueKind}-${area}`,
+						packShader({ dimKind, valueKind, area })
+					);
+				}
+			}
+		}
+	});
+
 	it('merge, a line and an area, every scale kind', () => {
 		for (const dimKind of kinds) {
 			for (const valueKind of kinds) {
@@ -740,7 +941,8 @@ describe.skipIf(!naga)('the kernels’ WGSL (naga)', () => {
 				colour: true,
 				faceted: true
 			}),
-			mergeShader({ dimKind: 'linear', valueKind: 'linear', area: true })
+			mergeShader({ dimKind: 'linear', valueKind: 'linear', area: true }),
+			packShader({ dimKind: 'linear', valueKind: 'linear', area: true })
 		];
 		for (const wgsl of all) {
 			const code = wgsl.replace(/\/\/.*$/gm, '');
