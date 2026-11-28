@@ -1,0 +1,326 @@
+import { describe, it, expect, beforeAll, afterEach, vi } from 'vitest';
+import { BaseGPURenderer, type RendererCommit } from './BaseGPURenderer.svelte';
+import { MorphedChannels } from '$lib/gpu/MorphedChannels';
+import type { RebinDecision, RebinSource } from '$lib/gpu/bin-remap';
+
+/**
+ * A mark hands its renderer one data version whole (`commit`): the binning,
+ * the columns, the uniforms, the count. It is staged as a unit, applied in
+ * the frame's flush in one order, and replaced whole by a later one that
+ * comes before the frame. What the GPU already holds is skipped, so the mark
+ * makes the commit again when one input changes and only that is uploaded.
+ */
+
+beforeAll(() => {
+	(globalThis as Record<string, unknown>).GPUBufferUsage ??= {
+		COPY_SRC: 4,
+		COPY_DST: 8,
+		UNIFORM: 64,
+		VERTEX: 32,
+		STORAGE: 128
+	};
+	(globalThis as Record<string, unknown>).GPUShaderStage ??= { VERTEX: 1, FRAGMENT: 2 };
+});
+
+afterEach(() => vi.restoreAllMocks());
+
+async function setup() {
+	vi.spyOn(MorphedChannels, 'supported', 'get').mockReturnValue(true);
+	/** Every write that reaches the GPU or the morphed channels, in order. */
+	const gpu: string[] = [];
+	/** The morphed writes: the value array and `land` of each. */
+	const morphs: { data: unknown; land: unknown; held: boolean }[] = [];
+	vi.spyOn(MorphedChannels.prototype, 'write').mockImplementation(
+		(_ids, channels, land, _remap, gather) => {
+			gpu.push(gather ? 'gather' : 'morph');
+			morphs.push({ data: channels[0][1], land, held: !!gather });
+			return false;
+		}
+	);
+	vi.spyOn(MorphedChannels.prototype, 'has').mockReturnValue(true);
+	vi.spyOn(MorphedChannels.prototype, 'whenLanding').mockImplementation(() => {});
+	const device = {
+		createBuffer: ({ label }: { label: string }) => ({ label, size: 1 << 16, destroy() {} }),
+		createBindGroup: () => ({}),
+		queue: {
+			writeBuffer: (b: { label: string }) => gpu.push(b.label.replace('lines-', ''))
+		}
+	};
+	let staged: { flush(): void } | null = null;
+	const coordinator = {
+		acquirePipeline: async () => ({ pipeline: {}, dataLayout: {} }),
+		releaseRenderer: () => {},
+		rebuildRenderPlan: () => {},
+		registerLayer: () => ({ remove: () => {} }),
+		invalidateChart: () => {},
+		registerMorphWork: () => {},
+		removeMorphWork: () => {},
+		retire: () => {},
+		stageWrites: (r: typeof staged) => (staged = r),
+		unstageWrites: () => (staged = null),
+		addAnimatedSource: () => {},
+		removeAnimatedSource: () => {}
+	};
+	const renderer = new BaseGPURenderer(
+		'lines',
+		{ getDevice: () => device } as never,
+		coordinator as never,
+		{ chartId: 'chart-1', scaleTypes: {} } as never
+	);
+	await renderer.initialize({
+		dataBindingConfig: [],
+		markShaderCode: '',
+		vertexBufferLayout: [],
+		rendererDefinition: {}
+	});
+
+	let version = 1;
+	let next: RebinDecision = null;
+	const taken: number[] = [];
+	const source: RebinSource = {
+		dataVersion: () => version,
+		takeRebin: () => (taken.push(version), next),
+		commitLayout: () => {},
+		layout: () => ({ kind: 'runs' })
+	};
+	return {
+		renderer,
+		source,
+		morphs,
+		taken,
+		/** The frame's flush, as the coordinator calls it; what it wrote, in order. */
+		frame: () => {
+			gpu.length = 0;
+			const r = staged;
+			staged = null;
+			r?.flush();
+			return [...gpu];
+		},
+		setVersion: (v: number) => (version = v),
+		setNext: (d: RebinDecision) => (next = d)
+	};
+}
+
+const X = 0;
+const Y = 1;
+const SERIES = 2;
+const CONSTANTS = 5;
+
+const DIM = new Float32Array([0, 1, 2]);
+const SERIES_ROWS = new Float32Array(3);
+const uniform = (first = 0) => {
+	const bytes = new Uint8Array(16);
+	bytes[0] = first;
+	return bytes;
+};
+
+/** A path's commit as a driver builds it: a static dim, a value that travels or is replaced. */
+function path(
+	value: Float32Array,
+	over: Partial<RendererCommit> & { travels?: boolean; land?: 'all' } = {}
+): RendererCommit {
+	const { travels = false, land, ...rest } = over;
+	return {
+		binning: null,
+		morphed: travels ? { bandAxis: 'x', bandIds: DIM, channels: [[Y, value]], land } : null,
+		columns: travels
+			? [
+					[X, DIM],
+					[SERIES, SERIES_ROWS]
+				]
+			: [
+					[X, DIM],
+					[Y, value],
+					[SERIES, SERIES_ROWS]
+				],
+		uniforms: [[CONSTANTS, uniform()]],
+		count: 3,
+		...rest
+	};
+}
+
+describe('a commit', () => {
+	it('reaches the GPU in the flush, in one order: what travels, the columns, the uniforms, the count', async () => {
+		const { renderer, frame } = await setup();
+		renderer.commit(path(new Float32Array(3), { travels: true }));
+		expect(renderer.instanceCount).toBe(0);
+		expect(frame()).toEqual(['morph', 'binding-0', 'binding-2', 'uniform-5']);
+		expect(renderer.instanceCount).toBe(3);
+	});
+
+	it('is replaced whole by a later one before the frame', async () => {
+		const { renderer, morphs, frame } = await setup();
+		const first = new Float32Array(3);
+		const second = new Float32Array(3);
+		renderer.commit(path(first, { travels: true, count: 3 }));
+		renderer.commit(path(second, { travels: true, count: 2 }));
+		expect(frame()).toEqual(['morph', 'binding-0', 'binding-2', 'uniform-5']);
+		expect(morphs.map((m) => m.data)).toEqual([second]);
+		expect(renderer.instanceCount).toBe(2);
+	});
+
+	it('takes the rebin decision once, itself', async () => {
+		const { renderer, source, taken, frame, setVersion } = await setup();
+		const binning = { source, options: { geometry: 'point' as const } };
+		renderer.commit(path(new Float32Array(3), { travels: true, binning }));
+		frame();
+		expect(taken).toEqual([1]);
+		// The same commit again (a prop changed that it does not show): no new decision.
+		renderer.commit(path(new Float32Array(3), { travels: true, binning }));
+		frame();
+		expect(taken).toEqual([1]);
+		setVersion(2);
+		renderer.commit(path(new Float32Array(3), { travels: true, binning }));
+		frame();
+		expect(taken).toEqual([1, 2]);
+	});
+});
+
+describe('what a commit skips', () => {
+	it('everything, when the GPU holds it all', async () => {
+		const { renderer, frame } = await setup();
+		const value = new Float32Array(3);
+		renderer.commit(path(value));
+		frame();
+		renderer.commit(path(value));
+		expect(frame()).toEqual([]);
+	});
+
+	it('all but the uniform, when only that changed', async () => {
+		const { renderer, frame } = await setup();
+		const value = new Float32Array(3);
+		renderer.commit(path(value, { travels: true }));
+		frame();
+		renderer.commit(path(value, { travels: true, uniforms: [[CONSTANTS, uniform(7)]] }));
+		// Not the morphed write: it would start the rows travelling again.
+		expect(frame()).toEqual(['uniform-5']);
+	});
+
+	it('all but the column that changed', async () => {
+		const { renderer, frame } = await setup();
+		renderer.commit(path(new Float32Array(3)));
+		frame();
+		renderer.commit(path(new Float32Array(3)));
+		expect(frame()).toEqual(['binding-1']);
+	});
+
+	it('nothing the frame never drew: it compares with the GPU, not with the commit before', async () => {
+		const { renderer, morphs, frame } = await setup();
+		const old = new Float32Array(3);
+		renderer.commit(path(old, { travels: true }));
+		frame();
+		// A new result, then a prop change before the frame: the second carries
+		// the same new rows as the first, which were never uploaded.
+		const rows = new Float32Array(3);
+		renderer.commit(path(rows, { travels: true }));
+		renderer.commit(path(rows, { travels: true, uniforms: [[CONSTANTS, uniform(7)]] }));
+		expect(frame()).toEqual(['morph', 'uniform-5']);
+		expect(morphs.at(-1)!.data).toBe(rows);
+	});
+
+	it('a uniform by its bytes then, not by the array: one packed again in place is seen', async () => {
+		const { renderer, frame } = await setup();
+		const value = new Float32Array(3);
+		const packed = uniform();
+		renderer.commit(path(value, { uniforms: [[CONSTANTS, packed]] }));
+		frame();
+		packed[0] = 9;
+		renderer.commit(path(value, { uniforms: [[CONSTANTS, packed]] }));
+		expect(frame()).toEqual(['uniform-5']);
+	});
+
+	it('not a column whose rows travelled until now, nor one that starts to', async () => {
+		const { renderer, frame } = await setup();
+		const value = new Float32Array(3);
+		// Runs, then the same array on a grid, then runs again.
+		renderer.commit(path(value));
+		frame();
+		renderer.commit(path(value, { travels: true }));
+		expect(frame()).toEqual(['morph']);
+		renderer.commit(path(value));
+		expect(frame()).toEqual(['binding-1']);
+		renderer.commit(path(value, { travels: true }));
+		expect(frame()).toEqual(['morph']);
+	});
+
+	it('nothing during a hold: a hold keeps the latest of each write, not what the GPU has', async () => {
+		const { renderer, source, morphs, frame, setVersion, setNext } = await setup();
+		const binning = { source, options: { geometry: 'point' as const } };
+		const drawn = new Float32Array(3);
+		renderer.commit(path(drawn, { travels: true, binning }));
+		frame();
+
+		// A merge holds the layout drawn. Its commit is kept, not uploaded.
+		setVersion(2);
+		setNext({ kind: 'hold', map: new Uint32Array([4, 3, 3, 1, 0, 1, 2]) });
+		const dim2 = new Float32Array([0, 1]);
+		const held = path(new Float32Array(2), { travels: true, binning, count: 2 });
+		renderer.commit({ ...held, columns: [[X, dim2]] });
+		expect(frame()).toEqual(['gather']);
+		expect(renderer.instanceCount).toBe(3);
+
+		// Still holding, a commit with the dim the GPU has: kept too, over the
+		// one the hold had. Skipped, the swap would write `dim2`.
+		setVersion(3);
+		renderer.commit(path(new Float32Array(3), { travels: true, binning }));
+		expect(frame()).toEqual(['gather']);
+
+		// The hold ends on a result that does not hold: what it kept goes up.
+		setVersion(4);
+		setNext(null);
+		renderer.commit(path(new Float32Array(3), { travels: true, binning }));
+		const written = frame();
+		expect(written.filter((w) => w === 'binding-0')).toHaveLength(1);
+		expect(written).toContain('morph');
+		expect(morphs.at(-1)!.held).toBe(false);
+	});
+});
+
+describe('a commit that lands at once', () => {
+	it('still does when a later commit takes its place before the frame', async () => {
+		const { renderer, morphs, frame } = await setup();
+		const rows = new Float32Array(3);
+		// A catch-up result lands; the driver says so once per data version.
+		renderer.commit(path(rows, { travels: true, land: 'all' }));
+		renderer.commit(path(rows, { travels: true, uniforms: [[CONSTANTS, uniform(7)]] }));
+		frame();
+		expect(morphs).toHaveLength(1);
+		expect(morphs[0].land).toBe('all');
+	});
+
+	it('does not once it has been drawn', async () => {
+		const { renderer, morphs, frame } = await setup();
+		renderer.commit(path(new Float32Array(3), { travels: true, land: 'all' }));
+		frame();
+		renderer.commit(path(new Float32Array(3), { travels: true }));
+		frame();
+		expect(morphs.map((m) => m.land)).toEqual(['all', undefined]);
+	});
+});
+
+describe('a partial write beside a commit', () => {
+	it('makes the next commit write that uniform whole again, the same bytes or not', async () => {
+		const { renderer, frame } = await setup();
+		const value = new Float32Array(3);
+		renderer.commit(path(value));
+		frame();
+		// A rung animates one field of the constants, then stops where it is.
+		renderer.writeBufferAt(CONSTANTS, 4, new Float32Array(1));
+		expect(frame()).toEqual(['uniform-5']);
+		// The mark's uniform has not changed, but the GPU's has: it goes up
+		// again, with the mark's own value for that field.
+		renderer.commit(path(value));
+		expect(frame()).toEqual(['uniform-5']);
+		// And once it has, there is nothing to write.
+		renderer.commit(path(value));
+		expect(frame()).toEqual([]);
+	});
+
+	it('is kept when the commit waiting will make its buffer', async () => {
+		const { renderer, frame } = await setup();
+		renderer.commit(path(new Float32Array(3)));
+		expect(renderer.writeBufferAt(CONSTANTS, 4, new Float32Array(1))).toBe(true);
+		const written = frame();
+		expect(written.indexOf('uniform-5')).toBeLessThan(written.lastIndexOf('uniform-5'));
+	});
+});

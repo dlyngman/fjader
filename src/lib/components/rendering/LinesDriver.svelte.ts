@@ -7,6 +7,7 @@
 import { activityReads, connectedActivityWGSL } from './activity-reads';
 import { UNIFORM_BYTES } from './uniform-sizes';
 import { RendererHost } from './RendererHost.svelte';
+import type { RendererCommit } from './BaseGPURenderer.svelte';
 import type { GPUCoordinator } from '$lib/gpu';
 import { getCurveWGSL, getCurveResolution } from '$lib/gpu/CurveShaderLib';
 import { NAN_WGSL } from '$lib/gpu/NanShaderLib';
@@ -490,108 +491,105 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 			]
 		: baseDataBindingConfig;
 
-	// Rebins ride (path-fold.ts): the mark's rebin source decides, once per data
-	// version, what each result is relative to the rows written; a rebin's map
-	// gives each new point its start on the old path. Before the writes below,
-	// which take the decision on their first write of a version.
-	$effect(() => {
-		if (!renderer?.resourcesCreated) return;
-		// A new point starts on the curve drawn, not on its chord; a linear
-		// path's chord is its curve.
-		renderer.setBinning(rebinSource, {
-			geometry: 'point',
-			curve: curve === 'linear' ? null : { curve, swap: dimAxis === 'y' }
-		});
-	});
+	// --- THE COMMIT ---
 
-	// --- WRITING EFFECTS ---
-
+	// One effect hands the renderer one data version whole: how its rows
+	// follow rebins, its columns, its uniform, its count. They reach the GPU
+	// together, in the frame. The renderer skips what it already holds
+	// (BaseGPURenderer.commit), so this runs again whole when one input
+	// changes and uploads only that.
+	//
+	// The binning: the mark's rebin source decides, once per data version, what
+	// each result is relative to the rows written; a rebin's map gives each new
+	// point its start on the old path (path-fold.ts).
 	// The dim: static. On a grid it is the same for every result of one layout.
-	$effect(() => {
-		if (!renderer?.resourcesCreated) return;
-		if (dimAxis === 'x') renderer.writeAttribute(BINDINGS.X, xData);
-		else renderer.writeAttribute(BINDINGS.Y, yData);
-	});
-	// The value: on a grid it TRAVELS from what is drawn to the new result
-	// (path-fold.ts), as ONE write per data update, so one update starts one
-	// transition. The dim's values go with it: they are how a result of another
-	// layout is noticed and snapped. Measured on the value axis, so it resolves
-	// in pixel space and glides while that axis refits. Runs are replaced.
+	// The value: on a grid it TRAVELS from what is drawn to the new result, as
+	// ONE write per data update, so one update starts one transition. The dim's
+	// values go with it: they are how a result of another layout is noticed and
+	// snapped. Measured on the value axis, so it resolves in pixel space and
+	// glides while that axis refits. Runs are replaced.
 	const SCALED_Y = [BINDINGS.Y];
 	const SCALED_X = [BINDINGS.X];
 	const lands = landingTracker();
 	$effect(() => {
 		if (!renderer?.resourcesCreated) return;
+		// Whole or not made: until the columns this mark uses are all there,
+		// what was committed last stays drawn. Series, colour and facet are
+		// left out by a mark that has none (zeros stand in for the first two).
+		if (!xData || !yData) return;
+		const activityMode = activityColorMode ?? colorMode;
+		const activityScale = activityColorScaleIndex ?? colorScaleIndex;
+		if ((colorMode === 1 || activityMode === 1) && !colorValueData) return;
+
 		const alongX = dimAxis === 'x';
-		const binding = alongX ? BINDINGS.Y : BINDINGS.X;
+		const dim = alongX ? xData : yData;
 		const value = alongX ? yData : xData;
-		if (!foldsBetweenUpdates(rowLayout)) {
-			renderer.writeAttribute(binding, value);
-			return;
+		const valueBinding = alongX ? BINDINGS.Y : BINDINGS.X;
+		const columns: [number, Float32Array][] = [[alongX ? BINDINGS.X : BINDINGS.Y, dim]];
+		let morphed: RendererCommit['morphed'] = null;
+		if (foldsBetweenUpdates(rowLayout)) {
+			morphed = {
+				bandAxis: dimAxis,
+				bandIds: dim,
+				channels: [[valueBinding, value]],
+				land: lands(dataVersion, landsFor) ? 'all' : undefined,
+				scaled: alongX ? SCALED_Y : SCALED_X
+			};
+		} else {
+			columns.push([valueBinding, value]);
 		}
-		const land = lands(dataVersion, landsFor) ? 'all' : undefined;
-		renderer.writeMorphed(
-			dimAxis,
-			alongX ? xData : yData,
-			[[binding, value]],
-			land,
-			alongX ? SCALED_Y : SCALED_X
-		);
-	});
-	$effect(() => {
-		if (renderer?.resourcesCreated && seriesData)
-			renderer.writeAttribute(BINDINGS.SERIES, seriesData);
-	});
-	$effect(() => {
-		if (renderer?.resourcesCreated && colorValueData)
-			renderer.writeAttribute(BINDINGS.COLOR, colorValueData);
-	});
-	$effect(() => {
-		if (renderer?.resourcesCreated && facetData) renderer.writeAttribute(BINDINGS.FACET, facetData);
-	});
+		if (seriesData) columns.push([BINDINGS.SERIES, seriesData]);
+		if (colorValueData) columns.push([BINDINGS.COLOR, colorValueData]);
+		if (facetData) columns.push([BINDINGS.FACET, facetData]);
 
-	// Write uniforms when configuration changes
-	$effect(() => {
-		if (renderer?.resourcesCreated) {
-			// Guard: skip uniform write when colorMode=1 but color data hasn't
-			// arrived yet. colorValueData is tracked reactively so the effect
-			// re-fires once data loads.
-			const activityMode = activityColorMode ?? colorMode;
-			const activityScale = activityColorScaleIndex ?? colorScaleIndex;
-			if ((colorMode === 1 || activityMode === 1) && !colorValueData) return;
+		const buffer = new ArrayBuffer(UNIFORM_BYTES.linesMarkConstants);
+		const view = new DataView(buffer);
+		const LE = true;
 
-			const buffer = new ArrayBuffer(UNIFORM_BYTES.linesMarkConstants);
-			const view = new DataView(buffer);
-			const LE = true;
+		const rawCount = xData.length;
+		// With drawIndirect, GPU controls instance count. pointCount in MarkConstants
+		// is used for bounds checking only — set to max of both modes.
+		const pointCount = decimator?.configured ? Math.max(decimator.outputSize, rawCount) : rawCount;
+		view.setFloat32(UNIFORM_OFFSETS.STROKE_WIDTH, strokeWidth, LE);
+		view.setUint32(UNIFORM_OFFSETS.POINT_COUNT, pointCount, LE);
+		view.setUint32(UNIFORM_OFFSETS.COLOR_MODE, colorMode, LE);
+		view.setUint32(UNIFORM_OFFSETS.COLOR_SCALE_INDEX, colorScaleIndex, LE);
+		view.setUint32(UNIFORM_OFFSETS.GROUP_INDEX, groupIndex, LE);
+		view.setUint32(UNIFORM_OFFSETS.ACTIVITY_COLOR_MODE, activityMode, LE);
+		view.setUint32(UNIFORM_OFFSETS.ACTIVITY_COLOR_SCALE_INDEX, activityScale, LE);
+		view.setUint32(UNIFORM_OFFSETS.ACTIVITY_SERIES_MODE, activitySeriesMode, LE);
+		view.setUint32(UNIFORM_OFFSETS.ACTIVITY_SERIES_SCALE_INDEX, activitySeriesScaleIndex, LE);
+		view.setUint32(UNIFORM_OFFSETS.ENTRANCE_AXIS, grow === 'x' ? 1 : grow === 'y' ? 2 : 0, LE);
+		view.setFloat32(UNIFORM_OFFSETS.CONSTANT_COLOR + 0, constantColor[0], LE);
+		view.setFloat32(UNIFORM_OFFSETS.CONSTANT_COLOR + 4, constantColor[1], LE);
+		view.setFloat32(UNIFORM_OFFSETS.CONSTANT_COLOR + 8, constantColor[2], LE);
+		view.setFloat32(UNIFORM_OFFSETS.CONSTANT_COLOR + 12, constantColor[3], LE);
+		view.setFloat32(UNIFORM_OFFSETS.DOT_RADIUS, dotRadius, LE);
+		view.setFloat32(UNIFORM_OFFSETS.GLOBAL_ALPHA, globalAlpha, LE);
+		const grid = rowLayout.kind === 'grid' ? rowLayout : null;
+		view.setUint32(UNIFORM_OFFSETS.GRID_BINS, grid?.bins ?? 0, LE);
+		view.setUint32(UNIFORM_OFFSETS.GRID_SERIES, grid?.series ?? 0, LE);
 
-			const rawCount = xData ? xData.length : 0;
-			// With drawIndirect, GPU controls instance count. pointCount in MarkConstants
-			// is used for bounds checking only — set to max of both modes.
-			const pointCount = decimator?.configured
-				? Math.max(decimator.outputSize, rawCount)
-				: rawCount;
-			view.setFloat32(UNIFORM_OFFSETS.STROKE_WIDTH, strokeWidth, LE);
-			view.setUint32(UNIFORM_OFFSETS.POINT_COUNT, pointCount, LE);
-			view.setUint32(UNIFORM_OFFSETS.COLOR_MODE, colorMode, LE);
-			view.setUint32(UNIFORM_OFFSETS.COLOR_SCALE_INDEX, colorScaleIndex, LE);
-			view.setUint32(UNIFORM_OFFSETS.GROUP_INDEX, groupIndex, LE);
-			view.setUint32(UNIFORM_OFFSETS.ACTIVITY_COLOR_MODE, activityMode, LE);
-			view.setUint32(UNIFORM_OFFSETS.ACTIVITY_COLOR_SCALE_INDEX, activityScale, LE);
-			view.setUint32(UNIFORM_OFFSETS.ACTIVITY_SERIES_MODE, activitySeriesMode, LE);
-			view.setUint32(UNIFORM_OFFSETS.ACTIVITY_SERIES_SCALE_INDEX, activitySeriesScaleIndex, LE);
-			view.setUint32(UNIFORM_OFFSETS.ENTRANCE_AXIS, grow === 'x' ? 1 : grow === 'y' ? 2 : 0, LE);
-			view.setFloat32(UNIFORM_OFFSETS.CONSTANT_COLOR + 0, constantColor[0], LE);
-			view.setFloat32(UNIFORM_OFFSETS.CONSTANT_COLOR + 4, constantColor[1], LE);
-			view.setFloat32(UNIFORM_OFFSETS.CONSTANT_COLOR + 8, constantColor[2], LE);
-			view.setFloat32(UNIFORM_OFFSETS.CONSTANT_COLOR + 12, constantColor[3], LE);
-			view.setFloat32(UNIFORM_OFFSETS.DOT_RADIUS, dotRadius, LE);
-			view.setFloat32(UNIFORM_OFFSETS.GLOBAL_ALPHA, globalAlpha, LE);
-			const grid = rowLayout.kind === 'grid' ? rowLayout : null;
-			view.setUint32(UNIFORM_OFFSETS.GRID_BINS, grid?.bins ?? 0, LE);
-			view.setUint32(UNIFORM_OFFSETS.GRID_SERIES, grid?.series ?? 0, LE);
+		// The count: with drawIndirect the GPU controls the actual one, but a
+		// CPU-side value keeps the renderer.instanceCount === 0 guard working.
+		// None for a layout the lifecycle refused: its rows cannot be joined.
+		const count = rowLayout.kind !== 'refused' && rawCount > 1 ? pointCount : 0;
 
-			renderer.writeUniform(BINDINGS.CONSTANTS, new Uint8Array(buffer));
-		}
+		renderer.commit({
+			binning: {
+				source: rebinSource,
+				// A new point starts on the curve drawn, not on its chord; a
+				// linear path's chord is its curve.
+				options: {
+					geometry: 'point',
+					curve: curve === 'linear' ? null : { curve, swap: dimAxis === 'y' }
+				}
+			},
+			morphed,
+			columns,
+			uniforms: [[BINDINGS.CONSTANTS, new Uint8Array(buffer)]],
+			count
+		});
 	});
 
 	// Wire DotsRung render target: its radius, one field of the constants. Through
@@ -614,22 +612,6 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 		);
 
 		return () => dotsRung?.clearRenderTarget();
-	});
-
-	// Instance count — with drawIndirect the GPU controls the actual count,
-	// but we still set a CPU-side value so the renderer.instanceCount === 0 guard works.
-	// None for a layout the lifecycle refused: its rows cannot be joined.
-	$effect(() => {
-		if (renderer?.resourcesCreated) {
-			if (rowLayout.kind !== 'refused' && xData && xData.length > 1) {
-				const count = decimator?.configured
-					? Math.max(decimator.outputSize, xData.length)
-					: xData.length;
-				renderer.updateInstanceCount(count);
-			} else {
-				renderer.updateInstanceCount(0);
-			}
-		}
 	});
 
 	// M4 compute work: register/unregister with GPUCoordinator
