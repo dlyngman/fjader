@@ -2077,6 +2077,9 @@ export class BaseGPURenderer {
 		this.#fadeClock = null;
 		this.#lastStatic.clear();
 		this.#lastVertex.clear();
+		this.#morphOnGpu = null;
+		this.#uniformOnGpu.clear();
+		this.#uniformPatched.clear();
 		// Before the buffers below: it unregisters compute work that reads them.
 		this.#morphed?.destroy();
 		this.#morphed = null;

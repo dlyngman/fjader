@@ -7,6 +7,7 @@
 import { activityReads, connectedActivityWGSL } from './activity-reads';
 import { UNIFORM_BYTES } from './uniform-sizes';
 import { RendererHost } from './RendererHost.svelte';
+import type { RendererCommit } from './BaseGPURenderer.svelte';
 import type { GPUCoordinator } from '$lib/gpu/GPUCoordinator.svelte';
 import { getCurveWGSL, getCurveResolution } from '$lib/gpu/CurveShaderLib';
 import { NAN_WGSL } from '$lib/gpu/NanShaderLib';
@@ -512,120 +513,107 @@ export function areasDriver(context: AreasContext, inputs: AreasInputs): AreasDr
 			]
 		: baseDataBindingConfig;
 
-	// Rebins ride (path-fold.ts): the mark's rebin source decides, once per data
-	// version, what each result is relative to the rows written; a rebin's map
-	// gives each new point its start on the old path. Before the writes below,
-	// which take the decision on their first write of a version.
-	$effect(() => {
-		if (!renderer?.resourcesCreated) return;
-		// A new point starts on the curve drawn, not on its chord; a linear
-		// path's chord is its curve.
-		renderer.setBinning(rebinSource, {
-			geometry: 'point',
-			curve: curve === 'linear' ? null : { curve, swap: orientation === 'horizontal' }
-		});
-	});
+	// --- THE COMMIT ---
 
-	// --- DATA WRITING EFFECTS ---
-
-	$effect(() => {
-		if (renderer?.resourcesCreated) renderer.writeAttribute(BINDINGS.DIM, dimData);
-	});
-	// The edges: on a grid they TRAVEL from what is drawn to the new result
-	// (path-fold.ts), as ONE write per data update, so one update starts one
-	// transition and both edges of a stacked band move on one clock. The dim's
-	// values go with it: they are how a result of another layout is noticed and
-	// snapped. Measured on the value axis, so they resolve in pixel space and
-	// glide while that axis refits. A bottom that is the baseline stays static.
-	// Runs are replaced.
+	// One effect hands the renderer one data version whole: how its rows
+	// follow rebins, its columns, its uniform, its count. They reach the GPU
+	// together, in the frame. The renderer skips what it already holds
+	// (BaseGPURenderer.commit), so this runs again whole when one input
+	// changes and uploads only that.
+	//
+	// The binning: the mark's rebin source decides, once per data version, what
+	// each result is relative to the rows written; a rebin's map gives each new
+	// point its start on the old path (path-fold.ts).
+	// The edges: on a grid they TRAVEL from what is drawn to the new result, as
+	// ONE write per data update, so one update starts one transition and both
+	// edges of a stacked band move on one clock. The dim's values go with it:
+	// they are how a result of another layout is noticed and snapped. Measured
+	// on the value axis, so they resolve in pixel space and glide while that
+	// axis refits. A bottom that is the baseline stays static. Runs are
+	// replaced.
 	const SCALED_EDGES = [BINDINGS.TOP, BINDINGS.BOTTOM];
 	const SCALED_TOP = [BINDINGS.TOP];
 	const lands = landingTracker();
 	$effect(() => {
 		if (!renderer?.resourcesCreated) return;
-		if (!foldsBetweenUpdates(rowLayout)) {
-			renderer.writeAttribute(BINDINGS.TOP, topData);
-			renderer.writeAttribute(BINDINGS.BOTTOM, bottomData);
-			return;
-		}
-		const land = lands(dataVersion, landsFor) ? 'all' : undefined;
-		const dimAxis = orientation === 'horizontal' ? 'y' : 'x';
-		if (bottomMoves) {
-			renderer.writeMorphed(
-				dimAxis,
-				dimData,
-				[
-					[BINDINGS.TOP, topData],
-					[BINDINGS.BOTTOM, bottomData]
-				],
-				land,
-				SCALED_EDGES
-			);
+		// Whole or not made: until the columns this mark uses are all there,
+		// what was committed last stays drawn. Series, colour and facet are
+		// left out by a mark that has none (zeros stand in for the first two).
+		if (!dimData || !topData || !bottomData) return;
+		if (colorMode === 1 && !colorValueData) return;
+
+		const columns: [number, Float32Array][] = [[BINDINGS.DIM, dimData]];
+		let morphed: RendererCommit['morphed'] = null;
+		if (foldsBetweenUpdates(rowLayout)) {
+			morphed = {
+				bandAxis: orientation === 'horizontal' ? 'y' : 'x',
+				bandIds: dimData,
+				channels: bottomMoves
+					? [
+							[BINDINGS.TOP, topData],
+							[BINDINGS.BOTTOM, bottomData]
+						]
+					: [[BINDINGS.TOP, topData]],
+				land: lands(dataVersion, landsFor) ? 'all' : undefined,
+				scaled: bottomMoves ? SCALED_EDGES : SCALED_TOP
+			};
+			if (!bottomMoves) columns.push([BINDINGS.BOTTOM, bottomData]);
 		} else {
-			renderer.writeMorphed(dimAxis, dimData, [[BINDINGS.TOP, topData]], land, SCALED_TOP);
-			renderer.writeAttribute(BINDINGS.BOTTOM, bottomData);
+			columns.push([BINDINGS.TOP, topData], [BINDINGS.BOTTOM, bottomData]);
 		}
-	});
-	$effect(() => {
-		if (renderer?.resourcesCreated && seriesData)
-			renderer.writeAttribute(BINDINGS.SERIES, seriesData);
-	});
-	$effect(() => {
-		if (renderer?.resourcesCreated && colorValueData)
-			renderer.writeAttribute(BINDINGS.COLOR, colorValueData);
-	});
-	$effect(() => {
-		if (renderer?.resourcesCreated && facetData) renderer.writeAttribute(BINDINGS.FACET, facetData);
-	});
+		if (seriesData) columns.push([BINDINGS.SERIES, seriesData]);
+		if (colorValueData) columns.push([BINDINGS.COLOR, colorValueData]);
+		if (facetData) columns.push([BINDINGS.FACET, facetData]);
 
-	// Write uniforms when configuration changes
-	$effect(() => {
-		if (renderer?.resourcesCreated) {
-			// Guard: skip uniform write when colorMode=1 but color data hasn't
-			// arrived yet. colorValueData is tracked reactively so the effect
-			// re-fires once data loads.
-			if (colorMode === 1 && !colorValueData) return;
+		const buffer = new ArrayBuffer(UNIFORM_BYTES.areasMarkConstants);
+		const view = new DataView(buffer);
+		const LE = true;
 
-			const buffer = new ArrayBuffer(UNIFORM_BYTES.areasMarkConstants);
-			const view = new DataView(buffer);
-			const LE = true;
+		view.setUint32(UNIFORM_OFFSETS.POINT_COUNT, dimData.length, LE);
+		view.setUint32(UNIFORM_OFFSETS.COLOR_MODE, colorMode, LE);
+		view.setUint32(UNIFORM_OFFSETS.COLOR_SCALE_INDEX, colorScaleIndex, LE);
+		view.setUint32(UNIFORM_OFFSETS.GROUP_INDEX, groupIndex, LE);
+		view.setUint32(UNIFORM_OFFSETS.ACTIVITY_SERIES_MODE, activitySeriesMode, LE);
+		view.setUint32(UNIFORM_OFFSETS.ACTIVITY_SERIES_SCALE_INDEX, activitySeriesScaleIndex, LE);
+		view.setUint32(UNIFORM_OFFSETS.ORIENTATION, orientation === 'horizontal' ? 1 : 0, LE);
+		// Grows along the boundary axis: y for a vertical area, x for a horizontal one.
+		view.setUint32(
+			UNIFORM_OFFSETS.ENTRANCE_AXIS,
+			grow ? (orientation === 'horizontal' ? 1 : 2) : 0,
+			LE
+		);
+		view.setFloat32(UNIFORM_OFFSETS.CONSTANT_COLOR + 0, constantColor[0], LE);
+		view.setFloat32(UNIFORM_OFFSETS.CONSTANT_COLOR + 4, constantColor[1], LE);
+		view.setFloat32(UNIFORM_OFFSETS.CONSTANT_COLOR + 8, constantColor[2], LE);
+		view.setFloat32(UNIFORM_OFFSETS.CONSTANT_COLOR + 12, constantColor[3], LE);
+		view.setFloat32(UNIFORM_OFFSETS.FILL_OPACITY, fillOpacity, LE);
+		view.setFloat32(UNIFORM_OFFSETS.DOT_RADIUS, dotRadius, LE);
+		view.setUint32(UNIFORM_OFFSETS.SHOW_BOTTOM_DOTS, showBottomDots ? 1 : 0, LE);
+		view.setFloat32(UNIFORM_OFFSETS.FULL_DOMAIN_SPAN, fullDomainSpan, LE);
+		const grid = rowLayout.kind === 'grid' ? rowLayout : null;
+		view.setUint32(UNIFORM_OFFSETS.GRID_BINS, grid?.bins ?? 0, LE);
+		view.setUint32(UNIFORM_OFFSETS.GRID_SERIES, grid?.series ?? 0, LE);
 
-			view.setUint32(UNIFORM_OFFSETS.POINT_COUNT, dimData ? dimData.length : 0, LE);
-			view.setUint32(UNIFORM_OFFSETS.COLOR_MODE, colorMode, LE);
-			view.setUint32(UNIFORM_OFFSETS.COLOR_SCALE_INDEX, colorScaleIndex, LE);
-			view.setUint32(UNIFORM_OFFSETS.GROUP_INDEX, groupIndex, LE);
-			view.setUint32(UNIFORM_OFFSETS.ACTIVITY_SERIES_MODE, activitySeriesMode, LE);
-			view.setUint32(UNIFORM_OFFSETS.ACTIVITY_SERIES_SCALE_INDEX, activitySeriesScaleIndex, LE);
-			view.setUint32(UNIFORM_OFFSETS.ORIENTATION, orientation === 'horizontal' ? 1 : 0, LE);
-			// Grows along the boundary axis: y for a vertical area, x for a horizontal one.
-			view.setUint32(
-				UNIFORM_OFFSETS.ENTRANCE_AXIS,
-				grow ? (orientation === 'horizontal' ? 1 : 2) : 0,
-				LE
-			);
-			view.setFloat32(UNIFORM_OFFSETS.CONSTANT_COLOR + 0, constantColor[0], LE);
-			view.setFloat32(UNIFORM_OFFSETS.CONSTANT_COLOR + 4, constantColor[1], LE);
-			view.setFloat32(UNIFORM_OFFSETS.CONSTANT_COLOR + 8, constantColor[2], LE);
-			view.setFloat32(UNIFORM_OFFSETS.CONSTANT_COLOR + 12, constantColor[3], LE);
-			view.setFloat32(UNIFORM_OFFSETS.FILL_OPACITY, fillOpacity, LE);
-			view.setFloat32(UNIFORM_OFFSETS.DOT_RADIUS, dotRadius, LE);
-			view.setUint32(UNIFORM_OFFSETS.SHOW_BOTTOM_DOTS, showBottomDots ? 1 : 0, LE);
-			view.setFloat32(UNIFORM_OFFSETS.FULL_DOMAIN_SPAN, fullDomainSpan, LE);
-			const grid = rowLayout.kind === 'grid' ? rowLayout : null;
-			view.setUint32(UNIFORM_OFFSETS.GRID_BINS, grid?.bins ?? 0, LE);
-			view.setUint32(UNIFORM_OFFSETS.GRID_SERIES, grid?.series ?? 0, LE);
+		// The count is the number of data points (the last instance of a series
+		// discards). None for a layout the lifecycle refused: its rows cannot
+		// be joined.
+		const drawable = rowLayout.kind !== 'refused' && dimData.length > 1;
 
-			renderer.writeUniform(BINDINGS.CONSTANTS, new Uint8Array(buffer));
-		}
-	});
-
-	// Instance count = number of data points (last instance per series discards).
-	// None for a layout the lifecycle refused: its rows cannot be joined.
-	$effect(() => {
-		if (renderer?.resourcesCreated) {
-			const drawable = rowLayout.kind !== 'refused' && dimData && dimData.length > 1;
-			renderer.updateInstanceCount(drawable ? dimData.length : 0);
-		}
+		renderer.commit({
+			binning: {
+				source: rebinSource,
+				// A new point starts on the curve drawn, not on its chord; a
+				// linear path's chord is its curve.
+				options: {
+					geometry: 'point',
+					curve: curve === 'linear' ? null : { curve, swap: orientation === 'horizontal' }
+				}
+			},
+			morphed,
+			columns,
+			uniforms: [[BINDINGS.CONSTANTS, new Uint8Array(buffer)]],
+			count: drawable ? dimData.length : 0
+		});
 	});
 
 	// Facet layer registration (reactive — fires when FacetCells resolve)
