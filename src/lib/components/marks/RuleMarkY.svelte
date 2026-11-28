@@ -100,20 +100,11 @@
 
 	let setup = $state<MarkLifecycleV2 | null>(null);
 
-	const markColor = new MarkColor(
-		() => (entry ? entry.stroke : null),
-		() => (entry ? entry.scheme : scheme),
-		'stroke',
-		() => table,
-		() => setup,
-		scaleRegistry,
-		chartContext
-	);
-
 	// --- ChartConfig registration (data-driven only) ---
 	// Registered once, at mount, like every other mark. Not in a $derived:
 	// registering writes the config's map, and a derived must not write state.
 	// A rule without a table draws constants and has no config entry.
+	// Ahead of the colour below, which reads the entry as it is constructed.
 	const entry = untrack(() => table)
 		? chartContext.config.registerMark(markId, 'ruley', {
 				table: () => table,
@@ -136,6 +127,16 @@
 				fitDomain: () => fitDomain
 			})
 		: null;
+
+	const markColor = new MarkColor(
+		() => (entry ? entry.stroke : null),
+		() => (entry ? entry.scheme : scheme),
+		'stroke',
+		() => table,
+		() => setup,
+		scaleRegistry,
+		chartContext
+	);
 
 	const channelSelect = $derived.by(() => {
 		if (!entry) return {};
