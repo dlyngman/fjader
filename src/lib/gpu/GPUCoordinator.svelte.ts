@@ -262,6 +262,14 @@ interface PlacementWork {
 	chartId: string;
 }
 
+/** A renderer with staged writes (`BaseGPURenderer`): see `stageWrites`. */
+interface StagedWriter {
+	/** Apply what is staged. */
+	flush(): void;
+	/** The charts whose frame applies it: a held array, asked each frame. */
+	flushCharts(): readonly string[];
+}
+
 interface ComputeWork {
 	fn: ComputeWorkFn;
 	/** The chart whose draw reads the result; the work runs only on frames it draws. */
@@ -1531,6 +1539,12 @@ export class GPUCoordinator {
 		// live entries are overwritten above rather than cleared, since every one
 		// of them is reassigned before it is read.
 		for (let i = numCharts; i < views.length; i++) views[i] = null;
+
+		// STAGED WRITES, before anything below reads a renderer's buffers or
+		// state: the slot table (a morphed write may start a band transition),
+		// the scale blocks (a parallel mark's scales are a buffer its write
+		// makes), the render plan and the entrance (whether a chart draws data).
+		this.#flushStaged();
 
 		// PHASE 2: CPU WORK (Scale buffer updates)
 		this.#updateIdentitySlots();
@@ -3240,6 +3254,55 @@ export class GPUCoordinator {
 	}
 
 	// =========================================================================
+	// STAGED WRITES
+	// =========================================================================
+
+	#staged: StagedWriter[] = [];
+
+	/**
+	 * A renderer has writes to apply: its `flush` is called at the start of
+	 * the next frame one of its charts draws (`drawsThisFrame`), and it is
+	 * then forgotten until it asks again. Until then its buffers hold what the
+	 * last frame drew. The renderer invalidates its charts itself.
+	 */
+	stageWrites(writer: StagedWriter): void {
+		this.#staged.push(writer);
+	}
+
+	/** A renderer that asked and is going away. */
+	unstageWrites(writer: StagedWriter): void {
+		const at = this.#staged.indexOf(writer);
+		if (at >= 0) this.#staged.splice(at, 1);
+	}
+
+	#flushStaged(): void {
+		const staged = this.#staged;
+		const count = staged.length;
+		if (count === 0) return;
+		const registered = this.#registeredCharts;
+		const frameId = this.#frameId;
+		let kept = 0;
+		for (let i = 0; i < count; i++) {
+			const writer = staged[i];
+			const charts = writer.flushCharts();
+			if (!drawsThisFrame(charts, registered, frameId)) {
+				staged[kept++] = writer;
+				continue;
+			}
+			writer.flush();
+			// The flush asks for no redraw of its own (this frame draws it). Its
+			// charts that are not in this frame still need one: a facet's cells.
+			for (let j = 0; j < charts.length; j++) {
+				const chart = registered.get(charts[j]);
+				if (chart && chart._lastRenderFrame !== frameId) this.invalidateChart(charts[j]);
+			}
+		}
+		// Anything that asked during the loop waits for the next frame.
+		for (let i = count; i < staged.length; i++) staged[kept++] = staged[i];
+		staged.length = kept;
+	}
+
+	// =========================================================================
 	// RETIRED BUFFERS
 	// =========================================================================
 
@@ -3473,6 +3536,7 @@ export class GPUCoordinator {
 		this.#morphList.length = 0;
 		this.#morphCharts.length = 0;
 		this.#morphStaged.length = 0;
+		this.#staged.length = 0;
 		this.#destroyRetired();
 
 		// Destroy device

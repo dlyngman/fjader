@@ -43,6 +43,9 @@ async function setup() {
 		registerMorphWork: () => {},
 		removeMorphWork: () => {},
 		retire: (buffer: { destroy(): void }) => buffer.destroy(),
+		// Applied at once: these tests are about what a write does, not when.
+		stageWrites: (r: { flush(): void }) => r.flush(),
+		unstageWrites: () => {},
 		addAnimatedSource: () => {},
 		removeAnimatedSource: () => {}
 	};

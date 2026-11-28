@@ -147,6 +147,48 @@ interface Hold {
 	count: number | null;
 }
 
+/** A morphed write's arguments (writeMorphed). */
+type MorphedWrite = Parameters<BaseGPURenderer['writeMorphed']>;
+
+/** A staged range's key is binding × this + byte offset: offsets stay under it. */
+const RANGE_OFFSETS = 2 ** 32;
+
+/** The kinds of staged call (BaseGPURenderer's staged writes). */
+const OP_ATTRIBUTE = 1;
+const OP_VERTEX = 2;
+const OP_UNIFORM = 3;
+const OP_MORPHED = 4;
+const OP_COUNT = 5;
+const OP_RELEASE = 6;
+const OP_BINNING = 7;
+const OP_LANDED = 8;
+const OP_FADE_REST = 9;
+
+/**
+ * One staged call: its kind, a number (a binding, a slot, a count, a
+ * generation) and up to five arguments. One shape for every kind, so the
+ * records are reused from flush to flush.
+ */
+interface StagedOp {
+	kind: number;
+	n: number;
+	a: unknown;
+	b: unknown;
+	c: unknown;
+	d: unknown;
+	e: unknown;
+}
+
+/** A staged partial write (writeBufferAt); `live` while it waits for a flush. */
+interface StagedRange {
+	live: boolean;
+	binding: number;
+	offset: number;
+	data: AllowSharedBufferSource | null;
+	dataOffset: number;
+	size: number | undefined;
+}
+
 export class BaseGPURenderer {
 	// Core properties
 	#markType: string;
@@ -211,6 +253,35 @@ export class BaseGPURenderer {
 	/** Numbers holds, so a landing callback from an earlier one does nothing. */
 	#holdGeneration = 0;
 
+	// ===== STAGED WRITES =====
+	//
+	// A write is called from the component's effects and reaches the GPU in
+	// the frame: the public methods STAGE (below), and the coordinator calls
+	// `flush` at the start of a frame one of this renderer's charts draws.
+	// Until then every buffer holds what the last frame drew.
+	//
+	// What is staged is the calls themselves, in the order they were made, and
+	// a flush replays them through the code that used to run at once (the
+	// `#apply…` methods): the rebin decision, the hold, the writes. So the
+	// flip changes WHEN, not what. Nothing replayed stages again: inside a
+	// flush a public method applies at once (`#stage` says so).
+
+	/** The staged calls, as records reused from frame to frame (no allocation once warm). */
+	#ops: StagedOp[] = [];
+	#opCount = 0;
+	/**
+	 * Staged partial writes (`writeBufferAt`), by binding and offset, applied
+	 * after the calls above: a range written beside a whole write of its
+	 * buffer survives it. The latest for a place replaces the one before.
+	 */
+	#ranges = new Map<number, StagedRange>();
+	#rangeCount = 0;
+	/** Whether the coordinator has been told there is something to flush. */
+	#flushRequested = false;
+	#flushing = false;
+	/** A buffer the bind group binds was replaced: rebuilt at the end of the flush. */
+	#bindGroupStale = false;
+
 	// State management
 	#resourcesCreated = $state(false);
 	#instanceCount = $state(0);
@@ -223,7 +294,6 @@ export class BaseGPURenderer {
 	#dataBindingConfig: DataBindingEntry[] | null = null;
 
 	#dummyBuffer: GPUBuffer | null = null;
-	#bindGroupUpdateScheduled = false;
 
 	#zIndex: number;
 	#order: number | undefined;
@@ -540,6 +610,11 @@ export class BaseGPURenderer {
 	 */
 	writeAttribute(binding: number, data: AllowSharedBufferSource): void {
 		if (!this.#device || !data) return;
+		if (this.#stage(OP_ATTRIBUTE, binding, data)) return;
+		this.#applyAttribute(binding, data);
+	}
+
+	#applyAttribute(binding: number, data: AllowSharedBufferSource): void {
 		this.#beginWrite();
 		if (this.#hold) {
 			this.#hold.attributes.set(binding, data);
@@ -553,14 +628,178 @@ export class BaseGPURenderer {
 	 * that unmounted). Its readers stop drawing when `bufferFor` finds nothing.
 	 */
 	releaseAttribute(binding: number): void {
+		if (!this.#device) return;
+		if (this.#stage(OP_RELEASE, binding)) return;
+		this.#applyRelease(binding);
+	}
+
+	#applyRelease(binding: number): void {
 		this.#hold?.attributes.delete(binding);
 		this.#lastStatic.delete(binding);
 		this.#morphed?.drop(binding);
 		const buffer = this.#ownedResources.buffers.get(binding);
 		if (!buffer) return;
 		this.#ownedResources.buffers.delete(binding);
-		buffer.destroy();
-		this.#scheduleBindGroupUpdate();
+		this.#gpuCoordinator.retire(buffer);
+		this.#bindGroupStale = true;
+	}
+
+	// ===== STAGING AND THE FLUSH =====
+
+	/**
+	 * Keep a call for the flush. False inside a flush: the caller applies it
+	 * at once, so nothing a flush replays is put back for the next one.
+	 */
+	#stage(
+		kind: number,
+		n: number,
+		a: unknown = null,
+		b: unknown = null,
+		c: unknown = null,
+		d: unknown = null,
+		e: unknown = null
+	): boolean {
+		if (this.#flushing) return false;
+		this.#push(kind, n, a, b, c, d, e);
+		this.#requestFlush();
+		return true;
+	}
+
+	/** Add a call to the staged list, in a record it already has when it can. */
+	#push(kind: number, n: number, a: unknown, b: unknown, c: unknown, d: unknown, e: unknown): void {
+		let op = this.#ops[this.#opCount];
+		if (!op) {
+			op = { kind: 0, n: 0, a: null, b: null, c: null, d: null, e: null };
+			this.#ops[this.#opCount] = op;
+		}
+		this.#opCount++;
+		op.kind = kind;
+		op.n = n;
+		op.a = a;
+		op.b = b;
+		op.c = c;
+		op.d = d;
+		op.e = e;
+	}
+
+	/** Tell the coordinator, once, and wake its loop for this renderer's charts. */
+	#requestFlush(): void {
+		if (this.#flushRequested) return;
+		this.#flushRequested = true;
+		this.invalidateLayer();
+		this.#gpuCoordinator.stageWrites(this);
+	}
+
+	/** The charts whose frame applies this renderer's staged writes: a held array. */
+	flushCharts(): readonly string[] {
+		return this.#chartsToRedraw();
+	}
+
+	/**
+	 * Apply what was staged, in the order it was staged, then the partial
+	 * writes, then rebuild the bind group if a buffer it binds was replaced: at
+	 * once, so the frame that follows draws through it. Called by the
+	 * coordinator in a frame, before anything reads this renderer's buffers.
+	 */
+	flush(): void {
+		this.#flushRequested = false;
+		if (this.#isDestroyed || !this.#device) {
+			this.#clearStaged();
+			return;
+		}
+		this.#flushing = true;
+		try {
+			// By index, to the count as it stands at each step: a call applied
+			// here never stages a write, but a landing may add its fade's rest
+			// (#stageFadeRest), which then runs at the end of this same flush.
+			for (let i = 0; i < this.#opCount; i++) {
+				const op = this.#ops[i];
+				switch (op.kind) {
+					case OP_ATTRIBUTE:
+						this.#applyAttribute(op.n, op.a as AllowSharedBufferSource);
+						break;
+					case OP_VERTEX:
+						this.#applyVertex(op.n, op.a as AllowSharedBufferSource);
+						break;
+					case OP_UNIFORM:
+						this.#applyUniform(op.n, op.a as AllowSharedBufferSource);
+						break;
+					case OP_MORPHED:
+						this.#applyMorphed(
+							op.e as 'x' | 'y',
+							op.a as ArrayLike<number>,
+							op.b as MorphedWrite[2],
+							// A record holds null for an argument left out; the write's
+							// own default is for undefined.
+							(op.c ?? undefined) as MorphedWrite[3],
+							op.d as readonly number[]
+						);
+						break;
+					case OP_COUNT:
+						this.#applyCount(op.n);
+						break;
+					case OP_RELEASE:
+						this.#applyRelease(op.n);
+						break;
+					case OP_BINNING:
+						this.#applyBinning(op.a as RebinSource | null, op.b as BinningOptions);
+						break;
+					case OP_LANDED:
+						this.#landed(op.n);
+						break;
+					case OP_FADE_REST:
+						this.#onFadeRest(op.n);
+						break;
+				}
+			}
+			for (const range of this.#ranges.values()) {
+				if (!range.live) continue;
+				range.live = false;
+				const buffer = this.#ownedResources.buffers.get(range.binding);
+				if (buffer) {
+					this.#device.queue.writeBuffer(
+						buffer,
+						range.offset,
+						range.data as ArrayBufferView<ArrayBuffer>,
+						range.dataOffset,
+						range.size
+					);
+				}
+				range.data = null;
+			}
+		} finally {
+			this.#clearStaged();
+			this.#flushing = false;
+		}
+		if (this.#bindGroupStale) {
+			this.#bindGroupStale = false;
+			this.#rebuildBindGroup();
+		}
+	}
+
+	/** Forget the staged calls, and let go of the arrays they held. */
+	#clearStaged(): void {
+		for (let i = 0; i < this.#opCount; i++) {
+			const op = this.#ops[i];
+			op.a = op.b = op.c = op.d = op.e = null;
+		}
+		this.#opCount = 0;
+		if (this.#rangeCount > 0) {
+			for (const range of this.#ranges.values()) {
+				range.live = false;
+				range.data = null;
+			}
+			this.#rangeCount = 0;
+		}
+	}
+
+	/** Whether a staged call will make `binding`'s buffer: a whole write of it is waiting. */
+	#wholeWriteStaged(binding: number): boolean {
+		for (let i = 0; i < this.#opCount; i++) {
+			const op = this.#ops[i];
+			if ((op.kind === OP_ATTRIBUTE || op.kind === OP_UNIFORM) && op.n === binding) return true;
+		}
+		return false;
 	}
 
 	#attributeVersion = 0;
@@ -589,14 +828,16 @@ export class BaseGPURenderer {
 
 		// A channel that morphed and does not any more gives its buffers back, and
 		// the binding needs rebinding to the static buffer allocated below.
-		if (this.#morphed?.drop(binding)) this.#scheduleBindGroupUpdate();
+		if (this.#morphed?.drop(binding)) this.#bindGroupStale = true;
 
 		let buffer = this.#ownedResources.buffers.get(binding);
 		const requiredSize = data.byteLength;
 
 		// 1. Create or Resize if needed
 		if (!buffer || buffer.size < requiredSize) {
-			if (buffer) buffer.destroy();
+			// Retired, not destroyed: until this frame is submitted, something
+			// that binds it may still read the rows the last frame drew.
+			if (buffer) this.#gpuCoordinator.retire(buffer);
 
 			// Smart resizing (1.5x growth) to prevent thrashing
 			const MEMORY_BLOCK_SIZE = 256;
@@ -612,16 +853,14 @@ export class BaseGPURenderer {
 			this.#ownedResources.buffers.set(binding, buffer);
 
 			// Buffer reference changed -> Rebuild BindGroup
-			this.#scheduleBindGroupUpdate();
+			this.#bindGroupStale = true;
 		}
 
 		// 2. Write Data (Fine-grained: only touches this buffer)
 		this.#device.queue.writeBuffer(buffer, 0, data as ArrayBufferView<ArrayBuffer>);
 
 		// 3. Trigger Render
-		if (!this.#bindGroupUpdateScheduled) {
-			this.invalidateLayer();
-		}
+		this.invalidateLayer();
 	}
 
 	/**
@@ -662,6 +901,18 @@ export class BaseGPURenderer {
 		scaled: readonly number[] = NO_SCALED
 	): void {
 		if (!this.#device) return;
+		if (this.#stage(OP_MORPHED, 0, bandIds, channels, land, scaled, bandAxis)) return;
+		this.#applyMorphed(bandAxis, bandIds, channels, land, scaled);
+	}
+
+	#applyMorphed(
+		bandAxis: 'x' | 'y',
+		bandIds: ArrayLike<number>,
+		channels: readonly (readonly [number, AllowSharedBufferSource])[],
+		land: readonly number[] | 'all' | undefined,
+		scaled: readonly number[]
+	): void {
+		if (!this.#device) return;
 		this.#beginWrite();
 		if (this.#hold) {
 			if (this.#gatherInto(bandAxis, bandIds, channels, land, scaled)) return;
@@ -680,7 +931,7 @@ export class BaseGPURenderer {
 					'[Fjader] WGSL immediates are not available, so values will not animate between updates.'
 				);
 			}
-			for (const [binding, data] of channels) this.writeAttribute(binding, data);
+			for (const [binding, data] of channels) this.#applyAttribute(binding, data);
 			return;
 		}
 
@@ -727,18 +978,15 @@ export class BaseGPURenderer {
 			this.#lastStatic.delete(binding);
 			const stale = this.#ownedResources.buffers.get(binding);
 			if (stale) {
-				stale.destroy();
+				this.#gpuCoordinator.retire(stale);
 				this.#ownedResources.buffers.delete(binding);
 				rebind = true;
 			}
 		}
 
 		this.#morphAxis = bandAxis;
-		if (this.#morphed.write(bandIds, channels, land, remap) || rebind) {
-			this.#scheduleBindGroupUpdate();
-		} else if (!this.#bindGroupUpdateScheduled) {
-			this.invalidateLayer();
-		}
+		if (this.#morphed.write(bandIds, channels, land, remap) || rebind) this.#bindGroupStale = true;
+		this.invalidateLayer();
 	}
 
 	/**
@@ -746,6 +994,12 @@ export class BaseGPURenderer {
 	 */
 	writeUniform(binding: number, data: AllowSharedBufferSource): void {
 		if (!this.#device || !data) return;
+		if (this.#stage(OP_UNIFORM, binding, data)) return;
+		this.#applyUniform(binding, data);
+	}
+
+	#applyUniform(binding: number, data: AllowSharedBufferSource): void {
+		if (!this.#device) return;
 		if (this.#hold) {
 			this.#hold.uniforms.set(binding, data);
 			return;
@@ -755,7 +1009,7 @@ export class BaseGPURenderer {
 
 		// Uniforms rarely resize, but logic is same for consistency
 		if (!buffer || buffer.size < data.byteLength) {
-			if (buffer) buffer.destroy();
+			if (buffer) this.#gpuCoordinator.retire(buffer);
 
 			buffer = this.#device.createBuffer({
 				size: data.byteLength,
@@ -763,7 +1017,7 @@ export class BaseGPURenderer {
 				label: `${this.#markType}-uniform-${binding}`
 			});
 			this.#ownedResources.buffers.set(binding, buffer);
-			this.#scheduleBindGroupUpdate();
+			this.#bindGroupStale = true;
 		}
 
 		this.#device.queue.writeBuffer(buffer, 0, data as ArrayBufferView<ArrayBuffer>);
@@ -772,9 +1026,7 @@ export class BaseGPURenderer {
 			this.#setFade(this.#fadeNow);
 		}
 
-		if (!this.#bindGroupUpdateScheduled) {
-			this.invalidateLayer();
-		}
+		this.invalidateLayer();
 	}
 
 	/**
@@ -786,9 +1038,14 @@ export class BaseGPURenderer {
 	 *
 	 * `dataOffset` and `size` are in elements of `data` when it is a typed
 	 * array, as for `queue.writeBuffer`. A write of that moment: a later whole
-	 * write of the binding carries its own value for those bytes. False, and
-	 * nothing written, when the binding has no buffer yet: the whole write that
-	 * makes it brings the bytes.
+	 * write of the binding carries its own value for those bytes.
+	 *
+	 * Staged like every write, and applied after the whole writes of the same
+	 * flush, so it survives one staged beside it. `data` is kept by reference
+	 * until then: a caller that reuses one array for a place writes its latest
+	 * value, which is what the latest call for that place means anyway. False,
+	 * and nothing kept, when the binding has no buffer and no whole write of it
+	 * is waiting: the whole write that makes it will bring the bytes.
 	 */
 	writeBufferAt(
 		binding: number,
@@ -797,15 +1054,23 @@ export class BaseGPURenderer {
 		dataOffset = 0,
 		size?: number
 	): boolean {
-		const buffer = this.#ownedResources.buffers.get(binding);
-		if (!this.#device || !buffer) return false;
-		this.#device.queue.writeBuffer(
-			buffer,
-			offset,
-			data as ArrayBufferView<ArrayBuffer>,
-			dataOffset,
-			size
-		);
+		if (!this.#device) return false;
+		if (!this.#ownedResources.buffers.has(binding) && !this.#wholeWriteStaged(binding))
+			return false;
+		// One record per place, found by a number: nothing allocated per call
+		// for a writer that writes every frame (a rung's radius).
+		const key = binding * RANGE_OFFSETS + offset;
+		let range = this.#ranges.get(key);
+		if (!range) {
+			range = { live: false, binding, offset, data: null, dataOffset: 0, size: undefined };
+			this.#ranges.set(key, range);
+		}
+		if (!range.live) this.#rangeCount++;
+		range.live = true;
+		range.data = data;
+		range.dataOffset = dataOffset;
+		range.size = size;
+		this.#requestFlush();
 		return true;
 	}
 
@@ -816,6 +1081,11 @@ export class BaseGPURenderer {
 	 */
 	writeVertexBuffer(slot: number, data: AllowSharedBufferSource): void {
 		if (!this.#device || !data) return;
+		if (this.#stage(OP_VERTEX, slot, data)) return;
+		this.#applyVertex(slot, data);
+	}
+
+	#applyVertex(slot: number, data: AllowSharedBufferSource): void {
 		this.#beginWrite();
 		if (this.#hold) {
 			this.#hold.vertex.set(slot, data);
@@ -834,7 +1104,7 @@ export class BaseGPURenderer {
 		const requiredSize = data.byteLength;
 
 		if (!buffer || buffer.size < requiredSize) {
-			if (buffer) buffer.destroy();
+			if (buffer) this.#gpuCoordinator.retire(buffer);
 
 			const MEMORY_BLOCK_SIZE = 256;
 			const desiredSize = Math.ceil(requiredSize * 1.5);
@@ -891,7 +1161,9 @@ export class BaseGPURenderer {
 	setExternalBinding(binding: number, get: () => GPUBuffer | undefined): void {
 		this.#external = this.#external.filter((e) => e.binding !== binding);
 		this.#external.push({ binding, get, bound: null });
-		this.#scheduleBindGroupUpdate();
+		// Rebuilt in the frame, as after any write that replaces a buffer.
+		this.#bindGroupStale = true;
+		this.#requestFlush();
 	}
 
 	/**
@@ -933,8 +1205,7 @@ export class BaseGPURenderer {
 		const needed = Math.max(1, count) * placement.recordStride;
 		if (this.#record && this.#record.size >= needed) return;
 		const size = Math.ceil((needed * 1.5) / 256) * 256;
-		// WebGPU keeps a buffer alive for work already submitted.
-		this.#record?.destroy();
+		if (this.#record) this.#gpuCoordinator.retire(this.#record);
 		this.#record = this.#device.createBuffer({
 			size,
 			usage: GPUBufferUsage.STORAGE,
@@ -1083,6 +1354,14 @@ export class BaseGPURenderer {
 	 * nothing committed to map from.
 	 */
 	setBinning(source: RebinSource | null, options: BinningOptions): void {
+		// Staged with the writes around it, in their order: it ends a hold and
+		// drops seams, which reach the GPU. Before the device there is nothing
+		// to reach, and nothing else is staged either.
+		if (this.#device && this.#stage(OP_BINNING, 0, source, options)) return;
+		this.#applyBinning(source, options);
+	}
+
+	#applyBinning(source: RebinSource | null, options: BinningOptions): void {
 		const b = this.#binning;
 		const { geometry, edges = null, seams = null, seamFade = null, curve = null } = options;
 		if (
@@ -1264,15 +1543,17 @@ export class BaseGPURenderer {
 			// A cut's first morphed write: the rows become the pieces.
 			hold.cut = null;
 			if (morphed.write(cut.rowIds, channels, land, cut.fromHeld, hold.map, lead)) {
-				this.#scheduleBindGroupUpdate();
+				this.#bindGroupStale = true;
 			}
 		} else {
 			morphed.write(bandIds, channels, land, null, hold.map, lead);
 		}
 		// Landing changes buffers the frame's draws bind, so not from inside the
-		// encode that notices it: right after it.
+		// encode that notices it: staged, for the next frame's flush.
 		const generation = hold.generation;
-		morphed.whenLanding(() => queueMicrotask(() => this.#landed(generation)));
+		morphed.whenLanding(() => {
+			if (!this.#stage(OP_LANDED, generation)) this.#landed(generation);
+		});
 		this.invalidateLayer();
 		return true;
 	}
@@ -1299,7 +1580,7 @@ export class BaseGPURenderer {
 		}
 		const morph = hold.morph;
 		this.#endHoldNow();
-		if (morph) this.writeMorphed(...morph);
+		if (morph) this.#applyMorphed(morph[0], morph[1], morph[2], morph[3], morph[4] ?? NO_SCALED);
 	}
 
 	/**
@@ -1335,10 +1616,13 @@ export class BaseGPURenderer {
 		this.#morphed?.whenLanding(null);
 		this.#stopFade();
 		this.#dropSeams();
-		for (const [binding, data] of hold.attributes) this.writeAttribute(binding, data);
-		for (const [slot, data] of hold.vertex) this.writeVertexBuffer(slot, data);
-		for (const [binding, data] of hold.uniforms) this.writeUniform(binding, data);
-		if (hold.count !== null) this.updateInstanceCount(hold.count);
+		// The applies, not the public methods: this runs inside a flush (or a
+		// landing a flush replays), and what a hold kept must not be staged
+		// again behind the result that ended it.
+		for (const [binding, data] of hold.attributes) this.#applyAttribute(binding, data);
+		for (const [slot, data] of hold.vertex) this.#applyVertex(slot, data);
+		for (const [binding, data] of hold.uniforms) this.#applyUniform(binding, data);
+		if (hold.count !== null) this.#applyCount(hold.count);
 	}
 
 	/** Seams for the rows about to be drawn, or none (null). */
@@ -1355,16 +1639,16 @@ export class BaseGPURenderer {
 
 	/**
 	 * Seams go with the layout they were written for: the renderer draws
-	 * without them (no buffer in the slot) from the next frame. Destroyed now:
-	 * a frame that drew with them has been submitted, and WebGPU keeps a
-	 * buffer alive for work already submitted.
+	 * without them (no buffer in the slot) from the next frame. Retired: a
+	 * kernel's bind group of this frame may still hold the buffer.
 	 */
 	#dropSeams(): void {
 		if (!this.#seamsWritten) return;
 		this.#seamsWritten = false;
 		const slot = this.#binning?.seams;
 		if (slot == null) return;
-		this.#vertexBuffers.get(slot)?.destroy();
+		const buffer = this.#vertexBuffers.get(slot);
+		if (buffer) this.#gpuCoordinator.retire(buffer);
 		this.#vertexBuffers.delete(slot);
 		this.invalidateLayer();
 	}
@@ -1380,7 +1664,7 @@ export class BaseGPURenderer {
 			if (direction === 'close') {
 				this.#fadeDir = 'close';
 				const generation = ++this.#fadeGeneration;
-				queueMicrotask(() => this.#onFadeRest(generation));
+				this.#stageFadeRest(generation);
 			}
 			return;
 		}
@@ -1394,13 +1678,21 @@ export class BaseGPURenderer {
 			onFrame: this.#onFadeFrame,
 			// The fade it ends, by generation: a stop settles the clock too, and
 			// a newer fade may have started by the time the microtask runs.
-			onRest: () => {
-				const generation = this.#fadeGeneration;
-				queueMicrotask(() => this.#onFadeRest(generation));
-			}
+			onRest: () => this.#stageFadeRest(this.#fadeGeneration)
 		});
 		this.#fadeGeneration++;
 		this.#fadeClock.restart();
+	}
+
+	/**
+	 * A fade's rest (#onFadeRest) reaches the GPU (seams dropped, a swap): it
+	 * waits for a flush. Asked for from inside one (a landing with no fade to
+	 * run), it goes to the end of that flush's list: after the calls still to
+	 * come, as the microtask it used to be came after the code that asked.
+	 */
+	#stageFadeRest(generation: number): void {
+		if (this.#flushing) this.#push(OP_FADE_REST, generation, null, null, null, null, null);
+		else this.#stage(OP_FADE_REST, generation);
 	}
 
 	/** Each frame of a fade: its value, from the clock. A field: no allocation per frame. */
@@ -1462,18 +1754,6 @@ export class BaseGPURenderer {
 
 	// ===== INTERNAL HELPERS =====
 
-	#scheduleBindGroupUpdate(): void {
-		if (this.#bindGroupUpdateScheduled) return;
-		this.#bindGroupUpdateScheduled = true;
-
-		queueMicrotask(() => {
-			this.#rebuildBindGroup();
-			this.#bindGroupUpdateScheduled = false;
-			// Invalidate layer to ensure a redraw happens with new bindings
-			this.invalidateLayer();
-		});
-	}
-
 	#rebuildBindGroup(): void {
 		if (!this.#device || !this.#perDataLayout || !this.#dataBindingConfig) return;
 
@@ -1512,6 +1792,13 @@ export class BaseGPURenderer {
 	}
 
 	updateInstanceCount(count: number): void {
+		// Before the device nothing is staged (the writes return): the count
+		// alone is kept, as it was.
+		if (this.#device && this.#stage(OP_COUNT, count)) return;
+		this.#applyCount(count);
+	}
+
+	#applyCount(count: number): void {
 		this.#beginWrite();
 		if (this.#hold) {
 			this.#hold.count = count;
@@ -1578,6 +1865,10 @@ export class BaseGPURenderer {
 
 	invalidateLayer(): void {
 		if (!this.#gpuCoordinator) return;
+		// A flush runs in a frame that draws this renderer: asking for another
+		// would draw one frame too many per data update. The coordinator asks
+		// for those of its charts that are not in this frame (a facet's cells).
+		if (this.#flushing) return;
 
 		if (this.#facetChartIds.length > 0) {
 			for (const chartId of this.#facetChartIds) {
@@ -1591,6 +1882,11 @@ export class BaseGPURenderer {
 	destroy(): void {
 		this.#isDestroyed = true;
 		this.#initGeneration++;
+		this.#clearStaged();
+		if (this.#flushRequested) {
+			this.#flushRequested = false;
+			this.#gpuCoordinator?.unstageWrites(this);
+		}
 
 		this.#hold = null;
 		this.#fadeClock?.stop();
