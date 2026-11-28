@@ -1,0 +1,1097 @@
+import { CURVE_CONFIGS, getCurveResolution, getCurveWGSL } from './CurveShaderLib';
+import { NAN_WGSL } from './NanShaderLib';
+import type { FoldScaleKind } from './ScaleNormalize';
+import type { CurveType } from '$lib/types';
+
+/**
+ * The two kernels that start a path's transition: a line's or an area's drawn
+ * SHAPE travels from what was on screen to the new result, whatever happened
+ * to its rows (a rebin, a moved window, a filter on a raw line).
+ *
+ *   EXTRACT  one side's rows  →  a polyline per slot, as drawn
+ *   MERGE    two polylines    →  samples at every vertex of either, each with
+ *                                where it starts (`from`) and where it ends (`to`)
+ *
+ * A SLOT is one (facet, series): slot `f · S + s`, `S` the series slots of
+ * the transition (the union of both sides' series; which series a slot is, is
+ * a lookup the caller writes). A side's polyline for slot `k` is vertices
+ * `[k·M, (k+1)·M)`; the merged samples of slot `k` are `[k·2M, (k+1)·2M)`.
+ * A NaN dim ends a slot's vertices. `M`, the stride, is decided on the CPU
+ * (`transitionBudget`): nothing is read back.
+ *
+ * A VERTEX is `vec4f(dim, a, b, colour)`: `a` a line's value or an area's
+ * top, `b` an area's bottom. An area's two edges share their vertices: where
+ * a curve puts a vertex along the dim depends on the four dims around the
+ * segment only, never on the values (CurveShaderLib), so one walk emits both.
+ * A vertex whose `a` is NaN is a GAP: the path breaks there.
+ *
+ * COORDINATES. Dim and values are SCALE-LINEARIZED (`linearize`): they depend
+ * on the scale's kind only, never its domain, so two sides extracted under
+ * different domains stay comparable, and a straight line between two
+ * vertices is straight on screen on every scale kind. A curve is evaluated
+ * in PIXELS, under the side's own scale, as the path shader evaluates it, so
+ * its subdivision (one vertex per 4 px of chord) and the monotone curve's
+ * thresholds mean what they mean when drawn. Merge writes data units again.
+ *
+ * ONE INVOCATION PER SLOT, walking its rows in order, in both kernels: how
+ * many vertices a segment takes depends on its length, so where a vertex
+ * lands depends on every segment before it, and a merge is a two-pointer
+ * walk. The references below are the kernels line for line, in f64.
+ *
+ * Params are a uniform buffer, not immediates: they are fixed per dispatch,
+ * and the kernels run once per transition.
+ */
+
+/** A slot's vertices never pass this, whatever the curve. */
+export const TRANSITION_SLOT_MAX = 4096;
+/** Nor a transition's vertices over all its slots: a facet grid of hundreds stays small. */
+export const TRANSITION_TOTAL_MAX = 262_144;
+
+/** Floats per extracted vertex: dim, a, b, colour. */
+export const VERTEX_FLOATS = 4;
+
+/** The curves the kernels evaluate: CurveShaderLib's, by the names it compiles. */
+export type PathCurve = keyof typeof CURVE_CONFIGS & CurveType;
+
+/** Whether a curve's segment reads the points before and after it. */
+function usesNeighbours(curve: CurveType): boolean {
+	return curve === 'catmull-rom' || curve === 'monotone-x' || curve === 'monotone-y';
+}
+
+/**
+ * The stride and the cap on a segment's subdivisions for a transition whose
+ * busiest slot has `points` rows on either side, or null when it cannot be
+ * drawn within the limits and snaps.
+ *
+ * A slot emits at most `segments · cap + 1` vertices. When the curve's own
+ * resolution fits, the cap is that resolution and the polyline is the curve
+ * as drawn; when it does not, every segment is subdivided less. Never
+ * truncated: a transition drawn coarser than its rest states, not a cut one.
+ */
+export function transitionBudget(
+	points: number,
+	slots: number,
+	curve: CurveType
+): { stride: number; segCap: number } | null {
+	if (points < 1 || slots < 1) return null;
+	const resolution = getCurveResolution(curve);
+	const limit = Math.min(TRANSITION_SLOT_MAX, Math.floor(TRANSITION_TOTAL_MAX / slots));
+	if (points + 1 > limit) return null;
+	const stride = Math.min(limit, points * resolution + 1);
+	const segCap = Math.min(resolution, Math.floor((stride - 1) / Math.max(1, points - 1)));
+	return { stride, segCap };
+}
+
+// ===== COORDINATES =====
+
+/**
+ * A value on a scale of `kind`, linearized: where it sits along the scale
+ * before the domain is applied. Ascends with the value on every kind, so a
+ * reversed domain reverses nothing here. `c` is a symlog scale's constant.
+ */
+export function linearize(kind: FoldScaleKind, value: number, c: number): number {
+	switch (kind) {
+		case 'linear':
+			return value;
+		case 'log':
+			return Math.log(Math.max(value, 1e-38));
+		case 'symlog':
+			return Math.sign(value) * Math.log(1 + Math.abs(value) / c);
+	}
+}
+
+/** `linearize`'s inverse. */
+export function delinearize(kind: FoldScaleKind, lin: number, c: number): number {
+	switch (kind) {
+		case 'linear':
+			return lin;
+		case 'log':
+			return Math.exp(lin);
+		case 'symlog':
+			return Math.sign(lin) * c * (Math.exp(Math.abs(lin)) - 1);
+	}
+}
+
+function linearizeExpr(kind: FoldScaleKind, v: string, c: string): string {
+	switch (kind) {
+		case 'linear':
+			return `(${v})`;
+		case 'log':
+			return `log(max(${v}, 1e-38))`;
+		case 'symlog':
+			return `(sign(${v}) * log(1.0 + abs(${v}) / ${c}))`;
+	}
+}
+
+function delinearizeExpr(kind: FoldScaleKind, v: string, c: string): string {
+	switch (kind) {
+		case 'linear':
+			return `(${v})`;
+		case 'log':
+			return `exp(${v})`;
+		case 'symlog':
+			return `(sign(${v}) * ${c} * (exp(abs(${v})) - 1.0))`;
+	}
+}
+
+/**
+ * A scale as a side was drawn under it: its kind, its packed params (`p1` the
+ * linearized domain's start, `p3` one over its length, `p4` a symlog's
+ * constant: ScaleNormalize), and the pixels its range spans (`px0` where the
+ * domain starts, `pxLen` signed).
+ */
+export interface PathScale {
+	kind: FoldScaleKind;
+	p: ArrayLike<number>;
+	px0: number;
+	pxLen: number;
+}
+
+/** A linearized value in pixels under `scale`. */
+function toPx(scale: PathScale, lin: number): number {
+	return scale.px0 + (lin - scale.p[0]) * scale.p[2] * scale.pxLen;
+}
+
+/** `toPx`'s inverse. */
+function fromPx(scale: PathScale, px: number): number {
+	return scale.p[0] + (px - scale.px0) / scale.pxLen / scale.p[2];
+}
+
+// ===== CURVES, IN JS =====
+
+type Point = readonly [number, number];
+
+/** CurveShaderLib's monotoneInterp, transcribed: [independent, dependent]. */
+function monotoneReference(
+	i0: number,
+	d0: number,
+	i1: number,
+	d1: number,
+	i2: number,
+	d2: number,
+	i3: number,
+	d3: number,
+	t: number
+): Point {
+	const h0 = i1 - i0;
+	const h1 = i2 - i1;
+	const h2 = i3 - i2;
+	if (Math.abs(h1) < 0.001) return [i1 + (i2 - i1) * t, d1 + (d2 - d1) * t];
+	const s0 = Math.abs(h0) < 0.001 ? 0 : (d1 - d0) / h0;
+	const s1 = (d2 - d1) / h1;
+	const s2 = Math.abs(h2) < 0.001 ? 0 : (d3 - d2) / h2;
+	const m1 =
+		Math.abs(h0) < 0.001
+			? s1
+			: s0 * s1 <= 0
+				? 0
+				: (3 * (h0 + h1)) / ((h0 + 2 * h1) / s0 + (2 * h0 + h1) / s1);
+	const m2 =
+		Math.abs(h2) < 0.001
+			? s1
+			: s1 * s2 <= 0
+				? 0
+				: (3 * (h1 + h2)) / ((h1 + 2 * h2) / s1 + (2 * h1 + h2) / s2);
+	const t2 = t * t;
+	const t3 = t2 * t;
+	const dep =
+		(2 * t3 - 3 * t2 + 1) * d1 +
+		(t3 - 2 * t2 + t) * (m1 * h1) +
+		(-2 * t3 + 3 * t2) * d2 +
+		(t3 - t2) * (m2 * h1);
+	return [i1 + (i2 - i1) * t, dep];
+}
+
+/** CurveShaderLib's bumpInterp, transcribed: [independent, dependent]. */
+function bumpReference(i1: number, d1: number, i2: number, d2: number, t: number): Point {
+	const mid = (i1 + i2) * 0.5;
+	const u = 1 - t;
+	return [
+		u * u * u * i1 + 3 * u * t * mid + t * t * t * i2,
+		u * u * (1 + 2 * t) * d1 + t * t * (3 - 2 * t) * d2
+	];
+}
+
+/**
+ * CurveShaderLib's `evaluateCurve` for `curve`, in JS: the point at `t` on
+ * the segment from `p1` to `p2`, in whatever space the points are in (the
+ * kernels pass pixels).
+ */
+export function evaluateCurveReference(
+	curve: CurveType,
+	p0: Point,
+	p1: Point,
+	p2: Point,
+	p3: Point,
+	t: number
+): Point {
+	const mix = (a: number, b: number, k: number) => a + (b - a) * k;
+	switch (curve) {
+		case 'step-after':
+			return t < 0.5
+				? [mix(p1[0], p2[0], t * 2), p1[1]]
+				: [p2[0], mix(p1[1], p2[1], (t - 0.5) * 2)];
+		case 'step-before':
+			return t < 0.5
+				? [p1[0], mix(p1[1], p2[1], t * 2)]
+				: [mix(p1[0], p2[0], (t - 0.5) * 2), p2[1]];
+		case 'step': {
+			const midX = mix(p1[0], p2[0], 0.5);
+			const third = 1 / 3;
+			if (t < third) return [mix(p1[0], midX, t * 3), p1[1]];
+			if (t < third * 2) return [midX, mix(p1[1], p2[1], (t - third) * 3)];
+			return [mix(midX, p2[0], (t - third * 2) * 3), p2[1]];
+		}
+		case 'catmull-rom': {
+			const t2 = t * t;
+			const t3 = t2 * t;
+			const at = (i: 0 | 1) => {
+				const a = -0.5 * p0[i] + 1.5 * p1[i] - 1.5 * p2[i] + 0.5 * p3[i];
+				const b = p0[i] - 2.5 * p1[i] + 2 * p2[i] - 0.5 * p3[i];
+				const c = -0.5 * p0[i] + 0.5 * p2[i];
+				return a * t3 + b * t2 + c * t + p1[i];
+			};
+			return [at(0), at(1)];
+		}
+		case 'monotone-x':
+			return monotoneReference(p0[0], p0[1], p1[0], p1[1], p2[0], p2[1], p3[0], p3[1], t);
+		case 'monotone-y': {
+			const r = monotoneReference(p0[1], p0[0], p1[1], p1[0], p2[1], p2[0], p3[1], p3[0], t);
+			return [r[1], r[0]];
+		}
+		case 'bump-x':
+			return bumpReference(p1[0], p1[1], p2[0], p2[1], t);
+		case 'bump-y': {
+			const r = bumpReference(p1[1], p1[0], p2[1], p2[0], t);
+			return [r[1], r[0]];
+		}
+		default:
+			return [mix(p1[0], p2[0], t), mix(p1[1], p2[1], t)];
+	}
+}
+
+// ===== EXTRACT =====
+
+/** How a side's rows are laid out (row-layout.ts): runs, or a padded grid's bins and series per facet. */
+export type ExtractLayout = { kind: 'runs' } | { kind: 'grid'; bins: number; series: number };
+
+/** What both extract's WGSL and its reference are built from. */
+export interface ExtractVariant {
+	curve: CurveType;
+	/** The path runs along y: its points are (value, dim). */
+	swap: boolean;
+	dimKind: FoldScaleKind;
+	valueKind: FoldScaleKind;
+	layout: ExtractLayout['kind'];
+	/** Two edges (`a` the top, `b` the bottom), or a line's one. */
+	area: boolean;
+	colour: boolean;
+	faceted: boolean;
+}
+
+/** One side's rows, as its renderer has them. */
+export interface ExtractSide {
+	count: number;
+	layout: ExtractLayout;
+	dim: ArrayLike<number>;
+	a: ArrayLike<number>;
+	b?: ArrayLike<number>;
+	series: ArrayLike<number>;
+	colour?: ArrayLike<number>;
+	facet?: ArrayLike<number>;
+	/** The scales this side was drawn under. */
+	dimScale: PathScale;
+	valueScale: PathScale;
+}
+
+/** A transition's slots and budget: the same for both sides and for merge. */
+export interface TransitionShape {
+	/** The series id of each series slot (slot 0 the NULL series, -1). */
+	slotSeries: ArrayLike<number>;
+	facets: number;
+	stride: number;
+	segCap: number;
+}
+
+export const EXTRACT_BINDINGS = {
+	PARAMS: 0,
+	OUT: 1,
+	SLOT_SERIES: 2,
+	DIM: 3,
+	A: 4,
+	SERIES: 5,
+	B: 6,
+	COLOUR: 7,
+	FACET: 8
+} as const;
+
+/** Bytes of extract's params uniform. */
+export const EXTRACT_PARAMS_BYTES = 80;
+
+const NONE = 0xffffffff;
+
+export function extractShader(v: ExtractVariant): string {
+	const B = EXTRACT_BINDINGS;
+	const resolution = getCurveResolution(v.curve);
+	const point = v.swap ? 'vec2<f32>(value, dim)' : 'vec2<f32>(dim, value)';
+	const dimOf = v.swap ? 'q.y' : 'q.x';
+	const valueOf = v.swap ? 'q.x' : 'q.y';
+	return /* wgsl */ `
+${NAN_WGSL}
+${getCurveWGSL(v.curve)}
+
+struct ScaleParam {
+  p1: f32,
+  p2: f32,
+  p3: f32,
+  p4: f32,
+};
+
+struct Params {
+  pointCount: u32,
+  seriesSlots: u32,
+  facets: u32,
+  stride: u32,
+  gridBins: u32,
+  gridSeries: u32,
+  segCap: u32,
+  _pad: u32,
+  dimScale: ScaleParam,
+  valueScale: ScaleParam,
+  // Where each scale's domain starts, in pixels, and its signed length.
+  dimPx: vec2<f32>,
+  valuePx: vec2<f32>,
+};
+
+@group(0) @binding(${B.PARAMS}) var<uniform> params: Params;
+@group(0) @binding(${B.OUT}) var<storage, read_write> vertices: array<vec4<f32>>;
+@group(0) @binding(${B.SLOT_SERIES}) var<storage, read> slotSeries: array<f32>;
+@group(0) @binding(${B.DIM}) var<storage, read> dimValues: array<f32>;
+@group(0) @binding(${B.A}) var<storage, read> aValues: array<f32>;
+@group(0) @binding(${B.SERIES}) var<storage, read> seriesValues: array<f32>;
+${v.area ? `@group(0) @binding(${B.B}) var<storage, read> bValues: array<f32>;` : ''}
+${v.colour ? `@group(0) @binding(${B.COLOUR}) var<storage, read> colourValues: array<f32>;` : ''}
+${v.faceted ? `@group(0) @binding(${B.FACET}) var<storage, read> facetValues: array<f32>;` : ''}
+
+const NONE: u32 = 0xffffffffu;
+const USES_NEIGHBOURS: bool = ${usesNeighbours(v.curve)};
+
+/** A row as a vertex: linearized dim and values, its colour, whether it can be drawn. */
+struct Row {
+  u: f32,
+  a: f32,
+  b: f32,
+  c: f32,
+  valid: bool,
+};
+
+fn readRow(r: u32) -> Row {
+  var row: Row;
+  let dim = dimValues[r];
+  let a = aValues[r];
+  ${v.area ? 'let b = bValues[r];' : 'let b = 0.0;'}
+  row.valid = !(isNaN(dim) || isNaN(a) || isNaN(b));
+  row.u = ${linearizeExpr(v.dimKind, 'dim', 'params.dimScale.p4')};
+  row.a = ${linearizeExpr(v.valueKind, 'a', 'params.valueScale.p4')};
+  row.b = ${v.area ? linearizeExpr(v.valueKind, 'b', 'params.valueScale.p4') : '0.0'};
+  row.c = ${v.colour ? 'colourValues[r]' : '0.0'};
+  return row;
+}
+
+fn dimPx(u: f32) -> f32 {
+  return params.dimPx.x + (u - params.dimScale.p1) * params.dimScale.p3 * params.dimPx.y;
+}
+fn valuePx(lin: f32) -> f32 {
+  return params.valuePx.x + (lin - params.valueScale.p1) * params.valueScale.p3 * params.valuePx.y;
+}
+fn dimFromPx(px: f32) -> f32 {
+  return params.dimScale.p1 + (px - params.dimPx.x) / params.dimPx.y / params.dimScale.p3;
+}
+fn valueFromPx(px: f32) -> f32 {
+  return params.valueScale.p1 + (px - params.valuePx.x) / params.valuePx.y / params.valueScale.p3;
+}
+fn pointPx(u: f32, lin: f32) -> vec2<f32> {
+  let dim = dimPx(u);
+  let value = valuePx(lin);
+  return ${point};
+}
+
+fn inSlot(r: u32, facet: u32, seriesId: f32) -> bool {
+  ${v.faceted ? 'let f = facetValues[r];\n  if (isNaN(f) || f < 0.0 || u32(f) != facet) { return false; }' : ''}
+  return seriesValues[r] == seriesId;
+}
+
+/** The slot's first row, or NONE when this side has no row of it. */
+fn firstRow(facet: u32, seriesId: f32) -> u32 {
+  ${
+		v.layout === 'grid'
+			? `// A grid: row (f·B + b)·S + s. Which s the series is, is read at bin 0.
+  let base = facet * params.gridBins * params.gridSeries;
+  for (var s = 0u; s < params.gridSeries; s++) {
+    let r = base + s;
+    if (r < params.pointCount && seriesValues[r] == seriesId) { return r; }
+  }
+  return NONE;`
+			: `// Runs: found by looking, whatever order the series and facets are in.
+  for (var r = 0u; r < params.pointCount; r++) {
+    if (inSlot(r, facet, seriesId)) { return r; }
+  }
+  return NONE;`
+	}
+}
+
+/** The slot's row after \`r\`, or NONE at its end. */
+fn nextRow(r: u32, facet: u32, seriesId: f32) -> u32 {
+  ${
+		v.layout === 'grid'
+			? `let bin = (r / params.gridSeries) % params.gridBins;
+  let next = r + params.gridSeries;
+  if (bin + 1u >= params.gridBins || next >= params.pointCount) { return NONE; }
+  return next;`
+			: `for (var n = r + 1u; n < params.pointCount; n++) {
+    if (inSlot(n, facet, seriesId)) { return n; }
+  }
+  return NONE;`
+	}
+}
+
+@compute @workgroup_size(1)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let slot = gid.x;
+  if (slot >= params.seriesSlots * params.facets) {
+    return;
+  }
+  let facet = slot / params.seriesSlots;
+  let seriesId = slotSeries[slot % params.seriesSlots];
+  let start = slot * params.stride;
+  let end = start + params.stride;
+  var w = start;
+  // The dim of the vertex before: a vertex never goes back along the dim.
+  var prevU = -3.0e38;
+  // True at the start: a gap before the slot's first point is not a vertex.
+  var lastWasGap = true;
+
+  var r1 = firstRow(facet, seriesId);
+  if (r1 != NONE) {
+    var r0 = r1;
+    var r2 = nextRow(r1, facet, seriesId);
+    loop {
+      if (r2 == NONE) { break; }
+      let r3 = nextRow(r2, facet, seriesId);
+      var after = r3;
+      if (after == NONE) { after = r2; }
+
+      let p1 = readRow(r1);
+      let p2 = readRow(r2);
+      var whole = p1.valid && p2.valid;
+      if (whole && USES_NEIGHBOURS) {
+        // A curve through a neighbour that is a gap is not drawn.
+        whole = readRow(r0).valid && readRow(after).valid;
+      }
+
+      if (!p1.valid) {
+        if (!lastWasGap && w < end) {
+          vertices[w] = vec4<f32>(prevU, bitcast<f32>(NAN_BITS), bitcast<f32>(NAN_BITS), p1.c);
+          w++;
+          lastWasGap = true;
+        }
+      } else if (!whole) {
+        // The point, then the break after it.
+        let u = max(p1.u, prevU);
+        if (w < end) { vertices[w] = vec4<f32>(u, p1.a, p1.b, p1.c); w++; }
+        if (w < end) {
+          vertices[w] = vec4<f32>(u, bitcast<f32>(NAN_BITS), bitcast<f32>(NAN_BITS), p1.c);
+          w++;
+        }
+        prevU = u;
+        lastWasGap = true;
+      } else {
+        let p0 = readRow(r0);
+        let p3 = readRow(after);
+        let a0 = pointPx(p0.u, p0.a);
+        let a1 = pointPx(p1.u, p1.a);
+        let a2 = pointPx(p2.u, p2.a);
+        let a3 = pointPx(p3.u, p3.a);
+        ${
+					v.area
+						? `let b0 = pointPx(p0.u, p0.b);
+        let b1 = pointPx(p1.u, p1.b);
+        let b2 = pointPx(p2.u, p2.b);
+        let b3 = pointPx(p3.u, p3.b);`
+						: ''
+				}
+        // One vertex per 4 px of chord, as the path shader subdivides; an
+        // area by the longer of its edges, so both share their steps.
+        var n = ${resolution}u;
+        ${
+					resolution > 3
+						? `var chord = length(a2 - a1);
+        ${v.area ? 'chord = max(chord, length(b2 - b1));' : ''}
+        n = clamp(u32(ceil(chord / 4.0)), 1u, ${resolution}u);`
+						: ''
+				}
+        n = min(n, params.segCap);
+        for (var j = 0u; j < n; j++) {
+          var u = p1.u;
+          var a = p1.a;
+          var b = p1.b;
+          if (j > 0u) {
+            let t = f32(j) / f32(n);
+            var q = evaluateCurve(a0, a1, a2, a3, t);
+            u = dimFromPx(${dimOf});
+            a = valueFromPx(${valueOf});
+            ${
+							v.area
+								? `q = evaluateCurve(b0, b1, b2, b3, t);
+            b = valueFromPx(${valueOf});`
+								: ''
+						}
+          }
+          u = max(u, prevU);
+          if (w < end) { vertices[w] = vec4<f32>(u, a, b, p1.c); w++; }
+          prevU = u;
+        }
+        lastWasGap = false;
+      }
+
+      r0 = r1;
+      r1 = r2;
+      r2 = r3;
+    }
+
+    // The last point of the slot.
+    let last = readRow(r1);
+    if (last.valid) {
+      let u = max(last.u, prevU);
+      if (w < end) { vertices[w] = vec4<f32>(u, last.a, last.b, last.c); w++; }
+    } else if (!lastWasGap && w < end) {
+      vertices[w] = vec4<f32>(prevU, bitcast<f32>(NAN_BITS), bitcast<f32>(NAN_BITS), last.c);
+      w++;
+    }
+  }
+
+  // The tail: a NaN dim ends the slot.
+  for (; w < end; w++) {
+    vertices[w] = vec4<f32>(bitcast<f32>(NAN_BITS), bitcast<f32>(NAN_BITS), bitcast<f32>(NAN_BITS), 0.0);
+  }
+}
+`;
+}
+
+/**
+ * Extract in JS, as the kernel does it: `side`'s rows as a polyline per slot,
+ * `VERTEX_FLOATS` floats a vertex, `shape.stride` vertices a slot.
+ */
+export function extractReference(
+	variant: Pick<ExtractVariant, 'curve' | 'swap' | 'area'>,
+	side: ExtractSide,
+	shape: TransitionShape,
+	out?: Float32Array
+): Float32Array {
+	const { curve, swap, area } = variant;
+	const seriesSlots = shape.slotSeries.length;
+	const slots = seriesSlots * shape.facets;
+	const stride = shape.stride;
+	const vertices = out ?? new Float32Array(slots * stride * VERTEX_FLOATS);
+	const resolution = getCurveResolution(curve);
+	const neighbours = usesNeighbours(curve);
+	const { dimScale, valueScale, layout } = side;
+	const grid = layout.kind === 'grid' ? layout : null;
+
+	const readRow = (r: number) => {
+		const dim = side.dim[r];
+		const a = side.a[r];
+		const b = area ? side.b![r] : 0;
+		return {
+			valid: !(Number.isNaN(dim) || Number.isNaN(a) || Number.isNaN(b)),
+			u: linearize(dimScale.kind, dim, dimScale.p[3]),
+			a: linearize(valueScale.kind, a, valueScale.p[3]),
+			b: area ? linearize(valueScale.kind, b, valueScale.p[3]) : 0,
+			c: side.colour ? side.colour[r] : 0
+		};
+	};
+	const pointPx = (u: number, lin: number): Point => {
+		const dim = toPx(dimScale, u);
+		const value = toPx(valueScale, lin);
+		return swap ? [value, dim] : [dim, value];
+	};
+	const dimOf = (q: Point) => fromPx(dimScale, swap ? q[1] : q[0]);
+	const valueOf = (q: Point) => fromPx(valueScale, swap ? q[0] : q[1]);
+
+	for (let slot = 0; slot < slots; slot++) {
+		const facet = Math.floor(slot / seriesSlots);
+		const seriesId = shape.slotSeries[slot % seriesSlots];
+		const inSlot = (r: number) => {
+			if (side.facet) {
+				const f = side.facet[r];
+				if (Number.isNaN(f) || f < 0 || Math.trunc(f) !== facet) return false;
+			}
+			return side.series[r] === seriesId;
+		};
+		const firstRow = (): number => {
+			if (grid) {
+				const base = facet * grid.bins * grid.series;
+				for (let s = 0; s < grid.series; s++) {
+					const r = base + s;
+					if (r < side.count && side.series[r] === seriesId) return r;
+				}
+				return NONE;
+			}
+			for (let r = 0; r < side.count; r++) if (inSlot(r)) return r;
+			return NONE;
+		};
+		const nextRow = (r: number): number => {
+			if (grid) {
+				const bin = Math.floor(r / grid.series) % grid.bins;
+				const next = r + grid.series;
+				return bin + 1 >= grid.bins || next >= side.count ? NONE : next;
+			}
+			for (let n = r + 1; n < side.count; n++) if (inSlot(n)) return n;
+			return NONE;
+		};
+
+		const start = slot * stride;
+		const end = start + stride;
+		let w = start;
+		let prevU = -3.0e38;
+		// True at the start: a gap before the slot's first point is not a vertex.
+		let lastWasGap = true;
+		const emit = (u: number, a: number, b: number, c: number) => {
+			if (w >= end) return;
+			vertices.set([u, a, b, c], w * VERTEX_FLOATS);
+			w++;
+		};
+
+		let r1 = firstRow();
+		if (r1 !== NONE) {
+			let r0 = r1;
+			let r2 = nextRow(r1);
+			while (r2 !== NONE) {
+				const r3 = nextRow(r2);
+				const after = r3 === NONE ? r2 : r3;
+				const p1 = readRow(r1);
+				const p2 = readRow(r2);
+				let whole = p1.valid && p2.valid;
+				if (whole && neighbours) whole = readRow(r0).valid && readRow(after).valid;
+
+				if (!p1.valid) {
+					if (!lastWasGap) {
+						emit(prevU, NaN, NaN, p1.c);
+						lastWasGap = true;
+					}
+				} else if (!whole) {
+					const u = Math.max(p1.u, prevU);
+					emit(u, p1.a, p1.b, p1.c);
+					emit(u, NaN, NaN, p1.c);
+					prevU = u;
+					lastWasGap = true;
+				} else {
+					const p0 = readRow(r0);
+					const p3 = readRow(after);
+					const a = [p0, p1, p2, p3].map((p) => pointPx(p.u, p.a));
+					const b = area ? [p0, p1, p2, p3].map((p) => pointPx(p.u, p.b)) : null;
+					let n = resolution;
+					if (resolution > 3) {
+						let chord = Math.hypot(a[2][0] - a[1][0], a[2][1] - a[1][1]);
+						if (b) chord = Math.max(chord, Math.hypot(b[2][0] - b[1][0], b[2][1] - b[1][1]));
+						n = Math.min(Math.max(Math.ceil(chord / 4), 1), resolution);
+					}
+					n = Math.min(n, shape.segCap);
+					for (let j = 0; j < n; j++) {
+						let u = p1.u;
+						let va = p1.a;
+						let vb = p1.b;
+						if (j > 0) {
+							const t = j / n;
+							const q = evaluateCurveReference(curve, a[0], a[1], a[2], a[3], t);
+							u = dimOf(q);
+							va = valueOf(q);
+							if (b) vb = valueOf(evaluateCurveReference(curve, b[0], b[1], b[2], b[3], t));
+						}
+						u = Math.max(u, prevU);
+						emit(u, va, vb, p1.c);
+						prevU = u;
+					}
+					lastWasGap = false;
+				}
+				r0 = r1;
+				r1 = r2;
+				r2 = r3;
+			}
+			const last = readRow(r1);
+			if (last.valid) emit(Math.max(last.u, prevU), last.a, last.b, last.c);
+			else if (!lastWasGap) emit(prevU, NaN, NaN, last.c);
+		}
+		for (; w < end; w++) vertices.set([NaN, NaN, NaN, 0], w * VERTEX_FLOATS);
+	}
+	return vertices;
+}
+
+// ===== MERGE =====
+
+/** What merge's WGSL is built from. */
+export interface MergeVariant {
+	dimKind: FoldScaleKind;
+	valueKind: FoldScaleKind;
+	area: boolean;
+}
+
+export const MERGE_BINDINGS = {
+	PARAMS: 0,
+	OLD: 1,
+	NEW: 2,
+	DIM: 3,
+	FROM_A: 4,
+	TO_A: 5,
+	COLOUR: 6,
+	FROM_B: 7,
+	TO_B: 8
+} as const;
+
+/** Bytes of merge's params uniform. */
+export const MERGE_PARAMS_BYTES = 16;
+
+/** Merge's columns: `2 · stride` samples a slot, in data units. */
+export interface MergedSamples {
+	dim: Float32Array;
+	fromA: Float32Array;
+	toA: Float32Array;
+	/** An area's bottom edge; absent for a line. */
+	fromB?: Float32Array;
+	toB?: Float32Array;
+	colour: Float32Array;
+}
+
+// What a side has at a sample's dim.
+const VALID = 0;
+/** A gap: inside the side's extent, between or at vertices the path breaks at. */
+const GAP = 1;
+/** Nothing: before the side's first vertex, past its last, or a slot it lacks. */
+const OUTSIDE = 2;
+
+export function mergeShader(v: MergeVariant): string {
+	const B = MERGE_BINDINGS;
+	const delinDim = delinearizeExpr(v.dimKind, 'u', 'params.dimC');
+	const delinValue = delinearizeExpr(v.valueKind, 'lin', 'params.valueC');
+	return /* wgsl */ `
+${NAN_WGSL}
+
+struct Params {
+  slots: u32,
+  stride: u32,
+  // The symlog constants of the dim's and the value's scale.
+  dimC: f32,
+  valueC: f32,
+};
+
+@group(0) @binding(${B.PARAMS}) var<uniform> params: Params;
+@group(0) @binding(${B.OLD}) var<storage, read> oldVertices: array<vec4<f32>>;
+@group(0) @binding(${B.NEW}) var<storage, read> newVertices: array<vec4<f32>>;
+@group(0) @binding(${B.DIM}) var<storage, read_write> sampleDim: array<f32>;
+@group(0) @binding(${B.FROM_A}) var<storage, read_write> fromA: array<f32>;
+@group(0) @binding(${B.TO_A}) var<storage, read_write> toA: array<f32>;
+@group(0) @binding(${B.COLOUR}) var<storage, read_write> sampleColour: array<f32>;
+${
+	v.area
+		? `@group(0) @binding(${B.FROM_B}) var<storage, read_write> fromB: array<f32>;
+@group(0) @binding(${B.TO_B}) var<storage, read_write> toB: array<f32>;`
+		: ''
+}
+
+const VALID: u32 = 0u;
+const GAP: u32 = 1u;
+const OUTSIDE: u32 = 2u;
+
+/** What a side has at a dim: its values there, and whether it has any. */
+struct At {
+  a: f32,
+  b: f32,
+  status: u32,
+};
+
+fn nanF() -> f32 {
+  return bitcast<f32>(NAN_BITS);
+}
+
+fn vertexAt(p: vec4<f32>) -> At {
+  var at: At;
+  at.a = p.y;
+  at.b = p.z;
+  at.status = select(VALID, GAP, isNaN(p.y));
+  return at;
+}
+
+fn nothing(status: u32) -> At {
+  var at: At;
+  at.a = nanF();
+  at.b = nanF();
+  at.status = status;
+  return at;
+}
+
+/**
+ * A side at \`u\`, between the vertex before \`q\` and vertex \`q\`: \`q\` is the
+ * side's first vertex past \`u\`, or its count when none is.
+ */
+fn between(before: vec4<f32>, after: vec4<f32>, q: u32, count: u32, u: f32) -> At {
+  if (q == 0u) { return nothing(OUTSIDE); }
+  if (q >= count) {
+    // Past the last vertex, unless exactly on it.
+    if (before.x == u) { return vertexAt(before); }
+    return nothing(OUTSIDE);
+  }
+  if (before.x == u) { return vertexAt(before); }
+  if (isNaN(before.y) || isNaN(after.y)) { return nothing(GAP); }
+  let t = (u - before.x) / (after.x - before.x);
+  var at: At;
+  at.a = mix(before.y, after.y, t);
+  at.b = mix(before.z, after.z, t);
+  at.status = VALID;
+  return at;
+}
+
+fn dimOut(u: f32) -> f32 {
+  return ${delinDim};
+}
+fn valueOut(lin: f32) -> f32 {
+  if (isNaN(lin)) { return nanF(); }
+  return ${delinValue};
+}
+
+/** How many vertices a slot has: up to its first NaN dim. */
+fn countOld(start: u32) -> u32 {
+  for (var n = 0u; n < params.stride; n++) {
+    if (isNaN(oldVertices[start + n].x)) { return n; }
+  }
+  return params.stride;
+}
+fn countNew(start: u32) -> u32 {
+  for (var n = 0u; n < params.stride; n++) {
+    if (isNaN(newVertices[start + n].x)) { return n; }
+  }
+  return params.stride;
+}
+
+@compute @workgroup_size(1)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let slot = gid.x;
+  if (slot >= params.slots) {
+    return;
+  }
+  let at = slot * params.stride;
+  let oldCount = countOld(at);
+  let newCount = countNew(at);
+  var w = slot * params.stride * 2u;
+  let end = w + params.stride * 2u;
+  var i = 0u;
+  var j = 0u;
+
+  loop {
+    if (i >= oldCount && j >= newCount) { break; }
+    var u: f32;
+    // A sample's two ends (the word 'from' is reserved): where it starts, where it lands.
+    var head: At;
+    var tail: At;
+    var colour: f32;
+    var takeOld = j >= newCount;
+    var takeNew = i >= oldCount;
+    if (!takeOld && !takeNew) {
+      let uo = oldVertices[at + i].x;
+      let un = newVertices[at + j].x;
+      takeOld = uo <= un;
+      takeNew = un <= uo;
+    }
+    if (takeOld && takeNew) {
+      // The same dim on both: paired, in order, so of two vertices at one dim
+      // (a step's vertical) the left meets the left.
+      let o = oldVertices[at + i];
+      let n = newVertices[at + j];
+      u = n.x;
+      head = vertexAt(o);
+      tail = vertexAt(n);
+      colour = n.w;
+      i++;
+      j++;
+    } else if (takeOld) {
+      let o = oldVertices[at + i];
+      u = o.x;
+      head = vertexAt(o);
+      var before = o;
+      var after = o;
+      if (j > 0u) { before = newVertices[at + j - 1u]; }
+      if (j < newCount) { after = newVertices[at + j]; }
+      tail = between(before, after, j, newCount, u);
+      // The new side's colour where it has a sample, the old side's where it
+      // has gone.
+      colour = o.w;
+      if (tail.status != OUTSIDE) { colour = before.w; }
+      i++;
+    } else {
+      let n = newVertices[at + j];
+      u = n.x;
+      tail = vertexAt(n);
+      var before = n;
+      var after = n;
+      if (i > 0u) { before = oldVertices[at + i - 1u]; }
+      if (i < oldCount) { after = oldVertices[at + i]; }
+      head = between(before, after, i, oldCount, u);
+      colour = n.w;
+      j++;
+    }
+
+    // Where only one side has anything, a sample starts (or ends) at its own
+    // value: a stretch entering starts in place, a gap closing appears where
+    // it will be, a stretch leaving stays until the landing. A gap OPENING
+    // keeps its NaN end, so it opens at once.
+    if (tail.status == VALID && head.status != VALID) {
+      head.a = tail.a;
+      head.b = tail.b;
+    } else if (tail.status == OUTSIDE) {
+      tail.a = head.a;
+      tail.b = head.b;
+    }
+
+    if (w < end) {
+      sampleDim[w] = dimOut(u);
+      fromA[w] = valueOut(head.a);
+      toA[w] = valueOut(tail.a);
+      ${v.area ? 'fromB[w] = valueOut(head.b);\n      toB[w] = valueOut(tail.b);' : ''}
+      sampleColour[w] = colour;
+      w++;
+    }
+  }
+
+  for (; w < end; w++) {
+    sampleDim[w] = nanF();
+    fromA[w] = nanF();
+    toA[w] = nanF();
+    ${v.area ? 'fromB[w] = nanF();\n    toB[w] = nanF();' : ''}
+    sampleColour[w] = 0.0;
+  }
+}
+`;
+}
+
+/** Merge in JS, as the kernel does it: two sides' vertices into samples, in data units. */
+export function mergeReference(
+	variant: MergeVariant,
+	oldVertices: Float32Array,
+	newVertices: Float32Array,
+	shape: Pick<TransitionShape, 'stride'> & { slots: number },
+	scales: { dimC: number; valueC: number }
+): MergedSamples {
+	const { stride, slots } = shape;
+	const total = slots * stride * 2;
+	const out: MergedSamples = {
+		dim: new Float32Array(total),
+		fromA: new Float32Array(total),
+		toA: new Float32Array(total),
+		colour: new Float32Array(total)
+	};
+	if (variant.area) {
+		out.fromB = new Float32Array(total);
+		out.toB = new Float32Array(total);
+	}
+	type Vertex = { x: number; y: number; z: number; w: number };
+	type At = { a: number; b: number; status: number };
+	const read = (side: Float32Array, k: number): Vertex => ({
+		x: side[k * VERTEX_FLOATS],
+		y: side[k * VERTEX_FLOATS + 1],
+		z: side[k * VERTEX_FLOATS + 2],
+		w: side[k * VERTEX_FLOATS + 3]
+	});
+	const vertexAt = (p: Vertex): At => ({ a: p.y, b: p.z, status: Number.isNaN(p.y) ? GAP : VALID });
+	const nothing = (status: number): At => ({ a: NaN, b: NaN, status });
+	const between = (before: Vertex, after: Vertex, q: number, count: number, u: number): At => {
+		if (q === 0) return nothing(OUTSIDE);
+		if (q >= count) return before.x === u ? vertexAt(before) : nothing(OUTSIDE);
+		if (before.x === u) return vertexAt(before);
+		if (Number.isNaN(before.y) || Number.isNaN(after.y)) return nothing(GAP);
+		const t = (u - before.x) / (after.x - before.x);
+		return {
+			a: before.y + (after.y - before.y) * t,
+			b: before.z + (after.z - before.z) * t,
+			status: VALID
+		};
+	};
+	const count = (side: Float32Array, start: number): number => {
+		for (let n = 0; n < stride; n++) if (Number.isNaN(side[(start + n) * VERTEX_FLOATS])) return n;
+		return stride;
+	};
+	const valueOut = (lin: number) =>
+		Number.isNaN(lin) ? NaN : delinearize(variant.valueKind, lin, scales.valueC);
+
+	for (let slot = 0; slot < slots; slot++) {
+		const at = slot * stride;
+		const oldCount = count(oldVertices, at);
+		const newCount = count(newVertices, at);
+		let w = slot * stride * 2;
+		const end = w + stride * 2;
+		let i = 0;
+		let j = 0;
+		while (i < oldCount || j < newCount) {
+			let u: number;
+			let from: At;
+			let to: At;
+			let colour: number;
+			let takeOld = j >= newCount;
+			let takeNew = i >= oldCount;
+			if (!takeOld && !takeNew) {
+				const uo = oldVertices[(at + i) * VERTEX_FLOATS];
+				const un = newVertices[(at + j) * VERTEX_FLOATS];
+				takeOld = uo <= un;
+				takeNew = un <= uo;
+			}
+			if (takeOld && takeNew) {
+				const o = read(oldVertices, at + i);
+				const n = read(newVertices, at + j);
+				u = n.x;
+				from = vertexAt(o);
+				to = vertexAt(n);
+				colour = n.w;
+				i++;
+				j++;
+			} else if (takeOld) {
+				const o = read(oldVertices, at + i);
+				u = o.x;
+				from = vertexAt(o);
+				const before = j > 0 ? read(newVertices, at + j - 1) : o;
+				const after = j < newCount ? read(newVertices, at + j) : o;
+				to = between(before, after, j, newCount, u);
+				colour = to.status !== OUTSIDE ? before.w : o.w;
+				i++;
+			} else {
+				const n = read(newVertices, at + j);
+				u = n.x;
+				to = vertexAt(n);
+				const before = i > 0 ? read(oldVertices, at + i - 1) : n;
+				const after = i < oldCount ? read(oldVertices, at + i) : n;
+				from = between(before, after, i, oldCount, u);
+				colour = n.w;
+				j++;
+			}
+			if (to.status === VALID && from.status !== VALID) {
+				from = { ...from, a: to.a, b: to.b };
+			} else if (to.status === OUTSIDE) {
+				to = { ...to, a: from.a, b: from.b };
+			}
+			if (w < end) {
+				out.dim[w] = delinearize(variant.dimKind, u, scales.dimC);
+				out.fromA[w] = valueOut(from.a);
+				out.toA[w] = valueOut(to.a);
+				if (out.fromB && out.toB) {
+					out.fromB[w] = valueOut(from.b);
+					out.toB[w] = valueOut(to.b);
+				}
+				out.colour[w] = colour;
+				w++;
+			}
+		}
+		for (; w < end; w++) {
+			out.dim[w] = out.fromA[w] = out.toA[w] = NaN;
+			if (out.fromB && out.toB) out.fromB[w] = out.toB[w] = NaN;
+			out.colour[w] = 0;
+		}
+	}
+	return out;
+}
