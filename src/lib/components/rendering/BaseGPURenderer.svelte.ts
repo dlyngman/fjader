@@ -341,6 +341,22 @@ export class BaseGPURenderer {
 	 */
 	#uniformPatched = new Set<number>();
 
+	// ===== FOLLOWING ANOTHER RENDERER =====
+	//
+	// A renderer that draws from another's buffers (an area's outline from its
+	// fill: `setExternalBinding`) has no rows of its own, but its count and
+	// its uniform describe the layout of the rows it reads. While its source
+	// HOLDS a layout (a merge), those must stay the held layout's: the
+	// follower's commit is kept, and applied when the source's hold ends, in
+	// the same flush. And a source is flushed before its followers, so that
+	// in the frame a hold begins the follower finds it begun.
+
+	/** The renderer whose buffers this one draws from, or null. */
+	#source: BaseGPURenderer | null = null;
+	#followers = new Set<BaseGPURenderer>();
+	/** The commit kept while the source holds: the latest. */
+	#keptCommit: RendererCommit | null = null;
+
 	// State management
 	#resourcesCreated = $state(false);
 	#instanceCount = $state(0);
@@ -763,6 +779,9 @@ export class BaseGPURenderer {
 	 * coordinator in a frame, before anything reads this renderer's buffers.
 	 */
 	flush(): void {
+		// The source first: whether it holds is decided in its flush.
+		const source = this.#source;
+		if (source && source.#flushRequested) source.flush();
 		this.#flushRequested = false;
 		if (this.#isDestroyed || !this.#device) {
 			this.#clearStaged();
@@ -907,7 +926,47 @@ export class BaseGPURenderer {
 		this.#stage(OP_COMMIT, 0, commit);
 	}
 
+	/**
+	 * Draw from `source`'s buffers from now on, or from none (null): this
+	 * renderer's commits then wait out the source's holds. The bindings
+	 * themselves are set with `setExternalBinding`.
+	 */
+	follow(source: BaseGPURenderer | null): void {
+		if (this.#source === source) return;
+		if (this.#source) this.#source.#followers.delete(this);
+		this.#source = source;
+		if (source) source.#followers.add(this);
+		// Nothing to wait for any more: what was kept goes with the next frame.
+		const kept = this.#keptCommit;
+		if (kept && !source?.holding) {
+			this.#keptCommit = null;
+			this.commit(kept);
+		}
+	}
+
+	/** Whether a merge holds the layout drawn (see REBINS). */
+	get holding(): boolean {
+		return this.#hold !== null;
+	}
+
+	/** The source's hold has ended: what was kept during it is applied, in its flush. */
+	#applyKept(): void {
+		const kept = this.#keptCommit;
+		if (!kept || this.#isDestroyed) return;
+		this.#keptCommit = null;
+		this.#applyCommit(kept);
+		if (!this.#flushing && this.#bindGroupStale) {
+			this.#bindGroupStale = false;
+			this.#rebuildBindGroup();
+		}
+	}
+
 	#applyCommit(commit: RendererCommit): void {
+		if (this.#source?.holding) {
+			this.#keptCommit = commit;
+			return;
+		}
+		this.#keptCommit = null;
 		this.#commits = true;
 		if (commit.binning) this.#applyBinning(commit.binning.source, commit.binning.options);
 		// The rebin decision, once for the commit. During a hold nothing below
@@ -1807,6 +1866,7 @@ export class BaseGPURenderer {
 		for (const [slot, data] of hold.vertex) this.#applyVertex(slot, data);
 		for (const [binding, data] of hold.uniforms) this.#applyUniform(binding, data);
 		if (hold.count !== null) this.#applyCount(hold.count);
+		for (const follower of this.#followers) follower.#applyKept();
 	}
 
 	/** Seams for the rows about to be drawn, or none (null). */
@@ -2080,6 +2140,10 @@ export class BaseGPURenderer {
 		this.#morphOnGpu = null;
 		this.#uniformOnGpu.clear();
 		this.#uniformPatched.clear();
+		this.#keptCommit = null;
+		if (this.#source) this.#source.#followers.delete(this);
+		this.#source = null;
+		for (const follower of [...this.#followers]) follower.follow(null);
 		// Before the buffers below: it unregisters compute work that reads them.
 		this.#morphed?.destroy();
 		this.#morphed = null;

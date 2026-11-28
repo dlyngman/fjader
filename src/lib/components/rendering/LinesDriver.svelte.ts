@@ -7,7 +7,7 @@
 import { activityReads, connectedActivityWGSL } from './activity-reads';
 import { UNIFORM_BYTES } from './uniform-sizes';
 import { RendererHost } from './RendererHost.svelte';
-import type { RendererCommit } from './BaseGPURenderer.svelte';
+import type { BaseGPURenderer, RendererCommit } from './BaseGPURenderer.svelte';
 import type { GPUCoordinator } from '$lib/gpu';
 import { getCurveWGSL, getCurveResolution } from '$lib/gpu/CurveShaderLib';
 import { NAN_WGSL } from '$lib/gpu/NanShaderLib';
@@ -101,6 +101,14 @@ export interface LinesInputs {
 	 */
 	partOf?: string;
 	/**
+	 * Another renderer whose buffers this line draws from, in place of
+	 * columns of its own: an area's outline draws its fill's edge, as the
+	 * fill has it on the GPU (travelling, held), with no upload and no morph
+	 * of its own. Read once, when the driver is made; its `renderer` is read
+	 * each time it is needed.
+	 */
+	source?: LinesSource;
+	/**
 	 * The axis this line grows along when its chart enters, or null to fade
 	 * in. A line mark fades; an area's outline grows with its fill.
 	 */
@@ -124,6 +132,18 @@ export interface LinesInputs {
 	 * catch-up result (MarkLifecycleV2.landsFor). 0: none.
 	 */
 	landsFor?: number;
+}
+
+/** Where a line's columns are when it draws from another renderer's buffers. */
+export interface LinesSource {
+	/** That renderer, once it is up. A getter over reactive state. */
+	readonly renderer: BaseGPURenderer | null;
+	/** Its bindings for this line's x, y, series, colour and facet index. */
+	x: number;
+	y: number;
+	series: number;
+	color: number;
+	facet: number;
 }
 
 /** What a driver is handed in place of a component's context. */
@@ -172,6 +192,7 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 	const globalAlpha = $derived(inputs.globalAlpha ?? 1.0);
 	const markId = $derived(inputs.markId ?? '');
 	const partOf = $derived(inputs.partOf ?? '');
+	const source = inputs.source ?? null;
 	const grow = $derived(inputs.grow ?? null);
 	const rebinSource = $derived(inputs.rebinSource ?? null);
 	const dimAxis = $derived(inputs.dimAxis ?? 'x');
@@ -525,9 +546,14 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 		const dim = alongX ? xData : yData;
 		const value = alongX ? yData : xData;
 		const valueBinding = alongX ? BINDINGS.Y : BINDINGS.X;
-		const columns: [number, Float32Array][] = [[alongX ? BINDINGS.X : BINDINGS.Y, dim]];
+		// Drawing from a source's buffers, the columns are not this driver's to
+		// write: its commit is its uniform and its count.
+		const columns: [number, Float32Array][] = [];
 		let morphed: RendererCommit['morphed'] = null;
-		if (foldsBetweenUpdates(rowLayout)) {
+		if (source) {
+			// Nothing: see above.
+		} else if (foldsBetweenUpdates(rowLayout)) {
+			columns.push([alongX ? BINDINGS.X : BINDINGS.Y, dim]);
 			morphed = {
 				bandAxis: dimAxis,
 				bandIds: dim,
@@ -536,11 +562,13 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 				scaled: alongX ? SCALED_Y : SCALED_X
 			};
 		} else {
-			columns.push([valueBinding, value]);
+			columns.push([alongX ? BINDINGS.X : BINDINGS.Y, dim], [valueBinding, value]);
 		}
-		if (seriesData) columns.push([BINDINGS.SERIES, seriesData]);
-		if (colorValueData) columns.push([BINDINGS.COLOR, colorValueData]);
-		if (facetData) columns.push([BINDINGS.FACET, facetData]);
+		if (!source) {
+			if (seriesData) columns.push([BINDINGS.SERIES, seriesData]);
+			if (colorValueData) columns.push([BINDINGS.COLOR, colorValueData]);
+			if (facetData) columns.push([BINDINGS.FACET, facetData]);
+		}
 
 		const buffer = new ArrayBuffer(UNIFORM_BYTES.linesMarkConstants);
 		const view = new DataView(buffer);
@@ -576,15 +604,18 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 		const count = rowLayout.kind !== 'refused' && rawCount > 1 ? pointCount : 0;
 
 		renderer.commit({
-			binning: {
-				source: rebinSource,
-				// A new point starts on the curve drawn, not on its chord; a
-				// linear path's chord is its curve.
-				options: {
-					geometry: 'point',
-					curve: curve === 'linear' ? null : { curve, swap: dimAxis === 'y' }
-				}
-			},
+			// The source's rows follow its rebins; this driver has none to.
+			binning: source
+				? null
+				: {
+						source: rebinSource,
+						// A new point starts on the curve drawn, not on its chord; a
+						// linear path's chord is its curve.
+						options: {
+							geometry: 'point',
+							curve: curve === 'linear' ? null : { curve, swap: dimAxis === 'y' }
+						}
+					},
 			morphed,
 			columns,
 			uniforms: [[BINDINGS.CONSTANTS, new Uint8Array(buffer)]],
@@ -707,6 +738,13 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 
 	function drawLines(passEncoder: GPURenderPassEncoder) {
 		if (!quadGeometryBuffer || renderer.instanceCount === 0) return;
+		if (source) {
+			// Nothing to draw until the source has every buffer. Set again after
+			// the sync: a rebuild this frame replaced the bind group the
+			// coordinator set before calling this.
+			if (!renderer.syncExternal()) return;
+			passEncoder.setBindGroup(1, renderer.perDataBindGroup!);
+		}
 		// By the current result's layout, not by whether a decimator exists.
 		const m4 = decimator;
 		if (m4?.renderBindGroup) {
@@ -735,15 +773,40 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 			// Faceted: registration handled by the reactive $effect above.
 			if (!faceted) r.registerLayer(drawLines);
 
-			// Series and colour default to zeros until their data arrives.
-			if (!seriesData && xData) r.writeAttribute(BINDINGS.SERIES, new Float32Array(xData.length));
-			if (!colorValueData && xData)
-				r.writeAttribute(BINDINGS.COLOR, new Float32Array(xData.length));
+			if (source) {
+				// The source's buffers, looked up when this binds
+				// (BaseGPURenderer.syncExternal). The facet index only on a facet
+				// grid: elsewhere the source has none, and a binding that never
+				// finds its buffer would keep this from ever drawing.
+				const from = (binding: number) => () => source.renderer?.bufferFor(binding);
+				r.setExternalBinding(BINDINGS.X, from(source.x));
+				r.setExternalBinding(BINDINGS.Y, from(source.y));
+				r.setExternalBinding(BINDINGS.SERIES, from(source.series));
+				r.setExternalBinding(BINDINGS.COLOR, from(source.color));
+				if (faceted) r.setExternalBinding(BINDINGS.FACET, from(source.facet));
+			} else {
+				// Series and colour default to zeros until their data arrives.
+				if (!seriesData && xData) r.writeAttribute(BINDINGS.SERIES, new Float32Array(xData.length));
+				if (!colorValueData && xData)
+					r.writeAttribute(BINDINGS.COLOR, new Float32Array(xData.length));
+			}
 
 			// Tell M4 the vertex count for drawIndirect.
 			m4Decimator?.setVertexCount(quadVertexCount);
 		}
 	});
+
+	// Follow the source: this driver's commits wait out its holds
+	// (BaseGPURenderer.follow). The source comes up after this driver may, and
+	// is another renderer after a curve change.
+	if (source) {
+		$effect(() => {
+			const r = renderer;
+			if (!r?.resourcesCreated) return;
+			r.follow(source.renderer);
+			return () => r.follow(null);
+		});
+	}
 
 	// Release retained renderer from a previous instance once this one has data
 	$effect(() => {
