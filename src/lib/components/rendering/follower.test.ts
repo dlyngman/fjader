@@ -38,6 +38,8 @@ async function setup() {
 		createBindGroup: () => ({}),
 		queue: { writeBuffer: (b: { label: string }) => gpu.push(b.label) }
 	};
+	/** Frames asked for (`invalidateChart`), since the last frame began. */
+	let asked = 0;
 	/** Staged renderers, in the order they asked: the order the coordinator flushes in. */
 	const staged: Flushable[] = [];
 	const coordinator = {
@@ -45,7 +47,7 @@ async function setup() {
 		releaseRenderer: () => {},
 		rebuildRenderPlan: () => {},
 		registerLayer: () => ({ remove: () => {} }),
-		invalidateChart: () => {},
+		invalidateChart: () => asked++,
 		registerMorphWork: () => {},
 		removeMorphWork: () => {},
 		retire: () => {},
@@ -88,9 +90,12 @@ async function setup() {
 		/** A frame: every staged renderer flushed, in the order staged; what was written. */
 		frame: () => {
 			gpu.length = 0;
+			asked = 0;
 			for (const r of staged.splice(0)) r.flush();
 			return [...gpu];
 		},
+		/** How many frames were asked for inside the last one. */
+		askedInFrame: () => asked,
 		setVersion: (v: number) => (version = v),
 		setNext: (d: RebinDecision) => (next = d)
 	};
@@ -133,7 +138,7 @@ describe('a renderer following another', () => {
 	});
 
 	it('keeps its commit while the source holds, and applies it when the hold ends', async () => {
-		const { fill, outline, binning, frame, setVersion, setNext } = await setup();
+		const { fill, outline, binning, frame, askedInFrame, setVersion, setNext } = await setup();
 		fill.commit(filled(binning));
 		outline.commit(outlined(3));
 		frame();
@@ -155,6 +160,8 @@ describe('a renderer following another', () => {
 		expect(frame()).toContain('lines-uniform-5');
 		expect(fill.holding).toBe(false);
 		expect(outline.instanceCount).toBe(2);
+		// In the frame that draws both: applying it asks for no frame more.
+		expect(askedInFrame()).toBe(0);
 	});
 
 	it('finds a hold begun in the frame it begins, though it was staged first', async () => {

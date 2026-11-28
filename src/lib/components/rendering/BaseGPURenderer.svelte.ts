@@ -954,7 +954,15 @@ export class BaseGPURenderer {
 		const kept = this.#keptCommit;
 		if (!kept || this.#isDestroyed) return;
 		this.#keptCommit = null;
-		this.#applyCommit(kept);
+		// As in a flush of its own: this runs in the source's, in a frame that
+		// draws both, and must not ask for another (invalidateLayer).
+		const was = this.#flushing;
+		this.#flushing = true;
+		try {
+			this.#applyCommit(kept);
+		} finally {
+			this.#flushing = was;
+		}
 		if (!this.#flushing && this.#bindGroupStale) {
 			this.#bindGroupStale = false;
 			this.#rebuildBindGroup();
