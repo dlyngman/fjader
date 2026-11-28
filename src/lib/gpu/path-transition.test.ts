@@ -725,6 +725,30 @@ describe.skipIf(!naga)('the kernels’ WGSL (naga)', () => {
 		}
 	});
 
+	it('writes NaN as bits, never as a constant float', () => {
+		// naga takes `bitcast<f32>(NAN_BITS)`; Chrome's compiler refuses it ("nan
+		// cannot be represented as f32") and the whole module with it. Outputs
+		// are u32 views, as M4's are.
+		const all = [
+			extractShader({
+				curve: 'monotone-x',
+				swap: false,
+				dimKind: 'linear',
+				valueKind: 'linear',
+				layout: 'runs',
+				area: true,
+				colour: true,
+				faceted: true
+			}),
+			mergeShader({ dimKind: 'linear', valueKind: 'linear', area: true })
+		];
+		for (const wgsl of all) {
+			const code = wgsl.replace(/\/\/.*$/gm, '');
+			expect(code).not.toMatch(/bitcast<f32>\(NAN_BITS\)/);
+			expect(code).not.toMatch(/read_write>\s+\w+:\s+array<(vec4<)?f32/);
+		}
+	});
+
 	it('stays within eight storage buffers a stage, the default limit', () => {
 		const storage = (wgsl: string) => (wgsl.match(/var<storage/g) ?? []).length;
 		const fullest = extractShader({
