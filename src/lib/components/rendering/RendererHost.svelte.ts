@@ -35,6 +35,11 @@ export interface RendererHostOptions {
 	 */
 	markId?: string;
 	/**
+	 * Made by a driver, inside an effect, not in a component's script: no
+	 * `onDestroy` is registered, and the driver calls `destroy`.
+	 */
+	detached?: boolean;
+	/**
 	 * What to specialise an axis's shader on when the CHART names no type for
 	 * it. The chart wins whenever it has one — see `BaseGPURenderer.initialize`
 	 * — so this is a fallback, not an override, however it reads at the call
@@ -91,6 +96,15 @@ export class RendererHost {
 	#destroyed = false;
 
 	/**
+	 * The host's owner is gone: a renderer whose setup finishes after this is
+	 * destroyed at once (see `#destroyed`). Called for a component's host by
+	 * the component's destroy; by its driver for a `detached` one.
+	 */
+	destroy(): void {
+		this.#destroyed = true;
+	}
+
+	/**
 	 * Construct during component initialisation — at the top of `<script>`, not
 	 * inside `onMount` — because this owns an `$effect` and Svelte only allows
 	 * one to be created there. That is also what lets the scale-type rule live
@@ -99,9 +113,10 @@ export class RendererHost {
 	constructor(options: RendererHostOptions) {
 		this.#options = options;
 		this.#order = options.chartContext.config.orderFor(options.markId);
-		onDestroy(() => {
-			this.#destroyed = true;
-		});
+		// A host made in a component's script goes with the component. One made
+		// by a driver, inside an effect, has no component whose destroy is its
+		// own: its driver calls `destroy`.
+		if (!options.detached) onDestroy(() => this.destroy());
 
 		// The pipeline is compiled for the chart's scale types, and a chart does
 		// not always know them when its marks mount: a mark that infers its axis
