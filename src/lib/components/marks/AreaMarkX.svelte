@@ -4,7 +4,7 @@
 	import { outlineColor } from './utils/area-outline';
 	import { getContext, onDestroy, untrack } from 'svelte';
 	import { MarkLifecycleV2 } from './lifecycle/MarkLifecycleV2.svelte';
-	import { Areas } from '../rendering';
+	import { areasDriver, type AreasDriver, type AreasInputs } from '../rendering/AreasDriver.svelte';
 	import { linesDriver, type LinesDriver, type LinesInputs } from '../rendering/LinesDriver.svelte';
 	import { getGPUContext } from '$lib/gpu';
 	import { parseColorToRGBA } from '$lib/scales/color-utils';
@@ -370,13 +370,6 @@
 		return () => tm.unregisterMark(markId);
 	});
 
-	onDestroy(() => {
-		setup?.destroy();
-		// The chart takes back what the mark contributed (extents, requirements).
-		chartContext.unregisterMark(markId);
-		gpuCoordinator?.releaseRetained(markId);
-	});
-
 	// --- The outlines: lines drivers, made once the mark has what it draws ---
 
 	const webGPUContext = getContext<WebGPUCanvasContext>('webgpu-canvas');
@@ -398,6 +391,98 @@
 		)
 	);
 	const hasOutline = $derived((entry.strokeWidth ?? 0) > 0);
+
+	// --- The fill: an areas driver, made before the outlines, as it mounted before them ---
+
+	/** What the fill draws from: getters, so its effects track the mark's state. */
+	const fillInputs: AreasInputs = {
+		get markId() {
+			return markId;
+		},
+		get dimData() {
+			return yData!;
+		},
+		get topData() {
+			return xRightData!;
+		},
+		get bottomData() {
+			return xLeftData!;
+		},
+		get seriesData() {
+			return seriesData;
+		},
+		get curve() {
+			return effectiveCurve;
+		},
+		get colorValueData() {
+			return markColor.data;
+		},
+		get colorMode() {
+			return markColor.colorMode;
+		},
+		get colorScaleIndex() {
+			return markColor.colorScaleIndex;
+		},
+		get groupIndex() {
+			return setup?.groupIndex ?? 0;
+		},
+		get activitySeriesMode() {
+			return markSeries.activityMode;
+		},
+		get activitySeriesScaleIndex() {
+			return markSeries.activityScaleIndex;
+		},
+		get constantColor() {
+			return markColor.constantColor;
+		},
+		get fillOpacity() {
+			return entry.fillOpacity ?? 0.5;
+		},
+		get dotRadius() {
+			return effectiveDotRadius;
+		},
+		get fullDomainSpan() {
+			return fullDomainSpan;
+		},
+		get showBottomDots() {
+			return showBothBoundaries;
+		},
+		get orientation() {
+			return 'horizontal' as const;
+		},
+		get facetData() {
+			return setup?.facetData;
+		},
+		get dataVersion() {
+			return setup?.dataVersion || 0;
+		},
+		get grow() {
+			return !hasExplicitBounds;
+		},
+		get rebinSource() {
+			return setup?.rebinSource ?? null;
+		},
+		get landsFor() {
+			return setup?.landsFor ?? 0;
+		},
+		get bottomMoves() {
+			return hasStackTransform || typeof x1 !== 'number';
+		}
+	};
+
+	let fillDriver = $state.raw<AreasDriver | null>(null);
+	$effect(() => {
+		if (!canDraw) return;
+		void effectiveCurve;
+		const driver = untrack(() =>
+			areasDriver({ chartContext, webGPUContext, gpuCoordinator }, fillInputs)
+		);
+		fillDriver = driver;
+		return () => {
+			driver.destroy();
+			if (fillDriver === driver) fillDriver = null;
+		};
+	});
 
 	/** What an outline draws from: getters, so its effects track the mark's state. */
 	const topOutlineInputs: LinesInputs = {
@@ -567,38 +652,19 @@
 			if (bottomOutline === driver) bottomOutline = null;
 		};
 	});
+	// Below the effects that make the drivers: the fill's destroy retains its
+	// renderer by mark id, and this releases it, so this runs after that.
+	onDestroy(() => {
+		setup?.destroy();
+		// The chart takes back what the mark contributed (extents, requirements).
+		chartContext.unregisterMark(markId);
+		gpuCoordinator?.releaseRetained(markId);
+	});
 </script>
 
-{#if (setup?.gpuReady || !table) && markColor.ready && markSeries.ready && yData && xRightData && xLeftData}
-	{#key effectiveCurve}
-		<Areas
-			{markId}
-			dimData={yData}
-			topData={xRightData}
-			bottomData={xLeftData}
-			{seriesData}
-			curve={effectiveCurve}
-			colorValueData={markColor.data}
-			colorMode={markColor.colorMode}
-			colorScaleIndex={markColor.colorScaleIndex}
-			groupIndex={setup?.groupIndex ?? 0}
-			activitySeriesMode={markSeries.activityMode}
-			activitySeriesScaleIndex={markSeries.activityScaleIndex}
-			constantColor={markColor.constantColor}
-			fillOpacity={entry.fillOpacity ?? 0.5}
-			dotRadius={effectiveDotRadius}
-			{fullDomainSpan}
-			showBottomDots={showBothBoundaries}
-			orientation="horizontal"
-			facetData={setup?.facetData}
-			dataVersion={setup?.dataVersion || 0}
-			grow={!hasExplicitBounds}
-			rebinSource={setup?.rebinSource ?? null}
-			landsFor={setup?.landsFor ?? 0}
-			bottomMoves={hasStackTransform || typeof x1 !== 'number'}
-		/>
-		{#if topOutline?.error || bottomOutline?.error}
-			<div class="lines-error">{topOutline?.error ?? bottomOutline?.error}</div>
-		{/if}
-	{/key}
+{#if fillDriver?.error}
+	<div class="areas-error">{fillDriver.error}</div>
+{/if}
+{#if topOutline?.error || bottomOutline?.error}
+	<div class="lines-error">{topOutline?.error ?? bottomOutline?.error}</div>
 {/if}
