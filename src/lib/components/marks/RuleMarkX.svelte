@@ -101,21 +101,11 @@
 
 	let setup = $state<MarkLifecycleV2 | null>(null);
 
-	// Color via MarkColor (stroke channel)
-	const markColor = new MarkColor(
-		() => (entry ? entry.stroke : null),
-		() => (entry ? entry.scheme : scheme),
-		'stroke',
-		() => table,
-		() => setup,
-		scaleRegistry,
-		chartContext
-	);
-
 	// --- ChartConfig registration (data-driven only) ---
 	// Registered once, at mount, like every other mark. Not in a $derived:
 	// registering writes the config's map, and a derived must not write state.
 	// A rule without a table draws constants and has no config entry.
+	// Ahead of the colour below, which reads the entry as it is constructed.
 	const entry = untrack(() => table)
 		? chartContext.config.registerMark(markId, 'rulex', {
 				table: () => table,
@@ -138,6 +128,17 @@
 				fitDomain: () => fitDomain
 			})
 		: null;
+
+	// Color via MarkColor (stroke channel)
+	const markColor = new MarkColor(
+		() => (entry ? entry.stroke : null),
+		() => (entry ? entry.scheme : scheme),
+		'stroke',
+		() => table,
+		() => setup,
+		scaleRegistry,
+		chartContext
+	);
 
 	// Config for MarkLifecycle
 	const channelSelect = $derived.by(() => {
@@ -283,6 +284,9 @@
 						x: 'x',
 						...(hasExtent && { yLow: typeof y1 === 'number' ? y1 : 'y1', yHigh: 'y2' })
 					},
+					// A rule across the plot has no y: the nearest one is by x alone
+					// (the default, both axes, asked its table for a y column).
+					proximityAxis: hasExtent ? 'xy' : 'x',
 					channelFields: setup!.channelFieldMap,
 					colorColumn: 'stroke',
 					markColor,
