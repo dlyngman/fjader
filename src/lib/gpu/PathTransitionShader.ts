@@ -374,7 +374,20 @@ struct Params {
 };
 
 @group(0) @binding(${B.PARAMS}) var<uniform> params: Params;
-@group(0) @binding(${B.OUT}) var<storage, read_write> vertices: array<vec4<f32>>;
+// Written as bits, through a u32 view: a NaN is then a bit pattern put in
+// the buffer, never a float the shader has to make. Chrome's WGSL compiler
+// refuses \`bitcast<f32>(NAN_BITS)\` as a constant ("nan cannot be represented
+// as f32"); naga accepts it.
+@group(0) @binding(${B.OUT}) var<storage, read_write> vertices: array<vec4<u32>>;
+
+/** A vertex, a gap at a dim (its values NaN), and the end of a slot (its dim NaN too). */
+fn vertexBits(u: f32, a: f32, b: f32, c: f32) -> vec4<u32> {
+  return bitcast<vec4<u32>>(vec4<f32>(u, a, b, c));
+}
+fn gapBits(u: f32, c: f32) -> vec4<u32> {
+  return vec4<u32>(bitcast<u32>(u), NAN_BITS, NAN_BITS, bitcast<u32>(c));
+}
+const END_BITS: vec4<u32> = vec4<u32>(NAN_BITS, NAN_BITS, NAN_BITS, 0u);
 @group(0) @binding(${B.SLOT_SERIES}) var<storage, read> slotSeries: array<f32>;
 @group(0) @binding(${B.DIM}) var<storage, read> dimValues: array<f32>;
 @group(0) @binding(${B.A}) var<storage, read> aValues: array<f32>;
@@ -501,16 +514,16 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 
       if (!p1.valid) {
         if (!lastWasGap && w < end) {
-          vertices[w] = vec4<f32>(prevU, bitcast<f32>(NAN_BITS), bitcast<f32>(NAN_BITS), p1.c);
+          vertices[w] = gapBits(prevU, p1.c);
           w++;
           lastWasGap = true;
         }
       } else if (!whole) {
         // The point, then the break after it.
         let u = max(p1.u, prevU);
-        if (w < end) { vertices[w] = vec4<f32>(u, p1.a, p1.b, p1.c); w++; }
+        if (w < end) { vertices[w] = vertexBits(u, p1.a, p1.b, p1.c); w++; }
         if (w < end) {
-          vertices[w] = vec4<f32>(u, bitcast<f32>(NAN_BITS), bitcast<f32>(NAN_BITS), p1.c);
+          vertices[w] = gapBits(u, p1.c);
           w++;
         }
         prevU = u;
@@ -558,7 +571,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 						}
           }
           u = max(u, prevU);
-          if (w < end) { vertices[w] = vec4<f32>(u, a, b, p1.c); w++; }
+          if (w < end) { vertices[w] = vertexBits(u, a, b, p1.c); w++; }
           prevU = u;
         }
         lastWasGap = false;
@@ -573,7 +586,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let last = readRow(r1);
     if (last.valid) {
       let u = max(last.u, prevU);
-      if (w < end) { vertices[w] = vec4<f32>(u, last.a, last.b, last.c); w++; }
+      if (w < end) { vertices[w] = vertexBits(u, last.a, last.b, last.c); w++; }
       lastWasGap = false;
     }
   }
@@ -584,7 +597,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 
   // The tail: a NaN dim ends the slot.
   for (; w < end; w++) {
-    vertices[w] = vec4<f32>(bitcast<f32>(NAN_BITS), bitcast<f32>(NAN_BITS), bitcast<f32>(NAN_BITS), 0.0);
+    vertices[w] = END_BITS;
   }
 }
 `;
@@ -803,14 +816,14 @@ struct Params {
 @group(0) @binding(${B.PARAMS}) var<uniform> params: Params;
 @group(0) @binding(${B.OLD}) var<storage, read> oldVertices: array<vec4<f32>>;
 @group(0) @binding(${B.NEW}) var<storage, read> newVertices: array<vec4<f32>>;
-@group(0) @binding(${B.DIM}) var<storage, read_write> sampleDim: array<f32>;
-@group(0) @binding(${B.FROM_A}) var<storage, read_write> fromA: array<f32>;
-@group(0) @binding(${B.TO_A}) var<storage, read_write> toA: array<f32>;
-@group(0) @binding(${B.COLOUR}) var<storage, read_write> sampleColour: array<f32>;
+@group(0) @binding(${B.DIM}) var<storage, read_write> sampleDim: array<u32>;
+@group(0) @binding(${B.FROM_A}) var<storage, read_write> fromA: array<u32>;
+@group(0) @binding(${B.TO_A}) var<storage, read_write> toA: array<u32>;
+@group(0) @binding(${B.COLOUR}) var<storage, read_write> sampleColour: array<u32>;
 ${
 	v.area
-		? `@group(0) @binding(${B.FROM_B}) var<storage, read_write> fromB: array<f32>;
-@group(0) @binding(${B.TO_B}) var<storage, read_write> toB: array<f32>;`
+		? `@group(0) @binding(${B.FROM_B}) var<storage, read_write> fromB: array<u32>;
+@group(0) @binding(${B.TO_B}) var<storage, read_write> toB: array<u32>;`
 		: ''
 }
 
@@ -825,10 +838,6 @@ struct At {
   status: u32,
 };
 
-fn nanF() -> f32 {
-  return bitcast<f32>(NAN_BITS);
-}
-
 fn vertexAt(p: vec4<f32>) -> At {
   var at: At;
   at.a = p.y;
@@ -839,8 +848,9 @@ fn vertexAt(p: vec4<f32>) -> At {
 
 fn nothing(status: u32) -> At {
   var at: At;
-  at.a = nanF();
-  at.b = nanF();
+  // Not read: an end that is not VALID is written as NaN bits.
+  at.a = 0.0;
+  at.b = 0.0;
   at.status = status;
   return at;
 }
@@ -869,9 +879,10 @@ fn between(before: vec4<f32>, after: vec4<f32>, q: u32, count: u32, u: f32) -> A
 fn dimOut(u: f32) -> f32 {
   return ${delinDim};
 }
-fn valueOut(lin: f32) -> f32 {
-  if (isNaN(lin)) { return nanF(); }
-  return ${delinValue};
+/** A value in data units, as the bits written; NaN's own bits for an end that has none. */
+fn valueBits(lin: f32, valid: bool) -> u32 {
+  if (!valid) { return NAN_BITS; }
+  return bitcast<u32>(${delinValue});
 }
 
 /** How many vertices a slot has: up to its first NaN dim. */
@@ -959,30 +970,34 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     // value: a stretch entering starts in place, a gap closing appears where
     // it will be, a stretch leaving stays until the landing. A gap OPENING
     // keeps its NaN end, so it opens at once.
-    if (tail.status == VALID && head.status != VALID) {
+    var headValid = head.status == VALID;
+    var tailValid = tail.status == VALID;
+    if (tailValid && !headValid) {
       head.a = tail.a;
       head.b = tail.b;
+      headValid = true;
     } else if (tail.status == OUTSIDE) {
       tail.a = head.a;
       tail.b = head.b;
+      tailValid = headValid;
     }
 
     if (w < end) {
-      sampleDim[w] = dimOut(u);
-      fromA[w] = valueOut(head.a);
-      toA[w] = valueOut(tail.a);
-      ${v.area ? 'fromB[w] = valueOut(head.b);\n      toB[w] = valueOut(tail.b);' : ''}
-      sampleColour[w] = colour;
+      sampleDim[w] = bitcast<u32>(dimOut(u));
+      fromA[w] = valueBits(head.a, headValid);
+      toA[w] = valueBits(tail.a, tailValid);
+      ${v.area ? 'fromB[w] = valueBits(head.b, headValid);\n      toB[w] = valueBits(tail.b, tailValid);' : ''}
+      sampleColour[w] = bitcast<u32>(colour);
       w++;
     }
   }
 
   for (; w < end; w++) {
-    sampleDim[w] = nanF();
-    fromA[w] = nanF();
-    toA[w] = nanF();
-    ${v.area ? 'fromB[w] = nanF();\n    toB[w] = nanF();' : ''}
-    sampleColour[w] = 0.0;
+    sampleDim[w] = NAN_BITS;
+    fromA[w] = NAN_BITS;
+    toA[w] = NAN_BITS;
+    ${v.area ? 'fromB[w] = NAN_BITS;\n    toB[w] = NAN_BITS;' : ''}
+    sampleColour[w] = 0u;
   }
 }
 `;
