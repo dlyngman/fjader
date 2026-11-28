@@ -7,7 +7,7 @@
 import { activityReads, connectedActivityWGSL } from './activity-reads';
 import { UNIFORM_BYTES } from './uniform-sizes';
 import { RendererHost } from './RendererHost.svelte';
-import type { RendererCommit } from './BaseGPURenderer.svelte';
+import type { BaseGPURenderer, RendererCommit } from './BaseGPURenderer.svelte';
 import type { GPUCoordinator } from '$lib/gpu/GPUCoordinator.svelte';
 import { getCurveWGSL, getCurveResolution } from '$lib/gpu/CurveShaderLib';
 import { NAN_WGSL } from '$lib/gpu/NanShaderLib';
@@ -26,7 +26,11 @@ const areaRendererDefinition = {
 	// No placeholders - Areas calls projectToPixels() via makePoint() internally
 };
 
-const BINDINGS = {
+/**
+ * The bindings an area's columns are at. Exported for a renderer that draws
+ * from an area's buffers (its outline), which binds them by these numbers.
+ */
+export const AREA_BINDINGS = {
 	DIM: 0, // Primary dimension (x for vertical, y for horizontal)
 	TOP: 1, // Top/right boundary (y2 for vertical, x2 for horizontal)
 	BOTTOM: 2, // Bottom/left boundary (y1 for vertical, x1 for horizontal)
@@ -122,6 +126,8 @@ export interface AreasContext {
 }
 
 export interface AreasDriver {
+	/** Its renderer, once it is up: what an outline draws from. Reactive. */
+	readonly renderer: BaseGPURenderer | null;
 	/** Its renderer's failure message, if bringing it up threw. */
 	readonly error: string | null;
 	/** As the component's destroy: the renderer is retained by mark id, or destroyed. */
@@ -174,7 +180,7 @@ export function areasDriver(context: AreasContext, inputs: AreasInputs): AreasDr
 	const ACTIVITY_READS = activityReads('areas');
 
 	// Faceted: the facet index buffer and its two discards (PathShaderLib).
-	const FACET_WGSL = pathFacetWGSL(BINDINGS.FACET);
+	const FACET_WGSL = pathFacetWGSL(AREA_BINDINGS.FACET);
 
 	const host = new RendererHost({
 		markType: effectiveMarkType,
@@ -494,13 +500,13 @@ export function areasDriver(context: AreasContext, inputs: AreasInputs): AreasDr
 	];
 
 	const baseDataBindingConfig = [
-		{ binding: BINDINGS.DIM, type: 'read-only-storage', visibility: GPUShaderStage.VERTEX },
-		{ binding: BINDINGS.TOP, type: 'read-only-storage', visibility: GPUShaderStage.VERTEX },
-		{ binding: BINDINGS.BOTTOM, type: 'read-only-storage', visibility: GPUShaderStage.VERTEX },
-		{ binding: BINDINGS.SERIES, type: 'read-only-storage', visibility: GPUShaderStage.VERTEX },
-		{ binding: BINDINGS.COLOR, type: 'read-only-storage', visibility: GPUShaderStage.VERTEX },
+		{ binding: AREA_BINDINGS.DIM, type: 'read-only-storage', visibility: GPUShaderStage.VERTEX },
+		{ binding: AREA_BINDINGS.TOP, type: 'read-only-storage', visibility: GPUShaderStage.VERTEX },
+		{ binding: AREA_BINDINGS.BOTTOM, type: 'read-only-storage', visibility: GPUShaderStage.VERTEX },
+		{ binding: AREA_BINDINGS.SERIES, type: 'read-only-storage', visibility: GPUShaderStage.VERTEX },
+		{ binding: AREA_BINDINGS.COLOR, type: 'read-only-storage', visibility: GPUShaderStage.VERTEX },
 		{
-			binding: BINDINGS.CONSTANTS,
+			binding: AREA_BINDINGS.CONSTANTS,
 			type: 'uniform',
 			visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT
 		}
@@ -509,7 +515,11 @@ export function areasDriver(context: AreasContext, inputs: AreasInputs): AreasDr
 	const dataBindingConfig = faceted
 		? [
 				...baseDataBindingConfig,
-				{ binding: BINDINGS.FACET, type: 'read-only-storage', visibility: GPUShaderStage.VERTEX }
+				{
+					binding: AREA_BINDINGS.FACET,
+					type: 'read-only-storage',
+					visibility: GPUShaderStage.VERTEX
+				}
 			]
 		: baseDataBindingConfig;
 
@@ -531,8 +541,8 @@ export function areasDriver(context: AreasContext, inputs: AreasInputs): AreasDr
 	// on the value axis, so they resolve in pixel space and glide while that
 	// axis refits. A bottom that is the baseline stays static. Runs are
 	// replaced.
-	const SCALED_EDGES = [BINDINGS.TOP, BINDINGS.BOTTOM];
-	const SCALED_TOP = [BINDINGS.TOP];
+	const SCALED_EDGES = [AREA_BINDINGS.TOP, AREA_BINDINGS.BOTTOM];
+	const SCALED_TOP = [AREA_BINDINGS.TOP];
 	const lands = landingTracker();
 	$effect(() => {
 		if (!renderer?.resourcesCreated) return;
@@ -542,7 +552,7 @@ export function areasDriver(context: AreasContext, inputs: AreasInputs): AreasDr
 		if (!dimData || !topData || !bottomData) return;
 		if (colorMode === 1 && !colorValueData) return;
 
-		const columns: [number, Float32Array][] = [[BINDINGS.DIM, dimData]];
+		const columns: [number, Float32Array][] = [[AREA_BINDINGS.DIM, dimData]];
 		let morphed: RendererCommit['morphed'] = null;
 		if (foldsBetweenUpdates(rowLayout)) {
 			morphed = {
@@ -550,20 +560,20 @@ export function areasDriver(context: AreasContext, inputs: AreasInputs): AreasDr
 				bandIds: dimData,
 				channels: bottomMoves
 					? [
-							[BINDINGS.TOP, topData],
-							[BINDINGS.BOTTOM, bottomData]
+							[AREA_BINDINGS.TOP, topData],
+							[AREA_BINDINGS.BOTTOM, bottomData]
 						]
-					: [[BINDINGS.TOP, topData]],
+					: [[AREA_BINDINGS.TOP, topData]],
 				land: lands(dataVersion, landsFor) ? 'all' : undefined,
 				scaled: bottomMoves ? SCALED_EDGES : SCALED_TOP
 			};
-			if (!bottomMoves) columns.push([BINDINGS.BOTTOM, bottomData]);
+			if (!bottomMoves) columns.push([AREA_BINDINGS.BOTTOM, bottomData]);
 		} else {
-			columns.push([BINDINGS.TOP, topData], [BINDINGS.BOTTOM, bottomData]);
+			columns.push([AREA_BINDINGS.TOP, topData], [AREA_BINDINGS.BOTTOM, bottomData]);
 		}
-		if (seriesData) columns.push([BINDINGS.SERIES, seriesData]);
-		if (colorValueData) columns.push([BINDINGS.COLOR, colorValueData]);
-		if (facetData) columns.push([BINDINGS.FACET, facetData]);
+		if (seriesData) columns.push([AREA_BINDINGS.SERIES, seriesData]);
+		if (colorValueData) columns.push([AREA_BINDINGS.COLOR, colorValueData]);
+		if (facetData) columns.push([AREA_BINDINGS.FACET, facetData]);
 
 		const buffer = new ArrayBuffer(UNIFORM_BYTES.areasMarkConstants);
 		const view = new DataView(buffer);
@@ -611,7 +621,7 @@ export function areasDriver(context: AreasContext, inputs: AreasInputs): AreasDr
 			},
 			morphed,
 			columns,
-			uniforms: [[BINDINGS.CONSTANTS, new Uint8Array(buffer)]],
+			uniforms: [[AREA_BINDINGS.CONSTANTS, new Uint8Array(buffer)]],
 			count: drawable ? dimData.length : 0
 		});
 	});
@@ -687,9 +697,9 @@ export function areasDriver(context: AreasContext, inputs: AreasInputs): AreasDr
 
 			// Series and colour default to zeros until their data arrives.
 			if (!seriesData && dimData)
-				r.writeAttribute(BINDINGS.SERIES, new Float32Array(dimData.length));
+				r.writeAttribute(AREA_BINDINGS.SERIES, new Float32Array(dimData.length));
 			if (!colorValueData && dimData)
-				r.writeAttribute(BINDINGS.COLOR, new Float32Array(dimData.length));
+				r.writeAttribute(AREA_BINDINGS.COLOR, new Float32Array(dimData.length));
 		}
 	});
 
@@ -722,6 +732,9 @@ export function areasDriver(context: AreasContext, inputs: AreasInputs): AreasDr
 	};
 
 	return {
+		get renderer() {
+			return renderer ?? null;
+		},
 		get error() {
 			return initializationError;
 		},

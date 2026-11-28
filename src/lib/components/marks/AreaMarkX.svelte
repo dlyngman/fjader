@@ -4,7 +4,12 @@
 	import { outlineColor } from './utils/area-outline';
 	import { getContext, onDestroy, untrack } from 'svelte';
 	import { MarkLifecycleV2 } from './lifecycle/MarkLifecycleV2.svelte';
-	import { areasDriver, type AreasDriver, type AreasInputs } from '../rendering/AreasDriver.svelte';
+	import {
+		areasDriver,
+		AREA_BINDINGS,
+		type AreasDriver,
+		type AreasInputs
+	} from '../rendering/AreasDriver.svelte';
 	import { linesDriver, type LinesDriver, type LinesInputs } from '../rendering/LinesDriver.svelte';
 	import { getGPUContext } from '$lib/gpu';
 	import { parseColorToRGBA } from '$lib/scales/color-utils';
@@ -489,6 +494,17 @@
 		get partOf() {
 			return markId;
 		},
+		// The fill's own buffers: its top edge as it stands on the GPU.
+		source: {
+			get renderer() {
+				return fillDriver?.renderer ?? null;
+			},
+			x: AREA_BINDINGS.TOP,
+			y: AREA_BINDINGS.DIM,
+			series: AREA_BINDINGS.SERIES,
+			color: AREA_BINDINGS.COLOR,
+			facet: AREA_BINDINGS.FACET
+		},
 		get xData() {
 			return xRightData!;
 		},
@@ -556,6 +572,17 @@
 	const bottomOutlineInputs: LinesInputs = {
 		get partOf() {
 			return markId;
+		},
+		// The fill's own buffers: its bottom edge as it stands on the GPU.
+		source: {
+			get renderer() {
+				return fillDriver?.renderer ?? null;
+			},
+			x: AREA_BINDINGS.BOTTOM,
+			y: AREA_BINDINGS.DIM,
+			series: AREA_BINDINGS.SERIES,
+			color: AREA_BINDINGS.COLOR,
+			facet: AREA_BINDINGS.FACET
 		},
 		get xData() {
 			return xLeftData!;
