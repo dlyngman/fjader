@@ -4,7 +4,7 @@
 	import { READS_RUNS_AND_GRIDS } from './lifecycle/row-layout';
 	import { getContext, onDestroy, untrack } from 'svelte';
 	import { MarkLifecycleV2 } from './lifecycle/MarkLifecycleV2.svelte';
-	import { Lines } from '../rendering';
+	import { linesDriver, type LinesDriver, type LinesInputs } from '../rendering/LinesDriver.svelte';
 	import { SCALE_PRIORITIES } from '$lib/scales/ScalePriorities';
 	import {
 		buildSelectFromChannels,
@@ -34,7 +34,8 @@
 		ContinuousScaleTypeProps,
 		ConnectedTopologyProps,
 		LODConfig,
-		ChartContext
+		ChartContext,
+		WebGPUCanvasContext
 	} from '$lib/types';
 	import type { ScaleRegistry } from '$lib/scales/ScaleRegistry.svelte';
 	import type { QueryEngine } from '$lib/query-engine/QueryEngine';
@@ -567,6 +568,103 @@
 	// --- SMOOTHING OVERLAY ---
 	const effectiveGlobalAlpha = $derived(opacity * (smoothRung?.active ? 0.3 : 1.0));
 
+	// --- The renderer: a lines driver, made once the mark has what it draws ---
+
+	const webGPUContext = getContext<WebGPUCanvasContext>('webgpu-canvas');
+
+	/**
+	 * Whether there is something to draw. A boolean of its own, so the effect
+	 * below depends on THAT and not on the arrays: a new result is a new array,
+	 * and must reach the driver's effects without remaking the driver.
+	 */
+	const canDraw = $derived(
+		Boolean((setup?.gpuReady || !table) && markColor.ready && markSeries.ready && xData && yData)
+	);
+
+	/** What the driver draws from: getters, so its effects track the mark's state. */
+	const lineInputs: LinesInputs = {
+		get markId() {
+			return markId;
+		},
+		get xData() {
+			return xData!;
+		},
+		get yData() {
+			return yData!;
+		},
+		get seriesData() {
+			return seriesData;
+		},
+		get curve() {
+			return effectiveCurve;
+		},
+		get colorValueData() {
+			return markColor.data;
+		},
+		get colorMode() {
+			return markColor.colorMode;
+		},
+		get colorScaleIndex() {
+			return markColor.colorScaleIndex;
+		},
+		get groupIndex() {
+			return setup?.groupIndex ?? 0;
+		},
+		get activitySeriesMode() {
+			return markSeries.activityMode;
+		},
+		get activitySeriesScaleIndex() {
+			return markSeries.activityScaleIndex;
+		},
+		get constantColor() {
+			return markColor.constantColor;
+		},
+		get strokeWidth() {
+			return entry.strokeWidth ?? 2;
+		},
+		get dotRadius() {
+			return effectiveDotRadius;
+		},
+		get globalAlpha() {
+			return effectiveGlobalAlpha;
+		},
+		get facetData() {
+			return setup?.facetData;
+		},
+		get dataVersion() {
+			return setup?.dataVersion || 0;
+		},
+		get m4Decimator() {
+			return m4Eligible ? m4Decimator : null;
+		},
+		get rebinSource() {
+			return setup?.rebinSource ?? null;
+		},
+		get dotsRung() {
+			return dotsRung;
+		},
+		get landsFor() {
+			return setup?.landsFor ?? 0;
+		}
+	};
+
+	let lines = $state.raw<LinesDriver | null>(null);
+	// The curve is compiled into the shader: another curve is another driver.
+	// Only that and `canDraw` are read here; the driver is made untracked, and
+	// its own effects (this one's children) track what they read.
+	$effect(() => {
+		if (!canDraw) return;
+		void effectiveCurve;
+		const driver = untrack(() =>
+			linesDriver({ chartContext, webGPUContext, gpuCoordinator }, lineInputs)
+		);
+		lines = driver;
+		return () => {
+			driver.destroy();
+			if (lines === driver) lines = null;
+		};
+	});
+
 	onDestroy(() => {
 		dotsRung?.destroy();
 		smoothRung?.destroy();
@@ -580,31 +678,9 @@
 </script>
 
 {#if (setup?.gpuReady || !table) && markColor.ready && markSeries.ready && xData && yData}
-	{#key effectiveCurve}
-		<Lines
-			{markId}
-			{xData}
-			{yData}
-			{seriesData}
-			curve={effectiveCurve}
-			colorValueData={markColor.data}
-			colorMode={markColor.colorMode}
-			colorScaleIndex={markColor.colorScaleIndex}
-			groupIndex={setup?.groupIndex ?? 0}
-			activitySeriesMode={markSeries.activityMode}
-			activitySeriesScaleIndex={markSeries.activityScaleIndex}
-			constantColor={markColor.constantColor}
-			strokeWidth={entry.strokeWidth ?? 2}
-			dotRadius={effectiveDotRadius}
-			globalAlpha={effectiveGlobalAlpha}
-			facetData={setup?.facetData}
-			dataVersion={setup?.dataVersion || 0}
-			m4Decimator={m4Eligible ? m4Decimator : null}
-			rebinSource={setup?.rebinSource ?? null}
-			{dotsRung}
-			landsFor={setup?.landsFor ?? 0}
-		/>
-	{/key}
+	{#if lines?.error}
+		<div class="lines-error">{lines.error}</div>
+	{/if}
 	{#if smoothRung?.active && smoothRung.node}
 		{#if rung_smooth}
 			{@render rung_smooth({

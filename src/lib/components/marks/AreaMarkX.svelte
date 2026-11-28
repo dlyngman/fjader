@@ -4,7 +4,8 @@
 	import { outlineColor } from './utils/area-outline';
 	import { getContext, onDestroy, untrack } from 'svelte';
 	import { MarkLifecycleV2 } from './lifecycle/MarkLifecycleV2.svelte';
-	import { Areas, Lines } from '../rendering';
+	import { Areas } from '../rendering';
+	import { linesDriver, type LinesDriver, type LinesInputs } from '../rendering/LinesDriver.svelte';
 	import { getGPUContext } from '$lib/gpu';
 	import { parseColorToRGBA } from '$lib/scales/color-utils';
 	import { SCALE_PRIORITIES } from '$lib/scales/ScalePriorities';
@@ -27,7 +28,8 @@
 		BaseMarkProps,
 		ContinuousScaleTypeProps,
 		ConnectedTopologyProps,
-		ChartContext
+		ChartContext,
+		WebGPUCanvasContext
 	} from '$lib/types';
 	import type { ScaleRegistry } from '$lib/scales/ScaleRegistry.svelte';
 	import type { QueryEngine } from '$lib/query-engine/QueryEngine';
@@ -374,6 +376,197 @@
 		chartContext.unregisterMark(markId);
 		gpuCoordinator?.releaseRetained(markId);
 	});
+
+	// --- The outlines: lines drivers, made once the mark has what it draws ---
+
+	const webGPUContext = getContext<WebGPUCanvasContext>('webgpu-canvas');
+
+	/**
+	 * Whether there is something to draw, and whether it has an outline, as
+	 * booleans of their own: the effects below depend on THOSE and not on the
+	 * arrays or the stroke width. A new result is a new array, and must reach
+	 * a driver's effects without remaking the driver.
+	 */
+	const canDraw = $derived(
+		Boolean(
+			(setup?.gpuReady || !table) &&
+				markColor.ready &&
+				markSeries.ready &&
+				yData &&
+				xRightData &&
+				xLeftData
+		)
+	);
+	const hasOutline = $derived((entry.strokeWidth ?? 0) > 0);
+
+	/** What an outline draws from: getters, so its effects track the mark's state. */
+	const topOutlineInputs: LinesInputs = {
+		get partOf() {
+			return markId;
+		},
+		get xData() {
+			return xRightData!;
+		},
+		get yData() {
+			return yData!;
+		},
+		get seriesData() {
+			return seriesData;
+		},
+		get curve() {
+			return effectiveCurve;
+		},
+		get colorValueData() {
+			return outline.colorValueData;
+		},
+		get colorMode() {
+			return outline.colorMode;
+		},
+		get colorScaleIndex() {
+			return outline.colorScaleIndex;
+		},
+		get activityColorMode() {
+			return outline.activityColorMode;
+		},
+		get activityColorScaleIndex() {
+			return outline.activityColorScaleIndex;
+		},
+		get groupIndex() {
+			return setup?.groupIndex ?? 0;
+		},
+		get activitySeriesMode() {
+			return markSeries.activityMode;
+		},
+		get activitySeriesScaleIndex() {
+			return markSeries.activityScaleIndex;
+		},
+		get constantColor() {
+			return strokeConstantColor;
+		},
+		get strokeWidth() {
+			return entry.strokeWidth ?? 0;
+		},
+		get zIndex() {
+			return 1;
+		},
+		get facetData() {
+			return setup?.facetData;
+		},
+		get dataVersion() {
+			return setup?.dataVersion || 0;
+		},
+		get grow() {
+			return hasExplicitBounds ? null : ('x' as const);
+		},
+		get rebinSource() {
+			return setup?.rebinSource ?? null;
+		},
+		get landsFor() {
+			return setup?.landsFor ?? 0;
+		},
+		get dimAxis() {
+			return 'y' as const;
+		}
+	};
+	const bottomOutlineInputs: LinesInputs = {
+		get partOf() {
+			return markId;
+		},
+		get xData() {
+			return xLeftData!;
+		},
+		get yData() {
+			return yData!;
+		},
+		get seriesData() {
+			return seriesData;
+		},
+		get curve() {
+			return effectiveCurve;
+		},
+		get colorValueData() {
+			return outline.colorValueData;
+		},
+		get colorMode() {
+			return outline.colorMode;
+		},
+		get colorScaleIndex() {
+			return outline.colorScaleIndex;
+		},
+		get activityColorMode() {
+			return outline.activityColorMode;
+		},
+		get activityColorScaleIndex() {
+			return outline.activityColorScaleIndex;
+		},
+		get groupIndex() {
+			return setup?.groupIndex ?? 0;
+		},
+		get activitySeriesMode() {
+			return markSeries.activityMode;
+		},
+		get activitySeriesScaleIndex() {
+			return markSeries.activityScaleIndex;
+		},
+		get constantColor() {
+			return strokeConstantColor;
+		},
+		get strokeWidth() {
+			return entry.strokeWidth ?? 0;
+		},
+		get zIndex() {
+			return 1;
+		},
+		get facetData() {
+			return setup?.facetData;
+		},
+		get dataVersion() {
+			return setup?.dataVersion || 0;
+		},
+		get grow() {
+			return hasExplicitBounds ? null : ('x' as const);
+		},
+		get rebinSource() {
+			return setup?.rebinSource ?? null;
+		},
+		get landsFor() {
+			return setup?.landsFor ?? 0;
+		},
+		get dimAxis() {
+			return 'y' as const;
+		}
+	};
+
+	let topOutline = $state.raw<LinesDriver | null>(null);
+	let bottomOutline = $state.raw<LinesDriver | null>(null);
+	// The curve is compiled into the shader: another curve is another driver.
+	// An effect per outline, each on its own conditions, so that an outline
+	// coming or going leaves the other, and the fill, as they are. A driver is
+	// made untracked; its own effects (children of these) track what they read.
+	$effect(() => {
+		if (!canDraw || !hasOutline) return;
+		void effectiveCurve;
+		const driver = untrack(() =>
+			linesDriver({ chartContext, webGPUContext, gpuCoordinator }, topOutlineInputs)
+		);
+		topOutline = driver;
+		return () => {
+			driver.destroy();
+			if (topOutline === driver) topOutline = null;
+		};
+	});
+	$effect(() => {
+		if (!canDraw || !hasOutline || !showBothBoundaries) return;
+		void effectiveCurve;
+		const driver = untrack(() =>
+			linesDriver({ chartContext, webGPUContext, gpuCoordinator }, bottomOutlineInputs)
+		);
+		bottomOutline = driver;
+		return () => {
+			driver.destroy();
+			if (bottomOutline === driver) bottomOutline = null;
+		};
+	});
 </script>
 
 {#if (setup?.gpuReady || !table) && markColor.ready && markSeries.ready && yData && xRightData && xLeftData}
@@ -404,57 +597,8 @@
 			landsFor={setup?.landsFor ?? 0}
 			bottomMoves={hasStackTransform || typeof x1 !== 'number'}
 		/>
-		{#if (entry.strokeWidth ?? 0) > 0}
-			<Lines
-				partOf={markId}
-				xData={xRightData}
-				{yData}
-				{seriesData}
-				curve={effectiveCurve}
-				colorValueData={outline.colorValueData}
-				colorMode={outline.colorMode}
-				colorScaleIndex={outline.colorScaleIndex}
-				activityColorMode={outline.activityColorMode}
-				activityColorScaleIndex={outline.activityColorScaleIndex}
-				groupIndex={setup?.groupIndex ?? 0}
-				activitySeriesMode={markSeries.activityMode}
-				activitySeriesScaleIndex={markSeries.activityScaleIndex}
-				constantColor={strokeConstantColor}
-				strokeWidth={entry.strokeWidth ?? 0}
-				zIndex={1}
-				facetData={setup?.facetData}
-				dataVersion={setup?.dataVersion || 0}
-				grow={hasExplicitBounds ? null : 'x'}
-				rebinSource={setup?.rebinSource ?? null}
-				landsFor={setup?.landsFor ?? 0}
-				dimAxis="y"
-			/>
-			{#if showBothBoundaries}
-				<Lines
-					partOf={markId}
-					xData={xLeftData}
-					{yData}
-					{seriesData}
-					curve={effectiveCurve}
-					colorValueData={outline.colorValueData}
-					colorMode={outline.colorMode}
-					colorScaleIndex={outline.colorScaleIndex}
-					activityColorMode={outline.activityColorMode}
-					activityColorScaleIndex={outline.activityColorScaleIndex}
-					groupIndex={setup?.groupIndex ?? 0}
-					activitySeriesMode={markSeries.activityMode}
-					activitySeriesScaleIndex={markSeries.activityScaleIndex}
-					constantColor={strokeConstantColor}
-					strokeWidth={entry.strokeWidth ?? 0}
-					zIndex={1}
-					facetData={setup?.facetData}
-					dataVersion={setup?.dataVersion || 0}
-					grow={hasExplicitBounds ? null : 'x'}
-					rebinSource={setup?.rebinSource ?? null}
-					landsFor={setup?.landsFor ?? 0}
-					dimAxis="y"
-				/>
-			{/if}
+		{#if topOutline?.error || bottomOutline?.error}
+			<div class="lines-error">{topOutline?.error ?? bottomOutline?.error}</div>
 		{/if}
 	{/key}
 {/if}

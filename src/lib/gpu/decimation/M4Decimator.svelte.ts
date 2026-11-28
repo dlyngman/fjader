@@ -122,7 +122,7 @@ export class M4Decimator {
 	#pass5aOutputBindGroup: GPUBindGroup | null = null;
 	#pass5bOutputBindGroup: GPUBindGroup | null = null;
 
-	// Reactive configuration — Lines.svelte effects track these via getters
+	// Reactive configuration — LinesDriver.svelte.ts effects track these via getters
 	#numBins = $state(0);
 	#numSeries = $state(0);
 	#configured = $state(false);

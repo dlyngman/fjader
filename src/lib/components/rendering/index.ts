@@ -1,5 +1,4 @@
 export { default as Dots } from './Dots.svelte';
-export { default as Lines } from './Lines.svelte';
 export { default as Areas } from './Areas.svelte';
 export { default as Rects } from './Rects.svelte';
 export { default as GridLine } from './GridLine.svelte';
