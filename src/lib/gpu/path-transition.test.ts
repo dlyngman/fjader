@@ -113,6 +113,27 @@ describe('the budget', () => {
 		expect(49 * b.segCap + 1).toBeLessThanOrEqual(b.stride);
 	});
 
+	it('leaves room for the gaps of a curve that reads its neighbours', () => {
+		// Such a curve breaks on both sides of a gap's neighbour: of [v, v, v, NaN]
+		// repeated, every point is itself and a gap.
+		const points = 2400;
+		expect(transitionBudget(points, 1, 'linear')).not.toBeNull();
+		expect(transitionBudget(points, 1, 'monotone-x')).toBeNull();
+		const fits = 1200;
+		const b = transitionBudget(fits, 1, 'monotone-x')!;
+		const dim = Array.from({ length: fits }, (_, k) => k);
+		const a = dim.map((k) => (k % 4 === 3 ? NaN : 50));
+		const out = extractReference(
+			{ curve: 'monotone-x', swap: false, area: false },
+			runs(dim, a, { dimScale: linearScale(0, fits, 0, fits) }),
+			{ slotSeries: [0], facets: 1, stride: b.stride, segCap: b.segCap }
+		);
+		const v = slot(out, b.stride);
+		// Nothing cut: the slot ends at its last point, inside its stride.
+		expect(v.length).toBeLessThan(b.stride);
+		expect(v.at(-1)).toMatchObject({ dim: fits - 2, a: 50 });
+	});
+
 	it('is null, a snap, for more points than a slot holds', () => {
 		expect(transitionBudget(TRANSITION_SLOT_MAX, 1, 'linear')).toBeNull();
 		expect(transitionBudget(TRANSITION_SLOT_MAX - 1, 1, 'linear')).not.toBeNull();
@@ -282,6 +303,21 @@ describe('extract', () => {
 		const v = slot(out, 16);
 		expect(dims(v)).toEqual([10, 10, 40]);
 		expect(as(v)).toEqual([7, NaN, 3]);
+	});
+
+	it('ends at its last point: no gap after it, as none before the first', () => {
+		// A padded grid whose last bins are empty.
+		expect(
+			as(slot(extractReference(LINE, runs([0, 10, 20, 30], [5, 7, NaN, NaN]), one()), 16))
+		).toEqual([5, 7]);
+		// A point after a gap is still the last point.
+		expect(as(slot(extractReference(LINE, runs([0, 10, 20], [5, NaN, 3]), one()), 16))).toEqual([
+			5,
+			NaN,
+			3
+		]);
+		// All gaps: nothing.
+		expect(slot(extractReference(LINE, runs([0, 10], [NaN, NaN]), one()), 16)).toEqual([]);
 	});
 
 	it('breaks a curve that reads its neighbours where a neighbour is a gap', () => {
@@ -592,6 +628,19 @@ describe('merge', () => {
 });
 
 describe('extract, then merge', () => {
+	it('a stretch leaving past a side that ends in empty bins stays whole until the landing', () => {
+		// The old path reaches 20; the new one's last bin is empty.
+		const shape = one(16, 1);
+		const old = extractReference(LINE, runs([0, 10, 20], [1, 2, 3]), shape);
+		const next = extractReference(LINE, runs([0, 10, 20], [4, 5, NaN]), shape);
+		const m = mergeReference(LINEAR, old, next, { stride: 16, slots: 1 }, NO_C);
+		const n = Array.from(m.dim).findIndex(Number.isNaN);
+		expect(Array.from(m.dim.slice(0, n))).toEqual([0, 10, 20]);
+		// No sample breaks the segment from 10 to 20: its end stays where it was.
+		expect(Array.from(m.toA.slice(0, n))).toEqual([4, 5, 3]);
+		expect(Array.from(m.fromA.slice(0, n))).toEqual([1, 2, 3]);
+	});
+
 	it('a rebin: a coarse path and the fine one it becomes, sampled at both sides’ bins', () => {
 		const shape = one(16, 1);
 		const coarse = extractReference(LINE, runs([10, 30], [8, 4]), shape);
@@ -690,5 +739,18 @@ describe.skipIf(!naga)('the kernels’ WGSL (naga)', () => {
 		});
 		expect(storage(fullest)).toBe(8);
 		expect(storage(mergeShader({ dimKind: 'linear', valueKind: 'linear', area: true }))).toBe(8);
+		// A grid's facet is in its row arithmetic: the column is not bound at all.
+		const grid = extractShader({
+			curve: 'monotone-x',
+			swap: false,
+			dimKind: 'linear',
+			valueKind: 'linear',
+			layout: 'grid',
+			area: true,
+			colour: true,
+			faceted: true
+		});
+		expect(grid).not.toContain('facetValues');
+		expect(storage(grid)).toBe(7);
 	});
 });

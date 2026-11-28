@@ -63,10 +63,11 @@ function usesNeighbours(curve: CurveType): boolean {
  * busiest slot has `points` rows on either side, or null when it cannot be
  * drawn within the limits and snaps.
  *
- * A slot emits at most `segments · cap + 1` vertices. When the curve's own
- * resolution fits, the cap is that resolution and the polyline is the curve
- * as drawn; when it does not, every segment is subdivided less. Never
- * truncated: a transition drawn coarser than its rest states, not a cut one.
+ * A slot emits at most `segments · cap + 1` vertices, gaps included. When the
+ * curve's own resolution fits, the cap is that resolution and the polyline
+ * is the curve as drawn; when it does not, every segment is subdivided less.
+ * Never truncated: a transition drawn coarser than its rest states, not a
+ * cut one.
  */
 export function transitionBudget(
 	points: number,
@@ -76,7 +77,12 @@ export function transitionBudget(
 	if (points < 1 || slots < 1) return null;
 	const resolution = getCurveResolution(curve);
 	const limit = Math.min(TRANSITION_SLOT_MAX, Math.floor(TRANSITION_TOTAL_MAX / slots));
-	if (points + 1 > limit) return null;
+	// The fewest vertices a slot may need. A point before a gap is two (itself,
+	// then the gap), and the gap's own row none: a vertex a row. But a curve
+	// that reads its neighbours breaks on BOTH sides of a gap's neighbour, so
+	// with gaps among them most of its points can be two.
+	const least = usesNeighbours(curve) ? points * 2 + 1 : points + 1;
+	if (least > limit) return null;
 	const stride = Math.min(limit, points * resolution + 1);
 	const segCap = Math.min(resolution, Math.floor((stride - 1) / Math.max(1, points - 1)));
 	return { stride, segCap };
@@ -336,6 +342,10 @@ export function extractShader(v: ExtractVariant): string {
 	const point = v.swap ? 'vec2<f32>(value, dim)' : 'vec2<f32>(dim, value)';
 	const dimOf = v.swap ? 'q.y' : 'q.x';
 	const valueOf = v.swap ? 'q.x' : 'q.y';
+	// A grid's facet is in its row arithmetic: only runs read the column. A
+	// binding nothing reads is dropped from an automatic layout, and takes one
+	// of the eight storage buffers either way.
+	const readsFacet = v.faceted && v.layout === 'runs';
 	return /* wgsl */ `
 ${NAN_WGSL}
 ${getCurveWGSL(v.curve)}
@@ -371,7 +381,7 @@ struct Params {
 @group(0) @binding(${B.SERIES}) var<storage, read> seriesValues: array<f32>;
 ${v.area ? `@group(0) @binding(${B.B}) var<storage, read> bValues: array<f32>;` : ''}
 ${v.colour ? `@group(0) @binding(${B.COLOUR}) var<storage, read> colourValues: array<f32>;` : ''}
-${v.faceted ? `@group(0) @binding(${B.FACET}) var<storage, read> facetValues: array<f32>;` : ''}
+${readsFacet ? `@group(0) @binding(${B.FACET}) var<storage, read> facetValues: array<f32>;` : ''}
 
 const NONE: u32 = 0xffffffffu;
 const USES_NEIGHBOURS: bool = ${usesNeighbours(v.curve)};
@@ -417,7 +427,7 @@ fn pointPx(u: f32, lin: f32) -> vec2<f32> {
 }
 
 fn inSlot(r: u32, facet: u32, seriesId: f32) -> bool {
-  ${v.faceted ? 'let f = facetValues[r];\n  if (isNaN(f) || f < 0.0 || u32(f) != facet) { return false; }' : ''}
+  ${readsFacet ? 'let f = facetValues[r];\n  if (isNaN(f) || f < 0.0 || u32(f) != facet) { return false; }' : ''}
   return seriesValues[r] == seriesId;
 }
 
@@ -564,11 +574,13 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (last.valid) {
       let u = max(last.u, prevU);
       if (w < end) { vertices[w] = vec4<f32>(u, last.a, last.b, last.c); w++; }
-    } else if (!lastWasGap && w < end) {
-      vertices[w] = vec4<f32>(prevU, bitcast<f32>(NAN_BITS), bitcast<f32>(NAN_BITS), last.c);
-      w++;
+      lastWasGap = false;
     }
   }
+  // No gap after the last point, as none before the first: a slot that ends
+  // in NaN rows ends at its last point. Left in, a merge would read it as a
+  // gap OPENING there, and break a stretch the other side continues with.
+  if (lastWasGap && w > start) { w--; }
 
   // The tail: a NaN dim ends the slot.
   for (; w < end; w++) {
@@ -719,9 +731,13 @@ export function extractReference(
 				r2 = r3;
 			}
 			const last = readRow(r1);
-			if (last.valid) emit(Math.max(last.u, prevU), last.a, last.b, last.c);
-			else if (!lastWasGap) emit(prevU, NaN, NaN, last.c);
+			if (last.valid) {
+				emit(Math.max(last.u, prevU), last.a, last.b, last.c);
+				lastWasGap = false;
+			}
 		}
+		// No gap after the last point, as none before the first.
+		if (lastWasGap && w > start) w--;
 		for (; w < end; w++) vertices.set([NaN, NaN, NaN, 0], w * VERTEX_FLOATS);
 	}
 	return vertices;
