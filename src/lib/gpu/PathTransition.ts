@@ -141,9 +141,14 @@ export interface PathTransitionOptions {
 	onLand?(): void;
 }
 
-/** The channels' bindings: the two edges. Names for this file only. */
+/**
+ * The channels' bindings: the two edges, and where each sample is along the
+ * dim (a stretch past the other side's extent opens out of, or closes onto,
+ * an end: PathTransitionShader's merge). Names for this file only.
+ */
 const A = 0;
 const B = 1;
+const D = 2;
 
 const STORAGE = () => GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC;
 
@@ -165,7 +170,6 @@ export class PathTransition implements MorphWork {
 	// Sized by the plan: vertices `slots · stride`, samples twice that.
 	#oldVertices: GPUBuffer | null = null;
 	#newVertices: GPUBuffer | null = null;
-	#sampleDim: GPUBuffer | null = null;
 	#sampleColour: GPUBuffer | null = null;
 	#sampleSeries: GPUBuffer | null = null;
 	#sampleFacet: GPUBuffer | null = null;
@@ -194,7 +198,8 @@ export class PathTransition implements MorphWork {
 	#startPending: {
 		pack: { pipeline: GPUComputePipeline; group: GPUBindGroup } | null;
 		extract: { pipeline: GPUComputePipeline; group: GPUBindGroup };
-		merge: { pipeline: GPUComputePipeline; group: GPUBindGroup };
+		/** Merge's two dispatches: the samples' dims and colour, then their values. */
+		merge: { pipeline: GPUComputePipeline; group: GPUBindGroup }[];
 		slots: number;
 		/** The plan these kernels write the samples with: the drawn plan once they have run. */
 		plan: TransitionPlan;
@@ -230,7 +235,8 @@ export class PathTransition implements MorphWork {
 			label: `${this.#label}-samples`,
 			clockHost: options.clockHost,
 			affectedCharts: options.affectedCharts,
-			scaleFor: () => options.valueScale()
+			// The edges are on the value scale; a place along the dim is on none.
+			scaleFor: (binding) => (binding === D ? null : options.valueScale())
 		});
 	}
 
@@ -267,8 +273,9 @@ export class PathTransition implements MorphWork {
 	}
 
 	// The columns a renderer binds while a transition runs.
+	/** Each sample's place along the dim, as resolved this frame. */
 	get dim(): GPUBuffer | null {
-		return this.#sampleDim;
+		return this.#channels.resolved(D) ?? null;
 	}
 	get colour(): GPUBuffer | null {
 		return this.#sampleColour;
@@ -317,9 +324,9 @@ export class PathTransition implements MorphWork {
 	 * restart's pack reads the samples on screen in the frame that replaces
 	 * them. Returns the sample columns as they were before, for that pack.
 	 */
-	#size(plan: TransitionPlan): { dim: GPUBuffer | null; colour: GPUBuffer | null } {
+	#size(plan: TransitionPlan): { colour: GPUBuffer | null } {
 		const slots = plan.slotSeries.length * plan.facets;
-		const before = { dim: this.#sampleDim, colour: this.#sampleColour };
+		const before = { colour: this.#sampleColour };
 		const make = (floats: number, role: string) =>
 			this.#device.createBuffer({
 				size: Math.max(16, floats * 4),
@@ -335,7 +342,6 @@ export class PathTransition implements MorphWork {
 		};
 		this.#oldVertices = grow(this.#oldVertices, vertices, 'old');
 		this.#newVertices = grow(this.#newVertices, vertices, 'new');
-		this.#sampleDim = grow(this.#sampleDim, samples, 'dim');
 		this.#sampleColour = grow(this.#sampleColour, samples, 'colour');
 		this.#sampleSeries = grow(this.#sampleSeries, samples, 'series');
 		this.#sampleFacet = grow(this.#sampleFacet, samples, 'facet');
@@ -446,6 +452,7 @@ export class PathTransition implements MorphWork {
 			// The samples on screen, before anything below replaces a buffer.
 			const resolvedA = this.#channels.resolved(A)!;
 			const resolvedB = area ? this.#channels.resolved(B)! : null;
+			const resolvedDim = this.#channels.resolved(D)!;
 			const before = this.#size(plan);
 			device.queue.writeBuffer(this.#slotSeries!, 0, Float32Array.from(plan.slotSeries));
 			device.queue.writeBuffer(this.#slotMap!, 0, Uint32Array.from(restart.slotMap));
@@ -465,7 +472,7 @@ export class PathTransition implements MorphWork {
 				{ binding: P.PARAMS, resource: { buffer: this.#packParams } },
 				{ binding: P.OUT, resource: { buffer: this.#oldVertices! } },
 				{ binding: P.SLOT_MAP, resource: { buffer: this.#slotMap! } },
-				{ binding: P.DIM, resource: { buffer: before.dim! } },
+				{ binding: P.DIM, resource: { buffer: resolvedDim } },
 				{ binding: P.A, resource: { buffer: resolvedA } },
 				{ binding: P.COLOUR, resource: { buffer: before.colour! } }
 			];
@@ -494,14 +501,15 @@ export class PathTransition implements MorphWork {
 		const extract = this.#extract(next, plan, this.#extractNewParams, this.#newVertices!);
 
 		// The channels: their `from` and `to` are what merge writes.
-		this.#channels.writeFilled(samples, area ? [A, B] : [A], from);
+		this.#channels.writeFilled(samples, area ? [A, B, D] : [A, D], from);
 
 		const mergeVariant = {
 			dimKind: next.dimScale.kind,
 			valueKind: next.valueScale.kind,
 			area
 		};
-		const merge = mergePipelineFor(device, mergeVariant);
+		const mergeDims = mergePipelineFor(device, mergeVariant, 'dims');
+		const mergeValues = mergePipelineFor(device, mergeVariant, 'values');
 		packMergeParams(
 			{
 				slots,
@@ -516,17 +524,24 @@ export class PathTransition implements MorphWork {
 		);
 		device.queue.writeBuffer(this.#mergeParams, 0, this.#mergeBytes);
 		const M = MERGE_BINDINGS;
-		const entries: GPUBindGroupEntry[] = [
+		const sides: GPUBindGroupEntry[] = [
 			{ binding: M.PARAMS, resource: { buffer: this.#mergeParams } },
 			{ binding: M.OLD, resource: { buffer: this.#oldVertices! } },
-			{ binding: M.NEW, resource: { buffer: this.#newVertices! } },
-			{ binding: M.DIM, resource: { buffer: this.#sampleDim! } },
-			{ binding: M.FROM_A, resource: { buffer: this.#channels.fromBuffer(A)! } },
-			{ binding: M.TO_A, resource: { buffer: this.#channels.toBuffer(A)! } },
+			{ binding: M.NEW, resource: { buffer: this.#newVertices! } }
+		];
+		const dimEntries: GPUBindGroupEntry[] = [
+			...sides,
+			{ binding: M.FROM_DIM, resource: { buffer: this.#channels.fromBuffer(D)! } },
+			{ binding: M.TO_DIM, resource: { buffer: this.#channels.toBuffer(D)! } },
 			{ binding: M.COLOUR, resource: { buffer: this.#sampleColour! } }
 		];
+		const valueEntries: GPUBindGroupEntry[] = [
+			...sides,
+			{ binding: M.FROM_A, resource: { buffer: this.#channels.fromBuffer(A)! } },
+			{ binding: M.TO_A, resource: { buffer: this.#channels.toBuffer(A)! } }
+		];
 		if (area) {
-			entries.push(
+			valueEntries.push(
 				{ binding: M.FROM_B, resource: { buffer: this.#channels.fromBuffer(B)! } },
 				{ binding: M.TO_B, resource: { buffer: this.#channels.toBuffer(B)! } }
 			);
@@ -550,10 +565,16 @@ export class PathTransition implements MorphWork {
 		this.#startPending = {
 			pack,
 			extract,
-			merge: {
-				pipeline: merge.pipeline,
-				group: device.createBindGroup({ layout: merge.layout, entries })
-			},
+			merge: [
+				{
+					pipeline: mergeDims.pipeline,
+					group: device.createBindGroup({ layout: mergeDims.layout, entries: dimEntries })
+				},
+				{
+					pipeline: mergeValues.pipeline,
+					group: device.createBindGroup({ layout: mergeValues.layout, entries: valueEntries })
+				}
+			],
 			slots,
 			plan
 		};
@@ -622,9 +643,11 @@ export class PathTransition implements MorphWork {
 			pass.setPipeline(start.extract.pipeline);
 			pass.setBindGroup(0, start.extract.group);
 			pass.dispatchWorkgroups(start.slots);
-			pass.setPipeline(start.merge.pipeline);
-			pass.setBindGroup(0, start.merge.group);
-			pass.dispatchWorkgroups(start.slots);
+			for (const merge of start.merge) {
+				pass.setPipeline(merge.pipeline);
+				pass.setBindGroup(0, merge.group);
+				pass.dispatchWorkgroups(start.slots);
+			}
 			// The samples are these now.
 			this.#drawnPlan = start.plan;
 		}
@@ -648,7 +671,6 @@ export class PathTransition implements MorphWork {
 		const buffers = [
 			this.#oldVertices,
 			this.#newVertices,
-			this.#sampleDim,
 			this.#sampleColour,
 			this.#sampleSeries,
 			this.#sampleFacet,

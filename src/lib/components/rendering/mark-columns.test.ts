@@ -254,7 +254,7 @@ describe('rows that moved', () => {
 		t.columns.commit(commit, said);
 		t.frame();
 		// Frame N+1.
-		expect(t.frame()).toEqual(['extract', 'merge', 'resolve']);
+		expect(t.frame()).toEqual(['extract', 'merge', 'merge', 'resolve', 'resolve']);
 		expect(t.calls).toHaveLength(1);
 		expect(t.calls[0].how).toBe('apply');
 		// Past the renderer's own hold and remap, every row landing.
@@ -291,7 +291,7 @@ describe('rows that moved', () => {
 		t.frame();
 		const [later] = moved(12);
 		t.columns.commit(later, moved(12)[1]);
-		expect(t.frame()).toEqual(['extract', 'merge', 'resolve']);
+		expect(t.frame()).toEqual(['extract', 'merge', 'merge', 'resolve', 'resolve']);
 		expect(t.calls).toHaveLength(1);
 		expect(t.calls[0].commit.columns).toBe(later.columns);
 	});
@@ -305,7 +305,7 @@ describe('rows that moved', () => {
 		// The rows on screen are still untouched: armed again, then started.
 		expect(t.frame()).toEqual(['extract']);
 		expect(t.calls).toEqual([]);
-		expect(t.frame()).toEqual(['extract', 'merge', 'resolve']);
+		expect(t.frame()).toEqual(['extract', 'merge', 'merge', 'resolve', 'resolve']);
 		expect(t.calls.map((c) => c.how)).toEqual(['apply']);
 	});
 
@@ -327,7 +327,7 @@ describe('while the samples travel', () => {
 		const t = running();
 		t.columns.commit(...moved(12));
 		expect(t.calls).toEqual([]);
-		expect(t.frame()).toEqual(['pack', 'extract', 'merge', 'resolve']);
+		expect(t.frame()).toEqual(['pack', 'extract', 'merge', 'merge', 'resolve', 'resolve']);
 		expect(t.calls.map((c) => c.how)).toEqual(['apply']);
 		expect(t.calls[0].commit.resampled).toBe(true);
 		expect(t.columns.drawing).toBe(true);
@@ -337,7 +337,7 @@ describe('while the samples travel', () => {
 		const t = running();
 		// A brush result on the same bins: at rest it would fold.
 		t.columns.commit(...rows(16));
-		expect(t.frame()).toEqual(['pack', 'extract', 'merge', 'resolve']);
+		expect(t.frame()).toEqual(['pack', 'extract', 'merge', 'merge', 'resolve', 'resolve']);
 	});
 
 	it('the same rows in another style go straight through, and nothing restarts', () => {

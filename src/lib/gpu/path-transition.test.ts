@@ -494,6 +494,94 @@ describe('merge', () => {
 		expect(samples.map((s) => s.from)).toEqual([1, 2, 2]);
 	});
 
+	it('folds a stretch only one side has onto the other side’s end, along the dim too', () => {
+		// Coarser bins: the new path reaches 20 where the old ended at 10. Its
+		// last sample starts ON the old end (the same dim, the same value) and
+		// opens out of it: no level run from 10 to 20 at the first frame.
+		const entering = mergeReference(
+			LINEAR,
+			polyline(
+				[
+					[0, 1],
+					[10, 2]
+				],
+				8
+			),
+			polyline(
+				[
+					[0, 1],
+					[10, 2],
+					[20, 7]
+				],
+				8
+			),
+			{ stride: 8, slots: 1 },
+			NO_C
+		);
+		expect(Array.from(entering.fromDim.slice(0, 3))).toEqual([0, 10, 10]);
+		expect(Array.from(entering.toDim.slice(0, 3))).toEqual([0, 10, 20]);
+		expect([entering.fromA[2], entering.toA[2]]).toEqual([2, 7]);
+
+		// Finer bins: the old path's first sample has nowhere in the new one. It
+		// closes ONTO the new end, and is gone into it by the landing: no block
+		// standing at the edge until then.
+		const leaving = mergeReference(
+			LINEAR,
+			polyline(
+				[
+					[0, 4],
+					[10, 6],
+					[20, 8]
+				],
+				8
+			),
+			polyline(
+				[
+					[10, 5],
+					[20, 9]
+				],
+				8
+			),
+			{ stride: 8, slots: 1 },
+			NO_C
+		);
+		expect(Array.from(leaving.fromDim.slice(0, 3))).toEqual([0, 10, 20]);
+		expect(Array.from(leaving.toDim.slice(0, 3))).toEqual([10, 10, 20]);
+		expect([leaving.fromA[0], leaving.toA[0]]).toEqual([4, 5]);
+	});
+
+	it('leaves a sample both sides have where it is along the dim', () => {
+		const m = mergeReference(
+			LINEAR,
+			polyline(
+				[
+					[0, 0],
+					[5, 10],
+					[10, 0]
+				],
+				8
+			),
+			polyline(
+				[
+					[0, 4],
+					[2, 6],
+					[10, 14]
+				],
+				8
+			),
+			{ stride: 8, slots: 1 },
+			NO_C
+		);
+		const n = Array.from(m.dim).findIndex(Number.isNaN);
+		expect(Array.from(m.fromDim.slice(0, n))).toEqual(Array.from(m.dim.slice(0, n)));
+		expect(Array.from(m.toDim.slice(0, n))).toEqual(Array.from(m.dim.slice(0, n)));
+		// And never backwards, at either end of the travel.
+		for (let k = 1; k < n; k++) {
+			expect(m.fromDim[k]).toBeGreaterThanOrEqual(m.fromDim[k - 1]);
+			expect(m.toDim[k]).toBeGreaterThanOrEqual(m.toDim[k - 1]);
+		}
+	});
+
 	it('shrinks a stretch only the old side has into the new side’s end, in the old side’s colour', () => {
 		const { samples } = merged(
 			[
@@ -979,10 +1067,12 @@ describe.skipIf(!naga)('the kernels’ WGSL (naga)', () => {
 		for (const dimKind of kinds) {
 			for (const valueKind of kinds) {
 				for (const area of [false, true]) {
-					validate(
-						`merge-${dimKind}-${valueKind}-${area}`,
-						mergeShader({ dimKind, valueKind, area })
-					);
+					for (const part of ['dims', 'values'] as const) {
+						validate(
+							`merge-${dimKind}-${valueKind}-${area}-${part}`,
+							mergeShader({ dimKind, valueKind, area }, part)
+						);
+					}
 				}
 			}
 		}
@@ -1003,7 +1093,8 @@ describe.skipIf(!naga)('the kernels’ WGSL (naga)', () => {
 				colour: true,
 				faceted: true
 			}),
-			mergeShader({ dimKind: 'linear', valueKind: 'linear', area: true }),
+			mergeShader({ dimKind: 'linear', valueKind: 'linear', area: true }, 'dims'),
+			mergeShader({ dimKind: 'linear', valueKind: 'linear', area: true }, 'values'),
 			packShader({ dimKind: 'linear', valueKind: 'linear', area: true })
 		];
 		for (const wgsl of all) {
@@ -1026,7 +1117,10 @@ describe.skipIf(!naga)('the kernels’ WGSL (naga)', () => {
 			faceted: true
 		});
 		expect(storage(fullest)).toBe(8);
-		expect(storage(mergeShader({ dimKind: 'linear', valueKind: 'linear', area: true }))).toBe(8);
+		// Merge in two dispatches: one would bind nine for an area.
+		const area = { dimKind: 'linear' as const, valueKind: 'linear' as const, area: true };
+		expect(storage(mergeShader(area, 'dims'))).toBe(5);
+		expect(storage(mergeShader(area, 'values'))).toBe(6);
 		// A grid's facet is in its row arithmetic: the column is not bound at all.
 		const grid = extractShader({
 			curve: 'monotone-x',

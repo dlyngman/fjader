@@ -79,10 +79,14 @@ describe('the kernels’ bind group layouts', () => {
 		}
 	});
 
-	it('are merge’s bindings, for a line and an area', () => {
+	it('are merge’s bindings, for a line and an area, in each of its two dispatches', () => {
 		for (const area of [false, true]) {
-			const v = { dimKind: 'linear' as const, valueKind: 'log' as const, area };
-			expect(laidOut(mergeLayoutEntries(v))).toEqual(declared(mergeShader(v)));
+			for (const part of ['dims', 'values'] as const) {
+				const v = { dimKind: 'linear' as const, valueKind: 'log' as const, area };
+				expect(laidOut(mergeLayoutEntries(v, part)), `${area} ${part}`).toEqual(
+					declared(mergeShader(v, part))
+				);
+			}
 		}
 	});
 });

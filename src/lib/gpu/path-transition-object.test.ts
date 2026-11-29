@@ -207,16 +207,20 @@ describe('a path’s transition', () => {
 		t.transition.arm(t.side(8, 'old'), t.plan(16));
 		t.frame();
 		t.transition.start(t.side(16, 'new'));
-		expect(t.frame()).toEqual(['extract:1', 'merge:1', 'resolve:1']);
+		// Merge in its two dispatches, then a resolve for the value and one for the dim.
+		expect(t.frame()).toEqual(['extract:1', 'merge:1', 'merge:1', 'resolve:1', 'resolve:1']);
 		expect(t.transition.running).toBe(true);
 		// 17 a slot, two sides' worth of samples.
 		expect(t.transition.sampleCount).toBe(34);
 		// The merge wrote where the resolve reads.
-		const merge = t.bound.find((b) => b.kernel === 'merge')!;
+		const merges = t.bound.filter((b) => b.kernel === 'merge');
 		const resolve = t.bound.find((b) => b.kernel === 'resolve')!;
 		const labels = (b: { buffers: FakeBuffer[] }) => b.buffers.map((x) => x.label);
-		expect(labels(merge)).toContain('line-samples-0-from');
-		expect(labels(merge)).toContain('line-samples-0-to');
+		// The dims' dispatch, then the values'.
+		expect(labels(merges[0])).toContain('line-samples-2-from');
+		expect(labels(merges[0])).toContain('line-samples-2-to');
+		expect(labels(merges[1])).toContain('line-samples-0-from');
+		expect(labels(merges[1])).toContain('line-samples-0-to');
 		expect(labels(resolve)).toEqual([
 			'line-samples-0-from',
 			'line-samples-0-to',
@@ -239,7 +243,14 @@ describe('a path’s transition', () => {
 		t.transition.arm(t.side(8, 'old'), t.plan(16));
 		t.frame();
 		t.transition.start(t.side(16, 'new'));
-		expect(t.frame()).toEqual(['extract:1', 'merge:1', 'resolve:1', 'resolve:1']);
+		expect(t.frame()).toEqual([
+			'extract:1',
+			'merge:1',
+			'merge:1',
+			'resolve:1',
+			'resolve:1',
+			'resolve:1'
+		]);
 		expect(t.transition.resolvedB).not.toBeNull();
 	});
 
@@ -265,8 +276,15 @@ describe('a path’s transition', () => {
 		});
 		const issued = t.frame();
 		// A workgroup a slot for the kernels; the resolve's by its sample count.
-		expect(issued.map((c) => c.split(':')[0])).toEqual(['pack', 'extract', 'merge', 'resolve']);
-		expect(issued.slice(0, 3)).toEqual(['pack:1', 'extract:1', 'merge:1']);
+		expect(issued.map((c) => c.split(':')[0])).toEqual([
+			'pack',
+			'extract',
+			'merge',
+			'merge',
+			'resolve',
+			'resolve'
+		]);
+		expect(issued.slice(0, 4)).toEqual(['pack:1', 'extract:1', 'merge:1', 'merge:1']);
 		// Pack read the samples that were on screen: the resolved edge.
 		const pack = t.bound.find((b) => b.kernel === 'pack')!;
 		expect(pack.buffers.map((b) => b.label)).toContain('line-samples-0-resolved');
@@ -313,7 +331,7 @@ describe('a path’s transition', () => {
 			drawn: { valueScale: linear(0, 100) },
 			slotMap: [0, NO_SLOT]
 		});
-		expect(t.frame().slice(0, 3)).toEqual(['pack:2', 'extract:2', 'merge:2']);
+		expect(t.frame().slice(0, 4)).toEqual(['pack:2', 'extract:2', 'merge:2', 'merge:2']);
 	});
 
 	it('says when the old side has been extracted: only then may its rows be written over', () => {
@@ -397,11 +415,12 @@ describe('a path’s transition', () => {
 		const t = setup();
 		t.transition.arm(t.side(8, 'old'), t.plan(16));
 		t.frame();
-		const dim = t.transition.dim as unknown as FakeBuffer;
+		// One of the buffers it sized when it armed.
+		const colour = t.transition.colour as unknown as FakeBuffer;
 		t.transition.destroy();
 		expect(t.asked).toEqual(['register line', 'unregister line']);
-		expect(dim.destroyed).toBe(false);
+		expect(colour.destroyed).toBe(false);
 		t.frame();
-		expect(dim.destroyed).toBe(true);
+		expect(colour.destroyed).toBe(true);
 	});
 });

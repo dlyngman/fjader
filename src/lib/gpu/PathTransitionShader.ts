@@ -769,20 +769,46 @@ export const MERGE_BINDINGS = {
 	PARAMS: 0,
 	OLD: 1,
 	NEW: 2,
-	DIM: 3,
+	FROM_DIM: 3,
 	FROM_A: 4,
 	TO_A: 5,
 	COLOUR: 6,
 	FROM_B: 7,
-	TO_B: 8
+	TO_B: 8,
+	TO_DIM: 9
 } as const;
+
+/**
+ * Merge runs as TWO dispatches of one walk, each writing some of a sample's
+ * columns: with both edges of an area, where a sample starts and ends along
+ * the dim, and its colour, a single dispatch would bind nine storage buffers,
+ * one past the default limit.
+ *
+ * - `dims`: where each sample starts and ends ALONG THE DIM, and its colour;
+ * - `values`: where each edge starts and ends.
+ */
+export type MergePart = 'dims' | 'values';
 
 /** Bytes of merge's params uniform. */
 export const MERGE_PARAMS_BYTES = 32;
 
 /** Merge's columns: `2 · stride` samples a slot, in data units. */
 export interface MergedSamples {
+	/**
+	 * Each sample's own place along the dim: the vertex it was made at. What
+	 * the samples are ordered by. The kernel does not write it: it writes
+	 * where each sample starts and ends, below.
+	 */
 	dim: Float32Array;
+	/**
+	 * Where each sample starts and ends along the dim. Its own place, but
+	 * for a stretch past the other side's extent: that starts FOLDED onto the
+	 * old side's end and opens out of it, or closes onto the new side's end.
+	 * A shape's end then slides to where it is going; it does not stand as a
+	 * level run that appears, or one that vanishes at the landing.
+	 */
+	fromDim: Float32Array;
+	toDim: Float32Array;
 	fromA: Float32Array;
 	toA: Float32Array;
 	/** An area's bottom edge; absent for a line. */
@@ -798,7 +824,7 @@ const GAP = 1;
 /** Nothing: a slot the side has no vertex of. Past its ends it has its end's values. */
 const OUTSIDE = 2;
 
-export function mergeShader(v: MergeVariant): string {
+export function mergeShader(v: MergeVariant, part: MergePart): string {
 	const B = MERGE_BINDINGS;
 	const delinDim = delinearizeExpr(v.dimKind, 'u', 'params.dimC');
 	const delinValue = delinearizeExpr(v.valueKind, 'lin', 'params.valueC');
@@ -820,30 +846,38 @@ struct Params {
 @group(0) @binding(${B.PARAMS}) var<uniform> params: Params;
 @group(0) @binding(${B.OLD}) var<storage, read> oldVertices: array<vec4<f32>>;
 @group(0) @binding(${B.NEW}) var<storage, read> newVertices: array<vec4<f32>>;
-@group(0) @binding(${B.DIM}) var<storage, read_write> sampleDim: array<u32>;
-@group(0) @binding(${B.FROM_A}) var<storage, read_write> fromA: array<u32>;
+${
+	part === 'dims'
+		? `@group(0) @binding(${B.FROM_DIM}) var<storage, read_write> fromDim: array<u32>;
+@group(0) @binding(${B.TO_DIM}) var<storage, read_write> toDim: array<u32>;
+@group(0) @binding(${B.COLOUR}) var<storage, read_write> sampleColour: array<u32>;`
+		: `@group(0) @binding(${B.FROM_A}) var<storage, read_write> fromA: array<u32>;
 @group(0) @binding(${B.TO_A}) var<storage, read_write> toA: array<u32>;
-@group(0) @binding(${B.COLOUR}) var<storage, read_write> sampleColour: array<u32>;
 ${
 	v.area
 		? `@group(0) @binding(${B.FROM_B}) var<storage, read_write> fromB: array<u32>;
 @group(0) @binding(${B.TO_B}) var<storage, read_write> toB: array<u32>;`
 		: ''
+}`
 }
 
 const VALID: u32 = 0u;
 const GAP: u32 = 1u;
 const OUTSIDE: u32 = 2u;
 
-/** What a side has at a dim: its values there, and whether it has any. */
+/** What a side has at a dim: its values there, where along the dim they are from, and whether it has any. */
 struct At {
   a: f32,
   b: f32,
+  // The dim the values are the side's AT: the dim asked for, but past the
+  // side's extent, where they are its end's.
+  x: f32,
   status: u32,
 };
 
 fn vertexAt(p: vec4<f32>) -> At {
   var at: At;
+  at.x = p.x;
   at.a = p.y;
   at.b = p.z;
   at.status = select(VALID, GAP, isNaN(p.y));
@@ -855,6 +889,7 @@ fn nothing(status: u32) -> At {
   // Not read: an end that is not VALID is written as NaN bits.
   at.a = 0.0;
   at.b = 0.0;
+  at.x = 0.0;
   at.status = status;
   return at;
 }
@@ -866,16 +901,20 @@ fn nothing(status: u32) -> At {
 fn between(before: vec4<f32>, after: vec4<f32>, q: u32, count: u32, u: f32) -> At {
   // A slot this side has no vertex of: nothing.
   if (count == 0u) { return nothing(OUTSIDE); }
-  // Past either end: the END's values. A stretch the other side has beyond
-  // this one's extent grows out of (or shrinks into) this side's end, so the
-  // shape is one piece at every frame. Its own value there would stand apart
-  // from its neighbour, which travels, with a jump between them.
+  // Past either end: the END, its values AND its dim. A stretch the other
+  // side has beyond this one's extent is folded onto this side's end: it
+  // opens out of it, or closes onto it, along the dim as well as in value.
+  // So the shape is one piece at every frame, and its end slides to where
+  // it is going. (Its own value there stood apart from a neighbour that
+  // travels; the end's value at its own dim was a level run that appeared
+  // at once, or stood until the landing and vanished.)
   if (q == 0u) { return vertexAt(after); }
   if (q >= count) { return vertexAt(before); }
   if (before.x == u) { return vertexAt(before); }
   if (isNaN(before.y) || isNaN(after.y)) { return nothing(GAP); }
   let t = (u - before.x) / (after.x - before.x);
   var at: At;
+  at.x = u;
   at.a = mix(before.y, after.y, t);
   at.b = mix(before.z, after.z, t);
   at.status = VALID;
@@ -1007,22 +1046,37 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
       tailValid = headValid;
     }
 
+    // Where the sample is along the dim at each end: its own place, but
+    // where a side's values are its end's (between), that end's dim.
+    var headX = u;
+    var tailX = u;
+    if (head.status == VALID) { headX = head.x; }
+    if (tail.status == VALID) { tailX = tail.x; }
+
     if (w < end) {
-      sampleDim[w] = bitcast<u32>(dimOut(u));
-      fromA[w] = valueBits(head.a, headValid);
+      ${
+				part === 'dims'
+					? `fromDim[w] = bitcast<u32>(dimOut(headX));
+      toDim[w] = bitcast<u32>(dimOut(tailX));
+      sampleColour[w] = bitcast<u32>(colour);`
+					: `fromA[w] = valueBits(head.a, headValid);
       toA[w] = valueBits(tail.a, tailValid);
-      ${v.area ? 'fromB[w] = valueBits(head.b, headValid);\n      toB[w] = valueBits(tail.b, tailValid);' : ''}
-      sampleColour[w] = bitcast<u32>(colour);
+      ${v.area ? 'fromB[w] = valueBits(head.b, headValid);\n      toB[w] = valueBits(tail.b, tailValid);' : ''}`
+			}
       w++;
     }
   }
 
   for (; w < end; w++) {
-    sampleDim[w] = NAN_BITS;
-    fromA[w] = NAN_BITS;
+    ${
+			part === 'dims'
+				? `fromDim[w] = NAN_BITS;
+    toDim[w] = NAN_BITS;
+    sampleColour[w] = 0u;`
+				: `fromA[w] = NAN_BITS;
     toA[w] = NAN_BITS;
-    ${v.area ? 'fromB[w] = NAN_BITS;\n    toB[w] = NAN_BITS;' : ''}
-    sampleColour[w] = 0u;
+    ${v.area ? 'fromB[w] = NAN_BITS;\n    toB[w] = NAN_BITS;' : ''}`
+		}
   }
 }
 `;
@@ -1053,6 +1107,8 @@ export function mergeReference(
 	const total = slots * stride * 2;
 	const out: MergedSamples = {
 		dim: new Float32Array(total),
+		fromDim: new Float32Array(total),
+		toDim: new Float32Array(total),
 		fromA: new Float32Array(total),
 		toA: new Float32Array(total),
 		colour: new Float32Array(total)
@@ -1062,15 +1118,20 @@ export function mergeReference(
 		out.toB = new Float32Array(total);
 	}
 	type Vertex = { x: number; y: number; z: number; w: number };
-	type At = { a: number; b: number; status: number };
+	type At = { a: number; b: number; x: number; status: number };
 	const read = (side: Float32Array, k: number): Vertex => ({
 		x: side[k * VERTEX_FLOATS],
 		y: side[k * VERTEX_FLOATS + 1],
 		z: side[k * VERTEX_FLOATS + 2],
 		w: side[k * VERTEX_FLOATS + 3]
 	});
-	const vertexAt = (p: Vertex): At => ({ a: p.y, b: p.z, status: Number.isNaN(p.y) ? GAP : VALID });
-	const nothing = (status: number): At => ({ a: NaN, b: NaN, status });
+	const vertexAt = (p: Vertex): At => ({
+		a: p.y,
+		b: p.z,
+		x: p.x,
+		status: Number.isNaN(p.y) ? GAP : VALID
+	});
+	const nothing = (status: number): At => ({ a: NaN, b: NaN, x: 0, status });
 	const between = (before: Vertex, after: Vertex, q: number, count: number, u: number): At => {
 		if (count === 0) return nothing(OUTSIDE);
 		// Past either end: the end's values (see the kernel).
@@ -1082,6 +1143,7 @@ export function mergeReference(
 		return {
 			a: before.y + (after.y - before.y) * t,
 			b: before.z + (after.z - before.z) * t,
+			x: u,
 			status: VALID
 		};
 	};
@@ -1154,8 +1216,13 @@ export function mergeReference(
 			} else if (to.status === OUTSIDE) {
 				to = { ...to, a: underNew(from.a), b: underNew(from.b) };
 			}
+			// Along the dim: its own place, or the end's where a side's values are.
+			const headX = from.status === VALID ? from.x : u;
+			const tailX = to.status === VALID ? to.x : u;
 			if (w < end) {
 				out.dim[w] = delinearize(variant.dimKind, u, scales.dimC);
+				out.fromDim[w] = delinearize(variant.dimKind, headX, scales.dimC);
+				out.toDim[w] = delinearize(variant.dimKind, tailX, scales.dimC);
 				out.fromA[w] = valueOut(from.a);
 				out.toA[w] = valueOut(to.a);
 				if (out.fromB && out.toB) {
@@ -1167,7 +1234,7 @@ export function mergeReference(
 			}
 		}
 		for (; w < end; w++) {
-			out.dim[w] = out.fromA[w] = out.toA[w] = NaN;
+			out.dim[w] = out.fromDim[w] = out.toDim[w] = out.fromA[w] = out.toA[w] = NaN;
 			if (out.fromB && out.toB) out.fromB[w] = out.toB[w] = NaN;
 			out.colour[w] = 0;
 		}
