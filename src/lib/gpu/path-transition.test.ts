@@ -474,8 +474,10 @@ describe('merge', () => {
 		}
 	});
 
-	it('starts a stretch only the new side has at its own value', () => {
-		// A window moved right: the new side reaches 20, the old ended at 10.
+	it('grows a stretch only the new side has out of the old side’s end', () => {
+		// Coarser bins, or a window moved right: the new side reaches 20, the
+		// old ended at 10. Its own value there would stand apart from the sample
+		// at 10, which travels: a jump between them that closes as they go.
 		const { samples } = merged(
 			[
 				[0, 1],
@@ -487,10 +489,12 @@ describe('merge', () => {
 				[20, 7]
 			]
 		);
-		expect(samples.at(-1)).toMatchObject({ dim: 20, from: 7, to: 7 });
+		expect(samples.at(-1)).toMatchObject({ dim: 20, from: 2, to: 7 });
+		// One piece at the first frame: the old path, and a level run from its end.
+		expect(samples.map((s) => s.from)).toEqual([1, 2, 2]);
 	});
 
-	it('keeps a stretch only the old side has where it is, in the old side’s colour', () => {
+	it('shrinks a stretch only the old side has into the new side’s end, in the old side’s colour', () => {
 		const { samples } = merged(
 			[
 				[0, 1, 0, 3],
@@ -498,8 +502,65 @@ describe('merge', () => {
 			],
 			[[10, 5, 0, 8]]
 		);
-		expect(samples[0]).toEqual({ dim: 0, from: 1, to: 1, colour: 3 });
+		expect(samples[0]).toEqual({ dim: 0, from: 1, to: 5, colour: 3 });
 		expect(samples[1]).toEqual({ dim: 10, from: 2, to: 5, colour: 8 });
+	});
+
+	it('starts a series the old side lacks where it is ON SCREEN when the value axis changed between the sides', () => {
+		// A rebin to coarser bins: counts double, and the axis refits from
+		// [0, 100] to [0, 200]. A series the old side did not have.
+		const oldValue: [number, number] = [0, 1 / 100];
+		const newValue: [number, number] = [0, 1 / 200];
+		const m = mergeReference(
+			LINEAR,
+			polyline([], 8),
+			polyline(
+				[
+					[0, 80],
+					[10, 120]
+				],
+				8
+			),
+			{ stride: 8, slots: 1 },
+			{ ...NO_C, oldValue, newValue }
+		);
+		// Its end is 120, of 200. Its start is the number the OLD axis draws at
+		// that same height: 60, of 100.
+		expect([m.dim[1], m.fromA[1], m.toA[1]]).toEqual([10, 60, 120]);
+		// Read as the resolve reads them, the two are one place: nothing moves.
+		const position = (v: number, [p1, p3]: [number, number]) => (v - p1) * p3;
+		expect(position(m.fromA[1], oldValue)).toBeCloseTo(position(m.toA[1], newValue), 9);
+		// The same number in both would have been drawn at 120 of 100 at first.
+		expect(position(120, oldValue)).not.toBeCloseTo(position(120, newValue), 2);
+	});
+
+	it('keeps a series the new side lacks where it is on screen, likewise', () => {
+		const m = mergeReference(
+			LINEAR,
+			polyline(
+				[
+					[0, 40],
+					[10, 50]
+				],
+				8
+			),
+			polyline([], 8),
+			{ stride: 8, slots: 1 },
+			{ ...NO_C, oldValue: [0, 1 / 100], newValue: [0, 1 / 200] }
+		);
+		// 50 of 100 under the old axis is 100 of 200 under the new.
+		expect([m.dim[1], m.fromA[1], m.toA[1]]).toEqual([10, 50, 100]);
+	});
+
+	it('takes the two sides to be under one domain when it is told of none', () => {
+		const { samples } = merged(
+			[],
+			[
+				[0, 1],
+				[10, 7]
+			]
+		);
+		expect(samples.at(-1)).toMatchObject({ from: 7, to: 7 });
 	});
 
 	it('starts a slot the old side lacks in place, and keeps one the new side lacks', () => {
@@ -631,7 +692,7 @@ describe('merge', () => {
 });
 
 describe('extract, then merge', () => {
-	it('a stretch leaving past a side that ends in empty bins stays whole until the landing', () => {
+	it('a stretch leaving past a side that ends in empty bins is one piece with it to the landing', () => {
 		// The old path reaches 20; the new one's last bin is empty.
 		const shape = one(16, 1);
 		const old = extractReference(LINE, runs([0, 10, 20], [1, 2, 3]), shape);
@@ -639,8 +700,9 @@ describe('extract, then merge', () => {
 		const m = mergeReference(LINEAR, old, next, { stride: 16, slots: 1 }, NO_C);
 		const n = Array.from(m.dim).findIndex(Number.isNaN);
 		expect(Array.from(m.dim.slice(0, n))).toEqual([0, 10, 20]);
-		// No sample breaks the segment from 10 to 20: its end stays where it was.
-		expect(Array.from(m.toA.slice(0, n))).toEqual([4, 5, 3]);
+		// No sample breaks the segment from 10 to 20 (a gap left at the new
+		// side's end would open there): its far end shrinks into the new end.
+		expect(Array.from(m.toA.slice(0, n))).toEqual([4, 5, 5]);
 		expect(Array.from(m.fromA.slice(0, n))).toEqual([1, 2, 3]);
 	});
 
@@ -651,8 +713,8 @@ describe('extract, then merge', () => {
 		const m = mergeReference(LINEAR, coarse, fine, { stride: 16, slots: 1 }, NO_C);
 		const n = Array.from(m.dim).findIndex(Number.isNaN);
 		expect(Array.from(m.dim.slice(0, n))).toEqual([5, 10, 15, 25, 30, 35]);
-		// The fine path's ends, past the coarse one's extent, start in place.
-		expect([m.fromA[0], m.toA[0]]).toEqual([6, 6]);
+		// The fine path's ends, past the coarse one's extent, grow out of its end.
+		expect([m.fromA[0], m.toA[0]]).toEqual([8, 6]);
 		// Inside it, each fine bin starts on the coarse path.
 		expect(m.fromA[2]).toBeCloseTo(7, 5);
 		expect(m.toA[2]).toBe(9);

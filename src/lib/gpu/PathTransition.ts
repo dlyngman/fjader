@@ -436,6 +436,8 @@ export class PathTransition implements MorphWork {
 		const scales = { dimC: next.dimScale.p[3], valueC: next.valueScale.p[3] };
 		let pack: { pipeline: GPUComputePipeline; group: GPUBindGroup } | null = null;
 		let from: { params: ArrayLike<number>; segment: number; f: number };
+		/** The value scale the old side was drawn under: what `from` is measured in. */
+		let oldScale: PathScale;
 		let plan: TransitionPlan;
 
 		if (restart && this.#state === 'running' && this.#drawnPlan) {
@@ -471,6 +473,7 @@ export class PathTransition implements MorphWork {
 			pack = { pipeline, group: device.createBindGroup({ layout, entries }) };
 			const tween = restart.drawn.tween ?? { segment: -1, f: 0 };
 			from = { params: restart.drawn.valueScale.p, segment: tween.segment, f: tween.f };
+			oldScale = restart.drawn.valueScale;
 			// An old side armed and never started is dropped: this one replaces it.
 			this.#oldPending = null;
 		} else if (this.#state === 'armed' && this.#plan && this.#armed) {
@@ -480,6 +483,7 @@ export class PathTransition implements MorphWork {
 				segment: this.#armed.tween.segment,
 				f: this.#armed.tween.f
 			};
+			oldScale = this.#armed.valueScale;
 		} else {
 			// Neither armed nor running: nothing to travel from.
 			return;
@@ -498,7 +502,18 @@ export class PathTransition implements MorphWork {
 			area
 		};
 		const merge = mergePipelineFor(device, mergeVariant);
-		packMergeParams({ slots, stride: plan.stride, ...scales }, this.#mergeBytes);
+		packMergeParams(
+			{
+				slots,
+				stride: plan.stride,
+				...scales,
+				// Each side's own domain: an end only one side has is the same
+				// place on screen under the other's.
+				oldValue: [oldScale.p[0], oldScale.p[2]],
+				newValue: [next.valueScale.p[0], next.valueScale.p[2]]
+			},
+			this.#mergeBytes
+		);
 		device.queue.writeBuffer(this.#mergeParams, 0, this.#mergeBytes);
 		const M = MERGE_BINDINGS;
 		const entries: GPUBindGroupEntry[] = [

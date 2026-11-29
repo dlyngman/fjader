@@ -137,9 +137,21 @@ describe('the kernels’ params', () => {
 	});
 
 	it('merge’s are its struct', () => {
-		const bytes = packMergeParams({ slots: 6, stride: 128, dimC: 0, valueC: 2.5 });
+		const bytes = packMergeParams({
+			slots: 6,
+			stride: 128,
+			dimC: 0,
+			valueC: 2.5,
+			oldValue: [1, 0.5],
+			newValue: [3, 0.25]
+		});
 		expect(bytes.byteLength).toBe(MERGE_PARAMS_BYTES);
 		expect(Array.from(new Uint32Array(bytes, 0, 2))).toEqual([6, 128]);
-		expect(Array.from(new Float32Array(bytes, 8, 2))).toEqual([0, 2.5]);
+		expect(Array.from(new Float32Array(bytes, 8, 6))).toEqual([0, 2.5, 1, 0.5, 3, 0.25]);
+	});
+
+	it('merge’s say one domain when it is given none: zero lengths', () => {
+		const bytes = packMergeParams({ slots: 1, stride: 8, dimC: 0, valueC: 0 });
+		expect(Array.from(new Float32Array(bytes, 16, 4))).toEqual([0, 0, 0, 0]);
 	});
 });
