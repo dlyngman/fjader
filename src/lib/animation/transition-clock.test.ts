@@ -190,3 +190,74 @@ describe('TransitionClock.restartEaseOut', () => {
 		expect(last).toBeGreaterThan(0.99);
 	});
 });
+
+describe('a clock restarted inside a frame', () => {
+	/** A frame as the loop runs it: three physics steps, then the render state. */
+	const STEPS = 3;
+	const tick = (clock: TransitionClock) => {
+		for (let i = 0; i < STEPS; i++) clock.step();
+		clock.updateRenderState(0);
+	};
+
+	it('draws that frame at 0 unless it takes the frame’s steps', () => {
+		const { loop } = fakeLoop();
+		const clock = new TransitionClock({ loop });
+		clock.restart();
+		tick(clock);
+		// The loop has stepped and read it; then a write in the frame's flush
+		// restarts it.
+		clock.restart();
+		expect(clock.t).toBe(0);
+		clock._catchUp(STEPS, 0);
+		expect(clock.t).toBeGreaterThan(0);
+	});
+
+	it('moves as a clock restarted between frames does: the same t', () => {
+		const { loop } = fakeLoop();
+		const between = new TransitionClock({ loop });
+		const inside = new TransitionClock({ loop });
+		// Between frames: restarted, then the frame's steps.
+		between.restart();
+		tick(between);
+		// Inside the frame: the steps and the read come first (at rest), then
+		// the restart, then the catch-up.
+		inside.restart();
+		inside._catchUp(STEPS, 0);
+		expect(inside.t).toBeCloseTo(between.t, 12);
+	});
+
+	it('advances every frame when a result restarts it every frame', () => {
+		// Under a brush: each frame's flush lands a result. The values fold from
+		// the screen, so what matters is that each frame gets somewhere.
+		const { loop } = fakeLoop();
+		const clock = new TransitionClock({ loop });
+		clock.restart();
+		const drawn: number[] = [];
+		for (let frame = 0; frame < 20; frame++) {
+			tick(clock);
+			clock.restart();
+			clock._catchUp(STEPS, 0);
+			drawn.push(clock.t);
+		}
+		for (const t of drawn) expect(t).toBeGreaterThan(0);
+		// Velocity is carried across restarts: later frames get further than the first.
+		expect(drawn.at(-1)!).toBeGreaterThan(drawn[0]);
+	});
+
+	it('is left alone once the loop has stepped it: no second helping', () => {
+		const { loop } = fakeLoop();
+		const clock = new TransitionClock({ loop });
+		clock.restart();
+		tick(clock);
+		const t = clock.t;
+		clock._catchUp(STEPS, 0);
+		expect(clock.t).toBe(t);
+	});
+
+	it('does nothing for a clock with no loop: it has landed', () => {
+		const clock = new TransitionClock();
+		clock.restart();
+		clock._catchUp(STEPS, 0);
+		expect(clock.t).toBe(1);
+	});
+});
