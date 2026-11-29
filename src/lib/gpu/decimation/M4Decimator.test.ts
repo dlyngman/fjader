@@ -66,6 +66,54 @@ function setup() {
 	return { m4, scale, inputs, buffer, frame, retired, destroyed, gpu };
 }
 
+describe('M4Decimator.outputFor', () => {
+	it('is null until a mode is set, and once destroyed', () => {
+		const { m4 } = setup();
+		expect(m4.outputFor(5000)).toBeNull();
+		m4.setDecimationMode('decimate');
+		expect(m4.outputFor(5000)).not.toBeNull();
+		m4.destroy();
+		expect(m4.outputFor(5000)).toBeNull();
+	});
+
+	it('decimating, is every series’ block whole: four rows a bin, a series', () => {
+		const { m4 } = setup();
+		m4.setDecimationMode('decimate');
+		const out = m4.outputFor(5000)!;
+		// 800 bins and the two boundary bins, three series.
+		expect(out.points).toBe(4 * 802);
+		expect(out.count).toBe(4 * 802 * 3);
+		expect(m4.pointsFor(5000)).toBe(out.points);
+		expect(m4.series).toBe(3);
+	});
+
+	it('passing through, is the rows: as many, and no better bound on a series', () => {
+		const { m4 } = setup();
+		m4.setDecimationMode('passthrough');
+		expect(m4.outputFor(5000)).toMatchObject({ count: 5000, points: 5000 });
+	});
+
+	it('makes the buffers the frame’s encode then writes into: none is made after it', () => {
+		const { m4, frame, gpu } = setup();
+		m4.setDecimationMode('passthrough');
+		frame(5000);
+		// More rows than the output holds: asked for before the encode.
+		const out = m4.outputFor(50_000)!;
+		const made = gpu.filter((c) => c.startsWith('create m4-output')).length;
+		expect(frame(50_000, 2)).toContain('pass m4');
+		expect(gpu.filter((c) => c.startsWith('create m4-output')).length).toBe(made);
+		expect(m4.outputFor(50_000)!.x).toBe(out.x);
+	});
+
+	it('for the rows already encoded changes nothing: the next frame is still skipped', () => {
+		const { m4, frame } = setup();
+		m4.setDecimationMode('decimate');
+		frame(5000);
+		m4.outputFor(5000);
+		expect(frame(5000)).toEqual([]);
+	});
+});
+
 describe('M4Decimator.encode', () => {
 	it('is one pass of seven dispatches', () => {
 		const { frame } = setup();
