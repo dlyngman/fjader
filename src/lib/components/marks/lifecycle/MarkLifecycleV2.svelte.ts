@@ -137,7 +137,8 @@ import {
 	setScalesReady,
 	markDeferredScalesReady,
 	setInitialContinuousDomains,
-	registerDataDerivedDomains
+	registerDataDerivedDomains,
+	registersContinuousAgain
 } from './domain-registration';
 import { fetchCategoricalDomains, fetchGlobalAggregates } from './domain-queries';
 import { transformScaleKey } from './transform-scale-key';
@@ -1887,13 +1888,18 @@ export class MarkLifecycleV2 {
 			let skipAxis = this.#skipDomainUpdateForAxis;
 			let instantFor = this.#instantFor;
 
-			// A path's result over a window re-registers its series or ordinal colour
-			// only (a topN or sort re-reads them from every result), never a
-			// continuous scale: the window's rows would narrow it to what the window
-			// holds. Without a window it re-registers as it did before windows.
-			// Following the bins on y is the rebin ride's, for every path at once.
+			// A path handed a later result (a topN or sort re-reads its series or
+			// ordinal colour from every one) registers no continuous scale again,
+			// but for a rebin with no window: see `registersContinuousAgain`.
 			let colorState = this.#colorScaleState;
-			if (this.#dataDerivedDomainsSet && this.#config._rowLayouts && this.#handle?.resultWindow) {
+			if (
+				!registersContinuousAgain({
+					first: !this.#dataDerivedDomainsSet,
+					path: !!this.#config._rowLayouts,
+					windowed: !!this.#handle?.resultWindow,
+					rebin
+				})
+			) {
 				xState = null;
 				yState = null;
 				if (!colorState?.isOrdinal) colorState = null;
