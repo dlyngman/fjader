@@ -254,6 +254,15 @@ describe('a clock restarted inside a frame', () => {
 		expect(clock.t).toBe(t);
 	});
 
+	it('does nothing for a clock settled since its restart', () => {
+		const { loop } = fakeLoop();
+		const clock = new TransitionClock({ loop });
+		clock.restart();
+		clock.settle();
+		clock._catchUp(STEPS, 0);
+		expect(clock.t).toBe(1);
+	});
+
 	it('does nothing for a clock with no loop: it has landed', () => {
 		const clock = new TransitionClock();
 		clock.restart();

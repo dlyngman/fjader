@@ -249,6 +249,8 @@ export class TransitionClock {
 	settle(): void {
 		this.#spring.set(1);
 		this.#renderT = 1;
+		// Landed: a restart it had not been stepped since is over with it.
+		this.#awaitsStep = false;
 	}
 
 	/** Advance physics by one fixed timestep. Must not touch render state. */
