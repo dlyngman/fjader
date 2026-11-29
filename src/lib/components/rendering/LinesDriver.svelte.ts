@@ -671,14 +671,15 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 			uniforms: [[BINDINGS.CONSTANTS, new Uint8Array(buffer)]],
 			count
 		};
-		if (!store) {
+		const columnsStore = ensureStore(renderer);
+		if (!columnsStore) {
 			renderer.commit(commit);
 			return;
 		}
 		// What the store needs to know of these rows. A grid it can resample;
 		// runs, and a line the decimator draws, go straight through.
 		const taken = rowLayout.kind === 'grid' && !decimator ? rowLayout : null;
-		store.commit(
+		columnsStore.commit(
 			commit,
 			taken
 				? {
@@ -798,7 +799,62 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 		return new Float32Array(verts);
 	}
 
-	async function initializeGeometry() {
+	/**
+	 * The store, made the first time it is needed: by the commit below or by
+	 * `ready`, whichever runs first. Which does is not this driver's to say:
+	 * the renderer's resources are announced (and the commit's effect may run)
+	 * before `ready` is called. A first commit that missed the store would
+	 * leave it with no rows to compare the next with, and the first rebin
+	 * would not travel.
+	 */
+	let destroyed = false;
+	function ensureStore(r: BaseGPURenderer): MarkColumns | null {
+		if (store || destroyed || source || curve !== 'linear') return store;
+		const bindings = {
+			dim: alongDimX ? BINDINGS.X : BINDINGS.Y,
+			value: alongDimX ? BINDINGS.Y : BINDINGS.X,
+			series: BINDINGS.SERIES,
+			colour: BINDINGS.COLOR,
+			facet: BINDINGS.FACET,
+			constants: BINDINGS.CONSTANTS
+		};
+		const columns = new MarkColumns({
+			device: webGPUContext.getDevice()!,
+			host: gpuCoordinator,
+			label: `lines-${markId || partOf || m4ComputeKey}`,
+			renderer: () => host.renderer ?? null,
+			charts: () => r.flushCharts() as string[],
+			curve,
+			swap: !alongDimX,
+			faceted,
+			bindings,
+			// The band axis's clock, as the renderer's own morph adopts it.
+			clockHost: () => {
+				const state = alongDimX ? chartContext.xScaleState : chartContext.yScaleState;
+				const slots = (state as { slots?: Partial<ClockHost> } | null | undefined)?.slots;
+				return slots?.clock && slots.startTransition ? (slots as ClockHost) : null;
+			},
+			valueScale: () =>
+				((alongDimX ? chartContext.yScaleState : chartContext.xScaleState) as
+					| ChannelScale
+					| null
+					| undefined) ?? null,
+			scales: drawnScales,
+			constantsFor: sampleConstants
+		});
+		store = columns;
+		// Every binding asks the store at the draw: the samples' buffer
+		// while a transition's are drawn, this renderer's own otherwise.
+		const from = (name: ColumnName, binding: number) => () =>
+			columns.buffer(name) ?? r.getBuffer(binding);
+		(Object.keys(bindings) as ColumnName[]).forEach((name) => {
+			if (name === 'facet' && !faceted) return;
+			r.setExternalBinding(bindings[name], from(name, bindings[name]));
+		});
+		return store;
+	}
+
+	function initializeGeometry() {
 		const device = webGPUContext.getDevice();
 		const quadVertices = createLineGeometry(resolution);
 		quadGeometryBuffer = device.createBuffer({
@@ -810,7 +866,10 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 	}
 
 	function drawLines(passEncoder: GPURenderPassEncoder) {
-		if (!quadGeometryBuffer || renderer.instanceCount === 0) return;
+		// The samples while a transition's are drawn, the rows otherwise: a
+		// result of one row draws nothing itself, and its samples still do.
+		const count = store?.drawing ? store.count : renderer.instanceCount;
+		if (!quadGeometryBuffer || count === 0) return;
 		if (source || store) {
 			// Nothing to draw until every buffer is there (a source's, or this
 			// line's own: see `store`). Set again after the sync: a rebuild
@@ -828,8 +887,6 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 		if (m4?.indirectBuffer) {
 			passEncoder.drawIndirect(m4.indirectBuffer, 0);
 		} else {
-			// The samples while a transition's are drawn, the rows otherwise.
-			const count = store?.drawing ? store.count : renderer.instanceCount;
 			passEncoder.draw(quadVertexCount, count);
 		}
 	}
@@ -843,7 +900,7 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 			rendererDefinition: lineRendererDefinition
 		},
 		async ready(r) {
-			await initializeGeometry();
+			initializeGeometry();
 
 			// Non-faceted: register with the single chart canvas.
 			// Faceted: registration handled by the reactive $effect above.
@@ -862,54 +919,13 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 				if (faceted) r.setExternalBinding(BINDINGS.FACET, from(source.facet));
 			} else {
 				// Series and colour default to zeros until their data arrives.
-				if (!seriesData && xData) r.writeAttribute(BINDINGS.SERIES, new Float32Array(xData.length));
-				if (!colorValueData && xData)
-					r.writeAttribute(BINDINGS.COLOR, new Float32Array(xData.length));
+				// At least one element: a buffer of no bytes cannot be bound.
+				const zeros = Math.max(1, xData?.length ?? 0);
+				if (!seriesData && xData) r.writeAttribute(BINDINGS.SERIES, new Float32Array(zeros));
+				if (!colorValueData && xData) r.writeAttribute(BINDINGS.COLOR, new Float32Array(zeros));
 			}
 
-			if (!source && curve === 'linear') {
-				const bindings = {
-					dim: alongDimX ? BINDINGS.X : BINDINGS.Y,
-					value: alongDimX ? BINDINGS.Y : BINDINGS.X,
-					series: BINDINGS.SERIES,
-					colour: BINDINGS.COLOR,
-					facet: BINDINGS.FACET,
-					constants: BINDINGS.CONSTANTS
-				};
-				const columns = new MarkColumns({
-					device: webGPUContext.getDevice()!,
-					host: gpuCoordinator,
-					label: `lines-${markId || partOf || m4ComputeKey}`,
-					renderer: () => host.renderer ?? null,
-					charts: () => r.flushCharts() as string[],
-					curve,
-					swap: !alongDimX,
-					faceted,
-					bindings,
-					// The band axis's clock, as the renderer's own morph adopts it.
-					clockHost: () => {
-						const state = alongDimX ? chartContext.xScaleState : chartContext.yScaleState;
-						const slots = (state as { slots?: Partial<ClockHost> } | null | undefined)?.slots;
-						return slots?.clock && slots.startTransition ? (slots as ClockHost) : null;
-					},
-					valueScale: () =>
-						((alongDimX ? chartContext.yScaleState : chartContext.xScaleState) as
-							| ChannelScale
-							| null
-							| undefined) ?? null,
-					scales: drawnScales,
-					constantsFor: sampleConstants
-				});
-				store = columns;
-				// Every binding asks the store at the draw: the samples' buffer
-				// while a transition's are drawn, this renderer's own otherwise.
-				const from = (name: ColumnName, binding: number) => () =>
-					columns.buffer(name) ?? r.getBuffer(binding);
-				(Object.keys(bindings) as ColumnName[]).forEach((name) => {
-					if (name === 'facet' && !faceted) return;
-					r.setExternalBinding(bindings[name], from(name, bindings[name]));
-				});
-			}
+			ensureStore(r);
 
 			// Tell M4 the vertex count for drawIndirect.
 			m4Decimator?.setVertexCount(quadVertexCount);
@@ -936,6 +952,7 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 	});
 
 	const destroy = (): void => {
+		destroyed = true;
 		store?.destroy();
 		store = null;
 		host.destroy();

@@ -243,7 +243,15 @@ export class MarkColumns {
 
 		// At rest (or armed): only rows that moved are resampled. Rows that
 		// correspond fold, as they always have, in the renderer.
-		if (eligible && said!.rowsMoved && last && rows!.facets === last.facets) {
+		// And not the rows already on screen: the rebin source answers per data
+		// version, so a style changed after a rebin comes with "moved" still.
+		if (
+			eligible &&
+			said!.rowsMoved &&
+			last &&
+			rows!.facets === last.facets &&
+			!sameRows(last.commit, commit)
+		) {
 			if (this.#transition.armed && !this.#fits(last, rows!)) {
 				// The old side was extracted for a smaller plan. Its rows are
 				// still untouched: it is extracted again.
@@ -264,6 +272,17 @@ export class MarkColumns {
 	#through(renderer: BaseGPURenderer, commit: RendererCommit, rows: Rows | null): void {
 		this.#pending = null;
 		renderer.commit(commit);
+		this.#rows = rows;
+	}
+
+	/**
+	 * To the renderer NOW, from inside this store's flush: staged there, a
+	 * commit would wait for the next frame, and this one would draw the old
+	 * rows once more.
+	 */
+	#now(renderer: BaseGPURenderer, commit: RendererCommit, rows: Rows | null): void {
+		this.#pending = null;
+		renderer.applyCommit(commit);
 		this.#rows = rows;
 	}
 
@@ -376,7 +395,7 @@ export class MarkColumns {
 		if (!renderer || !scales || !last) {
 			this.#pending = null;
 			t.land();
-			if (renderer) this.#through(renderer, pending.commit, pending.rows);
+			if (renderer) this.#now(renderer, pending.commit, pending.rows);
 			return;
 		}
 
@@ -392,7 +411,7 @@ export class MarkColumns {
 					: null;
 			if (!stride || !drawn) {
 				t.land();
-				this.#through(renderer, pending.commit, pending.rows);
+				this.#now(renderer, pending.commit, pending.rows);
 				return;
 			}
 			const plan: TransitionPlan = { slotSeries, facets: pending.rows.facets, ...stride };
@@ -431,7 +450,7 @@ export class MarkColumns {
 			if (!plan || !old) {
 				// More than a transition holds, or nothing on screen: as a mark
 				// with no store, the renderer's own rebin.
-				this.#through(renderer, pending.commit, pending.rows);
+				this.#now(renderer, pending.commit, pending.rows);
 				return;
 			}
 			t.arm(old, plan);

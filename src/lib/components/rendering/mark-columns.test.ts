@@ -207,6 +207,23 @@ describe('a path mark’s columns, at rest', () => {
 		expect(t.calls.map((c) => c.how)).toEqual(['commit', 'commit']);
 	});
 
+	it('hand on the rows already on screen, though the rebin source still says "moved"', () => {
+		// The source answers per data version: after a rebin has landed, a style
+		// changed on the same result comes with rowsMoved still true.
+		const t = setup();
+		const [commit, said] = moved(8);
+		t.columns.commit(commit, said);
+		t.calls.length = 0;
+		const restyled: RendererCommit = {
+			...commit,
+			uniforms: [[5, new Uint8Array([9, 0, 0, 0, 0, 0, 0, 0])]]
+		};
+		t.columns.commit(restyled, said);
+		expect(t.calls).toEqual([{ how: 'commit', commit: restyled }]);
+		expect(t.isStaged()).toBe(false);
+		expect(t.frame()).toEqual([]);
+	});
+
 	it('hand on moved rows when the scales cannot carry a path (a band axis)', () => {
 		const t = atRest();
 		t.noScales();
@@ -341,6 +358,19 @@ describe('while the samples travel', () => {
 		// resolves either): the samples are the ones on screen.
 		expect(t.frame()).toEqual([]);
 		expect(t.columns.drawing).toBe(true);
+	});
+
+	it('rows a transition cannot hold are written in the frame that finds out, not the next', () => {
+		const t = running();
+		// More points than a slot holds: this one snaps.
+		const [commit, said] = moved(5000);
+		t.columns.commit(commit, said);
+		t.frame();
+		// Applied now: staged from inside the flush it would wait a frame, and
+		// that frame would draw the rows before.
+		expect(t.calls).toEqual([{ how: 'apply', commit }]);
+		expect(t.columns.drawing).toBe(false);
+		expect(t.isStaged()).toBe(false);
 	});
 
 	it('a commit that lands, or cannot be resampled, ends it: the rows are drawn', () => {
