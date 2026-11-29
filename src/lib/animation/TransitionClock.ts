@@ -185,6 +185,7 @@ export class TransitionClock {
 		this.#spring.target = 1;
 		this.#renderT = 0;
 		this.version++;
+		this.#awaitsStep = true;
 
 		if (!this.#loop) {
 			this._markAtRest();
@@ -248,11 +249,41 @@ export class TransitionClock {
 	settle(): void {
 		this.#spring.set(1);
 		this.#renderT = 1;
+		// Landed: a restart it had not been stepped since is over with it.
+		this.#awaitsStep = false;
 	}
 
 	/** Advance physics by one fixed timestep. Must not touch render state. */
 	step(): void {
 		this.#spring.step();
+		this.#awaitsStep = false;
+	}
+
+	/** Restarted, and not stepped since: `t` is still the 0 it began from. */
+	#awaitsStep = false;
+
+	/**
+	 * Take the frame's progress when this was restarted INSIDE it, after the
+	 * loop had stepped and read every clock for the frame.
+	 *
+	 * A restart between frames is followed by the next frame's steps, and that
+	 * frame draws a little way in. A restart inside a frame (a staged write
+	 * applied in the frame's flush) comes after them, and the frame would draw
+	 * `t = 0`: nothing moved. With a result every frame, as under a brush,
+	 * each frame restarts from where the last one did not get to, and the
+	 * marks stand still until the results stop. So the loop calls this after
+	 * the flush, with the steps it took this frame: the frame the restart
+	 * happens in moves as the frame after a restart always has.
+	 *
+	 * Nothing for a clock that has been stepped since its restart. The owner's
+	 * `onFrame` is not called again: the loop already called it this frame.
+	 */
+	_catchUp(steps: number, extrapolationDt: number): void {
+		if (!this.#awaitsStep || !this.#running) return;
+		this.#awaitsStep = false;
+		for (let i = 0; i < steps; i++) this.#spring.step();
+		const t = this.#spring.getRenderable(extrapolationDt);
+		this.#renderT = t < 0 ? 0 : t > 1 ? 1 : t;
 	}
 
 	/** Record where the driver is for this frame, extrapolated and clamped. */

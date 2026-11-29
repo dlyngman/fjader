@@ -211,6 +211,11 @@ export interface AnimatedSource {
 	_markAtRest: () => void;
 	/** Applied before the physics step, for sources that consume queued input. */
 	_applyInput?: () => void;
+	/**
+	 * For a source restarted inside the frame, after the loop stepped it: take
+	 * this frame's `steps` and render state now (TransitionClock._catchUp).
+	 */
+	_catchUp?: (steps: number, extrapolationDt: number) => void;
 	/** Charts to redraw while this is running. */
 	_affectedChartsArray?: string[];
 }
@@ -1396,7 +1401,12 @@ export class GPUCoordinator {
 	 */
 	#physicsCallbacks: (() => void)[] = [];
 
+	/** Physics steps taken since the last frame was rendered, and that frame's extrapolation. */
+	#stepsThisFrame = 0;
+	#extrapolationDt = 0;
+
 	#physicsStep = (): void => {
+		this.#stepsThisFrame++;
 		const len = this.#animatedSourcesArray.length;
 		for (let i = 0; i < len; i++) {
 			this.#animatedSourcesArray[i].step();
@@ -1423,6 +1433,7 @@ export class GPUCoordinator {
 		}
 
 		// 2. Update render state with extrapolation for ALL scales first
+		this.#extrapolationDt = extrapolationDt;
 		const len = this.#animatedSourcesArray.length;
 		for (let i = 0; i < len; i++) {
 			this.#animatedSourcesArray[i].updateRenderState(extrapolationDt);
@@ -1493,6 +1504,9 @@ export class GPUCoordinator {
 		if (chartArray.length > 0) {
 			this.#coordinatedRender(chartArray);
 		}
+		// The steps counted are this frame's: a frame skipped for back-pressure
+		// (above) leaves them for the next one, as it leaves the clocks.
+		this.#stepsThisFrame = 0;
 
 		// 5b. Process deferred renderer releases (after render so new frame is submitted)
 		if (this.#pendingReleases.length > 0) {
@@ -1545,6 +1559,14 @@ export class GPUCoordinator {
 		// the scale blocks (a parallel mark's scales are a buffer its write
 		// makes), the render plan and the entrance (whether a chart draws data).
 		this.#flushStaged();
+		// A write applied above may have restarted a clock (a data transition,
+		// a band's slots), after this frame's steps and render state: it takes
+		// them now, or this frame draws it at t = 0 and a result per frame
+		// never lets it move.
+		const sources = this.#animatedSourcesArray;
+		for (let i = 0; i < sources.length; i++) {
+			sources[i]._catchUp?.(this.#stepsThisFrame, this.#extrapolationDt);
+		}
 
 		// PHASE 2: CPU WORK (Scale buffer updates)
 		this.#updateIdentitySlots();
