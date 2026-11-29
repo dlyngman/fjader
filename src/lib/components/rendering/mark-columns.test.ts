@@ -254,7 +254,7 @@ describe('rows that moved', () => {
 		t.columns.commit(commit, said);
 		t.frame();
 		// Frame N+1.
-		expect(t.frame()).toEqual(['extract', 'merge', 'resolve']);
+		expect(t.frame()).toEqual(['extract', 'merge', 'merge', 'resolve', 'resolve']);
 		expect(t.calls).toHaveLength(1);
 		expect(t.calls[0].how).toBe('apply');
 		// Past the renderer's own hold and remap, every row landing.
@@ -291,7 +291,7 @@ describe('rows that moved', () => {
 		t.frame();
 		const [later] = moved(12);
 		t.columns.commit(later, moved(12)[1]);
-		expect(t.frame()).toEqual(['extract', 'merge', 'resolve']);
+		expect(t.frame()).toEqual(['extract', 'merge', 'merge', 'resolve', 'resolve']);
 		expect(t.calls).toHaveLength(1);
 		expect(t.calls[0].commit.columns).toBe(later.columns);
 	});
@@ -305,7 +305,7 @@ describe('rows that moved', () => {
 		// The rows on screen are still untouched: armed again, then started.
 		expect(t.frame()).toEqual(['extract']);
 		expect(t.calls).toEqual([]);
-		expect(t.frame()).toEqual(['extract', 'merge', 'resolve']);
+		expect(t.frame()).toEqual(['extract', 'merge', 'merge', 'resolve', 'resolve']);
 		expect(t.calls.map((c) => c.how)).toEqual(['apply']);
 	});
 
@@ -327,7 +327,7 @@ describe('while the samples travel', () => {
 		const t = running();
 		t.columns.commit(...moved(12));
 		expect(t.calls).toEqual([]);
-		expect(t.frame()).toEqual(['pack', 'extract', 'merge', 'resolve']);
+		expect(t.frame()).toEqual(['pack', 'extract', 'merge', 'merge', 'resolve', 'resolve']);
 		expect(t.calls.map((c) => c.how)).toEqual(['apply']);
 		expect(t.calls[0].commit.resampled).toBe(true);
 		expect(t.columns.drawing).toBe(true);
@@ -337,7 +337,7 @@ describe('while the samples travel', () => {
 		const t = running();
 		// A brush result on the same bins: at rest it would fold.
 		t.columns.commit(...rows(16));
-		expect(t.frame()).toEqual(['pack', 'extract', 'merge', 'resolve']);
+		expect(t.frame()).toEqual(['pack', 'extract', 'merge', 'merge', 'resolve', 'resolve']);
 	});
 
 	it('the same rows in another style go straight through, and nothing restarts', () => {
@@ -380,6 +380,95 @@ describe('while the samples travel', () => {
 		expect(t.calls).toEqual([{ how: 'commit', commit: landing }]);
 		expect(t.columns.drawing).toBe(false);
 		expect(t.columns.buffer('dim')).toBeUndefined();
+	});
+});
+
+describe('a renderer that draws the mark’s columns (an outline)', () => {
+	/** An outline's renderer, and the commits it was handed. */
+	function follower() {
+		const got: { how: 'commit' | 'apply'; commit: RendererCommit }[] = [];
+		const renderer = {
+			commit: (commit: RendererCommit) => got.push({ how: 'commit', commit }),
+			applyCommit: (commit: RendererCommit) => got.push({ how: 'apply', commit })
+		} as unknown as BaseGPURenderer;
+		return { renderer, got };
+	}
+	/** An outline's commit: no rows, a count and a uniform. */
+	const outline = (count: number): RendererCommit => ({
+		binning: null,
+		morphed: null,
+		columns: [],
+		uniforms: [[5, new Uint8Array(8)]],
+		count
+	});
+
+	it('has its commit applied in the store’s flush, with nothing held back at rest', () => {
+		const t = atRest(8);
+		const f = follower();
+		const commit = outline(8);
+		t.columns.commitFollower(f.renderer, commit);
+		expect(f.got).toEqual([]);
+		expect(t.isStaged()).toBe(true);
+		t.frame();
+		expect(f.got).toEqual([{ how: 'apply', commit }]);
+	});
+
+	it('is held through the frame the old side is read in: its count describes rows not yet written', () => {
+		const t = atRest(8);
+		const f = follower();
+		// The fill's rows moved; the outline's commit for them, in the same tick.
+		t.columns.commit(...moved(16));
+		const commit = outline(16);
+		t.columns.commitFollower(f.renderer, commit);
+		// Frame N: the old side is extracted, nothing written. Not the outline's either.
+		expect(t.frame()).toEqual(['extract']);
+		expect(f.got).toEqual([]);
+		// Frame N+1: the rows, then the outline's count and grid with them.
+		t.frame();
+		expect(t.calls.map((c) => c.how)).toEqual(['apply']);
+		expect(f.got).toEqual([{ how: 'apply', commit }]);
+	});
+
+	it('is held whichever of the two commits came first', () => {
+		const t = atRest(8);
+		const f = follower();
+		const commit = outline(16);
+		// The outline's effect ran before the fill's.
+		t.columns.commitFollower(f.renderer, commit);
+		t.columns.commit(...moved(16));
+		t.frame();
+		expect(f.got).toEqual([]);
+		t.frame();
+		expect(f.got).toEqual([{ how: 'apply', commit }]);
+	});
+
+	it('keeps the latest of its commits', () => {
+		const t = atRest(8);
+		const f = follower();
+		t.columns.commit(...moved(16));
+		t.columns.commitFollower(f.renderer, outline(16));
+		const later = outline(16);
+		t.columns.commitFollower(f.renderer, later);
+		t.frame();
+		t.frame();
+		expect(f.got).toEqual([{ how: 'apply', commit: later }]);
+	});
+
+	it('gets what was kept for it when the store goes, and nothing once it is forgotten', () => {
+		const t = atRest(8);
+		const f = follower();
+		const g = follower();
+		const commit = outline(8);
+		t.columns.commitFollower(f.renderer, commit);
+		t.columns.commitFollower(g.renderer, outline(8));
+		t.columns.forget(g.renderer);
+		t.columns.destroy();
+		expect(f.got).toEqual([{ how: 'commit', commit }]);
+		expect(g.got).toEqual([]);
+		// With no store, straight to it.
+		const after = outline(4);
+		t.columns.commitFollower(f.renderer, after);
+		expect(f.got.at(-1)).toEqual({ how: 'commit', commit: after });
 	});
 });
 

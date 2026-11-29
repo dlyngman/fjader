@@ -10,6 +10,7 @@ import {
 	packShader,
 	type ExtractLayout,
 	type ExtractVariant,
+	type MergePart,
 	type MergeVariant,
 	type PackVariant,
 	type PathScale
@@ -64,19 +65,16 @@ export function extractLayoutEntries(v: ExtractVariant): GPUBindGroupLayoutEntry
 	return entries;
 }
 
-/** The bindings merge's shader declares for `v`, in binding order. */
-export function mergeLayoutEntries(v: MergeVariant): GPUBindGroupLayoutEntry[] {
+/** The bindings merge's shader declares for `v` and `part`, in binding order. */
+export function mergeLayoutEntries(v: MergeVariant, part: MergePart): GPUBindGroupLayoutEntry[] {
 	const B = MERGE_BINDINGS;
-	const entries = [
-		uniform(B.PARAMS),
-		reads(B.OLD),
-		reads(B.NEW),
-		writes(B.DIM),
-		writes(B.FROM_A),
-		writes(B.TO_A),
-		writes(B.COLOUR)
-	];
-	if (v.area) entries.push(writes(B.FROM_B), writes(B.TO_B));
+	const entries = [uniform(B.PARAMS), reads(B.OLD), reads(B.NEW)];
+	if (part === 'dims') {
+		entries.push(writes(B.FROM_DIM), writes(B.COLOUR), writes(B.TO_DIM));
+	} else {
+		entries.push(writes(B.FROM_A), writes(B.TO_A));
+		if (v.area) entries.push(writes(B.FROM_B), writes(B.TO_B));
+	}
 	return entries;
 }
 
@@ -134,10 +132,14 @@ export function extractPipelineFor(device: GPUDevice, v: ExtractVariant): Kernel
 	);
 }
 
-export function mergePipelineFor(device: GPUDevice, v: MergeVariant): KernelPipeline {
-	const key = `${v.dimKind}|${v.valueKind}|${v.area}`;
+export function mergePipelineFor(
+	device: GPUDevice,
+	v: MergeVariant,
+	part: MergePart
+): KernelPipeline {
+	const key = `${v.dimKind}|${v.valueKind}|${v.area}|${part}`;
 	return cached(MERGE, device, key, () =>
-		build(device, `path-merge-${key}`, mergeShader(v), mergeLayoutEntries(v))
+		build(device, `path-merge-${key}`, mergeShader(v, part), mergeLayoutEntries(v, part))
 	);
 }
 

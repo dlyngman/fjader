@@ -8,6 +8,9 @@ import { activityReads, connectedActivityWGSL } from './activity-reads';
 import { UNIFORM_BYTES } from './uniform-sizes';
 import { RendererHost } from './RendererHost.svelte';
 import type { BaseGPURenderer, RendererCommit } from './BaseGPURenderer.svelte';
+import { MarkColumns, type ColumnName } from './MarkColumns';
+import { pathStoreScales } from './path-store';
+import { untrack } from 'svelte';
 import type { GPUCoordinator } from '$lib/gpu/GPUCoordinator.svelte';
 import { getCurveWGSL, getCurveResolution } from '$lib/gpu/CurveShaderLib';
 import { NAN_WGSL } from '$lib/gpu/NanShaderLib';
@@ -56,7 +59,8 @@ const UNIFORM_OFFSETS = {
 	ACTIVITY_SERIES_SCALE_INDEX: 56, // u32
 	ENTRANCE_AXIS: 60, // u32 (0 fades, 1 grows along x, 2 along y)
 	GRID_BINS: 64, // u32 (0: the rows are runs)
-	GRID_SERIES: 68 // u32
+	GRID_SERIES: 68, // u32
+	SAMPLED: 72 // u32 (1: the rows are a transition's samples)
 };
 
 /**
@@ -128,6 +132,8 @@ export interface AreasContext {
 export interface AreasDriver {
 	/** Its renderer, once it is up: what an outline draws from. Reactive. */
 	readonly renderer: BaseGPURenderer | null;
+	/** Its store, once made: an outline draws the samples it draws. Not reactive: asked at each draw. */
+	readonly columns: MarkColumns | null;
 	/** Its renderer's failure message, if bringing it up threw. */
 	readonly error: string | null;
 	/** As the component's destroy: the renderer is retained by mark id, or destroyed. */
@@ -197,6 +203,69 @@ export function areasDriver(context: AreasContext, inputs: AreasInputs): AreasDr
 	const initializationError = $derived(host.error);
 	let areaGeometryBuffer: GPUBuffer;
 
+	/**
+	 * This area's columns as it draws them: its own rows, or a transition's
+	 * samples while its shape travels (MarkColumns), both edges. Every commit
+	 * goes through it, each binding asks it at the draw, and its outlines draw
+	 * from it too. Made the first time it is needed (`ensureStore`).
+	 */
+	let store: MarkColumns | null = null;
+	let destroyed = false;
+	// Read once: the driver is made anew for another orientation's mark.
+	const alongDimX = orientation !== 'horizontal';
+	/** The uniform for `count` samples drawn as runs: this area's style, no grid. */
+	const sampleConstants = (uniform: Uint8Array, count: number): Uint8Array => {
+		const bytes = uniform.slice();
+		const view = new DataView(bytes.buffer);
+		view.setUint32(UNIFORM_OFFSETS.POINT_COUNT, count, true);
+		view.setUint32(UNIFORM_OFFSETS.GRID_BINS, 0, true);
+		view.setUint32(UNIFORM_OFFSETS.GRID_SERIES, 0, true);
+		view.setUint32(UNIFORM_OFFSETS.SAMPLED, 1, true);
+		return bytes;
+	};
+	/** One sub-segment's quad: what a sample is drawn with (its dots are hidden). */
+	const SAMPLED_VERTICES = 6;
+	/**
+	 * By the commit below or by `ready`, whichever runs first: the renderer's
+	 * resources are announced before `ready` is called.
+	 */
+	function ensureStore(r: BaseGPURenderer): MarkColumns | null {
+		if (store || destroyed) return store;
+		const bindings = {
+			dim: AREA_BINDINGS.DIM,
+			value: AREA_BINDINGS.TOP,
+			bottom: AREA_BINDINGS.BOTTOM,
+			series: AREA_BINDINGS.SERIES,
+			colour: AREA_BINDINGS.COLOR,
+			facet: AREA_BINDINGS.FACET,
+			constants: AREA_BINDINGS.CONSTANTS
+		};
+		const columns = new MarkColumns({
+			device: webGPUContext.getDevice()!,
+			host: gpuCoordinator,
+			label: `areas-${markId || crypto.randomUUID()}`,
+			renderer: () => host.renderer ?? null,
+			charts: () => r.flushCharts() as string[],
+			curve,
+			swap: !alongDimX,
+			faceted,
+			area: true,
+			bindings,
+			...pathStoreScales(chartContext, alongDimX),
+			constantsFor: sampleConstants
+		});
+		store = columns;
+		// Every binding asks the store at the draw: the samples' buffer while
+		// a transition's are drawn, this renderer's own otherwise.
+		const from = (name: ColumnName, binding: number) => () =>
+			columns.buffer(name) ?? r.getBuffer(binding);
+		(Object.keys(bindings) as ColumnName[]).forEach((name) => {
+			if (name === 'facet' && !faceted) return;
+			r.setExternalBinding(bindings[name], from(name, bindings[name]));
+		});
+		return store;
+	}
+
 	// Resolution and vertex count derived from curve type
 	const resolution = getCurveResolution(curve);
 	const areaVertexCount = 6 * resolution + 12; // 6N area + 6 top dot + 6 bottom dot
@@ -226,7 +295,11 @@ export function areasDriver(context: AreasContext, inputs: AreasInputs): AreasDr
 	    entranceAxis: u32, // 0 fades in, 1 grows along x, 2 along y
 	    // A grid's bins and series per facet (PathShaderLib); gridBins 0 for runs.
 	    gridBins: u32,
-	    gridSeries: u32
+	    gridSeries: u32,
+	    // The rows are a transition's samples (PathTransition): the curve is
+	    // already in them, so each segment is drawn straight, and they are not
+	    // points of the data, so no dots.
+	    sampled: u32
 	  };
 	  @group(1) @binding(5) var<uniform> markConstants: MarkConstants;
 
@@ -285,8 +358,11 @@ export function areasDriver(context: AreasContext, inputs: AreasInputs): AreasDr
 	    let isCircle = isTopCircle || isBottomCircle;
 
 	    // === DOT CIRCLES (vertices 6N..6N+5 top, 6N+6..6N+11 bottom) ===
+	    let sampled = markConstants.sampled != 0u;
 	    if (isCircle) {
-	      if (markConstants.dotRadius == 0.0 || instanceIdx >= pointCount) {
+	      // Samples have no dots. (They are drawn with the first six vertices
+	      // alone, so this is not reached for them: said here all the same.)
+	      if (sampled || markConstants.dotRadius == 0.0 || instanceIdx >= pointCount) {
 	        var output: VertexOutput;
 	        output.position = DISCARD_POS;
 	        return output;
@@ -400,7 +476,9 @@ export function areasDriver(context: AreasContext, inputs: AreasInputs): AreasDr
 	    // Use the longer of top/bottom chord for resolution calculation.
 	    let subSegIdx = vertexIdx / 6u;
 	    var effectiveRes: u32;
-	    if (CURVE_RESOLUTION > 3u) {
+	    if (sampled) {
+	      effectiveRes = 1u;
+	    } else if (CURVE_RESOLUTION > 3u) {
 	      let chordPixelLen = max(length(topPxNext - topPxCurr), length(botPxNext - botPxCurr));
 	      effectiveRes = clamp(u32(ceil(chordPixelLen / 4.0)), 1u, CURVE_RESOLUTION);
 	    } else {
@@ -413,19 +491,6 @@ export function areasDriver(context: AreasContext, inputs: AreasInputs): AreasDr
 	      return output;
 	    }
 
-	    // Neighbour indices for the curve, clamped at the ends of the series
-	    let prevIdx = pathPrev(path, seriesCurr);
-	    let afterIdx = pathAfter(path, seriesNext);
-
-	    // Read neighbor dimension values and project control points
-	    let dimPrev = dimValues[prevIdx];
-	    let dimAfter = dimValues[afterIdx];
-
-	    let topPxPrev = enterPx(makePoint(dimPrev, topValues[prevIdx]));
-	    let topPxAfter = enterPx(makePoint(dimAfter, topValues[afterIdx]));
-	    let botPxPrev = enterPx(makePoint(dimPrev, bottomValues[prevIdx]));
-	    let botPxAfter = enterPx(makePoint(dimAfter, bottomValues[afterIdx]));
-
 	    // Compute t for this vertex from effective resolution (not geometry buffer)
 	    let subSegSize = 1.0 / f32(effectiveRes);
 	    let tLeft = f32(subSegIdx) * subSegSize;
@@ -434,9 +499,29 @@ export function areasDriver(context: AreasContext, inputs: AreasInputs): AreasDr
 	    let isRight = localVert == 1u || localVert == 3u || localVert == 4u;
 	    let t = select(tLeft, tRight, isRight);
 
-	    // Evaluate both boundary curves at t
-	    let topPos = evaluateCurve(topPxPrev, topPxCurr, topPxNext, topPxAfter, t);
-	    let botPos = evaluateCurve(botPxPrev, botPxCurr, botPxNext, botPxAfter, t);
+	    // Both boundaries at t. Samples: the two points, straight. No
+	    // neighbour is read: none is needed, and a curve that reads its
+	    // neighbours would drop a sample's segment beside a gap.
+	    var topPos = select(topPxCurr, topPxNext, isRight);
+	    var botPos = select(botPxCurr, botPxNext, isRight);
+	    if (!sampled) {
+	      // Neighbour indices for the curve, clamped at the ends of the series
+	      let prevIdx = pathPrev(path, seriesCurr);
+	      let afterIdx = pathAfter(path, seriesNext);
+
+	      // Read neighbor dimension values and project control points
+	      let dimPrev = dimValues[prevIdx];
+	      let dimAfter = dimValues[afterIdx];
+
+	      let topPxPrev = enterPx(makePoint(dimPrev, topValues[prevIdx]));
+	      let topPxAfter = enterPx(makePoint(dimAfter, topValues[afterIdx]));
+	      let botPxPrev = enterPx(makePoint(dimPrev, bottomValues[prevIdx]));
+	      let botPxAfter = enterPx(makePoint(dimAfter, bottomValues[afterIdx]));
+
+	      // Evaluate both boundary curves at t
+	      topPos = evaluateCurve(topPxPrev, topPxCurr, topPxNext, topPxAfter, t);
+	      botPos = evaluateCurve(botPxPrev, botPxCurr, botPxNext, botPxAfter, t);
+	    }
 
 	    // Interpolate between bottom and top: quadCorner.y = 0 (bottom) or 1 (top)
 	    let finalPos = mix(botPos, topPos, quadCorner.y);
@@ -553,6 +638,8 @@ export function areasDriver(context: AreasContext, inputs: AreasInputs): AreasDr
 		if (colorMode === 1 && !colorValueData) return;
 
 		const columns: [number, Float32Array][] = [[AREA_BINDINGS.DIM, dimData]];
+		// Once per data version, whichever branch below reads it.
+		const landing = lands(dataVersion, landsFor);
 		let morphed: RendererCommit['morphed'] = null;
 		if (foldsBetweenUpdates(rowLayout)) {
 			morphed = {
@@ -564,7 +651,7 @@ export function areasDriver(context: AreasContext, inputs: AreasInputs): AreasDr
 							[AREA_BINDINGS.BOTTOM, bottomData]
 						]
 					: [[AREA_BINDINGS.TOP, topData]],
-				land: lands(dataVersion, landsFor) ? 'all' : undefined,
+				land: landing ? 'all' : undefined,
 				scaled: bottomMoves ? SCALED_EDGES : SCALED_TOP
 			};
 			if (!bottomMoves) columns.push([AREA_BINDINGS.BOTTOM, bottomData]);
@@ -609,7 +696,7 @@ export function areasDriver(context: AreasContext, inputs: AreasInputs): AreasDr
 		// be joined.
 		const drawable = rowLayout.kind !== 'refused' && dimData.length > 1;
 
-		renderer.commit({
+		const commit: RendererCommit = {
 			binning: {
 				source: rebinSource,
 				// A new point starts on the curve drawn, not on its chord; a
@@ -623,7 +710,31 @@ export function areasDriver(context: AreasContext, inputs: AreasInputs): AreasDr
 			columns,
 			uniforms: [[AREA_BINDINGS.CONSTANTS, new Uint8Array(buffer)]],
 			count: drawable ? dimData.length : 0
-		});
+		};
+		const columnsStore = ensureStore(renderer);
+		if (!columnsStore) {
+			renderer.commit(commit);
+			return;
+		}
+		// What the store needs to know of these rows. A grid it can resample;
+		// runs go straight through.
+		const taken = rowLayout.kind === 'grid' ? rowLayout : null;
+		columnsStore.commit(
+			commit,
+			taken
+				? {
+						count: dimData.length,
+						layout: taken,
+						// A grid's rows are bin first: its series are its first rows.
+						seriesIds: seriesData ? Array.from(seriesData.subarray(0, taken.series)) : [0],
+						// The rebin source's word, asked without holding and untracked
+						// (it reads the lifecycle's state): any map at all says the
+						// rows are not the ones on screen.
+						rowsMoved: rebinSource ? untrack(() => rebinSource.takeRebin(false)) !== null : false,
+						lands: landing
+					}
+				: null
+		);
 	});
 
 	// Facet layer registration (reactive — fires when FacetCells resolve)
@@ -663,7 +774,7 @@ export function areasDriver(context: AreasContext, inputs: AreasInputs): AreasDr
 		return new Float32Array(verts);
 	}
 
-	async function initializeGeometry() {
+	function initializeGeometry() {
 		const device = webGPUContext.getDevice();
 		const areaVertices = createAreaGeometry(resolution);
 		areaGeometryBuffer = device.createBuffer({
@@ -675,9 +786,19 @@ export function areasDriver(context: AreasContext, inputs: AreasInputs): AreasDr
 	}
 
 	function drawAreas(passEncoder: GPURenderPassEncoder) {
-		if (!areaGeometryBuffer || renderer.instanceCount === 0) return;
+		// The samples while a transition's are drawn, the rows otherwise.
+		const samples = store?.drawing ? store : null;
+		const count = samples ? samples.count : renderer.instanceCount;
+		if (!areaGeometryBuffer || count === 0) return;
+		if (store) {
+			// Nothing to draw until every buffer is there. Set again after the
+			// sync: a rebuild this frame replaced the bind group the coordinator
+			// set before calling this.
+			if (!renderer.syncExternal()) return;
+			passEncoder.setBindGroup(1, renderer.perDataBindGroup!);
+		}
 		passEncoder.setVertexBuffer(0, areaGeometryBuffer);
-		passEncoder.draw(areaVertexCount, renderer.instanceCount);
+		passEncoder.draw(samples ? SAMPLED_VERTICES : areaVertexCount, count);
 	}
 
 	// As the component mounted: the renderer, its geometry, its layer.
@@ -689,17 +810,20 @@ export function areasDriver(context: AreasContext, inputs: AreasInputs): AreasDr
 			rendererDefinition: areaRendererDefinition
 		},
 		async ready(r) {
-			await initializeGeometry();
+			initializeGeometry();
 
 			// Non-faceted: register with the single chart canvas.
 			// Faceted: registration handled by the reactive $effect above.
 			if (!faceted) r.registerLayer(drawAreas);
 
 			// Series and colour default to zeros until their data arrives.
-			if (!seriesData && dimData)
-				r.writeAttribute(AREA_BINDINGS.SERIES, new Float32Array(dimData.length));
+			// At least one element: a buffer of no bytes cannot be bound.
+			const zeros = Math.max(1, dimData?.length ?? 0);
+			if (!seriesData && dimData) r.writeAttribute(AREA_BINDINGS.SERIES, new Float32Array(zeros));
 			if (!colorValueData && dimData)
-				r.writeAttribute(AREA_BINDINGS.COLOR, new Float32Array(dimData.length));
+				r.writeAttribute(AREA_BINDINGS.COLOR, new Float32Array(zeros));
+
+			ensureStore(r);
 		}
 	});
 
@@ -711,6 +835,9 @@ export function areasDriver(context: AreasContext, inputs: AreasInputs): AreasDr
 	});
 
 	const destroy = (): void => {
+		destroyed = true;
+		store?.destroy();
+		store = null;
 		host.destroy();
 		// From the host and the inputs, not through this function's deriveds:
 		// it runs as the effect that made the driver is torn down, after them.
@@ -734,6 +861,9 @@ export function areasDriver(context: AreasContext, inputs: AreasInputs): AreasDr
 	return {
 		get renderer() {
 			return renderer ?? null;
+		},
+		get columns() {
+			return store;
 		},
 		get error() {
 			return initializationError;

@@ -591,10 +591,12 @@
 					valueKind: c.variant.valueKind,
 					area: c.variant.area
 				};
-				const merge = mergePipelineFor(device, mergeVariant);
+				const mergeDims = mergePipelineFor(device, mergeVariant, 'dims');
+				const mergeValues = mergePipelineFor(device, mergeVariant, 'values');
 				const M = MERGE_BINDINGS;
 				const columns = {
-					dim: empty(sampleFloats),
+					fromDim: empty(sampleFloats),
+					toDim: empty(sampleFloats),
 					fromA: empty(sampleFloats),
 					toA: empty(sampleFloats),
 					colour: empty(sampleFloats),
@@ -609,7 +611,8 @@
 					oldValue: [c.old.valueScale.p[0], c.old.valueScale.p[2]] as [number, number],
 					newValue: [c.next.valueScale.p[0], c.next.valueScale.p[2]] as [number, number]
 				};
-				const mergeEntries: GPUBindGroupEntry[] = [
+				// Merge's two dispatches: the samples' dims and colour, then their values.
+				const mergeSides: GPUBindGroupEntry[] = [
 					{
 						binding: M.PARAMS,
 						resource: {
@@ -617,19 +620,32 @@
 						}
 					},
 					{ binding: M.OLD, resource: { buffer: oldSide.vertices } },
-					{ binding: M.NEW, resource: { buffer: newSide.vertices } },
-					{ binding: M.DIM, resource: { buffer: columns.dim } },
+					{ binding: M.NEW, resource: { buffer: newSide.vertices } }
+				];
+				const valueEntries: GPUBindGroupEntry[] = [
+					...mergeSides,
 					{ binding: M.FROM_A, resource: { buffer: columns.fromA } },
-					{ binding: M.TO_A, resource: { buffer: columns.toA } },
-					{ binding: M.COLOUR, resource: { buffer: columns.colour } }
+					{ binding: M.TO_A, resource: { buffer: columns.toA } }
 				];
 				if (c.variant.area) {
-					mergeEntries.push(
+					valueEntries.push(
 						{ binding: M.FROM_B, resource: { buffer: columns.fromB } },
 						{ binding: M.TO_B, resource: { buffer: columns.toB } }
 					);
 				}
-				const mergeGroup = device.createBindGroup({ layout: merge.layout, entries: mergeEntries });
+				const mergeDimsGroup = device.createBindGroup({
+					layout: mergeDims.layout,
+					entries: [
+						...mergeSides,
+						{ binding: M.FROM_DIM, resource: { buffer: columns.fromDim } },
+						{ binding: M.TO_DIM, resource: { buffer: columns.toDim } },
+						{ binding: M.COLOUR, resource: { buffer: columns.colour } }
+					]
+				});
+				const mergeValuesGroup = device.createBindGroup({
+					layout: mergeValues.layout,
+					entries: valueEntries
+				});
 
 				// As a transition will run them: one pass, extract old, extract new, merge.
 				const encoder = device.createCommandEncoder();
@@ -639,8 +655,11 @@
 				pass.dispatchWorkgroups(slots);
 				pass.setBindGroup(0, newSide.group);
 				pass.dispatchWorkgroups(slots);
-				pass.setPipeline(merge.pipeline);
-				pass.setBindGroup(0, mergeGroup);
+				pass.setPipeline(mergeDims.pipeline);
+				pass.setBindGroup(0, mergeDimsGroup);
+				pass.dispatchWorkgroups(slots);
+				pass.setPipeline(mergeValues.pipeline);
+				pass.setBindGroup(0, mergeValuesGroup);
 				pass.dispatchWorkgroups(slots);
 				pass.end();
 				device.queue.submit([encoder.finish()]);
@@ -664,7 +683,8 @@
 				const buffers = [
 					compare('old vertices', gpuOld, refOld),
 					compare('new vertices', gpuNew, refNew),
-					compare('dim', await read(columns.dim, sampleFloats), ref.dim),
+					compare('fromDim', await read(columns.fromDim, sampleFloats), ref.fromDim),
+					compare('toDim', await read(columns.toDim, sampleFloats), ref.toDim),
 					compare('fromA', await read(columns.fromA, sampleFloats), ref.fromA),
 					compare('toA', await read(columns.toA, sampleFloats), ref.toA),
 					compare('colour', await read(columns.colour, sampleFloats), ref.colour)
@@ -676,13 +696,13 @@
 					);
 				}
 				// Pack: the samples on screen as an old side. The new side's ends
-				// (`toA`, `toB`) stand in for the resolved edges: gaps and all.
+				// (`toDim`, `toA`, `toB`) stand in for the resolved columns: gaps and all.
 				const packVariant = mergeVariant;
 				const pack = packPipelineFor(device, packVariant);
 				const P = PACK_BINDINGS;
 				const inStride = shape.stride * 2;
 				const sampled = {
-					dim: await read(columns.dim, sampleFloats),
+					dim: await read(columns.toDim, sampleFloats),
 					a: await read(columns.toA, sampleFloats),
 					b: c.variant.area ? await read(columns.toB, sampleFloats) : undefined,
 					colour: await read(columns.colour, sampleFloats)
@@ -714,7 +734,7 @@
 						},
 						{ binding: P.OUT, resource: { buffer: packedOut } },
 						{ binding: P.SLOT_MAP, resource: { buffer: map } },
-						{ binding: P.DIM, resource: { buffer: columns.dim } },
+						{ binding: P.DIM, resource: { buffer: columns.toDim } },
 						{ binding: P.A, resource: { buffer: columns.toA } },
 						{ binding: P.COLOUR, resource: { buffer: columns.colour } }
 					];
@@ -907,7 +927,15 @@
 		const perSlot = plan.stride * 2;
 		const slotOf = (k: number) => Math.floor(k / perSlot);
 		const buffers = [
-			compare('samples: dim', await read(transition.dim!, floats), ref.dim),
+			// The dim is resolved as the edges are, as a plain mix: at the start of
+			// the clock, where each sample starts (a NaN end takes the other).
+			compare(
+				'resolved dim at the start',
+				await read(transition.dim!, floats),
+				ref.fromDim.map((f, k) =>
+					Number.isNaN(f) || Number.isNaN(ref.toDim[k]) ? ref.toDim[k] : f
+				)
+			),
 			compare('samples: colour', await read(transition.colour!, floats), ref.colour),
 			compare(
 				'samples: series',
@@ -966,15 +994,23 @@
 				await read(transition.resolvedA!, floatsAgain),
 				resolvedAt(refAgain.fromA, refAgain.toA, 0, now)
 			),
-			compare('restarted: dim', await read(transition.dim!, floatsAgain), refAgain.dim)
+			compare(
+				'restarted: resolved dim at the start',
+				await read(transition.dim!, floatsAgain),
+				refAgain.fromDim.map((f, k) =>
+					Number.isNaN(f) || Number.isNaN(refAgain.toDim[k]) ? refAgain.toDim[k] : f
+				)
+			)
 		);
 
 		// To the end of its clock: every sample at its `to`, and the landing told once.
 		const resolved = transition.resolvedA!;
+		const resolvedDim = transition.dim!;
 		band.clock.settle();
 		frame();
 		frame();
 		buffers.push(
+			compare('resolved dim at the end', await read(resolvedDim, floatsAgain), refAgain.toDim),
 			compare(
 				'resolved at the end',
 				await read(resolved, floatsAgain),

@@ -494,11 +494,16 @@
 		get partOf() {
 			return markId;
 		},
-		// The fill's own buffers: its top edge as it stands on the GPU.
+		// The fill's own buffers: its top edge as it stands on the GPU, or
+		// as its store has it while a transition's samples are drawn.
 		source: {
 			get renderer() {
 				return fillDriver?.renderer ?? null;
 			},
+			get columns() {
+				return fillDriver?.columns ?? null;
+			},
+			names: { x: 'dim', y: 'value' },
 			x: AREA_BINDINGS.DIM,
 			y: AREA_BINDINGS.TOP,
 			series: AREA_BINDINGS.SERIES,
@@ -570,11 +575,16 @@
 		get partOf() {
 			return markId;
 		},
-		// The fill's own buffers: its bottom edge as it stands on the GPU.
+		// The fill's own buffers: its bottom edge as it stands on the GPU, or
+		// as its store has it while a transition's samples are drawn.
 		source: {
 			get renderer() {
 				return fillDriver?.renderer ?? null;
 			},
+			get columns() {
+				return fillDriver?.columns ?? null;
+			},
+			names: { x: 'dim', y: 'bottom' },
 			x: AREA_BINDINGS.DIM,
 			y: AREA_BINDINGS.BOTTOM,
 			series: AREA_BINDINGS.SERIES,
