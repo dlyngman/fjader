@@ -25,6 +25,7 @@
 	import { PathTransition, planStride, type PathSide } from '$lib/gpu/PathTransition';
 	import type { MorphHost, MorphWork } from '$lib/gpu/MorphedChannels';
 	import { TransitionClock } from '$lib/animation/TransitionClock';
+	import { scaledResolveReference } from '$lib/gpu/ResolveShader';
 	import type { CurveType } from '$lib/types';
 
 	/**
@@ -770,8 +771,11 @@
 		upload: (data: ArrayLike<number>) => GPUBuffer,
 		read: (buffer: GPUBuffer, floats: number) => Promise<Float32Array>
 	): Promise<Row> {
-		const c = cases()[0];
-		const third = cases()[1].next;
+		// The case whose two sides were drawn under DIFFERENT value domains: the
+		// samples start under the old side's and are drawn under the new one's,
+		// which is what the pixel-space resolve is for.
+		const c = cases()[1];
+		const third = cases()[0].next;
 		// A host as the coordinator is one: the work registered, a frame's one
 		// pass, buffers destroyed once the frame is submitted.
 		const works: MorphWork[] = [];
@@ -847,9 +851,24 @@
 			area: false
 		};
 		const scales = { dimC: 0, valueC: 0 };
-		/** What a resolve leaves at `t` 0 or 1: an end that is NaN, or equal ends, take `to`. */
-		const resolvedAt = (from: Float32Array, to: Float32Array, t: 0 | 1) =>
-			from.map((f, k) => (t === 1 || Number.isNaN(f) || Number.isNaN(to[k]) ? to[k] : f));
+		/**
+		 * What the pixel-space resolve leaves at `t` 0 or 1, `from` held under
+		 * `fromP` and drawn under the new side's domain: at 0 the start values
+		 * where they were ON SCREEN, re-expressed under this domain; at 1, `to`.
+		 */
+		const now = c.next.valueScale.p;
+		const resolvedAt = (from: Float32Array, to: Float32Array, t: 0 | 1, fromP: ArrayLike<number>) =>
+			scaledResolveReference(
+				'linear',
+				from,
+				to,
+				t,
+				fromP,
+				now,
+				now,
+				new Float32Array(from.length),
+				t === 1
+			);
 
 		// Arm (the old side alone), start (the new side, the merge, the resolve).
 		transition.arm(onGpu(c.old), plan);
@@ -882,7 +901,7 @@
 			compare(
 				'resolved at the start',
 				await read(transition.resolvedA!, floats),
-				resolvedAt(ref.fromA, ref.toA, 0)
+				resolvedAt(ref.fromA, ref.toA, 0, c.old.valueScale.p)
 			)
 		];
 
@@ -924,7 +943,7 @@
 			compare(
 				'restarted: resolved at the start',
 				await read(transition.resolvedA!, floatsAgain),
-				resolvedAt(refAgain.fromA, refAgain.toA, 0)
+				resolvedAt(refAgain.fromA, refAgain.toA, 0, now)
 			),
 			compare('restarted: dim', await read(transition.dim!, floatsAgain), refAgain.dim)
 		);
@@ -938,7 +957,7 @@
 			compare(
 				'resolved at the end',
 				await read(resolved, floatsAgain),
-				resolvedAt(refAgain.fromA, refAgain.toA, 1)
+				resolvedAt(refAgain.fromA, refAgain.toA, 1, now)
 			),
 			compare('landings told', Float32Array.of(landed), Float32Array.of(1)),
 			compare('running after it', Float32Array.of(transition.running ? 1 : 0), Float32Array.of(0))

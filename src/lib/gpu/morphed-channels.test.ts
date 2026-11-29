@@ -1319,7 +1319,28 @@ describe('MorphedChannels with both ends written by a kernel (writeFilled)', () 
 		expect(f.frame()).toContain('imm count=10 t=0');
 	});
 
-	it('still joins a restart that is running, as any write does', () => {
+	it('starts it again when a sibling’s transition is part of the way along', () => {
+		const f = fakes();
+		const m = filled(f, null, true);
+		m.writeFilled(10, [2], null);
+		f.frame();
+		f.slots.clock.settle();
+		f.frame();
+		f.frame();
+		// Idle. A sibling's transition is under way, some frames in.
+		f.slots.startTransition();
+		for (let i = 0; i < 30; i++) f.slots.clock.step();
+		f.slots.clock.updateRenderState(0);
+		expect(f.slots.clock.t).toBeGreaterThan(0);
+		expect(f.slots.clock.t).toBeLessThan(1);
+		const starts = f.slots.starts;
+		// Joined, the new samples would begin that far along: a jump.
+		m.writeFilled(10, [2], null);
+		expect(f.slots.starts).toBe(starts + 1);
+		expect(f.frame()).toContain('imm count=10 t=0');
+	});
+
+	it('still joins a restart of this same frame, as any write does', () => {
 		const f = fakes();
 		const m = filled(f, null, true);
 		m.writeFilled(10, [2], null);

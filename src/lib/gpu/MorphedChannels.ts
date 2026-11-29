@@ -443,8 +443,9 @@ export class MorphedChannels implements MorphWork {
 		this.#snapPending = false;
 		this.#foldPending = false;
 		this.#dirty = true;
-		// After an idle stretch the clock may have run a whole transition this
-		// object never read: started for certain, not "already restarted".
+		// After an idle stretch the clock may be anywhere in a transition this
+		// object never read: started for certain unless that restart is this
+		// frame's own.
 		this.#startTransition(true);
 		if (transitionsObserved()) noteTransition('morph', false, this.#affectedCharts, this.#label);
 		if (!this.#registered) {
@@ -1306,8 +1307,10 @@ export class MorphedChannels implements MorphWork {
 		/**
 		 * For a caller that may not have read the clock for a while (it does
 		 * not `prepare` between its transitions): a version that moved says
-		 * "a restart not yet folded" only while that restart still runs. Once
-		 * it has finished, joining it would start nothing.
+		 * "a restart not yet folded" only for a restart of THIS frame, whose t
+		 * is still 0. One already under way, or finished, was a sibling's
+		 * while this was idle: joining it would begin part of the way along,
+		 * or at the end.
 		 */
 		afterIdle = false
 	): void {
@@ -1317,7 +1320,7 @@ export class MorphedChannels implements MorphWork {
 			clock &&
 			clock === this.#lastClock &&
 			clock.version !== this.#lastClockVersion &&
-			!(afterIdle && clock.t >= 1)
+			!(afterIdle && clock.t > 0)
 		) {
 			return;
 		}

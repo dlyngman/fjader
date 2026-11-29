@@ -316,6 +316,47 @@ describe('a path’s transition', () => {
 		expect(t.frame().slice(0, 3)).toEqual(['pack:2', 'extract:2', 'merge:2']);
 	});
 
+	it('says when the old side has been extracted: only then may its rows be written over', () => {
+		const t = setup();
+		t.transition.arm(t.side(8, 'old'), t.plan(16));
+		// Armed, but the frame that dispatches the extract has not run (one
+		// skipped for back-pressure comes in between).
+		expect(t.transition.armed).toBe(true);
+		expect(t.transition.armedAndExtracted).toBe(false);
+		t.frame();
+		expect(t.transition.armedAndExtracted).toBe(true);
+	});
+
+	it('has no samples on screen until a start’s kernels have run', () => {
+		const t = setup();
+		t.transition.arm(t.side(8, 'old'), t.plan(16));
+		t.frame();
+		t.transition.start(t.side(16, 'new'));
+		expect(t.transition.drawnPlan).toBeNull();
+		expect(t.transition.sampleCount).toBe(0);
+		t.frame();
+		expect(t.transition.sampleCount).toBe(34);
+	});
+
+	it('snaps a start that comes before the last one ran: its samples were never written', () => {
+		let landed = 0;
+		const t = setup({ onLand: () => landed++ });
+		t.transition.arm(t.side(8, 'old'), t.plan(16));
+		t.frame();
+		t.transition.start(t.side(16, 'new'));
+		// No frame in between: two commits before a render.
+		const next = planStride('linear', 1, 12, { running: { stride: 17 } })!;
+		t.transition.start(t.side(12, 'third'), {
+			plan: { slotSeries: [0], facets: 1, ...next },
+			drawn: { valueScale: linear(0, 100) },
+			slotMap: [0]
+		});
+		// Nothing packed from buffers no kernel wrote; the rows are drawn.
+		expect(t.frame()).toEqual([]);
+		expect(t.transition.running).toBe(false);
+		expect(landed).toBe(1);
+	});
+
 	it('lands when its samples arrive, and tells its owner once', () => {
 		let landed = 0;
 		const t = setup({ onLand: () => landed++ });

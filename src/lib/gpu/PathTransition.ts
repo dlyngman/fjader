@@ -129,7 +129,15 @@ export interface PathTransitionOptions {
 	affectedCharts(): string[];
 	/** The value axis's scale, for the pixel-space resolve. Asked each frame. */
 	valueScale(): ChannelScale | null;
-	/** The samples have arrived: the renderer draws its rows again. */
+	/**
+	 * The samples have arrived: the renderer is to draw its rows again.
+	 *
+	 * Called from INSIDE the frame's compute work (a dispatch), ahead of that
+	 * frame's render passes, as `MorphedChannels.whenLanding` is. So it must
+	 * not change what that frame draws: the owner notes it and switches its
+	 * renderer back in the next frame's flush, and does not read `running` or
+	 * `sampleCount` while the landing frame is still drawing.
+	 */
 	onLand?(): void;
 }
 
@@ -164,7 +172,11 @@ export class PathTransition implements MorphWork {
 	#slotSeries: GPUBuffer | null = null;
 	#slotMap: GPUBuffer | null = null;
 	#sized = { slots: 0, stride: 0 };
-	/** The plan the samples on screen were made with: a restart packs from its strides. */
+	/**
+	 * The plan the samples ON SCREEN were made with: a restart packs from its
+	 * strides. Set when a start's kernels have run (`dispatch`), not when it is
+	 * asked for: until then the buffers hold the transition before, or nothing.
+	 */
 	#drawnPlan: TransitionPlan | null = null;
 
 	#extractOldParams: GPUBuffer;
@@ -184,6 +196,8 @@ export class PathTransition implements MorphWork {
 		extract: { pipeline: GPUComputePipeline; group: GPUBindGroup };
 		merge: { pipeline: GPUComputePipeline; group: GPUBindGroup };
 		slots: number;
+		/** The plan these kernels write the samples with: the drawn plan once they have run. */
+		plan: TransitionPlan;
 	} | null = null;
 	#channelsStaged = false;
 
@@ -228,6 +242,17 @@ export class PathTransition implements MorphWork {
 	/** Whether an old side is extracted and waits for its new one. */
 	get armed(): boolean {
 		return this.#state === 'armed';
+	}
+
+	/**
+	 * Whether `arm`'s extract has RUN: the old side is in this object's own
+	 * buffer, and the rows it read may be written over. False between `arm`
+	 * and the frame that dispatches it (a frame skipped for back-pressure
+	 * comes in between): writing the new rows then would have them extracted
+	 * as the old side.
+	 */
+	get armedAndExtracted(): boolean {
+		return this.#state === 'armed' && this.#oldPending === null;
 	}
 
 	/** The samples drawn while it runs: `slots · stride · 2`, NaN-tailed per slot. */
@@ -393,6 +418,14 @@ export class PathTransition implements MorphWork {
 		}
 	): void {
 		if (this.#destroyed) return;
+		// A start whose kernels have not run yet: the samples it was to make are
+		// not on screen, so there is nothing for this one to continue from, and
+		// the buffers a pack would read hold the transition before, or nothing.
+		// It snaps: the rows are drawn, with whatever was written to them last.
+		if (this.#startPending) {
+			this.land();
+			return;
+		}
 		const device = this.#device;
 		const area = this.#options.area;
 		const scales = { dimC: next.dimScale.p[3], valueC: next.valueScale.p[3] };
@@ -501,10 +534,10 @@ export class PathTransition implements MorphWork {
 				pipeline: merge.pipeline,
 				group: device.createBindGroup({ layout: merge.layout, entries })
 			},
-			slots
+			slots,
+			plan
 		};
 		this.#plan = plan;
-		this.#drawnPlan = plan;
 		this.#armed = null;
 		this.#state = 'running';
 		this.#channels.whenLanding(() => this.#landed());
@@ -572,6 +605,8 @@ export class PathTransition implements MorphWork {
 			pass.setPipeline(start.merge.pipeline);
 			pass.setBindGroup(0, start.merge.group);
 			pass.dispatchWorkgroups(start.slots);
+			// The samples are these now.
+			this.#drawnPlan = start.plan;
 		}
 		// The resolve, after what wrote its two ends.
 		if (this.#channelsStaged) {
