@@ -153,6 +153,30 @@
 		};
 	}
 
+	/**
+	 * Runs as a decimator leaves them (M4's compact pass): a block of `block`
+	 * rows a series, its points first, the rest of it NaN in every column.
+	 * The count is the blocks': how many rows are points is known to the GPU
+	 * alone.
+	 */
+	function blocks(side: ExtractSide, seriesIds: number[], block: number): ExtractSide {
+		const count = seriesIds.length * block;
+		const column = () => new Array<number>(count).fill(NaN);
+		const out = { dim: column(), a: column(), series: column(), colour: column() };
+		seriesIds.forEach((id, s) => {
+			let at = s * block;
+			for (let r = 0; r < side.count; r++) {
+				if (side.series[r] !== id) continue;
+				out.dim[at] = side.dim[r];
+				out.a[at] = side.a[r];
+				out.series[at] = id;
+				out.colour[at] = side.colour![r];
+				at++;
+			}
+		});
+		return { ...side, ...out, count, b: column(), facet: new Array<number>(count).fill(0) };
+	}
+
 	interface Case {
 		name: string;
 		variant: ExtractVariant;
@@ -263,6 +287,53 @@
 				facets: 1
 			});
 		}
+
+		// 3b. A decimated line's sides: a block a series with a NaN tail, then
+		// the same line passed through (its rows as they are).
+		const smooth = (f: number, s: number, k: number) => wave(k, s * 1.3, 85);
+		for (const curve of ['linear', 'catmull-rom'] as CurveType[]) {
+			list.push({
+				name: `a decimator's output (a NaN-padded block a series) to raw runs, ${curve}`,
+				variant: line(curve, 'runs'),
+				old: blocks(
+					runs(
+						[
+							{ facet: 0, series: 0, dims: unevenly(13, 2.2) },
+							{ facet: 0, series: 2, dims: unevenly(7, 5.1) }
+						],
+						smooth,
+						lin
+					),
+					[0, 1, 2],
+					16
+				),
+				next: runs(
+					[
+						{ facet: 0, series: 0, dims: unevenly(10, 4.4) },
+						{ facet: 0, series: 1, dims: unevenly(12, 2.4) }
+					],
+					smooth,
+					lin
+				),
+				slotSeries: [-1, 0, 1, 2],
+				facets: 1
+			});
+		}
+		// 3c. A slot longer than a curve is refined to: a wide decimated line.
+		const wide = { dim: linear(0, 6000, 40.5, 2613.7), value: lin.value };
+		const every = (n: number, step: number) => Array.from({ length: n }, (_, k) => k * step);
+		list.push({
+			name: 'a decimated line of 5 000 points a series (a slot past the refinement limit)',
+			variant: line('linear', 'runs'),
+			old: blocks(runs([{ facet: 0, series: 0, dims: every(5000, 1.2) }], smooth, wide), [0], 5200),
+			next: blocks(
+				runs([{ facet: 0, series: 0, dims: every(4600, 1.3) }], smooth, wide),
+				[0],
+				5200
+			),
+			slotSeries: [0],
+			facets: 1
+		});
 
 		// 4. A faceted area on a grid: two edges, a NULL series in slot 0.
 		const stack = (f: number, b: number, s: number) => wave(b, f + s, 30) + s * 25;

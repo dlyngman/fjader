@@ -4,6 +4,7 @@ import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
+	TRANSITION_REFINE_MAX,
 	TRANSITION_SLOT_MAX,
 	TRANSITION_TOTAL_MAX,
 	VERTEX_FLOATS,
@@ -103,8 +104,8 @@ describe('the budget', () => {
 
 	it('caps every segment when the curve as drawn does not fit, and never truncates', () => {
 		const b = transitionBudget(200, 1, 'catmull-rom')!;
-		expect(b.stride).toBe(TRANSITION_SLOT_MAX);
-		expect(b.segCap).toBe(Math.floor((TRANSITION_SLOT_MAX - 1) / 199));
+		expect(b.stride).toBe(TRANSITION_REFINE_MAX);
+		expect(b.segCap).toBe(Math.floor((TRANSITION_REFINE_MAX - 1) / 199));
 		// What a slot can emit fits its stride.
 		expect(199 * b.segCap + 1).toBeLessThanOrEqual(b.stride);
 	});
@@ -119,7 +120,7 @@ describe('the budget', () => {
 	it('leaves room for the gaps of a curve that reads its neighbours', () => {
 		// Such a curve breaks on both sides of a gap's neighbour: of [v, v, v, NaN]
 		// repeated, every point is itself and a gap.
-		const points = 2400;
+		const points = 20_000;
 		expect(transitionBudget(points, 1, 'linear')).not.toBeNull();
 		expect(transitionBudget(points, 1, 'monotone-x')).toBeNull();
 		const fits = 1200;
@@ -135,6 +136,25 @@ describe('the budget', () => {
 		// Nothing cut: the slot ends at its last point, inside its stride.
 		expect(v.length).toBeLessThan(b.stride);
 		expect(v.at(-1)).toMatchObject({ dim: fits - 2, a: 50 });
+	});
+
+	it('gives a slot what its rows need past the refinement limit: a decimated line travels', () => {
+		// Four points a device-pixel bin: 3 000 bins of one series.
+		const points = 4 * 3000;
+		const linear = transitionBudget(points, 1, 'linear')!;
+		expect(linear).toEqual({ stride: points + 1, segCap: 1 });
+		// A curve that reads its neighbours: room for each point and a gap, no more.
+		const curved = transitionBudget(points, 1, 'monotone-x')!;
+		expect(curved.stride).toBe(points * 2 + 1);
+		expect((points - 1) * curved.segCap + 1).toBeLessThanOrEqual(curved.stride);
+		// With many series the total's share is the limit, as before.
+		expect(transitionBudget(points, 30, 'linear')).toBeNull();
+		expect(transitionBudget(points, 20, 'linear')).not.toBeNull();
+	});
+
+	it('refines no further than before: a curve on few points is not made longer', () => {
+		const b = transitionBudget(1200, 1, 'monotone-x')!;
+		expect(b.stride).toBe(TRANSITION_REFINE_MAX);
 	});
 
 	it('is null, a snap, for more points than a slot holds', () => {
@@ -243,6 +263,36 @@ describe('extract', () => {
 		expect(as(slot(out, 4, 1))).toEqual([5, 6]);
 		expect(as(slot(out, 4, 2))).toEqual([]);
 		expect(as(slot(out, 4, 3))).toEqual([1, 2]);
+	});
+
+	it('reads a decimator’s output: a block a series, the rest of each block NaN', () => {
+		// Two series in blocks of four rows; three and one points. The count is
+		// the blocks': which rows are points is not known outside the GPU.
+		const N = NaN;
+		const side = runs([0, 10, 20, N, 5, N, N, N], [1, 2, 3, N, 9, N, N, N], {
+			series: [0, 0, 0, N, 1, N, N, N],
+			colour: [7, 8, 9, N, 4, N, N, N]
+		});
+		const shape: TransitionShape = { slotSeries: [-1, 0, 1], facets: 1, stride: 8, segCap: 1 };
+		const out = extractReference({ ...LINE }, side, shape);
+		// M4 drops the NULL series: slot 0 is empty on such a side.
+		expect(slot(out, 8, 0)).toEqual([]);
+		expect(slot(out, 8, 1)).toEqual([
+			{ dim: 0, a: 1, b: 0, colour: 7 },
+			{ dim: 10, a: 2, b: 0, colour: 8 },
+			{ dim: 20, a: 3, b: 0, colour: 9 }
+		]);
+		// One point: a vertex and no gap after it from the padding.
+		expect(slot(out, 8, 2)).toEqual([{ dim: 5, a: 9, b: 0, colour: 4 }]);
+	});
+
+	it('gives a padded row to no slot, a NaN series id asked for or not', () => {
+		const N = NaN;
+		const side = runs([0, 10, N, N], [1, 2, N, N], { series: [0, 0, N, N] });
+		const shape: TransitionShape = { slotSeries: [N, 0], facets: 1, stride: 4, segCap: 1 };
+		const out = extractReference(LINE, side, shape);
+		expect(slot(out, 4, 0)).toEqual([]);
+		expect(as(slot(out, 4, 1))).toEqual([1, 2]);
 	});
 
 	it('keeps both ends of a step’s vertical: two vertices at one dim', () => {

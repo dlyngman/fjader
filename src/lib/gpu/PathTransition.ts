@@ -13,7 +13,7 @@ import {
 	NO_SLOT,
 	PACK_BINDINGS,
 	PACK_PARAMS_BYTES,
-	TRANSITION_SLOT_MAX,
+	TRANSITION_REFINE_MAX,
 	TRANSITION_TOTAL_MAX,
 	VERTEX_FLOATS,
 	transitionBudget,
@@ -93,7 +93,8 @@ export interface TransitionPlan {
  * From rest both sides are rows, and the budget is the busier side's. While
  * a transition runs, the old side is its samples: up to `running.stride · 2`
  * a slot. The stride is then at least that, so a short gesture loses
- * nothing, and at most the limit, where pack decimates: restarts do not
+ * nothing, and at most the refinement's limit (or the new side's own
+ * stride, when its rows need more), where pack decimates: restarts do not
  * double the stride until it snaps.
  */
 export function planStride(
@@ -105,9 +106,11 @@ export function planStride(
 	if ('points' in old) return transitionBudget(Math.max(old.points, newPoints), slots, curve);
 	const budget = transitionBudget(newPoints, slots, curve);
 	if (!budget) return null;
-	const limit = Math.min(TRANSITION_SLOT_MAX, Math.floor(TRANSITION_TOTAL_MAX / slots));
+	// Doubling is refinement: it stops where a curve's does. The new side's
+	// own stride may be longer (TRANSITION_SLOT_MAX), and is then the stride.
+	const limit = Math.min(TRANSITION_REFINE_MAX, Math.floor(TRANSITION_TOTAL_MAX / slots));
 	return {
-		stride: Math.min(limit, Math.max(budget.stride, old.running.stride * 2)),
+		stride: Math.max(budget.stride, Math.min(limit, old.running.stride * 2)),
 		segCap: budget.segCap
 	};
 }
