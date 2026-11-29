@@ -542,8 +542,13 @@ describe('MorphedChannels', () => {
 
 		m.destroy();
 		expect(f.log[0]).toBe('unregister');
-		expect(f.log.filter((c) => c.startsWith('destroy'))).toHaveLength(6);
+		// Its own two ends at once. What was drawn is retired: another
+		// renderer's bind group may hold it until the frame after.
+		const destroyed = f.log.filter((c) => c.startsWith('destroy'));
+		expect(destroyed).toHaveLength(4);
+		expect(destroyed.some((c) => c.endsWith('resolved'))).toBe(false);
 		expect(f.hasWork()).toBe(false);
+		expect(f.frame().filter((c) => c.endsWith('resolved'))).toHaveLength(2);
 	});
 
 	it('drop releases a channel and leaves the others morphing', () => {
@@ -745,6 +750,23 @@ describe('MorphedChannels remapping a rebin', () => {
 		expect(remapFrame.indexOf('destroy m-2-resolved')).toBeGreaterThan(lastCommand);
 		expect(remapFrame.indexOf('destroy m-remap')).toBeGreaterThan(lastCommand);
 		expect(f.frame().some((c) => c.startsWith('destroy'))).toBe(false);
+	});
+
+	it('retires the resolved it outgrows with no remap either: another renderer may still bind it', () => {
+		const f = fakes();
+		const m = onScreen(f);
+		// More rows than the buffers hold, and no map: the rows are replaced.
+		const big = (n: number) => new Float32Array(n);
+		m.write(new Float32Array(Array.from({ length: 200 }, (_, i) => i)), [
+			[2, big(200)],
+			[3, big(200)]
+		]);
+		// Its own two ends go at once; what was drawn last frame does not.
+		expect(f.log).toContain('destroy m-2-from');
+		expect(f.log).not.toContain('destroy m-2-resolved');
+		const issued = f.frame();
+		const lastCommand = issued.findLastIndex((c) => !c.startsWith('destroy'));
+		expect(issued.indexOf('destroy m-2-resolved')).toBeGreaterThan(lastCommand);
 	});
 
 	it('takes an aligned write along while a remap is pending: no fold, one transition', () => {
