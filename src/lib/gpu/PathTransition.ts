@@ -301,8 +301,13 @@ export class PathTransition implements MorphWork {
 		};
 	}
 
+	/**
+	 * Registered again at every arm and start, which puts this work LAST in
+	 * the frame's morphs: the new side is extracted from the renderer's
+	 * buffers, and where one of them is a channel the renderer's own morph
+	 * resolves (a grid's value), that resolve must run first.
+	 */
 	#register(): void {
-		if (this.#registered) return;
 		this.#registered = true;
 		this.#host.registerMorphWork(this.#label, this, this.#options.affectedCharts);
 	}

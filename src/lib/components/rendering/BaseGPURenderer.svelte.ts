@@ -192,6 +192,14 @@ export interface RendererCommit {
 	/** The uniforms, each written whole. */
 	uniforms: readonly (readonly [binding: number, data: Uint8Array])[];
 	count: number;
+	/**
+	 * The mark's own transition carries this result's rows from the ones on
+	 * screen (a path resampled: PathTransition), so the rows are simply
+	 * written: no hold, no remap, whatever the rebin source would decide. The
+	 * layout is still committed at the source, so the next result is compared
+	 * with these rows.
+	 */
+	resampled?: boolean;
 }
 
 /** Whether two byte arrays hold the same bytes. */
@@ -980,7 +988,8 @@ export class BaseGPURenderer {
 		// The rebin decision, once for the commit. During a hold nothing below
 		// is skipped: a hold keeps the latest of each write, not what the GPU
 		// has, and keeping costs no upload.
-		this.#beginWrite();
+		if (commit.resampled) this.#writeThrough();
+		else this.#beginWrite();
 
 		const morphed = commit.morphed;
 		if (!morphed) {
@@ -1008,6 +1017,37 @@ export class BaseGPURenderer {
 			}
 		}
 		if (this.#hold || commit.count !== this.#instanceCount) this.#applyCount(commit.count);
+	}
+
+	/**
+	 * A resampled commit's place in the rebin bookkeeping: this version is
+	 * decided (nothing is to ask), any hold ends, no map waits for the morphed
+	 * write, and the source is told these rows are the ones committed. The
+	 * source is asked first, without holding, since asking is what makes it
+	 * read the result's side that `commitLayout` then commits.
+	 */
+	#writeThrough(): void {
+		const binning = this.#binning;
+		if (!binning) return;
+		this.#rebinVersion = untrack(this.#readVersion);
+		if (this.#hold) this.#releaseHold();
+		this.#take(false);
+		this.#pendingRemap = null;
+		this.#commit();
+	}
+
+	/**
+	 * Apply a commit now, as a flush would: for a mark's store, which decides
+	 * in its own flush when its renderer's rows are written (a transition's
+	 * old side is read the frame before). Only from inside a frame's flush
+	 * phase; anything this renderer has staged is applied first, in order.
+	 */
+	applyCommit(commit: RendererCommit): void {
+		if (!this.#device || this.#isDestroyed) return;
+		// Pushed, not staged: the coordinator is not asked for a flush this
+		// call is about to do itself.
+		this.#push(OP_COMMIT, 0, commit, null, null, null, null);
+		this.flush();
 	}
 
 	/**

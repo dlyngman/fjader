@@ -8,6 +8,11 @@ import { activityReads, connectedActivityWGSL } from './activity-reads';
 import { UNIFORM_BYTES } from './uniform-sizes';
 import { RendererHost } from './RendererHost.svelte';
 import type { BaseGPURenderer, RendererCommit } from './BaseGPURenderer.svelte';
+import { MarkColumns, type ColumnName, type DrawnScales } from './MarkColumns';
+import { foldScaleKind } from '$lib/gpu/ScaleNormalize';
+import type { ChannelScale, ClockHost } from '$lib/gpu/MorphedChannels';
+import type { PathScale } from '$lib/gpu/PathTransitionShader';
+import { untrack } from 'svelte';
 import type { GPUCoordinator } from '$lib/gpu';
 import { getCurveWGSL, getCurveResolution } from '$lib/gpu/CurveShaderLib';
 import { NAN_WGSL } from '$lib/gpu/NanShaderLib';
@@ -232,6 +237,49 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 	const renderer = $derived(host.renderer);
 	const initializationError = $derived(host.error);
 	let quadGeometryBuffer: GPUBuffer;
+
+	/**
+	 * This line's columns as it draws them: its own rows, or a transition's
+	 * samples while its shape travels (MarkColumns). Every commit goes through
+	 * it, and each binding asks it at the draw. For a linear line of its own
+	 * rows: a curve's draw mode for samples, and a line drawn from a source,
+	 * are not taken yet. Made once the renderer is up.
+	 */
+	let store: MarkColumns | null = null;
+	const alongDimX = dimAxis === 'x';
+	/** A scale state as a side is drawn under it, over `pixels` from `px0`. */
+	const pathScale = (state: unknown, px0: number, pxLen: number): PathScale | null => {
+		const scale = state as ChannelScale | null | undefined;
+		const kind = scale ? foldScaleKind(scale.scaleType) : null;
+		if (!scale || !kind) return null;
+		const g = scale.gpuState;
+		return { kind, p: [g.domainMin, g.domainMax, g.domainScale, g.p4], px0, pxLen };
+	};
+	const drawnScales = (): DrawnScales | null => {
+		const { innerWidth, innerHeight } = chartContext;
+		const x = pathScale(chartContext.xScaleState, 0, innerWidth);
+		const y = pathScale(chartContext.yScaleState, innerHeight, -innerHeight);
+		if (!x || !y) return null;
+		const valueState = (alongDimX ? chartContext.yScaleState : chartContext.xScaleState) as
+			| ChannelScale
+			| null
+			| undefined;
+		const tween = valueState?.tween;
+		return {
+			dim: alongDimX ? x : y,
+			value: alongDimX ? y : x,
+			tween: tween ? { segment: tween.segment, f: tween.f } : null
+		};
+	};
+	/** The uniform for `count` samples drawn as runs: this line's style, no grid. */
+	const sampleConstants = (uniform: Uint8Array, count: number): Uint8Array => {
+		const bytes = uniform.slice();
+		const view = new DataView(bytes.buffer);
+		view.setUint32(UNIFORM_OFFSETS.POINT_COUNT, count, true);
+		view.setUint32(UNIFORM_OFFSETS.GRID_BINS, 0, true);
+		view.setUint32(UNIFORM_OFFSETS.GRID_SERIES, 0, true);
+		return bytes;
+	};
 	const m4ComputeKey = `m4-${crypto.randomUUID()}`;
 
 	// Resolution and vertex count derived from curve type
@@ -550,6 +598,8 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 		// write: its commit is its uniform and its count.
 		const columns: [number, Float32Array][] = [];
 		let morphed: RendererCommit['morphed'] = null;
+		// Once per data version, whichever branch below reads it.
+		const landing = lands(dataVersion, landsFor);
 		if (source) {
 			// Nothing: see above.
 		} else if (foldsBetweenUpdates(rowLayout)) {
@@ -558,7 +608,7 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 				bandAxis: dimAxis,
 				bandIds: dim,
 				channels: [[valueBinding, value]],
-				land: lands(dataVersion, landsFor) ? 'all' : undefined,
+				land: landing ? 'all' : undefined,
 				scaled: alongX ? SCALED_Y : SCALED_X
 			};
 		} else {
@@ -603,7 +653,7 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 		// None for a layout the lifecycle refused: its rows cannot be joined.
 		const count = rowLayout.kind !== 'refused' && rawCount > 1 ? pointCount : 0;
 
-		renderer.commit({
+		const commit: RendererCommit = {
 			// The source's rows follow its rebins; this driver has none to.
 			binning: source
 				? null
@@ -620,7 +670,30 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 			columns,
 			uniforms: [[BINDINGS.CONSTANTS, new Uint8Array(buffer)]],
 			count
-		});
+		};
+		if (!store) {
+			renderer.commit(commit);
+			return;
+		}
+		// What the store needs to know of these rows. A grid it can resample;
+		// runs, and a line the decimator draws, go straight through.
+		const taken = rowLayout.kind === 'grid' && !decimator ? rowLayout : null;
+		store.commit(
+			commit,
+			taken
+				? {
+						count: rawCount,
+						layout: taken,
+						// A grid's rows are bin first: its series are its first rows.
+						seriesIds: seriesData ? Array.from(seriesData.subarray(0, taken.series)) : [0],
+						// The rebin source's word, asked without holding: any map at all
+						// says the rows are not the ones on screen. Untracked: it reads
+						// the lifecycle's state, which this effect must not follow.
+						rowsMoved: rebinSource ? untrack(() => rebinSource.takeRebin(false)) !== null : false,
+						lands: landing
+					}
+				: null
+		);
 	});
 
 	// Wire DotsRung render target: its radius, one field of the constants. Through
@@ -738,10 +811,11 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 
 	function drawLines(passEncoder: GPURenderPassEncoder) {
 		if (!quadGeometryBuffer || renderer.instanceCount === 0) return;
-		if (source) {
-			// Nothing to draw until the source has every buffer. Set again after
-			// the sync: a rebuild this frame replaced the bind group the
-			// coordinator set before calling this.
+		if (source || store) {
+			// Nothing to draw until every buffer is there (a source's, or this
+			// line's own: see `store`). Set again after the sync: a rebuild
+			// this frame replaced the bind group the coordinator set before
+			// calling this.
 			if (!renderer.syncExternal()) return;
 			passEncoder.setBindGroup(1, renderer.perDataBindGroup!);
 		}
@@ -754,7 +828,9 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 		if (m4?.indirectBuffer) {
 			passEncoder.drawIndirect(m4.indirectBuffer, 0);
 		} else {
-			passEncoder.draw(quadVertexCount, renderer.instanceCount);
+			// The samples while a transition's are drawn, the rows otherwise.
+			const count = store?.drawing ? store.count : renderer.instanceCount;
+			passEncoder.draw(quadVertexCount, count);
 		}
 	}
 
@@ -791,6 +867,50 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 					r.writeAttribute(BINDINGS.COLOR, new Float32Array(xData.length));
 			}
 
+			if (!source && curve === 'linear') {
+				const bindings = {
+					dim: alongDimX ? BINDINGS.X : BINDINGS.Y,
+					value: alongDimX ? BINDINGS.Y : BINDINGS.X,
+					series: BINDINGS.SERIES,
+					colour: BINDINGS.COLOR,
+					facet: BINDINGS.FACET,
+					constants: BINDINGS.CONSTANTS
+				};
+				const columns = new MarkColumns({
+					device: webGPUContext.getDevice()!,
+					host: gpuCoordinator,
+					label: `lines-${markId || partOf || m4ComputeKey}`,
+					renderer: () => host.renderer ?? null,
+					charts: () => r.flushCharts() as string[],
+					curve,
+					swap: !alongDimX,
+					faceted,
+					bindings,
+					// The band axis's clock, as the renderer's own morph adopts it.
+					clockHost: () => {
+						const state = alongDimX ? chartContext.xScaleState : chartContext.yScaleState;
+						const slots = (state as { slots?: Partial<ClockHost> } | null | undefined)?.slots;
+						return slots?.clock && slots.startTransition ? (slots as ClockHost) : null;
+					},
+					valueScale: () =>
+						((alongDimX ? chartContext.yScaleState : chartContext.xScaleState) as
+							| ChannelScale
+							| null
+							| undefined) ?? null,
+					scales: drawnScales,
+					constantsFor: sampleConstants
+				});
+				store = columns;
+				// Every binding asks the store at the draw: the samples' buffer
+				// while a transition's are drawn, this renderer's own otherwise.
+				const from = (name: ColumnName, binding: number) => () =>
+					columns.buffer(name) ?? r.getBuffer(binding);
+				(Object.keys(bindings) as ColumnName[]).forEach((name) => {
+					if (name === 'facet' && !faceted) return;
+					r.setExternalBinding(bindings[name], from(name, bindings[name]));
+				});
+			}
+
 			// Tell M4 the vertex count for drawIndirect.
 			m4Decimator?.setVertexCount(quadVertexCount);
 		}
@@ -816,6 +936,8 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 	});
 
 	const destroy = (): void => {
+		store?.destroy();
+		store = null;
 		host.destroy();
 		// From the host and the inputs, not through this function's deriveds:
 		// it runs as the effect that made the driver is torn down, after them.
