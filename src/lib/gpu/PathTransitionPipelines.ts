@@ -208,9 +208,20 @@ export function packExtractParams(
 	return out;
 }
 
-/** Merge's uniform: 16 bytes. `dimC` and `valueC` are the symlog constants. */
+/**
+ * Merge's uniform: 32 bytes. `dimC` and `valueC` are the symlog constants;
+ * `oldValue` and `newValue` the value scale's `[p1, p3]` as each side is
+ * drawn under it (left out: one domain for both).
+ */
 export function packMergeParams(
-	params: { slots: number; stride: number; dimC: number; valueC: number },
+	params: {
+		slots: number;
+		stride: number;
+		dimC: number;
+		valueC: number;
+		oldValue?: readonly [number, number];
+		newValue?: readonly [number, number];
+	},
 	out: ArrayBuffer = new ArrayBuffer(MERGE_PARAMS_BYTES)
 ): ArrayBuffer {
 	const view = new DataView(out);
@@ -218,5 +229,9 @@ export function packMergeParams(
 	view.setUint32(4, params.stride, true);
 	view.setFloat32(8, params.dimC, true);
 	view.setFloat32(12, params.valueC, true);
+	view.setFloat32(16, params.oldValue?.[0] ?? 0, true);
+	view.setFloat32(20, params.oldValue?.[1] ?? 0, true);
+	view.setFloat32(24, params.newValue?.[0] ?? 0, true);
+	view.setFloat32(28, params.newValue?.[1] ?? 0, true);
 	return out;
 }

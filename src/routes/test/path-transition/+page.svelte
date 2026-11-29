@@ -601,7 +601,14 @@
 					fromB: empty(sampleFloats),
 					toB: empty(sampleFloats)
 				};
-				const scales = { dimC: c.old.dimScale.p[3], valueC: c.old.valueScale.p[3] };
+				// Each side's value domain too: an end only one side has is the same
+				// place on screen under the other's.
+				const scales = {
+					dimC: c.old.dimScale.p[3],
+					valueC: c.old.valueScale.p[3],
+					oldValue: [c.old.valueScale.p[0], c.old.valueScale.p[2]] as [number, number],
+					newValue: [c.next.valueScale.p[0], c.next.valueScale.p[2]] as [number, number]
+				};
 				const mergeEntries: GPUBindGroupEntry[] = [
 					{
 						binding: M.PARAMS,
@@ -778,18 +785,26 @@
 		const third = cases()[0].next;
 		// A host as the coordinator is one: the work registered, a frame's one
 		// pass, buffers destroyed once the frame is submitted.
-		const works: MorphWork[] = [];
+		// By key, and a work registered again goes to the END, as the
+		// coordinator keeps them: a transition registers at every arm and start
+		// to be last in the frame. Kept as a list, it would be prepared and
+		// dispatched once per registration, and the later prepares would undo
+		// what the first staged.
+		const works = new Map<string, MorphWork>();
 		const retired: GPUBuffer[] = [];
 		const host: MorphHost = {
-			registerMorphWork: (_key, work) => void works.push(work),
-			removeMorphWork: () => void works.splice(0),
+			registerMorphWork: (key, work) => {
+				works.delete(key);
+				works.set(key, work);
+			},
+			removeMorphWork: (key) => void works.delete(key),
 			retire: (buffer) => void retired.push(buffer),
 			addAnimatedSource: () => {},
 			removeAnimatedSource: () => {}
 		};
 		const frame = () => {
 			const encoder = device.createCommandEncoder();
-			const staged = works.filter((w) => w.prepare(encoder));
+			const staged = [...works.values()].filter((w) => w.prepare(encoder));
 			if (staged.length > 0) {
 				const pass = encoder.beginComputePass();
 				for (const w of staged) w.dispatch(pass);
@@ -850,7 +865,13 @@
 			valueKind: c.variant.valueKind,
 			area: false
 		};
-		const scales = { dimC: 0, valueC: 0 };
+		const domain = (side: ExtractSide): [number, number] => [
+			side.valueScale.p[0],
+			side.valueScale.p[2]
+		];
+		const scales = { dimC: 0, valueC: 0, oldValue: domain(c.old), newValue: domain(c.next) };
+		// The restart's: the samples were drawn under the new side's domain.
+		const scalesAgain = { dimC: 0, valueC: 0, oldValue: domain(c.next), newValue: domain(third) };
 		/**
 		 * What the pixel-space resolve leaves at `t` 0 or 1, `from` held under
 		 * `fromP` and drawn under the new side's domain: at 0 the start values
@@ -936,7 +957,7 @@
 			packed,
 			extractReference(c.variant, third, { ...nextPlan }),
 			{ stride: nextPlan.stride, slots },
-			scales
+			scalesAgain
 		);
 		const floatsAgain = transition.sampleCount;
 		buffers.push(

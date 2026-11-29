@@ -778,7 +778,7 @@ export const MERGE_BINDINGS = {
 } as const;
 
 /** Bytes of merge's params uniform. */
-export const MERGE_PARAMS_BYTES = 16;
+export const MERGE_PARAMS_BYTES = 32;
 
 /** Merge's columns: `2 · stride` samples a slot, in data units. */
 export interface MergedSamples {
@@ -795,7 +795,7 @@ export interface MergedSamples {
 const VALID = 0;
 /** A gap: inside the side's extent, between or at vertices the path breaks at. */
 const GAP = 1;
-/** Nothing: before the side's first vertex, past its last, or a slot it lacks. */
+/** Nothing: a slot the side has no vertex of. Past its ends it has its end's values. */
 const OUTSIDE = 2;
 
 export function mergeShader(v: MergeVariant): string {
@@ -811,6 +811,10 @@ struct Params {
   // The symlog constants of the dim's and the value's scale.
   dimC: f32,
   valueC: f32,
+  // The value scale's domain as each side is drawn under it: where it
+  // starts and one over its length, linearized (a ScaleParam's p1 and p3).
+  oldValue: vec2<f32>,
+  newValue: vec2<f32>,
 };
 
 @group(0) @binding(${B.PARAMS}) var<uniform> params: Params;
@@ -860,12 +864,14 @@ fn nothing(status: u32) -> At {
  * side's first vertex past \`u\`, or its count when none is.
  */
 fn between(before: vec4<f32>, after: vec4<f32>, q: u32, count: u32, u: f32) -> At {
-  if (q == 0u) { return nothing(OUTSIDE); }
-  if (q >= count) {
-    // Past the last vertex, unless exactly on it.
-    if (before.x == u) { return vertexAt(before); }
-    return nothing(OUTSIDE);
-  }
+  // A slot this side has no vertex of: nothing.
+  if (count == 0u) { return nothing(OUTSIDE); }
+  // Past either end: the END's values. A stretch the other side has beyond
+  // this one's extent grows out of (or shrinks into) this side's end, so the
+  // shape is one piece at every frame. Its own value there would stand apart
+  // from its neighbour, which travels, with a jump between them.
+  if (q == 0u) { return vertexAt(after); }
+  if (q >= count) { return vertexAt(before); }
   if (before.x == u) { return vertexAt(before); }
   if (isNaN(before.y) || isNaN(after.y)) { return nothing(GAP); }
   let t = (u - before.x) / (after.x - before.x);
@@ -874,6 +880,23 @@ fn between(before: vec4<f32>, after: vec4<f32>, q: u32, count: u32, u: f32) -> A
   at.b = mix(before.z, after.z, t);
   at.status = VALID;
   return at;
+}
+
+/**
+ * A value of the NEW side as the old side's domain would have to hold it to
+ * be drawn where the new one draws it, and the other way round. An end that
+ * only one side has "stays where it is", and where it is, is a place on
+ * screen: the start is read under the old domain and the end under the new,
+ * so the same number in both would be two places whenever the value axis
+ * changed between the sides (a rebin's counts, a refit).
+ */
+fn underOld(lin: f32) -> f32 {
+  if (params.oldValue.y == 0.0 || params.newValue.y == 0.0) { return lin; }
+  return params.oldValue.x + ((lin - params.newValue.x) * params.newValue.y) / params.oldValue.y;
+}
+fn underNew(lin: f32) -> f32 {
+  if (params.oldValue.y == 0.0 || params.newValue.y == 0.0) { return lin; }
+  return params.newValue.x + ((lin - params.oldValue.x) * params.oldValue.y) / params.newValue.y;
 }
 
 fn dimOut(u: f32) -> f32 {
@@ -966,19 +989,21 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
       j++;
     }
 
-    // Where only one side has anything, a sample starts (or ends) at its own
-    // value: a stretch entering starts in place, a gap closing appears where
-    // it will be, a stretch leaving stays until the landing. A gap OPENING
-    // keeps its NaN end, so it opens at once.
+    // Where one side has NO value for a sample (a slot it lacks, a gap of
+    // its own), the sample starts (or ends) where it is ON SCREEN: a series
+    // entering starts in place, a gap closing appears where it will be, a
+    // series leaving stays until the landing. A gap OPENING keeps its NaN
+    // end, so it opens at once. Past a side's extent is not this: there the
+    // side has its end's values (between).
     var headValid = head.status == VALID;
     var tailValid = tail.status == VALID;
     if (tailValid && !headValid) {
-      head.a = tail.a;
-      head.b = tail.b;
+      head.a = underOld(tail.a);
+      head.b = underOld(tail.b);
       headValid = true;
     } else if (tail.status == OUTSIDE) {
-      tail.a = head.a;
-      tail.b = head.b;
+      tail.a = underNew(head.a);
+      tail.b = underNew(head.b);
       tailValid = headValid;
     }
 
@@ -1003,13 +1028,26 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 `;
 }
 
+/**
+ * What merge needs of the scales: the symlog constants, and the value
+ * scale's domain as each side is drawn under it (`[p1, p3]` of its packed
+ * params: where the linearized domain starts, one over its length). Left
+ * out, the two sides are taken to be under one domain.
+ */
+export interface MergeScales {
+	dimC: number;
+	valueC: number;
+	oldValue?: readonly [number, number];
+	newValue?: readonly [number, number];
+}
+
 /** Merge in JS, as the kernel does it: two sides' vertices into samples, in data units. */
 export function mergeReference(
 	variant: MergeVariant,
 	oldVertices: Float32Array,
 	newVertices: Float32Array,
 	shape: Pick<TransitionShape, 'stride'> & { slots: number },
-	scales: { dimC: number; valueC: number }
+	scales: MergeScales
 ): MergedSamples {
 	const { stride, slots } = shape;
 	const total = slots * stride * 2;
@@ -1034,8 +1072,10 @@ export function mergeReference(
 	const vertexAt = (p: Vertex): At => ({ a: p.y, b: p.z, status: Number.isNaN(p.y) ? GAP : VALID });
 	const nothing = (status: number): At => ({ a: NaN, b: NaN, status });
 	const between = (before: Vertex, after: Vertex, q: number, count: number, u: number): At => {
-		if (q === 0) return nothing(OUTSIDE);
-		if (q >= count) return before.x === u ? vertexAt(before) : nothing(OUTSIDE);
+		if (count === 0) return nothing(OUTSIDE);
+		// Past either end: the end's values (see the kernel).
+		if (q === 0) return vertexAt(after);
+		if (q >= count) return vertexAt(before);
 		if (before.x === u) return vertexAt(before);
 		if (Number.isNaN(before.y) || Number.isNaN(after.y)) return nothing(GAP);
 		const t = (u - before.x) / (after.x - before.x);
@@ -1051,6 +1091,14 @@ export function mergeReference(
 	};
 	const valueOut = (lin: number) =>
 		Number.isNaN(lin) ? NaN : delinearize(variant.valueKind, lin, scales.valueC);
+	// The same place on screen under the other side's domain: see the kernel.
+	const oldValue = scales.oldValue ?? [0, 0];
+	const newValue = scales.newValue ?? [0, 0];
+	const oneDomain = oldValue[1] === 0 || newValue[1] === 0;
+	const underOld = (lin: number) =>
+		oneDomain ? lin : oldValue[0] + ((lin - newValue[0]) * newValue[1]) / oldValue[1];
+	const underNew = (lin: number) =>
+		oneDomain ? lin : newValue[0] + ((lin - oldValue[0]) * oldValue[1]) / newValue[1];
 
 	for (let slot = 0; slot < slots; slot++) {
 		const at = slot * stride;
@@ -1102,9 +1150,9 @@ export function mergeReference(
 				j++;
 			}
 			if (to.status === VALID && from.status !== VALID) {
-				from = { ...from, a: to.a, b: to.b };
+				from = { ...from, a: underOld(to.a), b: underOld(to.b) };
 			} else if (to.status === OUTSIDE) {
-				to = { ...to, a: from.a, b: from.b };
+				to = { ...to, a: underNew(from.a), b: underNew(from.b) };
 			}
 			if (w < end) {
 				out.dim[w] = delinearize(variant.dimKind, u, scales.dimC);

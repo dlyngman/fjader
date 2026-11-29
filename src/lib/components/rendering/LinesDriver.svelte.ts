@@ -57,7 +57,8 @@ const UNIFORM_OFFSETS = {
 	ACTIVITY_SERIES_SCALE_INDEX: 56, // u32
 	ENTRANCE_AXIS: 60, // u32 (0 fades, 1 grows along x, 2 along y)
 	GRID_BINS: 64, // u32 (0: the rows are runs)
-	GRID_SERIES: 68 // u32
+	GRID_SERIES: 68, // u32
+	SAMPLED: 72 // u32 (1: the rows are a transition's samples)
 };
 
 /**
@@ -241,9 +242,9 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 	/**
 	 * This line's columns as it draws them: its own rows, or a transition's
 	 * samples while its shape travels (MarkColumns). Every commit goes through
-	 * it, and each binding asks it at the draw. For a linear line of its own
-	 * rows: a curve's draw mode for samples, and a line drawn from a source,
-	 * are not taken yet. Made once the renderer is up.
+	 * it, and each binding asks it at the draw. For a line of its own rows,
+	 * whatever its curve: one drawn from a source (an area's outline) is not
+	 * taken yet. Made the first time it is needed (`ensureStore`).
 	 */
 	let store: MarkColumns | null = null;
 	const alongDimX = dimAxis === 'x';
@@ -278,13 +279,16 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 		view.setUint32(UNIFORM_OFFSETS.POINT_COUNT, count, true);
 		view.setUint32(UNIFORM_OFFSETS.GRID_BINS, 0, true);
 		view.setUint32(UNIFORM_OFFSETS.GRID_SERIES, 0, true);
+		view.setUint32(UNIFORM_OFFSETS.SAMPLED, 1, true);
 		return bytes;
 	};
 	const m4ComputeKey = `m4-${crypto.randomUUID()}`;
 
 	// Resolution and vertex count derived from curve type
 	const resolution = getCurveResolution(curve);
-	const quadVertexCount = 6 * resolution + 6; // 6N segment + 6 circle
+	const quadVertexCount = 6 * resolution + 6; // 6 circle + 6N segment
+	/** The circle and one sub-segment: what a sample is drawn with. */
+	const SAMPLED_VERTICES = 12;
 	// Pipeline variant key includes curve type for separate shader compilation
 	// Line shader: sub-segment quads + round join circles at data points.
 	// evaluateCurve() and CURVE_RESOLUTION are prepended from CurveShaderLib.
@@ -316,7 +320,11 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 	    entranceAxis: u32, // 0 fades in, 1 grows along x, 2 along y
 	    // A grid's bins and series per facet (PathShaderLib); gridBins 0 for runs.
 	    gridBins: u32,
-	    gridSeries: u32
+	    gridSeries: u32,
+	    // The rows are a transition's samples (PathTransition): the curve is
+	    // already in them, so each segment is drawn straight, and they are not
+	    // points of the data, so no dots.
+	    sampled: u32
 	  };
 	  @group(1) @binding(4) var<uniform> markConstants: MarkConstants;
 
@@ -356,9 +364,13 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 	    {{FACET_DISCARD}}
 	    let pointCount = markConstants.pointCount;
 	    let halfWidth = markConstants.strokeWidth * frameUniforms.devicePixelRatio * 0.5;
-	    let isCircle = vertexIdx >= CURVE_RESOLUTION * 6u;
+	    let sampled = markConstants.sampled != 0u;
+	    // The circle's quad comes FIRST in the geometry, then the sub-segments:
+	    // samples are then drawn with the first twelve vertices alone (the
+	    // circle and one sub-segment), whatever the curve's resolution.
+	    let isCircle = vertexIdx < 6u;
 
-	    // === ROUND JOIN CIRCLE (vertices 6N .. 6N+5) ===
+	    // === ROUND JOIN CIRCLE (vertices 0 .. 5) ===
 	    if (isCircle) {
 	      if (instanceIdx >= pointCount) {
 	        var output: VertexOutput;
@@ -375,8 +387,10 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 	      let center = enterPx(vec2<f32>(x, y));
 
 	      // JS computes dotRadius via DotsRung. 0 = no dots. >0 = show at this size.
+	      // Never for samples: the join stays, the dots go. In the shader, not
+	      // by the radius: the dots rung writes that while its spring runs.
 	      let circleR = select(halfWidth, markConstants.dotRadius * frameUniforms.devicePixelRatio,
-	        markConstants.dotRadius > 0.0);
+	        markConstants.dotRadius > 0.0 && !sampled);
 	      let pos = center + quadPosition * circleR * 1.2;
 
 	      var output: VertexOutput;
@@ -396,7 +410,7 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 	      return output;
 	    }
 
-	    // === LINE SEGMENT SUB-QUADS (vertices 0 .. 6N-1) ===
+	    // === LINE SEGMENT SUB-QUADS (vertices 6 .. 6N+5) ===
 	    let currIdx = rowIdx;
 	    let nextIdx = rowIdx + path.step;
 
@@ -428,9 +442,12 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 	    // Adaptive sub-segment resolution: more segments for longer pixel spans.
 	    // Fixed-resolution curves (linear, step) have CURVE_RESOLUTION <= 3;
 	    // smooth curves (catmull-rom, monotone) adapt up to CURVE_RESOLUTION.
-	    let subSegIdx = vertexIdx / 6u;
+	    let segVertex = vertexIdx - 6u;
+	    let subSegIdx = segVertex / 6u;
 	    var effectiveRes: u32;
-	    if (CURVE_RESOLUTION > 3u) {
+	    if (sampled) {
+	      effectiveRes = 1u;
+	    } else if (CURVE_RESOLUTION > 3u) {
 	      let chordPixelLen = length(pNext - pCurr);
 	      effectiveRes = clamp(u32(ceil(chordPixelLen / 4.0)), 1u, CURVE_RESOLUTION);
 	    } else {
@@ -443,22 +460,29 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 	      return output;
 	    }
 
-	    // Neighbour indices for the curve, clamped at the ends of the series
-	    let prevIdx = pathPrev(path, seriesCurr);
-	    let afterIdx = pathAfter(path, seriesNext);
-
-	    // Project neighbor control points
-	    let pPrev = enterPx(vec2<f32>(xValues[prevIdx], yValues[prevIdx]));
-	    let pAfter = enterPx(vec2<f32>(xValues[afterIdx], yValues[afterIdx]));
-
 	    // Compute t values from effective resolution (not geometry buffer)
 	    let subSegSize = 1.0 / f32(effectiveRes);
 	    let tLeft = f32(subSegIdx) * subSegSize;
 	    let tRight = tLeft + subSegSize;
 
-	    // Evaluate curve at sub-segment endpoints for tangent direction
-	    let pLeft = evaluateCurve(pPrev, pCurr, pNext, pAfter, tLeft);
-	    let pRight = evaluateCurve(pPrev, pCurr, pNext, pAfter, tRight);
+	    // The sub-segment's ends. Samples: the two points, straight. No
+	    // neighbour is read: none is needed, and a curve that reads its
+	    // neighbours would drop a sample's segment beside a gap.
+	    var pPrev = pCurr;
+	    var pAfter = pNext;
+	    var pLeft = pCurr;
+	    var pRight = pNext;
+	    if (!sampled) {
+	      // Neighbour indices for the curve, clamped at the ends of the series
+	      let prevIdx = pathPrev(path, seriesCurr);
+	      let afterIdx = pathAfter(path, seriesNext);
+	      // Project neighbor control points
+	      pPrev = enterPx(vec2<f32>(xValues[prevIdx], yValues[prevIdx]));
+	      pAfter = enterPx(vec2<f32>(xValues[afterIdx], yValues[afterIdx]));
+	      // Evaluate curve at sub-segment endpoints for tangent direction
+	      pLeft = evaluateCurve(pPrev, pCurr, pNext, pAfter, tLeft);
+	      pRight = evaluateCurve(pPrev, pCurr, pNext, pAfter, tRight);
+	    }
 
 	    let segmentDir = pRight - pLeft;
 	    let segmentLen = length(segmentDir);
@@ -475,10 +499,13 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 	    let side = quadPosition.y;
 
 	    // Compute t for this vertex from vertex index (adaptive-resolution aware)
-	    let localVert = vertexIdx % 6u;
+	    let localVert = segVertex % 6u;
 	    let isRight = localVert == 1u || localVert == 3u || localVert == 4u;
 	    let t = select(tLeft, tRight, isRight);
-	    let curvePos = evaluateCurve(pPrev, pCurr, pNext, pAfter, t);
+	    var curvePos = select(pCurr, pNext, isRight);
+	    if (!sampled) {
+	      curvePos = evaluateCurve(pPrev, pCurr, pNext, pAfter, t);
+	    }
 	    let finalPos = curvePos + normal * side * halfWidth;
 
 	    var output: VertexOutput;
@@ -781,6 +808,14 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 	// Circle quad: quadPosition = [-1..1] for SDF
 	function createLineGeometry(res: number) {
 		const verts = [];
+		// Circle quad FIRST (vertices 0 to 5): x,y = local position for SDF. A
+		// transition's samples are drawn with it and the first sub-segment
+		// alone: SAMPLED_VERTICES.
+		// prettier-ignore
+		verts.push(
+			-1, -1,   1, -1,  -1,  1,
+			 1, -1,   1,  1,  -1,  1
+		);
 		for (let i = 0; i < res; i++) {
 			const tLeft = i / res;
 			const tRight = (i + 1) / res;
@@ -790,12 +825,6 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 				tRight, -1, tRight,  1,  tLeft,  1
 			);
 		}
-		// Circle quad (vertices 6N to 6N+5): x,y = local position for SDF
-		// prettier-ignore
-		verts.push(
-			-1, -1,   1, -1,  -1,  1,
-			 1, -1,   1,  1,  -1,  1
-		);
 		return new Float32Array(verts);
 	}
 
@@ -809,7 +838,7 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 	 */
 	let destroyed = false;
 	function ensureStore(r: BaseGPURenderer): MarkColumns | null {
-		if (store || destroyed || source || curve !== 'linear') return store;
+		if (store || destroyed || source) return store;
 		const bindings = {
 			dim: alongDimX ? BINDINGS.X : BINDINGS.Y,
 			value: alongDimX ? BINDINGS.Y : BINDINGS.X,
@@ -887,7 +916,7 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 		if (m4?.indirectBuffer) {
 			passEncoder.drawIndirect(m4.indirectBuffer, 0);
 		} else {
-			passEncoder.draw(quadVertexCount, count);
+			passEncoder.draw(store?.drawing ? SAMPLED_VERTICES : quadVertexCount, count);
 		}
 	}
 
