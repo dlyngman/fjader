@@ -75,10 +75,15 @@ export interface MarkColumnsOptions {
 	/** The path runs along y. */
 	swap: boolean;
 	faceted: boolean;
+	/** Two edges (an area: `value` its top, `bottom` its bottom), or a line's one. */
+	area?: boolean;
 	/** The renderer's bindings for each column, and for its uniform. */
 	bindings: {
 		dim: number;
+		/** A line's value, or an area's top edge. */
 		value: number;
+		/** An area's bottom edge. */
+		bottom?: number;
 		series: number;
 		colour: number;
 		facet: number;
@@ -93,6 +98,14 @@ export interface MarkColumnsOptions {
 }
 
 export type ColumnName = keyof MarkColumnsOptions['bindings'];
+
+/**
+ * A renderer that draws from this mark's columns and is not the one that
+ * owns them: an area's outline. Its commits carry no rows, only the count
+ * and the uniform that describe the rows it reads, so they must reach the
+ * GPU when the mark's own rows do, never a frame ahead of them.
+ */
+type Follower = BaseGPURenderer;
 
 /** The rows a commit carried, as they matter to the next one. */
 interface Rows {
@@ -139,6 +152,8 @@ export class MarkColumns {
 	/** The plan the old side was extracted with (`arm`). */
 	#armedPlan: TransitionPlan | null = null;
 	#staged = false;
+	/** The followers' commits not yet applied: the latest of each. */
+	#followers = new Map<Follower, RendererCommit>();
 
 	/** The samples' own uniform: the mark's style, the samples' count, runs. */
 	#constants: GPUBuffer | null = null;
@@ -151,7 +166,7 @@ export class MarkColumns {
 			label: `${options.label}-transition`,
 			curve: options.curve,
 			swap: options.swap,
-			area: false,
+			area: options.area ?? false,
 			colour: true,
 			faceted: options.faceted,
 			clockHost: options.clockHost,
@@ -185,6 +200,8 @@ export class MarkColumns {
 				return t.dim ?? undefined;
 			case 'value':
 				return t.resolvedA ?? undefined;
+			case 'bottom':
+				return t.resolvedB ?? undefined;
 			case 'series':
 				return t.series ?? undefined;
 			case 'colour':
@@ -268,6 +285,27 @@ export class MarkColumns {
 		this.#through(renderer, commit, rows);
 	}
 
+	/**
+	 * A commit from a renderer that draws this mark's columns (an outline):
+	 * applied in this store's flush, in the frame the mark's own rows are
+	 * written, and kept while those are (the frame the old side is read in).
+	 * At the flush, not here, so it does not matter which of the two drivers'
+	 * effects ran first.
+	 */
+	commitFollower(follower: BaseGPURenderer, commit: RendererCommit): void {
+		if (this.#destroyed) {
+			follower.commit(commit);
+			return;
+		}
+		this.#followers.set(follower, commit);
+		this.#stage();
+	}
+
+	/** A follower going away: its kept commit goes with it. */
+	forget(follower: BaseGPURenderer): void {
+		this.#followers.delete(follower);
+	}
+
 	/** Straight to the renderer, as a mark with no store commits. */
 	#through(renderer: BaseGPURenderer, commit: RendererCommit, rows: Rows | null): void {
 		this.#pending = null;
@@ -331,15 +369,18 @@ export class MarkColumns {
 		const b = this.#options.bindings;
 		const dim = renderer.bufferFor(b.dim);
 		const a = renderer.bufferFor(b.value);
+		const area = this.#options.area ?? false;
+		const bottom = area && b.bottom !== undefined ? renderer.bufferFor(b.bottom) : undefined;
 		const series = renderer.bufferFor(b.series);
 		const colour = renderer.bufferFor(b.colour);
 		const facet = this.#options.faceted ? renderer.bufferFor(b.facet) : undefined;
-		if (!dim || !a || !series || !colour) return null;
+		if (!dim || !a || !series || !colour || (area && !bottom)) return null;
 		return {
 			count: rows.count,
 			layout: { kind: 'grid', bins: rows.bins, series: rows.series },
 			dim,
 			a,
+			b: bottom,
 			series,
 			colour,
 			facet,
@@ -386,8 +427,19 @@ export class MarkColumns {
 	 */
 	flush(): void {
 		this.#staged = false;
+		if (this.#destroyed) return;
+		this.#flushRows();
+		// The followers, once the rows they describe are written: not in a frame
+		// that only read the old side.
+		if (this.#pending === null && this.#followers.size > 0) {
+			for (const [follower, commit] of this.#followers) follower.applyCommit(commit);
+			this.#followers.clear();
+		}
+	}
+
+	#flushRows(): void {
 		const pending = this.#pending;
-		if (!pending || this.#destroyed) return;
+		if (!pending) return;
 		const renderer = this.#options.renderer();
 		const scales = this.#options.scales();
 		const last = this.#rows;
@@ -487,6 +539,9 @@ export class MarkColumns {
 		if (this.#staged) this.#options.host.unstageWrites(this);
 		this.#staged = false;
 		this.#pending = null;
+		// What they kept here goes to them as it would have with no store.
+		for (const [follower, commit] of this.#followers) follower.commit(commit);
+		this.#followers.clear();
 		this.#transition.destroy();
 		if (this.#constants) this.#options.host.retire(this.#constants);
 		this.#constants = null;

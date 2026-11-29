@@ -8,10 +8,8 @@ import { activityReads, connectedActivityWGSL } from './activity-reads';
 import { UNIFORM_BYTES } from './uniform-sizes';
 import { RendererHost } from './RendererHost.svelte';
 import type { BaseGPURenderer, RendererCommit } from './BaseGPURenderer.svelte';
-import { MarkColumns, type ColumnName, type DrawnScales } from './MarkColumns';
-import { foldScaleKind } from '$lib/gpu/ScaleNormalize';
-import type { ChannelScale, ClockHost } from '$lib/gpu/MorphedChannels';
-import type { PathScale } from '$lib/gpu/PathTransitionShader';
+import { MarkColumns, type ColumnName } from './MarkColumns';
+import { pathStoreScales } from './path-store';
 import { untrack } from 'svelte';
 import type { GPUCoordinator } from '$lib/gpu';
 import { getCurveWGSL, getCurveResolution } from '$lib/gpu/CurveShaderLib';
@@ -150,6 +148,14 @@ export interface LinesSource {
 	series: number;
 	color: number;
 	facet: number;
+	/**
+	 * That renderer's store, when it has one, and the store's names for this
+	 * line's x and y. While the source draws a transition's samples this line
+	 * draws them too: the same buffers, so an outline cannot leave its fill.
+	 * A getter: the store is made after the renderer.
+	 */
+	readonly columns?: MarkColumns | null;
+	names?: { x: ColumnName; y: ColumnName };
 }
 
 /** What a driver is handed in place of a component's context. */
@@ -248,30 +254,17 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 	 */
 	let store: MarkColumns | null = null;
 	const alongDimX = dimAxis === 'x';
-	/** A scale state as a side is drawn under it, over `pixels` from `px0`. */
-	const pathScale = (state: unknown, px0: number, pxLen: number): PathScale | null => {
-		const scale = state as ChannelScale | null | undefined;
-		const kind = scale ? foldScaleKind(scale.scaleType) : null;
-		if (!scale || !kind) return null;
-		const g = scale.gpuState;
-		return { kind, p: [g.domainMin, g.domainMax, g.domainScale, g.p4], px0, pxLen };
-	};
-	const drawnScales = (): DrawnScales | null => {
-		const { innerWidth, innerHeight } = chartContext;
-		const x = pathScale(chartContext.xScaleState, 0, innerWidth);
-		const y = pathScale(chartContext.yScaleState, innerHeight, -innerHeight);
-		if (!x || !y) return null;
-		const valueState = (alongDimX ? chartContext.yScaleState : chartContext.xScaleState) as
-			| ChannelScale
-			| null
-			| undefined;
-		const tween = valueState?.tween;
-		return {
-			dim: alongDimX ? x : y,
-			value: alongDimX ? y : x,
-			tween: tween ? { segment: tween.segment, f: tween.f } : null
-		};
-	};
+	/**
+	 * For a line drawn from a source: its own constants for the source's
+	 * samples, the uniform it last committed, and what the buffer was last
+	 * written from. The commit's effect does not run when the source starts
+	 * or restarts a transition, so the buffer is brought up to date at the
+	 * draw, when the count or the uniform is not what was written.
+	 */
+	let sourceSampleConstants: GPUBuffer | null = null;
+	let lastUniform: Uint8Array | null = null;
+	let writtenUniform: Uint8Array | null = null;
+	let writtenCount = -1;
 	/** The uniform for `count` samples drawn as runs: this line's style, no grid. */
 	const sampleConstants = (uniform: Uint8Array, count: number): Uint8Array => {
 		const bytes = uniform.slice();
@@ -680,6 +673,8 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 		// None for a layout the lifecycle refused: its rows cannot be joined.
 		const count = rowLayout.kind !== 'refused' && rawCount > 1 ? pointCount : 0;
 
+		const uniform = new Uint8Array(buffer);
+		lastUniform = uniform;
 		const commit: RendererCommit = {
 			// The source's rows follow its rebins; this driver has none to.
 			binning: source
@@ -695,9 +690,15 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 					},
 			morphed,
 			columns,
-			uniforms: [[BINDINGS.CONSTANTS, new Uint8Array(buffer)]],
+			uniforms: [[BINDINGS.CONSTANTS, uniform]],
 			count
 		};
+		if (source?.columns) {
+			// With the source's rows, not ahead of them: its store applies this
+			// in the frame it writes them (MarkColumns.commitFollower).
+			source.columns.commitFollower(renderer, commit);
+			return;
+		}
 		const columnsStore = ensureStore(renderer);
 		if (!columnsStore) {
 			renderer.commit(commit);
@@ -857,18 +858,7 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 			swap: !alongDimX,
 			faceted,
 			bindings,
-			// The band axis's clock, as the renderer's own morph adopts it.
-			clockHost: () => {
-				const state = alongDimX ? chartContext.xScaleState : chartContext.yScaleState;
-				const slots = (state as { slots?: Partial<ClockHost> } | null | undefined)?.slots;
-				return slots?.clock && slots.startTransition ? (slots as ClockHost) : null;
-			},
-			valueScale: () =>
-				((alongDimX ? chartContext.yScaleState : chartContext.xScaleState) as
-					| ChannelScale
-					| null
-					| undefined) ?? null,
-			scales: drawnScales,
+			...pathStoreScales(chartContext, alongDimX),
 			constantsFor: sampleConstants
 		});
 		store = columns;
@@ -897,8 +887,24 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 	function drawLines(passEncoder: GPURenderPassEncoder) {
 		// The samples while a transition's are drawn, the rows otherwise: a
 		// result of one row draws nothing itself, and its samples still do.
-		const count = store?.drawing ? store.count : renderer.instanceCount;
+		// Its own store's, or its source's.
+		const samples = store?.drawing ? store : source?.columns?.drawing ? source.columns : null;
+		const count = samples ? samples.count : renderer.instanceCount;
 		if (!quadGeometryBuffer || count === 0) return;
+		if (samples && source && sourceSampleConstants && lastUniform) {
+			// This line's constants for its source's samples, when either changed.
+			if (writtenCount !== count || writtenUniform !== lastUniform) {
+				webGPUContext
+					.getDevice()!
+					.queue.writeBuffer(
+						sourceSampleConstants,
+						0,
+						sampleConstants(lastUniform, count) as Uint8Array<ArrayBuffer>
+					);
+				writtenCount = count;
+				writtenUniform = lastUniform;
+			}
+		}
 		if (source || store) {
 			// Nothing to draw until every buffer is there (a source's, or this
 			// line's own: see `store`). Set again after the sync: a rebuild
@@ -916,7 +922,7 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 		if (m4?.indirectBuffer) {
 			passEncoder.drawIndirect(m4.indirectBuffer, 0);
 		} else {
-			passEncoder.draw(store?.drawing ? SAMPLED_VERTICES : quadVertexCount, count);
+			passEncoder.draw(samples ? SAMPLED_VERTICES : quadVertexCount, count);
 		}
 	}
 
@@ -940,12 +946,26 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 				// (BaseGPURenderer.syncExternal). The facet index only on a facet
 				// grid: elsewhere the source has none, and a binding that never
 				// finds its buffer would keep this from ever drawing.
-				const from = (binding: number) => () => source.renderer?.bufferFor(binding);
-				r.setExternalBinding(BINDINGS.X, from(source.x));
-				r.setExternalBinding(BINDINGS.Y, from(source.y));
-				r.setExternalBinding(BINDINGS.SERIES, from(source.series));
-				r.setExternalBinding(BINDINGS.COLOR, from(source.color));
-				if (faceted) r.setExternalBinding(BINDINGS.FACET, from(source.facet));
+				// Its store first: the samples while it draws a transition's.
+				const from = (binding: number, name: ColumnName | undefined) => () =>
+					(name ? source.columns?.buffer(name) : undefined) ?? source.renderer?.bufferFor(binding);
+				r.setExternalBinding(BINDINGS.X, from(source.x, source.names?.x));
+				r.setExternalBinding(BINDINGS.Y, from(source.y, source.names?.y));
+				r.setExternalBinding(BINDINGS.SERIES, from(source.series, 'series'));
+				r.setExternalBinding(BINDINGS.COLOR, from(source.color, 'colour'));
+				if (faceted) r.setExternalBinding(BINDINGS.FACET, from(source.facet, 'facet'));
+				// And constants of this line's own for the samples: its style,
+				// their count. Written at the draw (see drawLines).
+				sourceSampleConstants = webGPUContext.getDevice()!.createBuffer({
+					size: UNIFORM_BYTES.linesMarkConstants,
+					usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+					label: 'lines-source-sample-constants'
+				});
+				r.setExternalBinding(BINDINGS.CONSTANTS, () =>
+					source.columns?.drawing
+						? (sourceSampleConstants ?? undefined)
+						: r.getBuffer(BINDINGS.CONSTANTS)
+				);
 			} else {
 				// Series and colour default to zeros until their data arrives.
 				// At least one element: a buffer of no bytes cannot be bound.
@@ -984,6 +1004,9 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 		destroyed = true;
 		store?.destroy();
 		store = null;
+		if (source?.columns && host.renderer) source.columns.forget(host.renderer);
+		if (sourceSampleConstants) gpuCoordinator.retire(sourceSampleConstants);
+		sourceSampleConstants = null;
 		host.destroy();
 		// From the host and the inputs, not through this function's deriveds:
 		// it runs as the effect that made the driver is torn down, after them.
