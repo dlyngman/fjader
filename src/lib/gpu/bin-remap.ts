@@ -102,6 +102,15 @@ export interface RebinSource {
 	/** The renderer has written the current result's layout to the GPU. */
 	commitLayout(): void;
 	/**
+	 * Whether the current result's rows are aggregates: each a value computed
+	 * over rows of the data (a count a bin, a mean a date), so another result
+	 * is the same shape with other values, and a path of runs can travel to
+	 * it. False for the data's own rows, where another result (a filter) only
+	 * changes which of them there are and nothing moves. As stamped on the
+	 * result by its query: no row is read.
+	 */
+	aggregated?(): boolean;
+	/**
 	 * How the current result's rows are laid out (row-layout.ts): what a
 	 * renderer that joins rows into a path addresses them by. Reactive: read in
 	 * an effect, it follows each result.

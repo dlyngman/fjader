@@ -3224,6 +3224,7 @@ export class MarkLifecycleV2 {
 		commitLayout: () => {
 			this.#takenSide = this.#pendingSide;
 		},
+		aggregated: () => this.#handle?.resultParts?.hasAggregates ?? false,
 		layout: () => this.rowLayout
 	};
 
