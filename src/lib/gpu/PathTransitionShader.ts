@@ -1126,3 +1126,229 @@ export function mergeReference(
 	}
 	return out;
 }
+
+// ===== PACK =====
+
+/**
+ * The samples on screen, as an old side: a commit that arrives while a
+ * transition runs starts the next one from where this one is.
+ *
+ * The samples are merge's columns with the resolve's on top: a dim, the
+ * resolved edges, a colour, in data units, `inStride` a slot. Merge reads
+ * packed, linearized vertices, `outStride` a slot. Pack is that conversion,
+ * and three more things a copy would not do:
+ *
+ * - **It keeps merge's invariants.** No gap before a slot's first vertex or
+ *   after its last, never two in a row. A gap that opened during the
+ *   transition is a NaN the resolve wrote, at any sample.
+ * - **It routes slots.** The next transition's series slots are not this
+ *   one's when a series came or went: `slotMap` gives the old slot of each
+ *   new slot, or NO_SLOT for a series this side never had.
+ * - **It decimates when the samples do not fit.** A merge's samples are every
+ *   vertex of either side, so each restart before a landing adds a side. With
+ *   more samples than `outStride` holds, every k-th is kept, and always a
+ *   slot's first and last and the samples beside a gap. The old side is a
+ *   shape already in motion for a few frames more: the least visible place
+ *   to lose detail, and the only way a gesture of many restarts stays inside
+ *   the budget. When they fit, k is 1 and nothing is lost.
+ *
+ * One invocation per slot, as extract: what is kept depends on the samples
+ * before.
+ */
+export interface PackVariant {
+	dimKind: FoldScaleKind;
+	valueKind: FoldScaleKind;
+	area: boolean;
+}
+
+export const PACK_BINDINGS = {
+	PARAMS: 0,
+	OUT: 1,
+	SLOT_MAP: 2,
+	DIM: 3,
+	A: 4,
+	COLOUR: 5,
+	B: 6
+} as const;
+
+/** Bytes of pack's params uniform. */
+export const PACK_PARAMS_BYTES = 32;
+
+/** In a slot map: this side has no slot for the series. */
+export const NO_SLOT = 0xffffffff;
+
+/** Every how many samples are kept, of `count` into `outStride`: 1 when they fit. */
+function packStep(count: number, outStride: number): number {
+	if (count <= outStride) return 1;
+	// Half the room for the regular samples: the rest is for the ones always
+	// kept (a slot's ends, the neighbours of its gaps).
+	return Math.ceil((count * 2) / outStride);
+}
+
+export function packShader(v: PackVariant): string {
+	const B = PACK_BINDINGS;
+	return /* wgsl */ `
+${NAN_WGSL}
+
+struct Params {
+  // The NEW transition's slots; the strides of the samples read and the vertices written.
+  slots: u32,
+  inStride: u32,
+  outStride: u32,
+  _pad: u32,
+  // The symlog constants of the dim's and the value's scale.
+  dimC: f32,
+  valueC: f32,
+  _pad1: f32,
+  _pad2: f32,
+};
+
+@group(0) @binding(${B.PARAMS}) var<uniform> params: Params;
+// As bits: see extract.
+@group(0) @binding(${B.OUT}) var<storage, read_write> vertices: array<vec4<u32>>;
+@group(0) @binding(${B.SLOT_MAP}) var<storage, read> slotMap: array<u32>;
+@group(0) @binding(${B.DIM}) var<storage, read> sampleDim: array<f32>;
+@group(0) @binding(${B.A}) var<storage, read> sampleA: array<f32>;
+@group(0) @binding(${B.COLOUR}) var<storage, read> sampleColour: array<f32>;
+${v.area ? `@group(0) @binding(${B.B}) var<storage, read> sampleB: array<f32>;` : ''}
+
+const NO_SLOT: u32 = 0xffffffffu;
+const END_BITS: vec4<u32> = vec4<u32>(NAN_BITS, NAN_BITS, NAN_BITS, 0u);
+
+/** Whether sample \`j\` has no value: a gap. */
+fn isGap(j: u32) -> bool {
+  return isNaN(sampleA[j])${v.area ? ' || isNaN(sampleB[j])' : ''};
+}
+
+fn dimLin(d: f32) -> f32 {
+  return ${linearizeExpr(v.dimKind, 'd', 'params.dimC')};
+}
+fn valueLin(x: f32) -> f32 {
+  return ${linearizeExpr(v.valueKind, 'x', 'params.valueC')};
+}
+
+@compute @workgroup_size(1)
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+  let slot = gid.x;
+  if (slot >= params.slots) {
+    return;
+  }
+  let start = slot * params.outStride;
+  let end = start + params.outStride;
+  var w = start;
+  // The old slot these vertices come from ('from' is a reserved word).
+  let source = slotMap[slot];
+  if (source != NO_SLOT) {
+    let base = source * params.inStride;
+    // The slot's samples: up to its first NaN dim.
+    var count = 0u;
+    for (; count < params.inStride; count++) {
+      if (isNaN(sampleDim[base + count])) { break; }
+    }
+    var step = 1u;
+    if (count > params.outStride) {
+      step = (count * 2u + params.outStride - 1u) / params.outStride;
+    }
+    // True at the start: a gap before the slot's first vertex is not one.
+    var lastWasGap = true;
+    for (var i = 0u; i < count; i++) {
+      let j = base + i;
+      let c = sampleColour[j];
+      if (isGap(j)) {
+        if (!lastWasGap && w < end) {
+          vertices[w] = vec4<u32>(bitcast<u32>(dimLin(sampleDim[j])), NAN_BITS, NAN_BITS, bitcast<u32>(c));
+          w++;
+          lastWasGap = true;
+        }
+        continue;
+      }
+      var keep = i == 0u || i + 1u == count || i % step == 0u;
+      if (!keep && isGap(j - 1u)) { keep = true; }
+      if (!keep && isGap(j + 1u)) { keep = true; }
+      if (keep && w < end) {
+        ${v.area ? 'let b = valueLin(sampleB[j]);' : 'let b = 0.0;'}
+        vertices[w] = bitcast<vec4<u32>>(vec4<f32>(dimLin(sampleDim[j]), valueLin(sampleA[j]), b, c));
+        w++;
+        lastWasGap = false;
+      }
+    }
+    // No gap after the last vertex.
+    if (lastWasGap && w > start) { w--; }
+  }
+  for (; w < end; w++) {
+    vertices[w] = END_BITS;
+  }
+}
+`;
+}
+
+/** The samples pack reads: merge's columns, with the resolved edges for `a` and `b`. */
+export interface PackSamples {
+	dim: ArrayLike<number>;
+	a: ArrayLike<number>;
+	b?: ArrayLike<number>;
+	colour: ArrayLike<number>;
+}
+
+/** Pack in JS, as the kernel does it: samples into vertices, `VERTEX_FLOATS` floats each. */
+export function packReference(
+	variant: PackVariant,
+	samples: PackSamples,
+	shape: {
+		/** The old slot of each new slot, or NO_SLOT. */
+		slotMap: ArrayLike<number>;
+		inStride: number;
+		outStride: number;
+	},
+	scales: { dimC: number; valueC: number }
+): Float32Array {
+	const { slotMap, inStride, outStride } = shape;
+	const slots = slotMap.length;
+	const vertices = new Float32Array(slots * outStride * VERTEX_FLOATS);
+	const isGap = (j: number) =>
+		Number.isNaN(samples.a[j]) || (variant.area && Number.isNaN(samples.b![j]));
+	for (let slot = 0; slot < slots; slot++) {
+		const start = slot * outStride;
+		const end = start + outStride;
+		let w = start;
+		const emit = (u: number, a: number, b: number, c: number) => {
+			vertices.set([u, a, b, c], w * VERTEX_FLOATS);
+			w++;
+		};
+		const from = slotMap[slot];
+		if (from !== NO_SLOT) {
+			const base = from * inStride;
+			let count = 0;
+			for (; count < inStride; count++) if (Number.isNaN(samples.dim[base + count])) break;
+			const step = packStep(count, outStride);
+			let lastWasGap = true;
+			for (let i = 0; i < count; i++) {
+				const j = base + i;
+				const c = samples.colour[j];
+				const u = linearize(variant.dimKind, samples.dim[j], scales.dimC);
+				if (isGap(j)) {
+					if (!lastWasGap && w < end) {
+						emit(u, NaN, NaN, c);
+						lastWasGap = true;
+					}
+					continue;
+				}
+				let keep = i === 0 || i + 1 === count || i % step === 0;
+				if (!keep && isGap(j - 1)) keep = true;
+				if (!keep && isGap(j + 1)) keep = true;
+				if (keep && w < end) {
+					emit(
+						u,
+						linearize(variant.valueKind, samples.a[j], scales.valueC),
+						variant.area ? linearize(variant.valueKind, samples.b![j], scales.valueC) : 0,
+						c
+					);
+					lastWasGap = false;
+				}
+			}
+			if (lastWasGap && w > start) w--;
+		}
+		for (; w < end; w++) vertices.set([NaN, NaN, NaN, 0], w * VERTEX_FLOATS);
+	}
+	return vertices;
+}

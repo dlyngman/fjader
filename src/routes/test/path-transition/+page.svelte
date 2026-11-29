@@ -1,8 +1,11 @@
 <script lang="ts">
 	import {
+		NO_SLOT,
+		PACK_BINDINGS,
 		VERTEX_FLOATS,
 		extractReference,
 		mergeReference,
+		packReference,
 		transitionBudget,
 		type ExtractSide,
 		type ExtractVariant,
@@ -14,9 +17,15 @@
 		extractPipelineFor,
 		mergePipelineFor,
 		packExtractParams,
-		packMergeParams
+		packMergeParams,
+		packPackParams,
+		packPipelineFor
 	} from '$lib/gpu/PathTransitionPipelines';
 	import { EXTRACT_BINDINGS, MERGE_BINDINGS } from '$lib/gpu/PathTransitionShader';
+	import { PathTransition, planStride, type PathSide } from '$lib/gpu/PathTransition';
+	import type { MorphHost, MorphWork } from '$lib/gpu/MorphedChannels';
+	import { TransitionClock } from '$lib/animation/TransitionClock';
+	import { scaledResolveReference } from '$lib/gpu/ResolveShader';
 	import type { CurveType } from '$lib/types';
 
 	/**
@@ -27,7 +36,15 @@
 	 * references, which are the kernels line for line; the WGSL itself only
 	 * runs on a device. This page runs it: for each case, both sides are
 	 * extracted and merged on the GPU, every output buffer is read back, and
-	 * each float is compared with the reference's.
+	 * each float is compared with the reference's. The merged samples are then
+	 * packed back into an old side (pack), twice: into room enough, where
+	 * nothing may be lost, and into a quarter of it with the slots reversed,
+	 * where pack decimates and routes.
+	 *
+	 * The last row is the transition OBJECT (PathTransition), driven as the
+	 * coordinator will drive it: armed with an old side, started with a new
+	 * one, resolved at the start and at the end of its clock, then restarted
+	 * mid-flight from its own samples.
 	 *
 	 * Standalone: no coordinator, no marks, a device of its own. A float
 	 * differs when one is NaN and the other is not, or when they are further
@@ -651,6 +668,71 @@
 						compare('toB', await read(columns.toB, sampleFloats), ref.toB!)
 					);
 				}
+				// Pack: the samples on screen as an old side. The new side's ends
+				// (`toA`, `toB`) stand in for the resolved edges: gaps and all.
+				const packVariant = mergeVariant;
+				const pack = packPipelineFor(device, packVariant);
+				const P = PACK_BINDINGS;
+				const inStride = shape.stride * 2;
+				const sampled = {
+					dim: await read(columns.dim, sampleFloats),
+					a: await read(columns.toA, sampleFloats),
+					b: c.variant.area ? await read(columns.toB, sampleFloats) : undefined,
+					colour: await read(columns.colour, sampleFloats)
+				};
+				const identity = Array.from({ length: slots }, (_, k) => k);
+				// Reversed, and its first slot a series the old side never had.
+				const reversed = identity.map((k) => (k === 0 ? NO_SLOT : slots - 1 - k));
+				const packings = [
+					{ name: 'pack', slotMap: identity, outStride: inStride },
+					{
+						name: 'pack, decimating and routed',
+						slotMap: reversed,
+						outStride: Math.max(4, Math.floor(inStride / 4))
+					}
+				];
+				for (const packing of packings) {
+					const floats = slots * packing.outStride * VERTEX_FLOATS;
+					const packedOut = empty(floats);
+					const map = device.createBuffer({ size: Math.max(16, slots * 4), usage: STORAGE });
+					device.queue.writeBuffer(map, 0, Uint32Array.from(packing.slotMap));
+					const entries: GPUBindGroupEntry[] = [
+						{
+							binding: P.PARAMS,
+							resource: {
+								buffer: uniform(
+									packPackParams({ slots, inStride, outStride: packing.outStride, ...scales })
+								)
+							}
+						},
+						{ binding: P.OUT, resource: { buffer: packedOut } },
+						{ binding: P.SLOT_MAP, resource: { buffer: map } },
+						{ binding: P.DIM, resource: { buffer: columns.dim } },
+						{ binding: P.A, resource: { buffer: columns.toA } },
+						{ binding: P.COLOUR, resource: { buffer: columns.colour } }
+					];
+					if (c.variant.area) entries.push({ binding: P.B, resource: { buffer: columns.toB } });
+					const packEncoder = device.createCommandEncoder();
+					const packPass = packEncoder.beginComputePass();
+					packPass.setPipeline(pack.pipeline);
+					packPass.setBindGroup(0, device.createBindGroup({ layout: pack.layout, entries }));
+					packPass.dispatchWorkgroups(slots);
+					packPass.end();
+					device.queue.submit([packEncoder.finish()]);
+					buffers.push(
+						compare(
+							packing.name,
+							await read(packedOut, floats),
+							packReference(
+								packVariant,
+								sampled,
+								{ slotMap: packing.slotMap, inStride, outStride: packing.outStride },
+								scales
+							)
+						)
+					);
+				}
+
 				out.push({
 					name: c.name,
 					stride: shape.stride,
@@ -658,6 +740,7 @@
 					pass: buffers.every((b) => b.differ === 0)
 				});
 			}
+			out.push(await transitionRow(device, upload, read));
 			await device.queue.onSubmittedWorkDone();
 			rows = out;
 			const failed = out.filter((r) => !r.pass).length;
@@ -677,6 +760,215 @@
 		} finally {
 			running = false;
 		}
+	}
+
+	/**
+	 * The transition object on the device: its buffers, its kernels in one
+	 * pass with the resolve, and what it hands a renderer to draw.
+	 */
+	async function transitionRow(
+		device: GPUDevice,
+		upload: (data: ArrayLike<number>) => GPUBuffer,
+		read: (buffer: GPUBuffer, floats: number) => Promise<Float32Array>
+	): Promise<Row> {
+		// The case whose two sides were drawn under DIFFERENT value domains: the
+		// samples start under the old side's and are drawn under the new one's,
+		// which is what the pixel-space resolve is for.
+		const c = cases()[1];
+		const third = cases()[0].next;
+		// A host as the coordinator is one: the work registered, a frame's one
+		// pass, buffers destroyed once the frame is submitted.
+		const works: MorphWork[] = [];
+		const retired: GPUBuffer[] = [];
+		const host: MorphHost = {
+			registerMorphWork: (_key, work) => void works.push(work),
+			removeMorphWork: () => void works.splice(0),
+			retire: (buffer) => void retired.push(buffer),
+			addAnimatedSource: () => {},
+			removeAnimatedSource: () => {}
+		};
+		const frame = () => {
+			const encoder = device.createCommandEncoder();
+			const staged = works.filter((w) => w.prepare(encoder));
+			if (staged.length > 0) {
+				const pass = encoder.beginComputePass();
+				for (const w of staged) w.dispatch(pass);
+				pass.end();
+			}
+			device.queue.submit([encoder.finish()]);
+			for (const buffer of retired.splice(0)) buffer.destroy();
+		};
+		const band = {
+			clock: new TransitionClock({ loop: host }),
+			startTransition() {
+				this.clock.restart();
+			}
+		};
+		let landed = 0;
+		const transition = new PathTransition({
+			device,
+			host,
+			label: 'check',
+			curve: c.variant.curve,
+			swap: c.variant.swap,
+			area: false,
+			colour: true,
+			faceted: false,
+			clockHost: () => band,
+			affectedCharts: () => [],
+			// On the value scale, so the pixel-space resolve is the one that runs.
+			valueScale: () => ({
+				scaleType: 'linear',
+				gpuState: {
+					domainMin: c.next.valueScale.p[0],
+					domainMax: c.next.valueScale.p[1],
+					domainScale: c.next.valueScale.p[2],
+					p4: c.next.valueScale.p[3]
+				}
+			}),
+			onLand: () => landed++
+		});
+		const onGpu = (side: ExtractSide): PathSide => ({
+			count: side.count,
+			layout: side.layout,
+			dim: upload(side.dim),
+			a: upload(side.a),
+			series: upload(side.series),
+			colour: upload(side.colour!),
+			dimScale: side.dimScale,
+			valueScale: side.valueScale
+		});
+		const bins = (side: ExtractSide) =>
+			side.layout.kind === 'grid' ? side.layout.bins : side.count;
+		const seriesSlots = c.slotSeries.length;
+		const slots = seriesSlots * c.facets;
+		const budget = planStride(c.variant.curve, slots, bins(c.next), { points: bins(c.old) })!;
+		const plan = { slotSeries: c.slotSeries, facets: c.facets, ...budget };
+		const shape: TransitionShape = { ...plan };
+		const mergeVariant: MergeVariant = {
+			dimKind: c.variant.dimKind,
+			valueKind: c.variant.valueKind,
+			area: false
+		};
+		const scales = { dimC: 0, valueC: 0 };
+		/**
+		 * What the pixel-space resolve leaves at `t` 0 or 1, `from` held under
+		 * `fromP` and drawn under the new side's domain: at 0 the start values
+		 * where they were ON SCREEN, re-expressed under this domain; at 1, `to`.
+		 */
+		const now = c.next.valueScale.p;
+		const resolvedAt = (from: Float32Array, to: Float32Array, t: 0 | 1, fromP: ArrayLike<number>) =>
+			scaledResolveReference(
+				'linear',
+				from,
+				to,
+				t,
+				fromP,
+				now,
+				now,
+				new Float32Array(from.length),
+				t === 1
+			);
+
+		// Arm (the old side alone), start (the new side, the merge, the resolve).
+		transition.arm(onGpu(c.old), plan);
+		frame();
+		transition.start(onGpu(c.next));
+		frame();
+		const floats = transition.sampleCount;
+		const ref = mergeReference(
+			mergeVariant,
+			extractReference(c.variant, c.old, shape),
+			extractReference(c.variant, c.next, shape),
+			{ stride: plan.stride, slots },
+			scales
+		);
+		const perSlot = plan.stride * 2;
+		const slotOf = (k: number) => Math.floor(k / perSlot);
+		const buffers = [
+			compare('samples: dim', await read(transition.dim!, floats), ref.dim),
+			compare('samples: colour', await read(transition.colour!, floats), ref.colour),
+			compare(
+				'samples: series',
+				await read(transition.series!, floats),
+				Float32Array.from({ length: floats }, (_, k) => c.slotSeries[slotOf(k) % seriesSlots])
+			),
+			compare(
+				'samples: facet',
+				await read(transition.facet!, floats),
+				Float32Array.from({ length: floats }, (_, k) => Math.floor(slotOf(k) / seriesSlots))
+			),
+			compare(
+				'resolved at the start',
+				await read(transition.resolvedA!, floats),
+				resolvedAt(ref.fromA, ref.toA, 0, c.old.valueScale.p)
+			)
+		];
+
+		// A restart mid-flight: the old side is the samples on screen, packed.
+		const onScreen = {
+			dim: await read(transition.dim!, floats),
+			a: await read(transition.resolvedA!, floats),
+			colour: await read(transition.colour!, floats)
+		};
+		const again = planStride(c.variant.curve, slots, bins(third), {
+			running: { stride: plan.stride }
+		})!;
+		const nextPlan = { slotSeries: c.slotSeries, facets: c.facets, ...again };
+		transition.start(onGpu(third), {
+			plan: nextPlan,
+			drawn: { valueScale: c.next.valueScale },
+			slotMap: Array.from({ length: slots }, (_, k) => k)
+		});
+		frame();
+		const packed = packReference(
+			mergeVariant,
+			onScreen,
+			{
+				slotMap: Array.from({ length: slots }, (_, k) => k),
+				inStride: perSlot,
+				outStride: nextPlan.stride
+			},
+			scales
+		);
+		const refAgain = mergeReference(
+			mergeVariant,
+			packed,
+			extractReference(c.variant, third, { ...nextPlan }),
+			{ stride: nextPlan.stride, slots },
+			scales
+		);
+		const floatsAgain = transition.sampleCount;
+		buffers.push(
+			compare(
+				'restarted: resolved at the start',
+				await read(transition.resolvedA!, floatsAgain),
+				resolvedAt(refAgain.fromA, refAgain.toA, 0, now)
+			),
+			compare('restarted: dim', await read(transition.dim!, floatsAgain), refAgain.dim)
+		);
+
+		// To the end of its clock: every sample at its `to`, and the landing told once.
+		const resolved = transition.resolvedA!;
+		band.clock.settle();
+		frame();
+		frame();
+		buffers.push(
+			compare(
+				'resolved at the end',
+				await read(resolved, floatsAgain),
+				resolvedAt(refAgain.fromA, refAgain.toA, 1, now)
+			),
+			compare('landings told', Float32Array.of(landed), Float32Array.of(1)),
+			compare('running after it', Float32Array.of(transition.running ? 1 : 0), Float32Array.of(0))
+		);
+		transition.destroy();
+		return {
+			name: 'the transition object: armed, started, restarted mid-flight, landed',
+			stride: nextPlan.stride,
+			buffers,
+			pass: buffers.every((b) => b.differ === 0)
+		};
 	}
 
 	function save() {

@@ -231,6 +231,20 @@ interface Channel {
 	remapSource: GPUBuffer | null;
 	/** The new rows a pending gather reads (a hold's write), in the new layout. */
 	gatherSource: GPUBuffer | null;
+	/**
+	 * A filled write is pending (writeFilled): the caller's kernels write
+	 * `from` and `to` in the pass, and the next prepare neither folds nor
+	 * lands the channel.
+	 */
+	filled: boolean;
+	/**
+	 * With `filled`: what `from` will hold values under, and the scale's tween
+	 * as the frame those values were taken from drew it: the params (4), then
+	 * the segment (−1: none) and its f. Applied in prepare, after the scales
+	 * are read, which would otherwise call a fresh channel undrawn.
+	 */
+	filledFrom: Float32Array;
+	filledFromSet: boolean;
 }
 
 /**
@@ -365,6 +379,80 @@ export class MorphedChannels implements MorphWork {
 	 */
 	whenLanding(fn: (() => void) | null): void {
 		this.#restWaiter = fn;
+	}
+
+	/** A channel's `from`, for a kernel that fills it (writeFilled). */
+	fromBuffer(binding: number): GPUBuffer | undefined {
+		return this.#channels.get(binding)?.from;
+	}
+	/** A channel's `to`, likewise. */
+	toBuffer(binding: number): GPUBuffer | undefined {
+		return this.#channels.get(binding)?.to;
+	}
+
+	/**
+	 * Rows whose two ends a kernel writes on the GPU: a path's transition,
+	 * whose merge writes where each sample starts and where it ends.
+	 *
+	 * Nothing is uploaded and nothing is folded. `count` rows of each binding
+	 * are allocated (`fromBuffer`, `toBuffer`); the CALLER dispatches what
+	 * fills them, in the pass, ahead of this object's own `dispatch`, as a
+	 * remap's dispatch writes `from` ahead of the resolves. From there the
+	 * rows travel as any others do: on the band's clock or this object's own,
+	 * riding the value scale's tween, landing, snapping at a NaN.
+	 *
+	 * `from`: what the start values are measured under, since the caller took
+	 * them from a frame this object may not have drawn (it does not `prepare`
+	 * while its rows are not on screen): the scale's params as that frame drew
+	 * them, and its tween's segment and f then (−1 and 0 with none). Null for
+	 * bindings on no scale.
+	 *
+	 * Returns whether a buffer was allocated. A buffer it replaces is RETIRED,
+	 * not destroyed: the kernels of this same frame may read the rows on
+	 * screen from it.
+	 */
+	writeFilled(
+		count: number,
+		bindings: readonly number[],
+		from: { params: ArrayLike<number>; segment: number; f: number } | null
+	): boolean {
+		this.#lead = 1;
+		if (this.#gather) this.#retireGather();
+		if (this.#remap) this.#retireRemap();
+		// No row set a later `write` could be aligned with.
+		this.#alignmentKey = null;
+		const bytes = count * 4;
+		let reallocated = false;
+		for (let i = 0; i < bindings.length; i++) {
+			const binding = bindings[i];
+			let channel = this.#channels.get(binding);
+			if (!channel || channel.size < bytes) {
+				channel = this.#allocate(binding, bytes, channel, false, true);
+				reallocated = true;
+			}
+			channel.count = count;
+			channel.land = false;
+			channel.filled = true;
+			channel.filledFromSet = from !== null;
+			if (from) {
+				for (let k = 0; k < 4; k++) channel.filledFrom[k] = from.params[k];
+				channel.filledFrom[4] = from.segment;
+				channel.filledFrom[5] = from.f;
+			}
+		}
+		this.#snapPending = false;
+		this.#foldPending = false;
+		this.#dirty = true;
+		// After an idle stretch the clock may be anywhere in a transition this
+		// object never read: started for certain unless that restart is this
+		// frame's own.
+		this.#startTransition(true);
+		if (transitionsObserved()) noteTransition('morph', false, this.#affectedCharts, this.#label);
+		if (!this.#registered) {
+			this.#registered = true;
+			this.#host.registerMorphWork(this.#label, this, this.#affectedCharts);
+		}
+		return reallocated;
 	}
 
 	/** The buffer the vertex stage binds for this channel, if it morphs. */
@@ -746,7 +834,23 @@ export class MorphedChannels implements MorphWork {
 		let remaps = false;
 		for (let i = 0; i < channels.length; i++) {
 			const channel = channels[i];
-			if (snap || channel.land || (remap && !channel.remapSource)) {
+			if (channel.filled) {
+				// A filled write: both ends are written by the caller's kernels in
+				// the pass below. Ahead of everything else here: a fold would copy
+				// the old rows over `from`, a landing would copy a `to` not yet
+				// written. `from` is under the params it was taken at, and rides
+				// the tween from that frame's f. Where there is nothing left to
+				// ride it travels on the clock.
+				channel.filled = false;
+				if (channel.filledFromSet) {
+					channel.fromParams.set(channel.filledFrom.subarray(0, 4));
+					channel.drawnSegment = channel.filledFrom[4];
+					channel.drawnF = channel.filledFrom[5];
+				}
+				channel.settled = false;
+				this.#ride(channel);
+				channel.remapSource = null;
+			} else if (snap || channel.land || (remap && !channel.remapSource)) {
 				// A landed channel: from = to, so the mix is its new value at any t.
 				// So is a rebin's channel with no old rows on screen. `to` is
 				// drawn under this frame's params, and so is `from` now. It does
@@ -1092,9 +1196,19 @@ export class MorphedChannels implements MorphWork {
 		required: number,
 		previous: Channel | undefined,
 		/** Keep the old `resolved`: a remap reads the old rows from it. */
-		keepResolved = false
+		keepResolved = false,
+		/**
+		 * Retire the old buffers (destroyed once this frame is submitted)
+		 * where they would be destroyed at once: this frame's pass still reads
+		 * them (a filled write's kernels read the old `resolved`).
+		 */
+		retire = false
 	): Channel {
-		if (previous) {
+		if (previous && retire) {
+			this.#host.retire(previous.from);
+			this.#host.retire(previous.to);
+			this.#host.retire(previous.resolved);
+		} else if (previous) {
 			previous.from.destroy();
 			previous.to.destroy();
 			if (!keepResolved) previous.resolved.destroy();
@@ -1137,7 +1251,10 @@ export class MorphedChannels implements MorphWork {
 			scaledBindGroup: null,
 			scaledBindGroupKind: null,
 			remapSource: null,
-			gatherSource: null
+			gatherSource: null,
+			filled: false,
+			filledFrom: new Float32Array(6),
+			filledFromSet: false
 		};
 		// What was drawn describes the screen, not the buffers: a reallocated
 		// channel keeps it, which a remap reads (most zoom-in rebins reallocate).
@@ -1186,10 +1303,25 @@ export class MorphedChannels implements MorphWork {
 	 * issuing a second restart would only repeat the scale's O(dim) slot fold and
 	 * re-upload its slot tables, for nothing.
 	 */
-	#startTransition(): void {
+	#startTransition(
+		/**
+		 * For a caller that may not have read the clock for a while (it does
+		 * not `prepare` between its transitions): a version that moved says
+		 * "a restart not yet folded" only for a restart of THIS frame, whose t
+		 * is still 0. One already under way, or finished, was a sibling's
+		 * while this was idle: joining it would begin part of the way along,
+		 * or at the end.
+		 */
+		afterIdle = false
+	): void {
 		const host = this.#clockHostFor();
 		const clock = this.#clock(host);
-		if (clock && clock === this.#lastClock && clock.version !== this.#lastClockVersion) {
+		if (
+			clock &&
+			clock === this.#lastClock &&
+			clock.version !== this.#lastClockVersion &&
+			!(afterIdle && clock.t > 0)
+		) {
 			return;
 		}
 		if (host) {

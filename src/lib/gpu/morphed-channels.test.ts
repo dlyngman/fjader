@@ -1189,3 +1189,165 @@ describe('MorphedChannels: a merge’s cut', () => {
 		expect(f.frame()).toContain('copy m-2-resolved -> m-2-from');
 	});
 });
+
+describe('MorphedChannels with both ends written by a kernel (writeFilled)', () => {
+	const params = (lo: number, hi: number) => ({
+		domainMin: lo,
+		domainMax: hi,
+		domainScale: 1 / (hi - lo),
+		p4: 0
+	});
+	type GpuParams = ReturnType<typeof params>;
+	/** A value-axis scale, with a tween the test may start. */
+	function valueScale(lo: number, hi: number) {
+		return {
+			scaleType: 'linear',
+			gpuState: params(lo, hi),
+			tween: null as null | { segment: number; f: number; targetParams: GpuParams }
+		};
+	}
+	const filled = (
+		f: ReturnType<typeof fakes>,
+		y: ReturnType<typeof valueScale> | null,
+		shared = false
+	) =>
+		new MorphedChannels({
+			device: f.device,
+			host: f.host,
+			label: 't',
+			clockHost: () => (shared ? f.slots : null),
+			affectedCharts: () => ['chart-1'],
+			scaleFor: (binding) => (binding === 2 ? y : null)
+		});
+	const imms = (issued: string[]) => issued.filter((c) => c.startsWith('imm count='));
+
+	it('uploads nothing and copies nothing: the caller’s kernels write both ends', () => {
+		const f = fakes();
+		const m = filled(f, null);
+		expect(m.writeFilled(100, [2, 3], null)).toBe(true);
+		expect(m.fromBuffer(2)).toBeDefined();
+		expect(m.toBuffer(3)).toBeDefined();
+		expect(f.log.filter((c) => c.startsWith('write'))).toEqual([]);
+		const issued = f.frame();
+		expect(issued.some((c) => c.startsWith('copy'))).toBe(false);
+		// It travels: each channel resolved from t = 0, not landed.
+		expect(issued.filter((c) => c === 'imm count=100 t=0')).toHaveLength(2);
+		expect(issued.filter((c) => c.startsWith('dispatch'))).toHaveLength(2);
+	});
+
+	it('is not folded when the shared clock restarts in the same frame', () => {
+		const f = fakes();
+		const m = filled(f, null, true);
+		m.writeFilled(10, [2], null);
+		f.frame();
+		// A sibling restarts the band's clock; then a new filled write.
+		f.slots.startTransition();
+		m.writeFilled(10, [2], null);
+		const issued = f.frame();
+		// A fold would copy the old samples over the `from` the merge writes.
+		expect(issued.some((c) => c.startsWith('copy'))).toBe(false);
+	});
+
+	it('holds `from` under the params it was taken at, a fresh channel included', () => {
+		const f = fakes();
+		const y = valueScale(0, 100);
+		const m = filled(f, y);
+		// Taken from a frame drawn under [7, 50]; this frame draws [0, 100].
+		m.writeFilled(10, [2], { params: [7, 50, 1 / 43, 0], segment: -1, f: 0 });
+		expect(imms(f.frame())[0]).toMatch(/^imm count=10 t=0 from=7 now=0$/);
+	});
+
+	it('rides the value scale’s tween from the f its start was drawn at', () => {
+		const f = fakes();
+		const y = valueScale(4.5, 29);
+		y.tween = { segment: 1, f: 0.96, targetParams: params(5, 25) };
+		const m = filled(f, y);
+		// The old side was extracted the frame before, at f = 0.95, under min 4.
+		m.writeFilled(10, [2], { params: [4, 30, 1 / 26, 0], segment: 1, f: 0.95 });
+		const issued = f.frame();
+		expect(imms(issued)[0]).toMatch(/ from=4 now=4\.5 to=5$/);
+		// g = (0.96 − 0.95) / (1 − 0.95): a fifth of what is left, no jump.
+		expect(Number(/ t=(\S+)/.exec(imms(issued)[0])![1])).toBeCloseTo(0.2, 5);
+	});
+
+	it('travels on the clock where there is nothing left of a tween to ride, and lands nothing', () => {
+		const f = fakes();
+		const y = valueScale(5, 25);
+		y.tween = { segment: 1, f: 1, targetParams: params(5, 25) };
+		const m = filled(f, y);
+		m.writeFilled(10, [2], { params: [4, 30, 1 / 26, 0], segment: 1, f: 1 });
+		const issued = f.frame();
+		// No landing copy: `to` is not written until the pass.
+		expect(issued.some((c) => c.startsWith('copy'))).toBe(false);
+		expect(imms(issued)[0]).toMatch(/^imm count=10 t=0 from=4 now=5$/);
+	});
+
+	it('retires the buffers it outgrows: this frame’s kernels still read the old resolved', () => {
+		const f = fakes();
+		const m = filled(f, null);
+		m.writeFilled(10, [2], null);
+		f.frame();
+		const before = m.resolved(2) as unknown as FakeBuffer;
+		f.log.length = 0;
+		expect(m.writeFilled(5000, [2], null)).toBe(true);
+		// Nothing destroyed at the write.
+		expect(f.log.some((c) => c.startsWith('destroy'))).toBe(false);
+		expect(before.destroyed).toBe(false);
+		// Destroyed once the frame that could read it is submitted.
+		const issued = f.frame();
+		const lastCommand = issued.findLastIndex((c) => !c.startsWith('destroy'));
+		expect(issued.indexOf('destroy t-2-resolved')).toBeGreaterThan(lastCommand);
+		expect(before.destroyed).toBe(true);
+	});
+
+	it('starts the shared clock again after an idle stretch a sibling’s transition ran through', () => {
+		const f = fakes();
+		const m = filled(f, null, true);
+		m.writeFilled(10, [2], null);
+		f.frame();
+		f.slots.clock.settle();
+		f.frame();
+		f.frame();
+		const starts = f.slots.starts;
+		// Idle: this object does not prepare. A sibling runs a whole transition.
+		f.slots.startTransition();
+		f.slots.clock.settle();
+		expect(f.slots.clock.t).toBe(1);
+		// Joining that finished restart would start nothing and snap at t = 1.
+		m.writeFilled(10, [2], null);
+		expect(f.slots.starts).toBe(starts + 2);
+		expect(f.frame()).toContain('imm count=10 t=0');
+	});
+
+	it('starts it again when a sibling’s transition is part of the way along', () => {
+		const f = fakes();
+		const m = filled(f, null, true);
+		m.writeFilled(10, [2], null);
+		f.frame();
+		f.slots.clock.settle();
+		f.frame();
+		f.frame();
+		// Idle. A sibling's transition is under way, some frames in.
+		f.slots.startTransition();
+		for (let i = 0; i < 30; i++) f.slots.clock.step();
+		f.slots.clock.updateRenderState(0);
+		expect(f.slots.clock.t).toBeGreaterThan(0);
+		expect(f.slots.clock.t).toBeLessThan(1);
+		const starts = f.slots.starts;
+		// Joined, the new samples would begin that far along: a jump.
+		m.writeFilled(10, [2], null);
+		expect(f.slots.starts).toBe(starts + 1);
+		expect(f.frame()).toContain('imm count=10 t=0');
+	});
+
+	it('still joins a restart of this same frame, as any write does', () => {
+		const f = fakes();
+		const m = filled(f, null, true);
+		m.writeFilled(10, [2], null);
+		f.frame();
+		f.slots.startTransition(); // running, not yet read
+		const starts = f.slots.starts;
+		m.writeFilled(10, [2], null);
+		expect(f.slots.starts).toBe(starts);
+	});
+});
