@@ -42,8 +42,17 @@ import type { CurveType } from '$lib/types';
  * and the kernels run once per transition.
  */
 
-/** A slot's vertices never pass this, whatever the curve. */
-export const TRANSITION_SLOT_MAX = 4096;
+/**
+ * A slot's vertices never pass this, whatever the curve. Sized for what a
+ * decimated line draws at rest: four points a device-pixel bin, twice that
+ * for a curve that reads its neighbours.
+ */
+export const TRANSITION_SLOT_MAX = 32_768;
+/**
+ * What a slot is REFINED up to: a curve's subdivisions, and a restart's
+ * doubling, stop here. A slot is longer only when its rows alone need it.
+ */
+export const TRANSITION_REFINE_MAX = 4096;
 /** Nor a transition's vertices over all its slots: a facet grid of hundreds stays small. */
 export const TRANSITION_TOTAL_MAX = 262_144;
 
@@ -83,7 +92,9 @@ export function transitionBudget(
 	// with gaps among them most of its points can be two.
 	const least = usesNeighbours(curve) ? points * 2 + 1 : points + 1;
 	if (least > limit) return null;
-	const stride = Math.min(limit, points * resolution + 1);
+	// The curve as drawn up to the refinement's limit; past it, what the rows need.
+	const refined = Math.min(limit, TRANSITION_REFINE_MAX, points * resolution + 1);
+	const stride = Math.max(least, refined);
 	const segCap = Math.min(resolution, Math.floor((stride - 1) / Math.max(1, points - 1)));
 	return { stride, segCap };
 }
@@ -441,7 +452,11 @@ fn pointPx(u: f32, lin: f32) -> vec2<f32> {
 
 fn inSlot(r: u32, facet: u32, seriesId: f32) -> bool {
   ${readsFacet ? 'let f = facetValues[r];\n  if (isNaN(f) || f < 0.0 || u32(f) != facet) { return false; }' : ''}
-  return seriesValues[r] == seriesId;
+  // A row of no series (the tail a decimator pads each series' block with)
+  // is in no slot. Said on the bits: a comparison with NaN may be folded.
+  let s = seriesValues[r];
+  if (isNaN(s)) { return false; }
+  return s == seriesId;
 }
 
 /** The slot's first row, or NONE when this side has no row of it. */
@@ -651,7 +666,9 @@ export function extractReference(
 				const f = side.facet[r];
 				if (Number.isNaN(f) || f < 0 || Math.trunc(f) !== facet) return false;
 			}
-			return side.series[r] === seriesId;
+			const s = side.series[r];
+			if (Number.isNaN(s)) return false;
+			return s === seriesId;
 		};
 		const firstRow = (): number => {
 			if (grid) {

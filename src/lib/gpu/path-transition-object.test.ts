@@ -4,6 +4,7 @@ import type { MorphHost, MorphWork } from './MorphedChannels';
 import { TransitionClock } from '$lib/animation/TransitionClock';
 import {
 	NO_SLOT,
+	TRANSITION_REFINE_MAX,
 	TRANSITION_SLOT_MAX,
 	transitionBudget,
 	type PathScale
@@ -178,7 +179,9 @@ describe('the stride of a transition', () => {
 
 	it('stops at the limit, where pack decimates: restarts do not double it until it snaps', () => {
 		const plan = planStride('linear', 1, 20, { running: { stride: 3000 } })!;
-		expect(plan.stride).toBe(TRANSITION_SLOT_MAX);
+		expect(plan.stride).toBe(TRANSITION_REFINE_MAX);
+		// A new side that needs more than that is the stride: never less than its own.
+		expect(planStride('linear', 1, 12_000, { running: { stride: 3000 } })!.stride).toBe(12_001);
 		// And with many slots the limit is the total's share.
 		expect(planStride('linear', 300, 20, { running: { stride: 800 } })!.stride).toBe(
 			Math.floor(262_144 / 300)

@@ -363,7 +363,7 @@ describe('while the samples travel', () => {
 	it('rows a transition cannot hold are written in the frame that finds out, not the next', () => {
 		const t = running();
 		// More points than a slot holds: this one snaps.
-		const [commit, said] = moved(5000);
+		const [commit, said] = moved(40_000);
 		t.columns.commit(commit, said);
 		t.frame();
 		// Applied now: staged from inside the flush it would wait a frame, and
