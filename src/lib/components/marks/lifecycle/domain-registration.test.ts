@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { registerDataDerivedDomains } from './domain-registration';
+import { registerDataDerivedDomains, registersContinuousAgain } from './domain-registration';
 import { BandScaleState } from '$lib/scales/BandScaleState.svelte';
 import { FieldIdentity } from '$lib/query-engine/categorical-identity';
 import { ColumnDataAccessor } from '$lib/data/DataAccessor';
@@ -81,5 +81,36 @@ describe('registerDataDerivedDomains on a band axis', () => {
 		const s = scale();
 		register('y', rows('y', [3, 1, 0, 2]), s);
 		expect(s.effectiveDomain).toEqual(['D', 'B', 'A', 'C']);
+	});
+});
+
+describe("whether a later result registers a mark's continuous scales again", () => {
+	const later = { first: false, path: true, windowed: false, rebin: false };
+
+	it('the first result always does', () => {
+		expect(registersContinuousAgain({ ...later, first: true })).toBe(true);
+		expect(registersContinuousAgain({ ...later, first: true, windowed: true })).toBe(true);
+	});
+
+	it('a path handed a result for its series alone does not, window or none', () => {
+		// A line with a topN, zoomed out until its result has no window: its
+		// bins' edges registered again reset the zoom, and the view pulsed.
+		expect(registersContinuousAgain(later)).toBe(false);
+		expect(registersContinuousAgain({ ...later, windowed: true })).toBe(false);
+	});
+
+	it('a path does for a rebin with no window: the value axis changed unit', () => {
+		expect(registersContinuousAgain({ ...later, rebin: true })).toBe(true);
+	});
+
+	it("a path over a window does not even for a rebin: following the bins is the ride's", () => {
+		expect(registersContinuousAgain({ ...later, rebin: true, windowed: true })).toBe(false);
+	});
+
+	it('any other mark does whenever it is handed a result, as before', () => {
+		const bars = { ...later, path: false };
+		expect(registersContinuousAgain(bars)).toBe(true);
+		expect(registersContinuousAgain({ ...bars, windowed: true })).toBe(true);
+		expect(registersContinuousAgain({ ...bars, rebin: true })).toBe(true);
 	});
 });

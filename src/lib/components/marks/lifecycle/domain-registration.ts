@@ -164,6 +164,42 @@ export function setInitialContinuousDomains(
 }
 
 /**
+ * Whether a later result of a mark may register its CONTINUOUS scales (x, y,
+ * a measure's colour) again, after the first result did.
+ *
+ * A mark whose band, series or ordinal colour its data decides (a topN, a
+ * sort) is handed every result, to read those again. That is all a path is
+ * to take from it: a continuous scale registered again resets its zoom
+ * (`updateExtentFromExtents`), and a path's extent along a binned axis is its
+ * bins' edges, which change with the bin width. So a line with a topN,
+ * zoomed out until its result has no window, registered coarser bins' edges,
+ * which pulled the view back in, which brought the finer bins back, which
+ * registered theirs: the view pulsed against the wheel.
+ *
+ * - The first result: always.
+ * - A path over a window: never. The window's rows would narrow the scale
+ *   to what the window holds; following the bins on the value axis is the
+ *   rebin ride's.
+ * - A path with no window: only for a rebin, which changes the value axis's
+ *   unit (the binned axis is skipped by the caller).
+ * - Any other mark: as before, whenever it is handed a result.
+ */
+export function registersContinuousAgain(result: {
+	/** No result of this mark has registered its domains yet. */
+	first: boolean;
+	/** The mark joins its rows into a path (a line, an area). */
+	path: boolean;
+	/** The result was computed over a window of its bins. */
+	windowed: boolean;
+	/** The result is at another bin step than the one before. */
+	rebin: boolean;
+}): boolean {
+	if (result.first || !result.path) return true;
+	if (result.windowed) return false;
+	return result.rebin;
+}
+
+/**
  * Register domains from query result data for channels that need data-derived domains.
  * Handles continuous scales (linear, time, log, symlog) and band scales whose
  * membership or order the data decides (topN, a ranking from `sort`).
