@@ -8,7 +8,7 @@ import { activityReads, connectedActivityWGSL } from './activity-reads';
 import { UNIFORM_BYTES } from './uniform-sizes';
 import { RendererHost } from './RendererHost.svelte';
 import type { BaseGPURenderer, RendererCommit } from './BaseGPURenderer.svelte';
-import { MarkColumns, type ColumnName } from './MarkColumns';
+import { MarkColumns, type ColumnName, type CommitRows } from './MarkColumns';
 import { pathStoreScales } from './path-store';
 import { untrack } from 'svelte';
 import type { GPUCoordinator } from '$lib/gpu';
@@ -95,6 +95,13 @@ export interface LinesInputs {
 	activitySeriesScaleIndex?: number;
 	constantColor?: [number, number, number, number];
 	m4Decimator?: M4Decimator | null;
+	/**
+	 * How many series the mark's series scale has, when it groups by one:
+	 * what a line of runs may have rows of. From the scale's domain, never
+	 * from the rows. Absent with `seriesData`, a line of runs that no
+	 * decimator draws does not travel between results.
+	 */
+	seriesCount?: number;
 	dotsRung?: import('$lib/lod/DotsRung.svelte').DotsRung | null;
 	globalAlpha?: number;
 	markId?: string;
@@ -200,6 +207,7 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 	const activitySeriesScaleIndex = $derived(inputs.activitySeriesScaleIndex ?? 0);
 	const constantColor = $derived(inputs.constantColor ?? DEFAULT_STROKE_COLOR);
 	const m4Decimator = $derived(inputs.m4Decimator ?? null);
+	const seriesCount = $derived(inputs.seriesCount ?? 0);
 	const dotsRung = $derived(inputs.dotsRung ?? null);
 	const globalAlpha = $derived(inputs.globalAlpha ?? 1.0);
 	const markId = $derived(inputs.markId ?? '');
@@ -599,6 +607,16 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 	// glides while that axis refits. Runs are replaced.
 	const SCALED_Y = [BINDINGS.Y];
 	const SCALED_X = [BINDINGS.X];
+	/** Whether the result before this one was runs: a grid after it has no map to say it moved. */
+	let saidRuns = false;
+	const aggregated = (source: RebinSource) => source.aggregated?.() ?? false;
+	/** The ids runs of `series` series may have, the NULL series first: kept between commits. */
+	const ONE_SERIES: readonly number[] = [0];
+	let runIds: readonly number[] = [];
+	const runSeriesIds = (series: number): readonly number[] => {
+		if (runIds.length !== series + 1) runIds = Array.from({ length: series + 1 }, (_, k) => k - 1);
+		return runIds;
+	};
 	const lands = landingTracker();
 	$effect(() => {
 		if (!renderer?.resourcesCreated) return;
@@ -704,25 +722,66 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 			renderer.commit(commit);
 			return;
 		}
-		// What the store needs to know of these rows. A grid it can resample;
-		// runs, and a line the decimator draws, go straight through.
-		const taken = rowLayout.kind === 'grid' && !decimator ? rowLayout : null;
-		columnsStore.commit(
-			commit,
-			taken
-				? {
-						count: rawCount,
-						layout: taken,
-						// A grid's rows are bin first: its series are its first rows.
-						seriesIds: seriesData ? Array.from(seriesData.subarray(0, taken.series)) : [0],
-						// The rebin source's word, asked without holding: any map at all
-						// says the rows are not the ones on screen. Untracked: it reads
-						// the lifecycle's state, which this effect must not follow.
-						rowsMoved: rebinSource ? untrack(() => rebinSource.takeRebin(false)) !== null : false,
-						lands: landing
-					}
-				: null
-		);
+		// What the store needs to know of these rows, to resample them.
+		let said: CommitRows | null = null;
+		if (rowLayout.kind === 'grid' && !decimator) {
+			said = {
+				count: rawCount,
+				layout: rowLayout,
+				// A grid's rows are bin first: its series are its first rows.
+				seriesIds: seriesData ? Array.from(seriesData.subarray(0, rowLayout.series)) : [0],
+				// The rebin source's word, asked without holding: any map at all
+				// says the rows are not the ones on screen. Untracked: it reads
+				// the lifecycle's state, which this effect must not follow.
+				// After runs there is no map (theirs is no grid's side): a grid's
+				// rows are aggregates, and those are then other values.
+				rowsMoved: rebinSource
+					? untrack(
+							() => rebinSource.takeRebin(false) !== null || (saidRuns && aggregated(rebinSource))
+						)
+					: false,
+				lands: landing
+			};
+			saidRuns = false;
+		} else if (rowLayout.kind === 'runs' && !faceted && rawCount > 1) {
+			// Runs in one facet. Their series are the scale's, with the NULL
+			// series (a decimator drops it; raw rows may have it): no row is
+			// read for them. A decimator bins along x only.
+			const m4 = decimator;
+			const series = !seriesData ? 0 : m4 ? m4.series : seriesCount;
+			if ((!seriesData || series > 0) && (!m4 || alongX)) {
+				const seriesIds = seriesData ? runSeriesIds(series) : ONE_SERIES;
+				said = {
+					count: rawCount,
+					layout: rowLayout,
+					seriesIds,
+					// Only AGGREGATES are a shape that moved: a count a bin, a mean
+					// a date, other values under a filter or other bins. The data's
+					// own rows stay where they are, a filter changing which of
+					// them there are: nothing travels, as ever.
+					rowsMoved: rebinSource ? untrack(() => aggregated(rebinSource)) : false,
+					lands: landing,
+					// The row count bounds a series' rows; a decimator knows better.
+					points: m4 ? () => m4.pointsFor(rawCount) : () => rawCount,
+					drawn: m4
+						? () => {
+								const out = m4.outputFor(rawCount);
+								return (
+									out && {
+										dim: out.x,
+										value: out.y,
+										series: out.series,
+										colour: out.color,
+										count: out.count
+									}
+								);
+							}
+						: undefined
+				};
+			}
+		}
+		if (rowLayout.kind === 'runs') saidRuns = true;
+		columnsStore.commit(commit, said);
 	});
 
 	// Wire DotsRung render target: its radius, one field of the constants. Through
@@ -780,10 +839,13 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 				// The contents' version lets a frame that would bin the same rows
 				// through the same scale be skipped. Not with a morphing channel:
 				// its buffer changes on every frame it resolves, with no write.
+				// As many rows as the buffers hold: a commit its store keeps for
+				// the next frame (a transition's old side is read first) is not
+				// in them yet.
 				m4.encode(
 					commandEncoder,
 					inputs,
-					xData?.length ?? 0,
+					store?.rowCount ?? xData?.length ?? 0,
 					renderer.morphs ? NaN : renderer.attributeVersion
 				);
 			},
@@ -914,7 +976,8 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 			passEncoder.setBindGroup(1, renderer.perDataBindGroup!);
 		}
 		// By the current result's layout, not by whether a decimator exists.
-		const m4 = decimator;
+		// Not while a transition's samples are drawn: they are the line.
+		const m4 = samples ? null : decimator;
 		if (m4?.renderBindGroup) {
 			passEncoder.setBindGroup(1, m4.renderBindGroup);
 		}

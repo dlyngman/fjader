@@ -595,6 +595,9 @@
 		get seriesData() {
 			return seriesData;
 		},
+		get seriesCount() {
+			return markSeries.selectField ? (markSeries.scaleState?.domain?.length ?? 0) : 0;
+		},
 		get curve() {
 			return effectiveCurve;
 		},

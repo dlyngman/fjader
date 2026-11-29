@@ -472,6 +472,140 @@ describe('a renderer that draws the mark’s columns (an outline)', () => {
 	});
 });
 
+describe('runs', () => {
+	/** A commit of `count` rows as runs of one series, and what the driver says of them. */
+	function runs(count: number, over: Partial<CommitRows> = {}): [RendererCommit, CommitRows] {
+		const dim = new Float32Array(count);
+		const value = new Float32Array(count);
+		return [
+			{
+				binning: null,
+				morphed: null,
+				columns: [
+					[0, dim],
+					[1, value]
+				],
+				uniforms: [[5, new Uint8Array(8)]],
+				count
+			},
+			{
+				count,
+				layout: { kind: 'runs' },
+				seriesIds: [0],
+				rowsMoved: true,
+				lands: false,
+				points: () => count,
+				...over
+			}
+		];
+	}
+	function runsAtRest(count = 8, over: Partial<CommitRows> = {}) {
+		const t = setup();
+		t.columns.commit(...runs(count, over));
+		t.calls.length = 0;
+		return t;
+	}
+
+	it('travel to other rows as a grid does: the old side a frame before the rows', () => {
+		const t = runsAtRest(8);
+		const [commit, said] = runs(20);
+		t.columns.commit(commit, said);
+		expect(t.calls).toEqual([]);
+		expect(t.frame()).toEqual(['extract']);
+		expect(t.calls).toEqual([]);
+		expect(t.frame()).toEqual(['extract', 'merge', 'merge', 'resolve', 'resolve']);
+		expect(t.calls.map((c) => c.how)).toEqual(['apply']);
+		expect(t.columns.drawing).toBe(true);
+	});
+
+	it('say how many rows the renderer holds: not a kept commit’s', () => {
+		const t = runsAtRest(8);
+		expect(t.columns.rowCount).toBe(8);
+		t.columns.commit(...runs(20));
+		// Frame N reads the old side: the buffers hold the 8 still.
+		t.frame();
+		expect(t.columns.rowCount).toBe(8);
+		t.frame();
+		expect(t.columns.rowCount).toBe(20);
+	});
+
+	it('with no bound on a series’ rows go straight through', () => {
+		const t = runsAtRest(8);
+		const [commit, said] = runs(20, { points: undefined });
+		t.columns.commit(commit, said);
+		expect(t.calls).toEqual([{ how: 'commit', commit }]);
+	});
+
+	it('snap when a series may have more rows than a slot holds', () => {
+		const t = runsAtRest(8);
+		const [commit, said] = runs(50_000);
+		t.columns.commit(commit, said);
+		t.frame();
+		expect(t.calls).toEqual([{ how: 'apply', commit }]);
+		expect(t.columns.drawing).toBe(false);
+	});
+
+	describe('drawn by a decimator', () => {
+		/** A decimator's output for a commit's rows, and when it was asked for. */
+		function decimated(count: number, asked: string[], name: string, points = 64) {
+			const out = (label: string) => ({ label, size: 1 << 20 }) as unknown as GPUBuffer;
+			return runs(count, {
+				points: () => points,
+				drawn: () => {
+					asked.push(name);
+					return {
+						dim: out('x'),
+						value: out('y'),
+						series: out('s'),
+						colour: out('c'),
+						count: points
+					};
+				}
+			});
+		}
+
+		it('are read from its output: the old rows’ in frame N, the new rows’ once they are written', () => {
+			const asked: string[] = [];
+			const t = setup();
+			t.columns.commit(...decimated(5000, asked, 'old'));
+			t.calls.length = 0;
+			t.columns.commit(...decimated(9000, asked, 'new'));
+			expect(asked).toEqual([]);
+			expect(t.frame()).toEqual(['extract']);
+			expect(asked).toEqual(['old']);
+			expect(t.calls).toEqual([]);
+			expect(t.frame()).toEqual(['extract', 'merge', 'merge', 'resolve', 'resolve']);
+			// After the rows: the output made here is the one the decimator
+			// writes into later in this frame.
+			expect(asked).toEqual(['old', 'new']);
+			expect(t.calls.map((c) => c.how)).toEqual(['apply']);
+			expect(t.columns.drawing).toBe(true);
+		});
+
+		it('are budgeted by what the decimator says a series has, not by the rows', () => {
+			// A million rows, four points a bin: it travels.
+			const asked: string[] = [];
+			const t = setup();
+			t.columns.commit(...decimated(1_000_000, asked, 'old', 12_000));
+			t.columns.commit(...decimated(900_000, asked, 'new', 12_000));
+			t.frame();
+			t.frame();
+			expect(t.columns.drawing).toBe(true);
+		});
+
+		it('snap when the output cannot be read: the decimator is gone', () => {
+			const t = setup();
+			t.columns.commit(...runs(5000, { points: () => 64, drawn: () => null }));
+			t.calls.length = 0;
+			const [commit, said] = runs(9000, { points: () => 64, drawn: () => null });
+			t.columns.commit(commit, said);
+			t.frame();
+			expect(t.calls).toEqual([{ how: 'apply', commit }]);
+			expect(t.columns.drawing).toBe(false);
+		});
+	});
+});
+
 describe('a store going away', () => {
 	it('takes back its flush', () => {
 		const t = atRest(8);

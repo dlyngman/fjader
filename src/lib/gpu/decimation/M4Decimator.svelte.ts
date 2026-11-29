@@ -63,6 +63,22 @@ interface M4OutputBuffers {
 	color: GPUBuffer | null;
 }
 
+/**
+ * The output as rows to read, not to draw: runs, a block a series when
+ * decimating (its points first, the rest of the block NaN in every column),
+ * the rows as they are when passing through.
+ */
+export interface M4Output {
+	x: GPUBuffer;
+	y: GPUBuffer;
+	series: GPUBuffer;
+	color: GPUBuffer;
+	/** The rows to read: every block whole, or the rows passed through. */
+	count: number;
+	/** The most rows a series has among them. */
+	points: number;
+}
+
 // M4Bin struct: 6 × u32 atomics = 24 bytes per bin
 const M4_BIN_SIZE = 24;
 // M4Config: 8 × u32 = 32 bytes
@@ -290,19 +306,7 @@ export class M4Decimator {
 		if (!this.#configured || this.#numBins === 0 || pointCount === 0) return;
 		if (!this.#xScaleId || !this.#scales.writeScaleParams(this.#xScaleId, this.#xScale, 0)) return;
 
-		// The row count first: buffers allocated for new dimensions are sized
-		// for it too, where sized for the old count they would be replaced at
-		// once (a line's first encode, with more rows than its bins' outputs).
-		const rowsChanged = pointCount !== this.#pointCount;
-		if (rowsChanged) {
-			this.#pointCount = pointCount;
-			this.#stale = true;
-		}
-		this.#apply();
-		if (rowsChanged) {
-			this.#updateConfig(pointCount);
-			this.#ensureOutputCapacity(pointCount);
-		}
+		this.#prepare(pointCount);
 		this.#writeConfig();
 
 		const last = this.#lastInputBuffers;
@@ -385,6 +389,62 @@ export class M4Decimator {
 		pass.dispatchWorkgroups(pointWorkgroups);
 
 		pass.end();
+	}
+
+	/**
+	 * The buffers for what was asked for and for `pointCount` rows: what an
+	 * encode over that many rows writes into. In the frame.
+	 */
+	#prepare(pointCount: number): void {
+		// The row count first: buffers allocated for new dimensions are sized
+		// for it too, where sized for the old count they would be replaced at
+		// once (a line's first encode, with more rows than its bins' outputs).
+		const rowsChanged = pointCount !== this.#pointCount;
+		if (rowsChanged) {
+			this.#pointCount = pointCount;
+			this.#stale = true;
+		}
+		this.#apply();
+		if (rowsChanged) {
+			this.#updateConfig(pointCount);
+			this.#ensureOutputCapacity(pointCount);
+		}
+	}
+
+	/** How many series' blocks the output has, as asked for. */
+	get series(): number {
+		return this.#numSeries;
+	}
+
+	/**
+	 * The most rows a series has in the output of `pointCount` rows, in the
+	 * mode asked for: four a bin when decimating, else no more than the rows.
+	 * 0 before a mode is set.
+	 */
+	pointsFor(pointCount: number): number {
+		const mode = this.#configData[7];
+		return mode === 1 ? 4 * this.#numBins : mode === 2 ? pointCount : 0;
+	}
+
+	/**
+	 * The output as THIS FRAME'S encode over `pointCount` rows leaves it, for
+	 * work that reads it later in the frame (a path's transition), or null
+	 * when there is none to read. In the frame, before that encode: the
+	 * buffers are made here if what was asked for needs new ones, since the
+	 * encode would otherwise replace them after the reader bound the old.
+	 *
+	 * In the mode asked for, which is the one that encode writes in. An
+	 * encode that is skipped left the same.
+	 */
+	outputFor(pointCount: number): M4Output | null {
+		if (!this.#configured || !this.#controlBuffer || this.#numBins === 0) return null;
+		const points = this.pointsFor(pointCount);
+		if (pointCount === 0 || points === 0) return null;
+		this.#prepare(pointCount);
+		const { x, y, series, color } = this.#outputBuffers;
+		if (!x || !y || !series || !color) return null;
+		const decimating = this.#configData[7] === 1;
+		return { x, y, series, color, count: decimating ? this.outputSize : pointCount, points };
 	}
 
 	/**

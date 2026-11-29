@@ -6,7 +6,7 @@ import {
 	type PathSide,
 	type TransitionPlan
 } from '$lib/gpu/PathTransition';
-import { NO_SLOT, type PathScale } from '$lib/gpu/PathTransitionShader';
+import { NO_SLOT, type ExtractLayout, type PathScale } from '$lib/gpu/PathTransitionShader';
 import type { RowLayout } from '$lib/components/marks/lifecycle/row-layout';
 import type { CurveType } from '$lib/types';
 
@@ -51,12 +51,41 @@ export interface DrawnScales {
 	tween: { segment: number; f: number } | null;
 }
 
+/**
+ * Rows as they are DRAWN when that is not from the renderer's own buffers: a
+ * decimator's output. Runs, to be read up to `count`.
+ */
+export interface DrawnRows {
+	dim: GPUBuffer;
+	value: GPUBuffer;
+	series: GPUBuffer;
+	colour: GPUBuffer;
+	count: number;
+}
+
 /** What the driver says of the rows a commit carries. */
 export interface CommitRows {
 	count: number;
+	/** A grid, or runs in one facet. */
 	layout: RowLayout;
-	/** The series of the rows, in row order: a grid's `series` ids. */
+	/**
+	 * The series the rows may have: a grid's `series` ids in row order; for
+	 * runs every id of the series' domain, from the scale, never the rows.
+	 */
 	seriesIds: readonly number[];
+	/**
+	 * Runs: the most rows a series has, or a bound on it (the row count). A
+	 * grid's is its bins. Asked in the frame, where a decimator's mode is the
+	 * one it draws in.
+	 */
+	points?(): number;
+	/**
+	 * Runs a decimator draws: its output for these rows, asked in the frame,
+	 * before the decimator's work; null when it cannot be read (the decimator
+	 * is gone, or has no mode yet), and the transition snaps. Left out: the
+	 * renderer's own buffers are what is drawn.
+	 */
+	drawn?(): DrawnRows | null;
 	/** The rows are not the rows of the result before (the rebin source's word). */
 	rowsMoved: boolean;
 	/** The result lands at once (a catch-up): nothing travels. */
@@ -110,14 +139,42 @@ type Follower = BaseGPURenderer;
 /** The rows a commit carried, as they matter to the next one. */
 interface Rows {
 	count: number;
-	bins: number;
-	series: number;
+	layout: ExtractLayout;
 	facets: number;
 	seriesIds: readonly number[];
+	/** The most rows a slot has, or a bound on it. */
+	points(): number;
+	drawn?: () => DrawnRows | null;
 	commit: RendererCommit;
 }
 
-const grid = (layout: RowLayout) => (layout.kind === 'grid' ? layout : null);
+/** What a driver said, as rows a transition can read; null for what it cannot. */
+function rowsOf(said: CommitRows | null, commit: RendererCommit): Rows | null {
+	if (!said) return null;
+	const { layout } = said;
+	if (layout.kind === 'grid') {
+		const bins = layout.bins;
+		return {
+			count: said.count,
+			layout: { kind: 'grid', bins, series: layout.series },
+			facets: layout.facets,
+			seriesIds: said.seriesIds,
+			points: () => bins,
+			commit
+		};
+	}
+	if (layout.kind !== 'runs' || !said.points) return null;
+	return {
+		count: said.count,
+		layout: RUNS_LAYOUT,
+		facets: 1,
+		seriesIds: said.seriesIds,
+		points: said.points,
+		drawn: said.drawn,
+		commit
+	};
+}
+const RUNS_LAYOUT: ExtractLayout = { kind: 'runs' };
 
 /** Whether two commits carry the same rows: the same arrays, column for column. */
 function sameRows(a: RendererCommit, b: RendererCommit): boolean {
@@ -214,26 +271,23 @@ export class MarkColumns {
 	}
 
 	/**
-	 * A commit from the driver, with what it says of its rows; `rows` null for
-	 * a commit that cannot be resampled (runs, a decimated line, a curve this
-	 * does not take yet).
+	 * The rows the renderer holds, as many as its last commit said: what a
+	 * decimator reads this frame. A commit kept for a later frame is not in
+	 * the buffers yet, and its count is not theirs. Null when nothing said.
+	 */
+	get rowCount(): number | null {
+		return this.#rows?.count ?? null;
+	}
+
+	/**
+	 * A commit from the driver, with what it says of its rows; null for a
+	 * commit that cannot be resampled (faceted runs, a refused layout).
 	 */
 	commit(commit: RendererCommit, said: CommitRows | null): void {
 		if (this.#destroyed) return;
 		const renderer = this.#options.renderer();
 		if (!renderer) return;
-		const layout = said ? grid(said.layout) : null;
-		const rows: Rows | null =
-			said && layout
-				? {
-						count: said.count,
-						bins: layout.bins,
-						series: layout.series,
-						facets: layout.facets,
-						seriesIds: said.seriesIds,
-						commit
-					}
-				: null;
+		const rows = rowsOf(said, commit);
 		const last = this.#rows;
 		const eligible = rows !== null && !said!.lands && this.#options.scales() !== null;
 
@@ -348,7 +402,9 @@ export class MarkColumns {
 	#planFromRest(last: Rows, next: Rows): TransitionPlan | null {
 		const slotSeries = slotsOf(last.seriesIds, next.seriesIds);
 		const slots = slotSeries.length * next.facets;
-		const stride = planStride(this.#options.curve, slots, next.bins, { points: last.bins });
+		const stride = planStride(this.#options.curve, slots, next.points(), {
+			points: last.points()
+		});
 		return stride ? { slotSeries, facets: next.facets, ...stride } : null;
 	}
 
@@ -364,8 +420,26 @@ export class MarkColumns {
 		);
 	}
 
-	/** The renderer's rows as a side: its buffers as they stand, under `scales`. */
+	/**
+	 * The rows as a side, under `scales`: the renderer's buffers as they
+	 * stand, or what draws them in its place (a decimator's output).
+	 */
 	#side(renderer: BaseGPURenderer, rows: Rows, scales: DrawnScales): PathSide | null {
+		if (rows.drawn) {
+			const drawn = rows.drawn();
+			if (!drawn || this.#options.area || this.#options.faceted) return null;
+			return {
+				count: drawn.count,
+				layout: rows.layout,
+				dim: drawn.dim,
+				a: drawn.value,
+				series: drawn.series,
+				colour: drawn.colour,
+				dimScale: scales.dim,
+				valueScale: scales.value,
+				tween: scales.tween ?? undefined
+			};
+		}
 		const b = this.#options.bindings;
 		const dim = renderer.bufferFor(b.dim);
 		const a = renderer.bufferFor(b.value);
@@ -377,7 +451,7 @@ export class MarkColumns {
 		if (!dim || !a || !series || !colour || (area && !bottom)) return null;
 		return {
 			count: rows.count,
-			layout: { kind: 'grid', bins: rows.bins, series: rows.series },
+			layout: rows.layout,
 			dim,
 			a,
 			b: bottom,
@@ -457,7 +531,7 @@ export class MarkColumns {
 			const slots = slotSeries.length * pending.rows.facets;
 			const stride =
 				drawn && drawn.facets === pending.rows.facets
-					? planStride(this.#options.curve, slots, pending.rows.bins, {
+					? planStride(this.#options.curve, slots, pending.rows.points(), {
 							running: { stride: drawn.stride }
 						})
 					: null;
