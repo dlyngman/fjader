@@ -1211,7 +1211,12 @@ export class MorphedChannels implements MorphWork {
 		} else if (previous) {
 			previous.from.destroy();
 			previous.to.destroy();
-			if (!keepResolved) previous.resolved.destroy();
+			// `resolved` is what is DRAWN, and not by this mark's renderer alone:
+			// a renderer that draws its buffers (an area's outline) holds it in a
+			// bind group made the frame before, which the frame sets once more
+			// before that renderer rebinds at its draw. A buffer destroyed here
+			// would fail that frame's submit, every chart's with it.
+			if (!keepResolved) this.#host.retire(previous.resolved);
 		}
 
 		const BLOCK = 256;
@@ -1275,7 +1280,9 @@ export class MorphedChannels implements MorphWork {
 	#destroyChannel(channel: Channel): void {
 		channel.from.destroy();
 		channel.to.destroy();
-		channel.resolved.destroy();
+		// Retired, as when it is outgrown (`#allocate`): another renderer's
+		// bind group may hold it for one frame more.
+		this.#host.retire(channel.resolved);
 	}
 
 	/**
