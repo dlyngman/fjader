@@ -1,0 +1,397 @@
+import { describe, it, expect, beforeAll } from 'vitest';
+import { MarkColumns, type CommitRows, type MarkColumnsHost } from './MarkColumns';
+import type { BaseGPURenderer, RendererCommit } from './BaseGPURenderer.svelte';
+import type { MorphWork } from '$lib/gpu/MorphedChannels';
+import type { PathScale } from '$lib/gpu/PathTransitionShader';
+
+/**
+ * A path mark's columns: which commits go straight to the renderer, which are
+ * kept a frame so the old side can be read first, and what the renderer is
+ * told to draw. As calls made: the kernels are PathTransition's business.
+ */
+
+beforeAll(() => {
+	(globalThis as Record<string, unknown>).GPUBufferUsage ??= {
+		COPY_SRC: 4,
+		COPY_DST: 8,
+		UNIFORM: 64,
+		STORAGE: 128
+	};
+	(globalThis as Record<string, unknown>).GPUShaderStage ??= { COMPUTE: 4 };
+});
+
+const linear = (min: number, max: number): PathScale => ({
+	kind: 'linear',
+	p: [min, max, 1 / (max - min), 0],
+	px0: 0,
+	pxLen: 100
+});
+
+function setup() {
+	/** What the renderer was asked: `commit` (staged, as a mark does) or `apply` (now). */
+	const calls: { how: 'commit' | 'apply'; commit: RendererCommit }[] = [];
+	const buffer = (label: string) => ({ label, size: 1 << 20, destroy() {} });
+	const device = {
+		createBuffer: ({ label }: { label: string }) => buffer(label),
+		createShaderModule: () => ({}),
+		createBindGroupLayout: () => ({}),
+		createPipelineLayout: () => ({}),
+		createComputePipeline: ({ label }: { label: string }) => ({ label }),
+		createBindGroup: () => ({}),
+		queue: { writeBuffer() {} }
+	} as unknown as GPUDevice;
+	const renderer = {
+		commit: (commit: RendererCommit) => calls.push({ how: 'commit', commit }),
+		applyCommit: (commit: RendererCommit) => calls.push({ how: 'apply', commit }),
+		bufferFor: (binding: number) => buffer(`rows-${binding}`)
+	} as unknown as BaseGPURenderer;
+
+	const kernels: string[] = [];
+	let pipeline = '';
+	const encoder = {
+		copyBufferToBuffer() {},
+		beginComputePass: () => ({
+			setPipeline(p: { label?: string }) {
+				const label = p.label ?? '';
+				pipeline = label.startsWith('path-') ? label.split('-')[1] : 'resolve';
+			},
+			setBindGroup() {},
+			setImmediates() {},
+			dispatchWorkgroups() {
+				kernels.push(pipeline);
+			},
+			end() {}
+		})
+	} as unknown as GPUCommandEncoder;
+
+	const works = new Map<string, MorphWork>();
+	let staged: { flush(): void } | null = null;
+	const asked: string[] = [];
+	const host: MarkColumnsHost = {
+		registerMorphWork: (key, work) => void works.set(key, work),
+		removeMorphWork: (key) => void works.delete(key),
+		retire: () => {},
+		addAnimatedSource: () => {},
+		removeAnimatedSource: () => {},
+		stageWrites: (writer) => {
+			staged = writer;
+			asked.push('stage');
+		},
+		unstageWrites: () => {
+			staged = null;
+			asked.push('unstage');
+		},
+		invalidateChart: (id) => asked.push(`invalidate ${id}`)
+	};
+	let scales: { dim: PathScale; value: PathScale; tween: null } | null = {
+		dim: linear(0, 100),
+		value: linear(0, 100),
+		tween: null
+	};
+	const columns = new MarkColumns({
+		device,
+		host,
+		label: 'line',
+		renderer: () => renderer,
+		charts: () => ['chart-1'],
+		curve: 'linear',
+		swap: false,
+		faceted: false,
+		bindings: { dim: 0, value: 1, series: 2, colour: 3, facet: 4, constants: 5 },
+		clockHost: () => null,
+		valueScale: () => null,
+		scales: () => scales,
+		constantsFor: (uniform) => uniform.slice()
+	});
+	return {
+		columns,
+		calls,
+		asked,
+		kernels,
+		/** The flush phase alone: a frame skipped for back-pressure never gets further. */
+		flush: () => {
+			const writer = staged;
+			staged = null;
+			writer?.flush();
+		},
+		/** A whole frame: the flush, then the compute work. The kernels it dispatched. */
+		frame() {
+			this.flush();
+			kernels.length = 0;
+			const ready = [...works.values()].filter((w) => w.prepare(encoder));
+			if (ready.length > 0) {
+				const pass = encoder.beginComputePass();
+				for (const w of ready) w.dispatch(pass);
+			}
+			return [...kernels];
+		},
+		isStaged: () => staged !== null,
+		noScales: () => (scales = null)
+	};
+}
+
+/** A commit of `bins` rows of one series, on a grid, and what the driver says of them. */
+function rows(
+	bins: number,
+	over: Partial<CommitRows> = {},
+	uniform = 0
+): [RendererCommit, CommitRows] {
+	const dim = new Float32Array(bins);
+	const value = new Float32Array(bins);
+	const bytes = new Uint8Array(8);
+	bytes[0] = uniform;
+	return [
+		{
+			binning: null,
+			morphed: { bandAxis: 'x', bandIds: dim, channels: [[1, value]] },
+			columns: [[0, dim]],
+			uniforms: [[5, bytes]],
+			count: bins
+		},
+		{
+			count: bins,
+			layout: { kind: 'grid', facets: 1, bins, series: 1 },
+			seriesIds: [0],
+			rowsMoved: false,
+			lands: false,
+			...over
+		}
+	];
+}
+const moved = (bins: number, over: Partial<CommitRows> = {}) =>
+	rows(bins, { rowsMoved: true, ...over });
+
+/** A store at rest with `bins` rows on screen. */
+function atRest(bins = 8) {
+	const t = setup();
+	t.columns.commit(...rows(bins));
+	t.calls.length = 0;
+	t.asked.length = 0;
+	return t;
+}
+
+/** A store whose transition from 8 to 16 bins is running. */
+function running() {
+	const t = atRest(8);
+	t.columns.commit(...moved(16));
+	t.frame();
+	t.frame();
+	t.calls.length = 0;
+	t.asked.length = 0;
+	return t;
+}
+
+describe('a path mark’s columns, at rest', () => {
+	it('hand the first commit straight to the renderer', () => {
+		const t = setup();
+		const [commit, said] = moved(8);
+		t.columns.commit(commit, said);
+		expect(t.calls).toEqual([{ how: 'commit', commit }]);
+		expect(t.isStaged()).toBe(false);
+	});
+
+	it('hand on rows that correspond: they fold, as they always have', () => {
+		const t = atRest();
+		const [commit, said] = rows(8);
+		t.columns.commit(commit, said);
+		expect(t.calls).toEqual([{ how: 'commit', commit }]);
+		expect(t.columns.drawing).toBe(false);
+	});
+
+	it('hand on a commit that cannot be resampled, or that lands', () => {
+		const t = atRest();
+		const [runs] = moved(8);
+		t.columns.commit(runs, null);
+		const [landing, said] = moved(8, { lands: true });
+		t.columns.commit(landing, said);
+		expect(t.calls.map((c) => c.how)).toEqual(['commit', 'commit']);
+	});
+
+	it('hand on the rows already on screen, though the rebin source still says "moved"', () => {
+		// The source answers per data version: after a rebin has landed, a style
+		// changed on the same result comes with rowsMoved still true.
+		const t = setup();
+		const [commit, said] = moved(8);
+		t.columns.commit(commit, said);
+		t.calls.length = 0;
+		const restyled: RendererCommit = {
+			...commit,
+			uniforms: [[5, new Uint8Array([9, 0, 0, 0, 0, 0, 0, 0])]]
+		};
+		t.columns.commit(restyled, said);
+		expect(t.calls).toEqual([{ how: 'commit', commit: restyled }]);
+		expect(t.isStaged()).toBe(false);
+		expect(t.frame()).toEqual([]);
+	});
+
+	it('hand on moved rows when the scales cannot carry a path (a band axis)', () => {
+		const t = atRest();
+		t.noScales();
+		t.columns.commit(...moved(16));
+		expect(t.calls.map((c) => c.how)).toEqual(['commit']);
+	});
+});
+
+describe('rows that moved', () => {
+	it('are kept a frame: the old side is extracted before anything is written', () => {
+		const t = atRest(8);
+		t.columns.commit(...moved(16));
+		// Nothing to the renderer; a flush and a frame asked for.
+		expect(t.calls).toEqual([]);
+		expect(t.asked).toEqual(['stage', 'invalidate chart-1']);
+
+		// Frame N: the old side, and the next frame asked for.
+		t.asked.length = 0;
+		expect(t.frame()).toEqual(['extract']);
+		expect(t.calls).toEqual([]);
+		expect(t.asked).toEqual(['stage', 'invalidate chart-1']);
+		expect(t.columns.drawing).toBe(false);
+	});
+
+	it('are then written straight through, and the samples drawn', () => {
+		const t = atRest(8);
+		const [commit, said] = moved(16);
+		t.columns.commit(commit, said);
+		t.frame();
+		// Frame N+1.
+		expect(t.frame()).toEqual(['extract', 'merge', 'resolve']);
+		expect(t.calls).toHaveLength(1);
+		expect(t.calls[0].how).toBe('apply');
+		// Past the renderer's own hold and remap, every row landing.
+		expect(t.calls[0].commit.resampled).toBe(true);
+		expect(t.calls[0].commit.morphed?.land).toBe('all');
+		expect(t.calls[0].commit.columns).toBe(commit.columns);
+		expect(t.columns.drawing).toBe(true);
+		// 17 a slot, both sides' worth.
+		expect(t.columns.count).toBe(34);
+		for (const name of ['dim', 'value', 'series', 'colour', 'constants'] as const) {
+			expect(t.columns.buffer(name), name).toBeDefined();
+		}
+		expect(t.isStaged()).toBe(false);
+	});
+
+	it('are not written while the old side’s extract has not run (a frame skipped)', () => {
+		const t = atRest(8);
+		t.columns.commit(...moved(16));
+		// The flush that arms, with no compute after it: back-pressure.
+		t.flush();
+		// The next flush must wait too: the rows would be extracted as the old side.
+		t.flush();
+		expect(t.calls).toEqual([]);
+		expect(t.isStaged()).toBe(true);
+		// Once a frame has run the extract, the one after writes.
+		expect(t.frame()).toEqual(['extract']);
+		t.frame();
+		expect(t.calls.map((c) => c.how)).toEqual(['apply']);
+	});
+
+	it('take the latest commit that comes before they are written, if the old side still serves', () => {
+		const t = atRest(8);
+		t.columns.commit(...moved(16));
+		t.frame();
+		const [later] = moved(12);
+		t.columns.commit(later, moved(12)[1]);
+		expect(t.frame()).toEqual(['extract', 'merge', 'resolve']);
+		expect(t.calls).toHaveLength(1);
+		expect(t.calls[0].commit.columns).toBe(later.columns);
+	});
+
+	it('extract the old side again for a later commit the plan does not hold', () => {
+		const t = atRest(8);
+		t.columns.commit(...moved(16));
+		t.frame();
+		// Far more rows, and a second series: a wider stride, another slot.
+		t.columns.commit(...moved(400, { seriesIds: [0, 7] }));
+		// The rows on screen are still untouched: armed again, then started.
+		expect(t.frame()).toEqual(['extract']);
+		expect(t.calls).toEqual([]);
+		expect(t.frame()).toEqual(['extract', 'merge', 'resolve']);
+		expect(t.calls.map((c) => c.how)).toEqual(['apply']);
+	});
+
+	it('give way to a commit that goes straight through', () => {
+		const t = atRest(8);
+		t.columns.commit(...moved(16));
+		t.frame();
+		const [fold, said] = rows(8);
+		t.columns.commit(fold, said);
+		expect(t.calls).toEqual([{ how: 'commit', commit: fold }]);
+		// Nothing left to start.
+		expect(t.frame()).toEqual([]);
+		expect(t.columns.drawing).toBe(false);
+	});
+});
+
+describe('while the samples travel', () => {
+	it('new rows start the next transition in their own frame, from the samples on screen', () => {
+		const t = running();
+		t.columns.commit(...moved(12));
+		expect(t.calls).toEqual([]);
+		expect(t.frame()).toEqual(['pack', 'extract', 'merge', 'resolve']);
+		expect(t.calls.map((c) => c.how)).toEqual(['apply']);
+		expect(t.calls[0].commit.resampled).toBe(true);
+		expect(t.columns.drawing).toBe(true);
+	});
+
+	it('rows that only correspond travel on too: the shape on screen is not the rows', () => {
+		const t = running();
+		// A brush result on the same bins: at rest it would fold.
+		t.columns.commit(...rows(16));
+		expect(t.frame()).toEqual(['pack', 'extract', 'merge', 'resolve']);
+	});
+
+	it('the same rows in another style go straight through, and nothing restarts', () => {
+		const t = atRest(8);
+		const [commit, said] = moved(16);
+		t.columns.commit(commit, said);
+		t.frame();
+		t.frame();
+		t.calls.length = 0;
+		const restyled: RendererCommit = {
+			...commit,
+			uniforms: [[5, new Uint8Array([9, 0, 0, 0, 0, 0, 0, 0])]]
+		};
+		t.columns.commit(restyled, said);
+		expect(t.calls).toEqual([{ how: 'commit', commit: restyled }]);
+		expect(t.isStaged()).toBe(false);
+		// No kernel runs again (and this fake's clock has not moved, so nothing
+		// resolves either): the samples are the ones on screen.
+		expect(t.frame()).toEqual([]);
+		expect(t.columns.drawing).toBe(true);
+	});
+
+	it('rows a transition cannot hold are written in the frame that finds out, not the next', () => {
+		const t = running();
+		// More points than a slot holds: this one snaps.
+		const [commit, said] = moved(5000);
+		t.columns.commit(commit, said);
+		t.frame();
+		// Applied now: staged from inside the flush it would wait a frame, and
+		// that frame would draw the rows before.
+		expect(t.calls).toEqual([{ how: 'apply', commit }]);
+		expect(t.columns.drawing).toBe(false);
+		expect(t.isStaged()).toBe(false);
+	});
+
+	it('a commit that lands, or cannot be resampled, ends it: the rows are drawn', () => {
+		const t = running();
+		const [landing, said] = moved(12, { lands: true });
+		t.columns.commit(landing, said);
+		expect(t.calls).toEqual([{ how: 'commit', commit: landing }]);
+		expect(t.columns.drawing).toBe(false);
+		expect(t.columns.buffer('dim')).toBeUndefined();
+	});
+});
+
+describe('a store going away', () => {
+	it('takes back its flush', () => {
+		const t = atRest(8);
+		t.columns.commit(...moved(16));
+		t.asked.length = 0;
+		t.columns.destroy();
+		expect(t.asked).toEqual(['unstage']);
+		// And takes no more commits.
+		t.columns.commit(...moved(12));
+		expect(t.calls).toEqual([]);
+	});
+});

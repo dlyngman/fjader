@@ -1,0 +1,494 @@
+import type { BaseGPURenderer, RendererCommit } from './BaseGPURenderer.svelte';
+import type { ChannelScale, ClockHost, MorphHost } from '$lib/gpu/MorphedChannels';
+import {
+	PathTransition,
+	planStride,
+	type PathSide,
+	type TransitionPlan
+} from '$lib/gpu/PathTransition';
+import { NO_SLOT, type PathScale } from '$lib/gpu/PathTransitionShader';
+import type { RowLayout } from '$lib/components/marks/lifecycle/row-layout';
+import type { CurveType } from '$lib/types';
+
+/**
+ * A path mark's columns, as its renderer draws them: its own rows at rest, a
+ * transition's samples while its shape travels (PathTransition).
+ *
+ * The driver hands every commit here, not to its renderer. Most go straight
+ * through. One that MOVES THE ROWS (a rebin, a moved window: the rows of the
+ * new result are not the rows on screen) is resampled instead:
+ *
+ *   frame N    the commit is kept. The old side is extracted from the rows on
+ *              screen, which the commit has not touched.
+ *   frame N+1  the commit is applied (its rows written straight through, no
+ *              hold and no remap of the renderer's own), the new side is
+ *              extracted, the two merged, and the renderer draws the samples.
+ *   …          the samples travel; when they arrive it draws its rows again.
+ *
+ * One frame's wait, and only from rest: a commit that arrives while a
+ * transition runs starts the next one in its own frame, from the samples on
+ * screen. That wait is what makes a second submit, a second copy of the rows
+ * or a buffer per transition unnecessary: a `queue.writeBuffer` takes effect
+ * before anything the frame encodes, so the old rows can only be read in a
+ * frame that does not write them.
+ *
+ * This is what the coordinator flushes for the mark while a commit is kept:
+ * a staged writer, as a renderer is.
+ */
+
+/** What the coordinator is to a mark's columns: morph work, staged writes, a redraw. */
+export interface MarkColumnsHost extends MorphHost {
+	stageWrites(writer: { flush(): void; flushCharts(): readonly string[] }): void;
+	unstageWrites(writer: { flush(): void; flushCharts(): readonly string[] }): void;
+	invalidateChart(chartId: string): void;
+}
+
+/** The scales a side is drawn under, now. */
+export interface DrawnScales {
+	dim: PathScale;
+	value: PathScale;
+	/** The value scale's tween, if one runs: its segment and progress. */
+	tween: { segment: number; f: number } | null;
+}
+
+/** What the driver says of the rows a commit carries. */
+export interface CommitRows {
+	count: number;
+	layout: RowLayout;
+	/** The series of the rows, in row order: a grid's `series` ids. */
+	seriesIds: readonly number[];
+	/** The rows are not the rows of the result before (the rebin source's word). */
+	rowsMoved: boolean;
+	/** The result lands at once (a catch-up): nothing travels. */
+	lands: boolean;
+}
+
+export interface MarkColumnsOptions {
+	device: GPUDevice;
+	host: MarkColumnsHost;
+	/** Unique per mark. */
+	label: string;
+	renderer(): BaseGPURenderer | null;
+	/** The charts the mark is drawn in: a held array. */
+	charts(): string[];
+	curve: CurveType;
+	/** The path runs along y. */
+	swap: boolean;
+	faceted: boolean;
+	/** The renderer's bindings for each column, and for its uniform. */
+	bindings: {
+		dim: number;
+		value: number;
+		series: number;
+		colour: number;
+		facet: number;
+		constants: number;
+	};
+	clockHost(): ClockHost | null;
+	valueScale(): ChannelScale | null;
+	/** The scales as drawn now, or null when a path cannot be resampled under them (a band axis). */
+	scales(): DrawnScales | null;
+	/** The driver's uniform for `count` samples drawn as runs. A new array. */
+	constantsFor(uniform: Uint8Array, count: number): Uint8Array;
+}
+
+export type ColumnName = keyof MarkColumnsOptions['bindings'];
+
+/** The rows a commit carried, as they matter to the next one. */
+interface Rows {
+	count: number;
+	bins: number;
+	series: number;
+	facets: number;
+	seriesIds: readonly number[];
+	commit: RendererCommit;
+}
+
+const grid = (layout: RowLayout) => (layout.kind === 'grid' ? layout : null);
+
+/** Whether two commits carry the same rows: the same arrays, column for column. */
+function sameRows(a: RendererCommit, b: RendererCommit): boolean {
+	if (a.columns.length !== b.columns.length) return false;
+	for (let i = 0; i < a.columns.length; i++) {
+		if (a.columns[i][0] !== b.columns[i][0] || a.columns[i][1] !== b.columns[i][1]) return false;
+	}
+	const am = a.morphed;
+	const bm = b.morphed;
+	if (!am || !bm) return am === bm;
+	if (am.bandIds !== bm.bandIds || am.channels.length !== bm.channels.length) return false;
+	for (let i = 0; i < am.channels.length; i++) {
+		if (am.channels[i][1] !== bm.channels[i][1]) return false;
+	}
+	return true;
+}
+
+/** Series ids as slots: ascending, so the NULL series (−1) is slot 0. */
+function slotsOf(a: readonly number[], b: readonly number[]): number[] {
+	return [...new Set([...a, ...b])].sort((x, y) => x - y);
+}
+
+export class MarkColumns {
+	#options: MarkColumnsOptions;
+	#transition: PathTransition;
+	#destroyed = false;
+
+	/** The rows the renderer holds: the last commit applied to it. */
+	#rows: Rows | null = null;
+	/** A commit kept for a later frame, with its rows. */
+	#pending: { commit: RendererCommit; rows: Rows } | null = null;
+	/** The plan the old side was extracted with (`arm`). */
+	#armedPlan: TransitionPlan | null = null;
+	#staged = false;
+
+	/** The samples' own uniform: the mark's style, the samples' count, runs. */
+	#constants: GPUBuffer | null = null;
+
+	constructor(options: MarkColumnsOptions) {
+		this.#options = options;
+		this.#transition = new PathTransition({
+			device: options.device,
+			host: options.host,
+			label: `${options.label}-transition`,
+			curve: options.curve,
+			swap: options.swap,
+			area: false,
+			colour: true,
+			faceted: options.faceted,
+			clockHost: options.clockHost,
+			affectedCharts: options.charts,
+			valueScale: options.valueScale,
+			// Nothing to do: what is drawn is asked at each draw (`buffer`,
+			// `count`), and at its landing a transition's samples are its rows.
+			onLand: () => {}
+		});
+	}
+
+	/** Whether the samples are what the renderer draws. */
+	get drawing(): boolean {
+		return this.#transition.running && this.#transition.sampleCount > 0;
+	}
+
+	/** How many instances to draw while `drawing`. */
+	get count(): number {
+		return this.#transition.sampleCount;
+	}
+
+	/**
+	 * The buffer for a column while the samples are drawn, or undefined: the
+	 * renderer's own is then the one to bind. Asked at each draw.
+	 */
+	buffer(name: ColumnName): GPUBuffer | undefined {
+		if (!this.drawing) return undefined;
+		const t = this.#transition;
+		switch (name) {
+			case 'dim':
+				return t.dim ?? undefined;
+			case 'value':
+				return t.resolvedA ?? undefined;
+			case 'series':
+				return t.series ?? undefined;
+			case 'colour':
+				return t.colour ?? undefined;
+			case 'facet':
+				return t.facet ?? undefined;
+			case 'constants':
+				return this.#constants ?? undefined;
+		}
+	}
+
+	/**
+	 * A commit from the driver, with what it says of its rows; `rows` null for
+	 * a commit that cannot be resampled (runs, a decimated line, a curve this
+	 * does not take yet).
+	 */
+	commit(commit: RendererCommit, said: CommitRows | null): void {
+		if (this.#destroyed) return;
+		const renderer = this.#options.renderer();
+		if (!renderer) return;
+		const layout = said ? grid(said.layout) : null;
+		const rows: Rows | null =
+			said && layout
+				? {
+						count: said.count,
+						bins: layout.bins,
+						series: layout.series,
+						facets: layout.facets,
+						seriesIds: said.seriesIds,
+						commit
+					}
+				: null;
+		const last = this.#rows;
+		const eligible = rows !== null && !said!.lands && this.#options.scales() !== null;
+
+		if (this.#transition.running) {
+			// The same rows again (a style changed): the samples keep travelling,
+			// in the new style.
+			if (last && sameRows(last.commit, commit)) {
+				this.#pending = null;
+				renderer.commit(commit);
+				this.#rows = rows ? { ...rows } : last;
+				this.#writeConstants(commit);
+				return;
+			}
+			// Any other rows: the shape on screen travels on to them, from where
+			// it is. In the flush, where this frame's kernels are set up.
+			if (eligible && last && rows!.facets === last.facets) {
+				this.#keep(commit, rows!);
+				return;
+			}
+			this.#transition.land();
+			this.#through(renderer, commit, rows);
+			return;
+		}
+
+		// At rest (or armed): only rows that moved are resampled. Rows that
+		// correspond fold, as they always have, in the renderer.
+		// And not the rows already on screen: the rebin source answers per data
+		// version, so a style changed after a rebin comes with "moved" still.
+		if (
+			eligible &&
+			said!.rowsMoved &&
+			last &&
+			rows!.facets === last.facets &&
+			!sameRows(last.commit, commit)
+		) {
+			if (this.#transition.armed && !this.#fits(last, rows!)) {
+				// The old side was extracted for a smaller plan. Its rows are
+				// still untouched: it is extracted again.
+				this.#transition.disarm();
+				this.#armedPlan = null;
+			}
+			this.#keep(commit, rows!);
+			return;
+		}
+		if (this.#transition.armed) {
+			this.#transition.disarm();
+			this.#armedPlan = null;
+		}
+		this.#through(renderer, commit, rows);
+	}
+
+	/** Straight to the renderer, as a mark with no store commits. */
+	#through(renderer: BaseGPURenderer, commit: RendererCommit, rows: Rows | null): void {
+		this.#pending = null;
+		renderer.commit(commit);
+		this.#rows = rows;
+	}
+
+	/**
+	 * To the renderer NOW, from inside this store's flush: staged there, a
+	 * commit would wait for the next frame, and this one would draw the old
+	 * rows once more.
+	 */
+	#now(renderer: BaseGPURenderer, commit: RendererCommit, rows: Rows | null): void {
+		this.#pending = null;
+		renderer.applyCommit(commit);
+		this.#rows = rows;
+	}
+
+	#keep(commit: RendererCommit, rows: Rows): void {
+		this.#pending = { commit, rows };
+		this.#stage();
+	}
+
+	/** Ask for a flush in the next frame that draws the mark, and for that frame. */
+	#stage(): void {
+		const { host, charts } = this.#options;
+		if (!this.#staged) {
+			this.#staged = true;
+			host.stageWrites(this);
+		}
+		const ids = charts();
+		for (let i = 0; i < ids.length; i++) host.invalidateChart(ids[i]);
+	}
+
+	flushCharts(): readonly string[] {
+		return this.#options.charts();
+	}
+
+	/** The plan from rest between `last` and `next`, or null when it must snap. */
+	#planFromRest(last: Rows, next: Rows): TransitionPlan | null {
+		const slotSeries = slotsOf(last.seriesIds, next.seriesIds);
+		const slots = slotSeries.length * next.facets;
+		const stride = planStride(this.#options.curve, slots, next.bins, { points: last.bins });
+		return stride ? { slotSeries, facets: next.facets, ...stride } : null;
+	}
+
+	/** Whether the plan an old side was extracted with still serves `next`. */
+	#fits(last: Rows, next: Rows): boolean {
+		const armed = this.#armedPlan;
+		const wanted = this.#planFromRest(last, next);
+		if (!armed || !wanted) return false;
+		return (
+			wanted.stride <= armed.stride &&
+			wanted.facets === armed.facets &&
+			wanted.slotSeries.every((id) => armed.slotSeries.includes(id))
+		);
+	}
+
+	/** The renderer's rows as a side: its buffers as they stand, under `scales`. */
+	#side(renderer: BaseGPURenderer, rows: Rows, scales: DrawnScales): PathSide | null {
+		const b = this.#options.bindings;
+		const dim = renderer.bufferFor(b.dim);
+		const a = renderer.bufferFor(b.value);
+		const series = renderer.bufferFor(b.series);
+		const colour = renderer.bufferFor(b.colour);
+		const facet = this.#options.faceted ? renderer.bufferFor(b.facet) : undefined;
+		if (!dim || !a || !series || !colour) return null;
+		return {
+			count: rows.count,
+			layout: { kind: 'grid', bins: rows.bins, series: rows.series },
+			dim,
+			a,
+			series,
+			colour,
+			facet,
+			dimScale: scales.dim,
+			valueScale: scales.value,
+			tween: scales.tween ?? undefined
+		};
+	}
+
+	/** `commit` as written straight through: every row lands, no hold, no remap. */
+	#resampled(commit: RendererCommit): RendererCommit {
+		return {
+			...commit,
+			resampled: true,
+			morphed: commit.morphed ? { ...commit.morphed, land: 'all' } : null
+		};
+	}
+
+	#writeConstants(commit: RendererCommit): void {
+		const { device, bindings, constantsFor, label } = this.#options;
+		const own = commit.uniforms.find(([binding]) => binding === bindings.constants);
+		if (!own) return;
+		// The count the samples WILL have: the drawn plan is set by the frame's
+		// dispatch, after this flush.
+		const plan = this.#armedPlan ?? this.#transition.drawnPlan;
+		if (!plan) return;
+		const count = plan.slotSeries.length * plan.facets * plan.stride * 2;
+		const bytes = constantsFor(own[1], count);
+		if (!this.#constants || this.#constants.size < bytes.byteLength) {
+			if (this.#constants) this.#options.host.retire(this.#constants);
+			this.#constants = device.createBuffer({
+				size: bytes.byteLength,
+				usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+				label: `${label}-sample-constants`
+			});
+		}
+		device.queue.writeBuffer(this.#constants, 0, bytes as Uint8Array<ArrayBuffer>);
+	}
+
+	/**
+	 * The frame's flush, while a commit is kept. From rest: extract the old
+	 * side and wait a frame; then write the rows and start. While a transition
+	 * runs: write the rows and start the next, from the samples on screen.
+	 */
+	flush(): void {
+		this.#staged = false;
+		const pending = this.#pending;
+		if (!pending || this.#destroyed) return;
+		const renderer = this.#options.renderer();
+		const scales = this.#options.scales();
+		const last = this.#rows;
+		const t = this.#transition;
+		if (!renderer || !scales || !last) {
+			this.#pending = null;
+			t.land();
+			if (renderer) this.#now(renderer, pending.commit, pending.rows);
+			return;
+		}
+
+		if (t.running) {
+			const drawn = t.drawnPlan;
+			const slotSeries = slotsOf(drawn ? drawn.slotSeries : [], pending.rows.seriesIds);
+			const slots = slotSeries.length * pending.rows.facets;
+			const stride =
+				drawn && drawn.facets === pending.rows.facets
+					? planStride(this.#options.curve, slots, pending.rows.bins, {
+							running: { stride: drawn.stride }
+						})
+					: null;
+			if (!stride || !drawn) {
+				t.land();
+				this.#now(renderer, pending.commit, pending.rows);
+				return;
+			}
+			const plan: TransitionPlan = { slotSeries, facets: pending.rows.facets, ...stride };
+			// Each new slot's slot in the transition running: its series' place
+			// there, in the same facet, or none for a series that is new.
+			const slotMap: number[] = [];
+			for (let facet = 0; facet < plan.facets; facet++) {
+				for (const id of slotSeries) {
+					const at = drawn.slotSeries.indexOf(id);
+					slotMap.push(at < 0 ? NO_SLOT : facet * drawn.slotSeries.length + at);
+				}
+			}
+			renderer.applyCommit(this.#resampled(pending.commit));
+			const next = this.#side(renderer, pending.rows, scales);
+			this.#pending = null;
+			this.#rows = pending.rows;
+			if (!next) {
+				t.land();
+				return;
+			}
+			this.#armedPlan = plan;
+			t.start(next, {
+				plan,
+				drawn: { valueScale: scales.value, tween: scales.tween ?? undefined },
+				slotMap
+			});
+			this.#writeConstants(pending.commit);
+			this.#armedPlan = null;
+			return;
+		}
+
+		if (!t.armed) {
+			// Frame N: the old side, from rows this commit has not touched.
+			const plan = this.#planFromRest(last, pending.rows);
+			const old = plan ? this.#side(renderer, last, scales) : null;
+			if (!plan || !old) {
+				// More than a transition holds, or nothing on screen: as a mark
+				// with no store, the renderer's own rebin.
+				this.#now(renderer, pending.commit, pending.rows);
+				return;
+			}
+			t.arm(old, plan);
+			this.#armedPlan = plan;
+			this.#stage();
+			return;
+		}
+
+		if (!t.armedAndExtracted) {
+			// The frame that was to extract did not run (back-pressure): the
+			// rows must not be written yet.
+			this.#stage();
+			return;
+		}
+
+		// Frame N+1: the rows, straight through; the new side; the merge.
+		renderer.applyCommit(this.#resampled(pending.commit));
+		const next = this.#side(renderer, pending.rows, scales);
+		this.#pending = null;
+		this.#rows = pending.rows;
+		if (!next) {
+			t.disarm();
+			this.#armedPlan = null;
+			return;
+		}
+		t.start(next);
+		this.#writeConstants(pending.commit);
+		this.#armedPlan = null;
+	}
+
+	destroy(): void {
+		if (this.#destroyed) return;
+		this.#destroyed = true;
+		if (this.#staged) this.#options.host.unstageWrites(this);
+		this.#staged = false;
+		this.#pending = null;
+		this.#transition.destroy();
+		if (this.#constants) this.#options.host.retire(this.#constants);
+		this.#constants = null;
+	}
+}
