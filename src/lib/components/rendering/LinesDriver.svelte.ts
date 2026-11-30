@@ -9,7 +9,7 @@ import { UNIFORM_BYTES } from './uniform-sizes';
 import { RendererHost } from './RendererHost.svelte';
 import type { BaseGPURenderer, RendererCommit } from './BaseGPURenderer.svelte';
 import { MarkColumns, type ColumnName, type CommitRows } from './MarkColumns';
-import { pathStoreScales } from './path-store';
+import { ONE_SERIES, pathStoreScales, runPoints, runSeriesIds } from './path-store';
 import { untrack } from 'svelte';
 import type { GPUCoordinator } from '$lib/gpu';
 import { getCurveWGSL, getCurveResolution } from '$lib/gpu/CurveShaderLib';
@@ -610,13 +610,7 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 	/** Whether the result before this one was runs: a grid after it has no map to say it moved. */
 	let saidRuns = false;
 	const aggregated = (source: RebinSource) => source.aggregated?.() ?? false;
-	/** The ids runs of `series` series may have, the NULL series first: kept between commits. */
-	const ONE_SERIES: readonly number[] = [0];
-	let runIds: readonly number[] = [];
-	const runSeriesIds = (series: number): readonly number[] => {
-		if (runIds.length !== series + 1) runIds = Array.from({ length: series + 1 }, (_, k) => k - 1);
-		return runIds;
-	};
+	const seriesIdsOf = runSeriesIds();
 	const lands = landingTracker();
 	$effect(() => {
 		if (!renderer?.resourcesCreated) return;
@@ -750,19 +744,21 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 			const m4 = decimator;
 			const series = !seriesData ? 0 : m4 ? m4.series : seriesCount;
 			if ((!seriesData || series > 0) && (!m4 || alongX)) {
-				const seriesIds = seriesData ? runSeriesIds(series) : ONE_SERIES;
+				const seriesIds = seriesData ? seriesIdsOf(series) : ONE_SERIES;
+				// Only AGGREGATES are a shape that moved: a count a bin, a mean
+				// a date, other values under a filter or other bins. The data's
+				// own rows stay where they are, a filter changing which of
+				// them there are: nothing travels, as ever.
+				const moved = rebinSource ? untrack(() => aggregated(rebinSource)) : false;
 				said = {
 					count: rawCount,
 					layout: rowLayout,
 					seriesIds,
-					// Only AGGREGATES are a shape that moved: a count a bin, a mean
-					// a date, other values under a filter or other bins. The data's
-					// own rows stay where they are, a filter changing which of
-					// them there are: nothing travels, as ever.
-					rowsMoved: rebinSource ? untrack(() => aggregated(rebinSource)) : false,
+					rowsMoved: moved,
 					lands: landing,
-					// The row count bounds a series' rows; a decimator knows better.
-					points: m4 ? () => m4.pointsFor(rawCount) : () => rawCount,
+					// What a decimator says a series has; else the longest series,
+					// read from aggregated rows only and only when one travels.
+					points: m4 ? () => m4.pointsFor(rawCount) : runPoints(seriesData, rawCount, moved),
 					drawn: m4
 						? () => {
 								const out = m4.outputFor(rawCount);

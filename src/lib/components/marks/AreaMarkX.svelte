@@ -475,6 +475,9 @@
 		},
 		get stacked() {
 			return hasStackTransform;
+		},
+		get seriesCount() {
+			return markSeries.selectField ? (markSeries.scaleState?.domain?.length ?? 0) : 0;
 		}
 	};
 
