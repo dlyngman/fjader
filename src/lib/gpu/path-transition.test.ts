@@ -829,6 +829,229 @@ describe('merge', () => {
 	});
 });
 
+describe('merge, a stack’s seam', () => {
+	const STACK: MergeVariant = { dimKind: 'linear', valueKind: 'linear', area: true, seam: true };
+	type Band = [number, number, number][] | null;
+	/** The bands of a stack as slots: each (dim, top, bottom), or null for one the side has not. */
+	function bands(slots: Band[], stride: number): Float32Array {
+		const out = new Float32Array(slots.length * stride * VERTEX_FLOATS).fill(NaN);
+		slots.forEach((band, s) => out.set(polyline(band ?? [], stride), s * stride * VERTEX_FLOATS));
+		return out;
+	}
+	/** Merge a stack and list slot `k`'s samples: where each edge starts and lands, and along the dim. */
+	function stack(
+		old: Band[],
+		next: Band[],
+		k: number,
+		over: { variant?: MergeVariant; seriesSlots?: number; scales?: object } = {}
+	) {
+		const stride = 8;
+		const m = mergeReference(
+			over.variant ?? STACK,
+			bands(old, stride),
+			bands(next, stride),
+			{ stride, slots: old.length, seriesSlots: over.seriesSlots },
+			{ ...NO_C, ...over.scales }
+		);
+		const out: {
+			dim: number;
+			from: [number, number];
+			to: [number, number];
+			x: [number, number];
+		}[] = [];
+		for (let w = k * stride * 2; w < (k + 1) * stride * 2 && !Number.isNaN(m.dim[w]); w++) {
+			out.push({
+				dim: m.dim[w],
+				from: [m.fromA[w], m.fromB![w]],
+				to: [m.toA[w], m.toB![w]],
+				x: [m.fromDim[w], m.toDim[w]]
+			});
+		}
+		return out;
+	}
+	// Two bands at rest, [0, 4] and [4, 9] at dim 0, [0, 6] and [6, 8] at dim 10.
+	const lower: Band = [
+		[0, 4, 0],
+		[10, 6, 0]
+	];
+	const upper: Band = [
+		[0, 9, 4],
+		[10, 8, 6]
+	];
+
+	it('opens a band that enters between two from the top of the one below, both edges', () => {
+		const entering: Band = [
+			[0, 7, 5],
+			[10, 9, 7]
+		];
+		const s = stack([lower, null, upper], [lower, entering, upper], 1);
+		expect(s.map((p) => p.from)).toEqual([
+			[4, 4],
+			[6, 6]
+		]);
+		expect(s.map((p) => p.to)).toEqual([
+			[7, 5],
+			[9, 7]
+		]);
+		// The top of what is below is the bottom of what is above: the stack is whole without it.
+		expect(s.map((p) => p.from[0])).toEqual(upper!.map((v) => v[2]));
+	});
+
+	it('closes a band that leaves onto the new side’s seam', () => {
+		const leaving: Band = [
+			[0, 7, 5],
+			[10, 9, 7]
+		];
+		const s = stack([lower, leaving, upper], [lower, null, upper], 1);
+		expect(s.map((p) => p.from)).toEqual([
+			[7, 5],
+			[9, 7]
+		]);
+		expect(s.map((p) => p.to)).toEqual([
+			[4, 4],
+			[6, 6]
+		]);
+	});
+
+	it('takes the bottom of the band above when none is below: a centred stack’s base is not zero', () => {
+		// The stack before, centred: one band, [-3, 3] and [-2, 2].
+		const only: Band = [
+			[0, 3, -3],
+			[10, 2, -2]
+		];
+		const entering: Band = [
+			[0, -1, -5],
+			[10, 0, -4]
+		];
+		const s = stack([null, only], [entering, only], 0);
+		expect(s.map((p) => p.from)).toEqual([
+			[-3, -3],
+			[-2, -2]
+		]);
+	});
+
+	it('puts several absent bands in a row on the same seam', () => {
+		const a: Band = [[0, 6, 4]];
+		const b: Band = [[0, 8, 6]];
+		const old = [lower, null, null, upper];
+		const next = [lower, a, b, upper];
+		expect(stack(old, next, 1)[0].from).toEqual([4, 4]);
+		expect(stack(old, next, 2)[0].from).toEqual([4, 4]);
+	});
+
+	it('keeps a band in place when its side has no band at all', () => {
+		const first: Band = [
+			[0, 3, 0],
+			[10, 5, 0]
+		];
+		const s = stack([null, null], [null, first], 1);
+		expect(s.map((p) => p.from)).toEqual(s.map((p) => p.to));
+	});
+
+	it('looks for the seam in the band’s own facet only', () => {
+		// Two series slots a facet. Facet 1's lower band enters; facet 0's upper
+		// band is the slot before it and is not its neighbour.
+		const entering: Band = [[0, 2, 0]];
+		const above: Band = [[0, 30, 20]];
+		const s = stack([lower, upper, null, above], [lower, upper, entering, above], 2, {
+			seriesSlots: 2
+		});
+		expect(s[0].from).toEqual([20, 20]);
+		// And with nothing else in its facet: in place.
+		const alone = stack([lower, upper, null, null], [lower, upper, entering, null], 2, {
+			seriesSlots: 2
+		});
+		expect(alone[0].from).toEqual([2, 0]);
+	});
+
+	it('reads the neighbour between its vertices where the dims differ (runs)', () => {
+		const entering: Band = [
+			[5, 9, 7],
+			[10, 9, 7]
+		];
+		const s = stack([lower, null], [lower, entering], 1);
+		// The lower band's top at 5, between 4 and 6.
+		expect(s.map((p) => p.from)).toEqual([
+			[5, 5],
+			[6, 6]
+		]);
+	});
+
+	it('folds a stretch past the neighbour’s extent onto the neighbour’s end, its dim too', () => {
+		// The new side reaches 20; the old side's neighbour ends at 10.
+		const entering: Band = [
+			[0, 7, 5],
+			[10, 9, 7],
+			[20, 9, 7]
+		];
+		const s = stack([lower, null], [lower, entering], 1);
+		expect(s.map((p) => p.from)).toEqual([
+			[4, 4],
+			[6, 6],
+			[6, 6]
+		]);
+		// Where it starts along the dim is where the neighbour's own stretch starts.
+		expect(s.map((p) => p.x)).toEqual([
+			[0, 0],
+			[10, 10],
+			[10, 20]
+		]);
+	});
+
+	it('treats a gap of the neighbour’s as any gap: the band is in place there', () => {
+		// The band below has no value at 10 (a share of an empty total).
+		const gappy: Band = [
+			[0, 4, 0],
+			[10, NaN, NaN],
+			[20, 6, 0]
+		];
+		const entering: Band = [
+			[0, 7, 5],
+			[10, 9, 7],
+			[20, 9, 7]
+		];
+		const s = stack([gappy, null], [gappy, entering], 1);
+		expect(s.map((p) => p.from)).toEqual([
+			[4, 4],
+			[9, 7],
+			[6, 6]
+		]);
+	});
+
+	it('pairs a step’s two vertices at one dim with the neighbour’s two, left with left', () => {
+		const stepped: Band = [
+			[0, 4, 0],
+			[10, 4, 0],
+			[10, 6, 0],
+			[20, 6, 0]
+		];
+		const entering: Band = [
+			[0, 5, 4],
+			[10, 5, 4],
+			[10, 8, 6],
+			[20, 8, 6]
+		];
+		const s = stack([stepped, null], [stepped, entering], 1);
+		expect(s.map((p) => p.from[0])).toEqual([4, 4, 6, 6]);
+	});
+
+	it('is in the missing side’s own units: nothing is carried across a change of the value axis', () => {
+		const entering: Band = [[0, 70, 50]];
+		const s = stack([lower, null], [lower, entering], 1, {
+			scales: { oldValue: [0, 1 / 10], newValue: [0, 1 / 100] }
+		});
+		expect(s[0].from).toEqual([4, 4]);
+	});
+
+	it('is off unless asked for, and for a line: an absent slot keeps its place', () => {
+		const entering: Band = [[0, 7, 5]];
+		const off = stack([lower, null], [lower, entering], 1, {
+			variant: { dimKind: 'linear', valueKind: 'linear', area: true }
+		});
+		expect(off[0].from).toEqual([7, 5]);
+	});
+});
+
 describe('extract, then merge', () => {
 	it('a stretch leaving past a side that ends in empty bins is one piece with it to the landing', () => {
 		// The old path reaches 20; the new one's last bin is empty.
@@ -1122,6 +1345,11 @@ describe.skipIf(!naga)('the kernels’ WGSL (naga)', () => {
 							`merge-${dimKind}-${valueKind}-${area}-${part}`,
 							mergeShader({ dimKind, valueKind, area }, part)
 						);
+						if (!area) continue;
+						validate(
+							`merge-${dimKind}-${valueKind}-seam-${part}`,
+							mergeShader({ dimKind, valueKind, area, seam: true }, part)
+						);
 					}
 				}
 			}
@@ -1171,6 +1399,9 @@ describe.skipIf(!naga)('the kernels’ WGSL (naga)', () => {
 		const area = { dimKind: 'linear' as const, valueKind: 'linear' as const, area: true };
 		expect(storage(mergeShader(area, 'dims'))).toBe(5);
 		expect(storage(mergeShader(area, 'values'))).toBe(6);
+		// A seam reads the neighbour's vertices from the two buffers already bound.
+		expect(storage(mergeShader({ ...area, seam: true }, 'dims'))).toBe(5);
+		expect(storage(mergeShader({ ...area, seam: true }, 'values'))).toBe(6);
 		// A grid's facet is in its row arithmetic: the column is not bound at all.
 		const grid = extractShader({
 			curve: 'monotone-x',

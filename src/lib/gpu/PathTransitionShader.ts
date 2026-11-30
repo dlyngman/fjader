@@ -780,6 +780,14 @@ export interface MergeVariant {
 	dimKind: FoldScaleKind;
 	valueKind: FoldScaleKind;
 	area: boolean;
+	/**
+	 * The slots of a facet are a STACK, in slot order: each band's bottom is
+	 * the top of the one below. A band one side has no vertex of then has
+	 * both its edges on that side's SEAM: the edge where it would sit with no
+	 * thickness (see `seamShader`). Areas only. Off, such a slot keeps its
+	 * place on screen.
+	 */
+	seam?: boolean;
 }
 
 export const MERGE_BINDINGS = {
@@ -807,7 +815,77 @@ export const MERGE_BINDINGS = {
 export type MergePart = 'dims' | 'values';
 
 /** Bytes of merge's params uniform. */
-export const MERGE_PARAMS_BYTES = 32;
+export const MERGE_PARAMS_BYTES = 48;
+
+/**
+ * The seam's two functions for one side, `old` or `new` (WGSL takes no
+ * storage array as an argument, so each side has its own).
+ *
+ * THE SEAM of a band a side has no vertex of: on that side the stack is whole
+ * without it, so the top of what is below it IS the bottom of what is above,
+ * and that edge is where a band of no thickness sits, in that side's own
+ * units and under every offset (a running sum, a share of the total, a
+ * stack centred on zero). So:
+ *  1. the TOP edge of the nearest slot below, in its facet, that the side has;
+ *  2. else the BOTTOM edge of the nearest slot above that it has (the stack's
+ *     base, which is not zero for a centred stack);
+ *  3. else none, and the band keeps its place on screen.
+ * Not the band's own bottom on the other side: that is where its neighbour
+ * WILL be, and at the first frame the neighbour is not there yet.
+ *
+ * `seamAt` is that edge at a dim, with a cursor the walk keeps: the dims
+ * asked for ascend. A vertex AT the dim is taken once and passed, so of two
+ * at one dim (a step's vertical) the left meets the left. Past the
+ * neighbour's ends it is the end, its dim too (`between`): a band entering
+ * beside a neighbour whose stretch is folded onto its end is folded with it.
+ * A gap of the neighbour's is a gap here, and is then treated as any gap.
+ */
+function seamShader(side: 'old' | 'new'): string {
+	const S = side === 'old' ? 'Old' : 'New';
+	const V = `${side}Vertices`;
+	return /* wgsl */ `
+/** The seam slot of \`slot\` on this side and which of its edges (1: top, 0: bottom), or NO_SEAM. */
+fn seam${S}(slot: u32) -> vec2<u32> {
+  let first = (slot / params.seriesSlots) * params.seriesSlots;
+  var below = slot;
+  loop {
+    if (below == first) { break; }
+    below--;
+    if (!isNaN(${V}[below * params.stride].x)) { return vec2<u32>(below, 1u); }
+  }
+  for (var above = slot + 1u; above < first + params.seriesSlots; above++) {
+    if (!isNaN(${V}[above * params.stride].x)) { return vec2<u32>(above, 0u); }
+  }
+  return vec2<u32>(NO_SEAM, 0u);
+}
+
+fn seam${S}At(seam: vec2<u32>, count: u32, cursor: ptr<function, u32>, u: f32) -> At {
+  let start = seam.x * params.stride;
+  var k = *cursor;
+  loop {
+    if (k >= count || !(${V}[start + k].x < u)) { break; }
+    k++;
+  }
+  var at: At;
+  if (k < count && ${V}[start + k].x == u) {
+    at = vertexAt(${V}[start + k]);
+    k++;
+  } else {
+    var before = ${V}[start];
+    var after = ${V}[start];
+    if (k > 0u) { before = ${V}[start + k - 1u]; }
+    if (k < count) { after = ${V}[start + k]; } else { after = before; }
+    at = between(before, after, k, count, u);
+  }
+  *cursor = k;
+  // Both edges on the neighbour's one.
+  let edge = select(at.b, at.a, seam.y == 1u);
+  at.a = edge;
+  at.b = edge;
+  return at;
+}
+`;
+}
 
 /** Merge's columns: `2 · stride` samples a slot, in data units. */
 export interface MergedSamples {
@@ -845,6 +923,7 @@ export function mergeShader(v: MergeVariant, part: MergePart): string {
 	const B = MERGE_BINDINGS;
 	const delinDim = delinearizeExpr(v.dimKind, 'u', 'params.dimC');
 	const delinValue = delinearizeExpr(v.valueKind, 'lin', 'params.valueC');
+	const seam = v.area && (v.seam ?? false);
 	return /* wgsl */ `
 ${NAN_WGSL}
 
@@ -858,6 +937,11 @@ struct Params {
   // starts and one over its length, linearized (a ScaleParam's p1 and p3).
   oldValue: vec2<f32>,
   newValue: vec2<f32>,
+  // The series slots of a facet: a seam is looked for among them only.
+  seriesSlots: u32,
+  _pad0: u32,
+  _pad1: u32,
+  _pad2: u32,
 };
 
 @group(0) @binding(${B.PARAMS}) var<uniform> params: Params;
@@ -881,6 +965,7 @@ ${
 const VALID: u32 = 0u;
 const GAP: u32 = 1u;
 const OUTSIDE: u32 = 2u;
+const NO_SEAM: u32 = 0xffffffffu;
 
 /** What a side has at a dim: its values there, where along the dim they are from, and whether it has any. */
 struct At {
@@ -978,6 +1063,7 @@ fn countNew(start: u32) -> u32 {
   return params.stride;
 }
 
+${seam ? seamShader('old') + seamShader('new') : ''}
 @compute @workgroup_size(1)
 fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   let slot = gid.x;
@@ -991,6 +1077,25 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   let end = w + params.stride * 2u;
   var i = 0u;
   var j = 0u;
+  ${
+		seam
+			? `// A band one side has no vertex of: that side's seam, if it has one.
+  var oldSeam = vec2<u32>(NO_SEAM, 0u);
+  var newSeam = vec2<u32>(NO_SEAM, 0u);
+  var oldSeamCount = 0u;
+  var newSeamCount = 0u;
+  var oldSeamCursor = 0u;
+  var newSeamCursor = 0u;
+  if (oldCount == 0u) {
+    oldSeam = seamOld(slot);
+    if (oldSeam.x != NO_SEAM) { oldSeamCount = countOld(oldSeam.x * params.stride); }
+  }
+  if (newCount == 0u) {
+    newSeam = seamNew(slot);
+    if (newSeam.x != NO_SEAM) { newSeamCount = countNew(newSeam.x * params.stride); }
+  }`
+			: ''
+	}
 
   loop {
     if (i >= oldCount && j >= newCount) { break; }
@@ -1045,6 +1150,18 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
       j++;
     }
 
+    ${
+			seam
+				? `// A band of a stack that this side has not: on its seam, both edges.
+    if (head.status == OUTSIDE && oldSeam.x != NO_SEAM) {
+      head = seamOldAt(oldSeam, oldSeamCount, &oldSeamCursor, u);
+    }
+    if (tail.status == OUTSIDE && newSeam.x != NO_SEAM) {
+      tail = seamNewAt(newSeam, newSeamCount, &newSeamCursor, u);
+    }
+`
+				: ''
+		}
     // Where one side has NO value for a sample (a slot it lacks, a gap of
     // its own), the sample starts (or ends) where it is ON SCREEN: a series
     // entering starts in place, a gap closing appears where it will be, a
@@ -1117,10 +1234,16 @@ export function mergeReference(
 	variant: MergeVariant,
 	oldVertices: Float32Array,
 	newVertices: Float32Array,
-	shape: Pick<TransitionShape, 'stride'> & { slots: number },
+	shape: Pick<TransitionShape, 'stride'> & {
+		slots: number;
+		/** The series slots of a facet, for a seam; left out, one facet. */
+		seriesSlots?: number;
+	},
 	scales: MergeScales
 ): MergedSamples {
 	const { stride, slots } = shape;
+	const seriesSlots = shape.seriesSlots ?? slots;
+	const seam = variant.area && (variant.seam ?? false);
 	const total = slots * stride * 2;
 	const out: MergedSamples = {
 		dim: new Float32Array(total),
@@ -1168,6 +1291,41 @@ export function mergeReference(
 		for (let n = 0; n < stride; n++) if (Number.isNaN(side[(start + n) * VERTEX_FLOATS])) return n;
 		return stride;
 	};
+	// The seam of `slot` on `side`: its slot and whether its top edge (see `seamShader`).
+	const has = (side: Float32Array, slot: number) =>
+		!Number.isNaN(side[slot * stride * VERTEX_FLOATS]);
+	const seamOf = (side: Float32Array, slot: number): { slot: number; top: boolean } | null => {
+		const first = Math.floor(slot / seriesSlots) * seriesSlots;
+		for (let below = slot - 1; below >= first; below--) {
+			if (has(side, below)) return { slot: below, top: true };
+		}
+		for (let above = slot + 1; above < first + seriesSlots; above++) {
+			if (has(side, above)) return { slot: above, top: false };
+		}
+		return null;
+	};
+	/** A side's seam at ascending dims: `at(u)` keeps the cursor. */
+	const seamWalk = (side: Float32Array, slot: number) => {
+		const found = seamOf(side, slot);
+		if (!found) return null;
+		const start = found.slot * stride;
+		const n = count(side, start);
+		let k = 0;
+		return (u: number): At => {
+			while (k < n && side[(start + k) * VERTEX_FLOATS] < u) k++;
+			let at: At;
+			if (k < n && side[(start + k) * VERTEX_FLOATS] === u) {
+				at = vertexAt(read(side, start + k));
+				k++;
+			} else {
+				const before = read(side, start + (k > 0 ? k - 1 : 0));
+				const after = k < n ? read(side, start + k) : before;
+				at = between(before, after, k, n, u);
+			}
+			const edge = found.top ? at.a : at.b;
+			return { ...at, a: edge, b: edge };
+		};
+	};
 	const valueOut = (lin: number) =>
 		Number.isNaN(lin) ? NaN : delinearize(variant.valueKind, lin, scales.valueC);
 	// The same place on screen under the other side's domain: see the kernel.
@@ -1187,6 +1345,8 @@ export function mergeReference(
 		const end = w + stride * 2;
 		let i = 0;
 		let j = 0;
+		const oldSeam = seam && oldCount === 0 ? seamWalk(oldVertices, slot) : null;
+		const newSeam = seam && newCount === 0 ? seamWalk(newVertices, slot) : null;
 		while (i < oldCount || j < newCount) {
 			let u: number;
 			let from: At;
@@ -1228,6 +1388,8 @@ export function mergeReference(
 				colour = n.w;
 				j++;
 			}
+			if (from.status === OUTSIDE && oldSeam) from = oldSeam(u);
+			if (to.status === OUTSIDE && newSeam) to = newSeam(u);
 			if (to.status === VALID && from.status !== VALID) {
 				from = { ...from, a: underOld(to.a), b: underOld(to.b) };
 			} else if (to.status === OUTSIDE) {
