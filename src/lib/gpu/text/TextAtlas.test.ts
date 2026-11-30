@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { TextAtlas, type AtlasSurface, type TextStyle } from './TextAtlas.svelte';
+import { TextAtlas, WARM_FLOOR, type AtlasSurface, type TextStyle } from './TextAtlas.svelte';
 import type { GPUCoordinator } from '$lib/gpu/GPUCoordinator.svelte';
 import { ATLAS_MAX_ENTRIES } from './atlas-bindings';
 
@@ -65,29 +65,48 @@ describe('TextAtlas slots', () => {
 		expect(atlas.acquire('old', style)).not.toBe(a);
 	});
 
-	it('empties and hides what is still released at the next publish, and keeps its span', async () => {
+	it('keeps a released string as it is through a publish: found again, and no span hidden', async () => {
 		const atlas = new TextAtlas();
 		const a = atlas.acquire('a', style);
 		const b = atlas.acquire('b', style);
 		await tick();
 		atlas.release(a);
 		atlas.release(b);
-		// A publish, for a string that takes one of the two slots.
+		// A publish, for a string that takes the older of the two slots.
 		const c = atlas.acquire('c', style);
 		await tick();
+		expect(c).toBe(a);
 		expect(atlas.items).toHaveLength(2);
-		const other = c === a ? b : a;
-		expect(atlas.items[c]).toMatchObject({ text: 'c', free: false });
-		expect(atlas.items[other]).toMatchObject({ slot: other, text: '', free: true });
-		// The same item while the slot stays empty: the keyed list sees no change.
-		const cold = atlas.items[other];
-		const more = [0, 1, 2].map((i) => atlas.acquire(`more-${i}`, bold));
+		expect(atlas.items.some((item) => item.free)).toBe(false);
+		// The other is still there, by its key.
+		expect(atlas.acquire('b', style)).toBe(b);
+	});
+
+	it('empties and hides the oldest released strings only when they outnumber what is in use', async () => {
+		const atlas = new TextAtlas();
+		const many = Array.from({ length: WARM_FLOOR + 10 }, (_, i) =>
+			atlas.acquire(`old-${i}`, style)
+		);
+		const kept = atlas.acquire('kept', bold);
 		await tick();
-		const stillCold = atlas.items.filter((item) => item.free);
-		// One of the new strings took the empty slot; had none, it would be the same object.
-		expect(more).toContain(other);
-		expect(stillCold).toEqual([]);
-		expect(cold.free).toBe(true);
+		for (const slot of many) atlas.release(slot);
+		// One string in use and a new one: room for WARM_FLOOR released ones.
+		const fresh = atlas.acquire('fresh', bold);
+		await tick();
+		expect(fresh).toBe(many[0]);
+		const cold = atlas.items.filter((item) => item.free).map((item) => item.slot);
+		// 41 were released and still are; 32 stay: the nine oldest went.
+		expect(cold).toEqual(many.slice(1, 10));
+		expect(atlas.items[kept]).toMatchObject({ text: 'kept', free: false });
+		// A span emptied is kept, as the same item, for the string that takes it.
+		expect(atlas.items[many[1]]).toMatchObject({ text: '', css: '', free: true });
+		const untouched = atlas.items[many[2]];
+		atlas.release(atlas.acquire('again', bold));
+		await tick();
+		// 'again' took the oldest free slot: the first emptied one. The next
+		// one's item is the same object: the keyed list sees no change there.
+		expect(atlas.items[many[1]]).toMatchObject({ text: 'again', free: false });
+		expect(atlas.items[many[2]]).toBe(untouched);
 	});
 
 	it('makes spans only while more slots are in use at once than ever before', async () => {
@@ -288,26 +307,25 @@ describe('TextAtlas surfaces (one per canvas: a facet grid paints one per cell)'
 		expect(atlas.isRasterized(slot)).toBe(true);
 	});
 
-	it('a released string that nothing took is cleared at the next publish, in every canvas', async () => {
+	it('a released string emptied for room is cleared in every canvas, in that publish', async () => {
 		const { device, coordinator, writes } = fakeGpu();
 		const atlas = new TextAtlas();
-		const gone = atlas.acquire('gone', style);
-		const kept = atlas.acquire('kept', style);
+		const many = Array.from({ length: WARM_FLOOR + 3 }, (_, i) => atlas.acquire(`o${i}`, style));
 		const a = atlas.attach(device, coordinator, 'cell-a');
-		paintWith(atlas, a, [
-			[gone, 'gone'],
-			[kept, 'kept']
-		]);
-		atlas.release(gone);
+		paintWith(
+			atlas,
+			a,
+			many.map((slot, i) => [slot, `o${i}`])
+		);
+		for (const slot of many) atlas.release(slot);
 		const before = writes.length;
-		// A third string: more slots are free than it needs, so one stays released.
-		atlas.release(kept);
 		const next = atlas.acquire('next', style);
 		await new Promise<void>((r) => queueMicrotask(r));
-		const other = next === gone ? kept : gone;
-		// One row zeroed for the slot taken, one for the slot made cold.
-		expect(writes.length - before).toBe(2);
-		expect(atlas.isRasterized(other)).toBe(false);
+		// One row zeroed for the slot taken; 34 stay released, 32 may: two more.
+		expect(next).toBe(many[0]);
+		expect(writes.length - before).toBe(3);
+		expect(atlas.isRasterized(many[1])).toBe(false);
+		expect(atlas.isRasterized(many[3])).toBe(true);
 	});
 
 	it('a canvas detaching keeps a newer canvas with the same chart id bound', () => {
