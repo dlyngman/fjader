@@ -288,6 +288,13 @@ export class BaseGPURenderer {
 	/** The decision's forward map, for this version's first morphed write. */
 	#pendingRemap: Uint32Array | null = null;
 	/**
+	 * The version's rows are a path's that MOVED (`RebinDecision`'s `moved`):
+	 * its first morphed write lands every row. Its store has usually said so
+	 * already (a resampled commit goes through `#writeThrough`); this is for a
+	 * write that reaches the renderer plain.
+	 */
+	#landMoved = false;
+	/**
 	 * What each static slot last uploaded, by reference (the result's own
 	 * arrays): the layout on the GPU, which a cut copies into its pieces.
 	 */
@@ -1033,6 +1040,8 @@ export class BaseGPURenderer {
 		if (this.#hold) this.#releaseHold();
 		this.#take(false);
 		this.#pendingRemap = null;
+		// The commit says how its rows land.
+		this.#landMoved = false;
 		this.#commit();
 	}
 
@@ -1204,6 +1213,11 @@ export class BaseGPURenderer {
 		// the first morphed write of the version takes it, later ones are aligned.
 		const remap = this.#pendingRemap;
 		this.#pendingRemap = null;
+		// A path's moved rows: the version's first morphed write lands them all.
+		if (this.#landMoved) {
+			this.#landMoved = false;
+			land = 'all';
+		}
 
 		if (!MorphedChannels.supported) {
 			if (!warnedMorphUnsupported) {
@@ -1667,6 +1681,7 @@ export class BaseGPURenderer {
 		this.#morphOnGpu = null;
 		this.#rebinVersion = -1;
 		this.#pendingRemap = null;
+		this.#landMoved = false;
 	}
 
 	/**
@@ -1686,14 +1701,20 @@ export class BaseGPURenderer {
 		const version = untrack(this.#readVersion);
 		if (version === this.#rebinVersion) return;
 		this.#rebinVersion = version;
-		// Intervals hold with their edge bindings (a cut writes them); points hold
-		// without: they need no cut, and a held point moves onto the new path.
-		const canHold =
-			(binning.geometry === 'point' || binning.edges !== null) &&
-			this.#morphed !== null &&
-			MorphedChannels.supported;
+		// Intervals hold, with their edge bindings (a cut writes them). A path
+		// does not: its store resamples the shape drawn.
+		const canHold = binning.edges !== null && this.#morphed !== null && MorphedChannels.supported;
 		const decision = this.#take(canHold);
 		this.#noteRebin(decision);
+		if (decision?.kind === 'moved') {
+			// A path's rows on other bins, with no map: they land. A fold would
+			// take each value to the one now at its index.
+			if (this.#hold) this.#releaseHold();
+			this.#pendingRemap = null;
+			this.#landMoved = true;
+			this.#commit();
+			return;
+		}
 		if (decision?.kind === 'cut') {
 			this.#startCut(decision.cut, binning.edges!);
 			this.#commit();
@@ -1895,7 +1916,9 @@ export class BaseGPURenderer {
 				? `hold${again}`
 				: decision.kind === 'cut'
 					? `cut${again}`
-					: `forward: ${decision.why}${this.#hold ? ' (ends hold)' : ''}`;
+					: decision.kind === 'moved'
+						? 'moved: lands'
+						: `forward: ${decision.why}${this.#hold ? ' (ends hold)' : ''}`;
 		noteTransition('rebin', false, () => this.#chartsToRedraw(), this.#rendererId, detail);
 	}
 
