@@ -48,6 +48,7 @@
 	import { bin } from '$lib/sql/bin';
 	import { topN, stackY } from '$lib/transforms';
 	import { attachQueryLog } from '$lib/query-engine/debug/query-log';
+	import { captureCases, saveCaptures } from '../capture-net.js';
 
 	const { queryEngine, gpuCoordinator } = initFjader();
 	const CAPTURE = page.url.searchParams.get('capture') === '1';
@@ -302,69 +303,11 @@
 	const fgOf = (el) => el.querySelector('svg.svg-foreground');
 	const rectOf = (el) => el.querySelector('rect.interaction-target').getBoundingClientRect();
 
-	function hashPixels(pixels) {
-		const words = new Uint32Array(pixels.buffer, pixels.byteOffset, pixels.byteLength >> 2);
-		let hash = words.length;
-		for (let i = 0; i < words.length; i++) hash = (Math.imul(hash, 31) + words[i]) | 0;
-		return hash >>> 0;
-	}
-
-	/** Gzipped, as base64: the pixels exactly, where a PNG through a 2D canvas would premultiply. */
-	async function packed(bytes) {
-		const stream = new Blob([bytes]).stream().pipeThrough(new CompressionStream('gzip'));
-		const zipped = new Uint8Array(await new Response(stream).arrayBuffer());
-		let text = '';
-		for (let i = 0; i < zipped.length; i += 0x8000) {
-			text += String.fromCharCode.apply(null, zipped.subarray(i, i + 0x8000));
-		}
-		return btoa(text);
-	}
-
-	/**
-	 * One case's canvases, once two readbacks in a row are the same pixels: a
-	 * case scrolled into view may still be querying or travelling. `settled`
-	 * false means ten tries never agreed.
-	 */
-	async function captureCase(el) {
-		// A chart off screen neither queries nor draws.
-		el.scrollIntoView({ block: 'center' });
-		await sleep(700);
-		let last = null;
-		let settled = false;
-		for (let attempt = 0; attempt < 10 && !settled; attempt++) {
-			const map = await gpuCoordinator.captureCharts();
-			const shots = [...el.querySelectorAll('canvas')].map((c) => map.get(c) ?? null);
-			const hashes = shots.map((shot) => (shot ? hashPixels(shot.pixels) : null));
-			settled =
-				last !== null &&
-				hashes.length === last.hashes.length &&
-				hashes.every((h, i) => h !== null && h === last.hashes[i]);
-			last = { shots, hashes };
-			if (!settled) await sleep(400);
-		}
-		return last.shots.map((shot, index) => ({ shot, index, hash: last.hashes[index], settled }));
-	}
-
 	async function captureState(state, out) {
 		capturing = state;
 		// Queries for the new state, and the travel to it.
 		await sleep(1500);
-		for (const el of caseEls()) {
-			const title = el.querySelector('h3')?.textContent ?? '';
-			for (const { shot, index, hash, settled } of await captureCase(el)) {
-				out.push({
-					state,
-					case: title,
-					index,
-					settled,
-					hash,
-					drew: shot?.drew ?? false,
-					width: shot?.width ?? 0,
-					height: shot?.height ?? 0,
-					pixels: shot ? await packed(shot.pixels) : null
-				});
-			}
-		}
+		await captureCases(gpuCoordinator, state, caseEls(), out);
 		window.scrollTo(0, 0);
 		await sleep(300);
 	}
@@ -486,24 +429,7 @@
 				for (const prefix of ['1.', '11.', '12.']) await zoomIn(titled(prefix), centre);
 				await captureState('zoomed', out);
 			});
-			const blob = new Blob(
-				[
-					JSON.stringify({
-						page: 'path-grid',
-						format: navigator.gpu.getPreferredCanvasFormat(),
-						viewport: { w: innerWidth, h: innerHeight, dpr: devicePixelRatio },
-						userAgent: navigator.userAgent,
-						captures: out
-					})
-				],
-				{ type: 'application/json' }
-			);
-			const a = document.createElement('a');
-			a.href = URL.createObjectURL(blob);
-			a.download = 'captures-pathgrid.json';
-			a.click();
-			URL.revokeObjectURL(a.href);
-			done = a.download;
+			done = saveCaptures('path-grid', 'captures-pathgrid.json', out);
 		} finally {
 			document.body.style.pointerEvents = pointerEvents;
 			capturing = '';

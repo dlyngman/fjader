@@ -100,6 +100,11 @@ browser test in CI; this is the net under a change that should not alter what an
 uv run scripts/measure/captures.py main=captures-a.json branch=captures-b.json --out /tmp/diffs
 ```
 
+`/test/dots-grid?capture=1` is the same net for dots (raw rows and aggregates, colour by category
+and by measure, a radius by a column, a band axis, facets; load, a brush, a toggle), saved as
+`captures-dotsgrid.json`. A page adds one with `src/routes/test/capture-net.js`: it drives its own
+states and calls `captureCases` in each.
+
 - **Two runs of one build first.** A capture that differs between them is not stable and says
   nothing about a change; `captures.py` lists captures that never came to rest.
 - **Same window size and display** for runs you compare: a different width is a different chart.
