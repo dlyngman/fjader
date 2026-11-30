@@ -922,6 +922,134 @@ function binPlan(
 }
 
 /**
+ * Most rows `dense()` will produce when it pads a stack's band from the
+ * band's own values (`stackBandPlan`). Its own limit, above DENSE_ROW_LIMIT:
+ * such a result is drawn as runs and morphs by resampling, so it is not
+ * bound by what a grid's row-for-row morph was measured for, and five years
+ * of days by ten series (18 250 rows) is an ordinary stacked area. Padding
+ * was measured at about 50 ms more than the sparse query at 50 000 rows.
+ * Tested IN the query: the rows are the data's distinct band values times
+ * its series, which nothing knows before it runs.
+ */
+export const STACK_BAND_ROW_LIMIT = 50_000;
+
+/** A stack's band padded from its own values: the band, the series, and whether cells are stacks of their own. */
+interface StackBandPlan {
+	band: string;
+	series: string;
+	faceted: boolean;
+}
+
+/**
+ * Whether a STACK's rows are padded from the band's own values, and how.
+ *
+ * A stack is a running sum over the rows a band value HAS. `dense()` gives a
+ * categorical band every series from its dim, and a binned band from its
+ * bins; a band grouped on as it is (a date, a number: `x="date"`,
+ * `y={sum(…)}`) is neither, so it was not padded at all, and a series with no
+ * row at a band value had no vertex there: its band ran straight from its
+ * last row to its next and did not sit on the bands under it.
+ *
+ * So, for a mark that stacks, and only then (an unstacked line has no
+ * observation where it has no row, and must not be given one at zero): the
+ * band values and the series the AGGREGATE has, crossed. Not the series'
+ * dim: a series a filter or a topN left out has no row at all and stays out.
+ *
+ * Null when it does not apply: no stack, the band or the series not group
+ * keys of this select, a band that IS categorical or binned (the other plans'
+ * business, refused or not), or another group key in the rows.
+ */
+function stackBandPlan(
+	aliases: string[],
+	config: MarkConfig | undefined,
+	stack: 'y' | 'x' | null
+): StackBandPlan | null {
+	if (!stack) return null;
+	const groupKeys = config?.groupKeys;
+	if (!groupKeys) return null;
+	const band = config?.[stack === 'y' ? 'x' : 'y'];
+	const series = config?.fill;
+	if (typeof band !== 'string' || typeof series !== 'string' || band === series) return null;
+	if (!aliases.includes(band) || !aliases.includes(series)) return null;
+	if (!groupKeys.includes(band) || !groupKeys.includes(series)) return null;
+	if (config?.identity?.[band]?.positional) return null;
+	const bins = config?.bins;
+	if (bins && aliases.some((alias) => bins[alias])) return null;
+	for (const key of groupKeys) {
+		if (key !== band && key !== series && key !== FACET_CHANNEL && aliases.includes(key))
+			return null;
+	}
+	return { band, series, faceted: aliases.includes(FACET_CHANNEL) };
+}
+
+/**
+ * `inner` with a row for every (band value, series) it has, within a facet:
+ * a missing one's measures 0, so the stack over them is whole.
+ *
+ * One statement, whichever way the limit goes: the padded rows when there
+ * are at most STACK_BAND_ROW_LIMIT of them, `inner`'s own rows otherwise.
+ * The aggregate is a materialized CTE, read by both branches and by the
+ * count, so it runs once. Keys are matched with IS NOT DISTINCT FROM: a NULL
+ * band or series is a value here, and `=` would drop its rows and pad it
+ * again beside them.
+ *
+ * Not ordered here: this plan publishes no alignment, so the rows keep the
+ * mark's own order (series, then band) and are read as runs.
+ */
+function padStackBand(
+	inner: SelectQuery,
+	aliases: string[],
+	plan: StackBandPlan,
+	identity: Record<string, ChannelIdentity> | null | undefined
+): SelectQuery {
+	const band = column(plan.band).toString();
+	const series = column(plan.series).toString();
+	const facet = plan.faceted ? column(FACET_CHANNEL).toString() : null;
+	const seriesDim = identity?.[plan.series]?.dim;
+	const select = aliases.map((alias) => {
+		const col = column(alias).toString();
+		if (alias === plan.band) return `d.${col}`;
+		if (alias === plan.series) return `k.${col}`;
+		if (alias === FACET_CHANNEL) return `d.${col}`;
+		if (alias === RANK_COLUMN) return `COALESCE(CAST(a.${col} AS REAL), 'NaN'::REAL) AS ${col}`;
+		// Other's member lists: NULL on a padded row, never 0 (a list).
+		if (alias.startsWith(OTHER_MEMBER_PREFIX)) return `a.${col}`;
+		// The series again under another channel (a stroke by the same field).
+		if (seriesDim && identity?.[alias]?.dim === seriesDim) return `k.${series} AS ${col}`;
+		// A category id from another field: no value over no rows, never 0.
+		if (identity?.[alias]) return `COALESCE(a.${col}, CAST(-1 AS REAL)) AS ${col}`;
+		// A measure: nothing there, so the band has no thickness there.
+		return `COALESCE(a.${col}, 0) AS ${col}`;
+	});
+	const keys = (table: string, key: string) =>
+		`(SELECT DISTINCT ${facet ? `${facet}, ` : ''}${key} FROM __dense_in) AS ${table}`;
+	const sameCell = facet ? `d.${facet} IS NOT DISTINCT FROM k.${facet}` : 'TRUE';
+	const on = [
+		`a.${band} IS NOT DISTINCT FROM d.${band}`,
+		`a.${series} IS NOT DISTINCT FROM k.${series}`,
+		...(facet ? [`a.${facet} IS NOT DISTINCT FROM d.${facet}`] : [])
+	].join(' AND ');
+	// A cell's rows are its band values times its series: summed over cells.
+	const rows = facet
+		? `(SELECT COALESCE(SUM(bx.n * bs.n), 0) FROM ` +
+			`(SELECT ${facet}, count(*) AS n FROM (SELECT DISTINCT ${facet}, ${band} FROM __dense_in) GROUP BY ${facet}) AS bx ` +
+			`JOIN (SELECT ${facet}, count(*) AS n FROM (SELECT DISTINCT ${facet}, ${series} FROM __dense_in) GROUP BY ${facet}) AS bs ` +
+			`ON bx.${facet} IS NOT DISTINCT FROM bs.${facet})`
+		: `((SELECT count(*) FROM (SELECT DISTINCT ${band} FROM __dense_in)) * ` +
+			`(SELECT count(*) FROM (SELECT DISTINCT ${series} FROM __dense_in)))`;
+	const fits = `${rows} <= ${STACK_BAND_ROW_LIMIT}`;
+	const all = aliases.map((alias) => column(alias).toString()).join(', ');
+	const body =
+		`WITH __dense_in AS MATERIALIZED (${inner}) ` +
+		`SELECT ${select.join(', ')} FROM ${keys('d', band)} JOIN ${keys('k', series)} ON ${sameCell} ` +
+		`LEFT JOIN __dense_in AS a ON ${on} WHERE ${fits} ` +
+		`UNION ALL SELECT ${all} FROM __dense_in WHERE NOT (${fits})`;
+	return Query.from(rawSql(`(${body}) AS __dense_out`)).select(
+		Object.fromEntries(aliases.map((alias) => [alias, column(alias)]))
+	) as SelectQuery;
+}
+
+/**
  * Return a row for every category, not only the ones that survived.
  *
  * Added automatically to any mark with a categorical axis, and the reason it is
@@ -939,9 +1067,16 @@ function binPlan(
  * With a series or a facet, "every category" means every COMBINATION of group
  * key values, since those are what the rows are. When it refuses and why is
  * `densePlan`.
+ *
+ * `stack`: the direction of the stack that follows (`withDenseCategories`
+ * says). A stack's band that is neither categorical nor binned is then
+ * padded from its own values (`stackBandPlan`): for the stack to be whole,
+ * not for rows to correspond, so that plan publishes no alignment and holds
+ * no preagg table's padding.
  */
-export function dense(options: { enabled?: boolean } = {}): SqlTransform {
+export function dense(options: { enabled?: boolean; stack?: 'y' | 'x' | null } = {}): SqlTransform {
 	const enabled = options.enabled !== false;
+	const stack = options.stack ?? null;
 	// Per transform instance, so per mark: a refusal is reported once, not once
 	// per query assembled. Both entry points below share it.
 	const reported = new Set<string>();
@@ -984,12 +1119,16 @@ export function dense(options: { enabled?: boolean } = {}): SqlTransform {
 				return finish(windowed, plan);
 			}
 			const plan = densePlan(aliases, config, enabled, reported);
-			return plan
-				? finish(
-						densify(query, aliases, plan, window, gaps, null, config?.rankedSeries ?? null),
-						plan
-					)
-				: query;
+			if (plan) {
+				return finish(
+					densify(query, aliases, plan, window, gaps, null, config?.rankedSeries ?? null),
+					plan
+				);
+			}
+			// Neither a categorical band nor a binned one. Before a stack, the
+			// band's own values: see stackBandPlan.
+			const own = enabled ? stackBandPlan(aliases, config, stack) : null;
+			return own ? padStackBand(query, aliases, own, config?.identity) : query;
 		},
 		/**
 		 * The rows apply() would add, as the padding of an empty result: the same
@@ -1037,8 +1176,10 @@ export function withDenseCategories(transforms: Transform[], enabled = true): Tr
 	if (transforms.some((t) => t.stage === 'js')) return transforms;
 
 	const stackAt = transforms.findIndex((t) => t.type === 'stack');
-	const d = dense();
-	if (stackAt === -1) return [...transforms, d];
+	if (stackAt === -1) return [...transforms, dense()];
+	// Which way the stack runs: its band is the other axis's channel.
+	const direction = transforms[stackAt].spec?.transform === 'stackX' ? 'x' : 'y';
+	const d = dense({ stack: direction });
 	return [...transforms.slice(0, stackAt), d, ...transforms.slice(stackAt)];
 }
 

@@ -1031,8 +1031,9 @@
 						one row a minute a carrier, only where there are flights, so the result is not padded
 						(runs). Brush above: the bands travel to the filtered counts, they do not snap. Keep
 						'short', then 'medium': the band that goes closes onto its neighbour's edge and the one
-						that comes opens from one. Bands of runs need not meet exactly where a carrier has no
-						flights at a minute: so at rest too.
+						that comes opens from one. Where a carrier has no flights at a minute its band has no
+						thickness and lies on the band under it: UA from 60 to 110, and here and there before
+						−5. No band bridges a stretch in a straight line with a gap under it.
 					</p>
 					<div class="panel">
 						<ChartContainer xLabel="delay" yLabel="count a minute">
