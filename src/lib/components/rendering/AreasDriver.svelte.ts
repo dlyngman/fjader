@@ -8,8 +8,8 @@ import { activityReads, connectedActivityWGSL } from './activity-reads';
 import { UNIFORM_BYTES } from './uniform-sizes';
 import { RendererHost } from './RendererHost.svelte';
 import type { BaseGPURenderer, RendererCommit } from './BaseGPURenderer.svelte';
-import { MarkColumns, type ColumnName } from './MarkColumns';
-import { gridExtents, pathStoreScales } from './path-store';
+import { MarkColumns, type ColumnName, type CommitRows } from './MarkColumns';
+import { ONE_SERIES, gridExtents, pathStoreScales, runPoints, runSeriesIds } from './path-store';
 import { untrack } from 'svelte';
 import type { GPUCoordinator } from '$lib/gpu/GPUCoordinator.svelte';
 import { getCurveWGSL, getCurveResolution } from '$lib/gpu/CurveShaderLib';
@@ -116,6 +116,13 @@ export interface AreasInputs {
 	 */
 	bottomMoves?: boolean;
 	/**
+	 * How many series the mark's series scale has, when it groups by one:
+	 * what an area of runs may have rows of. From the scale's domain, never
+	 * from the rows. Absent with `seriesData`, an area of runs does not travel
+	 * between results.
+	 */
+	seriesCount?: number;
+	/**
 	 * The series are a STACK, in series order: each band's bottom is the top
 	 * of the one below it. A band that comes or goes between two results (a
 	 * topN's series changing) then opens from, or closes onto, the edge it
@@ -181,6 +188,8 @@ export function areasDriver(context: AreasContext, inputs: AreasInputs): AreasDr
 	const rebinSource = $derived(inputs.rebinSource ?? null);
 	const bottomMoves = $derived(inputs.bottomMoves ?? true);
 	const stacked = $derived(inputs.stacked ?? false);
+	const seriesCount = $derived(inputs.seriesCount ?? 0);
+	const seriesIdsOf = runSeriesIds();
 	const landsFor = $derived(inputs.landsFor ?? 0);
 
 	/** How the rows are laid out; a refused layout draws nothing (the lifecycle says why). */
@@ -726,29 +735,45 @@ export function areasDriver(context: AreasContext, inputs: AreasInputs): AreasDr
 			renderer.commit(commit);
 			return;
 		}
-		// What the store needs to know of these rows. A grid it can resample;
-		// runs go straight through.
-		const taken = rowLayout.kind === 'grid' ? rowLayout : null;
-		columnsStore.commit(
-			commit,
-			taken
-				? {
-						count: dimData.length,
-						layout: taken,
-						// A grid's rows are bin first: its series are its first rows.
-						seriesIds: seriesData ? Array.from(seriesData.subarray(0, taken.series)) : [0],
-						// A stack's bands: which of them there are and over which
-						// bins, since one a topN left out keeps its rows and its id,
-						// and a share of an empty total is a gap at a band's end.
-						extents: stacked ? gridExtents(topData, taken) : undefined,
-						// The rebin source's word, asked without holding and untracked
-						// (it reads the lifecycle's state): any map at all says the
-						// rows are not the ones on screen.
-						rowsMoved: rebinSource ? untrack(() => rebinSource.takeRebin(false)) !== null : false,
-						lands: landing
-					}
-				: null
-		);
+		// What the store needs to know of these rows, to resample them.
+		let said: CommitRows | null = null;
+		if (rowLayout.kind === 'grid') {
+			said = {
+				count: dimData.length,
+				layout: rowLayout,
+				// A grid's rows are bin first: its series are its first rows.
+				seriesIds: seriesData ? Array.from(seriesData.subarray(0, rowLayout.series)) : [0],
+				// A stack's bands: which of them there are and over which
+				// bins, since one a topN left out keeps its rows and its id,
+				// and a share of an empty total is a gap at a band's end.
+				extents: stacked ? gridExtents(topData, rowLayout) : undefined,
+				// The rebin source's word, asked without holding and untracked
+				// (it reads the lifecycle's state): any map at all says the
+				// rows are not the ones on screen.
+				rowsMoved: rebinSource ? untrack(() => rebinSource.takeRebin(false)) !== null : false,
+				lands: landing
+			};
+		} else if (rowLayout.kind === 'runs' && !faceted && drawable) {
+			// Runs in one facet: an unbinned aggregate (a sum a date), or bins
+			// finer than padding holds. Their series are the scale's, with the
+			// NULL series: no row is read for them. Only AGGREGATES are a shape
+			// that moved; the data's own rows stay where they are under a
+			// filter, and nothing travels (LinesDriver says the same).
+			if (!seriesData || seriesCount > 0) {
+				const moved = rebinSource ? untrack(() => rebinSource.aggregated?.() ?? false) : false;
+				said = {
+					count: dimData.length,
+					layout: rowLayout,
+					seriesIds: seriesData ? seriesIdsOf(seriesCount) : ONE_SERIES,
+					rowsMoved: moved,
+					lands: landing,
+					// The longest series, read from aggregated rows only and
+					// only when one travels.
+					points: runPoints(seriesData, dimData.length, moved)
+				};
+			}
+		}
+		columnsStore.commit(commit, said);
 	});
 
 	// Facet layer registration (reactive — fires when FacetCells resolve)

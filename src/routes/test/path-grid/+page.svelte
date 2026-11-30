@@ -14,8 +14,9 @@
 	 * The console says nothing for these. An error starting "fjader: … draws
 	 * nothing" means a result was padded and its rows did not check out.
 	 *
-	 *   ?case13=0    leaves case 13 out, for a capture run against one made
-	 *                before it existed: it shares the page's x axis and series.
+	 *   ?without=13,14  leaves those cases out, for a capture run against one
+	 *                made before they existed: they share the page's x axis
+	 *                and series.
 	 *   ?capture=1   adds "Save captures": a scripted sequence of states (load,
 	 *                two brushes, cleared, a toggle, cleared, fine bins, zoomed
 	 *                in), and in each a readback of every case's canvases once
@@ -50,8 +51,10 @@
 
 	const { queryEngine, gpuCoordinator } = initFjader();
 	const CAPTURE = page.url.searchParams.get('capture') === '1';
-	// ?case13=0 leaves case 13 out: to tell what it changes for the cases beside it.
-	const CASE_13 = page.url.searchParams.get('case13') !== '0';
+	// ?without=13,14 leaves cases out: to tell what they change for the cases beside them.
+	const WITHOUT = (page.url.searchParams.get('without') ?? '').split(',');
+	const CASE_13 = !WITHOUT.includes('13');
+	const CASE_14 = !WITHOUT.includes('14');
 	// Before any chart mounts: a canvas reads it when it configures its context.
 	if (CAPTURE) gpuCoordinator.readbackEnabled = true;
 	// Every transition that starts (lib/animation/transition-log.ts): each
@@ -1013,6 +1016,39 @@
 								stroke="#333"
 								strokeWidth={1.5}
 								transforms={[topN(3), stackY({ offset: stackOffset })]}
+								selection="pg"
+							/>
+							<Legend position="right" />
+						</ChartContainer>
+					</div>
+				</div>
+			{/if}
+			{#if CASE_14}
+				<div class="case">
+					<h3>14. A stack with no bins: a count a minute, as runs</h3>
+					<p class="desc">
+						Case 13's rows and its top three carriers, but x is the delay itself, not a bin of it:
+						one row a minute a carrier, only where there are flights, so the result is not padded
+						(runs). Brush above: the bands travel to the filtered counts, they do not snap. Keep
+						'short', then 'medium': the band that goes closes onto its neighbour's edge and the one
+						that comes opens from one. Bands of runs need not meet exactly where a carrier has no
+						flights at a minute: so at rest too.
+					</p>
+					<div class="panel">
+						<ChartContainer xLabel="delay" yLabel="count a minute">
+							<Frame />
+							<AxisLeft />
+							<AxisBottom />
+							<Grid />
+							<AreaMarkY
+								table="pg_swap"
+								x="delay"
+								y={count()}
+								fill="carrier"
+								fillOpacity={0.5}
+								stroke="#333"
+								strokeWidth={1.5}
+								transforms={[topN(3)]}
 								selection="pg"
 							/>
 							<Legend position="right" />
