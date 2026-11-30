@@ -7,7 +7,8 @@ import {
 	oncePerVersion,
 	type BinRemapSide,
 	type RebinDecision,
-	type RebinSource
+	type RebinSource,
+	REBIN_MOVED
 } from '$lib/gpu/bin-remap';
 
 /**
@@ -38,11 +39,16 @@ function setup() {
 	const gathered: Uint32Array[] = [];
 	/** A cut's morphed write: its row ids and both maps. */
 	const cuts: { rows: number[]; remap: Uint32Array; gather: Uint32Array }[] = [];
+	/** Beside `written`: how each of those writes was told to land. */
+	const lands: unknown[] = [];
 	vi.spyOn(MorphedChannels.prototype, 'write').mockImplementation(
-		(ids, _channels, _land, remap, gather) => {
+		(ids, _channels, land, remap, gather) => {
 			if (gather && remap) cuts.push({ rows: Array.from(ids), remap, gather });
 			else if (gather) gathered.push(gather);
-			else written.push(remap ?? null);
+			else {
+				written.push(remap ?? null);
+				lands.push(land);
+			}
 			return false;
 		}
 	);
@@ -106,6 +112,7 @@ function setup() {
 		source,
 		log,
 		written,
+		lands,
 		gathered,
 		cuts,
 		uploads,
@@ -309,15 +316,15 @@ describe('a merge that holds the drawn layout', () => {
 		expect(t.log).toEqual(['take 2 canHold', 'take 3 canHold', 'commit 3']);
 	});
 
-	it('holds for a point geometry without edge bindings: a held point needs no cut', async () => {
+	it('is never asked for by a point geometry: a path does not hold, its store resamples it', async () => {
 		const t = setup();
 		await initialized(t.renderer);
 		t.renderer.setBinning(t.source, { geometry: 'point' });
 		writeAll(t.renderer, EDGES, HEIGHTS);
 		t.setVersion(2);
 		writeAll(t.renderer, MERGED, MERGED_HEIGHTS);
-		// With rows drawn, the source is told this renderer can hold.
-		expect(t.log).toEqual(['take 1', 'commit 1', 'take 2 canHold', 'commit 2']);
+		// With rows drawn too, the source is not told this renderer can hold.
+		expect(t.log).toEqual(['take 1', 'commit 1', 'take 2', 'commit 2']);
 	});
 
 	it('ends the hold when the lifecycle is rebuilt', async () => {
@@ -328,6 +335,42 @@ describe('a merge that holds the drawn layout', () => {
 		t.renderer.setBinning(null, { geometry: 'interval' });
 		expect(t.uploads).toEqual(['rects-binding-0']);
 		expect(t.renderer.instanceCount).toBe(2);
+	});
+});
+
+describe('a path’s rows that moved', () => {
+	async function path() {
+		const t = setup();
+		await initialized(t.renderer);
+		t.renderer.setBinning(t.source, { geometry: 'point' });
+		writeAll(t.renderer, EDGES, HEIGHTS);
+		t.written.length = 0;
+		t.lands.length = 0;
+		t.log.length = 0;
+		return t;
+	}
+
+	it('land, with no map and no hold: a fold would take each value to the row now at its index', async () => {
+		const t = await path();
+		// As many rows, on other bins: a window that moved.
+		t.setVersion(2);
+		t.setNext(REBIN_MOVED);
+		writeAll(t.renderer, new Float32Array([1, 2, 3]), HEIGHTS);
+		expect(t.log).toEqual(['take 2', 'commit 2']);
+		expect(t.written).toEqual([null]);
+		expect(t.lands).toEqual(['all']);
+		expect(t.gathered).toEqual([]);
+	});
+
+	it('land once: the next result of the same rows folds', async () => {
+		const t = await path();
+		t.setVersion(2);
+		t.setNext(REBIN_MOVED);
+		writeAll(t.renderer, new Float32Array([1, 2, 3]), HEIGHTS);
+		t.setVersion(3);
+		t.setNext(null);
+		writeAll(t.renderer, new Float32Array([1, 2, 3]), new Float32Array([8, 9, 10]));
+		expect(t.lands).toEqual(['all', undefined]);
 	});
 });
 

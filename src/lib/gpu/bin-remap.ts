@@ -55,6 +55,11 @@ export const REMAP_HEADER_WORDS = 8;
  * - `cut`: a merge into coarser bins that do NOT nest the held ones (2 → 5,
  *   weeks → months). The held bars are cut at the new edges (`BinCut`), which
  *   looks the same; then it holds the cut layout as above.
+ * - `moved`: a PATH's rows are other bins, or the same bins over a moved
+ *   window. No map: a path does not ride a rebin row by row, its mark's
+ *   store resamples the shape drawn (MarkColumns). Written without that,
+ *   the rows LAND: with no map a moved window is as many rows on other
+ *   bins, and a fold would take each value to the one now at its index.
  * - null for anything else: the same rows, which fold, or rows that do not
  *   correspond, which snap (MorphedChannels tells those apart by row ids).
  */
@@ -62,7 +67,11 @@ export type RebinDecision =
 	| { kind: 'forward'; map: Uint32Array; why: ForwardWhy }
 	| { kind: 'hold'; map: Uint32Array }
 	| { kind: 'cut'; cut: BinCut }
+	| { kind: 'moved' }
 	| null;
+
+/** The one `moved` decision: it carries nothing. */
+export const REBIN_MOVED: RebinDecision = { kind: 'moved' };
 
 /**
  * Why a rebin goes forward rather than holding, for the transition log: a

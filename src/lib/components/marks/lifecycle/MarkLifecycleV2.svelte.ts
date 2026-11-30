@@ -99,6 +99,7 @@ import { binLayout } from './bin-layout';
 import { layoutFor, rowLayoutOf, RUNS, type ReadableLayout, type RowLayout } from './row-layout';
 import {
 	oncePerVersion,
+	REBIN_MOVED,
 	buildBinCut,
 	buildBinRemap,
 	isNested,
@@ -3283,6 +3284,9 @@ export class MarkLifecycleV2 {
 		// Other bins, or the same bins over a moved window: both stamped on the
 		// results, so a pan's window moving while a query flies cannot mislead.
 		if (!binRowsMoved(last.binKey, last.window, side.binKey, side.window)) return null;
+		// A path: that its rows moved is all there is to say. Its store resamples
+		// the shape drawn; no row is mapped onto another, and nothing holds.
+		if (this.#config._rowLayouts) return REBIN_MOVED;
 		const held = this.#holdMap(last, side, canHold);
 		if (held instanceof Uint32Array) return { kind: 'hold', map: held };
 		if (typeof held === 'object') {

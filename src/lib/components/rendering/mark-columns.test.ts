@@ -161,6 +161,13 @@ function rows(
 const moved = (bins: number, over: Partial<CommitRows> = {}) =>
 	rows(bins, { rowsMoved: true, ...over });
 
+/** `commit` as the store hands it on when its rows are another shape and are not resampled: landed. */
+const landed = (commit: RendererCommit): RendererCommit => ({
+	...commit,
+	resampled: true,
+	morphed: commit.morphed ? { ...commit.morphed, land: 'all' } : null
+});
+
 /** A store at rest with `bins` rows on screen. */
 function atRest(bins = 8) {
 	const t = setup();
@@ -224,11 +231,24 @@ describe('a path mark’s columns, at rest', () => {
 		expect(t.frame()).toEqual([]);
 	});
 
-	it('hand on moved rows when the scales cannot carry a path (a band axis)', () => {
+	it('hand on moved rows when the scales cannot carry a path (a band axis): they land', () => {
 		const t = atRest();
 		t.noScales();
-		t.columns.commit(...moved(16));
-		expect(t.calls.map((c) => c.how)).toEqual(['commit']);
+		const [commit, said] = moved(16);
+		t.columns.commit(commit, said);
+		// Not resampled, and no map brings the rows on screen to these: with as
+		// many rows on other bins a fold would take each value to the wrong one.
+		expect(t.calls).toEqual([{ how: 'commit', commit: landed(commit) }]);
+	});
+
+	it('hand on a series that came or went the same way, when it cannot be resampled', () => {
+		const t = setup();
+		t.columns.commit(...rows(8, { seriesIds: [0, 1] }));
+		t.calls.length = 0;
+		t.noScales();
+		const [commit, said] = rows(8, { seriesIds: [0, 2] });
+		t.columns.commit(commit, said);
+		expect(t.calls).toEqual([{ how: 'commit', commit: landed(commit) }]);
 	});
 });
 
@@ -367,8 +387,9 @@ describe('while the samples travel', () => {
 		t.columns.commit(commit, said);
 		t.frame();
 		// Applied now: staged from inside the flush it would wait a frame, and
-		// that frame would draw the rows before.
-		expect(t.calls).toEqual([{ how: 'apply', commit }]);
+		// that frame would draw the rows before. Landed: nothing brings the
+		// rows on screen to these.
+		expect(t.calls).toEqual([{ how: 'apply', commit: landed(commit) }]);
 		expect(t.columns.drawing).toBe(false);
 		expect(t.isStaged()).toBe(false);
 	});
@@ -377,7 +398,7 @@ describe('while the samples travel', () => {
 		const t = running();
 		const [landing, said] = moved(12, { lands: true });
 		t.columns.commit(landing, said);
-		expect(t.calls).toEqual([{ how: 'commit', commit: landing }]);
+		expect(t.calls).toEqual([{ how: 'commit', commit: landed(landing) }]);
 		expect(t.columns.drawing).toBe(false);
 		expect(t.columns.buffer('dim')).toBeUndefined();
 	});
@@ -587,7 +608,7 @@ describe('runs', () => {
 		const [commit, said] = runs(50_000);
 		t.columns.commit(commit, said);
 		t.frame();
-		expect(t.calls).toEqual([{ how: 'apply', commit }]);
+		expect(t.calls).toEqual([{ how: 'apply', commit: landed(commit) }]);
 		expect(t.columns.drawing).toBe(false);
 	});
 
@@ -646,7 +667,7 @@ describe('runs', () => {
 			const [commit, said] = runs(9000, { points: () => 64, drawn: () => null });
 			t.columns.commit(commit, said);
 			t.frame();
-			expect(t.calls).toEqual([{ how: 'apply', commit }]);
+			expect(t.calls).toEqual([{ how: 'apply', commit: landed(commit) }]);
 			expect(t.columns.drawing).toBe(false);
 		});
 	});

@@ -724,7 +724,7 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 				layout: rowLayout,
 				// A grid's rows are bin first: its series are its first rows.
 				seriesIds: seriesData ? Array.from(seriesData.subarray(0, rowLayout.series)) : [0],
-				// The rebin source's word, asked without holding: any map at all
+				// The rebin source's word, asked without holding: any decision at all
 				// says the rows are not the ones on screen. Untracked: it reads
 				// the lifecycle's state, which this effect must not follow.
 				// After runs there is no map (theirs is no grid's side): a grid's

@@ -327,6 +327,12 @@ export class MarkColumns {
 		const rows = rowsOf(said, commit);
 		const last = this.#rows;
 		const eligible = rows !== null && !said!.lands && this.#options.scales() !== null;
+		// Another shape than the rows on screen: resampled below, or landed.
+		const reshaped =
+			rows !== null &&
+			last !== null &&
+			(said!.rowsMoved || !sameShape(last, rows)) &&
+			!sameRows(last.commit, commit);
 
 		if (this.#transition.running) {
 			// The same rows again (a style changed): the samples keep travelling,
@@ -345,7 +351,7 @@ export class MarkColumns {
 				return;
 			}
 			this.#transition.land();
-			this.#through(renderer, commit, rows);
+			this.#through(renderer, commit, rows, reshaped);
 			return;
 		}
 
@@ -355,13 +361,7 @@ export class MarkColumns {
 		// that correspond fold, as they always have, in the renderer.
 		// And not the rows already on screen: the rebin source answers per data
 		// version, so a style changed after a rebin comes with "moved" still.
-		if (
-			eligible &&
-			last &&
-			(said!.rowsMoved || !sameShape(last, rows!)) &&
-			rows!.facets === last.facets &&
-			!sameRows(last.commit, commit)
-		) {
+		if (eligible && reshaped && rows!.facets === last!.facets) {
 			if (this.#transition.armed && !this.#fits(last, rows!)) {
 				// The old side was extracted for a smaller plan. Its rows are
 				// still untouched: it is extracted again.
@@ -375,7 +375,7 @@ export class MarkColumns {
 			this.#transition.disarm();
 			this.#armedPlan = null;
 		}
-		this.#through(renderer, commit, rows);
+		this.#through(renderer, commit, rows, reshaped);
 	}
 
 	/**
@@ -399,21 +399,33 @@ export class MarkColumns {
 		this.#followers.delete(follower);
 	}
 
-	/** Straight to the renderer, as a mark with no store commits. */
-	#through(renderer: BaseGPURenderer, commit: RendererCommit, rows: Rows | null): void {
+	/**
+	 * Straight to the renderer, as a mark with no store commits. `landed`:
+	 * the rows are another shape than the ones on screen and are not
+	 * resampled, so they LAND (see `#resampled`): nothing else can bring one
+	 * shape to another, and a fold would take each value to whatever row is
+	 * now at its index.
+	 */
+	#through(
+		renderer: BaseGPURenderer,
+		commit: RendererCommit,
+		rows: Rows | null,
+		landed = false
+	): void {
 		this.#pending = null;
-		renderer.commit(commit);
+		renderer.commit(landed ? this.#resampled(commit) : commit);
 		this.#rows = rows;
 	}
 
 	/**
 	 * To the renderer NOW, from inside this store's flush: staged there, a
 	 * commit would wait for the next frame, and this one would draw the old
-	 * rows once more.
+	 * rows once more. Only a commit kept to be resampled comes here, and it
+	 * was not: it lands.
 	 */
 	#now(renderer: BaseGPURenderer, commit: RendererCommit, rows: Rows | null): void {
 		this.#pending = null;
-		renderer.applyCommit(commit);
+		renderer.applyCommit(this.#resampled(commit));
 		this.#rows = rows;
 	}
 
@@ -613,8 +625,8 @@ export class MarkColumns {
 			const plan = this.#planFromRest(last, pending.rows);
 			const old = plan ? this.#side(renderer, last, scales) : null;
 			if (!plan || !old) {
-				// More than a transition holds, or nothing on screen: as a mark
-				// with no store, the renderer's own rebin.
+				// More than a transition holds, or nothing on screen: the rows
+				// land. Nothing else brings one shape to another.
 				this.#now(renderer, pending.commit, pending.rows);
 				return;
 			}

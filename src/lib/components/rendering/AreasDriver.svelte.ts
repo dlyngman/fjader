@@ -748,7 +748,7 @@ export function areasDriver(context: AreasContext, inputs: AreasInputs): AreasDr
 				// and a share of an empty total is a gap at a band's end.
 				extents: stacked ? gridExtents(topData, rowLayout) : undefined,
 				// The rebin source's word, asked without holding and untracked
-				// (it reads the lifecycle's state): any map at all says the
+				// (it reads the lifecycle's state): any decision at all says the
 				// rows are not the ones on screen.
 				rowsMoved: rebinSource ? untrack(() => rebinSource.takeRebin(false)) !== null : false,
 				lands: landing
