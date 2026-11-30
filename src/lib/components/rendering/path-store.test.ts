@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { gridExtents } from './path-store';
+import { TRANSITION_TOTAL_MAX } from '$lib/gpu/PathTransitionShader';
+import { gridExtents, maxSeriesRun, runPoints, runSeriesIds } from './path-store';
 
 /** A padded grid's values, row `(f · B + b) · S + s`, from `value(f, b, s)`. */
 function grid(
@@ -44,5 +45,82 @@ describe('where the series of a padded grid have values', () => {
 		expect([...gridExtents(values, { facets: 2, bins: 3, series: 2 })]).toEqual([
 			1, 3, 1, 3, 0, 0, 1, 3
 		]);
+	});
+});
+
+describe('runs, as a driver says them', () => {
+	it('lists the ids a series scale gives, the NULL series first, and keeps the list', () => {
+		const ids = runSeriesIds();
+		expect(ids(3)).toEqual([-1, 0, 1, 2]);
+		// The same array while the count is: a store comparing two results' ids
+		// compares one array with itself.
+		expect(ids(3)).toBe(ids(3));
+		expect(ids(2)).toEqual([-1, 0, 1]);
+	});
+
+	it('finds the longest series: the longest stretch of one id', () => {
+		const series = Float32Array.of(0, 0, 0, 1, 1, 1, 1, 1, 2, 2);
+		expect(maxSeriesRun(series, series.length)).toBe(5);
+		expect(maxSeriesRun(Float32Array.of(4, 4, 4), 3)).toBe(3);
+		expect(maxSeriesRun(new Float32Array(0), 0)).toBe(0);
+		// The NULL series is a series.
+		expect(maxSeriesRun(Float32Array.of(-1, -1, 0), 3)).toBe(2);
+	});
+
+	it('reads only the rows it is told there are', () => {
+		const series = Float32Array.of(0, 0, 1, 1, 1, 1);
+		expect(maxSeriesRun(series, 3)).toBe(2);
+	});
+
+	it('does not read a result that cannot fit a transition whatever its series are', () => {
+		const count = TRANSITION_TOTAL_MAX / 2 + 1;
+		// Nothing is read: an index into this would be undefined, and the answer NaN-free.
+		let reads = 0;
+		const series = new Proxy([] as number[], {
+			get: (target, key) => {
+				if (typeof key === 'string' && /^\d+$/.test(key)) reads++;
+				return Reflect.get(target, key);
+			}
+		});
+		expect(maxSeriesRun(series, count)).toBe(count);
+		expect(reads).toBe(0);
+	});
+
+	describe('the bound a store asks for', () => {
+		const series = Float32Array.of(0, 0, 0, 1, 1);
+
+		it('is the longest series of aggregated rows, read once and when asked', () => {
+			let reads = 0;
+			const counted = new Proxy(series, {
+				get: (target, key) => {
+					if (typeof key === 'string' && /^\d+$/.test(key)) reads++;
+					const value = Reflect.get(target, key);
+					return typeof value === 'function' ? value.bind(target) : value;
+				}
+			});
+			const points = runPoints(counted, 5, true);
+			// A result at rest, or one that snaps, is never asked.
+			expect(reads).toBe(0);
+			expect(points()).toBe(3);
+			const after = reads;
+			expect(points()).toBe(3);
+			expect(reads).toBe(after);
+		});
+
+		it('is the row count for the data’s own rows: they are not walked', () => {
+			let reads = 0;
+			const counted = new Proxy(series, {
+				get: (target, key) => {
+					if (typeof key === 'string' && /^\d+$/.test(key)) reads++;
+					return Reflect.get(target, key);
+				}
+			});
+			expect(runPoints(counted, 5, false)()).toBe(5);
+			expect(reads).toBe(0);
+		});
+
+		it('is the row count with no series column: one series has them all', () => {
+			expect(runPoints(null, 7, true)()).toBe(7);
+		});
 	});
 });

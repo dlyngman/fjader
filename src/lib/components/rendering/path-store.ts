@@ -1,6 +1,6 @@
 import type { ChannelScale, ClockHost } from '$lib/gpu/MorphedChannels';
 import { foldScaleKind } from '$lib/gpu/ScaleNormalize';
-import type { PathScale } from '$lib/gpu/PathTransitionShader';
+import { TRANSITION_TOTAL_MAX, type PathScale } from '$lib/gpu/PathTransitionShader';
 import type { ChartContext } from '$lib/types';
 import type { DrawnScales, MarkColumnsOptions } from './MarkColumns';
 
@@ -98,4 +98,73 @@ export function gridExtents(
 		}
 	}
 	return extents;
+}
+
+// ----- Runs, as a driver says them to its store -----
+
+/** The one series of a mark that groups by none. */
+export const ONE_SERIES: readonly number[] = [0];
+
+/**
+ * The ids runs of `series` series may have, the NULL series (−1) first: the
+ * series scale's, never read from the rows. One list kept per driver and
+ * handed out again while the count is the same, so a store that compares two
+ * results' ids compares one array with itself.
+ */
+export function runSeriesIds(): (series: number) => readonly number[] {
+	let ids: readonly number[] = [];
+	return (series) => {
+		if (ids.length !== series + 1) ids = Array.from({ length: series + 1 }, (_, k) => k - 1);
+		return ids;
+	};
+}
+
+/**
+ * The most rows a series has among `count` rows of runs: the longest stretch
+ * of one series id. Runs are contiguous by series (row-layout.ts), so that is
+ * the longest series.
+ *
+ * FOR AGGREGATED ROWS ONLY: one pass over the series column, which the
+ * data's own rows never get. `runPoints` is how a driver asks.
+ *
+ * Above half the transition's vertex total it is not read at all and the
+ * count is the answer: such a result cannot fit whatever its series are
+ * (`slots · stride ≥ rows`, and a transition holds `2 · slots · stride`
+ * samples), so the walk would only cost.
+ */
+export function maxSeriesRun(series: ArrayLike<number>, count: number): number {
+	if (count > TRANSITION_TOTAL_MAX / 2) return count;
+	let longest = 0;
+	let run = 0;
+	let id = NaN;
+	for (let r = 0; r < count; r++) {
+		const s = series[r];
+		if (s === id) {
+			run++;
+		} else {
+			if (run > longest) longest = run;
+			id = s;
+			run = 1;
+		}
+	}
+	return run > longest ? run : longest;
+}
+
+/**
+ * A bound on a series' rows for a store's `points`, asked in the frame and
+ * only when a transition is planned: the exact longest series for aggregated
+ * runs (read once, then kept), the row count otherwise. A result at rest, or
+ * one that snaps, reads nothing; neither does a mark with one series.
+ */
+export function runPoints(
+	series: ArrayLike<number> | null | undefined,
+	count: number,
+	aggregated: boolean
+): () => number {
+	if (!series || !aggregated) return () => count;
+	let longest = -1;
+	return () => {
+		if (longest < 0) longest = maxSeriesRun(series, count);
+		return longest;
+	};
 }
