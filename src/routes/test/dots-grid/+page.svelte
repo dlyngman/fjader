@@ -10,7 +10,8 @@
 	 *                once they are at rest. Saved as captures-dotsgrid.json,
 	 *                for scripts/measure/captures.py to compare two builds'
 	 *                pixels. Two runs of one build first: a capture that
-	 *                differs between them says nothing about a change.
+	 *                differs between them says nothing about a change. The
+	 *                brush and toggle charts at the top are not captured.
 	 *
 	 * 20 000 rows: every row is a dot, and a readback of nine cases five
 	 * times over should take a minute, not ten.
@@ -97,6 +98,8 @@
 	}
 
 	const caseEls = () => [...document.querySelectorAll('.case')];
+	const numbered = () =>
+		caseEls().filter((el) => /^\d/.test(el.querySelector('h3')?.textContent ?? ''));
 	const titled = (prefix) =>
 		caseEls().find((el) => el.querySelector('h3')?.textContent.startsWith(prefix));
 	const fgOf = (el) => el.querySelector('svg.svg-foreground');
@@ -106,7 +109,10 @@
 		capturing = state;
 		// Queries for the new state, and the travel to it.
 		await sleep(1500);
-		await captureCases(gpuCoordinator, state, caseEls(), out);
+		// The numbered cases: the two controls at the top are not dots, and
+		// their axis text was not the same pixels in two runs of one build (a
+		// label's glyph edges, after its axis's ticks had changed).
+		await captureCases(gpuCoordinator, state, numbered(), out);
 		window.scrollTo(0, 0);
 		await sleep(300);
 	}
