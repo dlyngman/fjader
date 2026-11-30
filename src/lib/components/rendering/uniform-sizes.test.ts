@@ -56,7 +56,7 @@ function structSize(wgsl: string, name: string): number {
 
 describe('uniform struct sizes', () => {
 	const cases: Array<[keyof typeof UNIFORM_BYTES, string, string]> = [
-		['dotsMarkConstants', './Dots.svelte', 'MarkConstants'],
+		['dotsMarkConstants', './DotsDriver.svelte.ts', 'MarkConstants'],
 		['rectsMarkConstants', './Rects.svelte', 'MarkConstants'],
 		['ruleXMarkConstants', './RuleX.svelte', 'MarkConstants'],
 		['ruleYMarkConstants', './RuleY.svelte', 'MarkConstants'],
@@ -90,7 +90,7 @@ describe('uniform struct sizes', () => {
 
 	it('every renderer allocates its uniform from these sizes, not a literal', () => {
 		for (const file of [
-			'./Dots.svelte',
+			'./DotsDriver.svelte.ts',
 			'./Rects.svelte',
 			'./RuleX.svelte',
 			'./RuleY.svelte',

@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { getContext, onDestroy, untrack } from 'svelte';
 	import { MarkLifecycleV2 } from './lifecycle/MarkLifecycleV2.svelte';
-	import { Dots } from '../rendering';
+	import { dotsDriver, type DotsDriver, type DotsInputs } from '../rendering/DotsDriver.svelte';
 	import { getGPUContext } from '$lib/gpu';
 	import { SCALE_PRIORITIES } from '$lib/scales/ScalePriorities';
 	import {
@@ -24,7 +24,8 @@
 		ColorProp,
 		BaseMarkProps,
 		ContinuousScaleTypeProps,
-		ChartContext
+		ChartContext,
+		WebGPUCanvasContext
 	} from '$lib/types';
 	import type { ScaleRegistry } from '$lib/scales/ScaleRegistry.svelte';
 	import type { QueryEngine } from '$lib/query-engine/QueryEngine';
@@ -296,6 +297,84 @@
 		return () => tm.unregisterMark(markId);
 	});
 
+	// --- The renderer: a dots driver, made once the mark has what it draws ---
+
+	const webGPUContext = getContext<WebGPUCanvasContext>('webgpu-canvas');
+
+	/**
+	 * Whether there is something to draw. A boolean of its own, so the effect
+	 * below depends on THAT and not on the arrays: a new result is a new array,
+	 * and must reach the driver's effects without remaking the driver.
+	 */
+	const canDraw = $derived(
+		!!((setup?.gpuReady || !table) && markColor.ready && markSize.ready && xData && yData)
+	);
+
+	/** What the driver draws from: getters, so its effects track the mark's state. */
+	const dotInputs: DotsInputs = {
+		markId,
+		get xData() {
+			return xData ?? null;
+		},
+		get yData() {
+			return yData ?? null;
+		},
+		get radiusData() {
+			return radiusData ?? null;
+		},
+		get alphaData() {
+			return opacityData ?? null;
+		},
+		get colorValueData() {
+			return markColor.data;
+		},
+		get colorMode() {
+			return markColor.colorMode;
+		},
+		get colorScaleIndex() {
+			return markColor.colorScaleIndex;
+		},
+		get groupIndex() {
+			return setup?.groupIndex ?? 0;
+		},
+		get constantColor() {
+			return markColor.constantColor;
+		},
+		get sizeMode() {
+			return markSize.sizeMode;
+		},
+		get sizeScaleIndex() {
+			return markSize.sizeScaleIndex;
+		},
+		get facetData() {
+			return setup?.facetData ?? null;
+		},
+		get dataVersion() {
+			return setup?.dataVersion || 0;
+		},
+		get landsFor() {
+			return setup?.landsFor ?? 0;
+		},
+		get bandAxis() {
+			return setup?.alignedBand ?? null;
+		}
+	};
+
+	let dots = $state.raw<DotsDriver | null>(null);
+	// Only `canDraw` is read here; the driver is made untracked, and its own
+	// effects (this one's children) track what they read.
+	$effect(() => {
+		if (!canDraw) return;
+		const driver = untrack(() =>
+			dotsDriver({ chartContext, webGPUContext, gpuCoordinator }, dotInputs)
+		);
+		dots = driver;
+		return () => {
+			driver.destroy();
+			if (dots === driver) dots = null;
+		};
+	});
+
 	onDestroy(() => {
 		setup?.destroy();
 		// The chart takes back what the mark contributed (extents, requirements).
@@ -304,23 +383,6 @@
 	});
 </script>
 
-{#if (setup?.gpuReady || !table) && markColor.ready && markSize.ready && xData && yData}
-	<Dots
-		{markId}
-		{xData}
-		{yData}
-		{radiusData}
-		alphaData={opacityData}
-		colorValueData={markColor.data}
-		colorMode={markColor.colorMode}
-		colorScaleIndex={markColor.colorScaleIndex}
-		groupIndex={setup?.groupIndex ?? 0}
-		constantColor={markColor.constantColor}
-		sizeMode={markSize.sizeMode}
-		sizeScaleIndex={markSize.sizeScaleIndex}
-		facetData={setup?.facetData}
-		dataVersion={setup?.dataVersion || 0}
-		landsFor={setup?.landsFor ?? 0}
-		bandAxis={setup?.alignedBand ?? null}
-	/>
+{#if dots?.error}
+	<div class="dots-error">{dots.error}</div>
 {/if}

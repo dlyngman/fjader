@@ -182,6 +182,11 @@ export interface RendererCommit {
 	} | null;
 	/** The columns that are replaced. One the mark does not use is left out. */
 	columns: readonly CommitColumn[];
+	/**
+	 * Per-instance vertex data, by slot (writeVertexBuffer): a facet index for
+	 * a renderer that carries it as a vertex attribute. Left out: none.
+	 */
+	vertex?: readonly (readonly [slot: number, data: AllowSharedBufferSource])[];
 	/** The uniforms, each written whole. */
 	uniforms: readonly (readonly [binding: number, data: Uint8Array])[];
 	count: number;
@@ -940,6 +945,13 @@ export class BaseGPURenderer {
 		for (const [binding, data] of commit.columns) {
 			if (this.#hold || this.#lastStatic.get(binding) !== data) {
 				this.#applyAttribute(binding, data);
+			}
+		}
+		// By the array, as a column: a commit for another style does not upload
+		// the facet index again.
+		if (commit.vertex) {
+			for (const [slot, data] of commit.vertex) {
+				if (this.#hold || this.#lastVertex.get(slot) !== data) this.#applyVertex(slot, data);
 			}
 		}
 		for (const [binding, data] of commit.uniforms) {
