@@ -9,7 +9,14 @@ import { UNIFORM_BYTES } from './uniform-sizes';
 import { RendererHost } from './RendererHost.svelte';
 import type { BaseGPURenderer, RendererCommit } from './BaseGPURenderer.svelte';
 import { MarkColumns, type ColumnName, type CommitRows } from './MarkColumns';
-import { ONE_SERIES, gridExtents, pathStoreScales, runPoints, runSeriesIds } from './path-store';
+import {
+	gridExtents,
+	ONE_SERIES,
+	PATH_BINNING,
+	pathStoreScales,
+	runPoints,
+	runSeriesIds
+} from './path-store';
 import { untrack } from 'svelte';
 import type { GPUCoordinator } from '$lib/gpu/GPUCoordinator.svelte';
 import { getCurveWGSL, getCurveResolution } from '$lib/gpu/CurveShaderLib';
@@ -718,12 +725,9 @@ export function areasDriver(context: AreasContext, inputs: AreasInputs): AreasDr
 		const commit: RendererCommit = {
 			binning: {
 				source: rebinSource,
-				// A new point starts on the curve drawn, not on its chord; a
-				// linear path's chord is its curve.
-				options: {
-					geometry: 'point',
-					curve: curve === 'linear' ? null : { curve, swap: orientation === 'horizontal' }
-				}
+				// A path: no row is mapped onto another and nothing holds.
+				// The source is here for the layout's bookkeeping.
+				options: PATH_BINNING
 			},
 			morphed,
 			columns,

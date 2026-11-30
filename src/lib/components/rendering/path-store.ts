@@ -100,6 +100,12 @@ export function gridExtents(
 	return extents;
 }
 
+/**
+ * How a path's renderer is over bins, for its commits: one object, so the
+ * renderer sees the same binning on every commit and resets nothing.
+ */
+export const PATH_BINNING = { geometry: 'point' } as const;
+
 // ----- Runs, as a driver says them to its store -----
 
 /** The one series of a mark that groups by none. */

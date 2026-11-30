@@ -3298,8 +3298,8 @@ export class MarkLifecycleV2 {
 			};
 			return { kind: 'cut', cut: held };
 		}
-		// A path's points start on the old path on a split (bin-remap's `point`).
-		const map = buildBinRemap(last, side, 0, this.#config._rowLayouts ? 'point' : 'interval');
+		// Forward: each new bar starts where the old bars it covers were drawn.
+		const map = buildBinRemap(last, side, 0);
 		return map ? { kind: 'forward', map, why: held } : null;
 	}
 
@@ -3322,13 +3322,6 @@ export class MarkLifecycleV2 {
 		if (!canHold) return 'renderer cannot hold';
 		if (this.#handle?.resultCause === 'catchUp') return 'catch-up';
 		if (!this.#heldCoversView(held, next)) return 'not covered';
-		// A path holds its finer points and moves each onto the new, coarser path
-		// at its own position (bin-remap's `point` interpolation, from the new
-		// points): the zoom in run backwards. Then the coarse layout is swapped
-		// in under it. Nested or not, a point needs no cut.
-		if (this.#config._rowLayouts) {
-			return buildBinRemap(next, held, 0, 'point') ?? 'not nested';
-		}
 		const map = buildBinRemap(next, held, NEST_EPSILON);
 		if (map && isNested(map)) return map;
 		return buildBinCut(held, next) ?? 'not nested';
