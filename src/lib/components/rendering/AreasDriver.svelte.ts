@@ -9,7 +9,7 @@ import { UNIFORM_BYTES } from './uniform-sizes';
 import { RendererHost } from './RendererHost.svelte';
 import type { BaseGPURenderer, RendererCommit } from './BaseGPURenderer.svelte';
 import { MarkColumns, type ColumnName } from './MarkColumns';
-import { pathStoreScales } from './path-store';
+import { gridExtents, pathStoreScales } from './path-store';
 import { untrack } from 'svelte';
 import type { GPUCoordinator } from '$lib/gpu/GPUCoordinator.svelte';
 import { getCurveWGSL, getCurveResolution } from '$lib/gpu/CurveShaderLib';
@@ -116,6 +116,13 @@ export interface AreasInputs {
 	 */
 	bottomMoves?: boolean;
 	/**
+	 * The series are a STACK, in series order: each band's bottom is the top
+	 * of the one below it. A band that comes or goes between two results (a
+	 * topN's series changing) then opens from, or closes onto, the edge it
+	 * would sit on with no thickness, and does not appear over its neighbours.
+	 */
+	stacked?: boolean;
+	/**
 	 * The data version whose first write lands at once, not travelling: a
 	 * catch-up result (MarkLifecycleV2.landsFor). 0: none.
 	 */
@@ -173,6 +180,7 @@ export function areasDriver(context: AreasContext, inputs: AreasInputs): AreasDr
 	const grow = $derived(inputs.grow ?? false);
 	const rebinSource = $derived(inputs.rebinSource ?? null);
 	const bottomMoves = $derived(inputs.bottomMoves ?? true);
+	const stacked = $derived(inputs.stacked ?? false);
 	const landsFor = $derived(inputs.landsFor ?? 0);
 
 	/** How the rows are laid out; a refused layout draws nothing (the lifecycle says why). */
@@ -250,6 +258,8 @@ export function areasDriver(context: AreasContext, inputs: AreasInputs): AreasDr
 			swap: !alongDimX,
 			faceted,
 			area: true,
+			// Asked at each start: untracked there, it follows the mark.
+			seam: () => stacked,
 			bindings,
 			...pathStoreScales(chartContext, alongDimX),
 			constantsFor: sampleConstants
@@ -727,6 +737,10 @@ export function areasDriver(context: AreasContext, inputs: AreasInputs): AreasDr
 						layout: taken,
 						// A grid's rows are bin first: its series are its first rows.
 						seriesIds: seriesData ? Array.from(seriesData.subarray(0, taken.series)) : [0],
+						// A stack's bands: which of them there are and over which
+						// bins, since one a topN left out keeps its rows and its id,
+						// and a share of an empty total is a gap at a band's end.
+						extents: stacked ? gridExtents(topData, taken) : undefined,
 						// The rebin source's word, asked without holding and untracked
 						// (it reads the lifecycle's state): any map at all says the
 						// rows are not the ones on screen.

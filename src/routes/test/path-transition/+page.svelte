@@ -184,6 +184,8 @@
 		next: ExtractSide;
 		slotSeries: number[];
 		facets: number;
+		/** The slots are a stack: an absent band is on its seam (MergeVariant.seam). */
+		seam?: boolean;
 	}
 
 	const evenly = (n: number, from: number, step: number) =>
@@ -333,6 +335,70 @@
 			),
 			slotSeries: [0],
 			facets: 1
+		});
+
+		// 3d. A stack whose bands come and go: an absent band is on its seam,
+		// read from another slot's vertices. On runs, so the neighbour is read
+		// between its vertices, and with the new side reaching further, so a
+		// stretch is folded onto the neighbour's end.
+		const bandTop = (f: number, s: number, k: number) => wave(k, f * 2.1, 8) + (s + 1) * 22;
+		const bandBottom = (f: number, s: number, k: number) => wave(k, f * 2.1, 8) + s * 22;
+		list.push({
+			name: 'a stack on runs: one band enters between two, one leaves (the seam)',
+			variant: { ...base, curve: 'linear', layout: 'runs', area: true },
+			old: runs(
+				[
+					{ facet: 0, series: 0, dims: unevenly(11, 3.3) },
+					{ facet: 0, series: 2, dims: unevenly(11, 3.3) },
+					{ facet: 0, series: 3, dims: unevenly(9, 5.0) }
+				],
+				bandTop,
+				lin,
+				bandBottom
+			),
+			next: runs(
+				[
+					{ facet: 0, series: 0, dims: unevenly(14, 2.4) },
+					{ facet: 0, series: 1, dims: unevenly(16, 1.1) },
+					{ facet: 0, series: 2, dims: unevenly(14, 2.4) }
+				],
+				bandTop,
+				lin,
+				bandBottom
+			),
+			slotSeries: [-1, 0, 1, 2, 3],
+			facets: 1,
+			seam: true
+		});
+		// Two facets: a seam is found in the band's own facet, and a facet
+		// with no band on a side keeps the band in place.
+		list.push({
+			name: 'a faceted stack on runs, step-after: the seam stays in its facet',
+			variant: { ...base, curve: 'step-after', layout: 'runs', area: true, faceted: true },
+			old: runs(
+				[
+					{ facet: 0, series: 0, dims: unevenly(8, 4.0) },
+					{ facet: 0, series: 1, dims: unevenly(8, 4.0) },
+					{ facet: 1, series: 1, dims: unevenly(8, 4.0) }
+				],
+				bandTop,
+				lin,
+				bandBottom
+			),
+			next: runs(
+				[
+					{ facet: 0, series: 1, dims: unevenly(8, 4.0) },
+					{ facet: 1, series: 0, dims: unevenly(8, 4.0) },
+					{ facet: 1, series: 1, dims: unevenly(8, 4.0) },
+					{ facet: 2, series: 0, dims: unevenly(8, 4.0) }
+				],
+				bandTop,
+				lin,
+				bandBottom
+			),
+			slotSeries: [0, 1],
+			facets: 3,
+			seam: true
 		});
 
 		// 4. A faceted area on a grid: two edges, a NULL series in slot 0.
@@ -660,8 +726,10 @@
 				const mergeVariant: MergeVariant = {
 					dimKind: c.variant.dimKind,
 					valueKind: c.variant.valueKind,
-					area: c.variant.area
+					area: c.variant.area,
+					seam: c.seam ?? false
 				};
+				const seriesSlots = c.slotSeries.length;
 				const mergeDims = mergePipelineFor(device, mergeVariant, 'dims');
 				const mergeValues = mergePipelineFor(device, mergeVariant, 'values');
 				const M = MERGE_BINDINGS;
@@ -687,7 +755,9 @@
 					{
 						binding: M.PARAMS,
 						resource: {
-							buffer: uniform(packMergeParams({ slots, stride: shape.stride, ...scales }))
+							buffer: uniform(
+								packMergeParams({ slots, stride: shape.stride, seriesSlots, ...scales })
+							)
 						}
 					},
 					{ binding: M.OLD, resource: { buffer: oldSide.vertices } },
@@ -747,7 +817,7 @@
 					mergeVariant,
 					gpuOld,
 					gpuNew,
-					{ stride: shape.stride, slots },
+					{ stride: shape.stride, slots, seriesSlots },
 					scales
 				);
 

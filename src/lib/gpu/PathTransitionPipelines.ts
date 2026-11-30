@@ -137,7 +137,7 @@ export function mergePipelineFor(
 	v: MergeVariant,
 	part: MergePart
 ): KernelPipeline {
-	const key = `${v.dimKind}|${v.valueKind}|${v.area}|${part}`;
+	const key = `${v.dimKind}|${v.valueKind}|${v.area}|${v.area && (v.seam ?? false)}|${part}`;
 	return cached(MERGE, device, key, () =>
 		build(device, `path-merge-${key}`, mergeShader(v, part), mergeLayoutEntries(v, part))
 	);
@@ -211,7 +211,7 @@ export function packExtractParams(
 }
 
 /**
- * Merge's uniform: 32 bytes. `dimC` and `valueC` are the symlog constants;
+ * Merge's uniform: 48 bytes. `dimC` and `valueC` are the symlog constants;
  * `oldValue` and `newValue` the value scale's `[p1, p3]` as each side is
  * drawn under it (left out: one domain for both).
  */
@@ -223,6 +223,8 @@ export function packMergeParams(
 		valueC: number;
 		oldValue?: readonly [number, number];
 		newValue?: readonly [number, number];
+		/** The series slots of a facet, for a seam; left out, one facet. */
+		seriesSlots?: number;
 	},
 	out: ArrayBuffer = new ArrayBuffer(MERGE_PARAMS_BYTES)
 ): ArrayBuffer {
@@ -235,5 +237,9 @@ export function packMergeParams(
 	view.setFloat32(20, params.oldValue?.[1] ?? 0, true);
 	view.setFloat32(24, params.newValue?.[0] ?? 0, true);
 	view.setFloat32(28, params.newValue?.[1] ?? 0, true);
+	view.setUint32(32, params.seriesSlots ?? params.slots, true);
+	view.setUint32(36, 0, true);
+	view.setUint32(40, 0, true);
+	view.setUint32(44, 0, true);
 	return out;
 }

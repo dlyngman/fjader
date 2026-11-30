@@ -125,6 +125,12 @@ export interface PathTransitionOptions {
 	/** The path runs along y. */
 	swap: boolean;
 	area: boolean;
+	/**
+	 * An area whose slots are a stack, in slot order (MergeVariant.seam):
+	 * a band one side has not opens from, or closes onto, its seam. Asked at
+	 * each start.
+	 */
+	seam?(): boolean;
 	colour: boolean;
 	faceted: boolean;
 	/** The band axis's clock to adopt, or null to own one. Asked each frame. */
@@ -509,7 +515,8 @@ export class PathTransition implements MorphWork {
 		const mergeVariant = {
 			dimKind: next.dimScale.kind,
 			valueKind: next.valueScale.kind,
-			area
+			area,
+			seam: area && (this.#options.seam?.() ?? false)
 		};
 		const mergeDims = mergePipelineFor(device, mergeVariant, 'dims');
 		const mergeValues = mergePipelineFor(device, mergeVariant, 'values');
@@ -517,6 +524,8 @@ export class PathTransition implements MorphWork {
 			{
 				slots,
 				stride: plan.stride,
+				// A seam is looked for inside a facet's slots.
+				seriesSlots: plan.slotSeries.length,
 				...scales,
 				// Each side's own domain: an end only one side has is the same
 				// place on screen under the other's.

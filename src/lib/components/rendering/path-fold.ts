@@ -22,8 +22,9 @@ import type { RowLayout } from '$lib/components/marks/lifecycle/row-layout';
  * - the absent series (id -1) when it is empty, which is left out as NaN;
  * - a new point outside the old rows (a window reaching past them after a
  *   zoom): it has nothing to start from, and starts at its new value;
- * - another layout that is not a rebin (a series added, a topN's top series
- *   changing which series is drawn): the morph's own row check snaps it;
+ * - another layout that is not a rebin, where the mark has no store to
+ *   resample it (MarkColumns takes a series that came or went on a grid):
+ *   the morph's own row check snaps it;
  * - a merge whose held points do not cover the view (a zoom out past the
  *   window's margin) or a catch-up result: it goes forward, the coarser
  *   points starting at once at the mean of what they cover.

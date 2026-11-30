@@ -74,6 +74,15 @@ export interface CommitRows {
 	 */
 	seriesIds: readonly number[];
 	/**
+	 * Where each (facet, series) of a grid has values, when the mark says (a
+	 * stack's bands): its first and last bin with one, each plus one, 0 and 0
+	 * for none (path-store's `gridExtents`). A series a topN left out is
+	 * padded as a gap in every bin under the same id, and a share of an empty
+	 * total is a gap at a band's end: neither the ids nor the count say the
+	 * shape changed. Left out: taken not to have.
+	 */
+	extents?: Uint32Array;
+	/**
 	 * Runs: the most rows a series has, or a bound on it (the row count). A
 	 * grid's is its bins. Asked in the frame, where a decimator's mode is the
 	 * one it draws in.
@@ -106,6 +115,11 @@ export interface MarkColumnsOptions {
 	faceted: boolean;
 	/** Two edges (an area: `value` its top, `bottom` its bottom), or a line's one. */
 	area?: boolean;
+	/**
+	 * An area whose series are a stack, in series order: a band that comes or
+	 * goes opens from, or closes onto, its seam (PathTransition's `seam`).
+	 */
+	seam?(): boolean;
 	/** The renderer's bindings for each column, and for its uniform. */
 	bindings: {
 		dim: number;
@@ -142,6 +156,7 @@ interface Rows {
 	layout: ExtractLayout;
 	facets: number;
 	seriesIds: readonly number[];
+	extents?: Uint32Array;
 	/** The most rows a slot has, or a bound on it. */
 	points(): number;
 	drawn?: () => DrawnRows | null;
@@ -159,6 +174,7 @@ function rowsOf(said: CommitRows | null, commit: RendererCommit): Rows | null {
 			layout: { kind: 'grid', bins, series: layout.series },
 			facets: layout.facets,
 			seriesIds: said.seriesIds,
+			extents: said.extents,
 			points: () => bins,
 			commit
 		};
@@ -189,6 +205,26 @@ function sameRows(a: RendererCommit, b: RendererCommit): boolean {
 	for (let i = 0; i < am.channels.length; i++) {
 		if (am.channels[i][1] !== bm.channels[i][1]) return false;
 	}
+	return true;
+}
+
+/**
+ * Whether two results have the same series, each with values over the same
+ * bins: when not, a series came or went, or one begins or ends elsewhere,
+ * and rows that otherwise correspond are not the same shape.
+ */
+function sameShape(a: Rows, b: Rows): boolean {
+	if (a.seriesIds !== b.seriesIds) {
+		if (a.seriesIds.length !== b.seriesIds.length) return false;
+		for (let i = 0; i < a.seriesIds.length; i++) {
+			if (a.seriesIds[i] !== b.seriesIds[i]) return false;
+		}
+	}
+	const pa = a.extents;
+	const pb = b.extents;
+	if (!pa || !pb) return pa === pb;
+	if (pa.length !== pb.length) return false;
+	for (let i = 0; i < pa.length; i++) if (pa[i] !== pb[i]) return false;
 	return true;
 }
 
@@ -224,6 +260,7 @@ export class MarkColumns {
 			curve: options.curve,
 			swap: options.swap,
 			area: options.area ?? false,
+			seam: options.seam,
 			colour: true,
 			faceted: options.faceted,
 			clockHost: options.clockHost,
@@ -312,14 +349,16 @@ export class MarkColumns {
 			return;
 		}
 
-		// At rest (or armed): only rows that moved are resampled. Rows that
-		// correspond fold, as they always have, in the renderer.
+		// At rest (or armed): only rows that moved are resampled, and rows
+		// among which a series came or went, or begins or ends at another bin
+		// (a fold has nowhere to bring a value from, or to take one to). Rows
+		// that correspond fold, as they always have, in the renderer.
 		// And not the rows already on screen: the rebin source answers per data
 		// version, so a style changed after a rebin comes with "moved" still.
 		if (
 			eligible &&
-			said!.rowsMoved &&
 			last &&
+			(said!.rowsMoved || !sameShape(last, rows!)) &&
 			rows!.facets === last.facets &&
 			!sameRows(last.commit, commit)
 		) {
