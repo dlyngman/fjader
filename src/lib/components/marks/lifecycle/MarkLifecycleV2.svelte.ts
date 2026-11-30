@@ -3298,7 +3298,7 @@ export class MarkLifecycleV2 {
 			};
 			return { kind: 'cut', cut: held };
 		}
-		// A path's points start on the old path on a split (bin-remap's `point`).
+		// Forward: each new bar starts where the old bars it covers were drawn.
 		const map = buildBinRemap(last, side, 0);
 		return map ? { kind: 'forward', map, why: held } : null;
 	}
