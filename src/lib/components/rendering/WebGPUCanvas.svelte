@@ -427,7 +427,7 @@
 				bind:this={atlasContainer}
 			>
 				{#each textAtlas.items as item (item.slot)}
-					<span data-slot={item.slot} style={item.css}>{item.text}</span>
+					<span data-slot={item.slot} style={item.css} hidden={item.free}>{item.text}</span>
 				{/each}
 				{#each textAtlas.swatches as swatch (swatch.css)}
 					<span class="fjader-swatch" data-swatch={swatch.css} style:background={swatch.css}></span>
@@ -490,6 +490,11 @@
 	.fjader-text-atlas span {
 		white-space: pre;
 		color: #fff;
+	}
+
+	/* A slot with no string: its span is kept for the next one, and takes no room. */
+	.fjader-text-atlas span[hidden] {
+		display: none;
 	}
 
 	/*
