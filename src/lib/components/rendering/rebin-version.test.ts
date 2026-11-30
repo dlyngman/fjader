@@ -362,6 +362,18 @@ describe('a path’s rows that moved', () => {
 		expect(t.gathered).toEqual([]);
 	});
 
+	it('do not land a later version when theirs had no morphed write to land', async () => {
+		const t = await path();
+		t.setVersion(2);
+		t.setNext(REBIN_MOVED);
+		// Its rows' positions only: nothing morphed is written for this version.
+		t.renderer.writeAttribute(0, new Float32Array([1, 2, 3]));
+		t.setVersion(3);
+		t.setNext(null);
+		writeAll(t.renderer, new Float32Array([1, 2, 3]), new Float32Array([8, 9, 10]));
+		expect(t.lands).toEqual([undefined]);
+	});
+
 	it('land once: the next result of the same rows folds', async () => {
 		const t = await path();
 		t.setVersion(2);

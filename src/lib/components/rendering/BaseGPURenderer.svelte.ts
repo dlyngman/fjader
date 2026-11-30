@@ -1623,6 +1623,9 @@ export class BaseGPURenderer {
 		const version = untrack(this.#readVersion);
 		if (version === this.#rebinVersion) return;
 		this.#rebinVersion = version;
+		// A version's own: one that moved and had no morphed write to land (its
+		// layout refused, say) must not land the next version's.
+		this.#landMoved = false;
 		// Intervals hold, with their edge bindings (a cut writes them). A path
 		// does not: its store resamples the shape drawn.
 		const canHold = binning.edges !== null && this.#morphed !== null && MorphedChannels.supported;
