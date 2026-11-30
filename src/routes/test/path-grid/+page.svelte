@@ -14,6 +14,8 @@
 	 * The console says nothing for these. An error starting "fjader: … draws
 	 * nothing" means a result was padded and its rows did not check out.
 	 *
+	 *   ?case13=0    leaves case 13 out, for a capture run against one made
+	 *                before it existed: it shares the page's x axis and series.
 	 *   ?capture=1   adds "Save captures": a scripted sequence of states (load,
 	 *                two brushes, cleared, a toggle, cleared, fine bins, zoomed
 	 *                in), and in each a readback of every case's canvases once
@@ -43,11 +45,13 @@
 	import { Toggle, IntervalX } from '$lib/interactors';
 	import { Grid } from '$lib/components/guides';
 	import { bin } from '$lib/sql/bin';
-	import { topN } from '$lib/transforms';
+	import { topN, stackY } from '$lib/transforms';
 	import { attachQueryLog } from '$lib/query-engine/debug/query-log';
 
 	const { queryEngine, gpuCoordinator } = initFjader();
 	const CAPTURE = page.url.searchParams.get('capture') === '1';
+	// ?case13=0 leaves case 13 out: to tell what it changes for the cases beside it.
+	const CASE_13 = page.url.searchParams.get('case13') !== '0';
 	// Before any chart mounts: a canvas reads it when it configures its context.
 	if (CAPTURE) gpuCoordinator.readbackEnabled = true;
 	// Every transition that starts (lib/animation/transition-log.ts): each
@@ -80,6 +84,10 @@
 	// Case 5: bins × (series + 1) across the padding row limit (10 000 rows).
 	// 60 bins × 6 is padded (a grid); 3 000 × 6 is not (runs).
 	let fine = $state(false);
+	/** Case 13's stack offset: none, a share of the total, centred on zero. */
+	const OFFSETS = [null, 'expand', 'center'];
+	let offsetAt = $state(0);
+	const stackOffset = $derived(OFFSETS[offsetAt]);
 	const coarseBins = bin('delay', { steps: 60 });
 	const fineBins = bin('delay', { steps: 3000 });
 
@@ -535,6 +543,15 @@
 				WHERE (n // 5) % 5 >= k AND NOT (carrier = 'B6' AND band = 'long')
 					AND NOT (carrier = 'UA' AND distance >= 310 AND delay + 15 * k BETWEEN 60 AND 110)
 			`);
+			// Case 13's own rows: which carriers are the three largest depends on
+			// the reach kept. UA flies no short flights here and WN only short
+			// ones, so 'short' has AA, DL, WN and 'medium' or 'long' AA, DL, UA.
+			await queryEngine.exec(`
+				CREATE TABLE pg_swap AS
+				SELECT * FROM pg_flights
+				WHERE NOT (carrier = 'UA' AND band = 'short')
+					AND NOT (carrier = 'WN' AND band <> 'short')
+			`);
 			isLoaded = true;
 		} catch (error) {
 			if (error?.name === 'AbortError') return;
@@ -962,6 +979,47 @@
 					</ChartContainer>
 				</div>
 			</div>
+			{#if CASE_13}
+				<div class="case">
+					<h3>13. A stack of the top three carriers: a band comes, a band goes</h3>
+					<p class="desc">
+						A stack kept to the three carriers with the most flights, over rows of its own: here UA
+						flies no short flights and WN only short ones. Keep 'short' (the toggle): AA, DL, WN.
+						Then 'medium' or 'long': AA, DL, UA. Between them the band that goes closes onto the
+						edge between its neighbours, and the one that comes opens from one, while the others
+						make room. Never a band at its full thickness over the others, and no gap between bands
+						on the way. The same with the stack as shares of the total, and centred.
+					</p>
+					<div class="controls">
+						<button onclick={() => (offsetAt = (offsetAt + 1) % OFFSETS.length)}
+							>offset: {stackOffset ?? 'none'}</button
+						>
+					</div>
+					<div class="panel">
+						<ChartContainer
+							xLabel="delay"
+							yLabel={stackOffset === 'expand' ? 'share of three' : 'count of three'}
+						>
+							<Frame />
+							<AxisLeft />
+							<AxisBottom />
+							<Grid />
+							<AreaMarkY
+								table="pg_swap"
+								x={bin('delay', { steps: 50 })}
+								y={count()}
+								fill="carrier"
+								fillOpacity={0.5}
+								stroke="#333"
+								strokeWidth={1.5}
+								transforms={[topN(3), stackY({ offset: stackOffset })]}
+								selection="pg"
+							/>
+							<Legend position="right" />
+						</ChartContainer>
+					</div>
+				</div>
+			{/if}
 		</div>
 	</div>
 {/if}

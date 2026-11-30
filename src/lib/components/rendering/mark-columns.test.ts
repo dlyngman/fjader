@@ -472,6 +472,52 @@ describe('a renderer that draws the mark’s columns (an outline)', () => {
 	});
 });
 
+describe('a series that came or went, on the same bins', () => {
+	it('is resampled though no row moved: other ids', () => {
+		const t = setup();
+		t.columns.commit(...rows(8, { seriesIds: [0, 1] }));
+		t.calls.length = 0;
+		// The same bins, another series in place of one: no rebin map says so.
+		t.columns.commit(...rows(8, { seriesIds: [0, 2] }));
+		expect(t.calls).toEqual([]);
+		expect(t.frame()).toEqual(['extract']);
+		t.frame();
+		expect(t.columns.drawing).toBe(true);
+	});
+
+	it('is resampled under the same ids: a series a topN left out keeps its rows, as gaps', () => {
+		const t = setup();
+		t.columns.commit(...rows(8, { seriesIds: [0, 1], extents: Uint32Array.of(1, 8, 1, 8) }));
+		t.calls.length = 0;
+		t.columns.commit(...rows(8, { seriesIds: [0, 1], extents: Uint32Array.of(1, 8, 0, 0) }));
+		expect(t.calls).toEqual([]);
+		t.frame();
+		t.frame();
+		expect(t.columns.drawing).toBe(true);
+	});
+
+	it('is resampled when a series begins at another bin: a value cannot travel from a gap', () => {
+		const t = setup();
+		t.columns.commit(...rows(8, { seriesIds: [0, 1], extents: Uint32Array.of(1, 8, 3, 8) }));
+		t.calls.length = 0;
+		t.columns.commit(...rows(8, { seriesIds: [0, 1], extents: Uint32Array.of(1, 8, 1, 8) }));
+		expect(t.calls).toEqual([]);
+		t.frame();
+		t.frame();
+		expect(t.columns.drawing).toBe(true);
+	});
+
+	it('folds as ever when the same series are there', () => {
+		const t = setup();
+		t.columns.commit(...rows(8, { seriesIds: [0, 1], extents: Uint32Array.of(1, 8, 1, 8) }));
+		t.calls.length = 0;
+		const [commit, said] = rows(8, { seriesIds: [0, 1], extents: Uint32Array.of(1, 8, 1, 8) });
+		t.columns.commit(commit, said);
+		expect(t.calls).toEqual([{ how: 'commit', commit }]);
+		expect(t.columns.drawing).toBe(false);
+	});
+});
+
 describe('runs', () => {
 	/** A commit of `count` rows as runs of one series, and what the driver says of them. */
 	function runs(count: number, over: Partial<CommitRows> = {}): [RendererCommit, CommitRows] {

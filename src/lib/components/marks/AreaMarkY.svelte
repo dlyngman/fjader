@@ -472,6 +472,9 @@
 		},
 		get bottomMoves() {
 			return hasStackTransform || typeof y1 !== 'number';
+		},
+		get stacked() {
+			return hasStackTransform;
 		}
 	};
 
