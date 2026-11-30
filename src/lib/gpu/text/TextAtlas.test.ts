@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { TextAtlas, type AtlasSurface, type TextStyle } from './TextAtlas.svelte';
+import { TextAtlas, WARM_FLOOR, type AtlasSurface, type TextStyle } from './TextAtlas.svelte';
 import type { GPUCoordinator } from '$lib/gpu/GPUCoordinator.svelte';
 import { ATLAS_MAX_ENTRIES } from './atlas-bindings';
 
@@ -23,7 +23,122 @@ describe('TextAtlas slots', () => {
 		expect(atlas.items).toHaveLength(2); // still held once
 		atlas.release(b);
 		await tick();
-		expect(atlas.items.map((i) => i.slot)).toEqual([c]);
+		// Released: its span is kept as it is, for whatever takes the slot next.
+		expect(atlas.items.map((i) => i.slot)).toEqual([a, c]);
+		expect(atlas.items[a].text).toBe('12.3k');
+	});
+
+	it('a release changes nothing that is rendered: no publish, the same items', async () => {
+		const atlas = new TextAtlas();
+		const a = atlas.acquire('a', style);
+		atlas.acquire('b', style);
+		await tick();
+		const published = atlas.items;
+		atlas.release(a);
+		await tick();
+		expect(atlas.items).toBe(published);
+	});
+
+	it('finds a released string again by its key: the same slot, and no publish', async () => {
+		const atlas = new TextAtlas();
+		const a = atlas.acquire('100', style);
+		await tick();
+		const published = atlas.items;
+		atlas.release(a);
+		// Its span would not change, so nothing would paint it again: it must
+		// come back as it is, not as a new entry waiting for a paint.
+		expect(atlas.acquire('100', style)).toBe(a);
+		await tick();
+		expect(atlas.items).toBe(published);
+	});
+
+	it('gives a released slot to a new string under the same key in the list: its text changes in place', async () => {
+		const atlas = new TextAtlas();
+		const a = atlas.acquire('old', style);
+		await tick();
+		atlas.release(a);
+		expect(atlas.acquire('new', style)).toBe(a);
+		await tick();
+		expect(atlas.items).toHaveLength(1);
+		expect(atlas.items[0]).toMatchObject({ slot: a, text: 'new', free: false });
+		// And the old string is another entry now, if it is asked for again.
+		expect(atlas.acquire('old', style)).not.toBe(a);
+	});
+
+	it('keeps a released string as it is through a publish: found again, and no span hidden', async () => {
+		const atlas = new TextAtlas();
+		const a = atlas.acquire('a', style);
+		const b = atlas.acquire('b', style);
+		await tick();
+		atlas.release(a);
+		atlas.release(b);
+		// A publish, for a string that takes the older of the two slots.
+		const c = atlas.acquire('c', style);
+		await tick();
+		expect(c).toBe(a);
+		expect(atlas.items).toHaveLength(2);
+		expect(atlas.items.some((item) => item.free)).toBe(false);
+		// The other is still there, by its key.
+		expect(atlas.acquire('b', style)).toBe(b);
+	});
+
+	it('empties and hides the oldest released strings only when they outnumber what is in use', async () => {
+		const atlas = new TextAtlas();
+		const many = Array.from({ length: WARM_FLOOR + 10 }, (_, i) =>
+			atlas.acquire(`old-${i}`, style)
+		);
+		const kept = atlas.acquire('kept', bold);
+		await tick();
+		for (const slot of many) atlas.release(slot);
+		// One string in use and a new one: room for WARM_FLOOR released ones.
+		const fresh = atlas.acquire('fresh', bold);
+		await tick();
+		expect(fresh).toBe(many[0]);
+		const cold = atlas.items.filter((item) => item.free).map((item) => item.slot);
+		// 41 were released and still are; 32 stay: the nine oldest went.
+		expect(cold).toEqual(many.slice(1, 10));
+		expect(atlas.items[kept]).toMatchObject({ text: 'kept', free: false });
+		// A span emptied is kept, as the same item, for the string that takes it.
+		expect(atlas.items[many[1]]).toMatchObject({ text: '', css: '', free: true });
+		const untouched = atlas.items[many[2]];
+		atlas.release(atlas.acquire('again', bold));
+		await tick();
+		// 'again' took the oldest free slot: the first emptied one. The next
+		// one's item is the same object: the keyed list sees no change there.
+		expect(atlas.items[many[1]]).toMatchObject({ text: 'again', free: false });
+		expect(atlas.items[many[2]]).toBe(untouched);
+	});
+
+	it('makes spans only while more slots are in use at once than ever before', async () => {
+		const atlas = new TextAtlas();
+		let held = [0, 1, 2].map((i) => atlas.acquire(`v0-${i}`, style));
+		await tick();
+		// A label layer's change: the new strings first, then the old released.
+		for (let version = 1; version <= 20; version++) {
+			const next = [0, 1, 2].map((i) => atlas.acquire(`v${version}-${i}`, style));
+			await tick();
+			for (const slot of held) atlas.release(slot);
+			held = next;
+		}
+		await tick();
+		// Old and new of one change at once: six, however many changes.
+		expect(atlas.items).toHaveLength(6);
+	});
+
+	it('a string released and asked for again, over and over, takes no more room', async () => {
+		const atlas = new TextAtlas();
+		let on = atlas.acquire('A', style);
+		for (let i = 0; i < 100; i++) {
+			const next = atlas.acquire(i % 2 ? 'A' : 'B', style);
+			atlas.release(on);
+			on = next;
+		}
+		// Many releases of two slots: each is free once, not once a release.
+		const taken = [0, 1, 2, 3].map((i) => atlas.acquire(`n${i}`, style));
+		expect(new Set(taken).size).toBe(4);
+		expect(taken).not.toContain(on);
+		await tick();
+		expect(atlas.items.length).toBeLessThanOrEqual(5);
 	});
 
 	it('reuses a freed slot', () => {
@@ -174,11 +289,43 @@ describe('TextAtlas surfaces (one per canvas: a facet grid paints one per cell)'
 		expect(atlas.isRasterized(slot)).toBe(true);
 		expect(atlas.paintVersion).toBeGreaterThan(version);
 
+		// A release uploads nothing and forgets nothing: the string is still
+		// painted, for whoever asks for it again.
 		const before = writes.length;
 		atlas.release(slot);
-		expect(atlas.isRasterized(slot)).toBe(false);
-		// One zeroed row, for the one canvas still attached.
+		expect(writes.length).toBe(before);
+		expect(atlas.acquire('x', style)).toBe(slot);
+		expect(atlas.isRasterized(slot)).toBe(true);
+
+		// Another string in the slot: its row is zeroed at once, in the one
+		// canvas still attached, so the old one is never drawn under it.
+		atlas.release(slot);
+		expect(atlas.acquire('y', style)).toBe(slot);
 		expect(writes.length - before).toBe(1);
+		expect(atlas.isRasterized(slot)).toBe(false);
+		paintWith(atlas, a, [[slot, 'y']]);
+		expect(atlas.isRasterized(slot)).toBe(true);
+	});
+
+	it('a released string emptied for room is cleared in every canvas, in that publish', async () => {
+		const { device, coordinator, writes } = fakeGpu();
+		const atlas = new TextAtlas();
+		const many = Array.from({ length: WARM_FLOOR + 3 }, (_, i) => atlas.acquire(`o${i}`, style));
+		const a = atlas.attach(device, coordinator, 'cell-a');
+		paintWith(
+			atlas,
+			a,
+			many.map((slot, i) => [slot, `o${i}`])
+		);
+		for (const slot of many) atlas.release(slot);
+		const before = writes.length;
+		const next = atlas.acquire('next', style);
+		await new Promise<void>((r) => queueMicrotask(r));
+		// One row zeroed for the slot taken; 34 stay released, 32 may: two more.
+		expect(next).toBe(many[0]);
+		expect(writes.length - before).toBe(3);
+		expect(atlas.isRasterized(many[1])).toBe(false);
+		expect(atlas.isRasterized(many[3])).toBe(true);
 	});
 
 	it('a canvas detaching keeps a newer canvas with the same chart id bound', () => {

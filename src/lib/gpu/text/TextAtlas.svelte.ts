@@ -18,8 +18,34 @@
  * SLOTS. An entry's slot is its index in the entry table, and what a text
  * layer stores per row. It is stable for the entry's life: a repaint moves
  * rectangles, never slots, so a layout change rewrites the table and no mark's
- * data. Entries are refcounted by (string, style); a slot is freed at zero and
- * its row zeroed at once, so a reuse never shows the old string.
+ * data. Entries are refcounted by (string, style).
+ *
+ * A SPAN LIVES AS LONG AS ITS SLOT'S INDEX. A text layer acquires its new
+ * strings before it releases the old ones (it draws the old until the new
+ * are painted), so a span made per string and dropped per string is two DOM
+ * nodes a label a change, and the atlas painted a second time for strings
+ * that only went away. So a slot is in one of three states:
+ * - LIVE: held (refs > 0).
+ * - WARM: released, and nothing else touched. Its string is still in its
+ *   span, in the texture and in the table, and it is still found by its key:
+ *   the same string asked for again is drawable at once, with no DOM change
+ *   and no paint. (It must be found: a span whose text does not change gives
+ *   no paint event, and a slot waiting for one would never be drawable.)
+ * - COLD: its span emptied and hidden, its row zeroed. Only for room: when
+ *   there are more warm slots than live ones (and than WARM_FLOOR), the
+ *   oldest of the excess go cold at the next publish, in the DOM change and
+ *   the paint the new strings cause anyway. So the atlas lays out at most
+ *   about twice the strings in use.
+ * A new string takes the OLDEST warm or cold slot before a new index: its
+ * row is zeroed at once (the old string is never drawn under the new slot's
+ * rows), and its span's text changes in place. Spans are made only while the
+ * number of slots in use at once passes its highest so far.
+ *
+ * Warm slots are kept, not emptied at every publish, because emptying was
+ * measured to cost more than it saved: with a publish making cold whatever
+ * was released, a brush hid and showed spans some 5 400 times beside 2 400
+ * text changes. Kept, a changed label is one text change, and a string that
+ * comes back (a brush swept to and fro) is found as it was.
  *
  * COLOUR. Strings rasterize white; shaders tint them. One entry serves every
  * colour and every dimming level.
@@ -61,6 +87,8 @@ export interface AtlasItem {
 	text: string;
 	/** Inline CSS for the span. */
 	css: string;
+	/** A cold slot's span: empty and hidden, kept for the next string that takes the slot. */
+	free: boolean;
 }
 
 /** Context key: the chart's atlas, created by `ChartContainer`, painted by each of its canvases. */
@@ -68,6 +96,12 @@ export const CHART_TEXT_ATLAS = 'chart-text-atlas';
 
 /** The container's width in CSS pixels: 2048 texels at a device pixel ratio of 2. */
 export const ATLAS_CSS_WIDTH = 1024;
+
+/**
+ * Warm slots kept whatever the number of live ones: below this a chart's
+ * released strings are never emptied, and a small chart never hides a span.
+ */
+export const WARM_FLOOR = 32;
 
 /** Texture height grows in steps of this many texels, so growth is rare. */
 const HEIGHT_STEP = 256;
@@ -168,7 +202,12 @@ export interface AtlasSurface {
 }
 
 export class TextAtlas {
-	/** The spans WebGPUCanvas renders, keyed by slot. Replaced, never mutated, when entries change. */
+	/**
+	 * The spans WebGPUCanvas renders, keyed by slot: one for every slot index
+	 * ever used, in index order, a cold one's `free`. Replaced, never mutated,
+	 * when a new string is acquired; an item is the same object while its
+	 * slot's string is.
+	 */
 	items = $state<AtlasItem[]>([]);
 
 	/**
@@ -187,9 +226,20 @@ export class TextAtlas {
 	 */
 	swatches = $state<AtlasColor[]>([]);
 
+	/** By slot: its entry while live or warm (refs 0), null while cold. */
 	readonly #entries: (Entry | null)[] = [];
+	/** Live and warm entries' slots. */
 	readonly #byKey = new Map<string, number>();
-	readonly #free: number[] = [];
+	/**
+	 * Slots to take, oldest first from `#freeHead`: warm and cold ones, and
+	 * stale ones revived since (skipped when reached).
+	 */
+	#free: number[] = [];
+	#freeHead = 0;
+	/** Whether each slot is in `#free`: a slot released, revived and released again is there once. */
+	readonly #queued = new Uint8Array(ATLAS_MAX_ENTRIES);
+	/** Each slot's cold item, made once: the keyed list sees the same object. */
+	readonly #cold: AtlasItem[] = [];
 	#itemsScheduled = false;
 	#warnedFull = false;
 
@@ -210,10 +260,12 @@ export class TextAtlas {
 		const key = styleKey(text, style);
 		const existing = this.#byKey.get(key);
 		if (existing !== undefined) {
+			// Live, or warm: then still painted, and drawable at once. It stays in
+			// `#free` and is skipped there.
 			this.#entries[existing]!.refs++;
 			return existing;
 		}
-		const slot = this.#free.length ? this.#free.pop()! : this.#entries.length;
+		const slot = this.#takeFree();
 		if (slot >= ATLAS_MAX_ENTRIES) {
 			if (!this.#warnedFull) {
 				this.#warnedFull = true;
@@ -223,20 +275,60 @@ export class TextAtlas {
 			}
 			return -1;
 		}
-		this.#entries[slot] = { key, refs: 1, item: { slot, text, css: styleCss(style) } };
-		for (const surface of this.#surfaces) surface.rasterized[slot] = 0;
+		// A warm slot's string goes: another key, so its span's text or style
+		// changes and the canvas paints. (A cold one's span is shown again.)
+		this.#clear(slot);
+		this.#entries[slot] = { key, refs: 1, item: { slot, text, css: styleCss(style), free: false } };
 		this.#byKey.set(key, slot);
 		this.#scheduleItems();
 		return slot;
 	}
 
+	/**
+	 * Live to warm: nothing else. No DOM change, no paint, no upload: the
+	 * string stays where it is until the slot is taken, or a publish makes it
+	 * cold for room.
+	 */
 	release(slot: number): void {
 		if (slot < 0) return;
 		const entry = this.#entries[slot];
-		if (!entry || --entry.refs > 0) return;
+		if (!entry || entry.refs === 0 || --entry.refs > 0) return;
+		if (this.#queued[slot] === 0) {
+			this.#queued[slot] = 1;
+			this.#free.push(slot);
+		}
+	}
+
+	/** A slot to give a new string: the oldest warm or cold one, else the next index. */
+	#takeFree(): number {
+		const free = this.#free;
+		while (this.#freeHead < free.length) {
+			const slot = free[this.#freeHead++];
+			this.#queued[slot] = 0;
+			// Revived since it was released (found by its key): not free.
+			const entry = this.#entries[slot];
+			if (!entry || entry.refs === 0) {
+				this.#compactFree();
+				return slot;
+			}
+		}
+		this.#compactFree();
+		return this.#entries.length;
+	}
+
+	/** Drop what was taken from the front of `#free`, once it is most of the array. */
+	#compactFree(): void {
+		if (this.#freeHead < 256 || this.#freeHead * 2 < this.#free.length) return;
+		this.#free = this.#free.slice(this.#freeHead);
+		this.#freeHead = 0;
+	}
+
+	/** Forget a slot's string: its key, and in every canvas its row and that it was painted. */
+	#clear(slot: number): void {
+		const entry = this.#entries[slot];
+		if (!entry) return;
 		this.#entries[slot] = null;
 		this.#byKey.delete(entry.key);
-		this.#free.push(slot);
 		for (const surface of this.#surfaces) {
 			surface.rasterized[slot] = 0;
 			surface.table.fill(0, slot * 4, slot * 4 + 4);
@@ -244,7 +336,6 @@ export class TextAtlas {
 				this.#device.queue.writeBuffer(surface.entries, slot * ATLAS_ENTRY_BYTES, this.#zeroRow);
 			}
 		}
-		this.#scheduleItems();
 	}
 
 	/**
@@ -267,14 +358,41 @@ export class TextAtlas {
 		this.swatches = this.swatches.filter((c) => c !== color);
 	}
 
-	/** Republish `items` once per microtask, however many entries changed. */
+	/**
+	 * Republish `items` once per microtask, however many strings were
+	 * acquired. Warm slots stay as they are, but for room: when there are more
+	 * of them than live ones (and than WARM_FLOOR), the oldest of the excess
+	 * go cold, emptied and hidden in the same DOM change and painted over in
+	 * the same paint.
+	 */
 	#scheduleItems(): void {
 		if (this.#itemsScheduled) return;
 		this.#itemsScheduled = true;
 		queueMicrotask(() => {
 			this.#itemsScheduled = false;
-			const items: AtlasItem[] = [];
-			for (const entry of this.#entries) if (entry) items.push(entry.item);
+			const entries = this.#entries;
+			let live = 0;
+			let warm = 0;
+			for (let slot = 0; slot < entries.length; slot++) {
+				const entry = entries[slot];
+				if (!entry) continue;
+				if (entry.refs > 0) live++;
+				else warm++;
+			}
+			// Oldest first: `#free` is in the order slots were released.
+			let excess = warm - Math.max(live, WARM_FLOOR);
+			for (let at = this.#freeHead; excess > 0 && at < this.#free.length; at++) {
+				const slot = this.#free[at];
+				const entry = entries[slot];
+				if (!entry || entry.refs > 0) continue;
+				this.#clear(slot);
+				excess--;
+			}
+			const items: AtlasItem[] = new Array(entries.length);
+			for (let slot = 0; slot < entries.length; slot++) {
+				items[slot] =
+					entries[slot]?.item ?? (this.#cold[slot] ??= { slot, text: '', css: '', free: true });
+			}
 			this.items = items;
 		});
 	}
