@@ -324,3 +324,75 @@ describe('a partial write beside a commit', () => {
 		expect(written.indexOf('uniform-5')).toBeLessThan(written.lastIndexOf('uniform-5'));
 	});
 });
+
+describe('a vertex slot in a commit', () => {
+	const FACET_SLOT = 1;
+	const FACET = new Float32Array([0, 0, 1]);
+
+	it('is uploaded with the columns, then skipped while it is the same array', async () => {
+		const { renderer, frame } = await setup();
+		const value = new Float32Array(3);
+		renderer.commit(path(value, { vertex: [[FACET_SLOT, FACET]] }));
+		expect(frame()).toEqual(['binding-0', 'binding-1', 'binding-2', 'vertex-slot-1', 'uniform-5']);
+
+		// Another style: the uniform alone goes up, not the facet index again.
+		renderer.commit(
+			path(value, { vertex: [[FACET_SLOT, FACET]], uniforms: [[CONSTANTS, uniform(1)]] })
+		);
+		expect(frame()).toEqual(['uniform-5']);
+
+		// Another array is another result's rows, the same values or not.
+		renderer.commit(
+			path(value, {
+				vertex: [[FACET_SLOT, new Float32Array(FACET)]],
+				uniforms: [[CONSTANTS, uniform(1)]]
+			})
+		);
+		expect(frame()).toEqual(['vertex-slot-1']);
+	});
+
+	it('is compared with the GPU, not with the commit before', async () => {
+		const { renderer, frame } = await setup();
+		const value = new Float32Array(3);
+		renderer.commit(path(value, { vertex: [[FACET_SLOT, FACET]] }));
+		frame();
+		// Replaced before its frame, this one uploaded nothing.
+		renderer.commit(path(value, { vertex: [[FACET_SLOT, new Float32Array(3)]] }));
+		renderer.commit(path(value, { vertex: [[FACET_SLOT, FACET]] }));
+		expect(frame()).toEqual([]);
+	});
+
+	it('is kept through a hold and written once when it ends', async () => {
+		const { renderer, source, frame, setVersion, setNext } = await setup();
+		const binning = { source, options: { geometry: 'point' as const } };
+		const travelling = (over: Partial<RendererCommit> = {}) =>
+			path(new Float32Array(3), { travels: true, binning, ...over });
+		renderer.commit(travelling({ vertex: [[FACET_SLOT, FACET]] }));
+		expect(frame()).toContain('vertex-slot-1');
+
+		// A merge holds the layout drawn: its facet index is kept, not uploaded.
+		setVersion(2);
+		setNext({ kind: 'hold', map: new Uint32Array([4, 3, 3, 1, 0, 1, 2]) });
+		const first = new Float32Array([1, 1, 0]);
+		renderer.commit(travelling({ vertex: [[FACET_SLOT, first]] }));
+		expect(frame()).toEqual(['gather']);
+
+		// Still holding, the array the GPU has: kept over the one the hold had.
+		// Skipped, the release would write `first`.
+		setVersion(3);
+		renderer.commit(travelling({ vertex: [[FACET_SLOT, FACET]] }));
+		expect(frame()).toEqual(['gather']);
+
+		// The hold ends on a result that does not hold: what it kept goes up,
+		// once, the result's own array being that one.
+		setVersion(4);
+		setNext(null);
+		renderer.commit(travelling({ vertex: [[FACET_SLOT, FACET]] }));
+		expect(frame().filter((w) => w === 'vertex-slot-1')).toHaveLength(1);
+
+		// And it is what the GPU holds: the same array again is skipped.
+		setVersion(5);
+		renderer.commit(travelling({ vertex: [[FACET_SLOT, FACET]] }));
+		expect(frame()).not.toContain('vertex-slot-1');
+	});
+});
