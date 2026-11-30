@@ -9,7 +9,7 @@ import { UNIFORM_BYTES } from './uniform-sizes';
 import { RendererHost } from './RendererHost.svelte';
 import type { BaseGPURenderer, RendererCommit } from './BaseGPURenderer.svelte';
 import { MarkColumns, type ColumnName, type CommitRows } from './MarkColumns';
-import { ONE_SERIES, pathStoreScales, runPoints, runSeriesIds } from './path-store';
+import { ONE_SERIES, PATH_BINNING, pathStoreScales, runPoints, runSeriesIds } from './path-store';
 import { untrack } from 'svelte';
 import type { GPUCoordinator } from '$lib/gpu';
 import { getCurveWGSL, getCurveResolution } from '$lib/gpu/CurveShaderLib';
@@ -693,12 +693,9 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 				? null
 				: {
 						source: rebinSource,
-						// A new point starts on the curve drawn, not on its chord; a
-						// linear path's chord is its curve.
-						options: {
-							geometry: 'point',
-							curve: curve === 'linear' ? null : { curve, swap: dimAxis === 'y' }
-						}
+						// A path: no row is mapped onto another and nothing holds.
+						// The source is here for the layout's bookkeeping.
+						options: PATH_BINNING
 					},
 			morphed,
 			columns,
@@ -1039,18 +1036,6 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 			m4Decimator?.setVertexCount(quadVertexCount);
 		}
 	});
-
-	// Follow the source: this driver's commits wait out its holds
-	// (BaseGPURenderer.follow). The source comes up after this driver may, and
-	// is another renderer after a curve change.
-	if (source) {
-		$effect(() => {
-			const r = renderer;
-			if (!r?.resourcesCreated) return;
-			r.follow(source.renderer);
-			return () => r.follow(null);
-		});
-	}
 
 	// Release retained renderer from a previous instance once this one has data
 	$effect(() => {

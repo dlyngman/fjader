@@ -2,7 +2,6 @@ import { untrack } from 'svelte';
 import { UNIFORM_STAND_IN_BYTES } from './uniform-sizes';
 import type { GPUCoordinator, DataBindingEntry, LayerRegistrationResult } from '$lib/gpu';
 import type { ChartContext, WebGPUCanvasContext } from '$lib/types';
-import type { RemapCurve } from '$lib/gpu/RemapShader';
 import { MorphedChannels, type ClockHost, type ChannelScale } from '$lib/gpu/MorphedChannels';
 import { TransitionClock } from '$lib/animation/TransitionClock';
 import {
@@ -95,12 +94,6 @@ const SEAM_FADE_PRECISION = 0.02;
 /** How a binned renderer draws rows over bins (setBinning). */
 export interface BinningOptions {
 	geometry: BinGeometry;
-	/**
-	 * The curve a path's rows are drawn with (`point` geometry): a rebin's new
-	 * points start on it, not on its chords (RemapShader's RemapCurve). Null or
-	 * absent: the chord, which is the curve of a linear path.
-	 */
-	curve?: RemapCurve | null;
 	/** The static bindings holding each row's bin edges (lower, upper): a cut writes them. */
 	edges?: readonly [number, number] | null;
 	/**
@@ -272,7 +265,6 @@ export class BaseGPURenderer {
 		edges: readonly [number, number] | null;
 		seams: number | null;
 		seamFade: { binding: number; offset: number } | null;
-		curve: RemapCurve | null;
 	} | null = null;
 	/** Whether the seams slot holds seams (dropped with their layout). */
 	#seamsWritten = false;
@@ -355,22 +347,6 @@ export class BaseGPURenderer {
 	 * writes the uniform whole again, as the mark's own value for those bytes.
 	 */
 	#uniformPatched = new Set<number>();
-
-	// ===== FOLLOWING ANOTHER RENDERER =====
-	//
-	// A renderer that draws from another's buffers (an area's outline from its
-	// fill: `setExternalBinding`) has no rows of its own, but its count and
-	// its uniform describe the layout of the rows it reads. While its source
-	// HOLDS a layout (a merge), those must stay the held layout's: the
-	// follower's commit is kept, and applied when the source's hold ends, in
-	// the same flush. And a source is flushed before its followers, so that
-	// in the frame a hold begins the follower finds it begun.
-
-	/** The renderer whose buffers this one draws from, or null. */
-	#source: BaseGPURenderer | null = null;
-	#followers = new Set<BaseGPURenderer>();
-	/** The commit kept while the source holds: the latest. */
-	#keptCommit: RendererCommit | null = null;
 
 	// State management
 	#resourcesCreated = $state(false);
@@ -794,9 +770,6 @@ export class BaseGPURenderer {
 	 * coordinator in a frame, before anything reads this renderer's buffers.
 	 */
 	flush(): void {
-		// The source first: whether it holds is decided in its flush.
-		const source = this.#source;
-		if (source && source.#flushRequested) source.flush();
 		this.#flushRequested = false;
 		if (this.#isDestroyed || !this.#device) {
 			this.#clearStaged();
@@ -941,55 +914,7 @@ export class BaseGPURenderer {
 		this.#stage(OP_COMMIT, 0, commit);
 	}
 
-	/**
-	 * Draw from `source`'s buffers from now on, or from none (null): this
-	 * renderer's commits then wait out the source's holds. The bindings
-	 * themselves are set with `setExternalBinding`.
-	 */
-	follow(source: BaseGPURenderer | null): void {
-		if (this.#source === source) return;
-		if (this.#source) this.#source.#followers.delete(this);
-		this.#source = source;
-		if (source) source.#followers.add(this);
-		// Nothing to wait for any more: what was kept goes with the next frame.
-		const kept = this.#keptCommit;
-		if (kept && !source?.holding) {
-			this.#keptCommit = null;
-			this.commit(kept);
-		}
-	}
-
-	/** Whether a merge holds the layout drawn (see REBINS). */
-	get holding(): boolean {
-		return this.#hold !== null;
-	}
-
-	/** The source's hold has ended: what was kept during it is applied, in its flush. */
-	#applyKept(): void {
-		const kept = this.#keptCommit;
-		if (!kept || this.#isDestroyed) return;
-		this.#keptCommit = null;
-		// As in a flush of its own: this runs in the source's, in a frame that
-		// draws both, and must not ask for another (invalidateLayer).
-		const was = this.#flushing;
-		this.#flushing = true;
-		try {
-			this.#applyCommit(kept);
-		} finally {
-			this.#flushing = was;
-		}
-		if (!this.#flushing && this.#bindGroupStale) {
-			this.#bindGroupStale = false;
-			this.#rebuildBindGroup();
-		}
-	}
-
 	#applyCommit(commit: RendererCommit): void {
-		if (this.#source?.holding) {
-			this.#keptCommit = commit;
-			return;
-		}
-		this.#keptCommit = null;
 		this.#commits = true;
 		if (commit.binning) this.#applyBinning(commit.binning.source, commit.binning.options);
 		// The rebin decision, once for the commit. During a hold nothing below
@@ -1249,9 +1174,6 @@ export class BaseGPURenderer {
 			affectedCharts: () => this.#chartsToRedraw(),
 			// The value axis's scale, for the bindings measured on it. Runs on
 			// every encode: an array scan of two, no allocation.
-			// The curve the rows are drawn with, per rebin: a binning set later than
-			// the first morphed write is still seen.
-			curve: () => this.#binning?.curve ?? null,
 			scaleFor: (binding) => {
 				if (!this.#scaledBindings.includes(binding)) return null;
 				const axis = this.#morphAxis;
@@ -1637,10 +1559,12 @@ export class BaseGPURenderer {
 	// uniform, written on the frames a fade runs (a short TransitionClock on the
 	// coordinator's loop): per mark, so not an immediate.
 	//
-	// The geometry says whether this renderer can hold: `interval` (rows span
-	// their bins, so siblings at one height draw as their parent). `point`
-	// needs a morphing position and presence first; until then it does not
-	// hold and merges go forward.
+	// The geometry says what a rebin is to this renderer. `interval` (rows span
+	// their bins, so siblings at one height draw as their parent): it maps,
+	// holds and cuts, with its edge bindings. `point` (a path's vertices): no
+	// row is mapped and nothing holds; the source says `moved`, the mark's
+	// store resamples the shape drawn (MarkColumns), and a write that reaches
+	// this renderer plain lands.
 
 	/**
 	 * Make this renderer's rows follow a binned mark's rebins: `source` says
@@ -1659,12 +1583,10 @@ export class BaseGPURenderer {
 
 	#applyBinning(source: RebinSource | null, options: BinningOptions): void {
 		const b = this.#binning;
-		const { geometry, edges = null, seams = null, seamFade = null, curve = null } = options;
+		const { geometry, edges = null, seams = null, seamFade = null } = options;
 		if (
 			b?.source === source &&
 			b?.geometry === geometry &&
-			b?.curve?.curve === curve?.curve &&
-			b?.curve?.swap === curve?.swap &&
 			b?.edges?.[0] === edges?.[0] &&
 			b?.edges?.[1] === edges?.[1] &&
 			b?.seams === seams &&
@@ -1676,7 +1598,7 @@ export class BaseGPURenderer {
 		if (this.#hold) this.#releaseHold();
 		this.#stopFade();
 		this.#dropSeams();
-		this.#binning = source ? { source, geometry, edges, seams, seamFade, curve } : null;
+		this.#binning = source ? { source, geometry, edges, seams, seamFade } : null;
 		// Another source's first result is not the write the channels took.
 		this.#morphOnGpu = null;
 		this.#rebinVersion = -1;
@@ -1937,7 +1859,6 @@ export class BaseGPURenderer {
 		for (const [slot, data] of hold.vertex) this.#applyVertex(slot, data);
 		for (const [binding, data] of hold.uniforms) this.#applyUniform(binding, data);
 		if (hold.count !== null) this.#applyCount(hold.count);
-		for (const follower of this.#followers) follower.#applyKept();
 	}
 
 	/** Seams for the rows about to be drawn, or none (null). */
@@ -2211,10 +2132,6 @@ export class BaseGPURenderer {
 		this.#morphOnGpu = null;
 		this.#uniformOnGpu.clear();
 		this.#uniformPatched.clear();
-		this.#keptCommit = null;
-		if (this.#source) this.#source.#followers.delete(this);
-		this.#source = null;
-		for (const follower of [...this.#followers]) follower.follow(null);
 		// Before the buffers below: it unregisters compute work that reads them.
 		this.#morphed?.destroy();
 		this.#morphed = null;
