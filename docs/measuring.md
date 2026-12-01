@@ -123,7 +123,7 @@ dashboard's frame probe) with nothing else drawing, swept in one page load over 
 a mask. `?msaa=1` draws without multisampling, `?w=&h=` set the plot's size. It runs at load and
 saves `scatter-pass-msaa<N>.json`: a pass's p50 and p95 a configuration.
 
-`/test/layer-order?capture=1` is the net for LAYERING: eight charts that put an area, dots, a line
+`/test/layer-order?capture=1` is the net for LAYERING: nine charts that put an area, dots, a line
 and bars over each other in different orders (dots opaque, so what covers what shows), saved as
 `captures-layerorder.json`. Dots are drawn without multisampling and lines, areas and bars with
 it, in passes of their own where they alternate: the layers must still be in the order declared.

@@ -98,7 +98,6 @@ interface ChartConfig {
 	yScaleId: string | null;
 	frameUniformsBuffer: GPUBuffer | null;
 	perFrameBindGroup: GPUBindGroup | null;
-	renderPassDescriptor: GPURenderPassDescriptor | null;
 	msaa: { texture: GPUTexture; view: GPUTextureView } | null;
 	/**
 	 * The chart's layers as RUNS of one sample count, in drawing order: where
@@ -2380,7 +2379,6 @@ export class GPUCoordinator {
 			yScaleId: null,
 			frameUniformsBuffer: null,
 			perFrameBindGroup: null,
-			renderPassDescriptor: null,
 			msaa: null,
 			runEnds: [],
 			runSamples: [],
@@ -3145,6 +3143,9 @@ export class GPUCoordinator {
 		if (!multisampled && chartConfig.msaa) {
 			const texture = chartConfig.msaa.texture;
 			chartConfig.msaa = null;
+			// Their attachment is that texture's view.
+			chartConfig.passResolveToCanvas = null;
+			chartConfig.passToScratch = null;
 			this.#device?.queue.onSubmittedWorkDone().then(() => texture.destroy());
 		}
 		if (!needsScratch && chartConfig.scratch) {
@@ -3769,6 +3770,7 @@ fn fragmentMain(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32
 		this.#tableMasks = null;
 		this.#tableColumns?.destroy();
 		this.#tableColumns = null;
+		this.#compositePipeline = null;
 
 		// Destroy retained and pending-release renderers
 		for (const retained of this.#retainedRenderers.values()) {
