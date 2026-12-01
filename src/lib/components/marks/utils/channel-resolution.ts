@@ -84,6 +84,27 @@ export function resolveChannel({
 	return null;
 }
 
+/**
+ * The one value a channel has for every row, or null when it has a value a
+ * row: `resolveChannel`'s priority, without making the array. A renderer that
+ * reads a channel by stride takes a constant as ONE element.
+ */
+export function resolveConstantChannel({
+	value,
+	channel,
+	dataAccessor,
+	tryColumns,
+	fallback
+}: Omit<ResolveChannelParams, 'instanceCount'>): number | null {
+	if (dataAccessor && tryColumns) {
+		for (const col of tryColumns) if (dataAccessor.getColumn(col)) return null;
+	}
+	if (Array.isArray(value) || ArrayBuffer.isView(value)) return null;
+	if (typeof value === 'number') return value;
+	if (dataAccessor && channel && dataAccessor.getColumn(channel)) return null;
+	return fallback ?? null;
+}
+
 export function toFloat32(data: ArrayLike | null): Float32Array | null {
 	if (!data) return null;
 	if (data instanceof Float32Array) return data;

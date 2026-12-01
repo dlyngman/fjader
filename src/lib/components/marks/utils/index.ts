@@ -11,6 +11,7 @@ export {
 	resolveChannel,
 	toFloat32,
 	resolveChannelData,
+	resolveConstantChannel,
 	computeInstanceCount
 } from './channel-resolution';
 export { buildTooltipConfig } from './tooltip-helpers';
