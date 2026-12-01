@@ -19,6 +19,15 @@ import type { ColumnRead, TableColumn, TableColumns } from './TableColumns.svelt
  * one that does; a set reads the field's id column, the one a colour by that
  * field binds.
  *
+ * A third kind of clause is GIVEN its bits: a predicate only the database can
+ * evaluate (a mark's own `filter()`, a time brush, a hand-written clause),
+ * read as the mask's words (`QueryEngine.readTableMask`) and ANDed in word for
+ * word. The store runs that read, ONE a clause whoever the marks under the
+ * mask are, and the latest SQL wins. A clause whose SQL is in its key (a
+ * mark's own filter) has its bits by `(table, tableVersion, sql)`, apart from
+ * any mask: a brush coming and going changes the mask and not those bits, and
+ * marks with the same filter share them.
+ *
  * Computed on the GPU: one dispatch a clause, one invocation a 32-row word
  * (it owns its word: no atomics). The first clause writes the word, each
  * further one ANDs into it. Every dispatch of a frame goes into ONE compute
@@ -32,9 +41,22 @@ export interface MaskClauseKey {
 	readonly id: string;
 	/** The column's key in `TableColumns` (`tableColumnExpr`): a value for an interval, an id for a set. */
 	readonly expr: string;
-	/** An interval on the column's values (the default), or a set of its ids. */
-	readonly kind?: 'interval' | 'set';
+	/**
+	 * An interval on the column's values (the default), a set of its ids, or
+	 * bits the database gives (`expr` then only names the clause).
+	 */
+	readonly kind?: 'interval' | 'set' | 'bits';
+	/**
+	 * For `bits`: the predicate, when it is part of what the clause IS (a
+	 * mark's own filter). Its bits are then shared by every mask naming the
+	 * same SQL on the table, and read when the first asks. Left out: the
+	 * predicate changes under the clause (a selection), given by `setSql`.
+	 */
+	readonly sql?: string;
 }
+
+/** A given clause's words as they are read: u32 batches, in word order. */
+export type BitsRead = (signal: AbortSignal) => Promise<Uint32Array[]>;
 
 export interface TableMaskKey {
 	table: string;
@@ -78,6 +100,16 @@ struct SetClause {
 @group(0) @binding(3) var<storage, read> members: array<u32>;
 @group(0) @binding(4) var<uniform> setClause: SetClause;
 
+// Bits the database gave: the mask's own words, a predicate already evaluated.
+struct GivenClause {
+	_pad0: u32,
+	_pad1: u32,
+	rows: u32,
+	first: u32,
+};
+@group(0) @binding(5) var<storage, read> given: array<u32>;
+@group(0) @binding(6) var<uniform> givenClause: GivenClause;
+
 // One invocation a 32-row word: it owns its word.
 @compute @workgroup_size(${WORKGROUP})
 fn writeMask(@builtin(global_invocation_id) id: vec3u) {
@@ -117,16 +149,56 @@ fn writeSetMask(@builtin(global_invocation_id) id: vec3u) {
 	}
 	if (setClause.first != 0u) { mask[word] = bits; } else { mask[word] = mask[word] & bits; }
 }
+
+@compute @workgroup_size(${WORKGROUP})
+fn writeGivenMask(@builtin(global_invocation_id) id: vec3u) {
+	let word = id.x;
+	if (word * 32u >= givenClause.rows) { return; }
+	// The last word's bits past the table are 0 as read: no row put them there.
+	let bits = given[word];
+	if (givenClause.first != 0u) { mask[word] = bits; } else { mask[word] = mask[word] & bits; }
+}
 `;
 
 const keyOf = (k: TableMaskKey): string =>
 	`${k.table}\u0000${k.tableVersion}\u0000${k.order}\u0000` +
-	k.clauses.map((c) => `${c.id}\u0001${c.kind ?? 'interval'}\u0001${c.expr}`).join('\u0000');
+	k.clauses
+		.map((c) => `${c.id}\u0001${c.kind ?? 'interval'}\u0001${c.expr}\u0001${c.sql ?? ''}`)
+		.join('\u0000');
+
+/**
+ * A given clause's words on the GPU, and the read that fills them. One a
+ * clause; or, for a predicate that is in the key, one a `(table,
+ * tableVersion, sql)`, shared and counted.
+ */
+class TableBits {
+	buffer: GPUBuffer | null = null;
+	/** Bumped when a read's words are on the GPU. */
+	version = 0;
+	ready = false;
+	error: string | null = null;
+	/** The SQL the buffer holds, or is being read for. */
+	sql: string | null = null;
+	/** The read in flight: aborted by its successor and when let go of. */
+	abort: AbortController | null = null;
+	/** Numbers reads, so one overtaken changes nothing when it settles. */
+	token = 0;
+	/** Masks that AND these bits in: told when they change. */
+	readonly users: TableMask[] = [];
+	/** For shared bits: holders, and the key they are kept under. */
+	holders = 0;
+	shared: string | null = null;
+}
 
 interface MaskClause {
 	readonly id: string;
 	readonly set: boolean;
-	readonly column: TableColumn;
+	/** The column an interval or a set reads; null for given bits. */
+	readonly column: TableColumn | null;
+	/** Given bits, or null. */
+	readonly bits: TableBits | null;
+	/** The bits' version the last dispatch read; -1 before any. */
+	sentBits: number;
 	lo: number;
 	hi: number;
 	/** Whether bounds (or members) have been given at all. */
@@ -182,6 +254,9 @@ export class TableMasks {
 	#list: TableMask[] = [];
 	#pipeline: GPUComputePipeline | null = null;
 	#setPipeline: GPUComputePipeline | null = null;
+	#givenPipeline: GPUComputePipeline | null = null;
+	/** Bits whose SQL is in their clause's key, by table, version and SQL. */
+	#sharedBits = new Map<string, TableBits>();
 	#module: GPUShaderModule | null = null;
 	#uniformScratch = new ArrayBuffer(UNIFORM_BYTES);
 	#uniformF32 = new Float32Array(this.#uniformScratch);
@@ -197,13 +272,15 @@ export class TableMasks {
 	 * `read` says how a clause's column is read when nobody holds it yet.
 	 * `invalidate` is called when the mask is to be computed again, so the
 	 * holder's chart draws a frame (the frame is where it is computed). Pair
-	 * with `release`, with the same `invalidate`.
+	 * with `release`, with the same `invalidate`. `readBits` says how a `bits`
+	 * clause with its SQL in the key is read, when nobody holds those bits yet.
 	 */
 	acquire(
 		key: TableMaskKey,
 		rows: number,
 		read: (expr: string) => ColumnRead,
-		invalidate?: () => void
+		invalidate?: () => void,
+		readBits?: (sql: string) => BitsRead
 	): TableMask {
 		const sorted: TableMaskKey = {
 			...key,
@@ -212,7 +289,7 @@ export class TableMasks {
 		const id = keyOf(sorted);
 		let mask = this.#masks.get(id);
 		if (!mask) {
-			mask = this.#make(sorted, rows, read);
+			mask = this.#make(sorted, rows, read, readBits);
 			this.#masks.set(id, mask);
 			this.#list.push(mask);
 		}
@@ -251,6 +328,26 @@ export class TableMasks {
 			clause.hi = hi;
 			clause.bounded = true;
 			this.#invalidate(mask);
+			return;
+		}
+	}
+
+	/**
+	 * The predicate of a `bits` clause that has none in its key (a selection
+	 * the GPU cannot evaluate), and how its words are read. Called by every
+	 * mark under the mask when the clause changes: the same SQL again does
+	 * nothing, so ONE read runs a change, whoever asks first. Another SQL
+	 * stops the read in flight; until the new words land the mask keeps the
+	 * ones it has.
+	 */
+	setSql(mask: TableMask, clauseId: string, sql: string, read: BitsRead): void {
+		const clauses = mask.clauses;
+		for (let i = 0; i < clauses.length; i++) {
+			const bits = clauses[i].bits;
+			if (clauses[i].id !== clauseId || !bits || bits.shared !== null) continue;
+			if (bits.sql === sql) return;
+			bits.sql = sql;
+			this.#readBits(bits, read);
 			return;
 		}
 	}
@@ -310,7 +407,16 @@ export class TableMasks {
 			const clauses = mask.clauses;
 			for (let i = 0; i < clauses.length; i++) {
 				const clause = clauses[i];
-				const column = clause.column.buffer!;
+				if (clause.bits) {
+					this.#encodeGiven(device, mask, clause, clause.bits, i === 0);
+					if (groups === 0) continue;
+					pass ??= encoder.beginComputePass(this.#passDescriptor);
+					pass.setPipeline(this.#ensureGivenPipeline(device));
+					pass.setBindGroup(0, clause.group);
+					pass.dispatchWorkgroups(groups);
+					continue;
+				}
+				const column = clause.column!.buffer!;
 				if (clause.set) {
 					this.#encodeSet(device, mask, clause, column, i === 0);
 					clause.sentColumn = column;
@@ -377,7 +483,117 @@ export class TableMasks {
 		this.#masks.clear();
 		this.#pipeline = null;
 		this.#setPipeline = null;
+		this.#givenPipeline = null;
 		this.#module = null;
+		this.#sharedBits.clear();
+	}
+
+	/** A given clause's part of `encode`: its bind group and uniform, made once. */
+	#encodeGiven(
+		device: GPUDevice,
+		mask: TableMask,
+		clause: MaskClause,
+		bits: TableBits,
+		first: boolean
+	): void {
+		if (!clause.group) {
+			clause.group = device.createBindGroup({
+				label: `table-mask ${clause.id}`,
+				layout: this.#ensureGivenPipeline(device).getBindGroupLayout(0),
+				entries: [
+					{ binding: 2, resource: { buffer: mask.buffer! } },
+					{ binding: 5, resource: { buffer: bits.buffer! } },
+					{ binding: 6, resource: { buffer: clause.uniform! } }
+				]
+			});
+			this.#uniformU32[0] = 0;
+			this.#uniformU32[1] = 0;
+			this.#uniformU32[2] = mask.rows;
+			this.#uniformU32[3] = first ? 1 : 0;
+			device.queue.writeBuffer(clause.uniform!, 0, this.#uniformScratch);
+		}
+		clause.sentBits = bits.version;
+	}
+
+	/** Bits for a clause: its own, or the shared ones for `sql`, read when first asked for. */
+	#bitsFor(
+		device: GPUDevice,
+		key: TableMaskKey,
+		rows: number,
+		sql: string | undefined,
+		readBits: ((sql: string) => BitsRead) | undefined
+	): TableBits {
+		const shared = sql === undefined ? null : `${key.table}\u0000${key.tableVersion}\u0000${sql}`;
+		let bits = shared === null ? undefined : this.#sharedBits.get(shared);
+		if (!bits) {
+			bits = new TableBits();
+			bits.buffer = device.createBuffer({
+				label: `table-mask bits ${key.table}`,
+				size: Math.max(4, Math.ceil(rows / 32) * 4),
+				usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST
+			});
+			if (shared !== null) {
+				bits.shared = shared;
+				bits.sql = sql!;
+				this.#sharedBits.set(shared, bits);
+				if (readBits) this.#readBits(bits, readBits(sql!));
+				else bits.error = 'no read was given for a clause from the database';
+			}
+		}
+		bits.holders++;
+		return bits;
+	}
+
+	/** Read a given clause's words, in place of any read in flight. */
+	#readBits(bits: TableBits, read: BitsRead): void {
+		bits.abort?.abort();
+		const abort = new AbortController();
+		bits.abort = abort;
+		const token = ++bits.token;
+		read(abort.signal).then(
+			(batches) => {
+				const device = this.#host.device;
+				// Overtaken, or let go of while it was read.
+				if (bits.token !== token || !bits.buffer || !device) return;
+				let words = 0;
+				for (const batch of batches) words += batch.length;
+				if (words * 4 > bits.buffer.size) {
+					this.#failBits(bits, `a mask of ${words} words was read for ${bits.buffer.size / 4}`);
+					return;
+				}
+				let word = 0;
+				for (const batch of batches) {
+					device.queue.writeBuffer(bits.buffer, word * 4, batch as Uint32Array<ArrayBuffer>);
+					word += batch.length;
+				}
+				bits.version++;
+				bits.ready = true;
+				bits.error = null;
+				for (let i = 0; i < bits.users.length; i++) this.#invalidate(bits.users[i]);
+			},
+			(error) => {
+				if (bits.token !== token || abort.signal.aborted) return;
+				this.#failBits(bits, error instanceof Error ? error.message : String(error));
+			}
+		);
+	}
+
+	#failBits(bits: TableBits, why: string): void {
+		bits.error = why;
+		for (let i = 0; i < bits.users.length; i++) bits.users[i].error = why;
+	}
+
+	/** One mask lets go of a given clause's bits: its own go, shared ones at their last holder. */
+	#releaseBits(bits: TableBits, mask: TableMask): void {
+		const at = bits.users.indexOf(mask);
+		if (at !== -1) bits.users.splice(at, 1);
+		if (--bits.holders > 0) return;
+		if (bits.shared !== null) this.#sharedBits.delete(bits.shared);
+		bits.abort?.abort();
+		bits.token++;
+		if (bits.buffer) this.#host.retire(bits.buffer);
+		bits.buffer = null;
+		bits.ready = false;
 	}
 
 	/**
@@ -428,7 +644,12 @@ export class TableMasks {
 		}
 	}
 
-	#make(key: TableMaskKey, rows: number, read: (expr: string) => ColumnRead): TableMask {
+	#make(
+		key: TableMaskKey,
+		rows: number,
+		read: (expr: string) => ColumnRead,
+		readBits: ((sql: string) => BitsRead) | undefined
+	): TableMask {
 		const mask = new TableMask(key, rows);
 		const device = this.#host.device;
 		if (!device) {
@@ -441,15 +662,24 @@ export class TableMasks {
 			// COPY_SRC: a test reads a mask back to count its rows against the database's.
 			usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC
 		});
-		for (const { id, expr, kind } of key.clauses) {
-			const column = this.#host.tableColumns.acquire(
-				{ table: key.table, tableVersion: key.tableVersion, expr, order: key.order },
-				read(expr)
-			);
+		for (const { id, expr, kind, sql } of key.clauses) {
+			const bits = kind === 'bits' ? this.#bitsFor(device, key, rows, sql, readBits) : null;
+			const column = bits
+				? null
+				: this.#host.tableColumns.acquire(
+						{ table: key.table, tableVersion: key.tableVersion, expr, order: key.order },
+						read(expr)
+					);
+			if (bits) {
+				bits.users.push(mask);
+				if (bits.error) mask.error = bits.error;
+			}
 			mask.clauses.push({
 				id,
 				set: kind === 'set',
 				column,
+				bits,
+				sentBits: -1,
 				lo: 0,
 				hi: 0,
 				bounded: false,
@@ -467,7 +697,8 @@ export class TableMasks {
 				sentHi: 0
 			});
 			// Its rows landing is a reason to compute; its read failing, the
-			// reason this mask never will be.
+			// reason this mask never will be. (Given bits say so themselves.)
+			if (!column) continue;
 			void column.ready.then(() => {
 				if (mask.holders === 0) return;
 				if (column.error) mask.error = column.error;
@@ -483,7 +714,12 @@ export class TableMasks {
 		let stale = mask.version === 0;
 		for (let i = 0; i < clauses.length; i++) {
 			const clause = clauses[i];
-			const column = clause.column.buffer;
+			if (clause.bits) {
+				if (!clause.bits.ready) return false;
+				if (clause.sentBits !== clause.bits.version) stale = true;
+				continue;
+			}
+			const column = clause.column!.buffer;
 			if (!clause.bounded || !column) return false;
 			if (
 				clause.sentColumn !== column ||
@@ -522,9 +758,18 @@ export class TableMasks {
 		}));
 	}
 
+	#ensureGivenPipeline(device: GPUDevice): GPUComputePipeline {
+		return (this.#givenPipeline ??= device.createComputePipeline({
+			label: 'table-mask given',
+			layout: 'auto',
+			compute: { module: this.#ensureModule(device), entryPoint: 'writeGivenMask' }
+		}));
+	}
+
 	#drop(mask: TableMask): void {
 		for (const clause of mask.clauses) {
-			this.#host.tableColumns.release(clause.column);
+			if (clause.column) this.#host.tableColumns.release(clause.column);
+			if (clause.bits) this.#releaseBits(clause.bits, mask);
 			if (clause.uniform) this.#host.retire(clause.uniform);
 			clause.uniform = null;
 			if (clause.members) this.#host.retire(clause.members);
