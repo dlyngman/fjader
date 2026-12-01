@@ -34,6 +34,15 @@ import { MarkHandle, type QueryParams, type ResultCause } from './MarkHandle.sve
 import { LaneSlot, type LaneHold, type LaneResult, type SlicedLane } from './sliced-lane';
 import { SourceRouting, sourceDDL } from './source-routing';
 import {
+	columnBatches,
+	readTableRows,
+	tableColumnSql,
+	tableRowsRefusal,
+	tableRowsSql,
+	type TableColumnSpec,
+	type TableRows
+} from './table-columns';
+import {
 	CategoricalIdentity,
 	type DimValue,
 	type FieldIdentity,
@@ -1297,6 +1306,9 @@ export class QueryEngine {
 	#noteDDL(sql: string): void {
 		const ddl = sourceDDL(sql);
 		if (!ddl) return;
+		// Made again or dropped, its rows are other rows.
+		this.#tableVersions.set(ddl.name, (this.#tableVersions.get(ddl.name) ?? 0) + 1);
+		this.#tableRows.delete(ddl.name);
 		if (ddl.kind === 'drop') {
 			this.#known.delete(ddl.name);
 			this.#localSources.delete(ddl.name);
@@ -1313,6 +1325,70 @@ export class QueryEngine {
 
 	/** Sources seen created through the engine, by name. */
 	#known = new Map<string, 'table' | 'view'>();
+
+	// ===== RESIDENT TABLE COLUMNS =====
+
+	/** Moves with every reload (`clearQueryCache`): every table's rows may be new. */
+	#dataEpoch = 0;
+	/** How often each name was created or dropped through the engine. */
+	#tableVersions = new Map<string, number>();
+	/** The rowid check, a table: one statement a table version, shared. */
+	#tableRows = new Map<string, { version: number; rows: Promise<TableRows> }>();
+
+	/**
+	 * The version of `table`'s rows: it moves when the data is reloaded
+	 * (`clearQueryCache`) and when the name is created or dropped through the
+	 * engine. A resident column is keyed by it, so one read at an older
+	 * version is never bound for a newer. It only grows.
+	 *
+	 * A table replaced on the app's own connection is not seen here:
+	 * `clearQueryCache` after a reload is the contract, as for every cache.
+	 */
+	tableVersion(table: string): number {
+		return this.#dataEpoch + (this.#tableVersions.get(table) ?? 0);
+	}
+
+	/**
+	 * Whether `table`'s rows can be resident, and how many there are: a rowid
+	 * that is dense, 0 to n − 1. A view, a file scan and a table deleted from
+	 * are refused, with the reason. Asked once a table version.
+	 */
+	tableRows(table: string): Promise<TableRows> {
+		if (this.#destroyed) return Promise.reject(engineDestroyed());
+		const version = this.tableVersion(table);
+		const known = this.#tableRows.get(table);
+		if (known?.version === version) return known.rows;
+		const rows = this.query(tableRowsSql(table), { cache: false, source: table }).then(
+			(result) => readTableRows(table, result),
+			(error) => {
+				if (this.#destroyed) throw error;
+				return tableRowsRefusal(table, error);
+			}
+		);
+		this.#tableRows.set(table, { version, rows });
+		return rows;
+	}
+
+	/**
+	 * Read one resident column of `table`: an f32 a row, in rowid order, as
+	 * the batches it arrived in (`columnBatches`).
+	 *
+	 * Not cached and not shared here: the GPU buffer is the cache
+	 * (`TableColumns`, which also shares a read in flight), and a result kept
+	 * beside it would be the column held twice.
+	 */
+	async readTableColumn(
+		table: string,
+		spec: TableColumnSpec,
+		opts?: { signal?: AbortSignal }
+	): Promise<Float32Array[]> {
+		const result = await this.query(tableColumnSql(table, spec), {
+			cache: false,
+			source: table,
+			signal: opts?.signal
+		});
+		return columnBatches(result);
+	}
 	/**
 	 * Sources that exist only on the main connection: TEMP tables and views
 	 * (they belong to the connection that made them), whether seen created
@@ -1478,6 +1554,9 @@ export class QueryEngine {
 			if (kind === 'table') this.#routing.prior(name, 'fast');
 		}
 		this.#queryCache.clear();
+		// Every resident column is of the old rows, and of ids just dropped.
+		this.#dataEpoch++;
+		this.#tableRows.clear();
 		return identityReset;
 	}
 
