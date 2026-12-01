@@ -3491,6 +3491,8 @@ fn fragmentMain(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32
 	 */
 	cullK: number | null = null;
 	cullCell: number | null = null;
+	/** Rows a culled cell counts at most, in place of the rule's (cullSaturation). */
+	cullSaturate: number | null = null;
 
 	get presentationFormat(): GPUTextureFormat | null {
 		return this.#presentationFormat;

@@ -287,7 +287,9 @@
 	);
 	// And counts the rows under them, up to where a stack stops showing: its
 	// bottom kept row stands for them.
-	const cullSaturate = $derived(cullSaturation(opacityConstant, cullKept));
+	const cullSaturate = $derived(
+		gpuCoordinator?.cullSaturate ?? cullSaturation(opacityConstant, cullKept)
+	);
 
 	let opacityData = $derived(
 		opacityOne ??

@@ -10,7 +10,8 @@
 	 *   ?cull=0      every row drawn (no culling), to compare with it.
 	 *   ?k=N         rows a cell keeps, in place of the rule's (from the
 	 *                opacity); ?cell=N a cell's side in CSS px, in place of
-	 *                the radius's: to measure the culling's rules.
+	 *                the radius's; ?sat=N rows a cell counts (what its bottom
+	 *                kept row may stand for): to measure the culling's rules.
 	 *   ?capture=1   adds "Save captures": every chart read back once at rest,
 	 *                saved as captures-splom-<variant>.json for
 	 *                scripts/measure/captures.py (a culled run against
@@ -39,13 +40,15 @@
 	const CULL = params.get('cull') !== '0';
 	const K = Number(params.get('k')) || null;
 	const CELL = Number(params.get('cell')) || null;
+	const SAT = Number(params.get('sat')) || null;
 	const CAPTURE = params.get('capture') === '1';
 	// Before any mark sets up, which reads them; readback before a canvas configures.
 	if (!CULL) gpuCoordinator.cullFrom = Infinity;
 	gpuCoordinator.cullK = K;
 	gpuCoordinator.cullCell = CELL;
+	gpuCoordinator.cullSaturate = SAT;
 	if (CAPTURE) gpuCoordinator.readbackEnabled = true;
-	const CAPTURE_VARIANT = `${CULL ? 'cull' : 'nocull'}${K ? `-k${K}` : ''}${CELL ? `-cell${CELL}` : ''}`;
+	const CAPTURE_VARIANT = `${CULL ? 'cull' : 'nocull'}${K ? `-k${K}` : ''}${CELL ? `-cell${CELL}` : ''}${SAT ? `-sat${SAT}` : ''}`;
 	const RESIDENT = page.url.searchParams.get('resident') !== '0';
 	const FILL = page.url.searchParams.get('fill') === '1';
 	const FIT = page.url.searchParams.get('fit') === '1';
