@@ -2,6 +2,7 @@
 	import { getContext, onDestroy, untrack } from 'svelte';
 	import { MarkLifecycleV2 } from './lifecycle/MarkLifecycleV2.svelte';
 	import { dotsDriver, type DotsDriver, type DotsInputs } from '../rendering/DotsDriver.svelte';
+	import { cullCell, cullK, cullSaturation } from '../rendering/dots-cull';
 	import { getGPUContext } from '$lib/gpu';
 	import { SCALE_PRIORITIES } from '$lib/scales/ScalePriorities';
 	import {
@@ -276,6 +277,18 @@
 		});
 	});
 
+	// Culled, a scatter keeps a cell's top rows: more under a lower opacity,
+	// larger cells for a larger dot (dots-cull.ts). A value a row takes the
+	// safe end of each.
+	// A test page may fix either, to measure the rules (GPUCoordinator.cullK, .cullCell).
+	const cullKept = $derived(gpuCoordinator?.cullK ?? cullK(opacityConstant));
+	const cullCellPx = $derived(
+		gpuCoordinator?.cullCell ?? cullCell(resident?.columns.r ? null : radiusConstant)
+	);
+	// And counts the rows under them, up to where a stack stops showing: its
+	// bottom kept row stands for them.
+	const cullSaturate = $derived(gpuCoordinator?.cullSaturate ?? cullSaturation(cullKept));
+
 	let opacityData = $derived(
 		opacityOne ??
 			resolveChannelData({
@@ -394,6 +407,18 @@
 		},
 		get mask() {
 			return setup?.residentMask ?? null;
+		},
+		get culled() {
+			return setup?.culled ?? false;
+		},
+		get cullK() {
+			return cullKept;
+		},
+		get cullCell() {
+			return cullCellPx;
+		},
+		get cullSaturate() {
+			return cullSaturate;
 		},
 		get dataVersion() {
 			return setup?.dataVersion || 0;

@@ -38,7 +38,7 @@ import {
 import { trackScalesById } from './tracked-scales';
 import { TableColumns } from './TableColumns.svelte';
 import { TableMasks } from './TableMasks.svelte';
-import { BitsetCompactor } from './BitsetCompactor';
+import { BitsetCompactor, ScratchBuffer } from './BitsetCompactor';
 import { layerSamples, type MsaaPreference } from './layer-msaa';
 import {
 	computePlotViewport,
@@ -289,11 +289,13 @@ type ComputeWorkFn = (commandEncoder: GPUCommandEncoder) => void;
  * (scale resources) are set; the work sets its pipelines, its group 1 and the
  * immediates. `immediates` is the chart's for this frame; the work writes its
  * rows into `rows` (x = count, y = first row) and pushes the whole array.
+ * `viewport` is the chart's plot, in device pixels (read, never kept).
  */
 export type PlacementWorkFn = (
 	pass: GPUComputePassEncoder,
 	immediates: Float32Array<ArrayBuffer>,
-	rows: Uint32Array<ArrayBuffer>
+	rows: Uint32Array<ArrayBuffer>,
+	viewport: PlotViewport
 ) => void;
 
 interface PlacementWork {
@@ -3465,6 +3467,33 @@ fn fragmentMain(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32
 	}
 	#bitsetCompactor: BitsetCompactor | null = null;
 
+	/**
+	 * A grid of slots over a plot, for a front end that keeps rows a cell
+	 * (a scatter's culling): one scratch for every mark, as the compactor's,
+	 * since its reader clears it. Made when first asked for.
+	 */
+	get cullGrid(): ScratchBuffer {
+		return (this.#cullGrid ??= new ScratchBuffer(this, 'cull grid'));
+	}
+	#cullGrid: ScratchBuffer | null = null;
+
+	/**
+	 * Resident rows from which a scatter not faceted draws only the rows each
+	 * cell of its plot keeps (DotsDriver's culling). Below it every row is
+	 * drawn. Read when a mark sets up: a test page sets 0 before mounting to
+	 * cull every scatter.
+	 */
+	cullFrom = 50_000;
+	/**
+	 * Rows a cell keeps and the cell's side in CSS pixels, in place of what
+	 * each scatter's look says (dots-cull.ts: cullK, cullCell): for measuring
+	 * the rules on a test page. null: the rules. Read when a mark sets up.
+	 */
+	cullK: number | null = null;
+	cullCell: number | null = null;
+	/** Rows a culled cell counts at most, in place of the rule's (cullSaturation). */
+	cullSaturate: number | null = null;
+
 	get presentationFormat(): GPUTextureFormat | null {
 		return this.#presentationFormat;
 	}
@@ -3723,13 +3752,30 @@ fn fragmentMain(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32
 			if (!list || list.length === 0) continue;
 			if (!chart.perFrameBindGroup || !chart.viewport.drawable || !chart.scalesKnown) continue;
 			if (!pass) pass = encoder.beginComputePass(this.#placementPassDescriptor);
-			pass.setBindGroup(0, chart.perFrameBindGroup);
-			pass.setBindGroup(2, this.#scaleResourcesBindGroup!);
+			this.#placementFrameGroup = chart.perFrameBindGroup;
 			for (let j = 0; j < list.length; j++) {
-				list[j].fn(pass, chart.immediates, chart.immediateRows);
+				// Before each work: one that ran other pipelines (a compactor's, with
+				// groups of their own) leaves the next its chart's groups all the same.
+				this.rebindPlacement(pass);
+				list[j].fn(pass, chart.immediates, chart.immediateRows, chart.viewport);
 			}
 		}
+		this.#placementFrameGroup = null;
 		pass?.end();
+	}
+
+	/** The chart whose placement is being encoded: its frame bind group. */
+	#placementFrameGroup: GPUBindGroup | null = null;
+
+	/**
+	 * Groups 0 and 2 of the chart whose placement is being encoded, set again:
+	 * for placement work that dispatched a pipeline of another layout (the
+	 * BitsetCompactor's own group 0) and then dispatches one of the chart's.
+	 */
+	rebindPlacement(pass: GPUComputePassEncoder): void {
+		if (!this.#placementFrameGroup) return;
+		pass.setBindGroup(0, this.#placementFrameGroup);
+		pass.setBindGroup(2, this.#scaleResourcesBindGroup!);
 	}
 
 	// =========================================================================
@@ -3783,6 +3829,8 @@ fn fragmentMain(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32
 		this.#tableColumns = null;
 		this.#bitsetCompactor?.destroy();
 		this.#bitsetCompactor = null;
+		this.#cullGrid?.destroy();
+		this.#cullGrid = null;
 		this.#compositePipeline = null;
 
 		// Destroy retained and pending-release renderers

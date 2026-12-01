@@ -7,6 +7,15 @@
 	 *   ?resident=0  every mark draws from a query result, as before resident
 	 *                columns (a `limit` above the row count refuses it): the
 	 *                same page to compare with.
+	 *   ?cull=0      every row drawn (no culling), to compare with it.
+	 *   ?k=N         rows a cell keeps, in place of the rule's (from the
+	 *                opacity); ?cell=N a cell's side in CSS px, in place of
+	 *                the radius's; ?sat=N rows a cell counts (what its bottom
+	 *                kept row may stand for): to measure the culling's rules.
+	 *   ?capture=1   adds "Save captures": every chart read back once at rest,
+	 *                saved as captures-splom-<variant>.json for
+	 *                scripts/measure/captures.py (a culled run against
+	 *                ?cull=0: how much of the picture culling changes).
 	 *   ?fill=1      a colour by a measure (delay): one more column.
 	 *   ?fit=1       ONE chart (delay by distance) that fits its y axis to the
 	 *                rows in view (`fitDomain="y"`): zoom or pan x and y
@@ -24,8 +33,22 @@
 	import { page } from '$app/state';
 	import { ChartContainer, Frame, AxisLeft, AxisBottom, DotsMark } from '$lib/components';
 	import { attachQueryLog } from '$lib/query-engine/debug/query-log';
+	import { captureCases, saveCaptures } from '../capture-net.js';
 
 	const { queryEngine, gpuCoordinator } = initFjader();
+	const params = page.url.searchParams;
+	const CULL = params.get('cull') !== '0';
+	const K = Number(params.get('k')) || null;
+	const CELL = Number(params.get('cell')) || null;
+	const SAT = Number(params.get('sat')) || null;
+	const CAPTURE = params.get('capture') === '1';
+	// Before any mark sets up, which reads them; readback before a canvas configures.
+	if (!CULL) gpuCoordinator.cullFrom = Infinity;
+	gpuCoordinator.cullK = K;
+	gpuCoordinator.cullCell = CELL;
+	gpuCoordinator.cullSaturate = SAT;
+	if (CAPTURE) gpuCoordinator.readbackEnabled = true;
+	const CAPTURE_VARIANT = `${CULL ? 'cull' : 'nocull'}${K ? `-k${K}` : ''}${CELL ? `-cell${CELL}` : ''}${SAT ? `-sat${SAT}` : ''}`;
 	const RESIDENT = page.url.searchParams.get('resident') !== '0';
 	const FILL = page.url.searchParams.get('fill') === '1';
 	const FIT = page.url.searchParams.get('fit') === '1';
@@ -79,6 +102,21 @@
 		}
 	});
 
+	let capturing = $state(false);
+	/** Every chart once at rest, as one state: the picture, not a session. */
+	async function saveCaptureRun() {
+		capturing = true;
+		try {
+			const out = [];
+			await captureCases(gpuCoordinator, 'rest', [...document.querySelectorAll('.case')], out);
+			saved = saveCaptures('splom-200k', `captures-splom-${CAPTURE_VARIANT}.json`, out, {
+				variant: CAPTURE_VARIANT
+			});
+		} finally {
+			capturing = false;
+		}
+	}
+
 	function save() {
 		const columns = gpuCoordinator.tableColumns.stats();
 		const variant = `${RESIDENT ? 'resident' : 'result'}${FILL ? '-fill' : ''}`;
@@ -103,6 +141,11 @@
 			? ', coloured by delay'
 			: ''}.
 		<button onclick={save} disabled={!isLoaded}>Save log</button>
+		{#if CAPTURE}
+			<button onclick={saveCaptureRun} disabled={!isLoaded || capturing}>
+				{capturing ? 'Capturing…' : `Save captures (${CAPTURE_VARIANT})`}
+			</button>
+		{/if}
 		{saved}
 	</p>
 	{#if loadError}
@@ -110,23 +153,26 @@
 	{:else if isLoaded}
 		<div class="matrix" style:grid-template-columns={`repeat(${FIT ? 1 : COLUMNS.length}, 1fr)`}>
 			{#each CELLS as [x, y] (`${x}|${y}`)}
-				<div class="cell">
-					<ChartContainer xLabel={x} yLabel={y}>
-						<Frame />
-						<AxisLeft />
-						<AxisBottom />
-						<DotsMark
-							table="flights"
-							{x}
-							{y}
-							fill={FILL ? 'delay' : null}
-							r={1}
-							opacity={0.2}
-							tooltip={false}
-							fitDomain={FIT ? 'y' : undefined}
-							limit={RESIDENT ? undefined : ROWS * 10}
-						/>
-					</ChartContainer>
+				<div class="cell case">
+					<h3>{y} by {x}</h3>
+					<div class="chart">
+						<ChartContainer xLabel={x} yLabel={y}>
+							<Frame />
+							<AxisLeft />
+							<AxisBottom />
+							<DotsMark
+								table="flights"
+								{x}
+								{y}
+								fill={FILL ? 'delay' : null}
+								r={1}
+								opacity={0.2}
+								tooltip={false}
+								fitDomain={FIT ? 'y' : undefined}
+								limit={RESIDENT ? undefined : ROWS * 10}
+							/>
+						</ChartContainer>
+					</div>
 				</div>
 			{/each}
 		</div>
@@ -145,5 +191,17 @@
 	}
 	.cell {
 		height: 260px;
+		display: flex;
+		flex-direction: column;
+	}
+	/* The capture net's case title, small: the chart keeps the cell. */
+	.cell h3 {
+		margin: 0;
+		font-size: 11px;
+		font-weight: normal;
+	}
+	.chart {
+		flex: 1;
+		min-height: 0;
 	}
 </style>

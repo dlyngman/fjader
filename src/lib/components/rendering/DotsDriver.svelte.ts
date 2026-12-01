@@ -9,6 +9,14 @@ import type { TableMask } from '$lib/gpu/TableMasks.svelte';
 import { DEFAULT_STROKE_COLOR } from '$lib/scales/color-utils';
 import type { ChartContext, WebGPUCanvasContext } from '$lib/types';
 import { activityReads, markActivityWGSL } from './activity-reads';
+import {
+	DOTS_CULL_KERNELS,
+	DOTS_MARK_CONSTANTS_WGSL,
+	DotsCull,
+	ROW_MODE,
+	STACK_SHIFT,
+	type CullInputs
+} from './dots-cull';
 
 const dotRendererDefinition = {
 	x: { concept: 'position', channels: ['x'] },
@@ -23,7 +31,8 @@ const BINDINGS = {
 	ALPHA: 3,
 	COLOR: 4,
 	CONSTANTS: 5,
-	MASK: 6
+	// The rows drawn: the mask (rowMode 1) or the kept list (2). See dots-cull.ts.
+	ROWS: 6
 };
 
 // Facet uses vertex buffer slot 1 (not a storage binding)
@@ -40,7 +49,7 @@ const UNIFORM_OFFSETS = {
 	RADIUS_STRIDE: 36,
 	ALPHA_STRIDE: 40,
 	COLOR_STRIDE: 44,
-	MASK_ON: 48
+	ROW_MODE: 48
 };
 
 /** What a dots driver draws from: the mark's state, each read through its getter. */
@@ -67,6 +76,16 @@ export interface DotsInputs {
 	 * drawn. null: every row is.
 	 */
 	mask?: TableMask | null;
+	/**
+	 * Draw only the rows each cell of the plot keeps (dots-cull.ts): for a
+	 * scatter of many resident rows, not faceted (MarkLifecycleV2.culled).
+	 * `cullK` rows a cell, cells of `cullCell` CSS pixels (cullK, cullCell).
+	 */
+	culled?: boolean;
+	cullK?: number;
+	cullCell?: number;
+	/** Rows a culled cell counts at most (cullSaturation): what its bottom kept row may stand for. */
+	cullSaturate?: number;
 	dataVersion?: number;
 	/**
 	 * The data version whose first write lands without morphing, or 0: a
@@ -111,6 +130,12 @@ export interface DotsDriver {
 	destroy(): void;
 }
 
+/** Scale types a pan translates, whose culling grid follows the rows (dots-cull.ts). */
+const PANS = new Set(['linear', 'time', 'log', 'symlog']);
+
+/** Names each driver's culling work, for the coordinator's placement registry. */
+let nextCullId = 0;
+
 /**
  * Make a dots driver. Inside an effect (its own effects are that effect's
  * children) and untracked: whether the chart is faceted is compiled into
@@ -121,6 +146,7 @@ export interface DotsDriver {
  * together, in the frame (BaseGPURenderer.commit).
  */
 export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver {
+	const cullId = nextCullId++;
 	const { chartContext, webGPUContext, gpuCoordinator } = context;
 	// The inputs by the names the props had, each tracking its getter.
 	const xData = $derived(inputs.xData);
@@ -130,6 +156,10 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 	const alphaData = $derived(inputs.alphaData ?? null);
 	const facetData = $derived(inputs.facetData ?? null);
 	const mask = $derived(inputs.mask ?? null);
+	const culledInput = $derived(inputs.culled ?? false);
+	const cullK = $derived(inputs.cullK ?? 1);
+	const cullCell = $derived(inputs.cullCell ?? 1);
+	const cullSaturate = $derived(inputs.cullSaturate ?? 0);
 	const dataVersion = $derived(inputs.dataVersion ?? 0);
 	const landsFor = $derived(inputs.landsFor ?? 0);
 	const colorMode = $derived(inputs.colorMode ?? 0);
@@ -178,23 +208,7 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 
 	const dotsShaderCode = `
     // MarkConstants uniform for per-mark configuration
-    struct MarkConstants {
-      colorMode: u32,           // 0 = constant, 1 = scale
-      colorScaleIndex: u32,     // Index into colorConfigs
-      sizeMode: u32,            // 0 = raw value, 1 = scale
-      sizeScaleIndex: u32,      // Index into sizeConfigs
-      constantColor: vec4<f32>, // Used when colorMode = 0
-      groupIndex: u32,          // Page-wide filter group index, for activity reads
-      // 1: a value a row. 0: one value for every row, at element 0.
-      radiusStride: u32,
-      alphaStride: u32,
-      colorStride: u32,
-      // 1: a row is drawn only when its bit in the mask is set.
-      maskOn: u32,
-      _pad0: u32,
-      _pad1: u32,
-      _pad2: u32,
-    };
+    ${DOTS_MARK_CONSTANTS_WGSL}
     @group(1) @binding(5) var<uniform> markConstants: MarkConstants;
 
     struct VertexOutput {
@@ -203,6 +217,9 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
       @location(1) uv: vec2<f32>,
       @location(2) radius: f32,
       @location(3) alpha: f32,
+      // How many rows this dot stands for: 1, or a culled cell's bottom kept
+      // row with the rows under it (dots-cull.ts). Its opacity is stacked so.
+      @location(4) @interpolate(flat) stack: f32,
     };
 
     // Data storage buffers in @group(1)
@@ -211,8 +228,10 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
     @group(1) @binding(2) var<storage, read> radiusValues: array<f32>;
     @group(1) @binding(3) var<storage, read> alphaValues: array<f32>;
     @group(1) @binding(4) var<storage, read> colorValues: array<f32>;
-    // The selection over the table's rows, a bit a row; a stand-in when maskOn is 0.
-    @group(1) @binding(6) var<storage, read> maskBits: array<u32>;
+    // Which rows are drawn (rowMode): the selection over the table's rows, a
+    // bit a row (1); the rows a culled scatter keeps, ascending (2); a
+    // stand-in, unread (0).
+    @group(1) @binding(6) var<storage, read> rows: array<u32>;
 
     @vertex
     fn vertexMain(
@@ -221,18 +240,26 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
       {{FACET_PARAM}}
     ) -> VertexOutput {
       {{FACET_DISCARD}}
-      // A row the selection leaves out is not drawn. By its bit: no float is compared.
-      if (markConstants.maskOn != 0u &&
-          ((maskBits[instanceIdx >> 5u] >> (instanceIdx & 31u)) & 1u) == 0u) {
+      // A culled scatter draws its kept rows: instance i is row rows[i].
+      var row = instanceIdx;
+      var stack = 1u;
+      if (markConstants.rowMode == 2u) {
+        // An entry's top 7 bits: the rows under it it stands for.
+        let entry = rows[instanceIdx];
+        row = entry & ${(1 << STACK_SHIFT) - 1}u;
+        stack = (entry >> ${STACK_SHIFT}u) + 1u;
+      } else if (markConstants.rowMode == 1u &&
+          ((rows[instanceIdx >> 5u] >> (instanceIdx & 31u)) & 1u) == 0u) {
+        // A row the selection leaves out is not drawn. By its bit: no float is compared.
         var unselected: VertexOutput;
         unselected.position = vec4<f32>(0.0, 0.0, 0.0, 0.0);
         return unselected;
       }
-      let x = xValues[instanceIdx];
-      let y = yValues[instanceIdx];
-      let rawRadius = radiusValues[instanceIdx * markConstants.radiusStride];
-      let alpha = alphaValues[instanceIdx * markConstants.alphaStride];
-      let colorValue = colorValues[instanceIdx * markConstants.colorStride];
+      let x = xValues[row];
+      let y = yValues[row];
+      let rawRadius = radiusValues[row * markConstants.radiusStride];
+      let alpha = alphaValues[row * markConstants.alphaStride];
+      let colorValue = colorValues[row * markConstants.colorStride];
 
       // Size scale: when sizeMode == 1, map raw value through sqrt scale
       var radius: f32;
@@ -270,6 +297,7 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
       // From the dot's centre, in device pixels.
       output.uv = quadPosition * radiusWithPadding;
       output.radius = displayRadius;
+      output.stack = f32(stack);
       output.alpha = alpha * entranceAlpha(0u) * selectionDim(
         ${markActivityWGSL(ACTIVITY_READS, {
 					color: 'markConstants.colorMode, markConstants.colorScaleIndex, colorValue',
@@ -304,7 +332,14 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
       let sdf = length(input.uv) - input.radius;
       let fade = 0.6 * frameUniforms.devicePixelRatio;
       let alpha = 1.0 - smoothstep(-fade, fade, sdf);
-      let finalAlpha = baseColor.a * alpha * input.alpha;
+      let one = baseColor.a * alpha * input.alpha;
+      // A dot standing for n rows at one place covers as n of them would,
+      // 1 - (1 - a)^n, per fragment, so its antialiased rim stacks too.
+      let finalAlpha = select(
+        one,
+        1.0 - pow(max(1.0 - one, 0.0), input.stack),
+        input.stack > 1.0
+      );
 
       return vec4<f32>(baseColor.rgb * finalAlpha, finalAlpha);
     }
@@ -336,8 +371,9 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 		{ binding: BINDINGS.ALPHA, type: 'read-only-storage', visibility: GPUShaderStage.VERTEX },
 		{ binding: BINDINGS.COLOR, type: 'read-only-storage', visibility: GPUShaderStage.VERTEX },
 		// The seventh storage buffer of this draw's vertex stage, of 8 (with
-		// the slot table in group 2). The facet is a vertex attribute.
-		{ binding: BINDINGS.MASK, type: 'read-only-storage', visibility: GPUShaderStage.VERTEX },
+		// the slot table in group 2): the mask or the kept rows, one binding.
+		// The facet is a vertex attribute.
+		{ binding: BINDINGS.ROWS, type: 'read-only-storage', visibility: GPUShaderStage.VERTEX },
 		{
 			binding: BINDINGS.CONSTANTS,
 			type: 'uniform',
@@ -386,8 +422,28 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 	 * its buffer, so one given up since is never set as a vertex buffer.
 	 */
 	let facetColumn: TableColumn | null = null;
-	/** The mask bound, so one that goes is let go of. */
-	let boundMask: TableMask | null = null;
+	/** What binding 6 is bound to (the mask, or the culling's list), so one that goes is let go of. */
+	let boundRows: TableMask | DotsCull | null = null;
+	/** The culling's inputs: ONE object, updated by each commit, read in the frame. */
+	const cullInputs: CullInputs = {
+		renderer: null,
+		rows: 0,
+		x: null,
+		y: null,
+		radius: null,
+		mask: null,
+		k: 1,
+		cell: 1,
+		saturate: 0,
+		commits: 0,
+		panX: false,
+		panY: false
+	};
+	const cull = new DotsCull(gpuCoordinator, cullInputs);
+	/** Whether the draw is the culled list, by `drawIndirect` (plain: read in the frame). */
+	let drawsList = false;
+	/** The same, reactive: whether the culling's placement work is registered. */
+	let culling = $state(false);
 	$effect(() => {
 		if (!renderer?.resourcesCreated) return;
 		// Whole or not made: until the columns this mark uses are all there,
@@ -464,18 +520,44 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 		view.setUint32(UNIFORM_OFFSETS.COLOR_STRIDE, colorValueData ? 1 : 0, LE);
 		// The mask, once its bits are computed (`ready` is the one thing read
 		// reactively: computing it again on a brush frame runs nothing here).
-		// Bound where it is, as a column; its bits change under the binding.
 		const masked = mask?.ready ? mask : null;
-		if (masked !== boundMask) {
-			boundMask = masked;
-			if (masked) {
-				bound.add(BINDINGS.MASK);
-				renderer.setExternalBinding(BINDINGS.MASK, () => masked.buffer ?? undefined);
-			} else if (bound.delete(BINDINGS.MASK)) {
-				renderer.clearExternalBinding(BINDINGS.MASK);
+		// Culled: a table's rows, drawn as the list each cell keeps. The mask
+		// is then read by the culling, and the draw binds the list.
+		const culled =
+			culledInput &&
+			!faceted &&
+			!(xData instanceof Float32Array) &&
+			!(yData instanceof Float32Array);
+		const rowMode = culled ? ROW_MODE.LIST : masked ? ROW_MODE.MASK : ROW_MODE.ALL;
+		// Bound where it is, as a column; its bits (or rows) change under the binding.
+		const rowsBound = culled ? cull : masked;
+		if (rowsBound !== boundRows) {
+			boundRows = rowsBound;
+			if (culled) {
+				bound.add(BINDINGS.ROWS);
+				renderer.setExternalBinding(BINDINGS.ROWS, () => cull.kept ?? undefined);
+			} else if (masked) {
+				bound.add(BINDINGS.ROWS);
+				renderer.setExternalBinding(BINDINGS.ROWS, () => masked.buffer ?? undefined);
+			} else if (bound.delete(BINDINGS.ROWS)) {
+				renderer.clearExternalBinding(BINDINGS.ROWS);
 			}
 		}
-		view.setUint32(UNIFORM_OFFSETS.MASK_ON, masked ? 1 : 0, LE);
+		view.setUint32(UNIFORM_OFFSETS.ROW_MODE, rowMode, LE);
+		drawsList = culled;
+		cullInputs.renderer = culled ? renderer : null;
+		cullInputs.rows = culled ? xData.length : 0;
+		cullInputs.x = culled ? (xData as TableColumn) : null;
+		cullInputs.y = culled ? (yData as TableColumn) : null;
+		cullInputs.radius = culled && !(radiusData instanceof Float32Array) ? radiusData : null;
+		cullInputs.mask = culled ? masked : null;
+		cullInputs.k = cullK;
+		cullInputs.cell = cullCell;
+		cullInputs.saturate = cullSaturate;
+		cullInputs.panX = PANS.has(chartContext.scaleTypes?.x ?? '');
+		cullInputs.panY = PANS.has(chartContext.scaleTypes?.y ?? '');
+		cullInputs.commits++;
+		culling = culled;
 
 		const facetRows = faceted && facetData instanceof Float32Array ? facetData : null;
 		facetColumn = faceted && facetData && !facetRows ? (facetData as TableColumn) : null;
@@ -487,6 +569,21 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 			uniforms: [[BINDINGS.CONSTANTS, new Uint8Array(buffer)]],
 			count: xData.length
 		});
+	});
+
+	// The culling runs in the frame's placement pass, for the mark's chart, when
+	// what its list depends on moved (DotsCull.place). Its list is given up when
+	// the mark is no longer culled.
+	$effect(() => {
+		if (!culling || !renderer?.resourcesCreated) return;
+		const key = `dots-cull:${cullId}`;
+		const chartId = chartContext.chartId;
+		gpuCoordinator.registerPlacement(key, chartId, cull.place);
+		gpuCoordinator.invalidateChart(chartId);
+		return () => {
+			gpuCoordinator.removePlacement(key);
+			cull.release();
+		};
 	});
 
 	// Facet layer registration (reactive — fires when FacetCells resolve)
@@ -533,6 +630,12 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 			if (!facetBuffer) return;
 			passEncoder.setVertexBuffer(FACET_VERTEX_SLOT, facetBuffer);
 		}
+		if (drawsList) {
+			// The kept rows, as many as the culling listed: none until it has run.
+			const args = cull.ready ? cull.args : null;
+			if (args) passEncoder.drawIndirect(args, 0);
+			return;
+		}
 		passEncoder.draw(quadVertexCount, renderer.instanceCount);
 	}
 
@@ -541,7 +644,9 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 			markShaderCode: dotsShaderCode,
 			vertexBufferLayout,
 			dataBindingConfig,
-			rendererDefinition: dotRendererDefinition
+			rendererDefinition: dotRendererDefinition,
+			// A faceted scatter is not culled: its facet is a per-instance attribute.
+			kernels: faceted ? undefined : DOTS_CULL_KERNELS
 		},
 		async ready(r) {
 			initializeDotsGeometry();

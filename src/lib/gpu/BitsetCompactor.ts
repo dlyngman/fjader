@@ -384,3 +384,47 @@ export class BitsetCompactor {
 		);
 	}
 }
+
+/**
+ * One storage buffer of scratch for every mark, grown to the largest size
+ * asked for and never shrunk: a front end's own (a scatter's culling grid)
+ * beside the compactor's. Its reader leaves it zero, so the uses of a frame,
+ * dispatches in order, share it. `generation` moves when the buffer is
+ * replaced: a bind group holding the old one is to be made again.
+ */
+export class ScratchBuffer {
+	#host: CompactorHost;
+	#label: string;
+	#buffer: GPUBuffer | null = null;
+	generation = 0;
+
+	constructor(host: CompactorHost, label: string) {
+		this.#host = host;
+		this.#label = label;
+	}
+
+	/** The buffer, of at least `bytes` (zero when made). */
+	at(bytes: number): GPUBuffer {
+		const needed = Math.max(4, Math.ceil(bytes / 4) * 4);
+		if (this.#buffer && this.#buffer.size >= needed) return this.#buffer;
+		const device = this.#host.device;
+		if (!device) throw new Error('fjader: scratch needs a WebGPU device');
+		if (this.#buffer) this.#host.retire(this.#buffer);
+		this.#buffer = device.createBuffer({
+			label: this.#label,
+			size: needed,
+			usage: GPUBufferUsage.STORAGE
+		});
+		this.generation++;
+		return this.#buffer;
+	}
+
+	get bytes(): number {
+		return this.#buffer?.size ?? 0;
+	}
+
+	destroy(): void {
+		if (this.#buffer) this.#host.retire(this.#buffer);
+		this.#buffer = null;
+	}
+}
