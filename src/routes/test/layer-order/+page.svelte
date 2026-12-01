@@ -1,7 +1,8 @@
 <script>
 	/**
 	 * Layers of different kinds in one chart, in the order they are declared:
-	 * an area, dots, a line and bars, each over the last. What is above what
+	 * an area, dots, a line and bars, each over the last (and two of one kind
+	 * around another). What is above what
 	 * must be what the markup says, whatever each layer is drawn with (dots
 	 * without multisampling, lines, areas and bars with it).
 	 *
@@ -204,6 +205,21 @@
 							tooltip={false}
 						/>
 						<BarMarkY table="lo_bars" x="cat" y="v" fill={ORANGE} />
+					</ChartContainer>
+				</div>
+			</div>
+			<div class="case">
+				<h3>9. A line, an area, a line</h3>
+				<p class="desc">
+					The band covers the thick red line and lies under the thin blue one: two marks of one kind
+					are not drawn together.
+				</p>
+				<div class="panel">
+					<ChartContainer xLabel="x" yLabel="y">
+						{@render guides()}
+						{@render line()}
+						{@render area()}
+						<LineMark table="lo_curve" x="x" y="mid" stroke={BLUE} strokeWidth={2} lod={false} />
 					</ChartContainer>
 				</div>
 			</div>
