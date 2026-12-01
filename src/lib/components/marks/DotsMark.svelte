@@ -332,9 +332,10 @@
 		const tm = chartContext.tooltipManager;
 		if (!tm || !entry.tooltip || !setup?.tooltipEnabled) return;
 		untrack(() => {
-			tm.registerMark(
-				markId,
-				buildTooltipConfig({
+			tm.registerMark(markId, {
+				// Drawn from its table's resident rows, a hover reads the table itself.
+				source: setup!.tooltipSource,
+				...buildTooltipConfig({
 					tempTable: setup!.tooltipTableName,
 					markType: 'dot',
 					chartContext,
@@ -348,7 +349,7 @@
 					displayFields: resolvedTip.displayFields,
 					displayLabels: resolvedTip.displayLabels
 				})
-			);
+			});
 		});
 		return () => tm.unregisterMark(markId);
 	});
