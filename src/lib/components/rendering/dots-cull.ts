@@ -81,6 +81,15 @@ const CULL_PARAMS_WGSL = /* wgsl */ `
       cell: f32,
       // 1: a row whose bit in the mask is clear is kept nowhere.
       maskOn: u32,
+      // Each axis's domain start (p1) when its stretch was last set (a zoom,
+      // a resize): the grid moves with the rows since, so a pan keeps the
+      // same rows in the same cells.
+      refX: f32,
+      refY: f32,
+      // 1: the axis pans by translation (linear, time, log, symlog), and the
+      // grid follows it; 0: it stays put (band, point).
+      panX: u32,
+      panY: u32,
       _pad0: u32,
       _pad1: u32,
     };
@@ -129,8 +138,18 @@ const KEEP_TOP_WGSL = /* wgsl */ `
       if (scaledX < -pad || scaledY < -pad || scaledX >= size.x + pad || scaledY >= size.y + pad) {
         return;
       }
+      // The grid moved with the rows since the reference: a pan shifts every
+      // position by (ref - p1) * p3 * range (on y, the other way), so the
+      // grid shifts by as much, modulo a cell. Its first row and column take
+      // the part of a cell the shift uncovers.
+      let range = frameUniforms.rangeMax - frameUniforms.rangeMin;
+      var shift = vec2<f32>(0.0);
+      if (cull.panX != 0u) { shift.x = (cull.refX - chartScales.x.p1) * chartScales.x.p3 * range.x; }
+      if (cull.panY != 0u) { shift.y = (chartScales.y.p1 - cull.refY) * chartScales.y.p3 * range.y; }
+      let phase = shift - floor(shift / cull.cell) * cull.cell;
       let last = vec2<f32>(f32(cull.gridW - 1u), f32(cull.gridH - 1u));
-      let g = vec2<u32>(clamp(vec2<f32>(scaledX, scaledY) / cull.cell, vec2<f32>(0.0), last));
+      let at = floor((vec2<f32>(scaledX, scaledY) - phase) / cull.cell) + 1.0;
+      let g = vec2<u32>(clamp(at, vec2<f32>(0.0), last));
       let base = (g.y * cull.gridW + g.x) * cull.k;
       var v = row + 1u;
       if (v > atomicLoad(&grid[base + cull.k - 1u])) {
@@ -253,6 +272,9 @@ export interface CullInputs {
 	cell: number;
 	/** Moves with every commit of the mark: its constants (radius, size scale). */
 	commits: number;
+	/** Whether each axis pans by translation (linear, time, log, symlog): the grid then follows it. */
+	panX: boolean;
+	panY: boolean;
 }
 
 /**
@@ -312,6 +334,9 @@ export class DotsCull {
 	#cell = -1;
 	#commits = -1;
 	#keepPipeline: GPUComputePipeline | null = null;
+	/** Each axis's reference (`ref`: p1 when its stretch was set) and that stretch: p3, p4, the plot size. */
+	#refX = new Float64Array(4);
+	#refY = new Float64Array(4);
 
 	constructor(gpu: GPUCoordinator, inputs: CullInputs) {
 		this.#gpu = gpu;
@@ -355,8 +380,8 @@ export class DotsCull {
 
 		const dpr = typeof window === 'undefined' ? 1 : window.devicePixelRatio || 1;
 		const cellPx = inputs.cell * dpr;
-		const gridW = Math.max(1, Math.ceil(viewport.width / cellPx));
-		const gridH = Math.max(1, Math.ceil(viewport.height / cellPx));
+		const gridW = Math.max(1, Math.ceil(viewport.width / cellPx) + 1);
+		const gridH = Math.max(1, Math.ceil(viewport.height / cellPx) + 1);
 		const k = inputs.k;
 		const capacity = Math.min(inputs.rows, gridW * gridH * k);
 
@@ -407,6 +432,10 @@ export class DotsCull {
 		p[3] = gridH;
 		this.#paramsF32[4] = cellPx;
 		p[5] = mask ? 1 : 0;
+		this.#paramsF32[6] = reference(this.#refX, immediates, 0, viewport.width);
+		this.#paramsF32[7] = reference(this.#refY, immediates, 4, viewport.height);
+		p[8] = inputs.panX ? 1 : 0;
+		p[9] = inputs.panY ? 1 : 0;
 		device.queue.writeBuffer(params, 0, this.#paramsData);
 
 		// In KEEP_BINDINGS' order. The mask's binding: x when there is none (never read).
@@ -497,4 +526,35 @@ export class DotsCull {
 		}
 		return group.group!;
 	}
+}
+
+/**
+ * An axis's reference for the grid's shift (`CullParams.refX`): its domain
+ * start p1 as it was when its stretch last changed. `held` is [ref, p3, p4,
+ * plot size]; `at` the axis's first float in the immediates. A pan keeps p3
+ * and p4 and moves p1, which keeps the reference; a zoom, a resize or a new
+ * symlog constant starts the grid afresh where it is. p3 is compared to a
+ * part in a million: it is computed in f32 from a domain that moves.
+ */
+export function reference(
+	held: Float64Array,
+	immediates: Float32Array,
+	at: number,
+	size: number
+): number {
+	const p1 = immediates[at];
+	const p3 = immediates[at + 2];
+	const p4 = immediates[at + 3];
+	const kept =
+		held[3] === size &&
+		Math.abs(held[1] - p3) <= Math.abs(p3) * 1e-6 &&
+		Object.is(held[2], p4) &&
+		Number.isFinite(held[0]);
+	if (!kept) {
+		held[0] = p1;
+		held[1] = p3;
+		held[2] = p4;
+		held[3] = size;
+	}
+	return held[0];
 }

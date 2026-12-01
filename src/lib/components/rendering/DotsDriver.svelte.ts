@@ -127,6 +127,9 @@ export interface DotsDriver {
 	destroy(): void;
 }
 
+/** Scale types a pan translates, whose culling grid follows the rows (dots-cull.ts). */
+const PANS = new Set(['linear', 'time', 'log', 'symlog']);
+
 /** Names each driver's culling work, for the coordinator's placement registry. */
 let nextCullId = 0;
 
@@ -412,7 +415,9 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 		mask: null,
 		k: 1,
 		cell: 1,
-		commits: 0
+		commits: 0,
+		panX: false,
+		panY: false
 	};
 	const cull = new DotsCull(gpuCoordinator, cullInputs);
 	/** Whether the draw is the culled list, by `drawIndirect` (plain: read in the frame). */
@@ -528,6 +533,8 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 		cullInputs.mask = culled ? masked : null;
 		cullInputs.k = cullK;
 		cullInputs.cell = cullCell;
+		cullInputs.panX = PANS.has(chartContext.scaleTypes?.x ?? '');
+		cullInputs.panY = PANS.has(chartContext.scaleTypes?.y ?? '');
 		cullInputs.commits++;
 		culling = culled;
 

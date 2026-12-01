@@ -29,6 +29,8 @@
 	 *                 them says whether that garbage is what its sweeps cost.
 	 *   ?scale=N      the flights table N times over (default 1: 200k rows)
 	 *   ?dots=0       without the three raw-row scatters (charts 26-28)
+	 *   ?cull=0       the scatters draw every row (no culling: GPUCoordinator.cullFrom
+	 *                 out of reach), to compare one build with and without it
 	 *   ?stack=js     the stacked histogram and area charts (20 and 25) stack
 	 *                 in JS, not SQL, and every run of that transform is counted:
 	 *                 each event in the log carries the count so far (`jsApplies`),
@@ -119,9 +121,11 @@
 	// ?dots=0: without the raw-row scatters, which read every row on every update
 	// and at ?scale=N swamp what the aggregated marks cost.
 	const DOTS = params.get('dots') !== '0';
+	// ?cull=0: every row drawn, set before any mark sets up (the lifecycle reads it).
+	const CULL = params.get('cull') !== '0';
 	const VARIANT = `${LABEL_MODE === 'none' ? 'nolabels' : LABEL_MODE === 'text' ? 'textmark' : 'attached'}-${AXES ? 'axes' : 'noaxes'}${
 		CHART_COUNT < 30 ? `-c${CHART_COUNT}` : ''
-	}${SCALE > 1 ? `-x${SCALE}` : ''}${DOTS ? '' : '-nodots'}${MUTATIONS ? '-mut' : ''}${GPU_TIME ? '' : '-nogputime'}${CHURN ? `-churn${CHURN}` : ''}${STACK_JS ? '-stackjs' : ''}`;
+	}${SCALE > 1 ? `-x${SCALE}` : ''}${DOTS ? '' : '-nodots'}${CULL ? '' : '-nocull'}${MUTATIONS ? '-mut' : ''}${GPU_TIME ? '' : '-nogputime'}${CHURN ? `-churn${CHURN}` : ''}${STACK_JS ? '-stackjs' : ''}`;
 
 	/** Runs of the JS stack transform so far (?stack=js), over every chart using it. */
 	let jsApplies = 0;
@@ -147,6 +151,7 @@
 	}
 
 	const { queryEngine, gpuCoordinator } = initFjader();
+	if (!CULL) gpuCoordinator.cullFrom = Infinity;
 	const log = attachQueryLog(queryEngine);
 
 	// Activations (preagg builds a hover starts), so a phase can wait for the

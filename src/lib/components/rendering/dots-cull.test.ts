@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll } from 'vitest';
-import { cullCell, cullK, CULL_MAX_K, DotsCull, type CullInputs } from './dots-cull';
+import { cullCell, cullK, CULL_MAX_K, DotsCull, reference, type CullInputs } from './dots-cull';
 import { BitsetCompactor, ScratchBuffer } from '$lib/gpu/BitsetCompactor';
 import type { PlotViewport } from '$lib/gpu/plot-viewport';
 
@@ -96,7 +96,9 @@ function setup() {
 		mask: null,
 		k: 3,
 		cell: 1,
-		commits: 1
+		commits: 1,
+		panX: true,
+		panY: true
 	};
 	const cull = new DotsCull(gpu as never, inputs);
 	const immediates = new Float32Array(16);
@@ -128,7 +130,7 @@ describe('a culling', () => {
 		expect(cull.ready).toBe(false);
 		expect(frame()).toEqual([
 			['keep', Math.ceil(1_000_000 / 64)],
-			['mark', Math.ceil((800 * 600) / 64)],
+			['mark', Math.ceil((801 * 601) / 64)],
 			['compact countWords', Math.ceil(Math.ceil(1_000_000 / 32) / 256)],
 			['compact scanBlocks', 1],
 			['compact writeRows', Math.ceil(Math.ceil(1_000_000 / 32) / 256)]
@@ -189,7 +191,7 @@ describe('a culling', () => {
 		inputs.rows = 10_000_000;
 		frame();
 		const lists = () => made.filter((b) => b.label === 'compact kept rows').map((b) => b.size);
-		expect(lists()).toEqual([800 * 600 * 3 * 4]);
+		expect(lists()).toEqual([801 * 601 * 3 * 4]);
 		// A smaller plot keeps the list it has.
 		viewport.width = 400;
 		frame();
@@ -197,7 +199,7 @@ describe('a culling', () => {
 		// A larger one grows it; a table of fewer rows than cells holds its rows.
 		viewport.width = 1600;
 		frame();
-		expect(lists().at(-1)).toBe(1600 * 600 * 3 * 4);
+		expect(lists().at(-1)).toBe(1601 * 601 * 3 * 4);
 		inputs.rows = 1000;
 		frame();
 		expect(lists().at(-1)).toBe(1000 * 4);
@@ -211,7 +213,7 @@ describe('a culling', () => {
 		inputs.renderer = setup().inputs.renderer;
 		frame();
 		expect(made.filter((b) => b.label === 'cull grid').map((b) => b.size)).toEqual([
-			800 * 600 * 3 * 4
+			801 * 601 * 3 * 4
 		]);
 	});
 
@@ -221,5 +223,26 @@ describe('a culling', () => {
 		cull.release();
 		expect(cull.ready).toBe(false);
 		expect(cull.kept).toBeNull();
+	});
+});
+
+describe("the grid's reference", () => {
+	/** An axis's immediates: p1, p2, p3, p4. */
+	const axis = (p1: number, p3: number, p4 = 0) => Float32Array.of(p1, p1 + 1 / p3, p3, p4);
+
+	it('is kept through a pan: the grid follows the rows', () => {
+		const held = new Float64Array(4);
+		expect(reference(held, axis(10, 0.5), 0, 800)).toBe(10);
+		expect(reference(held, axis(12, 0.5), 0, 800)).toBe(10);
+		// A stretch computed again in f32 from a moved domain is the same stretch.
+		expect(reference(held, axis(13, 0.5 * (1 + 1e-7)), 0, 800)).toBe(10);
+	});
+
+	it('starts again at a zoom, a resize or a new symlog constant', () => {
+		const held = new Float64Array(4);
+		reference(held, axis(10, 0.5), 0, 800);
+		expect(reference(held, axis(12, 0.25), 0, 800)).toBe(12);
+		expect(reference(held, axis(14, 0.25), 0, 900)).toBe(14);
+		expect(reference(held, axis(16, 0.25, 2), 0, 900)).toBe(16);
 	});
 });

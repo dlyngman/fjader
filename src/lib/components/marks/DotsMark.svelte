@@ -280,8 +280,11 @@
 	// Culled, a scatter keeps a cell's top rows: more under a lower opacity,
 	// larger cells for a larger dot (dots-cull.ts). A value a row takes the
 	// safe end of each.
-	const cullKept = $derived(cullK(opacityConstant));
-	const cullCellPx = $derived(cullCell(resident?.columns.r ? null : radiusConstant));
+	// A test page may fix either, to measure the rules (GPUCoordinator.cullK, .cullCell).
+	const cullKept = $derived(gpuCoordinator?.cullK ?? cullK(opacityConstant));
+	const cullCellPx = $derived(
+		gpuCoordinator?.cullCell ?? cullCell(resident?.columns.r ? null : radiusConstant)
+	);
 
 	let opacityData = $derived(
 		opacityOne ??

@@ -3484,6 +3484,13 @@ fn fragmentMain(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32
 	 * cull every scatter.
 	 */
 	cullFrom = 50_000;
+	/**
+	 * Rows a cell keeps and the cell's side in CSS pixels, in place of what
+	 * each scatter's look says (dots-cull.ts: cullK, cullCell): for measuring
+	 * the rules on a test page. null: the rules. Read when a mark sets up.
+	 */
+	cullK: number | null = null;
+	cullCell: number | null = null;
 
 	get presentationFormat(): GPUTextureFormat | null {
 		return this.#presentationFormat;
