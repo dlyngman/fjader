@@ -77,6 +77,7 @@ import type { TableColumn } from '$lib/gpu/TableColumns.svelte';
 import { maxResidentRows, rawRowPath, type RawRowPath } from './raw-row-path';
 import { f32AtLeast, f32AtMost, isMaskable } from '$lib/query-engine/mask-clauses';
 import type { MaskClauseKey, TableMask } from '$lib/gpu/TableMasks.svelte';
+import type { DimValue } from '$lib/query-engine/categorical-identity';
 import {
 	NO_ROUTE,
 	type Clause,
@@ -276,12 +277,18 @@ export interface ResidentRows {
 	};
 }
 
-/** The intervals of a mask, without their bounds (MarkLifecycleV2.#maskShape). */
+/** In a mask shape's notes, in place of a second column: the clause is a set. */
+const SET_PART = '\u0001set';
+
+/** The clauses of a mask, without their bounds or members (MarkLifecycleV2.#maskShape). */
 interface MaskShape {
 	/** Source, column, second column or '', a clause: what `parts` was built from. */
 	readonly signature: readonly string[];
-	/** One a mask clause: axis 0 a 1D brush, 1 and 2 a 2D brush's x and y. */
-	readonly parts: { sourceId: string; id: string; column: string; axis: 0 | 1 | 2 }[];
+	/**
+	 * One a mask clause: axis 0 a 1D brush, 1 and 2 a 2D brush's x and y, 3 a
+	 * set of categories, whose `column` is the field's identity key.
+	 */
+	readonly parts: { sourceId: string; id: string; column: string; axis: 0 | 1 | 2 | 3 }[];
 	/** `parts` as the mask store's key. */
 	readonly key: MaskClauseKey[];
 }
@@ -469,8 +476,8 @@ export class MarkLifecycleV2 {
 	// --- The selection, for resident rows ---
 	//
 	// A clause that filters the mark is either one the GPU evaluates over the
-	// table's rows (an interval on a numeric column: a brush) or one only the
-	// database can. All of the first kind: the mark stays on its columns and
+	// table's rows (an interval on a numeric column: a brush; a set of one
+	// field's categories: a toggle or a legend) or one only the database can. All of the first kind: the mark stays on its columns and
 	// holds a MASK, a bit a row, which its shader reads (TableMasks). Any of
 	// the second: it is a query result, as every filtered mark was.
 	//
@@ -481,13 +488,29 @@ export class MarkLifecycleV2 {
 
 	/** Whether `column` is a number in the mark's table (a stable function, for the walk). */
 	#isNumericColumn = (column: string): boolean => this.#schema?.get(column)?.jsType === 'number';
+	/**
+	 * Whether a category clause can be a set of identity ids over the mark's
+	 * table: the field is dimmed for THIS table (a toggle on another table's
+	 * field, or a dim not registered, is the database's), and every selected
+	 * value has an id (a synthetic Other bucket has none in `ids`).
+	 */
+	#hasCategoryIds = (key: string, values: ReadonlySet<unknown>): boolean => {
+		const engine = this.#queryEngine;
+		if (engine.identitySqlFor(key) === null || !engine.identityCovers(key, this.#config.table)) {
+			return false;
+		}
+		const ids = engine.peekIdentity(key)?.ids;
+		if (!ids) return false;
+		for (const value of values) if (!ids.has(value as DimValue)) return false;
+		return true;
+	};
 	/** The walk's state: 0 nothing filters, 1 only clauses the mask evaluates, 2 the database's. */
 	#walkMode = 0;
 	#walkRoute: MarkRoute = NO_ROUTE;
 	#visitMode = (clause: Clause, sourceId: string): void => {
 		if (this.#walkMode === 2) return;
 		if (!this.#filterGroup.selection.applies(sourceId, clause, this.#walkRoute)) return;
-		this.#walkMode = isMaskable(clause, this.#isNumericColumn) ? 1 : 2;
+		this.#walkMode = isMaskable(clause, this.#isNumericColumn, this.#hasCategoryIds) ? 1 : 2;
 	};
 
 	/** How the mark's selection reaches it now. */
@@ -525,7 +548,9 @@ export class MarkLifecycleV2 {
 		const parts: MaskShape['parts'] = [];
 		for (let i = 0; i < scratch.length; i += 3) {
 			const sourceId = scratch[i];
-			if (scratch[i + 2] === '') {
+			if (scratch[i + 2] === SET_PART) {
+				parts.push({ sourceId, id: sourceId, column: scratch[i + 1], axis: 3 });
+			} else if (scratch[i + 2] === '') {
 				parts.push({ sourceId, id: sourceId, column: scratch[i + 1], axis: 0 });
 			} else {
 				parts.push({ sourceId, id: `${sourceId}/x`, column: scratch[i + 1], axis: 1 });
@@ -535,10 +560,14 @@ export class MarkLifecycleV2 {
 		const shape: MaskShape = {
 			signature: [...scratch],
 			parts,
-			key: parts.map((part) => ({
-				id: part.id,
-				expr: tableColumnExpr({ encoding: 'f32', expr: sqlColumn(part.column).toString() })
-			}))
+			key: parts.map((part) =>
+				part.axis === 3
+					? { id: part.id, expr: `id:${part.column}`, kind: 'set' as const }
+					: {
+							id: part.id,
+							expr: tableColumnExpr({ encoding: 'f32', expr: sqlColumn(part.column).toString() })
+						}
+			)
 		};
 		this.#maskShapeHeld = shape;
 		return shape;
@@ -548,6 +577,10 @@ export class MarkLifecycleV2 {
 	#shapeScratch: string[] = [];
 	#visitShape = (clause: Clause, sourceId: string): void => {
 		if (!this.#filterGroup.selection.applies(sourceId, clause, this.#walkRoute)) return;
+		if (clause.categorical) {
+			this.#shapeScratch.push(sourceId, clause.categorical.key, SET_PART);
+			return;
+		}
 		const schema = clause.schema!;
 		if (typeof schema.xColumn === 'string') {
 			this.#shapeScratch.push(sourceId, schema.xColumn, schema.yColumn as string);
@@ -558,6 +591,14 @@ export class MarkLifecycleV2 {
 
 	/** The mask held for `#maskShape`, or null. */
 	#mask = $state.raw<TableMask | null>(null);
+	/**
+	 * The mask of the shape before this one, still held: drawn under until
+	 * its successor's bits are computed, so a change of shape (a second brush,
+	 * a toggle added) shows the selection as it was and never every row.
+	 */
+	#parkedMask = $state.raw<{ mask: TableMask; release: () => void } | null>(null);
+	/** A set clause's ids, for the store: reused, a click fills it. */
+	#memberScratch: number[] = [];
 
 	/** Ask for a frame of the mark's charts: the frame is where a mask is computed. */
 	#invalidateCharts = (): void => {
@@ -590,7 +631,9 @@ export class MarkLifecycleV2 {
 	residentMask: TableMask | null = $derived.by(() => {
 		if (!this.#masked || !this.resident) return null;
 		const mask = this.#mask;
-		return mask?.ready ? mask : null;
+		if (mask?.ready) return mask;
+		const parked = this.#parkedMask?.mask;
+		return parked?.ready ? parked : null;
 	});
 
 	/**
@@ -1592,9 +1635,21 @@ export class MarkLifecycleV2 {
 				const masks = this.#chartContext.gpuCoordinator?.tableMasks;
 				if (!masks || path?.ok !== true) return;
 				const table = this.#config.table;
-				const columnOf = new Map<string, string>();
+				const specOf = new Map<string, TableColumnSpec>();
 				for (let i = 0; i < shape.parts.length; i++) {
-					columnOf.set(shape.key[i].expr, sqlColumn(shape.parts[i].column).toString());
+					const part = shape.parts[i];
+					specOf.set(
+						shape.key[i].expr,
+						part.axis === 3
+							? {
+									encoding: 'id',
+									field: part.column,
+									// A set clause is in the shape only with identity (#hasCategoryIds).
+									keySql: this.#queryEngine.identitySqlFor(part.column)!,
+									dim: this.#queryEngine.dimTableFor(part.column)
+								}
+							: { encoding: 'f32', expr: sqlColumn(part.column).toString() }
+					);
 				}
 				const invalidate = this.#invalidateCharts;
 				const mask = masks.acquire(
@@ -1606,18 +1661,38 @@ export class MarkLifecycleV2 {
 					},
 					path.rows,
 					(expr) => (signal) =>
-						this.#queryEngine.readTableColumn(
-							table,
-							{ encoding: 'f32', expr: columnOf.get(expr)! },
-							{ signal }
-						),
+						this.#queryEngine.readTableColumn(table, specOf.get(expr)!, { signal }),
 					invalidate
 				);
 				this.#mask = mask;
 				return () => {
-					masks.release(mask, invalidate);
 					if (this.#mask === mask) this.#mask = null;
+					const release = () => masks.release(mask, invalidate);
+					// Kept until its successor is ready (the effect below lets go
+					// of it). One that never had bits is let go of now, and what
+					// was kept before it stays: it is still the last selection drawn.
+					if (this.#destroyed) {
+						this.#parkedMask?.release();
+						this.#parkedMask = null;
+						release();
+					} else if (mask.ready) {
+						this.#parkedMask?.release();
+						this.#parkedMask = { mask, release };
+					} else release();
 				};
+			});
+		});
+
+		// The mask before a change of shape is let go of when its successor has
+		// its bits (or cannot), and at once when no mask follows.
+		$effect(() => {
+			const parked = this.#parkedMask;
+			if (!parked) return;
+			const next = this.#mask;
+			if (this.#maskShape && !(next && next !== parked.mask && (next.ready || next.error))) return;
+			untrack(() => {
+				parked.release();
+				if (this.#parkedMask === parked) this.#parkedMask = null;
 			});
 		});
 
@@ -1632,7 +1707,22 @@ export class MarkLifecycleV2 {
 			const selection = this.#filterGroup.selection;
 			for (let i = 0; i < shape.parts.length; i++) {
 				const part = shape.parts[i];
-				const schema = selection.get(part.sourceId)?.schema;
+				const clause = selection.get(part.sourceId);
+				if (part.axis === 3) {
+					// A set: the ids of the selected values, when the toggle changes.
+					const ids = this.#queryEngine.peekIdentity(part.column)?.ids;
+					const values = clause?.categorical?.values;
+					if (!ids || !values) continue;
+					const members = this.#memberScratch;
+					members.length = 0;
+					for (const value of values) {
+						const id = ids.get(value as DimValue);
+						if (id !== undefined) members.push(id);
+					}
+					masks.setMembers(mask, part.id, members);
+					continue;
+				}
+				const schema = clause?.schema;
 				if (!schema) continue;
 				const values = (
 					part.axis === 0 ? schema.values : part.axis === 1 ? schema.xValues : schema.yValues
@@ -4225,6 +4315,9 @@ export class MarkLifecycleV2 {
 
 	destroy(): void {
 		this.#destroyed = true;
+		// A mask kept for a successor that will not come.
+		this.#parkedMask?.release();
+		this.#parkedMask = null;
 		// A fit still in flight would land on the mark's extent after its
 		// successor's, under the same id: its sequence check now fails.
 		++this.#fitDomainQuerySequence;
