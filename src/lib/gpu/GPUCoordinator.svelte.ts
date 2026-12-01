@@ -37,6 +37,7 @@ import {
 } from './ColorScaleShaderLib';
 import { trackScalesById } from './tracked-scales';
 import { TableColumns } from './TableColumns.svelte';
+import { TableMasks } from './TableMasks.svelte';
 import {
 	computePlotViewport,
 	emptyPlotViewport,
@@ -3211,6 +3212,22 @@ export class GPUCoordinator {
 	}
 	#tableColumns: TableColumns | null = null;
 
+	/**
+	 * The masks over the tables' resident rows: a bit a row a set of clauses,
+	 * shared by the marks under that set (TableMasks). Made when first asked
+	 * for; from then on a frame computes whichever of them changed, in one
+	 * compute pass, before its draws.
+	 */
+	get tableMasks(): TableMasks {
+		if (!this.#tableMasks) {
+			const masks = new TableMasks(this);
+			this.#tableMasks = masks;
+			this.registerComputeWork('table-masks', (encoder) => masks.encode(encoder));
+		}
+		return this.#tableMasks;
+	}
+	#tableMasks: TableMasks | null = null;
+
 	get presentationFormat(): GPUTextureFormat | null {
 		return this.#presentationFormat;
 	}
@@ -3520,7 +3537,11 @@ export class GPUCoordinator {
 		this.#visibilityObserver = null;
 		this.#chartIOVisible.clear();
 
-		// Before the retired buffers go: its columns are retired into them.
+		// Before the retired buffers go: their buffers are retired into them.
+		// The masks first: they hold columns.
+		if (this.#tableMasks) this.removeComputeWork('table-masks');
+		this.#tableMasks?.destroy();
+		this.#tableMasks = null;
 		this.#tableColumns?.destroy();
 		this.#tableColumns = null;
 
