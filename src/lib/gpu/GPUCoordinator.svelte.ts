@@ -38,7 +38,7 @@ import {
 import { trackScalesById } from './tracked-scales';
 import { TableColumns } from './TableColumns.svelte';
 import { TableMasks } from './TableMasks.svelte';
-import type { MsaaPreference } from './layer-msaa';
+import { layerSamples, type MsaaPreference } from './layer-msaa';
 import {
 	computePlotViewport,
 	emptyPlotViewport,
@@ -98,15 +98,26 @@ interface ChartConfig {
 	yScaleId: string | null;
 	frameUniformsBuffer: GPUBuffer | null;
 	perFrameBindGroup: GPUBindGroup | null;
-	renderPassDescriptor: GPURenderPassDescriptor | null;
 	msaa: { texture: GPUTexture; view: GPUTextureView } | null;
 	/**
-	 * The samples the chart's pass draws with: the coordinator's (4), or 1
-	 * when no layer of the chart requires multisampling (a scatter and its
-	 * axes). Decided with the render plan. At 1 the pass draws straight to the
-	 * canvas and the chart has no multisampled texture.
+	 * The chart's layers as RUNS of one sample count, in drawing order: where
+	 * each ends in `renderPlan` (exclusive) and its samples (the coordinator's,
+	 * or 1). Cut only where a layer that avoids multisampling meets one that
+	 * requires it, so z-order is exact and a scatter's dots are never
+	 * multisampled. One run for most charts. Decided with the render plan.
 	 */
-	sampleCount: number;
+	runEnds: number[];
+	runSamples: number[];
+	/**
+	 * Where a multisampled run that is not the chart's first is resolved,
+	 * before it is laid over what the canvas holds. Made when first needed.
+	 */
+	scratch: { texture: GPUTexture; view: GPUTextureView; bindGroup: GPUBindGroup } | null;
+	/** The chart's pass descriptors, by what they draw to; built once, their views set each frame. */
+	passToCanvasClear: GPURenderPassDescriptor | null;
+	passResolveToCanvas: GPURenderPassDescriptor | null;
+	passToCanvasLoad: GPURenderPassDescriptor | null;
+	passToScratch: GPURenderPassDescriptor | null;
 	/**
 	 * The plot area within the canvas, in CSS pixels. The canvas covers the
 	 * whole cell; marks draw in this rectangle only (see plot-viewport.ts).
@@ -1651,85 +1662,44 @@ export class GPUCoordinator {
 			const chartConfig = chartsNeedingRender[i];
 			const view = views[i]!;
 
-			const passEncoder = commandEncoder.beginRenderPass(
-				this.#createRenderPassDescriptor(view, chartConfig)
-			);
-
-			// Marks draw in the plot area: the canvas covers the cell, margins
-			// included. The pass's clear still covers the whole canvas.
-			const vp = chartConfig.viewport;
-			if (vp.drawable) {
-				passEncoder.setViewport(vp.x, vp.y, vp.width, vp.height, 0, 1);
-				passEncoder.setScissorRect(vp.scissorX, vp.scissorY, vp.scissorWidth, vp.scissorHeight);
-			}
-
-			// The chart's immediates (written in phase 2b), once for the whole pass
-			// and before the first draw. Every pipeline declares the same
-			// CHART_SCALE_IMMEDIATE_SIZE and a draw requires every declared byte to
-			// have been set, so this is the whole range, every pass. Immediate data
-			// survives setPipeline between layouts of the same size, which is what
-			// makes once enough. Pushed even when the chart's scales are not both
-			// known: a layer that does not read them still needs every byte set
-			// before it may draw. A placement dispatch may have left its rows in
-			// the array; they are cleared, so the pass sees the bytes phase 2b wrote.
+			// A pass a run of one sample count (most charts: one). The chart's
+			// immediates were written in phase 2b; a placement dispatch may have
+			// left its rows in the array, and they are cleared so every pass sees
+			// the bytes phase 2b wrote.
 			const scalesKnown = chartConfig.scalesKnown;
 			chartConfig.immediateRows[12] = 0;
 			chartConfig.immediateRows[13] = 0;
-			passEncoder.setImmediates(0, chartConfig.immediates);
-
-			if (chartConfig.perFrameBindGroup && vp.drawable) {
-				passEncoder.setBindGroup(0, chartConfig.perFrameBindGroup);
-				passEncoder.setBindGroup(2, this.#scaleResourcesBindGroup!);
-
-				const plan = chartConfig.renderPlan;
-				const planLen = plan.length;
-
-				let currentPipeline: GPURenderPipeline | null = null;
-				let currentPerDataBindGroup: GPUBindGroup | null = null;
-				// The pass starts in the plot's viewport (above); a margin layer
-				// switches to the whole canvas, and the next plot layer back.
-				let inCell = false;
-
-				for (let j = 0; j < planLen; j++) {
-					const layer = plan[j];
-					if (!layerCanDraw(layer, scalesKnown)) continue;
-					const renderer = layer.renderer;
-					const wantsCell = layer.space === 'cell';
-					if (wantsCell !== inCell) {
-						if (wantsCell) {
-							const w = chartConfig.canvas.width;
-							const h = chartConfig.canvas.height;
-							passEncoder.setViewport(0, 0, w, h, 0, 1);
-							passEncoder.setScissorRect(0, 0, w, h);
-						} else {
-							passEncoder.setViewport(vp.x, vp.y, vp.width, vp.height, 0, 1);
-							passEncoder.setScissorRect(
-								vp.scissorX,
-								vp.scissorY,
-								vp.scissorWidth,
-								vp.scissorHeight
-							);
-						}
-						inCell = wantsCell;
-					}
-
-					// Its pipeline for this pass's sample count is still being made.
-					if (!layer.cachedPipeline) continue;
-					if (layer.cachedPipeline !== currentPipeline) {
-						passEncoder.setPipeline(layer.cachedPipeline);
-						currentPipeline = layer.cachedPipeline;
-					}
-
-					if (renderer.perDataBindGroup !== currentPerDataBindGroup) {
-						passEncoder.setBindGroup(1, renderer.perDataBindGroup);
-						currentPerDataBindGroup = renderer.perDataBindGroup;
-					}
-
-					layer.draw(passEncoder);
-				}
+			const runEnds = chartConfig.runEnds;
+			const runSamples = chartConfig.runSamples;
+			const runs = runEnds.length;
+			if (runs === 0) {
+				// No layer yet: the canvas is cleared all the same.
+				commandEncoder.beginRenderPass(this.#runPassDescriptor(view, chartConfig, 0, 1)).end();
 			}
-
-			passEncoder.end();
+			let from = 0;
+			for (let run = 0; run < runs; run++) {
+				const samples = runSamples[run];
+				const to = runEnds[run];
+				let passEncoder = commandEncoder.beginRenderPass(
+					this.#runPassDescriptor(view, chartConfig, run, samples)
+				);
+				this.#drawRun(passEncoder, chartConfig, from, to, scalesKnown);
+				if (run > 0 && samples > 1) {
+					// Resolved into the scratch: laid over the canvas in a pass at
+					// 1 sample, which the next run (at 1 sample) then draws in too.
+					passEncoder.end();
+					passEncoder = commandEncoder.beginRenderPass(this.#canvasLoadPass(view, chartConfig));
+					passEncoder.setPipeline(this.#ensureCompositePipeline());
+					passEncoder.setBindGroup(0, chartConfig.scratch!.bindGroup);
+					passEncoder.draw(3);
+					if (run + 1 < runs) {
+						run++;
+						this.#drawRun(passEncoder, chartConfig, to, runEnds[run], scalesKnown);
+					}
+				}
+				passEncoder.end();
+				from = runEnds[run];
+			}
 
 			if (capture) {
 				const drew =
@@ -2409,9 +2379,14 @@ export class GPUCoordinator {
 			yScaleId: null,
 			frameUniformsBuffer: null,
 			perFrameBindGroup: null,
-			renderPassDescriptor: null,
 			msaa: null,
-			sampleCount: this.#msaaSampleCount,
+			runEnds: [],
+			runSamples: [],
+			scratch: null,
+			passToCanvasClear: null,
+			passResolveToCanvas: null,
+			passToCanvasLoad: null,
+			passToScratch: null,
 			plotRect: { ...config.plotRect },
 			viewport: emptyPlotViewport(),
 			textAtlas: null,
@@ -2519,6 +2494,10 @@ export class GPUCoordinator {
 			if (chartConfig.msaa) {
 				chartConfig.msaa.texture.destroy();
 				chartConfig.msaa = null;
+			}
+			if (chartConfig.scratch) {
+				chartConfig.scratch.texture.destroy();
+				chartConfig.scratch = null;
 			}
 
 			this.#registeredCharts.delete(chartId);
@@ -3035,68 +3014,145 @@ export class GPUCoordinator {
 		}
 	}
 
+	/**
+	 * Draw the layers `from` to `to` of a chart's plan into `passEncoder`,
+	 * which has just begun or just drawn something of another layout (the
+	 * scratch composite): the pass's viewport, immediates and groups are set
+	 * here.
+	 *
+	 * Marks draw in the plot area: the canvas covers the cell, margins
+	 * included. Every pipeline declares the same CHART_SCALE_IMMEDIATE_SIZE
+	 * and a draw requires every declared byte to have been set, so the whole
+	 * range is pushed, every pass, before the first draw; immediate data
+	 * survives setPipeline between layouts of the same size, which is what
+	 * makes once a pass enough. Pushed even when the chart's scales are not
+	 * both known: a layer that does not read them still needs every byte set.
+	 */
+	#drawRun(
+		passEncoder: GPURenderPassEncoder,
+		chartConfig: ChartConfig,
+		from: number,
+		to: number,
+		scalesKnown: boolean
+	): void {
+		const vp = chartConfig.viewport;
+		if (vp.drawable) {
+			passEncoder.setViewport(vp.x, vp.y, vp.width, vp.height, 0, 1);
+			passEncoder.setScissorRect(vp.scissorX, vp.scissorY, vp.scissorWidth, vp.scissorHeight);
+		}
+		passEncoder.setImmediates(0, chartConfig.immediates);
+		if (!chartConfig.perFrameBindGroup || !vp.drawable) return;
+		passEncoder.setBindGroup(0, chartConfig.perFrameBindGroup);
+		passEncoder.setBindGroup(2, this.#scaleResourcesBindGroup!);
+
+		const plan = chartConfig.renderPlan;
+		let currentPipeline: GPURenderPipeline | null = null;
+		let currentPerDataBindGroup: GPUBindGroup | null = null;
+		// The run starts in the plot's viewport (above); a margin layer
+		// switches to the whole canvas, and the next plot layer back.
+		let inCell = false;
+
+		for (let j = from; j < to; j++) {
+			const layer = plan[j];
+			if (!layerCanDraw(layer, scalesKnown)) continue;
+			const renderer = layer.renderer;
+			const wantsCell = layer.space === 'cell';
+			if (wantsCell !== inCell) {
+				if (wantsCell) {
+					const w = chartConfig.canvas.width;
+					const h = chartConfig.canvas.height;
+					passEncoder.setViewport(0, 0, w, h, 0, 1);
+					passEncoder.setScissorRect(0, 0, w, h);
+				} else {
+					passEncoder.setViewport(vp.x, vp.y, vp.width, vp.height, 0, 1);
+					passEncoder.setScissorRect(vp.scissorX, vp.scissorY, vp.scissorWidth, vp.scissorHeight);
+				}
+				inCell = wantsCell;
+			}
+
+			// Its pipeline for this run's sample count is still being made.
+			if (!layer.cachedPipeline) continue;
+			if (layer.cachedPipeline !== currentPipeline) {
+				passEncoder.setPipeline(layer.cachedPipeline);
+				currentPipeline = layer.cachedPipeline;
+			}
+
+			if (renderer.perDataBindGroup !== currentPerDataBindGroup) {
+				passEncoder.setBindGroup(1, renderer.perDataBindGroup);
+				currentPerDataBindGroup = renderer.perDataBindGroup;
+			}
+
+			layer.draw(passEncoder);
+		}
+	}
+
 	#buildRenderPlanForChart(chartConfig: ChartConfig): void {
 		const layers = Array.from(chartConfig.layers.values());
 		if (layers.length === 0) {
 			chartConfig.renderPlan = [];
+			chartConfig.runEnds = [];
+			chartConfig.runSamples = [];
 			chartConfig.needsPlanRebuild = false;
 			return;
 		}
 
-		// The pass's sample count: multisampled when a layer requires it, and
-		// not at all otherwise. (A chart with a layer that avoids it AND one
-		// that requires it is multisampled whole, for now.)
-		let sampleCount = 1;
-		for (const layer of layers) {
-			if ((layer.msaa ?? 'require') === 'require') {
-				sampleCount = this.#msaaSampleCount;
-				break;
+		// In drawing order: by z level, then declaration order, whatever order
+		// they registered in.
+		layers.sort((a, b) => a.zIndex - b.zIndex || a.order - b.order);
+
+		// Runs of one sample count: cut only where a layer that avoids
+		// multisampling meets one that requires it (layerSamples).
+		const samplesOf = layerSamples(
+			layers.map((layer) => layer.msaa ?? 'require'),
+			this.#msaaSampleCount
+		);
+		let open = samplesOf[0];
+		const runEnds: number[] = [];
+		const runSamples: number[] = [];
+		// The plan is the layers in that order, as they are: a layer is never
+		// moved to stand beside another of its pipeline. (They were grouped by
+		// pipeline within a z level, which drew two dots marks together and the
+		// area declared between them after both.) Neighbours of one pipeline
+		// still share a setPipeline: the draw loop sets one only when it changes.
+		for (let i = 0; i < layers.length; i++) {
+			const layer = layers[i];
+			const samples = samplesOf[i];
+			if (samples !== open) {
+				runEnds.push(i);
+				runSamples.push(open);
+				open = samples;
 			}
+			// For its run's sample count. null while the renderer makes it: the
+			// layer waits a frame or two, and the plan is rebuilt then.
+			const renderer = layer.renderer;
+			layer.cachedPipeline = renderer?.pipelineFor
+				? renderer.pipelineFor(samples)
+				: (renderer?.pipeline ?? null);
 		}
-		if (sampleCount !== chartConfig.sampleCount) {
-			chartConfig.sampleCount = sampleCount;
-			// Another attachment: the descriptor is built again, and a chart that
-			// stops multisampling gives its texture up (after the frame under way).
-			chartConfig.renderPassDescriptor = null;
-			if (sampleCount === 1 && chartConfig.msaa) {
-				const texture = chartConfig.msaa.texture;
-				chartConfig.msaa = null;
-				this.#device?.queue.onSubmittedWorkDone().then(() => texture.destroy());
-			}
+		const newPlan = layers;
+		runEnds.push(newPlan.length);
+		runSamples.push(open);
+		chartConfig.runEnds = runEnds;
+		chartConfig.runSamples = runSamples;
+
+		// What no run needs any more is given up, after the frame under way: the
+		// multisampled texture of a chart that is all scatter, the scratch of a
+		// chart with no multisampled run after its first.
+		const multisampled = runSamples.some((n) => n > 1);
+		const needsScratch = runSamples.some((n, i) => i > 0 && n > 1);
+		if (!multisampled && chartConfig.msaa) {
+			const texture = chartConfig.msaa.texture;
+			chartConfig.msaa = null;
+			// Their attachment is that texture's view.
+			chartConfig.passResolveToCanvas = null;
+			chartConfig.passToScratch = null;
+			this.#device?.queue.onSubmittedWorkDone().then(() => texture.destroy());
 		}
-
-		const zIndexGroups = new Map<number, LayerConfig[]>();
-		for (const layer of layers) {
-			const zIndex = layer.zIndex;
-			if (!zIndexGroups.has(zIndex)) zIndexGroups.set(zIndex, []);
-			zIndexGroups.get(zIndex)!.push(layer);
-		}
-
-		const sortedZLevels = Array.from(zIndexGroups.keys()).sort((a, b) => a - b);
-		const newPlan: LayerConfig[] = [];
-
-		for (const zLevel of sortedZLevels) {
-			// In declaration order, whatever order they registered in.
-			const layersInZLevel = zIndexGroups.get(zLevel)!.sort((a, b) => a.order - b.order);
-
-			// Cache pipeline references, then group by pipeline identity
-			// to minimize setPipeline calls within a render pass
-			const pipelineGroups = new Map<GPURenderPipeline | null, LayerConfig[]>();
-			for (const layer of layersInZLevel) {
-				// For this chart's sample count. null while the renderer makes it:
-				// the layer waits a frame or two, and the plan is rebuilt then.
-				const renderer = layer.renderer;
-				layer.cachedPipeline = renderer?.pipelineFor
-					? renderer.pipelineFor(sampleCount)
-					: (renderer?.pipeline ?? null);
-				const key = layer.cachedPipeline;
-				if (!pipelineGroups.has(key)) pipelineGroups.set(key, []);
-				pipelineGroups.get(key)!.push(layer);
-			}
-
-			for (const batchedLayers of pipelineGroups.values()) {
-				newPlan.push(...batchedLayers);
-			}
+		if (!needsScratch && chartConfig.scratch) {
+			const texture = chartConfig.scratch.texture;
+			chartConfig.scratch = null;
+			chartConfig.passToScratch = null;
+			this.#device?.queue.onSubmittedWorkDone().then(() => texture.destroy());
 		}
 
 		chartConfig.renderPlan = newPlan;
@@ -3170,92 +3226,202 @@ export class GPUCoordinator {
 	// 	}
 	// }
 
-	#createRenderPassDescriptor(
-		textureView: GPUTextureView,
-		chartConfig: ChartConfig
-	): GPURenderPassDescriptor {
+	/** The chart's multisampled texture, at the canvas's size. */
+	#ensureMsaa(chartConfig: ChartConfig): GPUTextureView {
 		const canvas = chartConfig.canvas;
+		let msaa = chartConfig.msaa;
+		if (!msaa || msaa.texture.width !== canvas.width || msaa.texture.height !== canvas.height) {
+			msaa?.texture.destroy();
+			// TRANSIENT_ATTACHMENT (Chrome 146+) hints that the MSAA texture is only
+			// needed within this render pass. On tile-based GPUs (Apple Silicon), this
+			// avoids VRAM allocation and keeps the texture in fast on-chip tile memory.
+			const transient =
+				(GPUTextureUsage as unknown as Record<string, number>).TRANSIENT_ATTACHMENT ?? 0;
+			const texture = this.#device!.createTexture({
+				size: { width: canvas.width, height: canvas.height },
+				sampleCount: this.#msaaSampleCount,
+				format: this.#presentationFormat!,
+				usage: GPUTextureUsage.RENDER_ATTACHMENT | transient
+			});
+			msaa = { texture, view: texture.createView() };
+			chartConfig.msaa = msaa;
+			chartConfig.passResolveToCanvas = null;
+			chartConfig.passToScratch = null;
+		}
+		return msaa.view;
+	}
 
-		if (chartConfig.sampleCount > 1) {
-			let msaa = chartConfig.msaa;
+	/**
+	 * The chart's scratch texture, at the canvas's size: a multisampled run
+	 * that is not the first resolves into it, and it is then laid over the
+	 * canvas (#compositeScratch).
+	 */
+	#ensureScratch(chartConfig: ChartConfig): NonNullable<ChartConfig['scratch']> {
+		const canvas = chartConfig.canvas;
+		let scratch = chartConfig.scratch;
+		if (
+			!scratch ||
+			scratch.texture.width !== canvas.width ||
+			scratch.texture.height !== canvas.height
+		) {
+			scratch?.texture.destroy();
+			const texture = this.#device!.createTexture({
+				label: `${chartConfig.chartId} scratch`,
+				size: { width: canvas.width, height: canvas.height },
+				format: this.#presentationFormat!,
+				usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING
+			});
+			const view = texture.createView();
+			scratch = {
+				texture,
+				view,
+				bindGroup: this.#device!.createBindGroup({
+					label: `${chartConfig.chartId} scratch`,
+					layout: this.#ensureCompositePipeline().getBindGroupLayout(0),
+					entries: [{ binding: 0, resource: view }]
+				})
+			};
+			chartConfig.scratch = scratch;
+			chartConfig.passToScratch = null;
+		}
+		return scratch;
+	}
 
-			if (!msaa || msaa.texture.width !== canvas.width || msaa.texture.height !== canvas.height) {
-				// console.warn('MSAA RECREATE!', {
-				// 	hadMsaa: !!msaa,
-				// 	oldSize: msaa ? `${msaa.texture.width}x${msaa.texture.height}` : 'none',
-				// 	newSize: `${canvas.width}x${canvas.height}`,
-				// 	chartId: chartConfig.chartId
-				// });
-
-				msaa?.texture.destroy();
-
-				// TRANSIENT_ATTACHMENT (Chrome 146+) hints that the MSAA texture is only
-				// needed within this render pass. On tile-based GPUs (Apple Silicon), this
-				// avoids VRAM allocation and keeps the texture in fast on-chip tile memory.
-				const transient =
-					(GPUTextureUsage as unknown as Record<string, number>).TRANSIENT_ATTACHMENT ?? 0;
-
-				const newTexture = this.#device!.createTexture({
-					size: { width: canvas.width, height: canvas.height },
-					sampleCount: this.#msaaSampleCount,
-					format: this.#presentationFormat!,
-					usage: GPUTextureUsage.RENDER_ATTACHMENT | transient
+	/**
+	 * The pass a run of `samples` draws in, as the chart's `run`-th.
+	 *
+	 * - The first run clears: to the canvas at 1 sample, or to the chart's
+	 *   multisampled texture resolved to the canvas.
+	 * - A later run at 1 sample draws on what the canvas holds.
+	 * - A later multisampled run draws on a cleared (transparent) multisampled
+	 *   texture resolved to the chart's scratch, which the caller then lays
+	 *   over the canvas.
+	 *
+	 * The descriptors are the chart's, built once; the canvas's view is a new
+	 * one each frame and is set here.
+	 */
+	#runPassDescriptor(
+		textureView: GPUTextureView,
+		chartConfig: ChartConfig,
+		run: number,
+		samples: number
+	): GPURenderPassDescriptor {
+		// The chart, by name: in WebGPU's own errors, and for whatever times
+		// passes (the dashboard's frame probe).
+		const label = chartConfig.chartId;
+		const clearValue = { r: 0, g: 0, b: 0, a: 0 };
+		if (samples > 1) {
+			const view = this.#ensureMsaa(chartConfig);
+			if (run === 0) {
+				const desc = (chartConfig.passResolveToCanvas ??= {
+					label,
+					colorAttachments: [
+						{
+							view,
+							resolveTarget: textureView,
+							clearValue,
+							loadOp: 'clear' as GPULoadOp,
+							storeOp: 'discard' as GPUStoreOp
+						}
+					]
 				});
-
-				msaa = { texture: newTexture, view: newTexture.createView() };
-				chartConfig.msaa = msaa;
-				chartConfig.renderPassDescriptor = null;
+				(desc.colorAttachments as GPURenderPassColorAttachment[])[0].resolveTarget = textureView;
+				return desc;
 			}
-
-			if (chartConfig.renderPassDescriptor) {
-				(
-					chartConfig.renderPassDescriptor.colorAttachments as GPURenderPassColorAttachment[]
-				)[0].resolveTarget = textureView;
-				return chartConfig.renderPassDescriptor;
-			}
-
-			const desc: GPURenderPassDescriptor = {
-				// The chart, by name: in WebGPU's own errors, and for whatever times
-				// passes (the dashboard's frame probe). Built once per chart.
-				label: chartConfig.chartId,
+			const scratch = this.#ensureScratch(chartConfig);
+			return (chartConfig.passToScratch ??= {
+				label,
 				colorAttachments: [
 					{
-						view: msaa.view,
-						resolveTarget: textureView,
-						clearValue: { r: 0, g: 0, b: 0, a: 0 },
+						view,
+						resolveTarget: scratch.view,
+						clearValue,
 						loadOp: 'clear' as GPULoadOp,
-						// storeOp: 'store'
 						storeOp: 'discard' as GPUStoreOp
 					}
 				]
-			};
-
-			chartConfig.renderPassDescriptor = desc;
-			return desc;
-		} else {
-			if (chartConfig.renderPassDescriptor) {
-				(
-					chartConfig.renderPassDescriptor.colorAttachments as GPURenderPassColorAttachment[]
-				)[0].view = textureView;
-				return chartConfig.renderPassDescriptor;
-			}
-
-			const desc: GPURenderPassDescriptor = {
-				label: chartConfig.chartId,
+			});
+		}
+		if (run === 0) {
+			const desc = (chartConfig.passToCanvasClear ??= {
+				label,
 				colorAttachments: [
 					{
 						view: textureView,
-						clearValue: { r: 0, g: 0, b: 0, a: 0 },
+						clearValue,
 						loadOp: 'clear' as GPULoadOp,
 						storeOp: 'store' as GPUStoreOp
 					}
 				]
-			};
-
-			chartConfig.renderPassDescriptor = desc;
+			});
+			(desc.colorAttachments as GPURenderPassColorAttachment[])[0].view = textureView;
 			return desc;
 		}
+		return this.#canvasLoadPass(textureView, chartConfig);
 	}
+
+	/** A pass that draws on what the canvas holds, at 1 sample. */
+	#canvasLoadPass(textureView: GPUTextureView, chartConfig: ChartConfig): GPURenderPassDescriptor {
+		const desc = (chartConfig.passToCanvasLoad ??= {
+			label: chartConfig.chartId,
+			colorAttachments: [
+				{ view: textureView, loadOp: 'load' as GPULoadOp, storeOp: 'store' as GPUStoreOp }
+			]
+		});
+		(desc.colorAttachments as GPURenderPassColorAttachment[])[0].view = textureView;
+		return desc;
+	}
+
+	#compositePipeline: GPURenderPipeline | null = null;
+
+	/**
+	 * Lays a chart's scratch texture over the canvas: one triangle over the
+	 * whole target, each fragment its texel. Premultiplied, as every layer
+	 * draws: a multisampled run resolved over transparent and then laid over
+	 * the canvas is that run drawn on the canvas.
+	 */
+	#ensureCompositePipeline(): GPURenderPipeline {
+		if (this.#compositePipeline) return this.#compositePipeline;
+		const module = this.#device!.createShaderModule({
+			label: 'chart-scratch-composite',
+			code: /* wgsl */ `
+@group(0) @binding(0) var scratch: texture_2d<f32>;
+
+@vertex
+fn vertexMain(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
+	// (0,0), (2,0), (0,2): a triangle that covers the clip square.
+	let corner = vec2<f32>(f32((index << 1u) & 2u), f32(index & 2u));
+	return vec4<f32>(corner * 2.0 - 1.0, 0.0, 1.0);
+}
+
+@fragment
+fn fragmentMain(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
+	return textureLoad(scratch, vec2<i32>(position.xy), 0);
+}
+`
+		});
+		this.#compositePipeline = this.#device!.createRenderPipeline({
+			label: 'chart-scratch-composite',
+			layout: 'auto',
+			vertex: { module, entryPoint: 'vertexMain' },
+			fragment: {
+				module,
+				entryPoint: 'fragmentMain',
+				targets: [
+					{
+						format: this.#presentationFormat!,
+						blend: {
+							color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+							alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' }
+						}
+					}
+				]
+			},
+			primitive: { topology: 'triangle-list' }
+		});
+		return this.#compositePipeline;
+	}
+
 	// =========================================================================
 	// GETTERS
 	// =========================================================================
@@ -3604,6 +3770,7 @@ export class GPUCoordinator {
 		this.#tableMasks = null;
 		this.#tableColumns?.destroy();
 		this.#tableColumns = null;
+		this.#compositePipeline = null;
 
 		// Destroy retained and pending-release renderers
 		for (const retained of this.#retainedRenderers.values()) {

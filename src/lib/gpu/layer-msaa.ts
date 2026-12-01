@@ -23,3 +23,28 @@ export function msaaPreference(markType: string): MsaaPreference {
 	for (const prefix of ANY) if (markType.startsWith(prefix)) return 'any';
 	return 'require';
 }
+
+/**
+ * The sample count each of a chart's layers is drawn with, in drawing order.
+ *
+ * A layer that avoids multisampling is drawn without it (1) and one that
+ * requires it with it (`msaa`). One that takes either joins the run that is
+ * open: the layer before it, or, before any layer has decided, the first that
+ * does (1 when none does). So the count changes only where a layer that
+ * avoids multisampling meets one that requires it: z-order is exact, a
+ * scatter's dots are never multisampled, and a chart with no layer that
+ * requires multisampling has none at all.
+ */
+export function layerSamples(layers: readonly MsaaPreference[], msaa: number): number[] {
+	let open = 1;
+	for (const wants of layers) {
+		if (wants !== 'any') {
+			open = wants === 'avoid' ? 1 : msaa;
+			break;
+		}
+	}
+	return layers.map((wants) => {
+		if (wants !== 'any') open = wants === 'avoid' ? 1 : msaa;
+		return open;
+	});
+}
