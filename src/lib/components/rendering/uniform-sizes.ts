@@ -20,7 +20,7 @@ export const PARALLEL_TICKS_PER_AXIS = 32;
 const SCALE_PARAM_BYTES = 16;
 
 export const UNIFORM_BYTES = {
-	dotsMarkConstants: 48,
+	dotsMarkConstants: 64,
 	rectsMarkConstants: 64,
 	ruleXMarkConstants: 48,
 	ruleYMarkConstants: 48,
