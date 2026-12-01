@@ -29,6 +29,8 @@ function setup() {
 	const retired: FakeBuffer[] = [];
 	/** Each uniform write: the clause's buffer label and what was written. */
 	const uniforms: { label: string; lo: number; hi: number; rows: number; first: number }[] = [];
+	/** Each write of a set clause's bitset. */
+	const members: { label: string; words: number[] }[] = [];
 	/** Each compute pass of an encode: its dispatches, as [bind group label, workgroups]. */
 	const passes: [string, number][][] = [];
 	const device = {
@@ -45,6 +47,9 @@ function setup() {
 		}),
 		queue: {
 			writeBuffer(buffer: FakeBuffer, _offset: number, data: ArrayBuffer | Float32Array) {
+				if (buffer.label.startsWith('table-mask members')) {
+					members.push({ label: buffer.label, words: Array.from(data as unknown as Uint32Array) });
+				}
 				if (buffer.usage & 64) {
 					const bytes = data as ArrayBuffer;
 					const f = new Float32Array(bytes.slice(0));
@@ -87,7 +92,7 @@ function setup() {
 		store.encode(encoder as never);
 		return passes.map((p) => [...p]);
 	};
-	return { store, host, made, retired, uniforms, frame };
+	return { store, host, made, retired, uniforms, members, frame };
 }
 
 const ROWS = 100000; // 3125 words, 49 workgroups of 64
@@ -246,6 +251,122 @@ describe('a mask', () => {
 		expect(mask.error).toBe('Conversion Error');
 		expect(frame()).toEqual([]);
 		expect(mask.ready).toBe(false);
+	});
+});
+
+describe('a set clause', () => {
+	const setKey = (...more: [string, string][]): TableMaskKey => ({
+		table: 't',
+		tableVersion: 1,
+		order: 'rowid',
+		clauses: [
+			{ id: 'toggle', expr: 'id:carrier', kind: 'set' },
+			...more.map(([id, expr]) => ({ id, expr }))
+		]
+	});
+
+	it('waits for its members, then is one dispatch with its ids as bits', async () => {
+		const { store, frame, uniforms, members } = setup();
+		const r = reads();
+		const mask = store.acquire(setKey(), ROWS, r.read);
+		await r.finishAll();
+		expect(frame()).toEqual([]);
+
+		store.setMembers(mask, 'toggle', [0, 3, 33]);
+		expect(frame()).toEqual([[['table-mask toggle', GROUPS]]]);
+		// Bits 0 and 3 of the first word, bit 1 of the second.
+		expect(members.at(-1)).toEqual({ label: 'table-mask members toggle', words: [0b1001, 0b10] });
+		// The uniform: the words' count, the rows, first.
+		expect(uniforms.at(-1)).toMatchObject({
+			label: 'table-mask clause toggle',
+			rows: ROWS,
+			first: 1
+		});
+		expect(mask.ready).toBe(true);
+	});
+
+	it('is not computed again for the same ids, and is for others', async () => {
+		const { store, frame } = setup();
+		const r = reads();
+		const mask = store.acquire(setKey(), ROWS, r.read);
+		store.setMembers(mask, 'toggle', [1, 2]);
+		await r.finishAll();
+		frame();
+		store.setMembers(mask, 'toggle', [2, 1]);
+		expect(frame()).toEqual([]);
+		store.setMembers(mask, 'toggle', [2]);
+		expect(frame()).toHaveLength(1);
+	});
+
+	it('gets a larger bitset when a later selection has a larger id', async () => {
+		const { store, frame, made, retired } = setup();
+		const r = reads();
+		const mask = store.acquire(setKey(), ROWS, r.read);
+		store.setMembers(mask, 'toggle', [1]);
+		await r.finishAll();
+		frame();
+		const first = made.filter((b) => b.label === 'table-mask members toggle');
+		expect(first.map((b) => b.size)).toEqual([4]);
+
+		store.setMembers(mask, 'toggle', [1, 200]);
+		expect(frame()).toHaveLength(1);
+		const all = made.filter((b) => b.label === 'table-mask members toggle');
+		// Seven words for id 200; the first buffer retired, not destroyed.
+		expect(all.map((b) => b.size)).toEqual([4, 28]);
+		expect(retired).toContain(first[0]);
+
+		// A smaller selection again keeps the larger buffer.
+		store.setMembers(mask, 'toggle', [0]);
+		frame();
+		expect(made.filter((b) => b.label === 'table-mask members toggle')).toHaveLength(2);
+	});
+
+	it('of nothing selected is one empty word: no row passes', async () => {
+		const { store, frame, members } = setup();
+		const r = reads();
+		const mask = store.acquire(setKey(), ROWS, r.read);
+		store.setMembers(mask, 'toggle', []);
+		await r.finishAll();
+		expect(frame()).toHaveLength(1);
+		expect(members.at(-1)!.words).toEqual([0]);
+	});
+
+	it("ANDs with an interval in the same pass, in the key's order", async () => {
+		const { store, frame, uniforms } = setup();
+		const r = reads();
+		const mask = store.acquire(setKey(['brush', 'f32:"x"']), ROWS, r.read);
+		store.setMembers(mask, 'toggle', [4]);
+		store.setBounds(mask, 'brush', 0, 1);
+		await r.finishAll();
+		expect(frame()).toEqual([
+			[
+				['table-mask brush', GROUPS],
+				['table-mask toggle', GROUPS]
+			]
+		]);
+		expect(uniforms.map((u) => [u.label, u.first])).toEqual([
+			['table-mask clause brush', 1],
+			['table-mask clause toggle', 0]
+		]);
+	});
+
+	it('is another mask than an interval on the same source and column', () => {
+		const { store } = setup();
+		const r = reads();
+		const set = store.acquire(setKey(), ROWS, r.read);
+		const interval = store.acquire(key(['toggle', 'id:carrier']), ROWS, r.read);
+		expect(interval).not.toBe(set);
+	});
+
+	it('gives up its bitset with the mask', async () => {
+		const { store, frame, retired } = setup();
+		const r = reads();
+		const mask = store.acquire(setKey(), ROWS, r.read);
+		store.setMembers(mask, 'toggle', [1]);
+		await r.finishAll();
+		frame();
+		store.release(mask);
+		expect(retired.map((b) => b.label)).toContain('table-mask members toggle');
 	});
 });
 

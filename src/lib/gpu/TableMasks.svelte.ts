@@ -11,10 +11,13 @@ import type { ColumnRead, TableColumn, TableColumns } from './TableColumns.svelt
  * same buffer is computed again. Marks under the same set share one mask; a
  * chart its own brush does not filter has another set, so another mask.
  *
- * A clause is an interval on a column (`lo <= value <= hi`, both included; a
- * NULL, held as NaN, never passes). Its column is a table's resident column,
- * acquired here from `TableColumns`: a brushed column no mark draws is read
- * once, and shared with one that does.
+ * A clause is an INTERVAL on a column (`lo <= value <= hi`, both included; a
+ * NULL, held as NaN, never passes) or a SET of a field's categories (the row's
+ * identity id is one of the selected ids; a row with no category, -1 or NaN,
+ * never passes). Its column is a table's resident column, acquired here from
+ * `TableColumns`: a brushed column no mark draws is read once, and shared with
+ * one that does; a set reads the field's id column, the one a colour by that
+ * field binds.
  *
  * Computed on the GPU: one dispatch a clause, one invocation a 32-row word
  * (it owns its word: no atomics). The first clause writes the word, each
@@ -23,12 +26,14 @@ import type { ColumnRead, TableColumn, TableColumns } from './TableColumns.svelt
  * computed from dispatches nothing.
  */
 
-/** One clause of a mask's key: an interval on a column, without its bounds. */
+/** One clause of a mask's key: an interval or a set on a column, without its bounds or members. */
 export interface MaskClauseKey {
 	/** Names the clause in its set: its source (and axis). */
 	readonly id: string;
-	/** The column's key in `TableColumns` (`tableColumnExpr`). */
+	/** The column's key in `TableColumns` (`tableColumnExpr`): a value for an interval, an id for a set. */
 	readonly expr: string;
+	/** An interval on the column's values (the default), or a set of its ids. */
+	readonly kind?: 'interval' | 'set';
 }
 
 export interface TableMaskKey {
@@ -62,6 +67,17 @@ struct Clause {
 @group(0) @binding(1) var<storage, read> values: array<f32>;
 @group(0) @binding(2) var<storage, read_write> mask: array<u32>;
 
+// A set of categories: a bit an identity id, set for the selected ones.
+struct SetClause {
+	// The words in members: an id past them is not selected.
+	wordCount: u32,
+	_pad: u32,
+	rows: u32,
+	first: u32,
+};
+@group(0) @binding(3) var<storage, read> members: array<u32>;
+@group(0) @binding(4) var<uniform> setClause: SetClause;
+
 // One invocation a 32-row word: it owns its word.
 @compute @workgroup_size(${WORKGROUP})
 fn writeMask(@builtin(global_invocation_id) id: vec3u) {
@@ -79,19 +95,48 @@ fn writeMask(@builtin(global_invocation_id) id: vec3u) {
 	}
 	if (clause.first != 0u) { mask[word] = bits; } else { mask[word] = mask[word] & bits; }
 }
+
+@compute @workgroup_size(${WORKGROUP})
+fn writeSetMask(@builtin(global_invocation_id) id: vec3u) {
+	let word = id.x;
+	let firstRow = word * 32u;
+	if (firstRow >= setClause.rows) { return; }
+	var bits = 0u;
+	for (var b = 0u; b < 32u; b++) {
+		let row = firstRow + b;
+		if (row >= setClause.rows) { break; }
+		let v = values[row];
+		// A row with no category is -1, or NaN: neither is an id. By the bits
+		// for the NaN, which a float test may not see.
+		if (isNaN(v) || v < 0.0) { continue; }
+		let category = u32(v);
+		let at = category >> 5u;
+		if (at < setClause.wordCount && ((members[at] >> (category & 31u)) & 1u) != 0u) {
+			bits |= 1u << b;
+		}
+	}
+	if (setClause.first != 0u) { mask[word] = bits; } else { mask[word] = mask[word] & bits; }
+}
 `;
 
 const keyOf = (k: TableMaskKey): string =>
 	`${k.table}\u0000${k.tableVersion}\u0000${k.order}\u0000` +
-	k.clauses.map((c) => `${c.id}\u0001${c.expr}`).join('\u0000');
+	k.clauses.map((c) => `${c.id}\u0001${c.kind ?? 'interval'}\u0001${c.expr}`).join('\u0000');
 
 interface MaskClause {
 	readonly id: string;
+	readonly set: boolean;
 	readonly column: TableColumn;
 	lo: number;
 	hi: number;
-	/** Whether bounds have been given at all. */
+	/** Whether bounds (or members) have been given at all. */
 	bounded: boolean;
+	/** A set's selected ids as bits, as last given; null for an interval. */
+	words: Uint32Array | null;
+	/** The words on the GPU are not `words`. */
+	wordsStale: boolean;
+	/** A set's bitset on the GPU: at least `words`, replaced when they outgrow it. */
+	members: GPUBuffer | null;
 	uniform: GPUBuffer | null;
 	group: GPUBindGroup | null;
 	/** What the last dispatch read: the column's buffer and the bounds. */
@@ -136,6 +181,8 @@ export class TableMasks {
 	/** The masks as a list, for the frame's walk: no iterator a frame. */
 	#list: TableMask[] = [];
 	#pipeline: GPUComputePipeline | null = null;
+	#setPipeline: GPUComputePipeline | null = null;
+	#module: GPUShaderModule | null = null;
 	#uniformScratch = new ArrayBuffer(UNIFORM_BYTES);
 	#uniformF32 = new Float32Array(this.#uniformScratch);
 	#uniformU32 = new Uint32Array(this.#uniformScratch);
@@ -209,6 +256,39 @@ export class TableMasks {
 	}
 
 	/**
+	 * A set clause's selected identity ids. Called when its toggle changes: a
+	 * click, not a frame. The same ids again ask for no frame.
+	 */
+	setMembers(mask: TableMask, clauseId: string, ids: Iterable<number>): void {
+		const clauses = mask.clauses;
+		for (let i = 0; i < clauses.length; i++) {
+			const clause = clauses[i];
+			if (clause.id !== clauseId || !clause.set) continue;
+			let max = -1;
+			for (const id of ids) if (id > max) max = id;
+			// One word at least: a set of nothing selects no row.
+			const words = new Uint32Array(max < 0 ? 1 : (max >> 5) + 1);
+			for (const id of ids) if (id >= 0) words[id >> 5] |= 1 << (id & 31);
+			const held = clause.words;
+			if (clause.bounded && held && held.length === words.length) {
+				let same = true;
+				for (let w = 0; w < words.length; w++) {
+					if (held[w] !== words[w]) {
+						same = false;
+						break;
+					}
+				}
+				if (same) return;
+			}
+			clause.words = words;
+			clause.wordsStale = true;
+			clause.bounded = true;
+			this.#invalidate(mask);
+			return;
+		}
+	}
+
+	/**
 	 * Compute every mask that is not what it was last computed from, into
 	 * `encoder`, in ONE compute pass; nothing when none is. Called once a
 	 * frame, before the draws (the coordinator's compute work).
@@ -231,6 +311,16 @@ export class TableMasks {
 			for (let i = 0; i < clauses.length; i++) {
 				const clause = clauses[i];
 				const column = clause.column.buffer!;
+				if (clause.set) {
+					this.#encodeSet(device, mask, clause, column, i === 0);
+					clause.sentColumn = column;
+					if (groups === 0) continue;
+					pass ??= encoder.beginComputePass(this.#passDescriptor);
+					pass.setPipeline(this.#ensureSetPipeline(device));
+					pass.setBindGroup(0, clause.group);
+					pass.dispatchWorkgroups(groups);
+					continue;
+				}
 				if (!clause.group || clause.sentColumn !== column) {
 					clause.group = device.createBindGroup({
 						label: `table-mask ${clause.id}`,
@@ -286,6 +376,56 @@ export class TableMasks {
 		this.#list.length = 0;
 		this.#masks.clear();
 		this.#pipeline = null;
+		this.#setPipeline = null;
+		this.#module = null;
+	}
+
+	/**
+	 * A set clause's part of `encode`: its bitset on the GPU (a buffer made or
+	 * replaced when the words outgrow it, which takes a new bind group), the
+	 * words when they changed, and its uniform.
+	 */
+	#encodeSet(
+		device: GPUDevice,
+		mask: TableMask,
+		clause: MaskClause,
+		column: GPUBuffer,
+		first: boolean
+	): void {
+		const words = clause.words!;
+		const needed = Math.max(4, words.length * 4);
+		let rebind = !clause.group || clause.sentColumn !== column;
+		if (!clause.members || clause.members.size < needed) {
+			if (clause.members) this.#host.retire(clause.members);
+			clause.members = device.createBuffer({
+				label: `table-mask members ${clause.id}`,
+				size: needed,
+				usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST
+			});
+			clause.wordsStale = true;
+			rebind = true;
+		}
+		if (rebind) {
+			clause.group = device.createBindGroup({
+				label: `table-mask ${clause.id}`,
+				layout: this.#ensureSetPipeline(device).getBindGroupLayout(0),
+				entries: [
+					{ binding: 1, resource: { buffer: column } },
+					{ binding: 2, resource: { buffer: mask.buffer! } },
+					{ binding: 3, resource: { buffer: clause.members } },
+					{ binding: 4, resource: { buffer: clause.uniform! } }
+				]
+			});
+		}
+		if (clause.wordsStale || clause.sentColumn === null) {
+			device.queue.writeBuffer(clause.members, 0, words as Uint32Array<ArrayBuffer>);
+			this.#uniformU32[0] = words.length;
+			this.#uniformU32[1] = 0;
+			this.#uniformU32[2] = mask.rows;
+			this.#uniformU32[3] = first ? 1 : 0;
+			device.queue.writeBuffer(clause.uniform!, 0, this.#uniformScratch);
+			clause.wordsStale = false;
+		}
 	}
 
 	#make(key: TableMaskKey, rows: number, read: (expr: string) => ColumnRead): TableMask {
@@ -301,17 +441,21 @@ export class TableMasks {
 			// COPY_SRC: a test reads a mask back to count its rows against the database's.
 			usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC
 		});
-		for (const { id, expr } of key.clauses) {
+		for (const { id, expr, kind } of key.clauses) {
 			const column = this.#host.tableColumns.acquire(
 				{ table: key.table, tableVersion: key.tableVersion, expr, order: key.order },
 				read(expr)
 			);
 			mask.clauses.push({
 				id,
+				set: kind === 'set',
 				column,
 				lo: 0,
 				hi: 0,
 				bounded: false,
+				words: null,
+				wordsStale: false,
+				members: null,
 				uniform: device.createBuffer({
 					label: `table-mask clause ${id}`,
 					size: UNIFORM_BYTES,
@@ -343,8 +487,9 @@ export class TableMasks {
 			if (!clause.bounded || !column) return false;
 			if (
 				clause.sentColumn !== column ||
-				clause.sentLo !== clause.lo ||
-				clause.sentHi !== clause.hi
+				(clause.set
+					? clause.wordsStale
+					: clause.sentLo !== clause.lo || clause.sentHi !== clause.hi)
 			) {
 				stale = true;
 			}
@@ -357,14 +502,23 @@ export class TableMasks {
 		for (let i = 0; i < invalidators.length; i++) invalidators[i]();
 	}
 
+	#ensureModule(device: GPUDevice): GPUShaderModule {
+		return (this.#module ??= device.createShaderModule({ label: 'table-mask', code: MASK_WGSL }));
+	}
+
 	#ensurePipeline(device: GPUDevice): GPUComputePipeline {
 		return (this.#pipeline ??= device.createComputePipeline({
 			label: 'table-mask',
 			layout: 'auto',
-			compute: {
-				module: device.createShaderModule({ label: 'table-mask', code: MASK_WGSL }),
-				entryPoint: 'writeMask'
-			}
+			compute: { module: this.#ensureModule(device), entryPoint: 'writeMask' }
+		}));
+	}
+
+	#ensureSetPipeline(device: GPUDevice): GPUComputePipeline {
+		return (this.#setPipeline ??= device.createComputePipeline({
+			label: 'table-mask set',
+			layout: 'auto',
+			compute: { module: this.#ensureModule(device), entryPoint: 'writeSetMask' }
 		}));
 	}
 
@@ -373,6 +527,8 @@ export class TableMasks {
 			this.#host.tableColumns.release(clause.column);
 			if (clause.uniform) this.#host.retire(clause.uniform);
 			clause.uniform = null;
+			if (clause.members) this.#host.retire(clause.members);
+			clause.members = null;
 			clause.group = null;
 		}
 		mask.clauses.length = 0;
