@@ -1474,6 +1474,11 @@ export class MarkLifecycleV2 {
 						}
 						this.#residentShownFor = columns;
 						this.#residentVersion++;
+						// As a first result says for a mark none of whose domains
+						// come from its data (an eligible mark has no aggregate,
+						// bin or transform channel): the fit on a driving-axis
+						// change waits for this.
+						this.#dataDerivedDomainsSet = true;
 					}
 					return;
 				}
