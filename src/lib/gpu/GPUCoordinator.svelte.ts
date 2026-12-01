@@ -38,6 +38,7 @@ import {
 import { trackScalesById } from './tracked-scales';
 import { TableColumns } from './TableColumns.svelte';
 import { TableMasks } from './TableMasks.svelte';
+import type { MsaaPreference } from './layer-msaa';
 import {
 	computePlotViewport,
 	emptyPlotViewport,
@@ -100,6 +101,13 @@ interface ChartConfig {
 	renderPassDescriptor: GPURenderPassDescriptor | null;
 	msaa: { texture: GPUTexture; view: GPUTextureView } | null;
 	/**
+	 * The samples the chart's pass draws with: the coordinator's (4), or 1
+	 * when no layer of the chart requires multisampling (a scatter and its
+	 * axes). Decided with the render plan. At 1 the pass draws straight to the
+	 * canvas and the chart has no multisampled texture.
+	 */
+	sampleCount: number;
+	/**
 	 * The plot area within the canvas, in CSS pixels. The canvas covers the
 	 * whole cell; marks draw in this rectangle only (see plot-viewport.ts).
 	 */
@@ -143,7 +151,19 @@ interface LayerConfig {
 	id: string;
 	draw: (passEncoder: GPURenderPassEncoder) => void;
 	markType: string;
-	renderer: { pipeline: GPURenderPipeline | null; perDataBindGroup: GPUBindGroup | null };
+	renderer: {
+		pipeline: GPURenderPipeline | null;
+		perDataBindGroup: GPUBindGroup | null;
+		/**
+		 * The renderer's pipeline for a pass of `sampleCount` samples, or null
+		 * while it is being made (the renderer asks for the plan to be rebuilt
+		 * when it is). Without it the layer has `pipeline` alone, made for the
+		 * coordinator's sample count.
+		 */
+		pipelineFor?: (sampleCount: number) => GPURenderPipeline | null;
+	};
+	/** Whether the layer wants multisampling (layer-msaa.ts). Unset: it requires it. */
+	msaa?: MsaaPreference;
 	componentId?: string;
 	zIndex: number;
 	/**
@@ -1693,9 +1713,11 @@ export class GPUCoordinator {
 						inCell = wantsCell;
 					}
 
+					// Its pipeline for this pass's sample count is still being made.
+					if (!layer.cachedPipeline) continue;
 					if (layer.cachedPipeline !== currentPipeline) {
-						passEncoder.setPipeline(layer.cachedPipeline!);
-						currentPipeline = layer.cachedPipeline!;
+						passEncoder.setPipeline(layer.cachedPipeline);
+						currentPipeline = layer.cachedPipeline;
 					}
 
 					if (renderer.perDataBindGroup !== currentPerDataBindGroup) {
@@ -1760,7 +1782,12 @@ export class GPUCoordinator {
 		markShaderCode: string,
 		vertexBufferLayout: GPUVertexBufferLayout[],
 		dataBindingConfig: DataBindingEntry[],
-		rendererDefinition: RendererDefinition
+		rendererDefinition: RendererDefinition,
+		/**
+		 * The samples of the pass the pipeline is for; the coordinator's by
+		 * default, and never more than it. The shader is shared between counts.
+		 */
+		sampleCount: number = this.#msaaSampleCount
 	): Promise<PipelineResult> {
 		if (!rendererDefinition) {
 			throw new Error(
@@ -1819,10 +1846,15 @@ export class GPUCoordinator {
 
 		// --- Acquire Pipeline (with idempotency check) ---
 		let pipeline: GPURenderPipeline | undefined;
-		const pipelineLookupKey = `pipeline:${resourceKey}`;
+		// A pipeline is for one sample count; the coordinator's keeps the key
+		// every pipeline had.
+		const samples = Math.min(sampleCount, this.#msaaSampleCount) > 1 ? this.#msaaSampleCount : 1;
+		const pipelineKey =
+			samples === this.#msaaSampleCount ? resourceKey : `${resourceKey}-s${samples}`;
+		const pipelineLookupKey = `pipeline:${pipelineKey}`;
 
 		if (localRegistry.has(pipelineLookupKey)) {
-			const cached = this.#sharedResources.pipelines.get(resourceKey);
+			const cached = this.#sharedResources.pipelines.get(pipelineKey);
 			if (!cached) {
 				localRegistry.delete(pipelineLookupKey);
 			} else {
@@ -1833,9 +1865,9 @@ export class GPUCoordinator {
 		if (!pipeline) {
 			// Create/Get and increment RefCount
 			// Note: pipelineLayout created inside callback to avoid waste when cached
-			pipeline = await this.#getOrCreateSharedPipeline(resourceKey, async () => {
+			pipeline = await this.#getOrCreateSharedPipeline(pipelineKey, async () => {
 				const pipelineLayout = this.#device!.createPipelineLayout({
-					label: `${resourceKey}-pipeline-layout`,
+					label: `${pipelineKey}-pipeline-layout`,
 					bindGroupLayouts: [frameLayout, dataLayout, this.#scaleResourcesLayout!],
 					// The same for every render pipeline, so it adds no cache
 					// permutations — and it has to be: a draw needs every declared
@@ -1844,7 +1876,7 @@ export class GPUCoordinator {
 				});
 
 				return this.#device!.createRenderPipeline({
-					label: `${resourceKey}-pipeline`,
+					label: `${pipelineKey}-pipeline`,
 					layout: pipelineLayout,
 					vertex: {
 						module: shaderModule!,
@@ -1873,13 +1905,13 @@ export class GPUCoordinator {
 						]
 					},
 					primitive: { topology: 'triangle-list' },
-					multisample: { count: this.#msaaSampleCount > 1 ? this.#msaaSampleCount : 1 }
+					multisample: { count: samples }
 				});
 			});
 
 			localRegistry.set(pipelineLookupKey, {
 				type: 'pipeline',
-				key: resourceKey,
+				key: pipelineKey,
 				types: topologySuffix
 			});
 		}
@@ -2379,6 +2411,7 @@ export class GPUCoordinator {
 			perFrameBindGroup: null,
 			renderPassDescriptor: null,
 			msaa: null,
+			sampleCount: this.#msaaSampleCount,
 			plotRect: { ...config.plotRect },
 			viewport: emptyPlotViewport(),
 			textAtlas: null,
@@ -3010,6 +3043,28 @@ export class GPUCoordinator {
 			return;
 		}
 
+		// The pass's sample count: multisampled when a layer requires it, and
+		// not at all otherwise. (A chart with a layer that avoids it AND one
+		// that requires it is multisampled whole, for now.)
+		let sampleCount = 1;
+		for (const layer of layers) {
+			if ((layer.msaa ?? 'require') === 'require') {
+				sampleCount = this.#msaaSampleCount;
+				break;
+			}
+		}
+		if (sampleCount !== chartConfig.sampleCount) {
+			chartConfig.sampleCount = sampleCount;
+			// Another attachment: the descriptor is built again, and a chart that
+			// stops multisampling gives its texture up (after the frame under way).
+			chartConfig.renderPassDescriptor = null;
+			if (sampleCount === 1 && chartConfig.msaa) {
+				const texture = chartConfig.msaa.texture;
+				chartConfig.msaa = null;
+				this.#device?.queue.onSubmittedWorkDone().then(() => texture.destroy());
+			}
+		}
+
 		const zIndexGroups = new Map<number, LayerConfig[]>();
 		for (const layer of layers) {
 			const zIndex = layer.zIndex;
@@ -3028,7 +3083,12 @@ export class GPUCoordinator {
 			// to minimize setPipeline calls within a render pass
 			const pipelineGroups = new Map<GPURenderPipeline | null, LayerConfig[]>();
 			for (const layer of layersInZLevel) {
-				layer.cachedPipeline = layer.renderer?.pipeline ?? null;
+				// For this chart's sample count. null while the renderer makes it:
+				// the layer waits a frame or two, and the plan is rebuilt then.
+				const renderer = layer.renderer;
+				layer.cachedPipeline = renderer?.pipelineFor
+					? renderer.pipelineFor(sampleCount)
+					: (renderer?.pipeline ?? null);
 				const key = layer.cachedPipeline;
 				if (!pipelineGroups.has(key)) pipelineGroups.set(key, []);
 				pipelineGroups.get(key)!.push(layer);
@@ -3116,7 +3176,7 @@ export class GPUCoordinator {
 	): GPURenderPassDescriptor {
 		const canvas = chartConfig.canvas;
 
-		if (this.#msaaSampleCount > 1) {
+		if (chartConfig.sampleCount > 1) {
 			let msaa = chartConfig.msaa;
 
 			if (!msaa || msaa.texture.width !== canvas.width || msaa.texture.height !== canvas.height) {
