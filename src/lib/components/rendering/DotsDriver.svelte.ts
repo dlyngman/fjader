@@ -33,7 +33,10 @@ const UNIFORM_OFFSETS = {
 	SIZE_MODE: 8,
 	SIZE_SCALE_INDEX: 12,
 	CONSTANT_COLOR: 16,
-	GROUP_INDEX: 32
+	GROUP_INDEX: 32,
+	RADIUS_STRIDE: 36,
+	ALPHA_STRIDE: 40,
+	COLOR_STRIDE: 44
 };
 
 /** What a dots driver draws from: the mark's state, each read through its getter. */
@@ -41,6 +44,11 @@ export interface DotsInputs {
 	xData: Float32Array | null;
 	yData: Float32Array | null;
 	colorValueData: Float32Array | null;
+	/**
+	 * Radius and alpha: a value a row, or ONE element for a constant, which the
+	 * shader reads by stride 0. The same one-element array from result to
+	 * result is not uploaded again.
+	 */
 	radiusData: Float32Array | null;
 	alphaData: Float32Array | null;
 	facetData?: Float32Array | null;
@@ -161,9 +169,10 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
       sizeScaleIndex: u32,      // Index into sizeConfigs
       constantColor: vec4<f32>, // Used when colorMode = 0
       groupIndex: u32,          // Page-wide filter group index, for activity reads
-      _pad0: u32,
-      _pad1: u32,
-      _pad2: u32,
+      // 1: a value a row. 0: one value for every row, at element 0.
+      radiusStride: u32,
+      alphaStride: u32,
+      colorStride: u32,
     };
     @group(1) @binding(5) var<uniform> markConstants: MarkConstants;
 
@@ -191,9 +200,9 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
       {{FACET_DISCARD}}
       let x = xValues[instanceIdx];
       let y = yValues[instanceIdx];
-      let rawRadius = radiusValues[instanceIdx];
-      let alpha = alphaValues[instanceIdx];
-      let colorValue = colorValues[instanceIdx];
+      let rawRadius = radiusValues[instanceIdx * markConstants.radiusStride];
+      let alpha = alphaValues[instanceIdx * markConstants.alphaStride];
+      let colorValue = colorValues[instanceIdx * markConstants.colorStride];
 
       // Size scale: when sizeMode == 1, map raw value through sqrt scale
       var radius: f32;
@@ -361,6 +370,12 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 		view.setFloat32(UNIFORM_OFFSETS.CONSTANT_COLOR + 4, constantColor[1], LE);
 		view.setFloat32(UNIFORM_OFFSETS.CONSTANT_COLOR + 8, constantColor[2], LE);
 		view.setFloat32(UNIFORM_OFFSETS.CONSTANT_COLOR + 12, constantColor[3], LE);
+		// A one-element array is a constant. (One row of a per-row array reads
+		// element 0 either way.) With no colour column the binding is a stand-in
+		// shorter than the rows: stride 0 keeps the read, unused, inside it.
+		view.setUint32(UNIFORM_OFFSETS.RADIUS_STRIDE, radiusData.length === 1 ? 0 : 1, LE);
+		view.setUint32(UNIFORM_OFFSETS.ALPHA_STRIDE, alphaData.length === 1 ? 0 : 1, LE);
+		view.setUint32(UNIFORM_OFFSETS.COLOR_STRIDE, colorValueData ? 1 : 0, LE);
 
 		renderer.commit({
 			binning: null,

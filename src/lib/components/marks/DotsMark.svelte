@@ -9,6 +9,7 @@
 		resolveChannel,
 		toFloat32,
 		resolveChannelData,
+		resolveConstantChannel,
 		computeInstanceCount,
 		buildTooltipConfig,
 		MarkColor,
@@ -211,8 +212,33 @@
 		})
 	);
 
+	// A constant radius or opacity is ONE element, read by stride 0 (DotsDriver):
+	// no array a row, and the same array from result to result, so a new
+	// result uploads neither.
+	const radiusConstant = $derived(
+		markSize.sizeMode === 1 || typeof entry.r === 'function'
+			? null
+			: resolveConstantChannel({
+					value: entry.r,
+					channel: 'r',
+					dataAccessor: setup?.data,
+					fallback: 3
+				})
+	);
+	const radiusOne = $derived(radiusConstant === null ? null : Float32Array.of(radiusConstant));
+	const opacityConstant = $derived(
+		resolveConstantChannel({
+			value: entry.opacity,
+			channel: 'opacity',
+			dataAccessor: setup?.data,
+			fallback: 0.5
+		})
+	);
+	const opacityOne = $derived(opacityConstant === null ? null : Float32Array.of(opacityConstant));
+
 	let radiusData = $derived.by(() => {
 		if (!instanceCount) return null;
+		if (radiusOne) return radiusOne;
 		// Field mode: data comes from MarkSize (raw values, shader does scaling)
 		if (markSize.sizeMode === 1) return markSize.data;
 		// Function mode
@@ -237,13 +263,14 @@
 	});
 
 	let opacityData = $derived(
-		resolveChannelData({
-			value: entry.opacity,
-			channel: 'opacity',
-			dataAccessor: setup?.data,
-			instanceCount,
-			fallback: 0.5
-		})
+		opacityOne ??
+			resolveChannelData({
+				value: entry.opacity,
+				channel: 'opacity',
+				dataAccessor: setup?.data,
+				instanceCount,
+				fallback: 0.5
+			})
 	);
 
 	// --- SETUP LIFECYCLE ---
