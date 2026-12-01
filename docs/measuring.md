@@ -111,6 +111,12 @@ sent, the `writeBuffer` calls and bytes since load, and the column store's count
 `?resident=0` draws every mark from a query result (the same page to compare with), `?fill=1`
 colours by a measure. Counts: one run a variant.
 
+`/test/mask-count` checks a selection mask against the database: for each case it computes the
+mask with the library's kernel, reads it back, and compares its set bits with `SELECT count(*)`
+under the same interval. It runs at load and saves `mask-count.json`. Expected: no difference for
+REAL and integer columns; a DOUBLE row within one f32 step of a bound may differ (the file says
+by how many); `tailBits` always 0.
+
 - **Two runs of one build first.** A capture that differs between them is not stable and says
   nothing about a change; `captures.py` lists captures that never came to rest.
 - **Same window size and display** for runs you compare: a different width is a different chart.
