@@ -3111,36 +3111,27 @@ export class GPUCoordinator {
 		let open = samplesOf[0];
 		const runEnds: number[] = [];
 		const runSamples: number[] = [];
-		const newPlan: LayerConfig[] = [];
-		// Within a run and a z level, layers of one pipeline are drawn together
-		// (fewer setPipeline calls), in the order their first one stands.
-		let group = new Map<GPURenderPipeline | null, LayerConfig[]>();
-		const flush = () => {
-			for (const batch of group.values()) newPlan.push(...batch);
-			group = new Map();
-		};
-		let z = layers[0].zIndex;
+		// The plan is the layers in that order, as they are: a layer is never
+		// moved to stand beside another of its pipeline. (They were grouped by
+		// pipeline within a z level, which drew two dots marks together and the
+		// area declared between them after both.) Neighbours of one pipeline
+		// still share a setPipeline: the draw loop sets one only when it changes.
 		for (let i = 0; i < layers.length; i++) {
 			const layer = layers[i];
 			const samples = samplesOf[i];
 			if (samples !== open) {
-				flush();
-				runEnds.push(newPlan.length);
+				runEnds.push(i);
 				runSamples.push(open);
 				open = samples;
-			} else if (layer.zIndex !== z) flush();
-			z = layer.zIndex;
+			}
 			// For its run's sample count. null while the renderer makes it: the
 			// layer waits a frame or two, and the plan is rebuilt then.
 			const renderer = layer.renderer;
 			layer.cachedPipeline = renderer?.pipelineFor
 				? renderer.pipelineFor(samples)
 				: (renderer?.pipeline ?? null);
-			const key = layer.cachedPipeline;
-			if (!group.has(key)) group.set(key, []);
-			group.get(key)!.push(layer);
 		}
-		flush();
+		const newPlan = layers;
 		runEnds.push(newPlan.length);
 		runSamples.push(open);
 		chartConfig.runEnds = runEnds;
