@@ -117,6 +117,12 @@ under the same interval. It runs at load and saves `mask-count.json`. Expected: 
 REAL and integer columns; a DOUBLE row within one f32 step of a bound may differ (the file says
 by how many); `tailBits` always 0.
 
+`/test/scatter-pass` measures ONE scatter's render pass on the GPU (timestamp queries, the
+dashboard's frame probe) with nothing else drawing, swept in one page load over rows (25k to
+1.6M), placement (uniform or clustered), radius (1, 2, 4 px) and a tenth of the rows shown through
+a mask. `?msaa=1` draws without multisampling, `?w=&h=` set the plot's size. It runs at load and
+saves `scatter-pass-msaa<N>.json`: a pass's p50 and p95 a configuration.
+
 - **Two runs of one build first.** A capture that differs between them is not stable and says
   nothing about a change; `captures.py` lists captures that never came to rest.
 - **Same window size and display** for runs you compare: a different width is a different chart.
