@@ -93,6 +93,28 @@ describe('CrossfilterSelection', () => {
 		});
 	});
 
+	describe('filtersAny()', () => {
+		it('is whether predicate() would give the mark anything', () => {
+			const sel = selection({ 'brush-x': CHART_A });
+			expect(sel.filtersAny(inChart(CHART_B))).toBe(false);
+			sel.update('brush-x', makeClause('x BETWEEN 10 AND 20'));
+			// Another chart is filtered; the brush's own is not.
+			expect(sel.filtersAny(inChart(CHART_B))).toBe(true);
+			expect(sel.filtersAny(inChart(CHART_A))).toBe(false);
+			sel.update('brush-x', null);
+			expect(sel.filtersAny(inChart(CHART_B))).toBe(false);
+		});
+
+		it('is false for a categorical clause on a field the mark dims by', () => {
+			const sel = clicks({ legend: CHART_A });
+			sel.update('legend', makeClause("species IN ('a')", ['a'], 'species'));
+			expect(sel.filtersAny(inChart(CHART_B, ['species']))).toBe(false);
+			expect(sel.filtersAny(inChart(CHART_B))).toBe(true);
+			expect(sel.filtersAny(ignoreIn(CHART_B))).toBe(false);
+			expect(sel.filtersAny(filterIn(CHART_B))).toBe(true);
+		});
+	});
+
 	describe('filters()', () => {
 		it('answers before any clause exists, from the source key and registrations', () => {
 			const sel = selection({ legend: CHART_A });
