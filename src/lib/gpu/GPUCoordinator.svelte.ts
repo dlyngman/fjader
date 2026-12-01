@@ -36,6 +36,7 @@ import {
 	MAX_COLOR_SLOTS
 } from './ColorScaleShaderLib';
 import { trackScalesById } from './tracked-scales';
+import { TableColumns } from './TableColumns.svelte';
 import {
 	computePlotViewport,
 	emptyPlotViewport,
@@ -3201,6 +3202,15 @@ export class GPUCoordinator {
 	get device(): GPUDevice | null {
 		return this.#device;
 	}
+	/**
+	 * The tables' resident columns: one buffer a column, shared by the marks
+	 * that draw it (TableColumns). Made when first asked for.
+	 */
+	get tableColumns(): TableColumns {
+		return (this.#tableColumns ??= new TableColumns(this));
+	}
+	#tableColumns: TableColumns | null = null;
+
 	get presentationFormat(): GPUTextureFormat | null {
 		return this.#presentationFormat;
 	}
@@ -3509,6 +3519,10 @@ export class GPUCoordinator {
 		this.#visibilityObserver?.disconnect();
 		this.#visibilityObserver = null;
 		this.#chartIOVisible.clear();
+
+		// Before the retired buffers go: its columns are retired into them.
+		this.#tableColumns?.destroy();
+		this.#tableColumns = null;
 
 		// Destroy retained and pending-release renderers
 		for (const retained of this.#retainedRenderers.values()) {
