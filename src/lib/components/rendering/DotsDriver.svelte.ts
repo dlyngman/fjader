@@ -4,6 +4,7 @@ import { UNIFORM_BYTES } from './uniform-sizes';
 import { RendererHost } from './RendererHost.svelte';
 import type { GPUCoordinator } from '$lib/gpu';
 import type { RendererCommit } from './BaseGPURenderer.svelte';
+import type { TableColumn } from '$lib/gpu/TableColumns.svelte';
 import { DEFAULT_STROKE_COLOR } from '$lib/scales/color-utils';
 import type { ChartContext, WebGPUCanvasContext } from '$lib/types';
 import { activityReads, markActivityWGSL } from './activity-reads';
@@ -41,17 +42,22 @@ const UNIFORM_OFFSETS = {
 
 /** What a dots driver draws from: the mark's state, each read through its getter. */
 export interface DotsInputs {
-	xData: Float32Array | null;
-	yData: Float32Array | null;
-	colorValueData: Float32Array | null;
+	/**
+	 * Each channel is a query result's rows (an array, written to this
+	 * renderer's own buffer) or a table's resident column (bound where it is,
+	 * shared with every mark that draws it: TableColumns).
+	 */
+	xData: Float32Array | TableColumn | null;
+	yData: Float32Array | TableColumn | null;
+	colorValueData: Float32Array | TableColumn | null;
 	/**
 	 * Radius and alpha: a value a row, or ONE element for a constant, which the
 	 * shader reads by stride 0. The same one-element array from result to
 	 * result is not uploaded again.
 	 */
-	radiusData: Float32Array | null;
-	alphaData: Float32Array | null;
-	facetData?: Float32Array | null;
+	radiusData: Float32Array | TableColumn | null;
+	alphaData: Float32Array | TableColumn | null;
+	facetData?: Float32Array | TableColumn | null;
 	dataVersion?: number;
 	/**
 	 * The data version whose first write lands without morphing, or 0: a
@@ -321,18 +327,48 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 	const SCALED_Y = [BINDINGS.Y];
 	const SCALED_X = [BINDINGS.X];
 	const lands = landingTracker();
+	/**
+	 * Whether a channel can be drawn: an array, or a table's column whose rows
+	 * are on the GPU. Reading a column's `version` is what runs the commit
+	 * again when they land.
+	 */
+	const has = <T extends Float32Array | TableColumn>(data: T | null): data is T =>
+		!!data && (data instanceof Float32Array || (data.version > 0 && !!data.buffer));
+	/** 0 for a constant (one element), 1 for a value a row. */
+	const strideOf = (data: Float32Array | TableColumn): number =>
+		data instanceof Float32Array && data.length === 1 ? 0 : 1;
+	const boundColumns = new Map<number, TableColumn>();
+	/** The bindings a table's column is bound to, so one that is an array again is let go. */
+	const bound = new Set<number>();
+	/** The facet's vertex buffer when it is a table's column, for the draw. */
+	let facetColumn: GPUBuffer | null = null;
 	$effect(() => {
 		if (!renderer?.resourcesCreated) return;
 		// Whole or not made: until the columns this mark uses are all there,
 		// what was committed last stays drawn. A colour by value with no colour
-		// column yet would draw from a buffer never written.
-		if (!xData || !yData || !radiusData || !alphaData) return;
-		if (colorMode === 1 && !colorValueData) return;
-		if (faceted && !facetData) return;
+		// column yet would draw from a buffer never written. A table's column
+		// is there when its rows are on the GPU: reading `version` runs this
+		// again when they land.
+		if (!has(xData) || !has(yData) || !has(radiusData) || !has(alphaData)) return;
+		if (colorMode === 1 && !has(colorValueData)) return;
+		if (faceted && !has(facetData)) return;
 
 		const columns: [number, Float32Array][] = [];
+		// A table's column is bound where it is, not written: the renderer
+		// looks its buffer up when it binds. An array is this renderer's own.
+		const column = (binding: number, data: Float32Array | TableColumn) => {
+			if (data instanceof Float32Array) {
+				if (bound.delete(binding)) renderer.clearExternalBinding(binding);
+				columns.push([binding, data]);
+			} else if (!bound.has(binding) || boundColumns.get(binding) !== data) {
+				bound.add(binding);
+				boundColumns.set(binding, data);
+				renderer.setExternalBinding(binding, () => data.buffer ?? undefined);
+			}
+		};
 		let morphed: RendererCommit['morphed'] = null;
-		if (bandAxis) {
+		// Only a result's rows travel: a table's rows are not on a band axis.
+		if (bandAxis && xData instanceof Float32Array && yData instanceof Float32Array) {
 			const land = lands(dataVersion, landsFor) ? 'all' : undefined;
 			morphed =
 				bandAxis === 'x'
@@ -351,12 +387,16 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 							scaled: SCALED_X
 						};
 			// The band's own channel: a category id, never interpolated.
-			columns.push(bandAxis === 'x' ? [BINDINGS.X, xData] : [BINDINGS.Y, yData]);
+			if (bandAxis === 'x') column(BINDINGS.X, xData);
+			else column(BINDINGS.Y, yData);
 		} else {
-			columns.push([BINDINGS.X, xData], [BINDINGS.Y, yData]);
+			column(BINDINGS.X, xData);
+			column(BINDINGS.Y, yData);
 		}
-		columns.push([BINDINGS.RADIUS, radiusData], [BINDINGS.ALPHA, alphaData]);
-		if (colorValueData) columns.push([BINDINGS.COLOR, colorValueData]);
+		column(BINDINGS.RADIUS, radiusData);
+		column(BINDINGS.ALPHA, alphaData);
+		if (colorValueData) column(BINDINGS.COLOR, colorValueData);
+		else if (bound.delete(BINDINGS.COLOR)) renderer.clearExternalBinding(BINDINGS.COLOR);
 
 		const buffer = new ArrayBuffer(UNIFORM_BYTES.dotsMarkConstants);
 		const view = new DataView(buffer);
@@ -373,15 +413,17 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 		// A one-element array is a constant. (One row of a per-row array reads
 		// element 0 either way.) With no colour column the binding is a stand-in
 		// shorter than the rows: stride 0 keeps the read, unused, inside it.
-		view.setUint32(UNIFORM_OFFSETS.RADIUS_STRIDE, radiusData.length === 1 ? 0 : 1, LE);
-		view.setUint32(UNIFORM_OFFSETS.ALPHA_STRIDE, alphaData.length === 1 ? 0 : 1, LE);
+		view.setUint32(UNIFORM_OFFSETS.RADIUS_STRIDE, strideOf(radiusData), LE);
+		view.setUint32(UNIFORM_OFFSETS.ALPHA_STRIDE, strideOf(alphaData), LE);
 		view.setUint32(UNIFORM_OFFSETS.COLOR_STRIDE, colorValueData ? 1 : 0, LE);
 
+		const facetRows = faceted && facetData instanceof Float32Array ? facetData : null;
+		facetColumn = faceted && facetData && !facetRows ? (facetData as TableColumn).buffer : null;
 		renderer.commit({
 			binning: null,
 			morphed,
 			columns,
-			vertex: faceted && facetData ? [[FACET_VERTEX_SLOT, facetData]] : undefined,
+			vertex: facetRows ? [[FACET_VERTEX_SLOT, facetRows]] : undefined,
 			uniforms: [[BINDINGS.CONSTANTS, new Uint8Array(buffer)]],
 			count: xData.length
 		});
@@ -412,13 +454,20 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 
 	function drawDots(passEncoder: GPURenderPassEncoder) {
 		if (!quadGeometryBuffer || renderer.instanceCount === 0) return;
+		if (bound.size > 0) {
+			// A table's column may have been given up or replaced since the bind
+			// group was built: nothing is drawn until every one has its buffer,
+			// and the group is set again after a rebuild (syncExternal).
+			if (!renderer.syncExternal()) return;
+			passEncoder.setBindGroup(1, renderer.perDataBindGroup!);
+		}
 		passEncoder.setVertexBuffer(0, quadGeometryBuffer);
 		if (faceted) {
 			// The faceted pipeline declares vertex slot 1, so drawing without it is
 			// a validation error that invalidates the entire command buffer — every
 			// other mark on the canvas disappears too, with an error naming only
 			// the pipeline. Skip this mark's draw until the facet data lands. (#193)
-			const facetBuffer = renderer.getVertexBuffer(FACET_VERTEX_SLOT);
+			const facetBuffer = facetColumn ?? renderer.getVertexBuffer(FACET_VERTEX_SLOT);
 			if (!facetBuffer) return;
 			passEncoder.setVertexBuffer(FACET_VERTEX_SLOT, facetBuffer);
 		}
