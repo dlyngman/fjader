@@ -1,0 +1,142 @@
+<script>
+	/**
+	 * A scatter plot matrix over 231 083 rows (flights-200k): N columns, N × N
+	 * dots marks on one table, no selection. What a table's resident columns
+	 * are for: each column is read and uploaded once, whichever marks draw it.
+	 *
+	 *   ?resident=0  every mark draws from a query result, as before resident
+	 *                columns (a `limit` above the row count refuses it): the
+	 *                same page to compare with.
+	 *   ?fill=1      a colour by a measure (delay): one more column.
+	 *
+	 * "Save log" writes qlog-splom200k.json: every statement sent, the
+	 * `writeBuffer` calls and bytes since the page loaded, and the column
+	 * store's count and bytes. One run a variant: these are counts.
+	 */
+	import { loadParquet } from '@uwdata/mosaic-sql';
+	import { initFjader } from '$lib';
+	import { onDestroy, onMount } from 'svelte';
+	import { page } from '$app/state';
+	import { ChartContainer, Frame, AxisLeft, AxisBottom, DotsMark } from '$lib/components';
+	import { attachQueryLog } from '$lib/query-engine/debug/query-log';
+
+	const { queryEngine, gpuCoordinator } = initFjader();
+	const RESIDENT = page.url.searchParams.get('resident') !== '0';
+	const FILL = page.url.searchParams.get('fill') === '1';
+	const COLUMNS = ['delay', 'distance', 'time'];
+	const ROWS = 231083;
+
+	const log = attachQueryLog(queryEngine);
+	onDestroy(() => log.detach());
+
+	// Every upload from here on, counted where it is made: no allocation.
+	const writes = { calls: 0, bytes: 0 };
+	if (typeof GPUQueue !== 'undefined' && !GPUQueue.prototype.__splomCounted) {
+		const writeBuffer = GPUQueue.prototype.writeBuffer;
+		GPUQueue.prototype.writeBuffer = function (buffer, offset, data, dataOffset, size) {
+			const counts = globalThis.__splomWrites;
+			if (counts) {
+				counts.calls++;
+				counts.bytes += size ?? data.byteLength - (dataOffset ?? 0);
+			}
+			return writeBuffer.call(this, buffer, offset, data, dataOffset, size);
+		};
+		GPUQueue.prototype.__splomCounted = true;
+	}
+	globalThis.__splomWrites = writes;
+	onDestroy(() => (globalThis.__splomWrites = null));
+
+	// Why a mark stays on a query result (MarkLifecycleV2 says so at debug
+	// level): kept for the log, so a run that shares nothing says why.
+	const refusals = [];
+	const debug = console.debug;
+	console.debug = (...args) => {
+		if (typeof args[0] === 'string' && args[0].startsWith('fjader:')) refusals.push(args[0]);
+		debug.apply(console, args);
+	};
+	onDestroy(() => (console.debug = debug));
+
+	let isLoaded = $state(false);
+	let loadError = $state(null);
+	let saved = $state('');
+
+	onMount(async () => {
+		try {
+			await queryEngine.exec([
+				loadParquet('flights', `${window.location.origin}/data/flights-200k.parquet`).toString()
+			]);
+			isLoaded = true;
+		} catch (error) {
+			loadError = error.message;
+		}
+	});
+
+	function save() {
+		const columns = gpuCoordinator.tableColumns.stats();
+		const variant = `${RESIDENT ? 'resident' : 'result'}${FILL ? '-fill' : ''}`;
+		log.download('qlog-splom200k.json', {
+			variant,
+			rows: ROWS,
+			charts: COLUMNS.length ** 2,
+			writes: { ...writes },
+			tableColumns: columns,
+			refusals
+		});
+		saved =
+			`${variant}: ${writes.calls} writeBuffer calls, ${(writes.bytes / 1e6).toFixed(1)} MB; ` +
+			`${columns.columns} resident columns, ${(columns.bytes / 1e6).toFixed(1)} MB`;
+	}
+</script>
+
+<div class="page">
+	<h1>Scatter plot matrix, 231 083 rows</h1>
+	<p>
+		{RESIDENT ? 'Resident columns' : 'Query results (?resident=0)'}{FILL
+			? ', coloured by delay'
+			: ''}.
+		<button onclick={save} disabled={!isLoaded}>Save log</button>
+		{saved}
+	</p>
+	{#if loadError}
+		<p>Error loading data: {loadError}</p>
+	{:else if isLoaded}
+		<div class="matrix" style:grid-template-columns={`repeat(${COLUMNS.length}, 1fr)`}>
+			{#each COLUMNS as y (y)}
+				{#each COLUMNS as x (x)}
+					<div class="cell">
+						<ChartContainer xLabel={x} yLabel={y}>
+							<Frame />
+							<AxisLeft />
+							<AxisBottom />
+							<DotsMark
+								table="flights"
+								{x}
+								{y}
+								fill={FILL ? 'delay' : null}
+								r={1}
+								opacity={0.2}
+								tooltip={false}
+								limit={RESIDENT ? undefined : ROWS * 10}
+							/>
+						</ChartContainer>
+					</div>
+				{/each}
+			{/each}
+		</div>
+	{:else}
+		<p>Loading…</p>
+	{/if}
+</div>
+
+<style>
+	.page {
+		padding: 16px;
+	}
+	.matrix {
+		display: grid;
+		gap: 8px;
+	}
+	.cell {
+		height: 260px;
+	}
+</style>

@@ -105,6 +105,12 @@ and by measure, a radius by a column, a band axis, facets; load, a brush, a togg
 `captures-dotsgrid.json`. A page adds one with `src/routes/test/capture-net.js`: it drives its own
 states and calls `captureCases` in each.
 
+`/test/splom-200k` is a scatter plot matrix over 231 083 rows with no selection, for what a
+table's resident columns save: **Save log** writes `qlog-splom200k.json` with every statement
+sent, the `writeBuffer` calls and bytes since load, and the column store's count and bytes.
+`?resident=0` draws every mark from a query result (the same page to compare with), `?fill=1`
+colours by a measure. Counts: one run a variant.
+
 - **Two runs of one build first.** A capture that differs between them is not stable and says
   nothing about a change; `captures.py` lists captures that never came to rest.
 - **Same window size and display** for runs you compare: a different width is a different chart.

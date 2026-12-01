@@ -184,32 +184,43 @@
 	// Rebuild only when a scale is replaced, not on its first resolution.
 	let scaleGeneration = $derived(chartContext.scaleGeneration);
 
-	let instanceCount = $derived(computeInstanceCount(setup?.data, entry.x, entry.y));
+	// The table's resident columns, when the mark draws from them and not from
+	// a query result (MarkLifecycleV2.resident): each channel below is then
+	// the table's column, bound where it is.
+	const resident = $derived(setup?.resident ?? null);
+
+	let instanceCount = $derived(
+		resident ? resident.rows : computeInstanceCount(setup?.data, entry.x, entry.y)
+	);
 
 	// --- DATA RESOLUTION --- reads from entry
 
-	let xData = $derived.by(() =>
-		resolveChannelData({
-			value: entry.x,
-			channel: 'x',
-			dataAccessor: setup?.data,
-			instanceCount,
-			scaleState: chartContext.xScaleState,
-			scaleType: setup?.actualXScaleType || chartContext.scaleTypes?.x,
-			markId
-		})
+	let xData = $derived.by(
+		() =>
+			resident?.columns.x ??
+			resolveChannelData({
+				value: entry.x,
+				channel: 'x',
+				dataAccessor: setup?.data,
+				instanceCount,
+				scaleState: chartContext.xScaleState,
+				scaleType: setup?.actualXScaleType || chartContext.scaleTypes?.x,
+				markId
+			})
 	);
 
-	let yData = $derived.by(() =>
-		resolveChannelData({
-			value: entry.y,
-			channel: 'y',
-			dataAccessor: setup?.data,
-			instanceCount,
-			scaleState: chartContext.yScaleState,
-			scaleType: setup?.actualYScaleType || chartContext.scaleTypes?.y,
-			markId
-		})
+	let yData = $derived.by(
+		() =>
+			resident?.columns.y ??
+			resolveChannelData({
+				value: entry.y,
+				channel: 'y',
+				dataAccessor: setup?.data,
+				instanceCount,
+				scaleState: chartContext.yScaleState,
+				scaleType: setup?.actualYScaleType || chartContext.scaleTypes?.y,
+				markId
+			})
 	);
 
 	// A constant radius or opacity is ONE element, read by stride 0 (DotsDriver):
@@ -238,6 +249,9 @@
 
 	let radiusData = $derived.by(() => {
 		if (!instanceCount) return null;
+		// The table's column first: with no result, a radius by a field would
+		// otherwise resolve to its fallback constant.
+		if (resident) return resident.columns.r ?? radiusOne;
 		if (radiusOne) return radiusOne;
 		// Field mode: data comes from MarkSize (raw values, shader does scaling)
 		if (markSize.sizeMode === 1) return markSize.data;
@@ -290,7 +304,9 @@
 					queryEngine,
 					chartContext,
 					markId,
-					filterGroups.get(entry.selection as string | undefined)
+					filterGroups.get(entry.selection as string | undefined),
+					// A radius computed by a function needs the rows in JS.
+					{ residentRows: () => typeof entry.r !== 'function' }
 				);
 			}
 		});
@@ -353,7 +369,7 @@
 			return opacityData ?? null;
 		},
 		get colorValueData() {
-			return markColor.data;
+			return resident?.columns.fill ?? markColor.data;
 		},
 		get colorMode() {
 			return markColor.colorMode;
@@ -374,7 +390,7 @@
 			return markSize.sizeScaleIndex;
 		},
 		get facetData() {
-			return setup?.facetData ?? null;
+			return resident?.columns.facet ?? setup?.facetData ?? null;
 		},
 		get dataVersion() {
 			return setup?.dataVersion || 0;

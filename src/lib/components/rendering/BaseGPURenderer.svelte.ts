@@ -1397,6 +1397,18 @@ export class BaseGPURenderer {
 	}
 
 	/**
+	 * `binding` is this renderer's own buffer again: what was bound from
+	 * elsewhere (setExternalBinding) is let go. Nothing if there was none.
+	 */
+	clearExternalBinding(binding: number): void {
+		const kept = this.#external.filter((e) => e.binding !== binding);
+		if (kept.length === this.#external.length) return;
+		this.#external = kept;
+		this.#bindGroupStale = true;
+		this.#requestFlush();
+	}
+
+	/**
 	 * Before drawing with external bindings: whether every one has a buffer,
 	 * after rebinding to whatever each reads now. Rebuilt at once, here, when
 	 * one changed: the owner may have grown or replaced it this frame, and a

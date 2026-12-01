@@ -164,6 +164,14 @@ export class CrossfilterSelection {
 		return !!clause.predicate && this.filters(route, sourceId, clause.categorical?.key ?? null);
 	}
 
+	/** Whether any clause filters the mark with `route`. Allocates nothing. */
+	filtersAny(route: MarkRoute): boolean {
+		for (const [sourceId, clause] of this.#clauses) {
+			if (this.applies(sourceId, clause, route)) return true;
+		}
+		return false;
+	}
+
 	/** Every predicate that filters the mark with `route`. */
 	predicate(route: MarkRoute): FilterExpr[] {
 		const result: FilterExpr[] = [];
