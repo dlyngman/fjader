@@ -75,7 +75,7 @@ export async function captureCases(gpuCoordinator, state, els, out) {
 }
 
 /** Download `captures` as `filename`, with what a comparison needs to know of the run. */
-export function saveCaptures(page, filename, captures) {
+export function saveCaptures(page, filename, captures, extra = {}) {
 	const blob = new Blob(
 		[
 			JSON.stringify({
@@ -83,6 +83,8 @@ export function saveCaptures(page, filename, captures) {
 				format: navigator.gpu.getPreferredCanvasFormat(),
 				viewport: { w: innerWidth, h: innerHeight, dpr: devicePixelRatio },
 				userAgent: navigator.userAgent,
+				// What a page adds beside the pixels: read by nothing but a person.
+				...extra,
 				captures
 			})
 		],
