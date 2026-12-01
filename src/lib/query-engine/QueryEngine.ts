@@ -35,8 +35,10 @@ import { LaneSlot, type LaneHold, type LaneResult, type SlicedLane } from './sli
 import { SourceRouting, sourceDDL } from './source-routing';
 import {
 	columnBatches,
+	maskBatches,
 	readTableRows,
 	tableColumnSql,
+	tableMaskSql,
 	tableRowsRefusal,
 	tableRowsSql,
 	type TableColumnSpec,
@@ -1388,6 +1390,25 @@ export class QueryEngine {
 			signal: opts?.signal
 		});
 		return columnBatches(result);
+	}
+
+	/**
+	 * Read a predicate over `table` as a mask: the words `tableMaskSql`
+	 * packs, as the batches they arrived in. For a clause the GPU cannot
+	 * evaluate itself (a mark's own filter, a time brush). Not cached and not
+	 * shared here: `TableMasks` runs one read a clause and keeps the words.
+	 */
+	async readTableMask(
+		table: string,
+		predicate: string,
+		opts?: { signal?: AbortSignal }
+	): Promise<Uint32Array[]> {
+		const result = await this.query(tableMaskSql(table, predicate), {
+			cache: false,
+			source: table,
+			signal: opts?.signal
+		});
+		return maskBatches(result);
 	}
 	/**
 	 * Sources that exist only on the main connection: TEMP tables and views

@@ -57,6 +57,44 @@ export function tableColumnSql(table: string, spec: TableColumnSpec): string {
 }
 
 /**
+ * The statement that reads a predicate over a table as a MASK: one UINTEGER a
+ * 32 rows, bit `rowid % 32` set where the predicate holds, in word order. A
+ * NULL predicate is no bit, as a WHERE drops the row. The words are a mask's
+ * own (`TableMasks`): the bits past the table's last row are 0, since no row
+ * sets them.
+ *
+ * Packed in SQL, not read as a BOOLEAN a row: measured in DuckDB-WASM at about
+ * half the time (a third of a second at 10M rows) and a thirtieth of the
+ * record batches. `ELSE 0::UINTEGER` keeps the CASE a UINTEGER; without the
+ * cast it widens and the words arrive as 64-bit.
+ */
+export function tableMaskSql(table: string, predicate: string): string {
+	return (
+		`SELECT bit_or(CASE WHEN (${predicate}) THEN (1::UINTEGER << (rowid % 32)::UINTEGER) ` +
+		`ELSE 0::UINTEGER END) AS w FROM ${quote(table)} GROUP BY rowid // 32 ORDER BY rowid // 32`
+	);
+}
+
+/**
+ * A mask read's words as they arrived: one Uint32Array a record batch, in
+ * order. Views of the result's own memory, as `columnBatches`.
+ */
+export function maskBatches(result: Table): Uint32Array[] {
+	const column = result.getChildAt(0);
+	const batches: Uint32Array[] = [];
+	if (!column) return batches;
+	for (const batch of column.data) {
+		const values = batch.values as unknown;
+		if (!(values instanceof Uint32Array)) {
+			throw new Error('fjader: a mask must be read as UINTEGER');
+		}
+		if (batch.nullCount) throw new Error('fjader: a mask must have no NULL');
+		if (batch.length) batches.push(values.subarray(0, batch.length));
+	}
+	return batches;
+}
+
+/**
  * Whether a table's rows can be resident: addressed by a rowid that is dense,
  * 0 to n − 1. `why` is said to the user once, as a transform's refusal is.
  */
