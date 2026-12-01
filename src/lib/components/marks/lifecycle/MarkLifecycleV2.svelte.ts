@@ -504,7 +504,9 @@ export class MarkLifecycleV2 {
 	 * (a brush moving), so the effect that holds the mask does not run.
 	 */
 	#maskShape: MaskShape | null = $derived.by(() => {
-		if (this.#selectionMode !== 'mask' || this.#rawRowsStatic?.ok !== true) return null;
+		// Eligibility first, as #masked: the effects below read this for every
+		// mark, and one that is not eligible must not walk the clauses.
+		if (this.#rawRowsStatic?.ok !== true || this.#selectionMode !== 'mask') return null;
 		const scratch = this.#shapeScratch;
 		scratch.length = 0;
 		this.#walkRoute = this.#route;
