@@ -295,6 +295,11 @@ export class TableMasks {
 		}
 		mask.holders++;
 		if (invalidate) mask.invalidators.push(invalidate);
+		// A mask that can be computed as it is acquired has nobody else to ask
+		// for its frame: one whose only clauses are shared bits already read
+		// (a filter alone again, after a brush cleared) gets no bounds, no
+		// members and no landing read.
+		if (!mask.ready && this.#stale(mask)) invalidate?.();
 		return mask;
 	}
 

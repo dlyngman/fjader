@@ -585,16 +585,42 @@ describe('a clause given its bits by the database', () => {
 			store.setBounds(brushed, 'brush', 0, 1);
 			await r.finishAll();
 			expect(frame()).toHaveLength(1);
-			// It clears: the filter alone again.
-			const again = store.acquire(filterKey(), SMALL, r.read, undefined, readBits);
+			// It clears: the filter alone again. Its bits are there and nothing
+			// else will land or move, so acquiring it is what asks for the frame
+			// it is computed in.
+			let asked = 0;
+			const ask = () => asked++;
+			const again = store.acquire(filterKey(), SMALL, r.read, ask, readBits);
+			expect(asked).toBe(1);
 			store.release(brushed);
 			expect(frame()).toHaveLength(1);
+			// A second holder of the mask, now computed, asks for nothing.
+			store.acquire(filterKey(), SMALL, r.read, ask, readBits);
+			expect(asked).toBe(1);
+			store.release(again, ask);
 
 			expect(readsStarted).toBe(1);
 			expect(given).toHaveLength(1);
 			expect(retired.map((b) => b.label)).not.toContain('table-mask bits t');
-			store.release(again);
+			store.release(again, ask);
 			expect(retired.map((b) => b.label)).toContain('table-mask bits t');
+		});
+
+		it('still being read when acquired asks for no frame until its words land', async () => {
+			const { store } = setup();
+			const r = reads();
+			const words = bitsRead([1, 1, 1, 1]);
+			let asked = 0;
+			store.acquire(
+				filterKey(),
+				SMALL,
+				r.read,
+				() => asked++,
+				() => words.read
+			);
+			expect(asked).toBe(0);
+			await words.finish();
+			expect(asked).toBe(1);
 		});
 
 		it('is another clause for another SQL, and for another table version', () => {
