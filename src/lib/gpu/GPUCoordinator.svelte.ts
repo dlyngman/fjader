@@ -38,6 +38,7 @@ import {
 import { trackScalesById } from './tracked-scales';
 import { TableColumns } from './TableColumns.svelte';
 import { TableMasks } from './TableMasks.svelte';
+import { BitsetCompactor } from './BitsetCompactor';
 import { layerSamples, type MsaaPreference } from './layer-msaa';
 import {
 	computePlotViewport,
@@ -3454,6 +3455,16 @@ fn fragmentMain(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32
 	}
 	#tableMasks: TableMasks | null = null;
 
+	/**
+	 * Rows set in a bit a row, as their indices in order and an indirect
+	 * draw's arguments (BitsetCompactor): one scratch for every mark that
+	 * draws a list of rows. Made when first asked for.
+	 */
+	get bitsetCompactor(): BitsetCompactor {
+		return (this.#bitsetCompactor ??= new BitsetCompactor(this));
+	}
+	#bitsetCompactor: BitsetCompactor | null = null;
+
 	get presentationFormat(): GPUTextureFormat | null {
 		return this.#presentationFormat;
 	}
@@ -3770,6 +3781,8 @@ fn fragmentMain(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32
 		this.#tableMasks = null;
 		this.#tableColumns?.destroy();
 		this.#tableColumns = null;
+		this.#bitsetCompactor?.destroy();
+		this.#bitsetCompactor = null;
 		this.#compositePipeline = null;
 
 		// Destroy retained and pending-release renderers
