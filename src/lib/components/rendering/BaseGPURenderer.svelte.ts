@@ -4,6 +4,7 @@ import type { GPUCoordinator, DataBindingEntry, LayerRegistrationResult } from '
 import type { ChartContext, WebGPUCanvasContext } from '$lib/types';
 import { MorphedChannels, type ClockHost, type ChannelScale } from '$lib/gpu/MorphedChannels';
 import { TransitionClock } from '$lib/animation/TransitionClock';
+import { msaaPreference, type MsaaPreference } from '$lib/gpu/layer-msaa';
 import {
 	cutRows,
 	hasSeams,
@@ -360,6 +361,12 @@ export class BaseGPURenderer {
 	// GPU Objects
 	#device: GPUDevice | null = null;
 	#pipeline: GPURenderPipeline | null = null;
+	/** Whether the mark wants multisampling, and the sample count `#pipeline` is for. */
+	#msaa: MsaaPreference;
+	#sampleCount: number;
+	/** Pipelines for other sample counts, made when a chart first needs one. */
+	#otherPipelines = new Map<number, GPURenderPipeline>();
+	#otherPending = new Set<number>();
 	#perDataBindGroup: GPUBindGroup | null = $state(null);
 	#perDataLayout: GPUBindGroupLayout | null = null;
 	#dataBindingConfig: DataBindingEntry[] | null = null;
@@ -447,6 +454,11 @@ export class BaseGPURenderer {
 		this.#gpuCoordinator = gpuCoordinator;
 		this.#chartContext = chartContext;
 		this.#rendererId = `${markType}-${crypto.randomUUID()}`;
+		// A mark that avoids multisampling is compiled for a pass without it;
+		// every other for the coordinator's count, as before.
+		this.#msaa = msaaPreference(markType);
+		const samples = gpuCoordinator.msaaSampleCount ?? 4;
+		this.#sampleCount = this.#msaa === 'avoid' ? 1 : samples;
 		this.#zIndex = options.zIndex || 0;
 		this.#order = options.order;
 		this.#readsChartScales = options.readsChartScales ?? true;
@@ -467,6 +479,61 @@ export class BaseGPURenderer {
 	}
 	get pipeline(): GPURenderPipeline | null {
 		return this.#pipeline;
+	}
+
+	/**
+	 * This renderer's pipeline for a pass of `sampleCount` samples, as the
+	 * coordinator's render plan asks for it. The one made at `initialize` is
+	 * for the count the mark wants (#sampleCount); another is made when a
+	 * chart first draws the layer at another count, and null is answered
+	 * meanwhile: the layer waits, and the plan is rebuilt when it is there.
+	 */
+	pipelineFor(sampleCount: number): GPURenderPipeline | null {
+		if (sampleCount === this.#sampleCount) return this.#pipeline;
+		const other = this.#otherPipelines.get(sampleCount);
+		if (other) return other;
+		void this.#acquireOther(sampleCount);
+		return null;
+	}
+
+	async #acquireOther(sampleCount: number): Promise<void> {
+		const config = this.#initConfig;
+		const scaleTypes = this.#builtScaleTypes;
+		// Before the first compile there is nothing to make another of: the plan
+		// is rebuilt when that one finishes, and asks again.
+		if (!config || !scaleTypes || this.#otherPending.has(sampleCount)) return;
+		this.#otherPending.add(sampleCount);
+		try {
+			const result = await this.#gpuCoordinator.acquirePipeline(
+				this.#rendererId,
+				this.#markType,
+				scaleTypes,
+				config.markShaderCode,
+				config.vertexBufferLayout,
+				config.dataBindingConfig,
+				config.rendererDefinition,
+				sampleCount
+			);
+			if (this.#isDestroyed) {
+				this.#gpuCoordinator.releaseRenderer(this.#rendererId);
+				return;
+			}
+			// Compiled again for other scale types meanwhile: this one is theirs
+			// to release (by its types), and the plan asks again for the new.
+			if (this.#builtScaleTypes !== scaleTypes) {
+				const now = this.#builtScaleTypes;
+				if (!now || now.x !== scaleTypes.x || now.y !== scaleTypes.y) {
+					this.#gpuCoordinator.releaseRendererTypes(this.#rendererId, scaleTypes);
+				}
+				return;
+			}
+			this.#otherPipelines.set(sampleCount, result.pipeline);
+			for (const chartId of this.#chartsToRedraw()) this.#gpuCoordinator.rebuildRenderPlan(chartId);
+		} catch (error) {
+			this.#onError?.(error);
+		} finally {
+			this.#otherPending.delete(sampleCount);
+		}
 	}
 	/**
 	 * The layout of group(1), the mark's own bindings: for a bind group made
@@ -509,7 +576,8 @@ export class BaseGPURenderer {
 				markShaderCode,
 				vertexBufferLayout,
 				dataBindingConfig,
-				rendererDefinition
+				rendererDefinition,
+				this.#sampleCount
 			);
 
 			if (this.#isDestroyed || this.#initGeneration !== currentGen) {
@@ -543,6 +611,8 @@ export class BaseGPURenderer {
 			}
 
 			this.#pipeline = result.pipeline;
+			// Those for other sample counts were of the scale types before.
+			this.#otherPipelines.clear();
 			this.#perDataLayout = result.dataLayout;
 			this.#initConfig = config;
 			this.#builtScaleTypes = scaleTypes;
@@ -2082,7 +2152,8 @@ export class BaseGPURenderer {
 			zIndex: this.#zIndex,
 			order: this.#order,
 			readsChartScales: this.#readsChartScales,
-			space: this.#space
+			space: this.#space,
+			msaa: this.#msaa
 		});
 		this.#registerPlacement([chartId]);
 		return this.#ownedResources.layerControl;
@@ -2112,7 +2183,8 @@ export class BaseGPURenderer {
 				zIndex: this.#zIndex,
 				order: this.#order,
 				readsChartScales: this.#readsChartScales,
-				space: this.#space
+				space: this.#space,
+				msaa: this.#msaa
 			});
 			this.#facetLayerControls.push({ chartId, control });
 			this.#facetChartIds.push(chartId);
