@@ -8,6 +8,9 @@
 	 *                columns (a `limit` above the row count refuses it): the
 	 *                same page to compare with.
 	 *   ?fill=1      a colour by a measure (delay): one more column.
+	 *   ?fit=1       every mark fits its y axis to the rows in view
+	 *                (`fitDomain="y"`): zoom or pan x and y follows, with no
+	 *                query result behind the mark.
 	 *
 	 * "Save log" writes qlog-splom200k.json: every statement sent, the
 	 * `writeBuffer` calls and bytes since the page loaded, and the column
@@ -23,6 +26,7 @@
 	const { queryEngine, gpuCoordinator } = initFjader();
 	const RESIDENT = page.url.searchParams.get('resident') !== '0';
 	const FILL = page.url.searchParams.get('fill') === '1';
+	const FIT = page.url.searchParams.get('fit') === '1';
 	const COLUMNS = ['delay', 'distance', 'time'];
 	const ROWS = 231083;
 
@@ -116,6 +120,7 @@
 								r={1}
 								opacity={0.2}
 								tooltip={false}
+								fitDomain={FIT ? 'y' : undefined}
 								limit={RESIDENT ? undefined : ROWS * 10}
 							/>
 						</ChartContainer>
