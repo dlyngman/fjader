@@ -25,6 +25,22 @@ export interface MaskInterval {
 	readonly hi: number;
 }
 
+const predicates = new WeakMap<Clause, string>();
+
+/**
+ * A clause's predicate as SQL, for a mask the database computes. Kept by the
+ * clause: every mark under it asks, on every change, and an expression is
+ * turned into text once.
+ */
+export function predicateSql(clause: Clause): string {
+	let sql = predicates.get(clause);
+	if (sql === undefined) {
+		sql = String(clause.predicate);
+		predicates.set(clause, sql);
+	}
+	return sql;
+}
+
 const scratch = new Float32Array(1);
 const scratchBits = new Uint32Array(scratch.buffer);
 

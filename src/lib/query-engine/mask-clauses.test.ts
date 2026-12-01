@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { f32AtLeast, f32AtMost, isMaskable, maskIntervals } from './mask-clauses';
+import { f32AtLeast, f32AtMost, isMaskable, maskIntervals, predicateSql } from './mask-clauses';
 import type { Clause } from './CrossfilterSelection.svelte';
 
 /**
@@ -131,5 +131,21 @@ describe('maskIntervals', () => {
 	it('is null when a column is not a number in the table', () => {
 		const clause = range({ xColumn: 'x', xValues: [0, 1], yColumn: 'when', yValues: [0, 1] });
 		expect(maskIntervals('s', clause, (c) => c !== 'when')).toBeNull();
+	});
+});
+
+describe('predicateSql', () => {
+	it("is the clause's predicate as text, made once a clause", () => {
+		let made = 0;
+		const node = { toString: () => (made++, '"when" BETWEEN 1 AND 2') };
+		const clause = { predicate: node, value: null } as unknown as Clause;
+		expect(predicateSql(clause)).toBe('"when" BETWEEN 1 AND 2');
+		expect(predicateSql(clause)).toBe('"when" BETWEEN 1 AND 2');
+		expect(made).toBe(1);
+	});
+
+	it('takes a string and a boolean as they are', () => {
+		expect(predicateSql({ predicate: "a = 'x'", value: null })).toBe("a = 'x'");
+		expect(predicateSql({ predicate: true, value: null })).toBe('true');
 	});
 });
