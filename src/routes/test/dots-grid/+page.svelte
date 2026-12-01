@@ -2,6 +2,7 @@
 	/**
 	 * Dots, in the shapes a dots mark draws: raw rows and aggregates, a colour
 	 * by category and by measure, a radius by a column, a band axis, facets,
+	 * a filter of the mark's own,
 	 * and the ways a selection reaches them. The capture net under changes to
 	 * how dots are written and drawn that should not change what is drawn.
 	 *
@@ -16,7 +17,7 @@
 	 * 20 000 rows: every row is a dot, and a readback of nine cases five
 	 * times over should take a minute, not ten.
 	 */
-	import { count, avg, column, isBetween } from '@uwdata/mosaic-sql';
+	import { count, avg, column, gt, isBetween } from '@uwdata/mosaic-sql';
 	import { initFjader } from '$lib';
 	import { onDestroy, onMount } from 'svelte';
 	import { page } from '$app/state';
@@ -33,6 +34,7 @@
 	import { Toggle, IntervalX } from '$lib/interactors';
 	import { Grid } from '$lib/components/guides';
 	import { bin } from '$lib/sql/bin';
+	import { filter } from '$lib/transforms';
 	import { captureCases, saveCaptures } from '../capture-net.js';
 	import { attachQueryLog } from '$lib/query-engine/debug/query-log';
 
@@ -40,6 +42,9 @@
 	const CAPTURE = page.url.searchParams.get('capture') === '1';
 	// Before any chart mounts: a canvas reads it when it configures its context.
 	if (CAPTURE) gpuCoordinator.readbackEnabled = true;
+
+	/** Case 10's own filter: one array, so the mark is not rebuilt by a new one. */
+	const OVER_600 = [filter(gt(column('distance'), 600))];
 
 	let isLoaded = $state(false);
 	let loadError = $state(null);
@@ -485,6 +490,33 @@
 						<AxisBottom />
 						<Grid />
 						<DotsMark table="dg" x="carrier" y="delay" r={2} opacity={0.2} selection="dg" />
+					</ChartContainer>
+				</div>
+			</div>
+
+			<div class="case">
+				<h3>10. Raw rows, the mark's own filter</h3>
+				<p class="desc">
+					Case 2 with the flights over 600 miles only: nothing below 600 on the distance axis.
+					Filtered as case 1 on top of that.
+				</p>
+				<div class="panel">
+					<ChartContainer xLabel="delay" yLabel="distance">
+						<Frame />
+						<AxisLeft />
+						<AxisBottom />
+						<Grid />
+						<DotsMark
+							table="dg"
+							x="delay"
+							y="distance"
+							fill="carrier"
+							r={2}
+							opacity={0.5}
+							selection="dg"
+							transforms={OVER_600}
+							nulls="drop"
+						/>
 					</ChartContainer>
 				</div>
 			</div>

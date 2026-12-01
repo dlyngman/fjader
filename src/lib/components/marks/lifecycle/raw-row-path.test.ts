@@ -13,7 +13,6 @@ const scatter = (over: Partial<RawRowFacts> = {}): RawRowFacts => ({
 	sqlTransforms: false,
 	jsTransforms: false,
 	limited: false,
-	ownFilter: false,
 	filteredBySelection: false,
 	channels: { x: '"bill_length"', y: '"bill_depth" * 2', fill: '"species"' },
 	xScaleType: 'linear',
@@ -48,7 +47,6 @@ describe('rawRowPath', () => {
 		['a point y axis', { yScaleType: 'point' }, /band axis/],
 		['a time axis', { xScaleType: 'time' }, /time axis/],
 		['a utc axis', { yScaleType: 'utc' }, /time axis/],
-		['a filter of its own', { ownFilter: true }, /filter of its own/],
 		['a filtering selection', { filteredBySelection: true }, /selection filters/],
 		[
 			'a subquery in a channel',

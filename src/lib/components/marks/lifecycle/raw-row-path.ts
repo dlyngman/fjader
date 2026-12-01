@@ -16,14 +16,15 @@ export interface RawRowFacts {
 	grouped: boolean;
 	/** It has a window aggregate (`QueryParts.hasWindowAggregates`). */
 	windowed: boolean;
-	/** A SQL transform makes or moves rows: topN, dense, rank (a `sort`), stack. */
+	/**
+	 * A SQL transform makes or moves rows: topN, dense, rank (a `sort`),
+	 * stack. Not a `filter()`, nor `nulls="drop"`: they reach the rows as a mask.
+	 */
 	sqlTransforms: boolean;
 	/** A JS transform needs the rows on the CPU: dodge. */
 	jsTransforms: boolean;
 	/** A `limit`: the rows drawn are not the table's. */
 	limited: boolean;
-	/** The mark's own `filter()` or where clause. */
-	ownFilter: boolean;
 	/** A selection re-queries this mark (it is filtered by one). */
 	filteredBySelection: boolean;
 	/**
@@ -78,8 +79,6 @@ export function rawRowPath(facts: RawRowFacts): RawRowPath {
 	if (isTemporalScale(facts.xScaleType) || isTemporalScale(facts.yScaleType)) {
 		return no('it is on a time axis');
 	}
-	// Both become a mask over resident rows; until then they are a query.
-	if (facts.ownFilter) return no('it has a filter of its own');
 	if (facts.filteredBySelection) return no('a selection filters it');
 	if (facts.table.ok === false) return no(facts.table.why);
 	if (facts.table.rows > facts.maxRows) {

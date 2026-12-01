@@ -75,7 +75,7 @@ import {
 } from '$lib/query-engine/table-columns';
 import type { TableColumn } from '$lib/gpu/TableColumns.svelte';
 import { maxResidentRows, rawRowPath, type RawRowPath } from './raw-row-path';
-import { f32AtLeast, f32AtMost, isMaskable } from '$lib/query-engine/mask-clauses';
+import { f32AtLeast, f32AtMost, isMaskable, predicateSql } from '$lib/query-engine/mask-clauses';
 import type { MaskClauseKey, TableMask } from '$lib/gpu/TableMasks.svelte';
 import type { DimValue } from '$lib/query-engine/categorical-identity';
 import {
@@ -277,8 +277,15 @@ export interface ResidentRows {
 	};
 }
 
+/** The clause id of a mark's own filter in a mask: no selection source is named so. */
+const OWN_ID = '\u0000own';
+
 /** In a mask shape's notes, in place of a second column: the clause is a set. */
 const SET_PART = '\u0001set';
+/** And: the clause is the database's (its words are read: `bits`). */
+const SQL_PART = '\u0001sql';
+/** And: the mark's own filter, a predicate that is part of the mask's key. */
+const OWN_PART = '\u0001own';
 
 /** The clauses of a mask, without their bounds or members (MarkLifecycleV2.#maskShape). */
 interface MaskShape {
@@ -286,9 +293,11 @@ interface MaskShape {
 	readonly signature: readonly string[];
 	/**
 	 * One a mask clause: axis 0 a 1D brush, 1 and 2 a 2D brush's x and y, 3 a
-	 * set of categories, whose `column` is the field's identity key.
+	 * set of categories, whose `column` is the field's identity key, 4 a
+	 * clause the database evaluates, 5 the mark's own filter, whose `column`
+	 * is its SQL.
 	 */
-	readonly parts: { sourceId: string; id: string; column: string; axis: 0 | 1 | 2 | 3 }[];
+	readonly parts: { sourceId: string; id: string; column: string; axis: 0 | 1 | 2 | 3 | 4 | 5 }[];
 	/** `parts` as the mask store's key. */
 	readonly key: MaskClauseKey[];
 }
@@ -508,17 +517,38 @@ export class MarkLifecycleV2 {
 	#walkMode = 0;
 	#walkRoute: MarkRoute = NO_ROUTE;
 	#visitMode = (clause: Clause, sourceId: string): void => {
-		if (this.#walkMode === 2) return;
-		if (!this.#filterGroup.selection.applies(sourceId, clause, this.#walkRoute)) return;
-		this.#walkMode = isMaskable(clause, this.#isNumericColumn, this.#hasCategoryIds) ? 1 : 2;
+		if (this.#walkMode === 1) return;
+		if (this.#filterGroup.selection.applies(sourceId, clause, this.#walkRoute)) this.#walkMode = 1;
 	};
 
-	/** How the mark's selection reaches it now. */
-	#selectionMode: 'none' | 'mask' | 'query' = $derived.by(() => {
+	/**
+	 * How the mark's selection reaches it now: no clause filters it, or the
+	 * ones that do are a mask. Every clause can be: the GPU evaluates an
+	 * interval or a set of categories itself, and the database gives the bits
+	 * of any other (a time brush, a toggle over several fields, an Other
+	 * bucket, a hand-written predicate).
+	 */
+	#selectionMode: 'none' | 'mask' = $derived.by(() => {
 		this.#walkRoute = this.#route;
 		this.#walkMode = 0;
 		this.#filterGroup.selection.forEach(this.#visitMode);
-		return this.#walkMode === 0 ? 'none' : this.#walkMode === 1 ? 'mask' : 'query';
+		return this.#walkMode === 0 ? 'none' : 'mask';
+	});
+
+	/**
+	 * The mark's own rows, as one predicate over its table: its `filter()`
+	 * transforms and `nulls="drop"`, ANDed. null: every row is its own. It is
+	 * a clause of every mask the mark is under, with the SQL in the key: read
+	 * once a table version, kept while selections come and go, and shared by
+	 * marks with the same filter.
+	 */
+	#ownPredicate: string | null = $derived.by(() => {
+		const terms: string[] = [];
+		for (const transform of this.#config.transforms ?? []) {
+			if (transform.type === 'filter') terms.push(`(${String(transform.spec?.condition)})`);
+		}
+		for (const drop of this.#rawNullFilters(this.#config.select)) terms.push(`(${String(drop)})`);
+		return terms.length ? terms.join(' AND ') : null;
 	});
 
 	/**
@@ -529,9 +559,12 @@ export class MarkLifecycleV2 {
 	#maskShape: MaskShape | null = $derived.by(() => {
 		// Eligibility first, as #masked: the effects below read this for every
 		// mark, and one that is not eligible must not walk the clauses.
-		if (this.#rawRowsStatic?.ok !== true || this.#selectionMode !== 'mask') return null;
+		if (this.#rawRowsStatic?.ok !== true) return null;
+		const own = this.#ownPredicate;
+		if (own === null && this.#selectionMode !== 'mask') return null;
 		const scratch = this.#shapeScratch;
 		scratch.length = 0;
+		if (own !== null) scratch.push(OWN_ID, own, OWN_PART);
 		this.#walkRoute = this.#route;
 		this.#filterGroup.selection.forEach(this.#visitShape);
 		const held = this.#maskShapeHeld;
@@ -550,6 +583,10 @@ export class MarkLifecycleV2 {
 			const sourceId = scratch[i];
 			if (scratch[i + 2] === SET_PART) {
 				parts.push({ sourceId, id: sourceId, column: scratch[i + 1], axis: 3 });
+			} else if (scratch[i + 2] === SQL_PART) {
+				parts.push({ sourceId, id: sourceId, column: '', axis: 4 });
+			} else if (scratch[i + 2] === OWN_PART) {
+				parts.push({ sourceId, id: sourceId, column: scratch[i + 1], axis: 5 });
 			} else if (scratch[i + 2] === '') {
 				parts.push({ sourceId, id: sourceId, column: scratch[i + 1], axis: 0 });
 			} else {
@@ -563,10 +600,17 @@ export class MarkLifecycleV2 {
 			key: parts.map((part) =>
 				part.axis === 3
 					? { id: part.id, expr: `id:${part.column}`, kind: 'set' as const }
-					: {
-							id: part.id,
-							expr: tableColumnExpr({ encoding: 'f32', expr: sqlColumn(part.column).toString() })
-						}
+					: part.axis === 4
+						? { id: part.id, expr: `sql:${part.id}`, kind: 'bits' as const }
+						: part.axis === 5
+							? { id: part.id, expr: 'sql:own', kind: 'bits' as const, sql: part.column }
+							: {
+									id: part.id,
+									expr: tableColumnExpr({
+										encoding: 'f32',
+										expr: sqlColumn(part.column).toString()
+									})
+								}
 			)
 		};
 		this.#maskShapeHeld = shape;
@@ -577,6 +621,11 @@ export class MarkLifecycleV2 {
 	#shapeScratch: string[] = [];
 	#visitShape = (clause: Clause, sourceId: string): void => {
 		if (!this.#filterGroup.selection.applies(sourceId, clause, this.#walkRoute)) return;
+		// The database's: its bits are read, whatever the clause is.
+		if (!isMaskable(clause, this.#isNumericColumn, this.#hasCategoryIds)) {
+			this.#shapeScratch.push(sourceId, '', SQL_PART);
+			return;
+		}
 		if (clause.categorical) {
 			this.#shapeScratch.push(sourceId, clause.categorical.key, SET_PART);
 			return;
@@ -602,6 +651,8 @@ export class MarkLifecycleV2 {
 	/** The selections last handed to `#membersFor`, a set clause: by the clause's own Set. */
 	#membersSent = new Map<string, ReadonlySet<unknown>>();
 	#membersFor: TableMask | null = null;
+	/** The clauses whose SQL was last handed to `#membersFor`, a database clause. */
+	#sqlSent = new Map<string, Clause>();
 
 	/** Ask for a frame of the mark's charts: the frame is where a mask is computed. */
 	#invalidateCharts = (): void => {
@@ -613,31 +664,37 @@ export class MarkLifecycleV2 {
 	};
 
 	/**
-	 * Whether the mark is on its columns under a mask: every clause that
-	 * filters it is the GPU's, and the mask's columns could be read.
+	 * Whether the mark is on its columns under a mask: it has a filter of its
+	 * own or a clause filters it, and the mask could be read. When it could
+	 * not (a predicate that does not bind to the table), the mark is a query
+	 * result, as every filtered mark was.
 	 */
 	#masked: boolean = $derived.by(
 		() =>
 			// Eligibility first: a mark that is not eligible never walks the
 			// clauses, so a brush move costs it nothing.
 			this.#rawRowsStatic?.ok === true &&
-			this.#selectionMode === 'mask' &&
+			(this.#ownPredicate !== null || this.#selectionMode === 'mask') &&
 			!!this.#chartContext.gpuCoordinator &&
 			!this.#mask?.error
 	);
 
-	/**
-	 * The mask to draw the resident rows under, or null: no clause filters
-	 * the mark, or its bits are not computed yet (the rows are then drawn as
-	 * they were).
-	 */
-	residentMask: TableMask | null = $derived.by(() => {
-		if (!this.#masked || !this.resident) return null;
+	/** The mask whose bits are on the GPU: the one held, or the one kept from before a change of shape. */
+	#maskDrawn: TableMask | null = $derived.by(() => {
 		const mask = this.#mask;
 		if (mask?.ready) return mask;
 		const parked = this.#parkedMask?.mask;
 		return parked?.ready ? parked : null;
 	});
+
+	/**
+	 * The mask to draw the resident rows under, or null: nothing filters the
+	 * mark, or a clause has just begun to and its bits are not computed yet
+	 * (the rows are then drawn as they were).
+	 */
+	residentMask: TableMask | null = $derived.by(() =>
+		this.#masked && this.resident ? this.#maskDrawn : null
+	);
 
 	/**
 	 * rawRowPath without the selection; null before setup. With `ok`, the
@@ -665,12 +722,13 @@ export class MarkLifecycleV2 {
 			// The author's transforms and a ranking sort. Not the compiler's own
 			// count: every mark is given a dense() that pads a GROUPED result
 			// and leaves a query with no group keys as it is.
+			// A filter() is not one of them: it makes no row and moves none, and
+			// reaches the rows as a mask (#ownPredicate).
 			sqlTransforms:
-				(this.#config.transforms ?? []).some((t) => t.stage === 'sql') || !!this.#rankingSort,
+				(this.#config.transforms ?? []).some((t) => t.stage === 'sql' && t.type !== 'filter') ||
+				!!this.#rankingSort,
 			jsTransforms: this.#transformCompiler.hasJSTransforms(),
 			limited: this.#reactiveConfig.limit != null,
-			// `nulls="drop"` on a categorical channel is a WHERE of the mark's own.
-			ownFilter: (parts.nullDrops?.length ?? 0) > 0,
 			filteredBySelection: false,
 			channels,
 			xScaleType: this.actualXScaleType,
@@ -690,10 +748,8 @@ export class MarkLifecycleV2 {
 		const path = this.#rawRowsStatic;
 		if (!path) return null;
 		if (path.ok === false) return path.why;
-		if (this.#selectionMode === 'none' || this.#masked) return null;
-		return this.#mask?.error
-			? `its selection's column could not be read: ${this.#mask.error}`
-			: 'a selection filters it by a clause only the database evaluates';
+		const error = this.#mask?.error;
+		return error ? `its mask could not be read: ${error}` : null;
 	}
 
 	/**
@@ -738,6 +794,15 @@ export class MarkLifecycleV2 {
 		const handle = this.#handle;
 		if (handle?.arrowTable) return null;
 		if (handle && this.#residentVersion === 0) return null;
+		// Under a mask whose bits are not there yet: a mark with a filter of
+		// its own is never drawn without it, nor one mounted under a selection
+		// (it has shown nothing yet). A clause that has just begun to filter
+		// rows already drawn leaves them as they were for the frame or two.
+		if (!this.#maskDrawn) {
+			// Whether or not its mask can be read: without it, its rows are not its own.
+			if (this.#ownPredicate !== null) return null;
+			if (this.#masked && this.#residentVersion === 0) return null;
+		}
 		return resident;
 	});
 
@@ -1641,6 +1706,8 @@ export class MarkLifecycleV2 {
 				const specOf = new Map<string, TableColumnSpec>();
 				for (let i = 0; i < shape.parts.length; i++) {
 					const part = shape.parts[i];
+					// The database's clauses read no column.
+					if (part.axis >= 4) continue;
 					specOf.set(
 						shape.key[i].expr,
 						part.axis === 3
@@ -1665,7 +1732,9 @@ export class MarkLifecycleV2 {
 					path.rows,
 					(expr) => (signal) =>
 						this.#queryEngine.readTableColumn(table, specOf.get(expr)!, { signal }),
-					invalidate
+					invalidate,
+					// The mark's own filter: read by the store when no mask has it yet.
+					(sql) => (signal) => this.#queryEngine.readTableMask(table, sql, { signal })
 				);
 				this.#mask = mask;
 				return () => {
@@ -1713,7 +1782,29 @@ export class MarkLifecycleV2 {
 			const selection = this.#filterGroup.selection;
 			for (let i = 0; i < shape.parts.length; i++) {
 				const part = shape.parts[i];
+				// Its own filter is read by the store, from the key.
+				if (part.axis === 5) continue;
 				const clause = selection.get(part.sourceId);
+				if (part.axis === 4) {
+					// The database's: its predicate, read as the mask's words. One
+					// read a clause, in the store, whichever mark hands it over
+					// first; the same clause again is nothing.
+					if (!clause || (this.#membersFor === mask && this.#sqlSent.get(part.id) === clause)) {
+						continue;
+					}
+					if (this.#membersFor !== mask) {
+						this.#membersFor = mask;
+						this.#membersSent.clear();
+						this.#sqlSent.clear();
+					}
+					this.#sqlSent.set(part.id, clause);
+					const sql = predicateSql(clause);
+					const table = this.#config.table;
+					masks.setSql(mask, part.id, sql, (signal) =>
+						this.#queryEngine.readTableMask(table, sql, { signal })
+					);
+					continue;
+				}
 				if (part.axis === 3) {
 					// A set: the ids of the selected values, when the toggle changes.
 					const ids = this.#queryEngine.peekIdentity(part.column)?.ids;
@@ -1725,6 +1816,7 @@ export class MarkLifecycleV2 {
 					if (this.#membersFor !== mask) {
 						this.#membersFor = mask;
 						this.#membersSent.clear();
+						this.#sqlSent.clear();
 					}
 					this.#membersSent.set(part.id, values);
 					const members = this.#memberScratch;
@@ -1769,9 +1861,14 @@ export class MarkLifecycleV2 {
 			void response;
 			const eligible = this.#rawRowsStatic?.ok === true;
 			const masked = eligible && this.#masked;
-			const unfiltered = eligible && (this.#selectionMode === 'none' || masked);
+			// On its columns: nothing filters it, or what does is a mask. A mark
+			// whose mask could not be read is neither: a query result.
+			const unfiltered =
+				eligible && (masked || (this.#selectionMode === 'none' && this.#ownPredicate === null));
 			const landed = eligible && this.#residentLanded;
+			const maskDrawn = !masked || this.#maskDrawn !== null;
 			const maskReady = !masked || (this.#mask?.ready ?? false);
+			const ownFilter = this.#ownPredicate !== null;
 
 			untrack(() => {
 				if (unfiltered) {
@@ -1782,6 +1879,9 @@ export class MarkLifecycleV2 {
 					// A result drawn stays until the mask is computed: its rows
 					// are the filtered ones, and the table's unmasked are not.
 					if (handle && !maskReady) return;
+					// Nor is a mark first shown without its mask: one with a filter
+					// of its own, or mounted under a selection (`resident`).
+					if (!maskDrawn && (ownFilter || this.#residentVersion === 0)) return;
 					const columns = this.#residentColumns;
 					if (handle || this.#residentShownFor !== columns) {
 						if (handle) {
