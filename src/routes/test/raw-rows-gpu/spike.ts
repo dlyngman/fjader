@@ -3,7 +3,7 @@
  * generated) once; a brush is a compute pass that writes one bit per row; a
  * pan or zoom moves a uniform. Nothing per row runs in JavaScript and nothing
  * is uploaded per frame. It answers one question with numbers: at 1M and 10M
- * rows, what does a frame cost in each of three ways of drawing them?
+ * rows, what does a frame cost in each of four ways of drawing them?
  *
  * - `full`: every row an instanced, blended quad, as `Dots` draws today. The
  *   vertex shader reads the row's mask bit and dims an unselected row.
@@ -12,12 +12,21 @@
  * - `rep`: a compute pass keeps one row per grid cell, the one with the
  *   highest index (an atomic max, so the same row wins on every frame: no
  *   reordering between frames, no compaction); one dot is drawn per cell.
+ * - `cull`: every row's own dot, but only the rows that can show. A compute
+ *   pass keeps each cell's `k` highest rows (the last `k` drawn there; the
+ *   selected and the unselected apart), a second marks them in a bit a row,
+ *   a prefix sum over those bits writes their indices in ascending order, and
+ *   the draw is `full`'s, of those rows only (indirect). So what is drawn is
+ *   exact rows in exact order; what is left out is rows under `k` others in
+ *   their own cell. (A mode that drew a cell's rows as ONE pre-blended dot was
+ *   tried first and dropped: where categories mix its colours were wrong, and
+ *   two binnings of one state differed.)
  *
  * Its own device and its own frame loop, on purpose: it measures the
  * technique, not the library. Default WebGPU limits only.
  */
 
-export type Mode = 'full' | 'density' | 'rep';
+export type Mode = 'full' | 'density' | 'rep' | 'cull';
 
 export interface SpikeOptions {
 	rows: number;
@@ -28,6 +37,14 @@ export interface SpikeOptions {
 	radius: number;
 	alpha: number;
 	msaa: 1 | 4;
+	/** A row's colour: one for all, by its category (12), or by a value (a ramp). */
+	color: 'one' | 'cat' | 'value';
+	/** Unselected rows dimmed (grey, a third of the opacity) or not drawn. */
+	select: 'dim' | 'filter';
+	/** Six clusters of different widths, or uniform over the square. */
+	data: 'clustered' | 'uniform';
+	/** cull: the rows kept a cell, highest first. */
+	k: number;
 }
 
 /** What a frame of the session does. */
@@ -61,6 +78,10 @@ struct U {
 	cell: u32,
 	radius: f32,
 	alpha: f32,
+	colorMode: u32,
+	filterOn: u32,
+	uniformData: u32,
+	_pad: u32,
 }
 @group(0) @binding(0) var<uniform> u: U;
 
@@ -107,6 +128,10 @@ fn generate(@builtin(global_invocation_id) id: vec3u) {
 	ys[i] = clamp(centre.y + width * (0.6 * g.x + 0.8 * g.y), 0.0, 1.0);
 	cs[i] = unit(h3);
 	cats[i] = h4 % ${CATEGORIES}u;
+	if (u.uniformData != 0u) {
+		xs[i] = unit(h1);
+		ys[i] = unit(h2);
+	}
 }
 `;
 
@@ -186,25 +211,57 @@ fn pick(@builtin(global_invocation_id) id: vec3u) {
 }
 `;
 
-const DOT = /* wgsl */ `
+/** A row's colour and whether it is selected. Needs cs, cats and mask bound. */
+const COLOUR = /* wgsl */ `
+const PALETTE = array<vec3f, 12>(
+	vec3f(0.31, 0.47, 0.65), vec3f(0.95, 0.56, 0.17), vec3f(0.88, 0.34, 0.35),
+	vec3f(0.46, 0.72, 0.70), vec3f(0.35, 0.63, 0.31), vec3f(0.93, 0.79, 0.28),
+	vec3f(0.69, 0.48, 0.63), vec3f(1.00, 0.62, 0.66), vec3f(0.61, 0.46, 0.38),
+	vec3f(0.73, 0.69, 0.67), vec3f(0.20, 0.20, 0.20), vec3f(0.60, 0.80, 0.20)
+);
+
+fn colourOf(i: u32) -> vec3f {
+	if (u.colorMode == 1u) { return PALETTE[cats[i] % 12u]; }
+	if (u.colorMode == 2u) {
+		let t = clamp(cs[i], 0.0, 1.0);
+		let low = mix(vec3f(0.27, 0.0, 0.33), vec3f(0.13, 0.57, 0.55), min(t * 2.0, 1.0));
+		return mix(low, vec3f(0.99, 0.91, 0.14), max(t * 2.0 - 1.0, 0.0));
+	}
+	return vec3f(0.27, 0.51, 0.71);
+}
+
+fn selectedRow(i: u32) -> bool {
+	return ((mask[i >> 5u] >> (i & 31u)) & 1u) != 0u;
+}
+`;
+
+/** A dot's quad and its fragment, from a position in [0, 1], a colour and an opacity. */
+const DOT_BASE = /* wgsl */ `
 struct V {
 	@builtin(position) position: vec4f,
 	@location(0) corner: vec2f,
-	@location(1) @interpolate(flat) selected: u32,
+	@location(1) colour: vec3f,
+	@location(2) @interpolate(flat) alpha: f32,
 }
 
 const CORNERS = array<vec2f, 6>(
 	vec2f(-1, -1), vec2f(1, -1), vec2f(-1, 1), vec2f(-1, 1), vec2f(1, -1), vec2f(1, 1)
 );
 
-fn dotAt(row: u32, vertex: u32) -> V {
+fn dotQuad(p: vec2f, vertex: u32, colour: vec3f, alpha: f32) -> V {
 	var out: V;
 	let corner = CORNERS[vertex];
-	let p = toUnit(xs[row], ys[row]);
 	let clip = vec2f(p.x * 2.0 - 1.0, p.y * 2.0 - 1.0);
 	out.position = vec4f(clip + corner * u.radius * 2.0 / u.res, 0.0, 1.0);
 	out.corner = corner;
-	out.selected = (mask[row >> 5u] >> (row & 31u)) & 1u;
+	out.colour = colour;
+	out.alpha = alpha;
+	return out;
+}
+
+fn hidden() -> V {
+	var out: V;
+	out.position = vec4f(2.0, 2.0, 0.0, 1.0);
 	return out;
 }
 
@@ -212,20 +269,35 @@ fn dotAt(row: u32, vertex: u32) -> V {
 fn fs(in: V) -> @location(0) vec4f {
 	let d = length(in.corner);
 	if (d > 1.0) { discard; }
-	let edge = 1.0 - smoothstep(0.8, 1.0, d);
-	if (in.selected != 0u) {
-		return vec4f(0.27, 0.51, 0.71, u.alpha * edge);
-	}
-	return vec4f(0.6, 0.6, 0.6, u.alpha * 0.35 * edge);
+	return vec4f(in.colour, in.alpha * (1.0 - smoothstep(0.8, 1.0, d)));
 }
+`;
+
+/** A row's dot. Needs xs, ys, cs, cats and mask bound. */
+const DOT_ROW = /* wgsl */ `
+fn dotAt(row: u32, vertex: u32) -> V {
+	let selected = selectedRow(row);
+	if (!selected && u.filterOn != 0u) { return hidden(); }
+	let p = toUnit(xs[row], ys[row]);
+	if (selected) { return dotQuad(p, vertex, colourOf(row), u.alpha); }
+	return dotQuad(p, vertex, vec3f(0.6), u.alpha * 0.35);
+}
+`;
+
+const ROW_COLUMNS = /* wgsl */ `
+@group(0) @binding(1) var<storage, read> xs: array<f32>;
+@group(0) @binding(2) var<storage, read> ys: array<f32>;
+@group(0) @binding(3) var<storage, read> cs: array<f32>;
+@group(0) @binding(4) var<storage, read> cats: array<u32>;
+@group(0) @binding(5) var<storage, read> mask: array<u32>;
 `;
 
 const DRAW_FULL = /* wgsl */ `
 ${UNIFORMS}
-@group(0) @binding(1) var<storage, read> xs: array<f32>;
-@group(0) @binding(2) var<storage, read> ys: array<f32>;
-@group(0) @binding(5) var<storage, read> mask: array<u32>;
-${DOT}
+${ROW_COLUMNS}
+${COLOUR}
+${DOT_BASE}
+${DOT_ROW}
 @vertex
 fn vs(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32) -> V {
 	return dotAt(instance, vertex);
@@ -234,20 +306,174 @@ fn vs(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32
 
 const DRAW_REP = /* wgsl */ `
 ${UNIFORMS}
-@group(0) @binding(1) var<storage, read> xs: array<f32>;
-@group(0) @binding(2) var<storage, read> ys: array<f32>;
-@group(0) @binding(5) var<storage, read> mask: array<u32>;
+${ROW_COLUMNS}
 @group(0) @binding(6) var<storage, read> grid: array<u32>;
-${DOT}
+${COLOUR}
+${DOT_BASE}
+${DOT_ROW}
 @vertex
 fn vs(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32) -> V {
 	let picked = grid[instance];
-	if (picked == 0u) {
-		var out: V;
-		out.position = vec4f(2.0, 2.0, 0.0, 1.0);
-		return out;
-	}
+	if (picked == 0u) { return hidden(); }
 	return dotAt(picked - 1u, vertex);
+}
+`;
+
+/**
+ * cull, for `k` rows a cell. Five entry points, dispatched in this order in
+ * one pass: keep each cell's k highest rows, mark them in a bit a row, count
+ * a workgroup's bits, scan the workgroups' counts, write the rows.
+ */
+function cullShader(k: number): string {
+	return /* wgsl */ `
+${UNIFORMS}
+${ROW_COLUMNS}
+@group(0) @binding(6) var<storage, read_write> grid: array<atomic<u32>>;
+@group(0) @binding(9) var<storage, read_write> keep: array<atomic<u32>>;
+@group(0) @binding(10) var<storage, read_write> blockSums: array<u32>;
+@group(0) @binding(11) var<storage, read_write> kept: array<u32>;
+@group(0) @binding(12) var<storage, read_write> args: array<u32>;
+${COLOUR}
+
+const K = ${k}u;
+const SCAN = 256u;
+
+fn words() -> u32 { return (u.n + 31u) / 32u; }
+
+// A row into its cell's k highest, a cascade of atomic maxima: what a slot
+// gives up moves to the next, what the last gives up is gone. Slots only
+// grow, so a row not above the last never enters: with the rows taken in
+// REVERSE, a cell's highest arrive (about) first and the rest skip it.
+// Rows whose dot reaches into the canvas from outside are kept in the
+// border's cells.
+@compute @workgroup_size(${WORKGROUP})
+fn keepTop(@builtin(global_invocation_id) id: vec3u) {
+	if (id.x >= u.n) { return; }
+	let i = u.n - 1u - id.x;
+	let selected = selectedRow(i);
+	if (!selected && u.filterOn != 0u) { return; }
+	let p = toUnit(xs[i], ys[i]);
+	let margin = vec2f(u.radius) / u.res;
+	if (p.x < -margin.x || p.y < -margin.y || p.x >= 1.0 + margin.x || p.y >= 1.0 + margin.y) {
+		return;
+	}
+	let size = vec2f(f32(u.gridW), f32(u.gridH));
+	let g = vec2u(clamp(p * size, vec2f(0.0), size - 1.0));
+	let half = select(1u, 0u, selected);
+	let base = (half * u.gridW * u.gridH + g.y * u.gridW + g.x) * K;
+	var v = i + 1u;
+	if (v > atomicLoad(&grid[base + K - 1u])) {
+		for (var j = 0u; j < K; j++) {
+			v = min(atomicMax(&grid[base + j], v), v);
+			if (v == 0u) { break; }
+		}
+	}
+}
+
+// A cell's kept rows into the bit a row, and the cell cleared.
+@compute @workgroup_size(${WORKGROUP})
+fn markKept(@builtin(global_invocation_id) id: vec3u) {
+	if (id.x >= 2u * u.gridW * u.gridH) { return; }
+	let base = id.x * K;
+	for (var j = 0u; j < K; j++) {
+		let v = atomicLoad(&grid[base + j]);
+		if (v == 0u) { break; }
+		atomicStore(&grid[base + j], 0u);
+		let row = v - 1u;
+		atomicOr(&keep[row >> 5u], 1u << (row & 31u));
+	}
+}
+
+var<workgroup> scratch: array<u32, SCAN>;
+
+// The exclusive prefix sum of a workgroup's values. Called by every
+// invocation of the workgroup: it holds barriers.
+fn scanWorkgroup(lane: u32, value: u32) -> u32 {
+	scratch[lane] = value;
+	workgroupBarrier();
+	for (var off = 1u; off < SCAN; off = off << 1u) {
+		var before = 0u;
+		if (lane >= off) { before = scratch[lane - off]; }
+		workgroupBarrier();
+		scratch[lane] = scratch[lane] + before;
+		workgroupBarrier();
+	}
+	return scratch[lane] - value;
+}
+
+// How many rows each workgroup's words keep.
+@compute @workgroup_size(SCAN)
+fn countWords(
+	@builtin(global_invocation_id) id: vec3u,
+	@builtin(local_invocation_id) local: vec3u,
+	@builtin(workgroup_id) group: vec3u
+) {
+	var bits = 0u;
+	if (id.x < words()) { bits = countOneBits(atomicLoad(&keep[id.x])); }
+	let before = scanWorkgroup(local.x, bits);
+	if (local.x == SCAN - 1u) { blockSums[group.x] = before + bits; }
+}
+
+// The workgroups' counts into their offsets, by one workgroup; and the draw's
+// instance count.
+@compute @workgroup_size(SCAN)
+fn scanBlocks(@builtin(local_invocation_id) local: vec3u) {
+	let blocks = (words() + SCAN - 1u) / SCAN;
+	let per = (blocks + SCAN - 1u) / SCAN;
+	let first = local.x * per;
+	let last = min(first + per, blocks);
+	var sum = 0u;
+	for (var b = first; b < last; b++) { sum += blockSums[b]; }
+	let before = scanWorkgroup(local.x, sum);
+	var run = before;
+	for (var b = first; b < last; b++) {
+		let here = blockSums[b];
+		blockSums[b] = run;
+		run += here;
+	}
+	if (local.x == SCAN - 1u) {
+		args[0] = 6u;
+		args[1] = before + sum;
+		args[2] = 0u;
+		args[3] = 0u;
+	}
+}
+
+// Each kept row's index, in ascending order; the bits cleared for the next.
+@compute @workgroup_size(SCAN)
+fn writeRows(
+	@builtin(global_invocation_id) id: vec3u,
+	@builtin(local_invocation_id) local: vec3u,
+	@builtin(workgroup_id) group: vec3u
+) {
+	var bits = 0u;
+	if (id.x < words()) { bits = atomicLoad(&keep[id.x]); }
+	let before = scanWorkgroup(local.x, countOneBits(bits));
+	if (bits == 0u) { return; }
+	var at = blockSums[group.x] + before;
+	var rest = bits;
+	loop {
+		if (rest == 0u) { break; }
+		if (at < arrayLength(&kept)) { kept[at] = id.x * 32u + firstTrailingBit(rest); }
+		at++;
+		rest = rest & (rest - 1u);
+	}
+	atomicStore(&keep[id.x], 0u);
+}
+`;
+}
+
+/** cull's draw: full's, of the kept rows. */
+const DRAW_CULL = /* wgsl */ `
+${UNIFORMS}
+${ROW_COLUMNS}
+@group(0) @binding(11) var<storage, read> kept: array<u32>;
+${COLOUR}
+${DOT_BASE}
+${DOT_ROW}
+@vertex
+fn vs(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32) -> V {
+	return dotAt(kept[instance], vertex);
 }
 `;
 
@@ -278,7 +504,16 @@ fn fs(@builtin(position) at: vec4f) -> @location(0) vec4f {
 `;
 
 /** The shaders, by name: for validating them outside a browser. */
-export const SHADERS = { GENERATE, MASK, BIN, DRAW_FULL, DRAW_REP, DRAW_DENSITY };
+export const SHADERS = {
+	GENERATE,
+	MASK,
+	BIN,
+	DRAW_FULL,
+	DRAW_REP,
+	DRAW_DENSITY,
+	CULL: cullShader(3),
+	DRAW_CULL
+};
 
 export interface PhaseSummary {
 	phase: string;
@@ -312,7 +547,8 @@ export class Spike {
 
 	readonly #context: GPUCanvasContext;
 	readonly #canvas: HTMLCanvasElement;
-	readonly #uniformData = new ArrayBuffer(80);
+	readonly #format: GPUTextureFormat;
+	readonly #uniformData = new ArrayBuffer(96);
 	readonly #f32 = new Float32Array(this.#uniformData);
 	readonly #u32 = new Uint32Array(this.#uniformData);
 	readonly #uniforms: GPUBuffer;
@@ -323,6 +559,15 @@ export class Spike {
 	readonly #binGroup: GPUBindGroup | null = null;
 	readonly #drawPipeline: GPURenderPipeline;
 	readonly #drawGroup: GPUBindGroup;
+	// cull: the kept rows, the draw's arguments, and its dispatches, in
+	// order, with how many workgroups each.
+	readonly #records: GPUBuffer | null = null;
+	readonly #args: GPUBuffer | null = null;
+	readonly #cullSteps: { pipeline: GPUComputePipeline; group: GPUBindGroup; workgroups: number }[] =
+		[];
+	// A frame drawn off screen and read back (snapshot), made when first asked for.
+	#offscreen: GPUTexture | null = null;
+	#readback: GPUBuffer | null = null;
 	readonly #msaa: GPUTextureView | null;
 	readonly #colorAttachment: GPURenderPassColorAttachment;
 	readonly #renderPass: GPURenderPassDescriptor;
@@ -370,8 +615,15 @@ export class Spike {
 		this.timed = timed;
 		this.#canvas = canvas;
 		const { rows, mode, cell, msaa } = options;
+		// A pass over rows is one workgroup of 256 a 256 rows, in one dimension.
+		if (rows > 65535 * WORKGROUP) {
+			throw new Error(
+				`At most ${65535 * WORKGROUP} rows: a dispatch has 65 535 workgroups a dimension.`
+			);
+		}
 
 		const format = navigator.gpu.getPreferredCanvasFormat();
+		this.#format = format;
 		this.#context = canvas.getContext('webgpu')!;
 		this.#context.configure({ device, format, alphaMode: 'opaque' });
 
@@ -393,7 +645,22 @@ export class Spike {
 		this.gridW = Math.ceil(canvas.width / cell);
 		this.gridH = Math.ceil(canvas.height / cell);
 		const cells = this.gridW * this.gridH;
-		const gridBytes = mode === 'density' ? cells * 8 : mode === 'rep' ? cells * 4 : 0;
+		const gridBytes =
+			mode === 'density'
+				? cells * 8
+				: mode === 'rep'
+					? cells * 4
+					: mode === 'cull'
+						? cells * 2 * options.k * 4
+						: 0;
+		const recordBytes = mode === 'cull' ? Math.min(rows, cells * 2 * options.k) * 4 : 0;
+		const limit = device.limits.maxStorageBufferBindingSize;
+		if (gridBytes > limit || recordBytes > limit) {
+			throw new Error(
+				`The grid (${(gridBytes / 1e6).toFixed(0)} MB) is past this device's storage binding ` +
+					`limit (${(limit / 1e6).toFixed(0)} MB): use a larger ?cell.`
+			);
+		}
 		this.#grid = gridBytes
 			? device.createBuffer({
 					label: 'grid',
@@ -418,7 +685,8 @@ export class Spike {
 			columns: rows * 16,
 			mask: words * 4,
 			grid: gridBytes,
-			msaa: msaaTexture ? canvas.width * canvas.height * 4 * 4 : 0
+			msaa: msaaTexture ? canvas.width * canvas.height * 4 * 4 : 0,
+			records: recordBytes
 		};
 
 		const { x, y, c, cat, mask } = this.#columns;
@@ -437,7 +705,8 @@ export class Spike {
 			entries: [uniformEntry, entry(1, x), entry(2, y), entry(3, c), entry(4, cat), entry(5, mask)]
 		});
 
-		if (this.#grid) {
+		const rowEntries = [uniformEntry, entry(1, x), entry(2, y), entry(3, c), entry(4, cat)];
+		if (mode === 'density' || mode === 'rep') {
 			const density = mode === 'density';
 			this.#binPipeline = device.createComputePipeline({
 				layout: 'auto',
@@ -447,7 +716,7 @@ export class Spike {
 				}
 			});
 			// `pick` reads no mask: an auto layout has only what the entry point uses.
-			const entries = [uniformEntry, entry(1, x), entry(2, y), entry(6, this.#grid)];
+			const entries = [uniformEntry, entry(1, x), entry(2, y), entry(6, this.#grid!)];
 			if (density) entries.push(entry(5, mask));
 			this.#binGroup = device.createBindGroup({
 				layout: this.#binPipeline.getBindGroupLayout(0),
@@ -455,36 +724,99 @@ export class Spike {
 			});
 		}
 
-		const code = mode === 'full' ? DRAW_FULL : mode === 'rep' ? DRAW_REP : DRAW_DENSITY;
-		const module = device.createShaderModule({ code });
-		this.#drawPipeline = device.createRenderPipeline({
-			layout: 'auto',
-			vertex: { module, entryPoint: 'vs' },
-			fragment: {
-				module,
-				entryPoint: 'fs',
-				targets: [
-					{
-						format,
-						blend: {
-							color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha' },
-							alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' }
+		if (mode === 'cull') {
+			this.#records = device.createBuffer({
+				label: 'kept rows',
+				size: Math.max(4, recordBytes),
+				usage: GPUBufferUsage.STORAGE
+			});
+			this.#args = device.createBuffer({
+				label: 'args',
+				size: 16,
+				usage: GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT
+			});
+			const keep = device.createBuffer({
+				label: 'kept bits',
+				size: words * 4,
+				usage: GPUBufferUsage.STORAGE
+			});
+			const blocks = Math.ceil(words / 256);
+			const blockSums = device.createBuffer({
+				label: 'block sums',
+				size: Math.max(4, blocks * 4),
+				usage: GPUBufferUsage.STORAGE
+			});
+			const module = device.createShaderModule({ code: cullShader(options.k) });
+			const step = (entryPoint: string, entries: GPUBindGroupEntry[], workgroups: number) => {
+				const pipeline = device.createComputePipeline({
+					layout: 'auto',
+					compute: { module, entryPoint }
+				});
+				this.#cullSteps.push({
+					pipeline,
+					group: device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries }),
+					workgroups
+				});
+			};
+			step(
+				'keepTop',
+				[uniformEntry, entry(1, x), entry(2, y), entry(5, mask), entry(6, this.#grid!)],
+				Math.ceil(rows / WORKGROUP)
+			);
+			step(
+				'markKept',
+				[uniformEntry, entry(6, this.#grid!), entry(9, keep)],
+				Math.ceil((2 * cells) / WORKGROUP)
+			);
+			step('countWords', [uniformEntry, entry(9, keep), entry(10, blockSums)], blocks);
+			step('scanBlocks', [uniformEntry, entry(10, blockSums), entry(12, this.#args)], 1);
+			step(
+				'writeRows',
+				[uniformEntry, entry(9, keep), entry(10, blockSums), entry(11, this.#records)],
+				blocks
+			);
+			this.bytes.keep = words * 4;
+		}
+
+		const renderPipeline = (module: GPUShaderModule, entryPoint: string) =>
+			device.createRenderPipeline({
+				layout: 'auto',
+				vertex: { module, entryPoint },
+				fragment: {
+					module,
+					entryPoint: 'fs',
+					targets: [
+						{
+							format,
+							blend: {
+								color: { srcFactor: 'src-alpha', dstFactor: 'one-minus-src-alpha' },
+								alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' }
+							}
 						}
-					}
-				]
-			},
-			primitive: { topology: 'triangle-list' },
-			multisample: { count: samples }
-		});
-		const drawEntries =
-			mode === 'density'
-				? [uniformEntry, entry(6, this.#grid!)]
-				: [uniformEntry, entry(1, x), entry(2, y), entry(5, mask)];
-		if (mode === 'rep') drawEntries.push(entry(6, this.#grid!));
-		this.#drawGroup = device.createBindGroup({
-			layout: this.#drawPipeline.getBindGroupLayout(0),
-			entries: drawEntries
-		});
+					]
+				},
+				primitive: { topology: 'triangle-list' },
+				multisample: { count: samples }
+			});
+		if (mode === 'cull') {
+			this.#drawPipeline = renderPipeline(device.createShaderModule({ code: DRAW_CULL }), 'vs');
+			this.#drawGroup = device.createBindGroup({
+				layout: this.#drawPipeline.getBindGroupLayout(0),
+				entries: [...rowEntries, entry(5, mask), entry(11, this.#records!)]
+			});
+		} else {
+			const code = mode === 'full' ? DRAW_FULL : mode === 'rep' ? DRAW_REP : DRAW_DENSITY;
+			this.#drawPipeline = renderPipeline(device.createShaderModule({ code }), 'vs');
+			const drawEntries =
+				mode === 'density'
+					? [uniformEntry, entry(6, this.#grid!)]
+					: [...rowEntries, entry(5, mask)];
+			if (mode === 'rep') drawEntries.push(entry(6, this.#grid!));
+			this.#drawGroup = device.createBindGroup({
+				layout: this.#drawPipeline.getBindGroupLayout(0),
+				entries: drawEntries
+			});
+		}
 
 		// The canvas's view is the one object a frame must make: set per frame.
 		this.#colorAttachment = {
@@ -568,6 +900,10 @@ export class Spike {
 		u[17] = this.options.cell;
 		f[18] = this.options.radius;
 		f[19] = this.options.alpha;
+		u[20] = ['one', 'cat', 'value'].indexOf(this.options.color);
+		u[21] = this.options.select === 'filter' ? 1 : 0;
+		u[22] = this.options.data === 'uniform' ? 1 : 0;
+		u[23] = 0;
 		this.device.queue.writeBuffer(this.#uniforms, 0, this.#uniformData);
 	}
 
@@ -578,48 +914,11 @@ export class Spike {
 	 */
 	frame(ts: number, phase: string, state: FrameState): void {
 		const t0 = performance.now();
-		const { device, options } = this;
-		const { rows, mode } = options;
+		const { device } = this;
 		this.#writeUniforms(state);
-
-		const maskKey = `${state.brush}|${state.rect}|${state.categories}`;
-		const maskDirty = maskKey !== this.#lastMaskKey;
-		this.#lastMaskKey = maskKey;
-		const binKey = mode === 'density' ? `${state.view}|${maskKey}` : `${state.view}`;
-		const binDirty = this.#grid !== null && binKey !== this.#lastBinKey;
-		this.#lastBinKey = binKey;
-
 		const encoder = device.createCommandEncoder();
-		if (maskDirty) {
-			const pass = encoder.beginComputePass(this.#maskPass);
-			pass.setPipeline(this.#maskPipeline);
-			pass.setBindGroup(0, this.#maskGroup);
-			pass.dispatchWorkgroups(Math.ceil(Math.ceil(rows / 32) / WORKGROUP));
-			pass.end();
-		}
-		if (binDirty) {
-			encoder.clearBuffer(this.#grid!);
-			const pass = encoder.beginComputePass(this.#binPass);
-			pass.setPipeline(this.#binPipeline!);
-			pass.setBindGroup(0, this.#binGroup!);
-			pass.dispatchWorkgroups(Math.ceil(rows / WORKGROUP));
-			pass.end();
-		}
-
 		const view = this.#context.getCurrentTexture().createView();
-		if (this.#msaa) {
-			this.#colorAttachment.view = this.#msaa;
-			this.#colorAttachment.resolveTarget = view;
-		} else {
-			this.#colorAttachment.view = view;
-		}
-		const pass = encoder.beginRenderPass(this.#renderPass);
-		pass.setPipeline(this.#drawPipeline);
-		pass.setBindGroup(0, this.#drawGroup);
-		if (mode === 'full') pass.draw(6, rows);
-		else if (mode === 'rep') pass.draw(6, this.gridW * this.gridH);
-		else pass.draw(3);
-		pass.end();
+		const { maskRan, binRan } = this.#encodeFrame(encoder, state, view, false);
 
 		const i = this.#frames < MAX_FRAMES ? this.#frames++ : -1;
 		let slot = -1;
@@ -645,8 +944,121 @@ export class Spike {
 			this.#ts[i] = ts;
 			this.#phase[i] = p;
 			this.#encode[i] = performance.now() - t0;
-			if (slot >= 0) this.#read(slot, i, maskDirty, binDirty);
+			if (slot >= 0) this.#read(slot, i, maskRan, binRan);
 		}
+	}
+
+	/**
+	 * The mask when the selection changed, the grid when the view or (density,
+	 * cull) the selection changed, then the draw into `target`. `force` bins
+	 * again whatever changed: two culled frames of one state, to see whether
+	 * they are the same.
+	 */
+	#encodeFrame(
+		encoder: GPUCommandEncoder,
+		state: FrameState,
+		target: GPUTextureView,
+		force: boolean
+	): { maskRan: boolean; binRan: boolean } {
+		const { rows, mode } = this.options;
+		const maskKey = `${state.brush}|${state.rect}|${state.categories}`;
+		const maskDirty = maskKey !== this.#lastMaskKey;
+		this.#lastMaskKey = maskKey;
+		const binKey =
+			mode === 'density' || mode === 'cull' ? `${state.view}|${maskKey}` : `${state.view}`;
+		const binDirty = this.#grid !== null && (force || binKey !== this.#lastBinKey);
+		this.#lastBinKey = binKey;
+
+		if (maskDirty) {
+			const pass = encoder.beginComputePass(this.#maskPass);
+			pass.setPipeline(this.#maskPipeline);
+			pass.setBindGroup(0, this.#maskGroup);
+			pass.dispatchWorkgroups(Math.ceil(Math.ceil(rows / 32) / WORKGROUP));
+			pass.end();
+		}
+		if (binDirty && mode === 'cull') {
+			// The cells and the bits were cleared as they were read last time.
+			const pass = encoder.beginComputePass(this.#binPass);
+			for (const step of this.#cullSteps) {
+				pass.setPipeline(step.pipeline);
+				pass.setBindGroup(0, step.group);
+				pass.dispatchWorkgroups(step.workgroups);
+			}
+			pass.end();
+		} else if (binDirty) {
+			encoder.clearBuffer(this.#grid!);
+			const pass = encoder.beginComputePass(this.#binPass);
+			pass.setPipeline(this.#binPipeline!);
+			pass.setBindGroup(0, this.#binGroup!);
+			pass.dispatchWorkgroups(Math.ceil(rows / WORKGROUP));
+			pass.end();
+		}
+
+		if (this.#msaa) {
+			this.#colorAttachment.view = this.#msaa;
+			this.#colorAttachment.resolveTarget = target;
+		} else {
+			this.#colorAttachment.view = target;
+		}
+		const pass = encoder.beginRenderPass(this.#renderPass);
+		if (mode === 'cull') {
+			pass.setPipeline(this.#drawPipeline);
+			pass.setBindGroup(0, this.#drawGroup);
+			pass.drawIndirect(this.#args!, 0);
+		} else {
+			pass.setPipeline(this.#drawPipeline);
+			pass.setBindGroup(0, this.#drawGroup);
+			if (mode === 'full') pass.draw(6, rows);
+			else if (mode === 'rep') pass.draw(6, this.gridW * this.gridH);
+			else pass.draw(3);
+		}
+		pass.end();
+		return { maskRan: maskDirty, binRan: binDirty };
+	}
+
+	/**
+	 * One frame of `state` drawn off screen and read back: the canvas's bytes,
+	 * row after row (in the canvas's format, BGRA on most). For comparing two
+	 * ways of drawing, pixel for pixel. Not recorded as a frame.
+	 */
+	async snapshot(state: FrameState, force = false): Promise<Uint8Array> {
+		const { device } = this;
+		const w = this.#canvas.width;
+		const h = this.#canvas.height;
+		const bytesPerRow = Math.ceil((w * 4) / 256) * 256;
+		this.#offscreen ??= device.createTexture({
+			label: 'snapshot',
+			size: [w, h],
+			format: this.#format,
+			usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC
+		});
+		this.#readback ??= device.createBuffer({
+			label: 'snapshot readback',
+			size: bytesPerRow * h,
+			usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ
+		});
+		this.#writeUniforms(state);
+		const encoder = device.createCommandEncoder();
+		this.#encodeFrame(encoder, state, this.#offscreen.createView(), force);
+		encoder.copyTextureToBuffer(
+			{ texture: this.#offscreen },
+			{ buffer: this.#readback, bytesPerRow },
+			[w, h]
+		);
+		device.queue.submit([encoder.finish()]);
+		await this.#readback.mapAsync(GPUMapMode.READ);
+		const mapped = new Uint8Array(this.#readback.getMappedRange());
+		const out = new Uint8Array(w * h * 4);
+		for (let row = 0; row < h; row++) {
+			out.set(mapped.subarray(row * bytesPerRow, row * bytesPerRow + w * 4), row * w * 4);
+		}
+		this.#readback.unmap();
+		return out;
+	}
+
+	/** The canvas's format, to read a snapshot's bytes in the right order. */
+	get format(): GPUTextureFormat {
+		return this.#format;
 	}
 
 	/** A frame's pass times, once its readback maps. A pass that did not run is 0. */
