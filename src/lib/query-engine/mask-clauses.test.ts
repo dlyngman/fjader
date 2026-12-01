@@ -111,6 +111,23 @@ describe('maskIntervals', () => {
 		expect(isMaskable(one, () => false)).toBe(false);
 	});
 
+	it("a set of one field's categories is maskable when its ids can be tested", () => {
+		const set = range({}, { categorical: { key: 'carrier', values: new Set(['AA', 'DL']) } });
+		const asked: [string, unknown[]][] = [];
+		const yes = (key: string, values: ReadonlySet<unknown>) => (
+			asked.push([key, [...values]]),
+			true
+		);
+		expect(isMaskable(set, numeric, yes)).toBe(true);
+		expect(asked).toEqual([['carrier', ['AA', 'DL']]]);
+		// A field of another table, a dim not registered, an Other bucket: the database's.
+		expect(isMaskable(set, numeric, () => false)).toBe(false);
+		// And with nobody to say: the database's.
+		expect(isMaskable(set, numeric)).toBe(false);
+		// It is not an interval, whatever its schema says.
+		expect(maskIntervals('s', set, numeric)).toBeNull();
+	});
+
 	it('is null when a column is not a number in the table', () => {
 		const clause = range({ xColumn: 'x', xValues: [0, 1], yColumn: 'when', yValues: [0, 1] });
 		expect(maskIntervals('s', clause, (c) => c !== 'when')).toBeNull();

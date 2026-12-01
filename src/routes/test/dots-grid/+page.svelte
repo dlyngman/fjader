@@ -211,8 +211,11 @@
 				await click(toggleEl, tr.left + tr.width / 6, tr.bottom + 10);
 				await captureState('toggle', out);
 
-				// Empty plot space clears the toggle.
-				await click(toggleEl, tr.right - 4, tr.top + 4);
+				// The same label again takes the band out of the selection: nothing
+				// is selected. (A click in the plot, as this was, lands on a bar
+				// when the pointer's last hover hit one, and toggles THAT band: the
+				// state kept a clause.)
+				await click(toggleEl, tr.left + tr.width / 6, tr.bottom + 10);
 				await captureState('untoggled', out);
 			});
 			done = saveCaptures('dots-grid', 'captures-dotsgrid.json', out, {

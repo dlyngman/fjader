@@ -57,12 +57,27 @@ const isPair = (values: unknown): values is [number, number] =>
 	Array.isArray(values) && values.length === 2 && isBound(values[0]) && isBound(values[1]);
 
 /**
- * Whether the GPU can evaluate `clause`: `maskIntervals` would not be null.
- * Allocates nothing: asked of every clause on every brush move.
+ * Whether the GPU can evaluate `clause`: an interval (`maskIntervals` would
+ * not be null), or a set of ONE field's categories whose ids the mask can
+ * test. Allocates nothing for an interval: asked of every clause on every
+ * brush move.
+ *
+ * `hasIds(key, values)` says whether a category clause can be a set of ids
+ * over the mark's table: the field has identity there, and every selected
+ * value has an id. Without it, or when it says no (a field of another table,
+ * a dim not registered, a synthetic Other bucket), the clause is the
+ * database's. A toggle over several fields writes no `categorical` and is the
+ * database's too.
  */
-export function isMaskable(clause: Clause, isNumeric: (column: string) => boolean): boolean {
+export function isMaskable(
+	clause: Clause,
+	isNumeric: (column: string) => boolean,
+	hasIds?: (key: string, values: ReadonlySet<unknown>) => boolean
+): boolean {
+	const categorical = clause.categorical;
+	if (categorical) return !!hasIds?.(categorical.key, categorical.values);
 	const schema = clause.schema;
-	if (!schema || schema.kind !== 'range' || clause.categorical) return false;
+	if (!schema || schema.kind !== 'range') return false;
 	if ('xColumn' in schema || 'yColumn' in schema) {
 		return (
 			typeof schema.xColumn === 'string' &&
