@@ -8,9 +8,11 @@
 	 *                columns (a `limit` above the row count refuses it): the
 	 *                same page to compare with.
 	 *   ?fill=1      a colour by a measure (delay): one more column.
-	 *   ?fit=1       every mark fits its y axis to the rows in view
-	 *                (`fitDomain="y"`): zoom or pan x and y follows, with no
-	 *                query result behind the mark.
+	 *   ?fit=1       ONE chart (delay by distance) that fits its y axis to the
+	 *                rows in view (`fitDomain="y"`): zoom or pan x and y
+	 *                follows, with no query result behind the mark. One
+	 *                chart, since charts with the same axis label share a
+	 *                scale and would follow each other anyway.
 	 *
 	 * "Save log" writes qlog-splom200k.json: every statement sent, the
 	 * `writeBuffer` calls and bytes since the page loaded, and the column
@@ -28,6 +30,8 @@
 	const FILL = page.url.searchParams.get('fill') === '1';
 	const FIT = page.url.searchParams.get('fit') === '1';
 	const COLUMNS = ['delay', 'distance', 'time'];
+	/** The charts drawn, as [x, y]: the whole matrix, or one to see a fit on. */
+	const CELLS = FIT ? [['distance', 'delay']] : COLUMNS.flatMap((y) => COLUMNS.map((x) => [x, y]));
 	const ROWS = 231083;
 
 	const log = attachQueryLog(queryEngine);
@@ -81,7 +85,7 @@
 		log.download('qlog-splom200k.json', {
 			variant,
 			rows: ROWS,
-			charts: COLUMNS.length ** 2,
+			charts: CELLS.length,
 			writes: { ...writes },
 			tableColumns: columns,
 			refusals
@@ -104,28 +108,26 @@
 	{#if loadError}
 		<p>Error loading data: {loadError}</p>
 	{:else if isLoaded}
-		<div class="matrix" style:grid-template-columns={`repeat(${COLUMNS.length}, 1fr)`}>
-			{#each COLUMNS as y (y)}
-				{#each COLUMNS as x (x)}
-					<div class="cell">
-						<ChartContainer xLabel={x} yLabel={y}>
-							<Frame />
-							<AxisLeft />
-							<AxisBottom />
-							<DotsMark
-								table="flights"
-								{x}
-								{y}
-								fill={FILL ? 'delay' : null}
-								r={1}
-								opacity={0.2}
-								tooltip={false}
-								fitDomain={FIT ? 'y' : undefined}
-								limit={RESIDENT ? undefined : ROWS * 10}
-							/>
-						</ChartContainer>
-					</div>
-				{/each}
+		<div class="matrix" style:grid-template-columns={`repeat(${FIT ? 1 : COLUMNS.length}, 1fr)`}>
+			{#each CELLS as [x, y] (`${x}|${y}`)}
+				<div class="cell">
+					<ChartContainer xLabel={x} yLabel={y}>
+						<Frame />
+						<AxisLeft />
+						<AxisBottom />
+						<DotsMark
+							table="flights"
+							{x}
+							{y}
+							fill={FILL ? 'delay' : null}
+							r={1}
+							opacity={0.2}
+							tooltip={false}
+							fitDomain={FIT ? 'y' : undefined}
+							limit={RESIDENT ? undefined : ROWS * 10}
+						/>
+					</ChartContainer>
+				</div>
 			{/each}
 		</div>
 	{:else}
