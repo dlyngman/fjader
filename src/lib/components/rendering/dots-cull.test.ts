@@ -3,6 +3,8 @@ import {
 	cullCell,
 	cullK,
 	cullSaturation,
+	gridFor,
+	GRID_BUDGET,
 	CULL_MAX_K,
 	DotsCull,
 	reference,
@@ -45,15 +47,38 @@ describe('rows a cell keeps', () => {
 });
 
 describe('a cell', () => {
-	it('grows with a constant radius, one pixel at least', () => {
-		expect(cullCell(1)).toBe(1);
+	it('grows with a constant radius from 1.5 px', () => {
 		expect(cullCell(3)).toBe(2);
 		expect(cullCell(4)).toBe(2);
 		expect(cullCell(9)).toBe(6);
 	});
 
-	it('is one pixel for a radius a row', () => {
-		expect(cullCell(null)).toBe(1);
+	it('is a device pixel (0) for a small dot or a radius a row', () => {
+		expect(cullCell(1)).toBe(0);
+		expect(cullCell(null)).toBe(0);
+	});
+});
+
+describe('a grid', () => {
+	it('is a cell a device pixel, a row and a column more, k + 1 u32 a cell', () => {
+		expect(gridFor(800, 600, 1, 3, GRID_BUDGET)).toEqual({ cellPx: 1, gridW: 801, gridH: 601 });
+	});
+
+	it('takes coarser cells where it would pass its budget', () => {
+		// A maximized 4K plot at a device pixel a cell: 3840 x 2160 x 4 x 4 = 133 MB.
+		const { cellPx, gridW, gridH } = gridFor(3840, 2160, 1, 3, GRID_BUDGET);
+		expect(cellPx).toBeGreaterThan(1);
+		expect(gridW * gridH * 4 * 4).toBeLessThanOrEqual(GRID_BUDGET);
+		// And no coarser than it needs: a hair finer would not fit.
+		const finer = cellPx / 1.02;
+		expect((Math.ceil(3840 / finer) + 1) * (Math.ceil(2160 / finer) + 1) * 16).toBeGreaterThan(
+			GRID_BUDGET
+		);
+	});
+
+	it('fits a smaller device limit', () => {
+		const { gridW, gridH } = gridFor(3840, 2160, 1, 3, 8 * 1024 * 1024);
+		expect(gridW * gridH * 16).toBeLessThanOrEqual(8 * 1024 * 1024);
 	});
 });
 
@@ -272,17 +297,9 @@ describe("the grid's reference", () => {
 });
 
 describe('rows a cell counts', () => {
-	it('stop where a stack shows under one level of 256', () => {
-		// (1 - 0.2)^25 < 1/256 <= 0.8^24.
-		expect(cullSaturation(0.2, 3)).toBe(25);
-		expect(cullSaturation(0.5, 3)).toBe(8);
-	});
-
-	it('are none for an opaque dot, and the most for an opacity a row', () => {
-		expect(cullSaturation(1, 1)).toBe(0);
-		expect(cullSaturation(null, 3)).toBe(3 + 127);
-		// A faint dot counts no further than its entry can say.
-		expect(cullSaturation(0.01, 3)).toBe(3 + 127);
+	it('are as many as a bottom kept row can stand for, whatever the opacity', () => {
+		expect(cullSaturation(1)).toBe(1 + 127);
+		expect(cullSaturation(3)).toBe(3 + 127);
 	});
 });
 

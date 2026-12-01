@@ -344,28 +344,32 @@ export function cullK(alpha: number | null): number {
 }
 
 /**
- * Rows a cell counts, at most, for a dot's opacity `alpha` with `k` kept:
- * past it a stack shows under one level of 256, (1 - alpha)^n < 1/256, and
- * counting stops (no atomic for a saturated cell's rows). Its bottom row
- * stands for at most 127 more. 0 for an opaque dot: nothing shows under
- * its top row. null: an opacity a row, which counts to the most.
+ * Rows a cell counts, at most, with `k` kept: as many as its bottom kept row
+ * can stand for (k + 127), for every dot. Not where its centre stops showing
+ * ((1 - alpha)^n < 1/256): a stack's antialiased rim is faint, alpha times
+ * the edge, and a deep stack of rims draws the full draw's line wider
+ * (measured on splom-200k's x = y charts: counting to 25 at alpha 0.2 left
+ * 3 to 9 % of their pixels more than 16 levels short, to 130 3 to 5 %).
+ * An opaque dot's rim is translucent too. A dense cell stops counting
+ * there: no atomic past it.
  */
-export function cullSaturation(alpha: number | null, k: number): number {
-	const most = k + STACK_MAX;
-	if (alpha === null || !Number.isFinite(alpha)) return most;
-	if (alpha >= 1 || alpha <= 0) return 0;
-	return Math.min(most, Math.ceil(Math.log(1 / 256) / Math.log(1 - alpha)));
+export function cullSaturation(k: number): number {
+	return k + STACK_MAX;
 }
 
 /**
- * A cell's side in CSS pixels for a dot of radius `radius`: a larger dot
- * covers the cells around it, so its cell may be larger (measured at r = 4:
- * a 2 px cell differs from every row in 0.29 % of pixels). null: a radius a
- * row, which takes one pixel.
+ * A cell's side in CSS pixels for a dot of radius `radius`, or 0 for one
+ * device pixel: a larger dot covers the cells around it, so its cell may
+ * be larger (measured at r = 4: a 2 px cell differs from every row in
+ * 0.29 % of pixels). A small dot takes a device pixel: a cell's hidden rows
+ * are drawn where its bottom kept row is, and in a 1 CSS px cell at r = 1
+ * that is as far off as the dot is wide (splom-200k: half-pixel cells took
+ * the worst chart from 4.1 % of pixels more than 16 levels off to 0.34 %).
+ * null: a radius a row, which takes a device pixel.
  */
 export function cullCell(radius: number | null): number {
-	if (radius === null || !Number.isFinite(radius)) return 1;
-	return Math.max(1, Math.floor(radius / 1.5));
+	if (radius === null || !Number.isFinite(radius)) return 0;
+	return Math.floor(radius / 1.5);
 }
 
 /**
@@ -498,9 +502,15 @@ export class DotsCull {
 		if (mask && !mask.buffer) return;
 
 		const dpr = typeof window === 'undefined' ? 1 : window.devicePixelRatio || 1;
-		const cellPx = inputs.cell * dpr;
-		const gridW = Math.max(1, Math.ceil(viewport.width / cellPx) + 1);
-		const gridH = Math.max(1, Math.ceil(viewport.height / cellPx) + 1);
+		const device = this.#gpu.device;
+		if (!device) return;
+		const { cellPx, gridW, gridH } = gridFor(
+			viewport.width,
+			viewport.height,
+			Math.max(1, inputs.cell * dpr),
+			inputs.k,
+			Math.min(device.limits?.maxStorageBufferBindingSize ?? GRID_BUDGET, GRID_BUDGET)
+		);
 		const k = inputs.k;
 		const capacity = Math.min(inputs.rows, gridW * gridH * k);
 
@@ -536,8 +546,6 @@ export class DotsCull {
 			return;
 		}
 
-		const device = this.#gpu.device;
-		if (!device) return;
 		const grid = this.#gpu.cullGrid.at(gridW * gridH * (k + 1) * 4);
 		const bits = compactor.bits(inputs.rows);
 		const params = (this.#params ??= device.createBuffer({
@@ -697,4 +705,35 @@ export function reference(
 		held[3] = size;
 	}
 	return held[0];
+}
+
+/** Bytes the shared grid may take at most (and at most the device's storage binding). */
+export const GRID_BUDGET = 64 * 1024 * 1024;
+
+/**
+ * A plot's grid: cells of `cellPx` device pixels, one more row and column
+ * for the pan's shift, and `k` + 1 u32 a cell. A cell grows (a coarser
+ * grid) until the grid fits `budget` bytes: a maximized 4K plot at one
+ * device pixel a cell would not.
+ */
+export function gridFor(
+	width: number,
+	height: number,
+	cellPx: number,
+	k: number,
+	budget: number
+): { cellPx: number; gridW: number; gridH: number } {
+	const bytes = (cell: number) =>
+		(Math.ceil(width / cell) + 1) * (Math.ceil(height / cell) + 1) * (k + 1) * 4;
+	let cell = cellPx;
+	if (bytes(cell) > budget) {
+		// The area that fits, then up a hair until the rounded grid does too.
+		cell = Math.max(cell, Math.sqrt((width * height * (k + 1) * 4) / budget));
+		while (bytes(cell) > budget) cell *= 1.01;
+	}
+	return {
+		cellPx: cell,
+		gridW: Math.max(1, Math.ceil(width / cell) + 1),
+		gridH: Math.max(1, Math.ceil(height / cell) + 1)
+	};
 }
