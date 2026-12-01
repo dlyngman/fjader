@@ -599,6 +599,9 @@ export class MarkLifecycleV2 {
 	#parkedMask = $state.raw<{ mask: TableMask; release: () => void } | null>(null);
 	/** A set clause's ids, for the store: reused, a click fills it. */
 	#memberScratch: number[] = [];
+	/** The selections last handed to `#membersFor`, a set clause: by the clause's own Set. */
+	#membersSent = new Map<string, ReadonlySet<unknown>>();
+	#membersFor: TableMask | null = null;
 
 	/** Ask for a frame of the mark's charts: the frame is where a mask is computed. */
 	#invalidateCharts = (): void => {
@@ -1689,7 +1692,10 @@ export class MarkLifecycleV2 {
 			const parked = this.#parkedMask;
 			if (!parked) return;
 			const next = this.#mask;
-			if (this.#maskShape && !(next && next !== parked.mask && (next.ready || next.error))) return;
+			// `next` can be the parked mask itself: a shape left and come back to
+			// before its successor was ready re-acquires the same mask, which is
+			// then held twice. It is ready: the parked hold goes like any other.
+			if (this.#maskShape && !(next && (next.ready || next.error))) return;
 			untrack(() => {
 				parked.release();
 				if (this.#parkedMask === parked) this.#parkedMask = null;
@@ -1713,6 +1719,14 @@ export class MarkLifecycleV2 {
 					const ids = this.#queryEngine.peekIdentity(part.column)?.ids;
 					const values = clause?.categorical?.values;
 					if (!ids || !values) continue;
+					// The same selection as last handed over (this runs on every
+					// brush move beside it): nothing to build or compare.
+					if (this.#membersFor === mask && this.#membersSent.get(part.id) === values) continue;
+					if (this.#membersFor !== mask) {
+						this.#membersFor = mask;
+						this.#membersSent.clear();
+					}
+					this.#membersSent.set(part.id, values);
 					const members = this.#memberScratch;
 					members.length = 0;
 					for (const value of values) {
