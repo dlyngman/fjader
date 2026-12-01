@@ -3,7 +3,8 @@
 	 * Does a mask computed on the GPU select the rows the database selects?
 	 *
 	 * For each case (intervals on columns, as a brush writes; sets of a field's
-	 * categories, as a toggle writes; or both) the mask
+	 * categories, as a toggle writes; predicates only the database evaluates,
+	 * read as the mask's words; or several together) the mask
 	 * is computed by the library's own kernel (TableMasks), read back, and its
 	 * set bits counted against `SELECT count(*) ... WHERE col BETWEEN lo AND
 	 * hi` and `col IN (...)`. Exact for sets, for REAL and for integers below 2^24; a DOUBLE row within one
@@ -25,8 +26,11 @@
 	/** A case is clauses a row must all pass: intervals and sets of a field's categories. */
 	const range = (column, lo, hi) => ({ kind: 'range', column, lo, hi });
 	const set = (field, values) => ({ kind: 'set', field, values });
+	/** A predicate only the database evaluates: read as the mask's words. */
+	const sql = (predicate) => ({ kind: 'sql', predicate });
 	const sqlOf = (part) => {
 		if (part.kind === 'range') return `${part.column} BETWEEN ${part.lo} AND ${part.hi}`;
+		if (part.kind === 'sql') return `(${part.predicate})`;
 		const listed = part.values.filter((v) => v !== null).map((v) => `'${v}'`);
 		const terms = [];
 		if (listed.length) terms.push(`${part.field} IN (${listed.join(', ')})`);
@@ -36,7 +40,9 @@
 	const nameOf = (part) =>
 		part.kind === 'range'
 			? `${part.column} in [${part.lo}, ${part.hi}]`
-			: `${part.field} in {${part.values.map((v) => (v === null ? 'NULL' : v)).join(', ')}}`;
+			: part.kind === 'sql'
+				? `sql: ${part.predicate}`
+				: `${part.field} in {${part.values.map((v) => (v === null ? 'NULL' : v)).join(', ')}}`;
 	const CASES = [
 		[range('small', -250.37, 617.0000001)],
 		[range('small', 100, 200)],
@@ -57,7 +63,15 @@
 		[set('cat', [])],
 		[set('cat', ['a', 'c']), range('d', -250.37, 617.0000001)],
 		// A field of 300 categories: ids past the first words of the bitset.
-		[set('many', ['m7', 'm150', 'm299'])]
+		[set('many', ['m7', 'm150', 'm299'])],
+		// Bits from the database: a string test, a compound predicate, an
+		// equality over NULLs, everything, nothing, and with an interval and a set.
+		[sql("many LIKE '%7'")],
+		[sql('small > 0 AND (r < 0 OR d IS NULL)')],
+		[sql("cat = 'a'")],
+		[sql('true')],
+		[sql('false')],
+		[sql("many LIKE 'm1%'"), range('small', -500, 500), set('cat', ['b', 'c'])]
 	].map((parts) => ({
 		name: parts.map(nameOf).join(' and '),
 		parts,
@@ -82,6 +96,9 @@
 		const version = queryEngine.tableVersion(TABLE);
 		// Each clause's column as the engine reads it: a value, or a field's identity id.
 		const clauses = parts.map((part, i) => {
+			if (part.kind === 'sql') {
+				return { id: `case${at}/${i}`, part, spec: null, expr: `sql:case${at}/${i}` };
+			}
 			const spec =
 				part.kind === 'range'
 					? { encoding: 'f32', expr: `"${part.column}"` }
@@ -93,7 +110,7 @@
 						};
 			return { id: `case${at}/${i}`, part, spec, expr: tableColumnExpr(spec) };
 		});
-		const specOf = new Map(clauses.map((c) => [c.expr, c.spec]));
+		const specOf = new Map(clauses.filter((c) => c.spec).map((c) => [c.expr, c.spec]));
 		const readOf = (spec) => (signal) => queryEngine.readTableColumn(TABLE, spec, { signal });
 		// The columns too, to wait for their rows: the mask holds them as well.
 		const columns = [...specOf.entries()].map(([expr, spec]) =>
@@ -111,14 +128,27 @@
 				clauses: clauses.map((c) => ({
 					id: c.id,
 					expr: c.expr,
-					kind: c.part.kind === 'set' ? 'set' : 'interval'
+					kind: c.part.kind === 'set' ? 'set' : c.part.kind === 'sql' ? 'bits' : 'interval'
 				}))
 			},
 			ROWS,
 			(expr) => readOf(specOf.get(expr))
 		);
+		const reads = [];
 		for (const { id, part } of clauses) {
-			if (part.kind === 'range') {
+			if (part.kind === 'sql') {
+				// The engine's read, through the store: it resolves when the words are read.
+				reads.push(
+					new Promise((resolve, reject) =>
+						masks.setSql(mask, id, part.predicate, (signal) =>
+							queryEngine.readTableMask(TABLE, part.predicate, { signal }).then((batches) => {
+								resolve();
+								return batches;
+							}, reject)
+						)
+					)
+				);
+			} else if (part.kind === 'range') {
 				// Rounded inwards, as the library rounds a brush's bounds.
 				masks.setBounds(mask, id, f32AtLeast(part.lo), f32AtMost(part.hi));
 			} else {
@@ -130,7 +160,9 @@
 				);
 			}
 		}
-		await Promise.all(columns.map((c) => c.ready));
+		await Promise.all([...columns.map((c) => c.ready), ...reads]);
+		// The store writes a read's words in the microtask after it resolves.
+		await new Promise((r) => setTimeout(r, 0));
 		const failed = columns.find((c) => c.error)?.error ?? mask.error;
 		if (failed) throw new Error(failed);
 
