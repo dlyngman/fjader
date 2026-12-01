@@ -14,6 +14,7 @@ import {
 	DOTS_MARK_CONSTANTS_WGSL,
 	DotsCull,
 	ROW_MODE,
+	STACK_SHIFT,
 	type CullInputs
 } from './dots-cull';
 
@@ -83,6 +84,8 @@ export interface DotsInputs {
 	culled?: boolean;
 	cullK?: number;
 	cullCell?: number;
+	/** Rows a culled cell counts at most (cullSaturation): what its bottom kept row may stand for. */
+	cullSaturate?: number;
 	dataVersion?: number;
 	/**
 	 * The data version whose first write lands without morphing, or 0: a
@@ -156,6 +159,7 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 	const culledInput = $derived(inputs.culled ?? false);
 	const cullK = $derived(inputs.cullK ?? 1);
 	const cullCell = $derived(inputs.cullCell ?? 1);
+	const cullSaturate = $derived(inputs.cullSaturate ?? 0);
 	const dataVersion = $derived(inputs.dataVersion ?? 0);
 	const landsFor = $derived(inputs.landsFor ?? 0);
 	const colorMode = $derived(inputs.colorMode ?? 0);
@@ -213,6 +217,9 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
       @location(1) uv: vec2<f32>,
       @location(2) radius: f32,
       @location(3) alpha: f32,
+      // How many rows this dot stands for: 1, or a culled cell's bottom kept
+      // row with the rows under it (dots-cull.ts). Its opacity is stacked so.
+      @location(4) @interpolate(flat) stack: f32,
     };
 
     // Data storage buffers in @group(1)
@@ -235,8 +242,12 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
       {{FACET_DISCARD}}
       // A culled scatter draws its kept rows: instance i is row rows[i].
       var row = instanceIdx;
+      var stack = 1u;
       if (markConstants.rowMode == 2u) {
-        row = rows[instanceIdx];
+        // An entry's top 7 bits: the rows under it it stands for.
+        let entry = rows[instanceIdx];
+        row = entry & ${(1 << STACK_SHIFT) - 1}u;
+        stack = (entry >> ${STACK_SHIFT}u) + 1u;
       } else if (markConstants.rowMode == 1u &&
           ((rows[instanceIdx >> 5u] >> (instanceIdx & 31u)) & 1u) == 0u) {
         // A row the selection leaves out is not drawn. By its bit: no float is compared.
@@ -286,6 +297,7 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
       // From the dot's centre, in device pixels.
       output.uv = quadPosition * radiusWithPadding;
       output.radius = displayRadius;
+      output.stack = f32(stack);
       output.alpha = alpha * entranceAlpha(0u) * selectionDim(
         ${markActivityWGSL(ACTIVITY_READS, {
 					color: 'markConstants.colorMode, markConstants.colorScaleIndex, colorValue',
@@ -320,7 +332,14 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
       let sdf = length(input.uv) - input.radius;
       let fade = 0.6 * frameUniforms.devicePixelRatio;
       let alpha = 1.0 - smoothstep(-fade, fade, sdf);
-      let finalAlpha = baseColor.a * alpha * input.alpha;
+      let one = baseColor.a * alpha * input.alpha;
+      // A dot standing for n rows at one place covers as n of them would,
+      // 1 - (1 - a)^n, per fragment, so its antialiased rim stacks too.
+      let finalAlpha = select(
+        one,
+        1.0 - pow(max(1.0 - one, 0.0), input.stack),
+        input.stack > 1.0
+      );
 
       return vec4<f32>(baseColor.rgb * finalAlpha, finalAlpha);
     }
@@ -415,6 +434,7 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 		mask: null,
 		k: 1,
 		cell: 1,
+		saturate: 0,
 		commits: 0,
 		panX: false,
 		panY: false
@@ -533,6 +553,7 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 		cullInputs.mask = culled ? masked : null;
 		cullInputs.k = cullK;
 		cullInputs.cell = cullCell;
+		cullInputs.saturate = cullSaturate;
 		cullInputs.panX = PANS.has(chartContext.scaleTypes?.x ?? '');
 		cullInputs.panY = PANS.has(chartContext.scaleTypes?.y ?? '');
 		cullInputs.commits++;

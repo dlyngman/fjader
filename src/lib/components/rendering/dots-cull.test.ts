@@ -1,5 +1,13 @@
 import { describe, it, expect, beforeAll } from 'vitest';
-import { cullCell, cullK, CULL_MAX_K, DotsCull, reference, type CullInputs } from './dots-cull';
+import {
+	cullCell,
+	cullK,
+	cullSaturation,
+	CULL_MAX_K,
+	DotsCull,
+	reference,
+	type CullInputs
+} from './dots-cull';
 import { BitsetCompactor, ScratchBuffer } from '$lib/gpu/BitsetCompactor';
 import type { PlotViewport } from '$lib/gpu/plot-viewport';
 
@@ -24,7 +32,7 @@ describe('rows a cell keeps', () => {
 		expect(cullK(1)).toBe(1);
 		expect(cullK(0.75)).toBe(2);
 		expect(cullK(0.5)).toBe(3);
-		expect(cullK(0.4)).toBe(5);
+		expect(cullK(0.4)).toBe(CULL_MAX_K);
 		expect(cullK(0.25)).toBe(CULL_MAX_K);
 		expect(cullK(0.05)).toBe(CULL_MAX_K);
 	});
@@ -81,7 +89,10 @@ function setup() {
 	const keepPipeline = { label: 'keep' };
 	const renderer = {
 		kernel: (name: string) => ({
-			pipeline: name === 'cull-keep-top' ? keepPipeline : { label: 'mark' },
+			pipeline:
+				name === 'cull-keep-top'
+					? keepPipeline
+					: { label: name === 'cull-mark-kept' ? 'mark' : 'tag' },
 			layout: {}
 		}),
 		bufferFor: (binding: number) => ({ label: `own ${binding}`, size: 64 })
@@ -98,7 +109,8 @@ function setup() {
 		cell: 1,
 		commits: 1,
 		panX: true,
-		panY: true
+		panY: true,
+		saturate: 25
 	};
 	const cull = new DotsCull(gpu as never, inputs);
 	const immediates = new Float32Array(16);
@@ -133,7 +145,8 @@ describe('a culling', () => {
 			['mark', Math.ceil((801 * 601) / 64)],
 			['compact countWords', Math.ceil(Math.ceil(1_000_000 / 32) / 256)],
 			['compact scanBlocks', 1],
-			['compact writeRows', Math.ceil(Math.ceil(1_000_000 / 32) / 256)]
+			['compact writeRows', Math.ceil(Math.ceil(1_000_000 / 32) / 256)],
+			['tag', Math.ceil(Math.min(1_000_000, 801 * 601 * 3) / 64)]
 		]);
 		expect(cull.ready).toBe(true);
 		// An idle frame runs nothing.
@@ -152,7 +165,7 @@ describe('a culling', () => {
 		immediates[8] = 0.5;
 		expect(frame()).toEqual([]);
 		immediates[1] = 2;
-		expect(frame()).toHaveLength(5);
+		expect(frame()).toHaveLength(6);
 	});
 
 	it('runs again for another mask, even at the same version', () => {
@@ -163,26 +176,26 @@ describe('a culling', () => {
 		frame();
 		expect(frame()).toEqual([]);
 		inputs.mask = b as never;
-		expect(frame()).toHaveLength(5);
+		expect(frame()).toHaveLength(6);
 		b.version = 2;
-		expect(frame()).toHaveLength(5);
+		expect(frame()).toHaveLength(6);
 		inputs.mask = null;
-		expect(frame()).toHaveLength(5);
+		expect(frame()).toHaveLength(6);
 	});
 
 	it('runs again on a commit (a radius, a size scale), a column landing, the plot resized', () => {
 		const { inputs, viewport, frame, column } = setup();
 		frame();
 		inputs.commits++;
-		expect(frame()).toHaveLength(5);
+		expect(frame()).toHaveLength(6);
 		(inputs.x as unknown as { version: number }).version++;
-		expect(frame()).toHaveLength(5);
+		expect(frame()).toHaveLength(6);
 		inputs.radius = column('r') as never;
-		expect(frame()).toHaveLength(5);
+		expect(frame()).toHaveLength(6);
 		viewport.width = 801;
-		expect(frame()).toHaveLength(5);
+		expect(frame()).toHaveLength(6);
 		inputs.k = 4;
-		expect(frame()).toHaveLength(5);
+		expect(frame()).toHaveLength(6);
 	});
 
 	it('lists at most k rows a cell, and grows the list only for more', () => {
@@ -205,7 +218,7 @@ describe('a culling', () => {
 		expect(lists().at(-1)).toBe(1000 * 4);
 	});
 
-	it('shares the grid, k u32 a cell, and waits for its kernels', () => {
+	it('shares the grid, k u32 a cell and a count, and waits for its kernels', () => {
 		const { cull, inputs, frame, made } = setup();
 		inputs.renderer = { kernel: () => null, bufferFor: () => null } as never;
 		expect(frame()).toEqual([]);
@@ -213,7 +226,7 @@ describe('a culling', () => {
 		inputs.renderer = setup().inputs.renderer;
 		frame();
 		expect(made.filter((b) => b.label === 'cull grid').map((b) => b.size)).toEqual([
-			801 * 601 * 3 * 4
+			801 * 601 * (3 + 1) * 4
 		]);
 	});
 
@@ -244,5 +257,20 @@ describe("the grid's reference", () => {
 		expect(reference(held, axis(12, 0.25), 0, 800)).toBe(12);
 		expect(reference(held, axis(14, 0.25), 0, 900)).toBe(14);
 		expect(reference(held, axis(16, 0.25, 2), 0, 900)).toBe(16);
+	});
+});
+
+describe('rows a cell counts', () => {
+	it('stop where a stack shows under one level of 256', () => {
+		// (1 - 0.2)^25 < 1/256 <= 0.8^24.
+		expect(cullSaturation(0.2, 3)).toBe(25);
+		expect(cullSaturation(0.5, 3)).toBe(8);
+	});
+
+	it('are none for an opaque dot, and the most for an opacity a row', () => {
+		expect(cullSaturation(1, 1)).toBe(0);
+		expect(cullSaturation(null, 3)).toBe(3 + 127);
+		// A faint dot counts no further than its entry can say.
+		expect(cullSaturation(0.01, 3)).toBe(3 + 127);
 	});
 });

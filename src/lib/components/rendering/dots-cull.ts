@@ -2,13 +2,17 @@
  * A scatter's culling: of its resident rows, only those each cell of the
  * plot keeps are drawn.
  *
- * Each cell keeps its k highest rows (the last k drawn there, which cover the
+ * Each cell keeps its k highest rows (the last k drawn there, on top of the
  * rest), a bit a row marks them, and the compactor lists them in ascending
  * order (gpu/BitsetCompactor): the ordinary dot draw then draws that list by
  * `drawIndirect`. What is drawn is a list of real rows, in their own order:
- * two cullings of one state draw the same pixels.
+ * two cullings of one state draw the same pixels. The rows under the k are
+ * not lost: the cell's bottom kept row stands for them, its opacity stacked
+ * as many times as the rows it hides (exact for a stack of one colour at
+ * one place: a discrete column, a diagonal), so k carries colours and their
+ * order on top, and coverage comes from the count.
  *
- * Two kernels, in the frame's placement pass, then the compactor's three:
+ * In the frame's placement pass: two kernels, the compactor's three, one more:
  * - `keepTop` places each row with the chart's OWN scale code (compiled with
  *   the renderer's scale types, `InitConfig.kernels`), so it bins exactly
  *   where the dot is drawn. Rows are taken in reverse, so a cell's highest
@@ -16,9 +20,13 @@
  *   with no position (NaN: a NULL, or <= 0 on a log scale) and a dot of no
  *   radius are kept nowhere, as the draw draws them nowhere. A dot that
  *   reaches into the plot from outside is kept in a border cell.
- * - `markKept` sets the kept rows' bits and clears the grid.
+ * - `markKept` sets the kept rows' bits and clears the slots, leaving where
+ *   a cell hid rows its bottom kept row and its count.
+ * - `tagKept`, over the list, finds each such bottom row by its cell and
+ *   writes how many rows it stands for in its entry's top 7 bits; the draw
+ *   stacks its opacity by that. It clears what markKept left.
  *
- * The grid (k u32 a cell) and the bits are scratch shared by every mark on
+ * The grid (k + 1 u32 a cell) and the bits are scratch shared by every mark on
  * the page (`GPUCoordinator.cullGrid`, `.bitsetCompactor`): each use leaves
  * them zero. What a mark keeps is its list and its draw's arguments, and the
  * key that says when to run again (`DotsCull.place`).
@@ -68,7 +76,9 @@ const B = {
 	MASK: 6,
 	PARAMS: 7,
 	GRID: 8,
-	BITS: 9
+	BITS: 9,
+	KEPT: 10,
+	ARGS: 11
 };
 
 const CULL_PARAMS_WGSL = /* wgsl */ `
@@ -90,7 +100,9 @@ const CULL_PARAMS_WGSL = /* wgsl */ `
       // grid follows it; 0: it stays put (band, point).
       panX: u32,
       panY: u32,
-      _pad0: u32,
+      // Rows a cell counts at most (cullSaturation): 0 counts none, and no
+      // kept row stands for others.
+      saturate: u32,
       _pad1: u32,
     };
     @group(1) @binding(${B.PARAMS}) var<uniform> cull: CullParams;`;
@@ -99,20 +111,16 @@ const WORKGROUP = 64;
 /** WebGPU's default limit on workgroups a dimension: the kernels stride past it. */
 const MAX_GROUPS = 65535;
 
-const KEEP_TOP_WGSL = /* wgsl */ `
-    ${DOTS_MARK_CONSTANTS_WGSL}
-    @group(1) @binding(${B.CONSTANTS}) var<uniform> markConstants: MarkConstants;
-    ${CULL_PARAMS_WGSL}
-    @group(1) @binding(${B.X}) var<storage, read> xValues: array<f32>;
-    @group(1) @binding(${B.Y}) var<storage, read> yValues: array<f32>;
-    @group(1) @binding(${B.RADIUS}) var<storage, read> radiusValues: array<f32>;
-    @group(1) @binding(${B.MASK}) var<storage, read> maskBits: array<u32>;
-    @group(1) @binding(${B.GRID}) var<storage, read_write> grid: array<atomic<u32>>;
+/** No cell: a row kept nowhere. */
+const NO_CELL = '0xffffffffu';
 
-    // A row into its cell's k highest: a cascade of atomic maxima, what a
-    // slot gives up moving to the next, what the last gives up gone.
-    fn keepRow(row: u32) {
-      if (cull.maskOn != 0u && ((maskBits[row >> 5u] >> (row & 31u)) & 1u) == 0u) { return; }
+/**
+ * Where a row is kept: its cell, or NO_CELL. Shared by `keepTop`, which
+ * keeps it there, and `tagKept`, which finds it there again, so the two
+ * agree to the bit.
+ */
+const CELL_OF_WGSL = /* wgsl */ `
+    fn cellOf(row: u32) -> u32 {
       let x = xValues[row];
       let y = yValues[row];
       let rawRadius = radiusValues[row * markConstants.radiusStride];
@@ -131,12 +139,14 @@ const KEEP_TOP_WGSL = /* wgsl */ `
       // Drawn nowhere, kept nowhere: no position (by its bits: a float test
       // of NaN is folded away on Apple GPUs), or no radius (the draw's own
       // test). A NaN would pass no bounds test below and clamp into a cell.
-      if (${isNanExpr('scaledX')} || ${isNanExpr('scaledY')} || !(displayRadius > 0.0)) { return; }
+      if (${isNanExpr('scaledX')} || ${isNanExpr('scaledY')} || !(displayRadius > 0.0)) {
+        return ${NO_CELL};
+      }
       // The dot's quad, as the draw sizes it: kept when it reaches the plot.
       let pad = displayRadius + max(1.5, frameUniforms.devicePixelRatio);
       let size = frameUniforms.resolution;
       if (scaledX < -pad || scaledY < -pad || scaledX >= size.x + pad || scaledY >= size.y + pad) {
-        return;
+        return ${NO_CELL};
       }
       // The grid moved with the rows since the reference: a pan shifts every
       // position by (ref - p1) * p3 * range (on y, the other way), so the
@@ -150,7 +160,38 @@ const KEEP_TOP_WGSL = /* wgsl */ `
       let last = vec2<f32>(f32(cull.gridW - 1u), f32(cull.gridH - 1u));
       let at = floor((vec2<f32>(scaledX, scaledY) - phase) / cull.cell) + 1.0;
       let g = vec2<u32>(clamp(at, vec2<f32>(0.0), last));
-      let base = (g.y * cull.gridW + g.x) * cull.k;
+      return g.y * cull.gridW + g.x;
+    }`;
+
+/** The columns a row's cell is found from, as `cellOf` reads them. */
+const ROW_COLUMNS_WGSL = /* wgsl */ `
+    ${DOTS_MARK_CONSTANTS_WGSL}
+    @group(1) @binding(${B.CONSTANTS}) var<uniform> markConstants: MarkConstants;
+    ${CULL_PARAMS_WGSL}
+    @group(1) @binding(${B.X}) var<storage, read> xValues: array<f32>;
+    @group(1) @binding(${B.Y}) var<storage, read> yValues: array<f32>;
+    @group(1) @binding(${B.RADIUS}) var<storage, read> radiusValues: array<f32>;
+    // A cell: k slots, its highest rows (row + 1, highest first), then how
+    // many rows landed there (up to cull.saturate).
+    @group(1) @binding(${B.GRID}) var<storage, read_write> grid: array<atomic<u32>>;`;
+
+const KEEP_TOP_WGSL = /* wgsl */ `
+    ${ROW_COLUMNS_WGSL}
+    @group(1) @binding(${B.MASK}) var<storage, read> maskBits: array<u32>;
+    ${CELL_OF_WGSL}
+
+    // A row into its cell's k highest: a cascade of atomic maxima, what a
+    // slot gives up moving to the next, what the last gives up gone. And
+    // counted, until the count is past what any stack shows (no atomic then:
+    // a dense cell stops paying for its rows).
+    fn keepRow(row: u32) {
+      if (cull.maskOn != 0u && ((maskBits[row >> 5u] >> (row & 31u)) & 1u) == 0u) { return; }
+      let cell = cellOf(row);
+      if (cell == ${NO_CELL}) { return; }
+      let base = cell * (cull.k + 1u);
+      if (atomicLoad(&grid[base + cull.k]) < cull.saturate) {
+        atomicAdd(&grid[base + cull.k], 1u);
+      }
       var v = row + 1u;
       if (v > atomicLoad(&grid[base + cull.k - 1u])) {
         for (var j = 0u; j < cull.k; j++) {
@@ -165,7 +206,8 @@ const KEEP_TOP_WGSL = /* wgsl */ `
       @builtin(global_invocation_id) id: vec3<u32>,
       @builtin(num_workgroups) groups: vec3<u32>
     ) {
-      // Strided: more rows than one dispatch's workgroups cover.
+      // Strided: more rows than one dispatch's workgroups cover. Taken in
+      // reverse, so a cell's highest arrive about first and the rest skip it.
       let stride = groups.x * ${WORKGROUP}u;
       for (var j = id.x; j < cull.rows; j += stride) {
         keepRow(cull.rows - 1u - j);
@@ -177,8 +219,10 @@ const MARK_KEPT_WGSL = /* wgsl */ `
     @group(1) @binding(${B.GRID}) var<storage, read_write> grid: array<atomic<u32>>;
     @group(1) @binding(${B.BITS}) var<storage, read_write> keep: array<atomic<u32>>;
 
-    // A cell's kept rows into the bit a row, and the cell cleared. A cell's
+    // A cell's kept rows into the bit a row, and its slots cleared. A cell's
     // slots hold its rows highest first, none after the first empty one.
+    // Where more rows landed than it keeps, its bottom kept row and the count
+    // wait in the cell for tagKept, which clears them; else the count goes.
     @compute @workgroup_size(${WORKGROUP})
     fn markKept(
       @builtin(global_invocation_id) id: vec3<u32>,
@@ -187,19 +231,75 @@ const MARK_KEPT_WGSL = /* wgsl */ `
       let stride = groups.x * ${WORKGROUP}u;
       let cells = cull.gridW * cull.gridH;
       for (var c = id.x; c < cells; c += stride) {
-        let base = c * cull.k;
+        let base = c * (cull.k + 1u);
+        var kept = 0u;
+        var bottom = 0u;
         for (var j = 0u; j < cull.k; j++) {
           let v = atomicLoad(&grid[base + j]);
           if (v == 0u) { break; }
           atomicStore(&grid[base + j], 0u);
           let row = v - 1u;
           atomicOr(&keep[row >> 5u], 1u << (row & 31u));
+          bottom = v;
+          kept++;
         }
+        let count = atomicLoad(&grid[base + cull.k]);
+        if (count > kept) {
+          atomicStore(&grid[base], bottom);
+        } else if (count != 0u) {
+          atomicStore(&grid[base + cull.k], 0u);
+        }
+      }
+    }`;
+
+/** Bits of a kept-list entry that say how many rows its dot stands for, past its own. */
+export const STACK_SHIFT = 25;
+/** Rows a list entry can name: below 2^25 (33.5M); a larger table is listed without stacks. */
+export const STACK_ROWS = 2 ** STACK_SHIFT;
+const STACK_MAX = 127;
+
+const TAG_KEPT_WGSL = /* wgsl */ `
+    ${ROW_COLUMNS_WGSL}
+    @group(1) @binding(${B.KEPT}) var<storage, read_write> kept: array<u32>;
+    @group(1) @binding(${B.ARGS}) var<storage, read> args: array<u32>;
+    ${CELL_OF_WGSL}
+
+    // Each cell's bottom kept row stands for the rows under it that are not
+    // drawn: how many rides in its entry's top bits (the draw stacks its
+    // opacity that many times over). Found by its cell, as keepTop placed
+    // it; the cell's bottom and count then cleared.
+    @compute @workgroup_size(${WORKGROUP})
+    fn tagKept(
+      @builtin(global_invocation_id) id: vec3<u32>,
+      @builtin(num_workgroups) groups: vec3<u32>
+    ) {
+      let stride = groups.x * ${WORKGROUP}u;
+      let listed = args[1];
+      for (var i = id.x; i < listed; i += stride) {
+        let row = kept[i];
+        let cell = cellOf(row);
+        if (cell == ${NO_CELL}) { continue; }
+        let base = cell * (cull.k + 1u);
+        if (atomicLoad(&grid[base]) != row + 1u) { continue; }
+        let count = min(atomicLoad(&grid[base + cull.k]), cull.saturate);
+        let under = min(count - cull.k, ${STACK_MAX}u);
+        kept[i] = row | (under << ${STACK_SHIFT}u);
+        atomicStore(&grid[base], 0u);
+        atomicStore(&grid[base + cull.k], 0u);
       }
     }`;
 
 const COMPUTE = 4; // GPUShaderStage.COMPUTE, without the global (absent in Node).
 const entry = (binding: number, type: string) => ({ binding, type, visibility: COMPUTE });
+
+const ROW_COLUMN_BINDINGS = [
+	entry(B.X, 'read-only-storage'),
+	entry(B.Y, 'read-only-storage'),
+	entry(B.RADIUS, 'read-only-storage'),
+	entry(B.CONSTANTS, 'uniform'),
+	entry(B.PARAMS, 'uniform'),
+	entry(B.GRID, 'storage')
+];
 
 /** The dots renderer's culling kernels (`InitConfig.kernels`). */
 export const DOTS_CULL_KERNELS = [
@@ -207,34 +307,33 @@ export const DOTS_CULL_KERNELS = [
 		name: 'cull-keep-top',
 		code: KEEP_TOP_WGSL,
 		entryPoint: 'keepTop',
-		bindings: [
-			entry(B.X, 'read-only-storage'),
-			entry(B.Y, 'read-only-storage'),
-			entry(B.RADIUS, 'read-only-storage'),
-			entry(B.CONSTANTS, 'uniform'),
-			entry(B.MASK, 'read-only-storage'),
-			entry(B.PARAMS, 'uniform'),
-			entry(B.GRID, 'storage')
-		]
+		bindings: [...ROW_COLUMN_BINDINGS, entry(B.MASK, 'read-only-storage')]
 	},
 	{
 		name: 'cull-mark-kept',
 		code: MARK_KEPT_WGSL,
 		entryPoint: 'markKept',
 		bindings: [entry(B.PARAMS, 'uniform'), entry(B.GRID, 'storage'), entry(B.BITS, 'storage')]
+	},
+	{
+		name: 'cull-tag-kept',
+		code: TAG_KEPT_WGSL,
+		entryPoint: 'tagKept',
+		bindings: [...ROW_COLUMN_BINDINGS, entry(B.KEPT, 'storage'), entry(B.ARGS, 'read-only-storage')]
 	}
 ];
 
-/** Most rows a cell keeps: grid and list grow with it. */
-export const CULL_MAX_K = 5;
+/**
+ * Most rows a cell keeps. The rows under them are not lost: the bottom kept
+ * row stands for them (its opacity stacked), so k keeps colours and order on
+ * top, not coverage.
+ */
+export const CULL_MAX_K = 3;
 
 /**
- * Rows a cell keeps for a dot's opacity `alpha`: enough that what shows
- * through the k on top, (1 - alpha)^k, is about 1/8, as at alpha 0.5 with
- * k = 3 (measured: under 1 % of pixels differ by more than 2 levels from
- * every row drawn). 1 opaque, 2 at 0.75, 3 at 0.5, 5 at 0.4 and below
- * (capped: at 0.25 the rule's 8 kept more than it needed). null: an opacity
- * a row, which takes the cap.
+ * Rows a cell keeps for a dot's opacity `alpha`: those whose colours show,
+ * (1 - alpha)^k about 1/8 under them, at most CULL_MAX_K. 1 opaque, 2 at
+ * 0.75, 3 at 0.5 and below. null: an opacity a row, which takes the cap.
  */
 export function cullK(alpha: number | null): number {
 	if (alpha === null || !Number.isFinite(alpha)) return CULL_MAX_K;
@@ -242,6 +341,20 @@ export function cullK(alpha: number | null): number {
 	// Less a hair: 3.0000000000000004 is 3.
 	const k = Math.ceil(Math.log(1 / 8) / Math.log(1 - alpha) - 1e-9);
 	return Math.min(CULL_MAX_K, Math.max(1, k));
+}
+
+/**
+ * Rows a cell counts, at most, for a dot's opacity `alpha` with `k` kept:
+ * past it a stack shows under one level of 256, (1 - alpha)^n < 1/256, and
+ * counting stops (no atomic for a saturated cell's rows). Its bottom row
+ * stands for at most 127 more. 0 for an opaque dot: nothing shows under
+ * its top row. null: an opacity a row, which counts to the most.
+ */
+export function cullSaturation(alpha: number | null, k: number): number {
+	const most = k + STACK_MAX;
+	if (alpha === null || !Number.isFinite(alpha)) return most;
+	if (alpha >= 1 || alpha <= 0) return 0;
+	return Math.min(most, Math.ceil(Math.log(1 / 256) / Math.log(1 - alpha)));
 }
 
 /**
@@ -275,6 +388,8 @@ export interface CullInputs {
 	/** Whether each axis pans by translation (linear, time, log, symlog): the grid then follows it. */
 	panX: boolean;
 	panY: boolean;
+	/** Rows a cell counts at most (cullSaturation): what its bottom kept row may stand for. */
+	saturate: number;
 }
 
 /**
@@ -299,6 +414,7 @@ const groupOf = (bindings: readonly number[]): Group => ({
 
 const KEEP_BINDINGS = [B.X, B.Y, B.RADIUS, B.CONSTANTS, B.MASK, B.PARAMS, B.GRID];
 const MARK_BINDINGS = [B.PARAMS, B.GRID, B.BITS];
+const TAG_BINDINGS = [B.X, B.Y, B.RADIUS, B.CONSTANTS, B.PARAMS, B.GRID, B.KEPT, B.ARGS];
 
 /**
  * One mark's culling: its kept rows and the key that says when to run again.
@@ -315,6 +431,7 @@ export class DotsCull {
 	#paramsF32 = new Float32Array(this.#paramsData);
 	#keep = groupOf(KEEP_BINDINGS);
 	#mark = groupOf(MARK_BINDINGS);
+	#tag = groupOf(TAG_BINDINGS);
 	#ready = false;
 
 	// The key: what the last run read.
@@ -333,6 +450,7 @@ export class DotsCull {
 	#k = -1;
 	#cell = -1;
 	#commits = -1;
+	#saturate = -1;
 	#keepPipeline: GPUComputePipeline | null = null;
 	/** Each axis's reference (`ref`: p1 when its stretch was set) and that stretch: p3, p4, the plot size. */
 	#refX = new Float64Array(4);
@@ -370,11 +488,12 @@ export class DotsCull {
 		if (!renderer || inputs.rows === 0 || !inputs.x || !inputs.y) return;
 		const keepKernel = renderer.kernel('cull-keep-top');
 		const markKernel = renderer.kernel('cull-mark-kept');
+		const tagKernel = renderer.kernel('cull-tag-kept');
 		const constants = renderer.bufferFor(B.CONSTANTS);
 		const x = inputs.x.buffer;
 		const y = inputs.y.buffer;
 		const radius = inputs.radius ? inputs.radius.buffer : renderer.bufferFor(B.RADIUS);
-		if (!keepKernel || !markKernel || !constants || !x || !y || !radius) return;
+		if (!keepKernel || !markKernel || !tagKernel || !constants || !x || !y || !radius) return;
 		const mask = inputs.mask;
 		if (mask && !mask.buffer) return;
 
@@ -411,6 +530,7 @@ export class DotsCull {
 			this.#k === k &&
 			this.#cell === inputs.cell &&
 			this.#commits === inputs.commits &&
+			this.#saturate === inputs.saturate &&
 			this.#keepPipeline === keepKernel.pipeline
 		) {
 			return;
@@ -418,7 +538,7 @@ export class DotsCull {
 
 		const device = this.#gpu.device;
 		if (!device) return;
-		const grid = this.#gpu.cullGrid.at(gridW * gridH * k * 4);
+		const grid = this.#gpu.cullGrid.at(gridW * gridH * (k + 1) * 4);
 		const bits = compactor.bits(inputs.rows);
 		const params = (this.#params ??= device.createBuffer({
 			label: 'dots cull params',
@@ -436,6 +556,8 @@ export class DotsCull {
 		this.#paramsF32[7] = reference(this.#refY, immediates, 4, viewport.height);
 		p[8] = inputs.panX ? 1 : 0;
 		p[9] = inputs.panY ? 1 : 0;
+		// A list entry names a row in 25 bits: past them, no stacks.
+		p[10] = inputs.rows < STACK_ROWS ? inputs.saturate : 0;
 		device.queue.writeBuffer(params, 0, this.#paramsData);
 
 		// In KEEP_BINDINGS' order. The mask's binding: x when there is none (never read).
@@ -453,6 +575,16 @@ export class DotsCull {
 		markNext[1] = grid;
 		markNext[2] = bits;
 		const mark = this.#group(device, this.#mark, markKernel.layout);
+		const tagNext = this.#tag.next;
+		tagNext[0] = x;
+		tagNext[1] = y;
+		tagNext[2] = radius;
+		tagNext[3] = constants;
+		tagNext[4] = params;
+		tagNext[5] = grid;
+		tagNext[6] = target.kept;
+		tagNext[7] = target.args;
+		const tag = this.#group(device, this.#tag, tagKernel.layout);
 
 		// The chart's immediates after each pipeline, as the placement kernels set them.
 		pass.setPipeline(keepKernel.pipeline);
@@ -464,9 +596,14 @@ export class DotsCull {
 		pass.setImmediates(0, immediates);
 		pass.dispatchWorkgroups(Math.min(MAX_GROUPS, Math.ceil((gridW * gridH) / WORKGROUP)));
 		compactor.encode(pass, target);
+		// The bottom kept row of each cell that hid rows stands for them (its entry's top bits).
+		pass.setPipeline(tagKernel.pipeline);
+		pass.setBindGroup(1, tag);
+		pass.setImmediates(0, immediates);
+		pass.dispatchWorkgroups(Math.min(MAX_GROUPS, Math.ceil(target.capacity / WORKGROUP)));
 		this.#ready = true;
 
-		this.#scales.set(immediates.subarray(0, 8));
+		for (let i = 0; i < 8; i++) this.#scales[i] = immediates[i];
 		this.#width = viewport.width;
 		this.#height = viewport.height;
 		this.#dpr = dpr;
@@ -481,6 +618,7 @@ export class DotsCull {
 		this.#k = k;
 		this.#cell = inputs.cell;
 		this.#commits = inputs.commits;
+		this.#saturate = inputs.saturate;
 		this.#keepPipeline = keepKernel.pipeline;
 	};
 
@@ -490,7 +628,7 @@ export class DotsCull {
 		this.#target = null;
 		if (this.#params) this.#gpu.retire(this.#params);
 		this.#params = null;
-		this.#keep.group = this.#mark.group = null;
+		this.#keep.group = this.#mark.group = this.#tag.group = null;
 		this.#ready = false;
 	}
 

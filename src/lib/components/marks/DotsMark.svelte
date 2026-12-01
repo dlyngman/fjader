@@ -2,7 +2,7 @@
 	import { getContext, onDestroy, untrack } from 'svelte';
 	import { MarkLifecycleV2 } from './lifecycle/MarkLifecycleV2.svelte';
 	import { dotsDriver, type DotsDriver, type DotsInputs } from '../rendering/DotsDriver.svelte';
-	import { cullCell, cullK } from '../rendering/dots-cull';
+	import { cullCell, cullK, cullSaturation } from '../rendering/dots-cull';
 	import { getGPUContext } from '$lib/gpu';
 	import { SCALE_PRIORITIES } from '$lib/scales/ScalePriorities';
 	import {
@@ -285,6 +285,9 @@
 	const cullCellPx = $derived(
 		gpuCoordinator?.cullCell ?? cullCell(resident?.columns.r ? null : radiusConstant)
 	);
+	// And counts the rows under them, up to where a stack stops showing: its
+	// bottom kept row stands for them.
+	const cullSaturate = $derived(cullSaturation(opacityConstant, cullKept));
 
 	let opacityData = $derived(
 		opacityOne ??
@@ -413,6 +416,9 @@
 		},
 		get cullCell() {
 			return cullCellPx;
+		},
+		get cullSaturate() {
+			return cullSaturate;
 		},
 		get dataVersion() {
 			return setup?.dataVersion || 0;
