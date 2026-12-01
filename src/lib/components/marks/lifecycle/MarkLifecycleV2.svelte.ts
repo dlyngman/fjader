@@ -68,6 +68,13 @@ import { type AutoBinNode, isBinExpression, rebinLevel } from '$lib/sql/bin';
 import { isRollingAvgExpression } from '$lib/sql/rolling-avg';
 import { isWindowExpression } from '$lib/sql/expression-utils';
 import { identityKeyFor } from '$lib/query-engine/identity-key';
+import {
+	tableColumnExpr,
+	type TableColumnSpec,
+	type TableRows
+} from '$lib/query-engine/table-columns';
+import type { TableColumn } from '$lib/gpu/TableColumns.svelte';
+import { maxResidentRows, rawRowPath, type RawRowPath } from './raw-row-path';
 import type { MarkRoute } from '$lib/query-engine/CrossfilterSelection.svelte';
 import {
 	activityReads,
@@ -245,6 +252,24 @@ export interface ReactiveConfig {
 // MarkLifecycleV2
 // ---------------------------------------------------------------------------
 
+/**
+ * A mark's rows as its table's resident columns (TableColumns): what it draws
+ * from in place of a query result. A channel with no column is a constant.
+ */
+export interface ResidentRows {
+	/** The table's rows: one instance each. */
+	readonly rows: number;
+	readonly columns: {
+		readonly x: TableColumn;
+		readonly y: TableColumn;
+		/** The colour: a value, or a category's identity id. */
+		readonly fill?: TableColumn;
+		readonly r?: TableColumn;
+		/** The facet's identity id. */
+		readonly facet?: TableColumn;
+	};
+}
+
 export class MarkLifecycleV2 {
 	// --- Public Reactive State ---
 	setupComplete = $state(false);
@@ -341,6 +366,189 @@ export class MarkLifecycleV2 {
 
 	// --- Engine Registration ---
 	#handle = $state<MarkHandle | null>(null);
+
+	// --- Resident rows ---
+	//
+	// A mark that draws its table's rows as they are binds the table's columns
+	// on the GPU (TableColumns) and sends no row query. Whether it may is one
+	// rule (rawRowPath). STATIC eligibility is everything but the selection:
+	// the columns are held for as long as that holds, so a brush that filters
+	// the mark (a query result while it does, until a mask replaces that)
+	// returns to columns still on the GPU when it clears.
+
+	/** The mark says whether it can draw resident rows at all; null: it cannot. */
+	#residentAllowed: (() => boolean) | null = null;
+	/** The table's rowid check, asked in setup. */
+	#tableRows = $state.raw<TableRows | null>(null);
+	/** A column's read failed: the mark is a result from then on. */
+	#residentFailed = $state<string | null>(null);
+	/** The columns held, or null. */
+	#residentColumns = $state.raw<ResidentRows | null>(null);
+	/** Moves when the columns become what is drawn: a result's stand-in. */
+	#residentVersion = $state(0);
+	/** The versions of handles let go, so `dataVersion` only grows. */
+	#versionBase = $state(0);
+	/** The refusal last written at debug level. */
+	#residentRefusalDebugged: string | null = null;
+	/** The table refusal already said (console.info), so it is said once. */
+	#residentRefusalSaid: string | null = null;
+	/** The columns `#residentVersion` last moved for. */
+	#residentShownFor: ResidentRows | null = null;
+
+	/**
+	 * What each resident channel holds, or the reason one cannot be resident;
+	 * null before setup. Read off the SEMANTIC select: a categorical channel
+	 * is its dim's id, joined in rowid order, where the query would select the
+	 * identity view's id column.
+	 */
+	#residentSpecs: Record<string, TableColumnSpec> | string | null = $derived.by(() => {
+		if (!this.#residentAllowed?.()) return 'its mark does not draw resident rows';
+		const select = this.#resolvedSelect;
+		const schema = this.#schema;
+		if (!this.setupComplete || !select || !schema) return null;
+		const specs: Record<string, TableColumnSpec> = {};
+		const number = (channel: string): string | null => {
+			const value = select[channel];
+			if (typeof value === 'string') {
+				if (schema.get(value)?.jsType !== 'number') return `its ${channel} channel is not a number`;
+				specs[channel] = { encoding: 'f32', expr: sqlColumn(value).toString() };
+			} else if (isNode(value)) {
+				specs[channel] = { encoding: 'f32', expr: String(value) };
+			} else return `its ${channel} channel is not a column or an expression`;
+			return null;
+		};
+		const id = (channel: string, source: unknown): string | null => {
+			const key = identityKeyFor(source as FieldRef)?.key;
+			const keySql = key != null ? this.#queryEngine.identitySqlFor(key) : null;
+			if (key == null || !this.#identityFields.has(key) || keySql == null) {
+				return `its ${channel} channel has no identity`;
+			}
+			specs[channel] = {
+				encoding: 'id',
+				field: key,
+				keySql,
+				dim: this.#queryEngine.dimTableFor(key)
+			};
+			return null;
+		};
+		const colorChannel = this.#config.colorChannel || 'fill';
+		const sizeChannel = this.#config.sizeChannel || 'r';
+		const no =
+			number('x') ??
+			number('y') ??
+			(select[colorChannel] == null
+				? null
+				: this.#colorScaleState?.isOrdinal
+					? id(colorChannel, this.#config.select[colorChannel])
+					: number(colorChannel)) ??
+			(select[sizeChannel] == null ? null : number(sizeChannel)) ??
+			(this.#chartContext.fx ? id('__facet', this.#chartContext.fx) : null);
+		return no ?? specs;
+	});
+
+	/** Whether any clause of the mark's selection filters it (it is then a result). */
+	#filteredBySelection: boolean = $derived.by(() =>
+		this.#filterGroup.selection.filtersAny(this.#route)
+	);
+
+	/**
+	 * rawRowPath without the selection; null before setup. With `ok`, the
+	 * mark's columns are held.
+	 */
+	#rawRowsStatic: RawRowPath | null = $derived.by(() => {
+		const specs = this.#residentSpecs;
+		if (specs === null) return null;
+		if (typeof specs === 'string') return { ok: false, why: specs };
+		const parts = this.#resolvedQueryParts;
+		const table = this.#tableRows;
+		if (!parts || !table) return null;
+		if (this.#residentFailed) return { ok: false, why: this.#residentFailed };
+		const device = this.#chartContext.gpuCoordinator?.device;
+		if (!device) return { ok: false, why: 'there is no WebGPU device' };
+		const channels: Record<string, string> = {};
+		for (const channel in specs) {
+			const spec = specs[channel];
+			channels[channel] = spec.encoding === 'f32' ? spec.expr : spec.keySql;
+		}
+		return rawRowPath({
+			aggregated: parts.hasAggregates,
+			grouped: parts.groupKeys != null,
+			windowed: parts.hasWindowAggregates,
+			// The author's transforms and a ranking sort. Not the compiler's own
+			// count: every mark is given a dense() that pads a GROUPED result
+			// and leaves a query with no group keys as it is.
+			sqlTransforms:
+				(this.#config.transforms ?? []).some((t) => t.stage === 'sql') || !!this.#rankingSort,
+			jsTransforms: this.#transformCompiler.hasJSTransforms(),
+			limited: this.#reactiveConfig.limit != null,
+			// `nulls="drop"` on a categorical channel is a WHERE of the mark's own.
+			ownFilter: (parts.nullDrops?.length ?? 0) > 0,
+			filteredBySelection: false,
+			channels,
+			xScaleType: this.actualXScaleType,
+			yScaleType: this.actualYScaleType,
+			table,
+			maxRows: maxResidentRows(device.limits)
+		});
+	});
+
+	/**
+	 * Why this mark draws from a query result and not from its table's
+	 * resident columns, or null: it draws from them, or is not set up yet. A
+	 * mark that is a result on purpose (an aggregate, a band axis) has a
+	 * reason too; nothing prints it.
+	 */
+	get residentRefusal(): string | null {
+		const path = this.#rawRowsStatic;
+		if (!path) return null;
+		if (path.ok === false) return path.why;
+		return this.#filteredBySelection ? 'a selection filters it' : null;
+	}
+
+	/**
+	 * The columns as one string, so the effect that holds them runs again
+	 * only when what is held would change: '' when none is.
+	 */
+	#residentKey: string = $derived.by(() => {
+		const path = this.#rawRowsStatic;
+		const specs = this.#residentSpecs;
+		if (path?.ok !== true || specs === null || typeof specs === 'string') return '';
+		let key = `${path.rows}`;
+		for (const channel in specs) {
+			const spec = specs[channel];
+			key += `\u001f${channel}=${tableColumnExpr(spec)}`;
+			if (spec.encoding === 'id') key += `@${spec.dim}`;
+		}
+		return key;
+	});
+
+	/** Whether every held column's rows are on the GPU. */
+	#residentLanded: boolean = $derived.by(() => {
+		const resident = this.#residentColumns;
+		if (!resident) return false;
+		for (const channel in resident.columns) {
+			const column = resident.columns[channel as keyof ResidentRows['columns']];
+			if (column && !(column.version > 0 && column.buffer)) return false;
+		}
+		return true;
+	});
+
+	/**
+	 * The table's columns to draw from, or null: the mark draws from `data`.
+	 * Columns are drawn while no result is held: at rest, and from a clause
+	 * starting to filter the mark until its first result arrives. A mark
+	 * filtered from the start waits for that result: its unfiltered rows were
+	 * never what it shows.
+	 */
+	resident: ResidentRows | null = $derived.by(() => {
+		if (this.#rawRowsStatic?.ok !== true) return null;
+		const resident = this.#residentColumns;
+		if (!resident || !this.#residentLanded) return null;
+		const handle = this.#handle;
+		if (handle?.arrowTable) return null;
+		if (handle && this.#residentVersion === 0) return null;
+		return resident;
+	});
 
 	// --- Semantic select ($derived — recomputes on bin/config changes) ---
 	//
@@ -823,8 +1031,15 @@ export class MarkLifecycleV2 {
 			onMarkLOD?: ((surface: MarkLODSurface | null) => void) | null;
 			/** The mark's own rungs, beside its bins' (MarkLODParts). */
 			lod?: (() => MarkLODParts | null) | null;
+			/**
+			 * Whether the mark can draw its table's rows from resident columns
+			 * (`resident`), as far as the mark itself knows: its renderer binds
+			 * them, and no channel needs the rows in JS. A getter, read reactively.
+			 */
+			residentRows?: (() => boolean) | null;
 		}
 	) {
+		this.#residentAllowed = options?.residentRows ?? null;
 		this.#config = config;
 		this.#reactiveConfig = reactiveConfig;
 		this.#queryEngine = queryEngine;
@@ -1028,6 +1243,9 @@ export class MarkLifecycleV2 {
 		for (const scale of [...this.#otherScales]) this.#releaseOther(scale);
 		// Every dim it names just went away — topN must not bucket into one.
 		this.#setIdentity(null);
+		// The columns are of the old rows and the old ids: asked again in setup.
+		this.#tableRows = null;
+		this.#residentFailed = null;
 		this.setupComplete = false;
 	}
 
@@ -1150,6 +1368,74 @@ export class MarkLifecycleV2 {
 			});
 		});
 
+		// Resident columns: held while the mark is statically eligible, by
+		// what would be held (#residentKey), so a brush or a rebuilt query's
+		// parts neither lets go of them nor reads them again.
+		$effect(() => {
+			if (this.#residentKey === '') return;
+			return untrack(() => {
+				const specs = this.#residentSpecs;
+				const path = this.#rawRowsStatic;
+				const store = this.#chartContext.gpuCoordinator?.tableColumns;
+				if (!store || path?.ok !== true || specs === null || typeof specs === 'string') return;
+				const table = this.#config.table;
+				const tableVersion = this.#queryEngine.tableVersion(table);
+				const held: TableColumn[] = [];
+				const columns: Record<string, TableColumn> = {};
+				const resident = { rows: path.rows, columns } as unknown as ResidentRows;
+				for (const channel in specs) {
+					const spec = specs[channel];
+					const column = store.acquire(
+						{ table, tableVersion, expr: tableColumnExpr(spec), order: 'rowid' },
+						(signal) => this.#queryEngine.readTableColumn(table, spec, { signal })
+					);
+					held.push(column);
+					columns[channel === '__facet' ? 'facet' : channel] = column;
+					// A read that fails (an expression that is not a number): the
+					// mark is a result, as it would have been.
+					void column.ready.then(() => {
+						if (column.error && this.#residentColumns === resident) {
+							this.#residentFailed = column.error;
+						}
+					});
+				}
+				this.#residentColumns = resident;
+				return () => {
+					for (const column of held) store.release(column);
+					if (this.#residentColumns === resident) this.#residentColumns = null;
+				};
+			});
+		});
+
+		// A scatter that would draw resident rows but for its TABLE says so,
+		// once a reason: a view, a file scan or a table deleted from is not
+		// something its author chose. Every other refusal is the mark as
+		// written (an aggregate, a band axis) and is only kept
+		// (`residentRefusal`): rawRowPath checks the table last, so its reason
+		// surfaces only when nothing else refused.
+		$effect(() => {
+			const path = this.#rawRowsStatic;
+			const table = this.#tableRows;
+			if (!path || path.ok !== false || !table || table.ok !== false) return;
+			if (path.why !== table.why || path.why === this.#residentRefusalSaid) return;
+			this.#residentRefusalSaid = path.why;
+			console.info(
+				`fjader: ${this.#markId} draws from a query result, not from its table's rows on the ` +
+					`GPU: ${path.why}. Loading the data with CREATE TABLE AS makes its columns shared.`
+			);
+		});
+
+		// Every other reason a mark that could draw resident rows does not, at
+		// debug level (hidden unless asked for), once a reason: for a page
+		// measuring what is resident, and for a scatter that should have been.
+		$effect(() => {
+			if (!this.#residentAllowed?.()) return;
+			const why = this.residentRefusal;
+			if (why === null || why === this.#residentRefusalDebugged) return;
+			this.#residentRefusalDebugged = why;
+			console.debug(`fjader: ${this.#markId} draws from a query result: ${why}`);
+		});
+
 		// Registration: watches #resolvedQueryParts, registers with engine.
 		// Re-registers on structural change (new parts reference).
 		// Does NOT fire an initial query — the params effect runs
@@ -1165,9 +1451,32 @@ export class MarkLifecycleV2 {
 			// rebuilt with the same contents do not.
 			void this.#readsKey;
 			const response = this.#reactiveConfig.selectionResponse;
+			// Resident rows: while the mark may draw them and no clause filters
+			// it, it is not registered, so it sends no row query and no filter
+			// change re-queries it.
+			const eligible = this.#rawRowsStatic?.ok === true;
+			const unfiltered = eligible && !this.#filteredBySelection;
+			const landed = eligible && this.#residentLanded;
 
 			untrack(() => {
 				this.#route = { reads: this.#reads, chart: this.#chartContext.config, response };
+				if (unfiltered) {
+					// Until the columns land, whatever is drawn stays: nothing
+					// at load, a result when the last clause has just cleared.
+					if (!landed) return;
+					const handle = this.#handle;
+					const columns = this.#residentColumns;
+					if (handle || this.#residentShownFor !== columns) {
+						if (handle) {
+							this.#versionBase += handle.dataVersion;
+							handle.destroy();
+							this.#handle = null;
+						}
+						this.#residentShownFor = columns;
+						this.#residentVersion++;
+					}
+					return;
+				}
 				// registerMark handles cleanup of previous registration for this
 				// markId and reuses the existing handle (preserves arrowTable
 				// during re-query so the chart doesn't flash empty on rebin).
@@ -1349,7 +1658,9 @@ export class MarkLifecycleV2 {
 				const cls = eager && !hovered ? 'background' : 'interaction';
 				const write = () => {
 					const data = this.data;
-					if (!data || data.length === 0) return;
+					// Resident rows have no result: the table is the mark's
+					// query, run in the database.
+					if (!(data?.length || this.resident?.rows)) return;
 					this.#tooltipWrittenFor = dataVersion;
 					this.#writeTooltipTable(data, cls);
 				};
@@ -1583,8 +1894,14 @@ export class MarkLifecycleV2 {
 				this.#fetchFieldStats(),
 				this.#ensureIdentityColumns()
 			]);
+			// The rowid check, for a mark that may draw resident rows: one
+			// statement a table version, shared by every mark on the table.
+			const tableRows = untrack(() => this.#residentAllowed?.())
+				? await this.#queryEngine.tableRows(this.#config.table)
+				: null;
 
 			if (superseded()) return;
+			this.#tableRows = tableRows;
 
 			this.#schema = buildSchemaMap(schemaColumns);
 			if (aggResult.globalAggregatesSet) this.#globalAggregatesSet = true;
@@ -2644,7 +2961,7 @@ export class MarkLifecycleV2 {
 	#readsKey: string = $derived(this.#reads.join('\u001f'));
 
 	/** Built at registration; the engine and every predicate call hold this object. */
-	#route: MarkRoute = { reads: NO_READS, chart: null };
+	#route = $state.raw<MarkRoute>({ reads: NO_READS, chart: null });
 
 	/**
 	 * The page-wide index of this mark's filter group. Its renderer stores it in
@@ -2676,8 +2993,13 @@ export class MarkLifecycleV2 {
 	#instantFor = (scale: object): boolean =>
 		this.#handle?.resultCause === 'catchUp' && !this.#chartContext.shownElsewhere(scale);
 
+	/**
+	 * Moves when what the mark draws changes: a result arriving, or its
+	 * table's columns becoming what is drawn (`resident`). It only grows,
+	 * through a change from one to the other too.
+	 */
 	get dataVersion(): number {
-		return this.#handle?.dataVersion ?? 0;
+		return this.#versionBase + (this.#handle?.dataVersion ?? 0) + this.#residentVersion;
 	}
 
 	get hasCategoryReducingTransforms(): boolean {
@@ -2840,7 +3162,7 @@ export class MarkLifecycleV2 {
 	/** The data version the write effect last saw, to tell a data change from a hover. */
 	#tooltipSeenVersion = -1;
 
-	async #writeTooltipTable(data: DataAccessor, cls: StatementClass): Promise<void> {
+	async #writeTooltipTable(data: DataAccessor | null, cls: StatementClass): Promise<void> {
 		const tableName = this.#tooltipTableName;
 		// Before any statement: a write that fails part way can leave a table.
 		this.#tooltipTableWritten = true;
@@ -2932,6 +3254,7 @@ export class MarkLifecycleV2 {
 			} else {
 				// Path B: Serialize transformed data via SQL VALUES.
 				// JS transforms produce small datasets (tens of rows).
+				if (!data) return;
 				const columns = data.columnNames.filter((c) => !c.startsWith('__dplot_'));
 				if (columns.length === 0) return;
 
