@@ -2,10 +2,11 @@
 	/**
 	 * Does a mask computed on the GPU select the rows the database selects?
 	 *
-	 * For each case (an interval on a column, or two for a 2D brush) the mask
+	 * For each case (intervals on columns, as a brush writes; sets of a field's
+	 * categories, as a toggle writes; or both) the mask
 	 * is computed by the library's own kernel (TableMasks), read back, and its
 	 * set bits counted against `SELECT count(*) ... WHERE col BETWEEN lo AND
-	 * hi`. Exact for REAL and for integers below 2^24; a DOUBLE row within one
+	 * hi` and `col IN (...)`. Exact for sets, for REAL and for integers below 2^24; a DOUBLE row within one
 	 * f32 step of a bound may differ, and the page says by how many.
 	 *
 	 * 1 000 003 rows: not a multiple of 32, so the last word has rows past the
@@ -14,36 +15,54 @@
 	 */
 	import { initFjader } from '$lib';
 	import { onMount } from 'svelte';
-	import { maskIntervals } from '$lib/query-engine/mask-clauses';
+	import { f32AtLeast, f32AtMost } from '$lib/query-engine/mask-clauses';
 	import { tableColumnExpr } from '$lib/query-engine/table-columns';
 
 	const { queryEngine, gpuCoordinator } = initFjader();
 	const TABLE = 'mc';
 	const ROWS = 1000003;
 
-	/** A 1D brush's clause, or a 2D brush's, as the interactors write them. */
-	const brush1 = (column, lo, hi) => ({
-		name: `${column} in [${lo}, ${hi}]`,
-		schema: { kind: 'range', column, values: [lo, hi] },
-		where: `${column} BETWEEN ${lo} AND ${hi}`
-	});
-	const brush2 = (x, xs, y, ys) => ({
-		name: `${x} in [${xs}] and ${y} in [${ys}]`,
-		schema: { kind: 'range', xColumn: x, xValues: xs, yColumn: y, yValues: ys },
-		where: `${x} BETWEEN ${xs[0]} AND ${xs[1]} AND ${y} BETWEEN ${ys[0]} AND ${ys[1]}`
-	});
+	/** A case is clauses a row must all pass: intervals and sets of a field's categories. */
+	const range = (column, lo, hi) => ({ kind: 'range', column, lo, hi });
+	const set = (field, values) => ({ kind: 'set', field, values });
+	const sqlOf = (part) => {
+		if (part.kind === 'range') return `${part.column} BETWEEN ${part.lo} AND ${part.hi}`;
+		const listed = part.values.filter((v) => v !== null).map((v) => `'${v}'`);
+		const terms = [];
+		if (listed.length) terms.push(`${part.field} IN (${listed.join(', ')})`);
+		if (part.values.includes(null)) terms.push(`${part.field} IS NULL`);
+		return terms.length ? `(${terms.join(' OR ')})` : 'false';
+	};
+	const nameOf = (part) =>
+		part.kind === 'range'
+			? `${part.column} in [${part.lo}, ${part.hi}]`
+			: `${part.field} in {${part.values.map((v) => (v === null ? 'NULL' : v)).join(', ')}}`;
 	const CASES = [
-		brush1('small', -250.37, 617.0000001),
-		brush1('small', 100, 200),
-		brush1('medium', 1234567.5, 7654321.25),
-		brush1('r', -0.1, 0.7),
-		brush1('r', 12.37, 12.38),
-		brush1('d', -250.37, 617.0000001),
-		brush1('d', 0.1, 0.7),
-		brush1('d', -1e30, 1e30),
-		brush2('small', [-500, 500], 'r', [-100.5, 300.25]),
-		brush2('d', [0.1, 900], 'medium', [100, 5000000])
-	];
+		[range('small', -250.37, 617.0000001)],
+		[range('small', 100, 200)],
+		[range('medium', 1234567.5, 7654321.25)],
+		[range('r', -0.1, 0.7)],
+		[range('r', 12.37, 12.38)],
+		[range('d', -250.37, 617.0000001)],
+		[range('d', 0.1, 0.7)],
+		[range('d', -1e30, 1e30)],
+		// A 2D brush is two intervals.
+		[range('small', -500, 500), range('r', -100.5, 300.25)],
+		[range('d', 0.1, 900), range('medium', 100, 5000000)],
+		// Sets: one category, several, the NULL category, none, and with an interval.
+		[set('cat', ['a'])],
+		[set('cat', ['b', 'd', 'e'])],
+		[set('cat', [null])],
+		[set('cat', ['c', null])],
+		[set('cat', [])],
+		[set('cat', ['a', 'c']), range('d', -250.37, 617.0000001)],
+		// A field of 300 categories: ids past the first words of the bitset.
+		[set('many', ['m7', 'm150', 'm299'])]
+	].map((parts) => ({
+		name: parts.map(nameOf).join(' and '),
+		parts,
+		where: parts.map(sqlOf).join(' AND ')
+	}));
 
 	let rows = $state([]);
 	let status = $state('Loading…');
@@ -59,14 +78,25 @@
 		return n;
 	}
 
-	async function countOnGpu(device, clause, at) {
-		const intervals = maskIntervals(`case${at}`, clause, () => true);
-		const specs = new Map(intervals.map((i) => [i.id, { encoding: 'f32', expr: `"${i.column}"` }]));
+	async function countOnGpu(device, parts, at) {
 		const version = queryEngine.tableVersion(TABLE);
+		// Each clause's column as the engine reads it: a value, or a field's identity id.
+		const clauses = parts.map((part, i) => {
+			const spec =
+				part.kind === 'range'
+					? { encoding: 'f32', expr: `"${part.column}"` }
+					: {
+							encoding: 'id',
+							field: part.field,
+							keySql: queryEngine.identitySqlFor(part.field),
+							dim: queryEngine.dimTableFor(part.field)
+						};
+			return { id: `case${at}/${i}`, part, spec, expr: tableColumnExpr(spec) };
+		});
+		const specOf = new Map(clauses.map((c) => [c.expr, c.spec]));
 		const readOf = (spec) => (signal) => queryEngine.readTableColumn(TABLE, spec, { signal });
-		const bySpecExpr = new Map([...specs.values()].map((s) => [tableColumnExpr(s), s]));
 		// The columns too, to wait for their rows: the mask holds them as well.
-		const columns = [...bySpecExpr.entries()].map(([expr, spec]) =>
+		const columns = [...specOf.entries()].map(([expr, spec]) =>
 			gpuCoordinator.tableColumns.acquire(
 				{ table: TABLE, tableVersion: version, expr, order: 'rowid' },
 				readOf(spec)
@@ -78,12 +108,28 @@
 				table: TABLE,
 				tableVersion: version,
 				order: 'rowid',
-				clauses: intervals.map((i) => ({ id: i.id, expr: tableColumnExpr(specs.get(i.id)) }))
+				clauses: clauses.map((c) => ({
+					id: c.id,
+					expr: c.expr,
+					kind: c.part.kind === 'set' ? 'set' : 'interval'
+				}))
 			},
 			ROWS,
-			(expr) => readOf(bySpecExpr.get(expr))
+			(expr) => readOf(specOf.get(expr))
 		);
-		for (const i of intervals) masks.setBounds(mask, i.id, i.lo, i.hi);
+		for (const { id, part } of clauses) {
+			if (part.kind === 'range') {
+				// Rounded inwards, as the library rounds a brush's bounds.
+				masks.setBounds(mask, id, f32AtLeast(part.lo), f32AtMost(part.hi));
+			} else {
+				const ids = queryEngine.identityFor(part.field).ids;
+				masks.setMembers(
+					mask,
+					id,
+					part.values.map((v) => ids.get(v))
+				);
+			}
+		}
 		await Promise.all(columns.map((c) => c.ready));
 		const failed = columns.find((c) => c.error)?.error ?? mask.error;
 		if (failed) throw new Error(failed);
@@ -106,7 +152,7 @@
 		readback.destroy();
 		masks.release(mask);
 		for (const c of columns) gpuCoordinator.tableColumns.release(c);
-		return { selected, tail, ready: mask.version > 0, intervals };
+		return { selected, tail };
 	}
 
 	onMount(async () => {
@@ -116,17 +162,20 @@
 					CASE WHEN i % 13 = 0 THEN NULL ELSE (i % 3000 - 1500)::SMALLINT END AS small,
 					CASE WHEN i % 13 = 0 THEN NULL ELSE (hash(i) % 10000000)::INTEGER END AS medium,
 					CASE WHEN i % 13 = 0 THEN NULL ELSE (random() * 2000 - 1000)::REAL END AS r,
-					CASE WHEN i % 13 = 0 THEN NULL ELSE random() * 2000 - 1000 END AS d
+					CASE WHEN i % 13 = 0 THEN NULL ELSE random() * 2000 - 1000 END AS d,
+					CASE WHEN i % 13 = 0 THEN NULL ELSE ['a', 'b', 'c', 'd', 'e'][1 + i % 5] END AS cat,
+					'm' || (hash(i) % 300)::VARCHAR AS many
 				FROM range(${ROWS}) r(i)
 			`);
+			// The categories' identity ids, as a mark coloured by them would ask for.
+			await queryEngine.ensureColumns(TABLE, { categorical: ['cat', 'many'] });
 			if (!(await gpuCoordinator.ready)) throw new Error('no WebGPU device');
 			const device = gpuCoordinator.device;
 			status = 'Counting…';
 			const out = [];
 			for (let at = 0; at < CASES.length; at++) {
 				const c = CASES[at];
-				const clause = { predicate: c.where, value: null, schema: c.schema };
-				const gpu = await countOnGpu(device, clause, at);
+				const gpu = await countOnGpu(device, c.parts, at);
 				const table = await queryEngine.query(
 					`SELECT count(*)::DOUBLE AS n FROM ${TABLE} WHERE ${c.where}`
 				);
@@ -136,8 +185,7 @@
 					gpu: gpu.selected,
 					sql,
 					difference: gpu.selected - sql,
-					tailBits: gpu.tail,
-					bounds: gpu.intervals.map((i) => [i.column, i.lo, i.hi])
+					tailBits: gpu.tail
 				});
 				rows = [...out];
 			}
