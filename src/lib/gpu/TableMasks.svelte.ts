@@ -102,8 +102,9 @@ interface MaskClause {
 
 /**
  * One mask, as a mark holds it. `buffer` exists from the start (its rows are
- * known); `version` is 0 until its bits have been computed once, and moves
- * each time they are computed again (reactive: a driver binds at the first).
+ * known); `ready` turns true when its bits have been computed once (reactive:
+ * a driver binds then). `version` counts computations and is NOT reactive: it
+ * moves on every brush frame, and nothing in Svelte may wake for that.
  */
 export class TableMask {
 	readonly key: TableMaskKey;
@@ -111,8 +112,10 @@ export class TableMask {
 	readonly rows: number;
 	/** `ceil(rows / 32)` words of u32, or null: no device, or given up. */
 	buffer: GPUBuffer | null = null;
-	/** 0 until first computed; bumped at each computation. */
-	version = $state(0);
+	/** Whether its bits are on the GPU: computed at least once. */
+	ready = $state(false);
+	/** How often it has been computed. Plain: a brush moves it every frame. */
+	version = 0;
 	/** Why it cannot be computed (a column's read failed), or null. */
 	error: string | null = $state(null);
 
@@ -124,11 +127,6 @@ export class TableMask {
 	constructor(key: TableMaskKey, rows: number) {
 		this.key = key;
 		this.rows = rows;
-	}
-
-	/** Whether its bits are on the GPU: computed at least once. */
-	get ready(): boolean {
-		return this.version > 0 && this.buffer !== null;
 	}
 }
 
@@ -265,6 +263,8 @@ export class TableMasks {
 				pass.dispatchWorkgroups(groups);
 			}
 			mask.version++;
+			// Written once: a brush frame after the first writes no state.
+			if (!mask.ready) mask.ready = true;
 		}
 		pass?.end();
 	}
@@ -378,5 +378,6 @@ export class TableMasks {
 		mask.clauses.length = 0;
 		if (mask.buffer) this.#host.retire(mask.buffer);
 		mask.buffer = null;
+		mask.ready = false;
 	}
 }

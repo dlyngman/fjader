@@ -52,6 +52,30 @@ export function f32AtMost(value: number): number {
 	return near <= value || Number.isNaN(near) ? near : stepF32(near, false);
 }
 
+const isBound = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+const isPair = (values: unknown): values is [number, number] =>
+	Array.isArray(values) && values.length === 2 && isBound(values[0]) && isBound(values[1]);
+
+/**
+ * Whether the GPU can evaluate `clause`: `maskIntervals` would not be null.
+ * Allocates nothing: asked of every clause on every brush move.
+ */
+export function isMaskable(clause: Clause, isNumeric: (column: string) => boolean): boolean {
+	const schema = clause.schema;
+	if (!schema || schema.kind !== 'range' || clause.categorical) return false;
+	if ('xColumn' in schema || 'yColumn' in schema) {
+		return (
+			typeof schema.xColumn === 'string' &&
+			typeof schema.yColumn === 'string' &&
+			isPair(schema.xValues) &&
+			isPair(schema.yValues) &&
+			isNumeric(schema.xColumn) &&
+			isNumeric(schema.yColumn)
+		);
+	}
+	return typeof schema.column === 'string' && isPair(schema.values) && isNumeric(schema.column);
+}
+
 function interval(id: string, column: unknown, values: unknown): MaskInterval | null {
 	if (typeof column !== 'string' || !Array.isArray(values) || values.length !== 2) return null;
 	const [lo, hi] = values;

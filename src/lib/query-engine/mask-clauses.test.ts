@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { f32AtLeast, f32AtMost, maskIntervals } from './mask-clauses';
+import { f32AtLeast, f32AtMost, isMaskable, maskIntervals } from './mask-clauses';
 import type { Clause } from './CrossfilterSelection.svelte';
 
 /**
@@ -99,6 +99,16 @@ describe('maskIntervals', () => {
 		]
 	])('is null for %s', (_name, clause) => {
 		expect(maskIntervals('s', clause, numeric)).toBeNull();
+		expect(isMaskable(clause, numeric)).toBe(false);
+	});
+
+	it('isMaskable says the same without building the intervals', () => {
+		const one = range({ column: 'delay', values: [5, 10] });
+		const two = range({ xColumn: 'a', xValues: [0, 1], yColumn: 'when', yValues: [2, 3] });
+		expect(isMaskable(one, numeric)).toBe(true);
+		expect(isMaskable(two, numeric)).toBe(true);
+		expect(isMaskable(two, (c) => c !== 'when')).toBe(false);
+		expect(isMaskable(one, () => false)).toBe(false);
 	});
 
 	it('is null when a column is not a number in the table', () => {
