@@ -249,14 +249,20 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
       {{Y_AXIS_LOGIC}}
 
       let displayRadius = radius * frameUniforms.devicePixelRatio;
-      let radiusWithPadding = displayRadius * 1.2;
+      // The quad is the dot and room for its edge's fade, in device pixels:
+      // a fixed margin, since the fade is as wide for a small dot as for a
+      // large one (a share of the radius left a 1 px dot none). The circle's
+      // edge is at the RADIUS, inside the quad, so the fade ends before the
+      // quad does on every side.
+      let radiusWithPadding = displayRadius + max(1.5, frameUniforms.devicePixelRatio);
       let worldPos = vec2<f32>(scaledX, scaledY) + quadPosition * radiusWithPadding;
       let normalizedPos = (worldPos / frameUniforms.resolution) * 2.0 - 1.0;
 
       var output: VertexOutput;
       output.position = vec4<f32>(normalizedPos.x, -normalizedPos.y, 0.0, 1.0);
       output.colorValue = colorValue;
-      output.uv = quadPosition;
+      // From the dot's centre, in device pixels.
+      output.uv = quadPosition * radiusWithPadding;
       output.radius = displayRadius;
       output.alpha = alpha * entranceAlpha(0u) * selectionDim(
         ${markActivityWGSL(ACTIVITY_READS, {
@@ -286,10 +292,12 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
       }
 
       // SDF circle with anti-aliasing
-      let dist = length(input.uv);
-      let sdf = dist - 1.0;
-      let pixelSize = frameUniforms.devicePixelRatio / (input.radius * 2.0);
-      let alpha = 1.0 - smoothstep(-pixelSize, pixelSize, sdf);
+      // The edge is at the radius the mark was given, faded over 0.6 CSS
+      // pixels either side: the dot antialiases itself, with or without
+      // multisampling.
+      let sdf = length(input.uv) - input.radius;
+      let fade = 0.6 * frameUniforms.devicePixelRatio;
+      let alpha = 1.0 - smoothstep(-fade, fade, sdf);
       let finalAlpha = baseColor.a * alpha * input.alpha;
 
       return vec4<f32>(baseColor.rgb * finalAlpha, finalAlpha);
