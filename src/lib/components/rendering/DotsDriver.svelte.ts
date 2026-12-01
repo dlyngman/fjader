@@ -5,6 +5,7 @@ import { RendererHost } from './RendererHost.svelte';
 import type { GPUCoordinator } from '$lib/gpu';
 import type { RendererCommit } from './BaseGPURenderer.svelte';
 import type { TableColumn } from '$lib/gpu/TableColumns.svelte';
+import type { TableMask } from '$lib/gpu/TableMasks.svelte';
 import { DEFAULT_STROKE_COLOR } from '$lib/scales/color-utils';
 import type { ChartContext, WebGPUCanvasContext } from '$lib/types';
 import { activityReads, markActivityWGSL } from './activity-reads';
@@ -21,7 +22,8 @@ const BINDINGS = {
 	RADIUS: 2,
 	ALPHA: 3,
 	COLOR: 4,
-	CONSTANTS: 5
+	CONSTANTS: 5,
+	MASK: 6
 };
 
 // Facet uses vertex buffer slot 1 (not a storage binding)
@@ -37,7 +39,8 @@ const UNIFORM_OFFSETS = {
 	GROUP_INDEX: 32,
 	RADIUS_STRIDE: 36,
 	ALPHA_STRIDE: 40,
-	COLOR_STRIDE: 44
+	COLOR_STRIDE: 44,
+	MASK_ON: 48
 };
 
 /** What a dots driver draws from: the mark's state, each read through its getter. */
@@ -58,6 +61,12 @@ export interface DotsInputs {
 	radiusData: Float32Array | TableColumn | null;
 	alphaData: Float32Array | TableColumn | null;
 	facetData?: Float32Array | TableColumn | null;
+	/**
+	 * The selection over the table's rows, a bit a row (TableMasks), for a
+	 * mark drawn from resident columns: a row whose bit is clear is not
+	 * drawn. null: every row is.
+	 */
+	mask?: TableMask | null;
 	dataVersion?: number;
 	/**
 	 * The data version whose first write lands without morphing, or 0: a
@@ -120,6 +129,7 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 	const radiusData = $derived(inputs.radiusData ?? null);
 	const alphaData = $derived(inputs.alphaData ?? null);
 	const facetData = $derived(inputs.facetData ?? null);
+	const mask = $derived(inputs.mask ?? null);
 	const dataVersion = $derived(inputs.dataVersion ?? 0);
 	const landsFor = $derived(inputs.landsFor ?? 0);
 	const colorMode = $derived(inputs.colorMode ?? 0);
@@ -179,6 +189,11 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
       radiusStride: u32,
       alphaStride: u32,
       colorStride: u32,
+      // 1: a row is drawn only when its bit in the mask is set.
+      maskOn: u32,
+      _pad0: u32,
+      _pad1: u32,
+      _pad2: u32,
     };
     @group(1) @binding(5) var<uniform> markConstants: MarkConstants;
 
@@ -196,6 +211,8 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
     @group(1) @binding(2) var<storage, read> radiusValues: array<f32>;
     @group(1) @binding(3) var<storage, read> alphaValues: array<f32>;
     @group(1) @binding(4) var<storage, read> colorValues: array<f32>;
+    // The selection over the table's rows, a bit a row; a stand-in when maskOn is 0.
+    @group(1) @binding(6) var<storage, read> maskBits: array<u32>;
 
     @vertex
     fn vertexMain(
@@ -204,6 +221,13 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
       {{FACET_PARAM}}
     ) -> VertexOutput {
       {{FACET_DISCARD}}
+      // A row the selection leaves out is not drawn. By its bit: no float is compared.
+      if (markConstants.maskOn != 0u &&
+          ((maskBits[instanceIdx >> 5u] >> (instanceIdx & 31u)) & 1u) == 0u) {
+        var unselected: VertexOutput;
+        unselected.position = vec4<f32>(0.0, 0.0, 0.0, 0.0);
+        return unselected;
+      }
       let x = xValues[instanceIdx];
       let y = yValues[instanceIdx];
       let rawRadius = radiusValues[instanceIdx * markConstants.radiusStride];
@@ -297,6 +321,9 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 		{ binding: BINDINGS.RADIUS, type: 'read-only-storage', visibility: GPUShaderStage.VERTEX },
 		{ binding: BINDINGS.ALPHA, type: 'read-only-storage', visibility: GPUShaderStage.VERTEX },
 		{ binding: BINDINGS.COLOR, type: 'read-only-storage', visibility: GPUShaderStage.VERTEX },
+		// The seventh storage buffer of this draw's vertex stage, of 8 (with
+		// the slot table in group 2). The facet is a vertex attribute.
+		{ binding: BINDINGS.MASK, type: 'read-only-storage', visibility: GPUShaderStage.VERTEX },
 		{
 			binding: BINDINGS.CONSTANTS,
 			type: 'uniform',
@@ -340,8 +367,13 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 	const boundColumns = new Map<number, TableColumn>();
 	/** The bindings a table's column is bound to, so one that is an array again is let go. */
 	const bound = new Set<number>();
-	/** The facet's vertex buffer when it is a table's column, for the draw. */
-	let facetColumn: GPUBuffer | null = null;
+	/**
+	 * The facet's column when it is a table's, for the draw: the column, not
+	 * its buffer, so one given up since is never set as a vertex buffer.
+	 */
+	let facetColumn: TableColumn | null = null;
+	/** The mask bound, so one that goes is let go of. */
+	let boundMask: TableMask | null = null;
 	$effect(() => {
 		if (!renderer?.resourcesCreated) return;
 		// Whole or not made: until the columns this mark uses are all there,
@@ -416,9 +448,23 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 		view.setUint32(UNIFORM_OFFSETS.RADIUS_STRIDE, strideOf(radiusData), LE);
 		view.setUint32(UNIFORM_OFFSETS.ALPHA_STRIDE, strideOf(alphaData), LE);
 		view.setUint32(UNIFORM_OFFSETS.COLOR_STRIDE, colorValueData ? 1 : 0, LE);
+		// The mask, once its bits are computed (`ready` is the one thing read
+		// reactively: computing it again on a brush frame runs nothing here).
+		// Bound where it is, as a column; its bits change under the binding.
+		const masked = mask?.ready ? mask : null;
+		if (masked !== boundMask) {
+			boundMask = masked;
+			if (masked) {
+				bound.add(BINDINGS.MASK);
+				renderer.setExternalBinding(BINDINGS.MASK, () => masked.buffer ?? undefined);
+			} else if (bound.delete(BINDINGS.MASK)) {
+				renderer.clearExternalBinding(BINDINGS.MASK);
+			}
+		}
+		view.setUint32(UNIFORM_OFFSETS.MASK_ON, masked ? 1 : 0, LE);
 
 		const facetRows = faceted && facetData instanceof Float32Array ? facetData : null;
-		facetColumn = faceted && facetData && !facetRows ? (facetData as TableColumn).buffer : null;
+		facetColumn = faceted && facetData && !facetRows ? (facetData as TableColumn) : null;
 		renderer.commit({
 			binning: null,
 			morphed,
@@ -467,7 +513,9 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 			// a validation error that invalidates the entire command buffer — every
 			// other mark on the canvas disappears too, with an error naming only
 			// the pipeline. Skip this mark's draw until the facet data lands. (#193)
-			const facetBuffer = facetColumn ?? renderer.getVertexBuffer(FACET_VERTEX_SLOT);
+			const facetBuffer = facetColumn
+				? facetColumn.buffer
+				: renderer.getVertexBuffer(FACET_VERTEX_SLOT);
 			if (!facetBuffer) return;
 			passEncoder.setVertexBuffer(FACET_VERTEX_SLOT, facetBuffer);
 		}

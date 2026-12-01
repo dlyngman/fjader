@@ -147,6 +147,21 @@ describe('a mask', () => {
 		expect(mask.version).toBe(1);
 	});
 
+	it('is ready once and stays so: a later computation moves only its count', async () => {
+		const { store, frame } = setup();
+		const r = reads();
+		const mask = store.acquire(key(['brush', 'f32:"x"']), ROWS, r.read);
+		store.setBounds(mask, 'brush', 1, 2);
+		await r.finishAll();
+		frame();
+		store.setBounds(mask, 'brush', 1, 3);
+		frame();
+		expect(mask.ready).toBe(true);
+		expect(mask.version).toBe(2);
+		store.release(mask);
+		expect(mask.ready).toBe(false);
+	});
+
 	it('waits for bounds too', async () => {
 		const { store, frame } = setup();
 		const r = reads();

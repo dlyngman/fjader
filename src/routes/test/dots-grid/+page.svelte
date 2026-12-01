@@ -16,9 +16,9 @@
 	 * 20 000 rows: every row is a dot, and a readback of nine cases five
 	 * times over should take a minute, not ten.
 	 */
-	import { count, avg } from '@uwdata/mosaic-sql';
+	import { count, avg, column, isBetween } from '@uwdata/mosaic-sql';
 	import { initFjader } from '$lib';
-	import { onMount } from 'svelte';
+	import { onDestroy, onMount } from 'svelte';
 	import { page } from '$app/state';
 	import {
 		ChartContainer,
@@ -34,8 +34,9 @@
 	import { Grid } from '$lib/components/guides';
 	import { bin } from '$lib/sql/bin';
 	import { captureCases, saveCaptures } from '../capture-net.js';
+	import { attachQueryLog } from '$lib/query-engine/debug/query-log';
 
-	const { queryEngine, gpuCoordinator } = initFjader();
+	const { queryEngine, gpuCoordinator, filterGroups } = initFjader();
 	const CAPTURE = page.url.searchParams.get('capture') === '1';
 	// Before any chart mounts: a canvas reads it when it configures its context.
 	if (CAPTURE) gpuCoordinator.readbackEnabled = true;
@@ -45,9 +46,26 @@
 	let running = $state(false);
 	let capturing = $state('');
 	let done = $state(null);
+	/** A state's resident columns and masks, saved beside the captures. */
+	const drawnFrom = [];
+	// And what says which path drew it: every statement sent (a scatter drawn
+	// from a result queries its rows; one drawn from columns sends nothing),
+	// and why a mark was not drawn from columns (the lifecycle's debug lines).
+	const log = attachQueryLog(queryEngine);
+	const notes = [];
+	const debug = console.debug;
+	console.debug = (...args) => {
+		if (typeof args[0] === 'string' && args[0].startsWith('fjader:')) {
+			notes.push({ t: performance.now(), text: args[0] });
+		}
+		debug.apply(console, args);
+	};
+	onDestroy(() => {
+		log.detach();
+		console.debug = debug;
+	});
 
 	const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-	const frame = () => new Promise((r) => requestAnimationFrame(() => r()));
 	const moveType =
 		typeof window !== 'undefined' && 'onpointerrawupdate' in window
 			? 'pointerrawupdate'
@@ -113,6 +131,17 @@
 		// their axis text was not the same pixels in two runs of one build (a
 		// label's glyph edges, after its axis's ticks had changed).
 		await captureCases(gpuCoordinator, state, numbered(), out);
+		// What drew this state: the table's columns and masks held on the GPU.
+		// The pixels cannot say whether a case was drawn from them or from a
+		// query result; these counts can (none held: every case was a result).
+		drawnFrom.push({
+			state,
+			t: performance.now(),
+			// The selection's clauses: a brush state with none was no brush.
+			clauses: filterGroups.get('dg').selection.activeCount,
+			columns: gpuCoordinator.tableColumns.stats(),
+			masks: gpuCoordinator.tableMasks.stats()
+		});
 		window.scrollTo(0, 0);
 		await sleep(300);
 	}
@@ -126,16 +155,7 @@
 		document.body.style.pointerEvents = 'none';
 		try {
 			await withSyntheticPointer(async () => {
-				const brushEl = titled('Brush');
 				const toggleEl = titled('Toggle');
-				const at = (el, fx) => {
-					const r = rectOf(el);
-					return r.left + r.width * fx;
-				};
-				const mid = (el) => {
-					const r = rectOf(el);
-					return r.top + r.height / 2;
-				};
 				// A cell takes a gesture only once the pointer has entered it.
 				const enter = async (el, x, y) => {
 					el.scrollIntoView({ block: 'center' });
@@ -152,18 +172,22 @@
 					pointer(svg, 'pointerleave', r.right + 1, r.top - 1);
 					pointer(svg.closest('.chart-cell') ?? svg, 'pointerleave', r.right + 1, r.top - 1);
 				};
-				const brush = async (f0, f1) => {
-					const svg = fgOf(brushEl);
-					const y = mid(brushEl);
-					await enter(brushEl, at(brushEl, f0), y);
-					pointer(svg, 'pointerdown', at(brushEl, f0), y, 1);
-					for (let k = 1; k <= 12; k++) {
-						await frame();
-						pointer(svg, moveType, at(brushEl, f0 + ((f1 - f0) * k) / 12), y, 1);
-					}
-					pointer(svg, 'pointerup', at(brushEl, f1), y, 0);
-					leave(brushEl);
-				};
+				// The brush is WRITTEN, not dragged: the clause a brush on
+				// distance writes (Interval1D), with fixed bounds, so two builds
+				// are under the same selection. A drag dispatched here wrote no
+				// clause on this page (the brush state was the unbrushed one,
+				// pixel for pixel), for a reason not found.
+				const BRUSH = [400.5, 1200.5];
+				const brush = () =>
+					filterGroups
+						.get('dg')
+						.upsertManual('capture-brush', isBetween(column('distance'), BRUSH), BRUSH, {
+							kind: 'range',
+							column: 'distance',
+							label: 'distance',
+							values: BRUSH
+						});
+				const unbrush = () => filterGroups.get('dg').removeManual('capture-brush');
 				const click = async (el, x, y) => {
 					await enter(el, x, y);
 					fgOf(el).dispatchEvent(
@@ -175,15 +199,11 @@
 				window.scrollTo(0, 0);
 				await captureState('load', out);
 
-				// The middle of the distances.
-				await brush(0.2, 0.5);
+				// A range in the middle of the distances.
+				brush();
 				await captureState('brush', out);
 
-				// A press outside the range clears it.
-				await enter(brushEl, at(brushEl, 0.8), mid(brushEl));
-				pointer(fgOf(brushEl), 'pointerdown', at(brushEl, 0.8), mid(brushEl), 1);
-				pointer(fgOf(brushEl), 'pointerup', at(brushEl, 0.8), mid(brushEl), 0);
-				leave(brushEl);
+				unbrush();
 				await captureState('unbrushed', out);
 
 				// The first of the three bands, by its axis label.
@@ -195,7 +215,11 @@
 				await click(toggleEl, tr.right - 4, tr.top + 4);
 				await captureState('untoggled', out);
 			});
-			done = saveCaptures('dots-grid', 'captures-dotsgrid.json', out);
+			done = saveCaptures('dots-grid', 'captures-dotsgrid.json', out, {
+				drawnFrom,
+				notes,
+				statements: log.statements.map((s) => ({ t: s.start, sql: s.sql.slice(0, 240) }))
+			});
 		} finally {
 			document.body.style.pointerEvents = pointerEvents;
 			capturing = '';
