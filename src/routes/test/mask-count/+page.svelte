@@ -12,7 +12,9 @@
 	 *
 	 * 1 000 003 rows: not a multiple of 32, so the last word has rows past the
 	 * table whose bits must stay 0; every 13th value NULL, which no interval
-	 * may pass. Runs at load and saves mask-count.json. No chart is drawn.
+	 * may pass. Each mask is then compacted (BitsetCompactor) into the list of
+	 * its set rows, and the list checked against its bits: the `compacted`
+	 * column. Runs at load and saves mask-count.json. No chart is drawn.
 	 */
 	import { initFjader } from '$lib';
 	import { onMount } from 'svelte';
@@ -22,6 +24,8 @@
 	const { queryEngine, gpuCoordinator } = initFjader();
 	const TABLE = 'mc';
 	const ROWS = 1000003;
+	/** The rows a capped list keeps: fewer than most cases select. */
+	const CAP = 1000;
 
 	/** A case is clauses a row must all pass: intervals and sets of a field's categories. */
 	const range = (column, lo, hi) => ({ kind: 'range', column, lo, hi });
@@ -167,24 +171,96 @@
 		if (failed) throw new Error(failed);
 
 		const words = Math.ceil(ROWS / 32);
+		// The mask compacted three ways in one pass, as the marks of a frame
+		// share the compactor: read in place, read in place into a list of
+		// CAP, and copied into the scratch (which must be cleared after).
+		const compactor = gpuCoordinator.bitsetCompactor;
+		const full = compactor.target(ROWS);
+		const capped = compactor.target(ROWS, CAP);
+		const cleared = compactor.target(ROWS);
+		const scratch = compactor.bits(ROWS);
+		// Where each part lands in one readback, in bytes.
+		const place = { mask: 0, full: words * 4 };
+		place.capped = place.full + ROWS * 4;
+		place.cleared = place.capped + CAP * 4;
+		place.args = place.cleared + ROWS * 4;
+		place.scratch = place.args + 48;
+		const size = place.scratch + words * 4;
 		const readback = device.createBuffer({
-			size: words * 4,
+			size,
 			usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST
 		});
 		const encoder = device.createCommandEncoder();
 		masks.encode(encoder);
-		encoder.copyBufferToBuffer(mask.buffer, 0, readback, 0, words * 4);
+		encoder.copyBufferToBuffer(mask.buffer, 0, scratch, 0, words * 4);
+		const pass = encoder.beginComputePass();
+		compactor.encode(pass, full, mask.buffer);
+		compactor.encode(pass, capped, mask.buffer);
+		compactor.encode(pass, cleared);
+		pass.end();
+		encoder.copyBufferToBuffer(mask.buffer, 0, readback, place.mask, words * 4);
+		encoder.copyBufferToBuffer(full.kept, 0, readback, place.full, ROWS * 4);
+		encoder.copyBufferToBuffer(capped.kept, 0, readback, place.capped, CAP * 4);
+		encoder.copyBufferToBuffer(cleared.kept, 0, readback, place.cleared, ROWS * 4);
+		encoder.copyBufferToBuffer(full.args, 0, readback, place.args, 16);
+		encoder.copyBufferToBuffer(capped.args, 0, readback, place.args + 16, 16);
+		encoder.copyBufferToBuffer(cleared.args, 0, readback, place.args + 32, 16);
+		encoder.copyBufferToBuffer(scratch, 0, readback, place.scratch, words * 4);
 		device.queue.submit([encoder.finish()]);
 		await readback.mapAsync(GPUMapMode.READ);
-		const bits = new Uint32Array(readback.getMappedRange());
+		const mapped = readback.getMappedRange();
+		const u32 = (offset, length) => new Uint32Array(mapped, offset, length);
+		const bits = u32(place.mask, words);
 		const selected = popcount(bits, words);
 		// The last word's bits past the table: must be 0.
 		const tail = ROWS % 32 === 0 ? 0 : bits[words - 1] >>> ROWS % 32;
+		const args = u32(place.args, 12);
+		const compacted = checkCompacted(bits, selected, {
+			full: u32(place.full, ROWS),
+			capped: u32(place.capped, CAP),
+			cleared: u32(place.cleared, ROWS),
+			args,
+			scratch: u32(place.scratch, words)
+		});
 		readback.unmap();
 		readback.destroy();
+		for (const target of [full, capped, cleared]) compactor.release(target);
 		masks.release(mask);
 		for (const c of columns) gpuCoordinator.tableColumns.release(c);
-		return { selected, tail };
+		return { selected, tail, compacted };
+	}
+
+	/**
+	 * The compacted lists against the bits: each the set rows in ascending
+	 * order (the capped one their first CAP), each draw's arguments 6 vertices
+	 * and that many instances, and the scratch zero after. 'ok', or what differs.
+	 */
+	function checkCompacted(bits, selected, out) {
+		const wrong = [];
+		const lists = [
+			['full', out.full, selected, out.args.subarray(0, 4)],
+			['capped', out.capped, Math.min(selected, CAP), out.args.subarray(4, 8)],
+			['cleared', out.cleared, selected, out.args.subarray(8, 12)]
+		];
+		for (const [name, list, count, args] of lists) {
+			if (args[0] !== 6 || args[1] !== count || args[2] !== 0 || args[3] !== 0) {
+				wrong.push(`${name} args [${Array.from(args)}], ${count} expected`);
+			}
+			let i = 0;
+			let first = -1;
+			for (let w = 0; w < bits.length && i < count; w++) {
+				for (let word = bits[w]; word !== 0 && i < count; word &= word - 1) {
+					const row = w * 32 + (31 - Math.clz32(word & -word));
+					if (list[i] !== row && first < 0) first = i;
+					i++;
+				}
+			}
+			if (first >= 0) wrong.push(`${name} differs from index ${first}`);
+		}
+		let left = 0;
+		for (const word of out.scratch) if (word !== 0) left++;
+		if (left) wrong.push(`scratch: ${left} words left set`);
+		return wrong.length ? wrong.join('; ') : 'ok';
 	}
 
 	onMount(async () => {
@@ -217,7 +293,8 @@
 					gpu: gpu.selected,
 					sql,
 					difference: gpu.selected - sql,
-					tailBits: gpu.tail
+					tailBits: gpu.tail,
+					compacted: gpu.compacted
 				});
 				rows = [...out];
 			}
@@ -242,16 +319,20 @@
 	<p>{status}</p>
 	<table>
 		<thead>
-			<tr><th>case</th><th>GPU</th><th>SQL</th><th>difference</th><th>tail bits</th></tr>
+			<tr
+				><th>case</th><th>GPU</th><th>SQL</th><th>difference</th><th>tail bits</th><th>compacted</th
+				></tr
+			>
 		</thead>
 		<tbody>
 			{#each rows as row (row.case)}
-				<tr class:differs={row.difference !== 0 || row.tailBits !== 0}>
+				<tr class:differs={row.difference !== 0 || row.tailBits !== 0 || row.compacted !== 'ok'}>
 					<td>{row.case}</td>
 					<td>{row.gpu}</td>
 					<td>{row.sql}</td>
 					<td>{row.difference}</td>
 					<td>{row.tailBits}</td>
+					<td>{row.compacted}</td>
 				</tr>
 			{/each}
 		</tbody>
