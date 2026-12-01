@@ -11,7 +11,7 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import duckdb from 'duckdb';
 import { QueryEngine, type DuckDBConnection } from './QueryEngine';
-import { tableColumnSql } from './table-columns';
+import { tableColumnSql, tableMaskSql } from './table-columns';
 
 interface TestConn extends DuckDBConnection {
 	all(sql: string): Promise<Record<string, unknown>[]>;
@@ -182,5 +182,49 @@ describe('a table version', () => {
 		expect(engine.tableVersion('t')).toBeGreaterThan(t);
 		expect(engine.tableVersion('u')).toBe(u);
 		expect(await engine.tableRows('t')).toEqual({ ok: true, rows: 1 });
+	});
+});
+
+describe('a predicate read as a mask', () => {
+	/** The words as numbers, and the predicate row by row, from the database. */
+	async function wordsAndRows(table: string, predicate: string) {
+		const words = (await conn.all(tableMaskSql(table, predicate))).map((r) => Number(r.w));
+		const rows = (
+			await conn.all(`SELECT COALESCE((${predicate}), false) AS b FROM "${table}" ORDER BY rowid`)
+		).map((r) => !!r.b);
+		return { words, rows };
+	}
+	const bitOf = (words: number[], row: number) => ((words[row >> 5] >>> (row & 31)) & 1) === 1;
+
+	it.each([
+		['a comparison', '"x" > 1200'],
+		['a string test', `"cat" LIKE '%2'`],
+		['an equality over NULLs', `"cat" = 'c1'`],
+		['a compound predicate', `"id" % 3 = 0 AND ("x" < 100 OR "cat" IS NULL)`],
+		['nothing', 'false'],
+		['everything', 'true']
+	])('has a bit a row, set where it holds: %s', async (_name, predicate) => {
+		const { words, rows } = await wordsAndRows('t', predicate);
+		// 5 000 rows: 157 words, the last of 8 rows.
+		expect(words).toHaveLength(Math.ceil(ROWS / 32));
+		for (let row = 0; row < ROWS; row++) {
+			if (bitOf(words, row) !== rows[row]) throw new Error(`row ${row} differs for ${predicate}`);
+		}
+		// The bits past the table's last row are 0.
+		expect(words.at(-1)! >>> ROWS % 32).toBe(0);
+		// Every word fits 32 bits, unsigned.
+		expect(words.every((w) => Number.isInteger(w) && w >= 0 && w <= 0xffffffff)).toBe(true);
+	});
+
+	it('is UINTEGER words, not widened', async () => {
+		const [{ type }] = (await conn.all(
+			`SELECT typeof(w) AS type FROM (${tableMaskSql('t', '"x" > 0')}) LIMIT 1`
+		)) as { type: string }[];
+		expect(type).toBe('UINTEGER');
+	});
+
+	it('of an empty table is no words', async () => {
+		await conn.exec!(`CREATE TABLE none AS SELECT 1 AS x WHERE false`);
+		expect((await wordsAndRows('none', 'x > 0')).words).toEqual([]);
 	});
 });

@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { tableFromArrays, tableFromIPC, tableToIPC, float32, float64 } from '@uwdata/flechette';
 import type { Table } from '@uwdata/flechette';
-import { columnBatches, tableColumnExpr, tableColumnSql } from './table-columns';
+import { columnBatches, maskBatches, tableColumnExpr, tableColumnSql } from './table-columns';
 
 /**
  * A column read's result goes to the GPU as it arrived: the batches' own
@@ -49,6 +49,31 @@ describe('columnBatches', () => {
 		expect(() => columnBatches(ipc([1, 2], float64()))).toThrow(/REAL/);
 		expect(() =>
 			columnBatches(batched({ values: new Float32Array(2), length: 2, nullCount: 1 }))
+		).toThrow(/NULL/);
+	});
+});
+
+describe('maskBatches', () => {
+	const words = (...batches: { values: unknown; length: number; nullCount?: number }[]) =>
+		({
+			getChildAt: () => ({ data: batches.map((b) => ({ nullCount: 0, ...b })) })
+		}) as unknown as Table;
+
+	it("is the result's own words, a batch at a time, each cut to its length", () => {
+		const first = new Uint32Array([1, 2, 0]);
+		const got = maskBatches(
+			words({ values: first, length: 2 }, { values: new Uint32Array([7]), length: 1 })
+		);
+		expect(got.map((b) => Array.from(b))).toEqual([[1, 2], [7]]);
+		expect(got[0].buffer).toBe(first.buffer);
+	});
+
+	it('refuses words that are not 32-bit unsigned, and a NULL', () => {
+		expect(() => maskBatches(words({ values: new BigUint64Array(1), length: 1 }))).toThrow(
+			/UINTEGER/
+		);
+		expect(() =>
+			maskBatches(words({ values: new Uint32Array(1), length: 1, nullCount: 1 }))
 		).toThrow(/NULL/);
 	});
 });

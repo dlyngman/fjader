@@ -29,6 +29,8 @@ function setup() {
 	const retired: FakeBuffer[] = [];
 	/** Each uniform write: the clause's buffer label and what was written. */
 	const uniforms: { label: string; lo: number; hi: number; rows: number; first: number }[] = [];
+	/** Each write of a given clause's words: the byte offset and the words. */
+	const given: { offset: number; words: number[] }[] = [];
 	/** Each write of a set clause's bitset. */
 	const members: { label: string; words: number[] }[] = [];
 	/** Each compute pass of an encode: its dispatches, as [bind group label, workgroups]. */
@@ -46,7 +48,10 @@ function setup() {
 			buffers: d.entries.map((e) => e.resource.buffer.label)
 		}),
 		queue: {
-			writeBuffer(buffer: FakeBuffer, _offset: number, data: ArrayBuffer | Float32Array) {
+			writeBuffer(buffer: FakeBuffer, offset: number, data: ArrayBuffer | Float32Array) {
+				if (buffer.label.startsWith('table-mask bits')) {
+					given.push({ offset, words: Array.from(data as unknown as Uint32Array) });
+				}
 				if (buffer.label.startsWith('table-mask members')) {
 					members.push({ label: buffer.label, words: Array.from(data as unknown as Uint32Array) });
 				}
@@ -92,7 +97,7 @@ function setup() {
 		store.encode(encoder as never);
 		return passes.map((p) => [...p]);
 	};
-	return { store, host, made, retired, uniforms, members, frame };
+	return { store, host, made, retired, uniforms, members, given, frame };
 }
 
 const ROWS = 100000; // 3125 words, 49 workgroups of 64
@@ -367,6 +372,273 @@ describe('a set clause', () => {
 		frame();
 		store.release(mask);
 		expect(retired.map((b) => b.label)).toContain('table-mask members toggle');
+	});
+});
+
+describe('a clause given its bits by the database', () => {
+	const settle = () => new Promise((r) => setTimeout(r, 0));
+	/** A read of words that finishes when told to, and says whether it was stopped. */
+	function bitsRead(...batches: number[][]) {
+		let finish!: () => void;
+		let fail!: (e: Error) => void;
+		let signal: AbortSignal | null = null;
+		let calls = 0;
+		const done = new Promise<Uint32Array[]>((res, rej) => {
+			finish = () => res(batches.map((b) => new Uint32Array(b)));
+			fail = rej;
+		});
+		return {
+			read: (s: AbortSignal) => (calls++, (signal = s), done),
+			finish: async () => (finish(), await settle()),
+			fail: async (e: Error) => (fail(e), await settle()),
+			calls: () => calls,
+			aborted: () => signal?.aborted ?? false
+		};
+	}
+	const bitsKey = (...more: [string, string][]): TableMaskKey => ({
+		table: 't',
+		tableVersion: 1,
+		order: 'rowid',
+		clauses: [
+			{ id: 'time', expr: 'sql:time', kind: 'bits' },
+			...more.map(([id, expr]) => ({ id, expr }))
+		]
+	});
+	const SMALL = 100; // 4 words, 1 workgroup
+
+	it('waits for its words, written batch by batch at their word, then is one dispatch', async () => {
+		const { store, frame, given } = setup();
+		const r = reads();
+		const mask = store.acquire(bitsKey(), SMALL, r.read);
+		expect(frame()).toEqual([]);
+
+		const words = bitsRead([1, 2, 3], [4]);
+		store.setSql(mask, 'time', 'a BETWEEN 1 AND 2', words.read);
+		expect(frame()).toEqual([]);
+		await words.finish();
+		expect(given).toEqual([
+			{ offset: 0, words: [1, 2, 3] },
+			{ offset: 12, words: [4] }
+		]);
+		expect(frame()).toEqual([[['table-mask time', 1]]]);
+		expect(mask.ready).toBe(true);
+		expect(frame()).toEqual([]);
+	});
+
+	it('reads once a change, whoever asks: the same SQL again does nothing', async () => {
+		const { store } = setup();
+		const r = reads();
+		const mask = store.acquire(bitsKey(), SMALL, r.read);
+		const first = bitsRead([1, 1, 1, 1]);
+		const again = bitsRead([9, 9, 9, 9]);
+		// Nine marks under one mask each hand the same clause over.
+		store.setSql(mask, 'time', 'p', first.read);
+		store.setSql(mask, 'time', 'p', again.read);
+		store.setSql(mask, 'time', 'p', again.read);
+		expect(first.calls()).toBe(1);
+		expect(again.calls()).toBe(0);
+	});
+
+	it('stops the read in flight for another SQL, and an overtaken read changes nothing', async () => {
+		const { store, frame, given } = setup();
+		const r = reads();
+		const mask = store.acquire(bitsKey(), SMALL, r.read);
+		const old = bitsRead([1, 1, 1, 1]);
+		const next = bitsRead([2, 2, 2, 2]);
+		store.setSql(mask, 'time', 'p1', old.read);
+		store.setSql(mask, 'time', 'p2', next.read);
+		expect(old.aborted()).toBe(true);
+		await next.finish();
+		await old.finish();
+		expect(given.map((g) => g.words)).toEqual([[2, 2, 2, 2]]);
+		expect(frame()).toHaveLength(1);
+	});
+
+	it('keeps the words it has until the next ones land, then is computed again', async () => {
+		const { store, frame } = setup();
+		const r = reads();
+		const mask = store.acquire(bitsKey(), SMALL, r.read);
+		const first = bitsRead([1, 1, 1, 1]);
+		store.setSql(mask, 'time', 'p1', first.read);
+		await first.finish();
+		frame();
+		const next = bitsRead([2, 2, 2, 2]);
+		store.setSql(mask, 'time', 'p2', next.read);
+		// In flight: nothing to compute, and the mask stays ready.
+		expect(frame()).toEqual([]);
+		expect(mask.ready).toBe(true);
+		await next.finish();
+		expect(frame()).toHaveLength(1);
+	});
+
+	it('asks its holders for a frame when its words land', async () => {
+		const { store } = setup();
+		const r = reads();
+		let asked = 0;
+		const mask = store.acquire(bitsKey(), SMALL, r.read, () => asked++);
+		const words = bitsRead([1, 1, 1, 1]);
+		store.setSql(mask, 'time', 'p', words.read);
+		expect(asked).toBe(0);
+		await words.finish();
+		expect(asked).toBe(1);
+	});
+
+	it('ANDs with an interval in one pass', async () => {
+		const { store, frame, uniforms } = setup();
+		const r = reads();
+		const mask = store.acquire(bitsKey(['brush', 'f32:"x"']), SMALL, r.read);
+		const words = bitsRead([1, 1, 1, 1]);
+		store.setSql(mask, 'time', 'p', words.read);
+		store.setBounds(mask, 'brush', 0, 1);
+		await words.finish();
+		await r.finishAll();
+		expect(frame()).toEqual([
+			[
+				['table-mask brush', 1],
+				['table-mask time', 1]
+			]
+		]);
+		// In the key's order: the brush writes each word, the given bits AND in.
+		expect(uniforms.map((u) => [u.label, u.first])).toEqual([
+			['table-mask clause brush', 1],
+			['table-mask clause time', 0]
+		]);
+	});
+
+	it('says why when its read fails, and is not computed', async () => {
+		const { store, frame } = setup();
+		const r = reads();
+		const mask = store.acquire(bitsKey(), SMALL, r.read);
+		const words = bitsRead();
+		store.setSql(mask, 'time', 'p', words.read);
+		await words.fail(new Error('Binder Error: no such column'));
+		expect(mask.error).toBe('Binder Error: no such column');
+		expect(frame()).toEqual([]);
+	});
+
+	it('refuses more words than the table has', async () => {
+		const { store } = setup();
+		const r = reads();
+		const mask = store.acquire(bitsKey(), SMALL, r.read);
+		const words = bitsRead([1, 2, 3, 4, 5]);
+		store.setSql(mask, 'time', 'p', words.read);
+		await words.finish();
+		expect(mask.error).toMatch(/5 words/);
+	});
+
+	it('stops its read and gives up its words with the mask', async () => {
+		const { store, retired } = setup();
+		const r = reads();
+		const mask = store.acquire(bitsKey(), SMALL, r.read);
+		const words = bitsRead([1, 1, 1, 1]);
+		store.setSql(mask, 'time', 'p', words.read);
+		store.release(mask);
+		expect(words.aborted()).toBe(true);
+		expect(retired.map((b) => b.label)).toContain('table-mask bits t');
+	});
+
+	describe("whose SQL is its key (a mark's own filter)", () => {
+		const filterKey = (...more: [string, string][]): TableMaskKey => ({
+			table: 't',
+			tableVersion: 1,
+			order: 'rowid',
+			clauses: [
+				{ id: 'filter', expr: 'sql:filter', kind: 'bits', sql: '"x" > 0' },
+				...more.map(([id, expr]) => ({ id, expr }))
+			]
+		});
+
+		it('is read when first asked for, with no setSql', async () => {
+			const { store, frame } = setup();
+			const r = reads();
+			const words = bitsRead([1, 1, 1, 1]);
+			const asked: string[] = [];
+			const mask = store.acquire(filterKey(), SMALL, r.read, undefined, (sql) => {
+				asked.push(sql);
+				return words.read;
+			});
+			expect(asked).toEqual(['"x" > 0']);
+			await words.finish();
+			expect(frame()).toEqual([[['table-mask filter', 1]]]);
+			expect(mask.ready).toBe(true);
+		});
+
+		it('keeps its words when a brush comes and goes: one read for the three masks', async () => {
+			const { store, frame, given, retired } = setup();
+			const r = reads();
+			const words = bitsRead([1, 1, 1, 1]);
+			let readsStarted = 0;
+			const readBits = () => (readsStarted++, words.read);
+			// The filter alone.
+			const alone = store.acquire(filterKey(), SMALL, r.read, undefined, readBits);
+			await words.finish();
+			frame();
+			// A brush starts: another mask, acquired before the first is let go of.
+			const brushed = store.acquire(
+				filterKey(['brush', 'f32:"x"']),
+				SMALL,
+				r.read,
+				undefined,
+				readBits
+			);
+			store.release(alone);
+			store.setBounds(brushed, 'brush', 0, 1);
+			await r.finishAll();
+			expect(frame()).toHaveLength(1);
+			// It clears: the filter alone again. Its bits are there and nothing
+			// else will land or move, so acquiring it is what asks for the frame
+			// it is computed in.
+			let asked = 0;
+			const ask = () => asked++;
+			const again = store.acquire(filterKey(), SMALL, r.read, ask, readBits);
+			expect(asked).toBe(1);
+			store.release(brushed);
+			expect(frame()).toHaveLength(1);
+			// A second holder of the mask, now computed, asks for nothing.
+			store.acquire(filterKey(), SMALL, r.read, ask, readBits);
+			expect(asked).toBe(1);
+			store.release(again, ask);
+
+			expect(readsStarted).toBe(1);
+			expect(given).toHaveLength(1);
+			expect(retired.map((b) => b.label)).not.toContain('table-mask bits t');
+			store.release(again, ask);
+			expect(retired.map((b) => b.label)).toContain('table-mask bits t');
+		});
+
+		it('still being read when acquired asks for no frame until its words land', async () => {
+			const { store } = setup();
+			const r = reads();
+			const words = bitsRead([1, 1, 1, 1]);
+			let asked = 0;
+			store.acquire(
+				filterKey(),
+				SMALL,
+				r.read,
+				() => asked++,
+				() => words.read
+			);
+			expect(asked).toBe(0);
+			await words.finish();
+			expect(asked).toBe(1);
+		});
+
+		it('is another clause for another SQL, and for another table version', () => {
+			const { store } = setup();
+			const r = reads();
+			let readsStarted = 0;
+			const readBits = () => (readsStarted++, bitsRead([1]).read);
+			const a = store.acquire(filterKey(), SMALL, r.read, undefined, readBits);
+			const other = {
+				...filterKey(),
+				clauses: [{ id: 'filter', expr: 'sql:filter', kind: 'bits' as const, sql: '"x" > 1' }]
+			};
+			expect(store.acquire(other, SMALL, r.read, undefined, readBits)).not.toBe(a);
+			expect(
+				store.acquire({ ...filterKey(), tableVersion: 2 }, SMALL, r.read, undefined, readBits)
+			).not.toBe(a);
+			expect(readsStarted).toBe(3);
+		});
 	});
 });
 
