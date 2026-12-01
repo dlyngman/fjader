@@ -317,3 +317,26 @@ describe("a culling among the chart's placement", () => {
 		]);
 	});
 });
+
+describe('a culling run again', () => {
+	it('uploads its parameters only when they change: not for a brush or a pan, for a zoom', () => {
+		const { inputs, immediates, frame, writes } = setup();
+		const mask = { buffer: { label: 'mask', size: 4 }, version: 1 };
+		inputs.mask = mask as never;
+		immediates[2] = 0.5;
+		frame();
+		const uploads = () => writes.filter((label) => label === 'dots cull params').length;
+		expect(uploads()).toBe(1);
+		// A brush frame: the mask's bits moved, the parameters did not.
+		mask.version++;
+		expect(frame()).toHaveLength(6);
+		// A pan: p1 moved, its stretch did not, so the grid's reference holds.
+		immediates[0] = 3;
+		expect(frame()).toHaveLength(6);
+		expect(uploads()).toBe(1);
+		// A zoom: a new stretch, a new reference.
+		immediates[2] = 0.25;
+		frame();
+		expect(uploads()).toBe(2);
+	});
+});

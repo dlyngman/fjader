@@ -433,6 +433,11 @@ export class DotsCull {
 	#paramsData = new ArrayBuffer(UNIFORM_BYTES.dotsCullParams);
 	#paramsU32 = new Uint32Array(this.#paramsData);
 	#paramsF32 = new Float32Array(this.#paramsData);
+	/** The parameters last uploaded: a re-cull whose parameters are the same uploads none (a brush). */
+	#paramsSent = new Uint32Array(UNIFORM_BYTES.dotsCullParams / 4);
+	#paramsFresh = false;
+	/** gridFor's answer, reused: a pan re-culls every frame. */
+	#grid = { cellPx: 0, gridW: 0, gridH: 0 };
 	#keep = groupOf(KEEP_BINDINGS);
 	#mark = groupOf(MARK_BINDINGS);
 	#tag = groupOf(TAG_BINDINGS);
@@ -509,7 +514,8 @@ export class DotsCull {
 			viewport.height,
 			Math.max(1, inputs.cell * dpr),
 			inputs.k,
-			Math.min(device.limits?.maxStorageBufferBindingSize ?? GRID_BUDGET, GRID_BUDGET)
+			Math.min(device.limits?.maxStorageBufferBindingSize ?? GRID_BUDGET, GRID_BUDGET),
+			this.#grid
 		);
 		const k = inputs.k;
 		const capacity = Math.min(inputs.rows, gridW * gridH * k);
@@ -566,7 +572,11 @@ export class DotsCull {
 		p[9] = inputs.panY ? 1 : 0;
 		// A list entry names a row in 25 bits: past them, no stacks.
 		p[10] = inputs.rows < STACK_ROWS ? inputs.saturate : 0;
-		device.queue.writeBuffer(params, 0, this.#paramsData);
+		if (!this.#paramsFresh || !sameWords(p, this.#paramsSent)) {
+			device.queue.writeBuffer(params, 0, this.#paramsData);
+			this.#paramsSent.set(p);
+			this.#paramsFresh = true;
+		}
 
 		// In KEEP_BINDINGS' order. The mask's binding: x when there is none (never read).
 		const keepNext = this.#keep.next;
@@ -638,6 +648,7 @@ export class DotsCull {
 		this.#target = null;
 		if (this.#params) this.#gpu.retire(this.#params);
 		this.#params = null;
+		this.#paramsFresh = false;
 		this.#keep.group = this.#mark.group = this.#tag.group = null;
 		this.#ready = false;
 	}
@@ -714,26 +725,34 @@ export const GRID_BUDGET = 64 * 1024 * 1024;
  * A plot's grid: cells of `cellPx` device pixels, one more row and column
  * for the pan's shift, and `k` + 1 u32 a cell. A cell grows (a coarser
  * grid) until the grid fits `budget` bytes: a maximized 4K plot at one
- * device pixel a cell would not.
+ * device pixel a cell would not. Written into `out` (a culling passes its
+ * own: a pan sizes the grid every frame).
  */
 export function gridFor(
 	width: number,
 	height: number,
 	cellPx: number,
 	k: number,
-	budget: number
+	budget: number,
+	out = { cellPx: 0, gridW: 0, gridH: 0 }
 ): { cellPx: number; gridW: number; gridH: number } {
-	const bytes = (cell: number) =>
-		(Math.ceil(width / cell) + 1) * (Math.ceil(height / cell) + 1) * (k + 1) * 4;
 	let cell = cellPx;
-	if (bytes(cell) > budget) {
+	if (gridBytes(width, height, cell, k) > budget) {
 		// The area that fits, then up a hair until the rounded grid does too.
 		cell = Math.max(cell, Math.sqrt((width * height * (k + 1) * 4) / budget));
-		while (bytes(cell) > budget) cell *= 1.01;
+		while (gridBytes(width, height, cell, k) > budget) cell *= 1.01;
 	}
-	return {
-		cellPx: cell,
-		gridW: Math.max(1, Math.ceil(width / cell) + 1),
-		gridH: Math.max(1, Math.ceil(height / cell) + 1)
-	};
+	out.cellPx = cell;
+	out.gridW = Math.max(1, Math.ceil(width / cell) + 1);
+	out.gridH = Math.max(1, Math.ceil(height / cell) + 1);
+	return out;
+}
+
+function gridBytes(width: number, height: number, cell: number, k: number): number {
+	return (Math.ceil(width / cell) + 1) * (Math.ceil(height / cell) + 1) * (k + 1) * 4;
+}
+
+function sameWords(a: Uint32Array, b: Uint32Array): boolean {
+	for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+	return true;
 }
