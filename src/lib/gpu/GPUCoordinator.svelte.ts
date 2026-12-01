@@ -3750,13 +3750,30 @@ fn fragmentMain(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32
 			if (!list || list.length === 0) continue;
 			if (!chart.perFrameBindGroup || !chart.viewport.drawable || !chart.scalesKnown) continue;
 			if (!pass) pass = encoder.beginComputePass(this.#placementPassDescriptor);
-			pass.setBindGroup(0, chart.perFrameBindGroup);
-			pass.setBindGroup(2, this.#scaleResourcesBindGroup!);
+			this.#placementFrameGroup = chart.perFrameBindGroup;
 			for (let j = 0; j < list.length; j++) {
+				// Before each work: one that ran other pipelines (a compactor's, with
+				// groups of their own) leaves the next its chart's groups all the same.
+				this.rebindPlacement(pass);
 				list[j].fn(pass, chart.immediates, chart.immediateRows, chart.viewport);
 			}
 		}
+		this.#placementFrameGroup = null;
 		pass?.end();
+	}
+
+	/** The chart whose placement is being encoded: its frame bind group. */
+	#placementFrameGroup: GPUBindGroup | null = null;
+
+	/**
+	 * Groups 0 and 2 of the chart whose placement is being encoded, set again:
+	 * for placement work that dispatched a pipeline of another layout (the
+	 * BitsetCompactor's own group 0) and then dispatches one of the chart's.
+	 */
+	rebindPlacement(pass: GPUComputePassEncoder): void {
+		if (!this.#placementFrameGroup) return;
+		pass.setBindGroup(0, this.#placementFrameGroup);
+		pass.setBindGroup(2, this.#scaleResourcesBindGroup!);
 	}
 
 	// =========================================================================

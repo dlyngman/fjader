@@ -596,7 +596,9 @@ export class DotsCull {
 		pass.setImmediates(0, immediates);
 		pass.dispatchWorkgroups(Math.min(MAX_GROUPS, Math.ceil((gridW * gridH) / WORKGROUP)));
 		compactor.encode(pass, target);
-		// The bottom kept row of each cell that hid rows stands for them (its entry's top bits).
+		// The bottom kept row of each cell that hid rows stands for them (its
+		// entry's top bits). The compactor set its own group 0: the chart's again.
+		this.#gpu.rebindPlacement(pass);
 		pass.setPipeline(tagKernel.pipeline);
 		pass.setBindGroup(1, tag);
 		pass.setImmediates(0, immediates);

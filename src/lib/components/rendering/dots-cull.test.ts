@@ -84,8 +84,13 @@ function setup() {
 		device,
 		bitsetCompactor: new BitsetCompactor(host),
 		cullGrid: new ScratchBuffer(host, 'cull grid'),
-		retire: () => {}
+		retire: () => {},
+		// As the coordinator: the chart's group 0 again.
+		rebindPlacement: (pass: GPUComputePassEncoder) =>
+			pass.setBindGroup(0, { label: 'chart frame' } as never)
 	};
+	/** Each dispatch's group 0, as [pipeline, group]. */
+	const groupZero: [string, string][] = [];
 	const keepPipeline = { label: 'keep' };
 	const renderer = {
 		kernel: (name: string) => ({
@@ -119,13 +124,19 @@ function setup() {
 	/** One frame's placement: the dispatches, as [pipeline, workgroups]. */
 	const frame = () => {
 		const dispatches: [string, number][] = [];
+		let zero = 'chart frame';
 		let pipeline = '';
 		cull.place(
 			{
 				setImmediates: () => {},
 				setPipeline: (p: { label: string }) => (pipeline = p.label),
-				setBindGroup: () => {},
-				dispatchWorkgroups: (n: number) => dispatches.push([pipeline, n])
+				setBindGroup: (i: number, g: { label: string }) => {
+					if (i === 0) zero = g.label;
+				},
+				dispatchWorkgroups: (n: number) => {
+					dispatches.push([pipeline, n]);
+					groupZero.push([pipeline, zero]);
+				}
 			} as never,
 			immediates,
 			rows,
@@ -133,7 +144,7 @@ function setup() {
 		);
 		return dispatches;
 	};
-	return { cull, inputs, immediates, viewport, frame, made, writes, column };
+	return { cull, inputs, immediates, viewport, frame, made, writes, column, groupZero };
 }
 
 describe('a culling', () => {
@@ -272,5 +283,20 @@ describe('rows a cell counts', () => {
 		expect(cullSaturation(null, 3)).toBe(3 + 127);
 		// A faint dot counts no further than its entry can say.
 		expect(cullSaturation(0.01, 3)).toBe(3 + 127);
+	});
+});
+
+describe("a culling among the chart's placement", () => {
+	it("dispatches its own kernels with the chart's group 0, the compactor's with its own", () => {
+		const { frame, groupZero } = setup();
+		frame();
+		expect(groupZero.map(([pipeline, group]) => `${pipeline}: ${group}`)).toEqual([
+			'keep: chart frame',
+			'mark: chart frame',
+			'compact countWords: compact count',
+			'compact scanBlocks: compact scan',
+			'compact writeRows: compact write',
+			'tag: chart frame'
+		]);
 	});
 });
