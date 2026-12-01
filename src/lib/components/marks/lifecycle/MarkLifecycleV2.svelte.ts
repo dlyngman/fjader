@@ -75,7 +75,13 @@ import {
 } from '$lib/query-engine/table-columns';
 import type { TableColumn } from '$lib/gpu/TableColumns.svelte';
 import { maxResidentRows, rawRowPath, type RawRowPath } from './raw-row-path';
-import type { MarkRoute } from '$lib/query-engine/CrossfilterSelection.svelte';
+import { f32AtLeast, f32AtMost, isMaskable } from '$lib/query-engine/mask-clauses';
+import type { MaskClauseKey, TableMask } from '$lib/gpu/TableMasks.svelte';
+import {
+	NO_ROUTE,
+	type Clause,
+	type MarkRoute
+} from '$lib/query-engine/CrossfilterSelection.svelte';
 import {
 	activityReads,
 	dimsBySelection,
@@ -270,6 +276,16 @@ export interface ResidentRows {
 	};
 }
 
+/** The intervals of a mask, without their bounds (MarkLifecycleV2.#maskShape). */
+interface MaskShape {
+	/** Source, column, second column or '', a clause: what `parts` was built from. */
+	readonly signature: readonly string[];
+	/** One a mask clause: axis 0 a 1D brush, 1 and 2 a 2D brush's x and y. */
+	readonly parts: { sourceId: string; id: string; column: string; axis: 0 | 1 | 2 }[];
+	/** `parts` as the mask store's key. */
+	readonly key: MaskClauseKey[];
+}
+
 export class MarkLifecycleV2 {
 	// --- Public Reactive State ---
 	setupComplete = $state(false);
@@ -409,6 +425,10 @@ export class MarkLifecycleV2 {
 		const specs: Record<string, TableColumnSpec> = {};
 		const number = (channel: string): string | null => {
 			const value = select[channel];
+			// Said as what it is: a category's column is "not a number" too.
+			const scaleType =
+				channel === 'x' ? this.actualXScaleType : channel === 'y' ? this.actualYScaleType : null;
+			if (scaleType === 'band' || scaleType === 'point') return 'it is on a band axis';
 			if (typeof value === 'string') {
 				if (schema.get(value)?.jsType !== 'number') return `its ${channel} channel is not a number`;
 				specs[channel] = { encoding: 'f32', expr: sqlColumn(value).toString() };
@@ -446,10 +466,130 @@ export class MarkLifecycleV2 {
 		return no ?? specs;
 	});
 
-	/** Whether any clause of the mark's selection filters it (it is then a result). */
-	#filteredBySelection: boolean = $derived.by(() =>
-		this.#filterGroup.selection.filtersAny(this.#route)
+	// --- The selection, for resident rows ---
+	//
+	// A clause that filters the mark is either one the GPU evaluates over the
+	// table's rows (an interval on a numeric column: a brush) or one only the
+	// database can. All of the first kind: the mark stays on its columns and
+	// holds a MASK, a bit a row, which its shader reads (TableMasks). Any of
+	// the second: it is a query result, as every filtered mark was.
+	//
+	// A brush writes its clause on every pointer move. What runs then is one
+	// walk over the clauses below and the new bounds handed to the mask store;
+	// nothing here allocates, and no effect downstream wakes unless the KIND
+	// of answer changed.
+
+	/** Whether `column` is a number in the mark's table (a stable function, for the walk). */
+	#isNumericColumn = (column: string): boolean => this.#schema?.get(column)?.jsType === 'number';
+	/** The walk's state: 0 nothing filters, 1 only clauses the mask evaluates, 2 the database's. */
+	#walkMode = 0;
+	#walkRoute: MarkRoute = NO_ROUTE;
+	#visitMode = (clause: Clause, sourceId: string): void => {
+		if (this.#walkMode === 2) return;
+		if (!this.#filterGroup.selection.applies(sourceId, clause, this.#walkRoute)) return;
+		this.#walkMode = isMaskable(clause, this.#isNumericColumn) ? 1 : 2;
+	};
+
+	/** How the mark's selection reaches it now. */
+	#selectionMode: 'none' | 'mask' | 'query' = $derived.by(() => {
+		this.#walkRoute = this.#route;
+		this.#walkMode = 0;
+		this.#filterGroup.selection.forEach(this.#visitMode);
+		return this.#walkMode === 0 ? 'none' : this.#walkMode === 1 ? 'mask' : 'query';
+	});
+
+	/**
+	 * The intervals of the mask the mark is under, without their bounds:
+	 * which sources, which columns. The SAME object while those stay the same
+	 * (a brush moving), so the effect that holds the mask does not run.
+	 */
+	#maskShape: MaskShape | null = $derived.by(() => {
+		if (this.#selectionMode !== 'mask' || this.#rawRowsStatic?.ok !== true) return null;
+		const scratch = this.#shapeScratch;
+		scratch.length = 0;
+		this.#walkRoute = this.#route;
+		this.#filterGroup.selection.forEach(this.#visitShape);
+		const held = this.#maskShapeHeld;
+		if (held && held.signature.length === scratch.length) {
+			let same = true;
+			for (let i = 0; i < scratch.length; i++) {
+				if (held.signature[i] !== scratch[i]) {
+					same = false;
+					break;
+				}
+			}
+			if (same) return held;
+		}
+		const parts: MaskShape['parts'] = [];
+		for (let i = 0; i < scratch.length; i += 3) {
+			const sourceId = scratch[i];
+			if (scratch[i + 2] === '') {
+				parts.push({ sourceId, id: sourceId, column: scratch[i + 1], axis: 0 });
+			} else {
+				parts.push({ sourceId, id: `${sourceId}/x`, column: scratch[i + 1], axis: 1 });
+				parts.push({ sourceId, id: `${sourceId}/y`, column: scratch[i + 2], axis: 2 });
+			}
+		}
+		const shape: MaskShape = {
+			signature: [...scratch],
+			parts,
+			key: parts.map((part) => ({
+				id: part.id,
+				expr: tableColumnExpr({ encoding: 'f32', expr: sqlColumn(part.column).toString() })
+			}))
+		};
+		this.#maskShapeHeld = shape;
+		return shape;
+	});
+	#maskShapeHeld: MaskShape | null = null;
+	/** The walk's notes: source, column, second column ('' for a 1D brush), a clause. */
+	#shapeScratch: string[] = [];
+	#visitShape = (clause: Clause, sourceId: string): void => {
+		if (!this.#filterGroup.selection.applies(sourceId, clause, this.#walkRoute)) return;
+		const schema = clause.schema!;
+		if (typeof schema.xColumn === 'string') {
+			this.#shapeScratch.push(sourceId, schema.xColumn, schema.yColumn as string);
+		} else {
+			this.#shapeScratch.push(sourceId, schema.column as string, '');
+		}
+	};
+
+	/** The mask held for `#maskShape`, or null. */
+	#mask = $state.raw<TableMask | null>(null);
+
+	/** Ask for a frame of the mark's charts: the frame is where a mask is computed. */
+	#invalidateCharts = (): void => {
+		const gpu = this.#chartContext.gpuCoordinator;
+		if (!gpu) return;
+		const cells = this.#chartContext.facetChartIds;
+		if (cells?.length) for (let i = 0; i < cells.length; i++) gpu.invalidateChart(cells[i]);
+		else gpu.invalidateChart(this.#chartContext.chartId);
+	};
+
+	/**
+	 * Whether the mark is on its columns under a mask: every clause that
+	 * filters it is the GPU's, and the mask's columns could be read.
+	 */
+	#masked: boolean = $derived.by(
+		() =>
+			// Eligibility first: a mark that is not eligible never walks the
+			// clauses, so a brush move costs it nothing.
+			this.#rawRowsStatic?.ok === true &&
+			this.#selectionMode === 'mask' &&
+			!!this.#chartContext.gpuCoordinator &&
+			!this.#mask?.error
 	);
+
+	/**
+	 * The mask to draw the resident rows under, or null: no clause filters
+	 * the mark, or its bits are not computed yet (the rows are then drawn as
+	 * they were).
+	 */
+	residentMask: TableMask | null = $derived.by(() => {
+		if (!this.#masked || !this.resident) return null;
+		const mask = this.#mask;
+		return mask?.ready ? mask : null;
+	});
 
 	/**
 	 * rawRowPath without the selection; null before setup. With `ok`, the
@@ -502,7 +642,10 @@ export class MarkLifecycleV2 {
 		const path = this.#rawRowsStatic;
 		if (!path) return null;
 		if (path.ok === false) return path.why;
-		return this.#filteredBySelection ? 'a selection filters it' : null;
+		if (this.#selectionMode === 'none' || this.#masked) return null;
+		return this.#mask?.error
+			? `its selection's column could not be read: ${this.#mask.error}`
+			: 'a selection filters it by a clause only the database evaluates';
 	}
 
 	/**
@@ -1436,6 +1579,67 @@ export class MarkLifecycleV2 {
 			console.debug(`fjader: ${this.#markId} draws from a query result: ${why}`);
 		});
 
+		// The mask: held for the set of clauses that filter the mark
+		// (#maskShape), so a brush moving neither lets go of it nor asks for
+		// it again. Its clauses' columns are the table's, read once.
+		$effect(() => {
+			const shape = this.#maskShape;
+			if (!shape || this.#residentKey === '') return;
+			return untrack(() => {
+				const path = this.#rawRowsStatic;
+				const masks = this.#chartContext.gpuCoordinator?.tableMasks;
+				if (!masks || path?.ok !== true) return;
+				const table = this.#config.table;
+				const columnOf = new Map<string, string>();
+				for (let i = 0; i < shape.parts.length; i++) {
+					columnOf.set(shape.key[i].expr, sqlColumn(shape.parts[i].column).toString());
+				}
+				const invalidate = this.#invalidateCharts;
+				const mask = masks.acquire(
+					{
+						table,
+						tableVersion: this.#queryEngine.tableVersion(table),
+						order: 'rowid',
+						clauses: shape.key
+					},
+					path.rows,
+					(expr) => (signal) =>
+						this.#queryEngine.readTableColumn(
+							table,
+							{ encoding: 'f32', expr: columnOf.get(expr)! },
+							{ signal }
+						),
+					invalidate
+				);
+				this.#mask = mask;
+				return () => {
+					masks.release(mask, invalidate);
+					if (this.#mask === mask) this.#mask = null;
+				};
+			});
+		});
+
+		// The mask's bounds, on every clause change (a brush move): rounded
+		// inwards to f32 and handed to the store, which uploads nothing here
+		// and asks for a frame only when they moved.
+		$effect(() => {
+			const mask = this.#mask;
+			const shape = this.#maskShape;
+			const masks = this.#chartContext.gpuCoordinator?.tableMasks;
+			if (!mask || !shape || !masks) return;
+			const selection = this.#filterGroup.selection;
+			for (let i = 0; i < shape.parts.length; i++) {
+				const part = shape.parts[i];
+				const schema = selection.get(part.sourceId)?.schema;
+				if (!schema) continue;
+				const values = (
+					part.axis === 0 ? schema.values : part.axis === 1 ? schema.xValues : schema.yValues
+				) as number[] | undefined;
+				if (!values || values.length !== 2) continue;
+				masks.setBounds(mask, part.id, f32AtLeast(values[0]), f32AtMost(values[1]));
+			}
+		});
+
 		// Registration: watches #resolvedQueryParts, registers with engine.
 		// Re-registers on structural change (new parts reference).
 		// Does NOT fire an initial query — the params effect runs
@@ -1454,17 +1658,24 @@ export class MarkLifecycleV2 {
 			// Resident rows: while the mark may draw them and no clause filters
 			// it, it is not registered, so it sends no row query and no filter
 			// change re-queries it.
+			// A clause the mask evaluates leaves it there too. (`response` is
+			// read above for its change alone: the route carries it.)
+			void response;
 			const eligible = this.#rawRowsStatic?.ok === true;
-			const unfiltered = eligible && !this.#filteredBySelection;
+			const masked = eligible && this.#masked;
+			const unfiltered = eligible && (this.#selectionMode === 'none' || masked);
 			const landed = eligible && this.#residentLanded;
+			const maskReady = !masked || (this.#mask?.ready ?? false);
 
 			untrack(() => {
-				this.#route = { reads: this.#reads, chart: this.#chartContext.config, response };
 				if (unfiltered) {
 					// Until the columns land, whatever is drawn stays: nothing
 					// at load, a result when the last clause has just cleared.
 					if (!landed) return;
 					const handle = this.#handle;
+					// A result drawn stays until the mask is computed: its rows
+					// are the filtered ones, and the table's unmasked are not.
+					if (handle && !maskReady) return;
 					const columns = this.#residentColumns;
 					if (handle || this.#residentShownFor !== columns) {
 						if (handle) {
@@ -2966,7 +3177,13 @@ export class MarkLifecycleV2 {
 	#readsKey: string = $derived(this.#reads.join('\u001f'));
 
 	/** Built at registration; the engine and every predicate call hold this object. */
-	#route = $state.raw<MarkRoute>({ reads: NO_READS, chart: null });
+	#route: MarkRoute = $derived.by(() => {
+		// By the reads' contents (a string), not the array: reads rebuilt the
+		// same are the same route, and the engine keeps the object it was given.
+		void this.#readsKey;
+		const response = this.#reactiveConfig.selectionResponse;
+		return untrack(() => ({ reads: this.#reads, chart: this.#chartContext.config, response }));
+	});
 
 	/**
 	 * The page-wide index of this mark's filter group. Its renderer stores it in

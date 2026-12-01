@@ -392,6 +392,9 @@
 		get facetData() {
 			return resident?.columns.facet ?? setup?.facetData ?? null;
 		},
+		get mask() {
+			return setup?.residentMask ?? null;
+		},
 		get dataVersion() {
 			return setup?.dataVersion || 0;
 		},
