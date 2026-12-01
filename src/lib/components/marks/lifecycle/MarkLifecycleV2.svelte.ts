@@ -806,6 +806,19 @@ export class MarkLifecycleV2 {
 		return resident;
 	});
 
+	/**
+	 * Whether the resident rows are drawn culled: only those each cell of the
+	 * plot keeps (DotsDriver). Many rows (`GPUCoordinator.cullFrom`), and not
+	 * faceted: a faceted mark's facet is an attribute of its instance, which
+	 * a culled draw no longer reads in row order. A mark that does not cull
+	 * ignores it.
+	 */
+	culled: boolean = $derived.by(() => {
+		const resident = this.resident;
+		const gpu = this.#chartContext.gpuCoordinator;
+		return !!resident && !!gpu && !this.#chartContext.fx && resident.rows >= gpu.cullFrom;
+	});
+
 	// --- Semantic select ($derived — recomputes on bin/config changes) ---
 	//
 	// Channel expressions with their *meaning* resolved — an AutoBinNode becomes a

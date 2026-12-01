@@ -13,6 +13,12 @@
 	 *                pixels. Two runs of one build first: a capture that
 	 *                differs between them says nothing about a change. The
 	 *                brush and toggle charts at the top are not captured.
+	 *   ?cull=1      cull every scatter not faceted (GPUCoordinator.cullFrom =
+	 *                0: its 20 000 rows are below the threshold). Captures
+	 *                then differ from an unculled run's by what the rows a
+	 *                cell does not keep showed through: compare them with a
+	 *                tolerance, not for identity. Saved as
+	 *                captures-dotsgrid-cull.json.
 	 *
 	 * 20 000 rows: every row is a dot, and a readback of nine cases five
 	 * times over should take a minute, not ten.
@@ -42,6 +48,9 @@
 	const CAPTURE = page.url.searchParams.get('capture') === '1';
 	// Before any chart mounts: a canvas reads it when it configures its context.
 	if (CAPTURE) gpuCoordinator.readbackEnabled = true;
+	const CULL = page.url.searchParams.get('cull') === '1';
+	// Before any mark sets up: the lifecycle reads it when it decides.
+	if (CULL) gpuCoordinator.cullFrom = 0;
 
 	/** Case 10's own filter: one array, so the mark is not rebuilt by a new one. */
 	const OVER_600 = [filter(gt(column('distance'), 600))];
@@ -223,11 +232,16 @@
 				await click(toggleEl, tr.left + tr.width / 6, tr.bottom + 10);
 				await captureState('untoggled', out);
 			});
-			done = saveCaptures('dots-grid', 'captures-dotsgrid.json', out, {
-				drawnFrom,
-				notes,
-				statements: log.statements.map((s) => ({ t: s.start, sql: s.sql.slice(0, 240) }))
-			});
+			done = saveCaptures(
+				'dots-grid',
+				CULL ? 'captures-dotsgrid-cull.json' : 'captures-dotsgrid.json',
+				out,
+				{
+					drawnFrom,
+					notes,
+					statements: log.statements.map((s) => ({ t: s.start, sql: s.sql.slice(0, 240) }))
+				}
+			);
 		} finally {
 			document.body.style.pointerEvents = pointerEvents;
 			capturing = '';

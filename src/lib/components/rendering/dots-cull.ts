@@ -1,0 +1,500 @@
+/**
+ * A scatter's culling: of its resident rows, only those each cell of the
+ * plot keeps are drawn.
+ *
+ * Each cell keeps its k highest rows (the last k drawn there, which cover the
+ * rest), a bit a row marks them, and the compactor lists them in ascending
+ * order (gpu/BitsetCompactor): the ordinary dot draw then draws that list by
+ * `drawIndirect`. What is drawn is a list of real rows, in their own order:
+ * two cullings of one state draw the same pixels.
+ *
+ * Two kernels, in the frame's placement pass, then the compactor's three:
+ * - `keepTop` places each row with the chart's OWN scale code (compiled with
+ *   the renderer's scale types, `InitConfig.kernels`), so it bins exactly
+ *   where the dot is drawn. Rows are taken in reverse, so a cell's highest
+ *   arrive about first and the rest skip it. A row the mask leaves out, one
+ *   with no position (NaN: a NULL, or <= 0 on a log scale) and a dot of no
+ *   radius are kept nowhere, as the draw draws them nowhere. A dot that
+ *   reaches into the plot from outside is kept in a border cell.
+ * - `markKept` sets the kept rows' bits and clears the grid.
+ *
+ * The grid (k u32 a cell) and the bits are scratch shared by every mark on
+ * the page (`GPUCoordinator.cullGrid`, `.bitsetCompactor`): each use leaves
+ * them zero. What a mark keeps is its list and its draw's arguments, and the
+ * key that says when to run again (`DotsCull.place`).
+ */
+import type { BaseGPURenderer } from './BaseGPURenderer.svelte';
+import type { GPUCoordinator } from '$lib/gpu';
+import type { CompactTarget } from '$lib/gpu/BitsetCompactor';
+import type { PlotViewport } from '$lib/gpu/plot-viewport';
+import type { TableColumn } from '$lib/gpu/TableColumns.svelte';
+import type { TableMask } from '$lib/gpu/TableMasks.svelte';
+import { isNanExpr } from '$lib/gpu/NanShaderLib';
+import { UNIFORM_BYTES } from './uniform-sizes';
+
+/**
+ * The dots' per-mark constants, as the draw reads them and `keepTop` does
+ * (radius by the same rule). 64 bytes.
+ */
+export const DOTS_MARK_CONSTANTS_WGSL = /* wgsl */ `
+    struct MarkConstants {
+      colorMode: u32,           // 0 = constant, 1 = scale
+      colorScaleIndex: u32,     // Index into colorConfigs
+      sizeMode: u32,            // 0 = raw value, 1 = scale
+      sizeScaleIndex: u32,      // Index into sizeConfigs
+      constantColor: vec4<f32>, // Used when colorMode = 0
+      groupIndex: u32,          // Page-wide filter group index, for activity reads
+      // 1: a value a row. 0: one value for every row, at element 0.
+      radiusStride: u32,
+      alphaStride: u32,
+      colorStride: u32,
+      // Which rows are drawn, through binding 6: 0 every row (instance i is
+      // row i), 1 a row whose bit in the mask there is set, 2 the rows listed
+      // there (a culled scatter's kept rows: instance i is row rows[i]).
+      rowMode: u32,
+      _pad0: u32,
+      _pad1: u32,
+      _pad2: u32,
+    };`;
+
+export const ROW_MODE = { ALL: 0, MASK: 1, LIST: 2 } as const;
+
+/** The bindings of the dots' group 1 the kernels share with the draw, and their own. */
+const B = {
+	X: 0,
+	Y: 1,
+	RADIUS: 2,
+	CONSTANTS: 5,
+	MASK: 6,
+	PARAMS: 7,
+	GRID: 8,
+	BITS: 9
+};
+
+const CULL_PARAMS_WGSL = /* wgsl */ `
+    struct CullParams {
+      rows: u32,
+      k: u32,
+      gridW: u32,
+      gridH: u32,
+      // A cell's side, in device pixels.
+      cell: f32,
+      // 1: a row whose bit in the mask is clear is kept nowhere.
+      maskOn: u32,
+      _pad0: u32,
+      _pad1: u32,
+    };
+    @group(1) @binding(${B.PARAMS}) var<uniform> cull: CullParams;`;
+
+const WORKGROUP = 64;
+/** WebGPU's default limit on workgroups a dimension: the kernels stride past it. */
+const MAX_GROUPS = 65535;
+
+const KEEP_TOP_WGSL = /* wgsl */ `
+    ${DOTS_MARK_CONSTANTS_WGSL}
+    @group(1) @binding(${B.CONSTANTS}) var<uniform> markConstants: MarkConstants;
+    ${CULL_PARAMS_WGSL}
+    @group(1) @binding(${B.X}) var<storage, read> xValues: array<f32>;
+    @group(1) @binding(${B.Y}) var<storage, read> yValues: array<f32>;
+    @group(1) @binding(${B.RADIUS}) var<storage, read> radiusValues: array<f32>;
+    @group(1) @binding(${B.MASK}) var<storage, read> maskBits: array<u32>;
+    @group(1) @binding(${B.GRID}) var<storage, read_write> grid: array<atomic<u32>>;
+
+    // A row into its cell's k highest: a cascade of atomic maxima, what a
+    // slot gives up moving to the next, what the last gives up gone.
+    fn keepRow(row: u32) {
+      if (cull.maskOn != 0u && ((maskBits[row >> 5u] >> (row & 31u)) & 1u) == 0u) { return; }
+      let x = xValues[row];
+      let y = yValues[row];
+      let rawRadius = radiusValues[row * markConstants.radiusStride];
+      // As the draw: a size scale maps the raw value.
+      var radius: f32;
+      if (markConstants.sizeMode == 1u) {
+        radius = getSizeFromScale(markConstants.sizeScaleIndex, rawRadius);
+      } else {
+        radius = rawRadius;
+      }
+
+      {{X_AXIS_LOGIC}}
+      {{Y_AXIS_LOGIC}}
+
+      let displayRadius = radius * frameUniforms.devicePixelRatio;
+      // Drawn nowhere, kept nowhere: no position (by its bits: a float test
+      // of NaN is folded away on Apple GPUs), or no radius (the draw's own
+      // test). A NaN would pass no bounds test below and clamp into a cell.
+      if (${isNanExpr('scaledX')} || ${isNanExpr('scaledY')} || !(displayRadius > 0.0)) { return; }
+      // The dot's quad, as the draw sizes it: kept when it reaches the plot.
+      let pad = displayRadius + max(1.5, frameUniforms.devicePixelRatio);
+      let size = frameUniforms.resolution;
+      if (scaledX < -pad || scaledY < -pad || scaledX >= size.x + pad || scaledY >= size.y + pad) {
+        return;
+      }
+      let last = vec2<f32>(f32(cull.gridW - 1u), f32(cull.gridH - 1u));
+      let g = vec2<u32>(clamp(vec2<f32>(scaledX, scaledY) / cull.cell, vec2<f32>(0.0), last));
+      let base = (g.y * cull.gridW + g.x) * cull.k;
+      var v = row + 1u;
+      if (v > atomicLoad(&grid[base + cull.k - 1u])) {
+        for (var j = 0u; j < cull.k; j++) {
+          v = min(atomicMax(&grid[base + j], v), v);
+          if (v == 0u) { break; }
+        }
+      }
+    }
+
+    @compute @workgroup_size(${WORKGROUP})
+    fn keepTop(
+      @builtin(global_invocation_id) id: vec3<u32>,
+      @builtin(num_workgroups) groups: vec3<u32>
+    ) {
+      // Strided: more rows than one dispatch's workgroups cover.
+      let stride = groups.x * ${WORKGROUP}u;
+      for (var j = id.x; j < cull.rows; j += stride) {
+        keepRow(cull.rows - 1u - j);
+      }
+    }`;
+
+const MARK_KEPT_WGSL = /* wgsl */ `
+    ${CULL_PARAMS_WGSL}
+    @group(1) @binding(${B.GRID}) var<storage, read_write> grid: array<atomic<u32>>;
+    @group(1) @binding(${B.BITS}) var<storage, read_write> keep: array<atomic<u32>>;
+
+    // A cell's kept rows into the bit a row, and the cell cleared. A cell's
+    // slots hold its rows highest first, none after the first empty one.
+    @compute @workgroup_size(${WORKGROUP})
+    fn markKept(
+      @builtin(global_invocation_id) id: vec3<u32>,
+      @builtin(num_workgroups) groups: vec3<u32>
+    ) {
+      let stride = groups.x * ${WORKGROUP}u;
+      let cells = cull.gridW * cull.gridH;
+      for (var c = id.x; c < cells; c += stride) {
+        let base = c * cull.k;
+        for (var j = 0u; j < cull.k; j++) {
+          let v = atomicLoad(&grid[base + j]);
+          if (v == 0u) { break; }
+          atomicStore(&grid[base + j], 0u);
+          let row = v - 1u;
+          atomicOr(&keep[row >> 5u], 1u << (row & 31u));
+        }
+      }
+    }`;
+
+const COMPUTE = 4; // GPUShaderStage.COMPUTE, without the global (absent in Node).
+const entry = (binding: number, type: string) => ({ binding, type, visibility: COMPUTE });
+
+/** The dots renderer's culling kernels (`InitConfig.kernels`). */
+export const DOTS_CULL_KERNELS = [
+	{
+		name: 'cull-keep-top',
+		code: KEEP_TOP_WGSL,
+		entryPoint: 'keepTop',
+		bindings: [
+			entry(B.X, 'read-only-storage'),
+			entry(B.Y, 'read-only-storage'),
+			entry(B.RADIUS, 'read-only-storage'),
+			entry(B.CONSTANTS, 'uniform'),
+			entry(B.MASK, 'read-only-storage'),
+			entry(B.PARAMS, 'uniform'),
+			entry(B.GRID, 'storage')
+		]
+	},
+	{
+		name: 'cull-mark-kept',
+		code: MARK_KEPT_WGSL,
+		entryPoint: 'markKept',
+		bindings: [entry(B.PARAMS, 'uniform'), entry(B.GRID, 'storage'), entry(B.BITS, 'storage')]
+	}
+];
+
+/** Most rows a cell keeps: grid and list grow with it. */
+export const CULL_MAX_K = 5;
+
+/**
+ * Rows a cell keeps for a dot's opacity `alpha`: enough that what shows
+ * through the k on top, (1 - alpha)^k, is about 1/8, as at alpha 0.5 with
+ * k = 3 (measured: under 1 % of pixels differ by more than 2 levels from
+ * every row drawn). 1 opaque, 2 at 0.75, 3 at 0.5, 5 at 0.4 and below
+ * (capped: at 0.25 the rule's 8 kept more than it needed). null: an opacity
+ * a row, which takes the cap.
+ */
+export function cullK(alpha: number | null): number {
+	if (alpha === null || !Number.isFinite(alpha)) return CULL_MAX_K;
+	if (alpha >= 1 || alpha <= 0) return 1;
+	// Less a hair: 3.0000000000000004 is 3.
+	const k = Math.ceil(Math.log(1 / 8) / Math.log(1 - alpha) - 1e-9);
+	return Math.min(CULL_MAX_K, Math.max(1, k));
+}
+
+/**
+ * A cell's side in CSS pixels for a dot of radius `radius`: a larger dot
+ * covers the cells around it, so its cell may be larger (measured at r = 4:
+ * a 2 px cell differs from every row in 0.29 % of pixels). null: a radius a
+ * row, which takes one pixel.
+ */
+export function cullCell(radius: number | null): number {
+	if (radius === null || !Number.isFinite(radius)) return 1;
+	return Math.max(1, Math.floor(radius / 1.5));
+}
+
+/**
+ * What one mark's culling reads: ONE object, which its driver updates as it
+ * commits (nothing is made a frame). Buffers are looked up when it runs.
+ */
+export interface CullInputs {
+	renderer: BaseGPURenderer | null;
+	rows: number;
+	x: TableColumn | null;
+	y: TableColumn | null;
+	/** A table's column, or the renderer's own buffer (a constant). */
+	radius: TableColumn | null;
+	mask: TableMask | null;
+	k: number;
+	/** In CSS pixels. */
+	cell: number;
+	/** Moves with every commit of the mark: its constants (radius, size scale). */
+	commits: number;
+}
+
+/**
+ * A group-1 bind group: its bindings, the buffers it was made from, and the
+ * buffers for the next run (filled in place: a pan runs every frame).
+ */
+interface Group {
+	bindings: readonly number[];
+	group: GPUBindGroup | null;
+	layout: GPUBindGroupLayout | null;
+	bound: (GPUBuffer | null)[];
+	next: (GPUBuffer | null)[];
+}
+
+const groupOf = (bindings: readonly number[]): Group => ({
+	bindings,
+	group: null,
+	layout: null,
+	bound: bindings.map(() => null),
+	next: bindings.map(() => null)
+});
+
+const KEEP_BINDINGS = [B.X, B.Y, B.RADIUS, B.CONSTANTS, B.MASK, B.PARAMS, B.GRID];
+const MARK_BINDINGS = [B.PARAMS, B.GRID, B.BITS];
+
+/**
+ * One mark's culling: its kept rows and the key that says when to run again.
+ * `place` is its placement work (GPUCoordinator.registerPlacement); `ready`
+ * says whether `target` holds rows culled for what is drawn now.
+ */
+export class DotsCull {
+	#gpu: GPUCoordinator;
+	#inputs: CullInputs;
+	#target: CompactTarget | null = null;
+	#params: GPUBuffer | null = null;
+	#paramsData = new ArrayBuffer(UNIFORM_BYTES.dotsCullParams);
+	#paramsU32 = new Uint32Array(this.#paramsData);
+	#paramsF32 = new Float32Array(this.#paramsData);
+	#keep = groupOf(KEEP_BINDINGS);
+	#mark = groupOf(MARK_BINDINGS);
+	#ready = false;
+
+	// The key: what the last run read.
+	#scales = new Float32Array(8);
+	#width = -1;
+	#height = -1;
+	#dpr = -1;
+	#x: TableColumn | null = null;
+	#xVersion = -1;
+	#y: TableColumn | null = null;
+	#yVersion = -1;
+	#radius: TableColumn | null = null;
+	#radiusVersion = -1;
+	#mask: TableMask | null = null;
+	#maskVersion = -1;
+	#k = -1;
+	#cell = -1;
+	#commits = -1;
+	#keepPipeline: GPUComputePipeline | null = null;
+
+	constructor(gpu: GPUCoordinator, inputs: CullInputs) {
+		this.#gpu = gpu;
+		this.#inputs = inputs;
+	}
+
+	/** Whether the list holds the rows to draw: drawn by `drawIndirect(args)`. */
+	get ready(): boolean {
+		return this.#ready && !!this.#target?.args;
+	}
+	get kept(): GPUBuffer | null {
+		return this.#target?.kept ?? null;
+	}
+	get args(): GPUBuffer | null {
+		return this.#target?.args ?? null;
+	}
+
+	/**
+	 * The placement work: run the kernels and the compactor when anything the
+	 * kept rows depend on moved since they last ran, else nothing. Allocates
+	 * nothing unless the list must grow (a larger plot, a larger k).
+	 */
+	place = (
+		pass: GPUComputePassEncoder,
+		immediates: Float32Array<ArrayBuffer>,
+		_rows: Uint32Array<ArrayBuffer>,
+		viewport: PlotViewport
+	): void => {
+		const inputs = this.#inputs;
+		const renderer = inputs.renderer;
+		if (!renderer || inputs.rows === 0 || !inputs.x || !inputs.y) return;
+		const keepKernel = renderer.kernel('cull-keep-top');
+		const markKernel = renderer.kernel('cull-mark-kept');
+		const constants = renderer.bufferFor(B.CONSTANTS);
+		const x = inputs.x.buffer;
+		const y = inputs.y.buffer;
+		const radius = inputs.radius ? inputs.radius.buffer : renderer.bufferFor(B.RADIUS);
+		if (!keepKernel || !markKernel || !constants || !x || !y || !radius) return;
+		const mask = inputs.mask;
+		if (mask && !mask.buffer) return;
+
+		const dpr = typeof window === 'undefined' ? 1 : window.devicePixelRatio || 1;
+		const cellPx = inputs.cell * dpr;
+		const gridW = Math.max(1, Math.ceil(viewport.width / cellPx));
+		const gridH = Math.max(1, Math.ceil(viewport.height / cellPx));
+		const k = inputs.k;
+		const capacity = Math.min(inputs.rows, gridW * gridH * k);
+
+		// The list: one for these rows, grown to the cells' worth, never shrunk.
+		const compactor = this.#gpu.bitsetCompactor;
+		let target = this.#target;
+		if (!target?.kept || target.rows !== inputs.rows || target.capacity < capacity) {
+			if (target) compactor.release(target);
+			target = this.#target = compactor.target(inputs.rows, capacity);
+			this.#ready = false;
+		}
+
+		if (
+			this.#ready &&
+			!this.#scalesMoved(immediates) &&
+			this.#width === viewport.width &&
+			this.#height === viewport.height &&
+			this.#dpr === dpr &&
+			this.#x === inputs.x &&
+			this.#xVersion === inputs.x.version &&
+			this.#y === inputs.y &&
+			this.#yVersion === inputs.y.version &&
+			this.#radius === inputs.radius &&
+			this.#radiusVersion === (inputs.radius?.version ?? 0) &&
+			this.#mask === mask &&
+			this.#maskVersion === (mask?.version ?? 0) &&
+			this.#k === k &&
+			this.#cell === inputs.cell &&
+			this.#commits === inputs.commits &&
+			this.#keepPipeline === keepKernel.pipeline
+		) {
+			return;
+		}
+
+		const device = this.#gpu.device;
+		if (!device) return;
+		const grid = this.#gpu.cullGrid.at(gridW * gridH * k * 4);
+		const bits = compactor.bits(inputs.rows);
+		const params = (this.#params ??= device.createBuffer({
+			label: 'dots cull params',
+			size: UNIFORM_BYTES.dotsCullParams,
+			usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
+		}));
+		const p = this.#paramsU32;
+		p[0] = inputs.rows;
+		p[1] = k;
+		p[2] = gridW;
+		p[3] = gridH;
+		this.#paramsF32[4] = cellPx;
+		p[5] = mask ? 1 : 0;
+		device.queue.writeBuffer(params, 0, this.#paramsData);
+
+		// In KEEP_BINDINGS' order. The mask's binding: x when there is none (never read).
+		const keepNext = this.#keep.next;
+		keepNext[0] = x;
+		keepNext[1] = y;
+		keepNext[2] = radius;
+		keepNext[3] = constants;
+		keepNext[4] = mask?.buffer ?? x;
+		keepNext[5] = params;
+		keepNext[6] = grid;
+		const keep = this.#group(device, this.#keep, keepKernel.layout);
+		const markNext = this.#mark.next;
+		markNext[0] = params;
+		markNext[1] = grid;
+		markNext[2] = bits;
+		const mark = this.#group(device, this.#mark, markKernel.layout);
+
+		// The chart's immediates after each pipeline, as the placement kernels set them.
+		pass.setPipeline(keepKernel.pipeline);
+		pass.setBindGroup(1, keep);
+		pass.setImmediates(0, immediates);
+		pass.dispatchWorkgroups(Math.min(MAX_GROUPS, Math.ceil(inputs.rows / WORKGROUP)));
+		pass.setPipeline(markKernel.pipeline);
+		pass.setBindGroup(1, mark);
+		pass.setImmediates(0, immediates);
+		pass.dispatchWorkgroups(Math.min(MAX_GROUPS, Math.ceil((gridW * gridH) / WORKGROUP)));
+		compactor.encode(pass, target);
+		this.#ready = true;
+
+		this.#scales.set(immediates.subarray(0, 8));
+		this.#width = viewport.width;
+		this.#height = viewport.height;
+		this.#dpr = dpr;
+		this.#x = inputs.x;
+		this.#xVersion = inputs.x.version;
+		this.#y = inputs.y;
+		this.#yVersion = inputs.y.version;
+		this.#radius = inputs.radius;
+		this.#radiusVersion = inputs.radius?.version ?? 0;
+		this.#mask = mask;
+		this.#maskVersion = mask?.version ?? 0;
+		this.#k = k;
+		this.#cell = inputs.cell;
+		this.#commits = inputs.commits;
+		this.#keepPipeline = keepKernel.pipeline;
+	};
+
+	/** Gives up the list, its arguments and the parameters: retired, a frame may read them. */
+	release(): void {
+		if (this.#target) this.#gpu.bitsetCompactor.release(this.#target);
+		this.#target = null;
+		if (this.#params) this.#gpu.retire(this.#params);
+		this.#params = null;
+		this.#keep.group = this.#mark.group = null;
+		this.#ready = false;
+	}
+
+	/** The x and y scales' params: the immediates' first 32 bytes (not the entrance). */
+	#scalesMoved(immediates: Float32Array): boolean {
+		const held = this.#scales;
+		for (let i = 0; i < 8; i++) {
+			// Object.is: a NaN param equals itself, so an empty domain is not "moved" every frame.
+			if (!Object.is(held[i], immediates[i])) return true;
+		}
+		return false;
+	}
+
+	/** `group` made again from its `next` buffers when its layout or any buffer changed. */
+	#group(device: GPUDevice, group: Group, layout: GPUBindGroupLayout): GPUBindGroup {
+		let changed = group.group === null || group.layout !== layout;
+		for (let i = 0; i < group.next.length; i++) {
+			if (group.bound[i] !== group.next[i]) {
+				group.bound[i] = group.next[i];
+				changed = true;
+			}
+		}
+		if (changed) {
+			group.layout = layout;
+			group.group = device.createBindGroup({
+				label: 'dots cull',
+				layout,
+				entries: group.bindings.map((binding, i) => ({
+					binding,
+					resource: { buffer: group.bound[i]! }
+				}))
+			});
+		}
+		return group.group!;
+	}
+}

@@ -21,6 +21,7 @@ const SCALE_PARAM_BYTES = 16;
 
 export const UNIFORM_BYTES = {
 	dotsMarkConstants: 64,
+	dotsCullParams: 32,
 	rectsMarkConstants: 64,
 	ruleXMarkConstants: 48,
 	ruleYMarkConstants: 48,

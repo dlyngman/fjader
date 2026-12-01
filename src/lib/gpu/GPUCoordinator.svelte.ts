@@ -38,7 +38,7 @@ import {
 import { trackScalesById } from './tracked-scales';
 import { TableColumns } from './TableColumns.svelte';
 import { TableMasks } from './TableMasks.svelte';
-import { BitsetCompactor } from './BitsetCompactor';
+import { BitsetCompactor, ScratchBuffer } from './BitsetCompactor';
 import { layerSamples, type MsaaPreference } from './layer-msaa';
 import {
 	computePlotViewport,
@@ -289,11 +289,13 @@ type ComputeWorkFn = (commandEncoder: GPUCommandEncoder) => void;
  * (scale resources) are set; the work sets its pipelines, its group 1 and the
  * immediates. `immediates` is the chart's for this frame; the work writes its
  * rows into `rows` (x = count, y = first row) and pushes the whole array.
+ * `viewport` is the chart's plot, in device pixels (read, never kept).
  */
 export type PlacementWorkFn = (
 	pass: GPUComputePassEncoder,
 	immediates: Float32Array<ArrayBuffer>,
-	rows: Uint32Array<ArrayBuffer>
+	rows: Uint32Array<ArrayBuffer>,
+	viewport: PlotViewport
 ) => void;
 
 interface PlacementWork {
@@ -3465,6 +3467,24 @@ fn fragmentMain(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32
 	}
 	#bitsetCompactor: BitsetCompactor | null = null;
 
+	/**
+	 * A grid of slots over a plot, for a front end that keeps rows a cell
+	 * (a scatter's culling): one scratch for every mark, as the compactor's,
+	 * since its reader clears it. Made when first asked for.
+	 */
+	get cullGrid(): ScratchBuffer {
+		return (this.#cullGrid ??= new ScratchBuffer(this, 'cull grid'));
+	}
+	#cullGrid: ScratchBuffer | null = null;
+
+	/**
+	 * Resident rows from which a scatter not faceted draws only the rows each
+	 * cell of its plot keeps (DotsDriver's culling). Below it every row is
+	 * drawn. Read when a mark sets up: a test page sets 0 before mounting to
+	 * cull every scatter.
+	 */
+	cullFrom = 50_000;
+
 	get presentationFormat(): GPUTextureFormat | null {
 		return this.#presentationFormat;
 	}
@@ -3726,7 +3746,7 @@ fn fragmentMain(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32
 			pass.setBindGroup(0, chart.perFrameBindGroup);
 			pass.setBindGroup(2, this.#scaleResourcesBindGroup!);
 			for (let j = 0; j < list.length; j++) {
-				list[j].fn(pass, chart.immediates, chart.immediateRows);
+				list[j].fn(pass, chart.immediates, chart.immediateRows, chart.viewport);
 			}
 		}
 		pass?.end();
@@ -3783,6 +3803,8 @@ fn fragmentMain(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32
 		this.#tableColumns = null;
 		this.#bitsetCompactor?.destroy();
 		this.#bitsetCompactor = null;
+		this.#cullGrid?.destroy();
+		this.#cullGrid = null;
 		this.#compositePipeline = null;
 
 		// Destroy retained and pending-release renderers

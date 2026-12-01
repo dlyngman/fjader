@@ -1,0 +1,225 @@
+import { describe, it, expect, beforeAll } from 'vitest';
+import { cullCell, cullK, CULL_MAX_K, DotsCull, type CullInputs } from './dots-cull';
+import { BitsetCompactor, ScratchBuffer } from '$lib/gpu/BitsetCompactor';
+import type { PlotViewport } from '$lib/gpu/plot-viewport';
+
+/**
+ * The culling's rules (rows a cell, the cell) and its bookkeeping against a
+ * recording device: when it runs, what it dispatches, what it makes. Its
+ * kernels run on a GPU in /test/dots-grid with `?cull=1`.
+ */
+
+beforeAll(() => {
+	(globalThis as Record<string, unknown>).GPUBufferUsage ??= {
+		COPY_SRC: 4,
+		COPY_DST: 8,
+		INDIRECT: 256,
+		UNIFORM: 64,
+		STORAGE: 128
+	};
+});
+
+describe('rows a cell keeps', () => {
+	it('hold what shows through them near 1/8, up to the cap', () => {
+		expect(cullK(1)).toBe(1);
+		expect(cullK(0.75)).toBe(2);
+		expect(cullK(0.5)).toBe(3);
+		expect(cullK(0.4)).toBe(5);
+		expect(cullK(0.25)).toBe(CULL_MAX_K);
+		expect(cullK(0.05)).toBe(CULL_MAX_K);
+	});
+
+	it('are the cap for an opacity a row, one for none or past opaque', () => {
+		expect(cullK(null)).toBe(CULL_MAX_K);
+		expect(cullK(0)).toBe(1);
+		expect(cullK(1.5)).toBe(1);
+	});
+});
+
+describe('a cell', () => {
+	it('grows with a constant radius, one pixel at least', () => {
+		expect(cullCell(1)).toBe(1);
+		expect(cullCell(3)).toBe(2);
+		expect(cullCell(4)).toBe(2);
+		expect(cullCell(9)).toBe(6);
+	});
+
+	it('is one pixel for a radius a row', () => {
+		expect(cullCell(null)).toBe(1);
+	});
+});
+
+interface Fake {
+	label: string;
+	size: number;
+}
+
+function setup() {
+	const made: Fake[] = [];
+	const writes: string[] = [];
+	const device = {
+		createBuffer: (d: Fake) => {
+			const b = { label: d.label, size: d.size };
+			made.push(b);
+			return b;
+		},
+		createShaderModule: () => ({}),
+		createComputePipeline: (d: { label: string }) => ({
+			label: d.label,
+			getBindGroupLayout: () => ({})
+		}),
+		createBindGroup: (d: { label: string }) => ({ label: d.label }),
+		queue: { writeBuffer: (b: Fake) => writes.push(b.label) }
+	};
+	const host = { device: device as never, retire: () => {} };
+	const gpu = {
+		device,
+		bitsetCompactor: new BitsetCompactor(host),
+		cullGrid: new ScratchBuffer(host, 'cull grid'),
+		retire: () => {}
+	};
+	const keepPipeline = { label: 'keep' };
+	const renderer = {
+		kernel: (name: string) => ({
+			pipeline: name === 'cull-keep-top' ? keepPipeline : { label: 'mark' },
+			layout: {}
+		}),
+		bufferFor: (binding: number) => ({ label: `own ${binding}`, size: 64 })
+	};
+	const column = (label: string) => ({ buffer: { label, size: 4 }, version: 1 });
+	const inputs: CullInputs = {
+		renderer: renderer as never,
+		rows: 1_000_000,
+		x: column('x') as never,
+		y: column('y') as never,
+		radius: null,
+		mask: null,
+		k: 3,
+		cell: 1,
+		commits: 1
+	};
+	const cull = new DotsCull(gpu as never, inputs);
+	const immediates = new Float32Array(16);
+	const rows = new Uint32Array(immediates.buffer);
+	const viewport = { width: 800, height: 600 } as PlotViewport;
+	/** One frame's placement: the dispatches, as [pipeline, workgroups]. */
+	const frame = () => {
+		const dispatches: [string, number][] = [];
+		let pipeline = '';
+		cull.place(
+			{
+				setImmediates: () => {},
+				setPipeline: (p: { label: string }) => (pipeline = p.label),
+				setBindGroup: () => {},
+				dispatchWorkgroups: (n: number) => dispatches.push([pipeline, n])
+			} as never,
+			immediates,
+			rows,
+			viewport
+		);
+		return dispatches;
+	};
+	return { cull, inputs, immediates, viewport, frame, made, writes, column };
+}
+
+describe('a culling', () => {
+	it('keeps the top rows, marks them and compacts them, once', () => {
+		const { cull, frame } = setup();
+		expect(cull.ready).toBe(false);
+		expect(frame()).toEqual([
+			['keep', Math.ceil(1_000_000 / 64)],
+			['mark', Math.ceil((800 * 600) / 64)],
+			['compact countWords', Math.ceil(Math.ceil(1_000_000 / 32) / 256)],
+			['compact scanBlocks', 1],
+			['compact writeRows', Math.ceil(Math.ceil(1_000_000 / 32) / 256)]
+		]);
+		expect(cull.ready).toBe(true);
+		// An idle frame runs nothing.
+		expect(frame()).toEqual([]);
+	});
+
+	it('strides past the workgroups a dispatch may have', () => {
+		const { inputs, frame } = setup();
+		inputs.rows = 20_000_000;
+		expect(frame()[0]).toEqual(['keep', 65535]);
+	});
+
+	it('runs again when a scale moves, not when the entrance does', () => {
+		const { immediates, frame } = setup();
+		frame();
+		immediates[8] = 0.5;
+		expect(frame()).toEqual([]);
+		immediates[1] = 2;
+		expect(frame()).toHaveLength(5);
+	});
+
+	it('runs again for another mask, even at the same version', () => {
+		const { inputs, frame } = setup();
+		const a = { buffer: { label: 'mask a', size: 4 }, version: 1 };
+		const b = { buffer: { label: 'mask b', size: 4 }, version: 1 };
+		inputs.mask = a as never;
+		frame();
+		expect(frame()).toEqual([]);
+		inputs.mask = b as never;
+		expect(frame()).toHaveLength(5);
+		b.version = 2;
+		expect(frame()).toHaveLength(5);
+		inputs.mask = null;
+		expect(frame()).toHaveLength(5);
+	});
+
+	it('runs again on a commit (a radius, a size scale), a column landing, the plot resized', () => {
+		const { inputs, viewport, frame, column } = setup();
+		frame();
+		inputs.commits++;
+		expect(frame()).toHaveLength(5);
+		(inputs.x as unknown as { version: number }).version++;
+		expect(frame()).toHaveLength(5);
+		inputs.radius = column('r') as never;
+		expect(frame()).toHaveLength(5);
+		viewport.width = 801;
+		expect(frame()).toHaveLength(5);
+		inputs.k = 4;
+		expect(frame()).toHaveLength(5);
+	});
+
+	it('lists at most k rows a cell, and grows the list only for more', () => {
+		const { inputs, viewport, frame, made } = setup();
+		// More rows than the cells keep.
+		inputs.rows = 10_000_000;
+		frame();
+		const lists = () => made.filter((b) => b.label === 'compact kept rows').map((b) => b.size);
+		expect(lists()).toEqual([800 * 600 * 3 * 4]);
+		// A smaller plot keeps the list it has.
+		viewport.width = 400;
+		frame();
+		expect(lists()).toHaveLength(1);
+		// A larger one grows it; a table of fewer rows than cells holds its rows.
+		viewport.width = 1600;
+		frame();
+		expect(lists().at(-1)).toBe(1600 * 600 * 3 * 4);
+		inputs.rows = 1000;
+		frame();
+		expect(lists().at(-1)).toBe(1000 * 4);
+	});
+
+	it('shares the grid, k u32 a cell, and waits for its kernels', () => {
+		const { cull, inputs, frame, made } = setup();
+		inputs.renderer = { kernel: () => null, bufferFor: () => null } as never;
+		expect(frame()).toEqual([]);
+		expect(cull.ready).toBe(false);
+		inputs.renderer = setup().inputs.renderer;
+		frame();
+		expect(made.filter((b) => b.label === 'cull grid').map((b) => b.size)).toEqual([
+			800 * 600 * 3 * 4
+		]);
+	});
+
+	it('gives up its list when released', () => {
+		const { cull, frame } = setup();
+		frame();
+		cull.release();
+		expect(cull.ready).toBe(false);
+		expect(cull.kept).toBeNull();
+	});
+});

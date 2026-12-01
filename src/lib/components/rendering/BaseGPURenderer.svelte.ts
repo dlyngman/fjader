@@ -44,6 +44,28 @@ export interface InitConfig {
 	rendererDefinition: object;
 	/** Placement kernels and the record they write (gpu/placement.ts); absent: none. */
 	placement?: PlacementConfig;
+	/**
+	 * Compute kernels a driver dispatches itself (`kernel(name)`), compiled with
+	 * the renderer's scale types like its draw, so they place a row exactly
+	 * where it is drawn. Groups 0 and 2 are the chart's, group 1 `bindings`.
+	 * Unlike `placement`, nothing runs them: their driver decides when.
+	 */
+	kernels?: ComputeKernelConfig[];
+}
+
+export interface ComputeKernelConfig {
+	/** Names the pipeline (`${markType}-${name}`) and `kernel(name)`. */
+	name: string;
+	/** WGSL with the renderer's placeholders, declaring its group-1 bindings. */
+	code: string;
+	entryPoint: string;
+	bindings: DataBindingEntry[];
+}
+
+/** A compute kernel, compiled for the renderer's scale types: its pipeline and group-1 layout. */
+export interface CompiledKernel {
+	pipeline: GPUComputePipeline;
+	layout: GPUBindGroupLayout;
 }
 
 /** One placement kernel, compiled, and the buffers its bind group was last built from. */
@@ -425,6 +447,8 @@ export class BaseGPURenderer {
 	// Placement (gpu/placement.ts): kernels writing the record the draw reads.
 	#placement: PlacementConfig | null = null;
 	#kernels: KernelState[] = [];
+	/** InitConfig.kernels as compiled for the types last built: replaced whole by a recompile. */
+	#computeKernels = new Map<string, CompiledKernel>();
 	#record: GPUBuffer | null = null;
 	/** The placement registrations, one per chart the renderer draws in. */
 	#placementKeys: string[] = [];
@@ -609,8 +633,29 @@ export class BaseGPURenderer {
 					return;
 				}
 			}
+			const computeKernels = new Map<string, CompiledKernel>();
+			for (const kernel of config.kernels ?? []) {
+				const compiled = await this.#gpuCoordinator.acquireComputePipeline(
+					this.#rendererId,
+					`${this.#markType}-${kernel.name}`,
+					scaleTypes,
+					kernel.code,
+					kernel.bindings,
+					rendererDefinition as never,
+					kernel.entryPoint
+				);
+				computeKernels.set(kernel.name, {
+					pipeline: compiled.pipeline,
+					layout: compiled.dataLayout
+				});
+				if (this.#isDestroyed || this.#initGeneration !== currentGen) {
+					this.#releaseSuperseded(scaleTypes);
+					return;
+				}
+			}
 
 			this.#pipeline = result.pipeline;
+			this.#computeKernels = computeKernels;
 			// Those for other sample counts were of the scale types before.
 			this.#otherPipelines.clear();
 			this.#perDataLayout = result.dataLayout;
@@ -1498,6 +1543,16 @@ export class BaseGPURenderer {
 		return this.#perDataBindGroup !== null;
 	}
 
+	/**
+	 * A kernel of `InitConfig.kernels`, compiled for the scale types this
+	 * renderer draws with now, or null before its first compile. Read at each
+	 * dispatch: a recompile for new types replaces it, and a bind group made
+	 * from an earlier one's layout is to be made again (compare `layout`).
+	 */
+	kernel(name: string): CompiledKernel | null {
+		return this.#computeKernels.get(name) ?? null;
+	}
+
 	// ===== PLACEMENT =====
 
 	/** Whether this renderer places its rows in kernels (its draw reads the record). */
@@ -2250,6 +2305,7 @@ export class BaseGPURenderer {
 		for (const key of this.#placementKeys) this.#gpuCoordinator?.removePlacement(key);
 		this.#placementKeys = [];
 		this.#kernels = [];
+		this.#computeKernels = new Map();
 		this.#record = null;
 		if (this.#ownedResources.layerControl) this.#ownedResources.layerControl.remove();
 		for (const { control } of this.#facetLayerControls) control.remove();

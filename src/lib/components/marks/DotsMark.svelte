@@ -2,6 +2,7 @@
 	import { getContext, onDestroy, untrack } from 'svelte';
 	import { MarkLifecycleV2 } from './lifecycle/MarkLifecycleV2.svelte';
 	import { dotsDriver, type DotsDriver, type DotsInputs } from '../rendering/DotsDriver.svelte';
+	import { cullCell, cullK } from '../rendering/dots-cull';
 	import { getGPUContext } from '$lib/gpu';
 	import { SCALE_PRIORITIES } from '$lib/scales/ScalePriorities';
 	import {
@@ -276,6 +277,12 @@
 		});
 	});
 
+	// Culled, a scatter keeps a cell's top rows: more under a lower opacity,
+	// larger cells for a larger dot (dots-cull.ts). A value a row takes the
+	// safe end of each.
+	const cullKept = $derived(cullK(opacityConstant));
+	const cullCellPx = $derived(cullCell(resident?.columns.r ? null : radiusConstant));
+
 	let opacityData = $derived(
 		opacityOne ??
 			resolveChannelData({
@@ -394,6 +401,15 @@
 		},
 		get mask() {
 			return setup?.residentMask ?? null;
+		},
+		get culled() {
+			return setup?.culled ?? false;
+		},
+		get cullK() {
+			return cullKept;
+		},
+		get cullCell() {
+			return cullCellPx;
 		},
 		get dataVersion() {
 			return setup?.dataVersion || 0;
