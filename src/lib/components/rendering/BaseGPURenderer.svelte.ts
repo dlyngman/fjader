@@ -1046,7 +1046,7 @@ export class BaseGPURenderer {
 		const morphed = commit.morphed;
 		if (!morphed) {
 			this.#morphOnGpu = null;
-		} else if (this.#hold || !this.#isMorphOnGpu(morphed)) {
+		} else if (this.#hold ? !this.#holdsMorph(morphed) : !this.#isMorphOnGpu(morphed)) {
 			this.#applyMorphed(
 				morphed.bandAxis,
 				morphed.bandIds,
@@ -1123,6 +1123,25 @@ export class BaseGPURenderer {
 		for (let i = 0; i < on.channels.length; i++) {
 			if (on.channels[i][0] !== morphed.channels[i][0]) return false;
 			if (on.channels[i][1] !== morphed.channels[i][1]) return false;
+		}
+		return true;
+	}
+
+	/**
+	 * Whether a hold already has this morph: the band axis, the band ids and
+	 * every channel's array the same as the write it gathered. A commit of the
+	 * same data version again (its labels painted a frame later, a style) is
+	 * then not gathered again, which would reset the hold's landing and start
+	 * its ride over; its other columns are kept for the swap as any write is.
+	 */
+	#holdsMorph(morphed: NonNullable<RendererCommit['morphed']>): boolean {
+		const held = this.#hold?.morph;
+		if (!held || held[0] !== morphed.bandAxis || held[1] !== morphed.bandIds) return false;
+		const channels = held[2];
+		if (channels.length !== morphed.channels.length) return false;
+		for (let i = 0; i < channels.length; i++) {
+			if (channels[i][0] !== morphed.channels[i][0]) return false;
+			if (channels[i][1] !== morphed.channels[i][1]) return false;
 		}
 		return true;
 	}

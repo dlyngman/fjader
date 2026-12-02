@@ -396,3 +396,37 @@ describe('a vertex slot in a commit', () => {
 		expect(frame()).not.toContain('vertex-slot-1');
 	});
 });
+
+describe('a commit again during a hold, of the morph it holds', () => {
+	it('does not gather again: a label painted a frame after its data must not restart the ride', async () => {
+		const { renderer, source, morphs, frame, setVersion, setNext } = await setup();
+		const binning = { source, options: { geometry: 'point' as const } };
+		renderer.commit(path(new Float32Array(3), { travels: true, binning }));
+		frame();
+
+		// A merge holds the layout drawn, and gathers its heights once.
+		setVersion(2);
+		setNext({ kind: 'hold', map: new Uint32Array([4, 3, 3, 1, 0, 1, 2]) });
+		const heights = new Float32Array(2);
+		const dim2 = new Float32Array([0, 1]);
+		const held = path(heights, { travels: true, binning, count: 2 });
+		renderer.commit({ ...held, columns: [[X, dim2]] });
+		expect(frame()).toEqual(['gather']);
+
+		// The same data version committed again with the SAME arrays (a new
+		// commit object), and one more column: a label's slots, painted now.
+		const LABEL_SLOTS = 16;
+		const again = path(heights, { travels: true, binning, count: 2 });
+		renderer.commit({
+			...again,
+			columns: [
+				[X, dim2],
+				[LABEL_SLOTS, new Float32Array(2)]
+			]
+		});
+		// Nothing gathered (the ride goes on), nothing uploaded (the label waits
+		// for the swap with the rest of the held layout's columns).
+		expect(frame()).toEqual([]);
+		expect(morphs.filter((m) => m.held)).toHaveLength(1);
+	});
+});
