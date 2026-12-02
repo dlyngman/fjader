@@ -436,6 +436,20 @@ export function getAllSchemeNames(): {
 	};
 }
 
+/**
+ * A sequential, diverging or cyclical scheme as `n` categorical colours, for a
+ * categorical field given one (`scheme: 'blues'` on levels): sampled at
+ * (i + 1) / (n + 1), so the near-white and near-black ends of a sequential
+ * ramp are left out and the colours stay apart. Null for a scheme with no
+ * interpolator (a categorical palette, an unknown name).
+ */
+export function sampleSchemeColors(scheme: string, n: number): string[] | null {
+	const interpolator = getInterpolator(scheme);
+	if (!interpolator) return null;
+	const k = Math.max(1, n);
+	return Array.from({ length: k }, (_, i) => interpolator((i + 1) / (k + 1)));
+}
+
 export function getSchemeType(
 	scheme: string
 ): 'ordinal' | 'sequential' | 'diverging' | 'cyclical' | null {

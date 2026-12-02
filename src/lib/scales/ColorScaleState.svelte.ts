@@ -4,6 +4,7 @@ import type { ScaleOrdinal } from 'd3-scale';
 import {
 	createD3Scale,
 	getOrdinalColors,
+	sampleSchemeColors,
 	bakeGradient,
 	bakeInterpolator,
 	bakePalette,
@@ -148,6 +149,12 @@ export class ColorScaleState {
 	 * it draw the null colour. Null when ranks follow the domain, the default.
 	 */
 	#pinned: readonly ColorDomainValue[] | null = null;
+	/**
+	 * The type the scale was given (the field's: ordinal for a text column), or
+	 * null. It wins over the scheme's, when the scale is made and when its
+	 * scheme changes: `blues` on a categorical field keeps it categorical.
+	 */
+	#declaredType: ColorScaleType | null = null;
 	#nextRank = 0;
 	/**
 	 * Where this field's colours start in its palette: the ranks of the fields
@@ -270,6 +277,7 @@ export class ColorScaleState {
 		this.#gpuCoordinator = gpuCoordinator;
 
 		// Explicit type wins, fallback to inference from scheme
+		this.#declaredType = config.type ?? null;
 		this.#scaleType = config.type || getSchemeType(this.#scheme) || 'sequential';
 
 		// Resolve into render type (ramp vs palette) + transform type (normalization math)
@@ -487,7 +495,7 @@ export class ColorScaleState {
 			this.#refreshRanks();
 			this.#d3Scale = this.#hasRanks()
 				? this.#buildRankedOrdinalScale()
-				: this.#range || this.#pinned
+				: this.#range || this.#pinned || getSchemeType(this.#scheme) !== 'ordinal'
 					? this.#buildExplicitOrdinalScale()
 					: createD3Scale(this.#scheme, this.domain as number[], { reverse: this.#reverse });
 			this.#uploadOrdinal();
@@ -724,9 +732,21 @@ export class ColorScaleState {
 		return i < 0 ? undefined : i;
 	}
 
-	/** The palette's colours: the explicit range, else the scheme's. */
+	/**
+	 * The palette's colours: the explicit range, else the scheme's; a ramp
+	 * scheme (sequential, diverging, cyclical) sampled into one colour per
+	 * category (sampleSchemeColors), as many as the pinned values, the domain
+	 * or the ranks handed out need.
+	 */
 	#colors(): readonly string[] {
-		const colors = this.#range ?? getOrdinalColors(this.#scheme) ?? [];
+		const colors =
+			this.#range ??
+			getOrdinalColors(this.#scheme) ??
+			sampleSchemeColors(
+				this.#scheme,
+				Math.max(this.#pinned?.length ?? 0, this.domain.length, this.#nextRank)
+			) ??
+			[];
 		return this.#reverse ? [...colors].reverse() : colors;
 	}
 
@@ -894,8 +914,12 @@ export class ColorScaleState {
 		// Re-resolve render/transform types with new scheme
 		// If the scale type is a transform type (log/symlog/etc.), keep it;
 		// otherwise infer from the new scheme.
+		// As the constructor resolves it: the declared type wins (a categorical
+		// field stays categorical whatever its scheme), else the scheme's.
 		const effectiveType =
-			this.#transformType !== 'linear' ? this.#scaleType : newSchemeType || 'sequential';
+			this.#transformType !== 'linear'
+				? this.#scaleType
+				: this.#declaredType || newSchemeType || 'sequential';
 		const resolved = resolveColorScaleTypes(effectiveType, newScheme);
 		const nowOrdinal = resolved.renderType === 'ordinal';
 
@@ -996,6 +1020,7 @@ export class ColorScaleState {
 		}
 
 		this.#scaleType = scaleType;
+		this.#declaredType = scaleType;
 		this.#renderType = resolved.renderType;
 		this.#transformType = resolved.transformType;
 		this.#constant = constant ?? 1;
