@@ -255,7 +255,7 @@
 		color: var(--fjader-tooltip-text, var(--_fjader-tooltip-text, light-dark(#ffffff, #111827)));
 		padding: 6px 10px;
 		border-radius: 4px;
-		font-family: var(--fjader-font, system-ui, sans-serif);
+		font-family: var(--fjader-font, inherit);
 		font-size: 12px;
 		line-height: 1.4;
 		pointer-events: none;

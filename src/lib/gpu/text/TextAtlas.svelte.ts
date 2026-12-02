@@ -106,7 +106,12 @@ export const WARM_FLOOR = 32;
 /** Texture height grows in steps of this many texels, so growth is rare. */
 const HEIGHT_STEP = 256;
 
-const DEFAULT_FAMILY = 'var(--fjader-font, system-ui, sans-serif)';
+/**
+ * The chart's font: --fjader-font where the app sets it, else the page's,
+ * inherited. In font-family alone: a var() whose fallback is `inherit` works
+ * only as a whole declaration, and in the `font` shorthand made it invalid.
+ */
+const DEFAULT_FAMILY = 'var(--fjader-font, inherit)';
 
 /** The HTML-in-Canvas entry points this needs, which lib.dom does not type yet. */
 interface DrawableCanvas extends HTMLCanvasElement {
@@ -145,8 +150,13 @@ function styleKey(text: string, style: TextStyle): string {
 	return `${style.fontWeight}|${style.fontSize}|${style.fontFamily ?? ''}|${text}`;
 }
 
-function styleCss(style: TextStyle): string {
-	return `font: ${style.fontWeight} ${style.fontSize}px ${style.fontFamily ?? DEFAULT_FAMILY}`;
+export function styleCss(style: TextStyle): string {
+	// font-style and line-height as the shorthand reset them: a span is a flex
+	// item, as tall as its line-height, and its box is the glyph quad's.
+	return (
+		`font-style: normal; font-weight: ${style.fontWeight}; font-size: ${style.fontSize}px; ` +
+		`line-height: normal; font-family: ${style.fontFamily ?? DEFAULT_FAMILY}`
+	);
 }
 
 /**

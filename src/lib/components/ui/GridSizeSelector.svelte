@@ -85,7 +85,7 @@
 	.grid-size-selector {
 		position: relative;
 		display: inline-block;
-		font-family: sans-serif;
+		font-family: var(--fjader-font, inherit);
 	}
 
 	.size-display {

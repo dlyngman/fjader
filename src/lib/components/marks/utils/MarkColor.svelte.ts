@@ -1,5 +1,11 @@
-import { untrack } from 'svelte';
-import { isColorConstant, parseColorToRGBA, DEFAULT_FILL_COLOR } from '$lib/scales/color-utils';
+import { getContext, untrack } from 'svelte';
+import {
+	isColorConstant,
+	isDynamicCssColor,
+	parseColorToRGBA,
+	DEFAULT_FILL_COLOR
+} from '$lib/scales/color-utils';
+import { CHART_TEXT_ATLAS, type AtlasColor, type TextAtlas } from '$lib/gpu/text/TextAtlas.svelte';
 import { resolveChannel } from './channel-resolution';
 import { isNode } from '@uwdata/mosaic-sql';
 import { tableSchemaService } from '$lib/data/TableSchemaService.svelte';
@@ -12,6 +18,8 @@ import type { MarkSetupState } from './mark-types';
 interface ColorConfig {
 	mode: 'constant' | 'field';
 	value?: number[];
+	/** A constant colour as written (or the theme's default), when it is CSS to resolve. */
+	css?: string;
 	field?: string | object;
 	scaleType: string | null;
 	scheme: string | null | undefined;
@@ -34,6 +42,13 @@ export class MarkColor {
 	// Managed State
 	scaleState: ColorScaleState | null = $state(null);
 	#readyState: boolean = $state(true); // Start optimistically ready
+	/**
+	 * The chart's text atlas, whose swatches follow page colours into the GPU
+	 * (TextAtlas.watchColor). Absent outside a chart.
+	 */
+	#atlas: TextAtlas | undefined;
+	/** The constant colour's swatch, while it depends on the page (light-dark(), var()). */
+	#constantWatch: AtlasColor | null = $state.raw(null);
 
 	constructor(
 		getColor: () => ColorProp,
@@ -51,6 +66,7 @@ export class MarkColor {
 		this.#setupState = getSetup;
 		this.#scaleRegistry = scaleRegistry;
 		this.#chartContext = chartContext;
+		this.#atlas = getContext<TextAtlas | undefined>(CHART_TEXT_ATLAS);
 
 		// Its place in the page's colour order: declared at mount, which runs in
 		// document order, not when the scale is created (that waits for the
@@ -162,6 +178,40 @@ export class MarkColor {
 			}
 		});
 
+		// 3a. Page colours: a constant colour or palette in light-dark() or var()
+		// is followed through theme switches by a swatch in the chart's atlas,
+		// which its canvas reads on paint (TextAtlas.watchColor): the GPU, not
+		// Svelte, is what this pushes to. Static colours watch nothing.
+		$effect(() => {
+			const css = this.config.mode === 'constant' ? this.config.css : undefined;
+			const atlas = this.#atlas;
+			if (!atlas || !css || !isDynamicCssColor(css)) return;
+			const watch = untrack(() => atlas.watchColor(css, this.#resolveRGBA(css)));
+			this.#constantWatch = watch;
+			return () => {
+				untrack(() => atlas.unwatchColor(watch));
+				if (this.#constantWatch === watch) this.#constantWatch = null;
+			};
+		});
+
+		// A palette's or ramp's page colours: watched here, resolved for the
+		// scale by the registry's theme, which bakes the scales reading a colour
+		// that changed once per paint, however many charts report it.
+		$effect(() => {
+			const key = this.#scaleDynamicColors;
+			const atlas = this.#atlas;
+			const theme = this.#scaleRegistry?.themeColors;
+			if (!atlas || !theme || key === '') return;
+			const watches = untrack(() =>
+				key.split('\n').map((css) => atlas.watchColor(css, theme.resolveRGBA(css)))
+			);
+			// Each swatch's colour as the page computes it, read on paint.
+			$effect(() => {
+				for (const watch of watches) theme.setResolved(watch.css, watch.rgba);
+			});
+			return () => untrack(() => watches.forEach((watch) => atlas.unwatchColor(watch)));
+		});
+
 		// 4. Lifecycle: Update Ready State (stable during scheme updates)
 		$effect(() => {
 			const isReady = this.#mode === 'constant' || (this.scaleState?.ready ?? false);
@@ -180,6 +230,14 @@ export class MarkColor {
 	}
 
 	// --- Internal Logic ---
+
+	/** `css` as the page resolves it (the registry's theme), or parsed where there is none. */
+	#resolveRGBA(css: string): [number, number, number, number] {
+		return this.#scaleRegistry?.themeColors?.resolveRGBA(css) ?? parseColorToRGBA(css);
+	}
+
+	/** The scale's page colours (ColorScaleState.dynamicColors), one per line: compared by value. */
+	#scaleDynamicColors: string = $derived(this.scaleState?.dynamicColors.join('\n') ?? '');
 
 	/**
 	 * Resolve the color scale type based on the field definition.
@@ -221,13 +279,30 @@ export class MarkColor {
 		// Track schema service version to trigger recomputation when schema arrives
 		const _schemaVersion = tableSchemaService.version;
 
-		// Case 1: Constant / Null
+		// Case 1: Constant / Null. No colour: the theme's default (its colour, the
+		// page's --fjader-color, a custom palette's first), else fjader's blue.
 		if (c == null) {
-			return { mode: 'constant', value: DEFAULT_FILL_COLOR, scaleType: null, scheme: null };
+			const css = this.#scaleRegistry?.themeColors?.defaultColor;
+			if (!css) {
+				return { mode: 'constant', value: DEFAULT_FILL_COLOR, scaleType: null, scheme: null };
+			}
+			return {
+				mode: 'constant',
+				css,
+				value: this.#resolveRGBA(css),
+				scaleType: null,
+				scheme: null
+			};
 		}
 
 		if (typeof c === 'string' && isColorConstant(c)) {
-			return { mode: 'constant', value: parseColorToRGBA(c), scaleType: null, scheme: null };
+			return {
+				mode: 'constant',
+				css: c,
+				value: this.#resolveRGBA(c),
+				scaleType: null,
+				scheme: null
+			};
 		}
 
 		// Case 2: Field / Expression
@@ -326,7 +401,14 @@ export class MarkColor {
 
 	constantColor: [number, number, number, number] = $derived.by(() => {
 		const mode = this.#mode;
-		const value = mode === 'constant' ? this.config.value! : [0, 0, 0, 1];
+		const watch = this.#constantWatch;
+		// A page colour as its swatch reads it now, once watched.
+		const value =
+			mode !== 'constant'
+				? [0, 0, 0, 1]
+				: watch && watch.css === this.config.css
+					? watch.rgba
+					: this.config.value!;
 		// Return a new array to ensure reference changes
 		return [value[0], value[1], value[2], value[3]] as [number, number, number, number];
 	});

@@ -129,7 +129,7 @@
 
 	text {
 		fill: var(--fjader-text-secondary, #6b7280);
-		font-family: var(--fjader-font, system-ui, sans-serif);
+		font-family: var(--fjader-font, inherit);
 		font-size: 10px;
 	}
 </style>

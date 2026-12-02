@@ -13,6 +13,8 @@ import type { GPUCoordinator } from '$lib/gpu/GPUCoordinator.svelte';
 import { MAX_COLOR_SLOTS } from '$lib/gpu/ColorScaleShaderLib';
 import type { ColorDomainValue, ColorScaleType } from '$lib/types';
 import { isTransformType } from './color-utils';
+import { ThemeColors } from './ThemeColors.svelte';
+import { THEME_SCHEME, type FjaderTheme } from './theme';
 
 export type AnyScaleState =
 	| LinearScaleState
@@ -161,9 +163,15 @@ export class ScaleRegistry {
 
 	registryId: string;
 	scales: Record<string, ScaleMapBucket>;
+	/**
+	 * The theme its colour scales draw with: default palettes and ramps, named
+	 * schemes, the default mark colour, and the page colours they resolve to.
+	 */
+	readonly themeColors: ThemeColors;
 
-	constructor() {
+	constructor(theme?: FjaderTheme) {
 		this.registryId = Math.random().toString(36).slice(2, 8);
+		this.themeColors = new ThemeColors(theme, (changed) => this.#refreshThemeColors(changed));
 
 		// Initialize the storage buckets (SvelteMap for reactive legend lookups)
 		this.scales = {
@@ -179,6 +187,20 @@ export class ScaleRegistry {
 			color: new SvelteMap(),
 			size: new SvelteMap()
 		};
+	}
+
+	/**
+	 * The page's colours changed: the scales reading them bake again (null:
+	 * the palettes changed, every colour scale does).
+	 */
+	#refreshThemeColors(changed: ReadonlySet<string> | null): void {
+		untrack(() => {
+			for (const scale of this.scales.color?.values() ?? []) {
+				if (!(scale instanceof ColorScaleState) || scale.isDestroyed) continue;
+				if (changed && !scale.dynamicColors.some((css) => changed.has(css))) continue;
+				scale.refreshThemeColors();
+			}
+		});
 	}
 
 	setGPUCoordinator(coordinator: GPUCoordinator): void {
@@ -425,9 +447,15 @@ export class ScaleRegistry {
 						})
 					);
 				} else if (type === 'color') {
-					// Apply default scheme based on explicit type
+					// The theme's default scheme for the type: its palette or ramp, the
+					// page's palette, or tableau10 and viridis (ThemeColors.scheme).
 					const scaleType = config.type || 'sequential';
-					const defaultScheme = scaleType === 'ordinal' ? 'tableau10' : 'viridis';
+					const defaultScheme =
+						scaleType === 'ordinal'
+							? THEME_SCHEME.ordinal
+							: scaleType === 'diverging'
+								? THEME_SCHEME.diverging
+								: THEME_SCHEME.sequential;
 
 					this.scales[type].set(
 						key,
@@ -850,8 +878,8 @@ export class ScaleRegistry {
 	}
 }
 
-export function setScaleRegistry(): ScaleRegistry {
-	const state = new ScaleRegistry();
+export function setScaleRegistry(theme?: FjaderTheme): ScaleRegistry {
+	const state = new ScaleRegistry(theme);
 	return setContext('scale-registry', state);
 }
 

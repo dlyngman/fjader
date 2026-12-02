@@ -2,7 +2,7 @@
  * Fjader Default Theme
  *
  * Import this file for automatic dark-mode support:
- *   import 'fjader/theme.css';
+ *   import '@fjader/svelte/theme.css';
  *
  * Or copy and customize the variables below in your own CSS.
  * All variables are optional — Fjader components have sensible
@@ -12,6 +12,19 @@
  * one below, or the app's own) by itself, in contrast or follow mode
  * (data-fjader-tooltip on any ancestor, or ChartContainer's tooltipScheme).
  * Set --fjader-tooltip-bg and --fjader-tooltip-text to override both modes.
+ *
+ * Optional, and not set here:
+ *   --fjader-font           Chart text's font. Charts inherit the page's font
+ *                           without it.
+ *   --fjader-color          Colour of marks given none.
+ *   --fjader-color-1..N     Palette of categorical fields given no scheme, in
+ *                           order: as many colours as are defined from 1 up
+ *                           (at most 32), so defining 1 to 4 gives a palette
+ *                           of four. Without --fjader-color, marks given no
+ *                           colour take --fjader-color-1.
+ * Data colours may be light-dark() pairs or var()s; charts follow them through
+ * theme switches. initFjader({ theme }) (or a spec's `theme`) sets the same
+ * defaults from JS, and wins over these.
  */
 
 /*
@@ -26,7 +39,6 @@
 }
 
 :where(:root, [data-fjader-root]) {
-	--fjader-font: system-ui, sans-serif;
 	--fjader-text-secondary: light-dark(#6b7280, #9ca3af);
 	--fjader-text-muted: light-dark(#d1d5db, #4b5563);
 	--fjader-bg: light-dark(#ffffff, #111827);

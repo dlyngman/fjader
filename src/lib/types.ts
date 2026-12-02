@@ -361,11 +361,18 @@ export type ColorSchemeDiverging =
 
 export type ColorSchemeCyclical = 'rainbow' | 'sinebow';
 
+/**
+ * A colour scheme: a built-in one, or a theme's (FjaderTheme.schemes) by name.
+ * `string & {}` keeps the built-in names' autocompletion.
+ */
 export type ColorScheme =
 	| ColorSchemeCategory
 	| ColorSchemeSequential
 	| ColorSchemeDiverging
-	| ColorSchemeCyclical;
+	| ColorSchemeCyclical
+	| (string & {});
+
+export type { FjaderTheme, ThemeColor, ThemePalette } from './scales/theme';
 
 export type ColorScaleType =
 	| 'ordinal'
