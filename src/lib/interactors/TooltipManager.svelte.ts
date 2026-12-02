@@ -34,8 +34,26 @@ export interface MatchedPoint {
 	color: string | null;
 }
 
+/** The hover's box, in data units on each axis it applies to: null where it does not. */
+export interface TooltipBox {
+	x: [number, number] | null;
+	y: [number, number] | null;
+}
+
+/**
+ * A mark whose rows are its table's own (drawn from resident columns): the
+ * lookup reads the table itself, through the mark's own query, rather than a
+ * copy of its rows. `from` is that query for a box, the box on the table's
+ * columns so the scan can skip what it excludes, or null when the mark draws
+ * a result again and its `tempTable` holds the rows.
+ */
+export interface TooltipSource {
+	from(box: TooltipBox): string | null;
+}
+
 interface TooltipMarkRegistration {
 	tempTable: string;
+	source?: TooltipSource;
 	markType: string;
 	scaleTypes: { x: string; y: string };
 	channelFields?: Record<string, string>;
@@ -90,6 +108,14 @@ interface QueryResult {
 	rows: DataRow[];
 	/** The rows' date and timestamp columns (dateColumns). */
 	dates: readonly string[];
+	/** Read from the table itself (TooltipSource): its colours are the column's values, not ids. */
+	raw: boolean;
+}
+
+/** A lookup: its SQL, and whether it reads the table itself (TooltipSource) rather than a copy. */
+interface Lookup {
+	sql: string;
+	raw: boolean;
 }
 
 /**
@@ -297,8 +323,9 @@ export class TooltipManager {
 			for (const [markId, config] of this.#marks) {
 				if (!config.enabled) continue;
 
-				const sql = this.#buildQuery(config, xData, yData);
-				if (!sql) continue;
+				const lookup = this.#buildQuery(config, xData, yData);
+				if (!lookup) continue;
+				const { sql, raw } = lookup;
 
 				queryPromises.push(
 					this.#queryEngine
@@ -306,15 +333,22 @@ export class TooltipManager {
 						// lookup but the first and last when a chart has three or more
 						// marks. Not cached: the tooltip table is rewritten on each data
 						// change while a lookup's SQL can stay the same.
-						.query(sql, {
-							callerId: `tooltip:${markId}`,
-							cache: false,
-							// The tooltip table is TEMP, on the main connection.
-							connectionLocal: true
-						})
+						.query(
+							sql,
+							raw
+								? // The table itself, on the main connection: not routed by
+									// its source's cost, which sends a scan of a large table to a
+									// sliced lane, slices a hover waits for (measured at 1M rows:
+									// p50 73 ms there against 42 for the copy on the main one).
+									{ callerId: `tooltip:${markId}`, cache: false }
+								: // The tooltip table is TEMP, on the main connection.
+									{ callerId: `tooltip:${markId}`, cache: false, connectionLocal: true }
+						)
 						.then((result) => {
 							const rows = Array.from(result) as DataRow[];
-							return rows.length > 0 ? { markId, config, rows, dates: dateColumns(result) } : null;
+							return rows.length > 0
+								? { markId, config, rows, dates: dateColumns(result), raw }
+								: null;
 						})
 						.catch(() => null) // Skip marks whose temp table doesn't exist yet
 				);
@@ -340,7 +374,7 @@ export class TooltipManager {
 			}
 
 			if (bestResult && this.#marks.has(bestResult.markId)) {
-				const { config, markId, rows, dates } = bestResult;
+				const { config, markId, rows, dates, raw } = bestResult;
 				const xScale = this.#scaleProvider.xScale;
 				const yScale = this.#scaleProvider.yScale;
 				const cols = config.columns;
@@ -352,7 +386,7 @@ export class TooltipManager {
 				const colorFieldName = colorCol ? (config.channelFields?.[colorCol] ?? colorCol) : null;
 
 				for (const row of rows) {
-					const resolved = this.#resolveLabels(row, config);
+					const resolved = this.#resolveLabels(row, config, raw);
 					resolvedPoints.push(resolved);
 
 					const screenX = this.#resolveScreenPos('x', row, config, xScale, cols);
@@ -440,12 +474,13 @@ export class TooltipManager {
 		config: TooltipMarkRegistration,
 		xData: number | null,
 		yData: number | null
-	): string | null {
+	): Lookup | null {
 		const { markType } = config;
 
 		const hitTestMarks = ['barx', 'bary', 'rect', 'rectx', 'recty'];
 		if (hitTestMarks.includes(markType)) {
-			return this.#buildHitTestQuery(config, xData, yData);
+			const sql = this.#buildHitTestQuery(config, xData, yData);
+			return sql ? { sql, raw: false } : null;
 		}
 		return this.#buildNearestQuery(config, xData, yData);
 	}
@@ -500,10 +535,12 @@ export class TooltipManager {
 		config: TooltipMarkRegistration,
 		xData: number | null,
 		yData: number | null
-	): string | null {
+	): Lookup | null {
 		const { tempTable, scaleTypes, columns, proximityAxis } = config;
 		const distParts: string[] = [];
 		const bbConditions: string[] = [];
+		// The box on each axis in data units, for a source that reads the table itself.
+		const box: TooltipBox = { x: null, y: null };
 		const boundingBoxPx = 50;
 		const dismissPxSq = 30 * 30;
 		// Tolerance for co-located points — only match points at effectively the same distance
@@ -544,6 +581,7 @@ export class TooltipManager {
 			} else if (xScale) {
 				const x0 = xScale.invert!(xScale(xData) - boundingBoxPx);
 				const x1 = xScale.invert!(xScale(xData) + boundingBoxPx);
+				box.x = [Math.min(x0 as number, x1 as number), Math.max(x0 as number, x1 as number)];
 				bbConditions.push(
 					`${xCol} BETWEEN ${Math.min(x0 as number, x1 as number)} AND ${Math.max(x0 as number, x1 as number)}`
 				);
@@ -584,6 +622,7 @@ export class TooltipManager {
 			} else if (yScale) {
 				const y0 = yScale.invert!(yScale(yData) - boundingBoxPx);
 				const y1 = yScale.invert!(yScale(yData) + boundingBoxPx);
+				box.y = [Math.min(y0 as number, y1 as number), Math.max(y0 as number, y1 as number)];
 				bbConditions.push(
 					`${yCol} BETWEEN ${Math.min(y0 as number, y1 as number)} AND ${Math.max(y0 as number, y1 as number)}`
 				);
@@ -606,12 +645,19 @@ export class TooltipManager {
 			? `, ROW_NUMBER() OVER (PARTITION BY "${colorCol}" ORDER BY ${distExpr}) AS _rn`
 			: '';
 		const dedupFilter = colorCol ? ' AND _rn = 1' : '';
-		const inner = `SELECT *, ${distExpr} AS _distance, MIN(${distExpr}) OVER () AS _min_distance${dedupSelect} FROM "${tempTable}" ${bbWhere}`;
+		// The table itself, through the mark's own query with the box on its
+		// columns (TooltipSource), or the copy of its rows.
+		const from = config.source?.from(box) ?? null;
+		const relation = from !== null ? `(${from})` : `"${tempTable}"`;
+		const inner = `SELECT *, ${distExpr} AS _distance, MIN(${distExpr}) OVER () AS _min_distance${dedupSelect} FROM ${relation} ${bbWhere}`;
 
 		if (distParts.length > 0) {
-			return `SELECT * FROM (${inner}) WHERE _distance <= _min_distance + ${tolerancePxSq} AND _distance <= ${dismissPxSq}${dedupFilter} ORDER BY _distance LIMIT 20`;
+			return {
+				sql: `SELECT * FROM (${inner}) WHERE _distance <= _min_distance + ${tolerancePxSq} AND _distance <= ${dismissPxSq}${dedupFilter} ORDER BY _distance LIMIT 20`,
+				raw: from !== null
+			};
 		}
-		return `${inner} ORDER BY _distance LIMIT 20`;
+		return { sql: `${inner} ORDER BY _distance LIMIT 20`, raw: from !== null };
 	}
 
 	// =========================================================================
@@ -733,9 +779,12 @@ export class TooltipManager {
 
 	/**
 	 * Resolve band indices, time offsets, and color indices back to human-readable labels.
-	 * Renames columns from aliases (x, y, color) to original field names.
+	 * Renames columns from aliases (x, y, color) to original field names. `raw`:
+	 * the row was read from the table itself (TooltipSource), its colour the
+	 * column's own value: never decoded as an id (a numeric category, a year,
+	 * would be read as one).
 	 */
-	#resolveLabels(row: DataRow, config: TooltipMarkRegistration): DataRow {
+	#resolveLabels(row: DataRow, config: TooltipMarkRegistration, raw = false): DataRow {
 		const { scaleTypes, channelFields, bandDomains, colorDomain, columns } = config;
 		const point: DataRow = {};
 
@@ -861,6 +910,10 @@ export class TooltipManager {
 			const colorCol = config.colorColumn;
 			if (colorCol && key === colorCol) {
 				const resolvedName = channelFields?.[key] || key;
+				if (raw) {
+					point[resolvedName] = value;
+					continue;
+				}
 				const scale = config.colorScaleState as { categoryAt?(id: number): unknown } | null;
 				const decoded = scale?.categoryAt?.(value as number);
 				if (decoded !== undefined) {

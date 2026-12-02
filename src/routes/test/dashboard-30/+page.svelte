@@ -31,6 +31,9 @@
 	 *   ?dots=0       without the three raw-row scatters (charts 26-28)
 	 *   ?cull=0       the scatters draw every row (no culling: GPUCoordinator.cullFrom
 	 *                 out of reach), to compare one build with and without it
+	 *   ?tooltip=copy the raw scatters look a hover up in a copy of their rows
+	 *                 (`_tt_<markId>`), as before they read their table: the hover
+	 *                 phase's lookups compared in one build
 	 *   ?stack=js     the stacked histogram and area charts (20 and 25) stack
 	 *                 in JS, not SQL, and every run of that transform is counted:
 	 *                 each event in the log carries the count so far (`jsApplies`),
@@ -58,6 +61,9 @@
 	 *               every band axis reorders at once
 	 *   pan         a 2 s drag in the time axis margin: seven charts share x
 	 *   zoom        wheel in and out in the same margin
+	 *   hover       12 stops over the middle of a raw scatter (chart 26), each held
+	 *               250 ms so its tooltip lookup runs: the log's statements in
+	 *               window `hover`, by caller (`qlog.py --window hover --by caller`)
 	 *   idle-end    1 s
 	 *
 	 * Per frame: the interval, the main-thread time to the end of rendering, the
@@ -91,6 +97,7 @@
 	import { bin } from '$lib/sql/bin';
 	import { attachQueryLog } from '$lib/query-engine/debug/query-log';
 	import { FrameProbe, CREATED } from './frame-probe';
+	import { tooltipLookup } from '$lib/components/marks/lifecycle/tooltip-source';
 
 	const params = page.url.searchParams;
 	/**
@@ -123,9 +130,13 @@
 	const DOTS = params.get('dots') !== '0';
 	// ?cull=0: every row drawn, set before any mark sets up (the lifecycle reads it).
 	const CULL = params.get('cull') !== '0';
+	// ?tooltip=copy: raw scatters look a hover up in a copy of their rows, as before
+	// they read their table: the hover phase compared in one build.
+	const TOOLTIP_COPY = params.get('tooltip') === 'copy';
+	tooltipLookup.copy = TOOLTIP_COPY;
 	const VARIANT = `${LABEL_MODE === 'none' ? 'nolabels' : LABEL_MODE === 'text' ? 'textmark' : 'attached'}-${AXES ? 'axes' : 'noaxes'}${
 		CHART_COUNT < 30 ? `-c${CHART_COUNT}` : ''
-	}${SCALE > 1 ? `-x${SCALE}` : ''}${DOTS ? '' : '-nodots'}${CULL ? '' : '-nocull'}${MUTATIONS ? '-mut' : ''}${GPU_TIME ? '' : '-nogputime'}${CHURN ? `-churn${CHURN}` : ''}${STACK_JS ? '-stackjs' : ''}`;
+	}${SCALE > 1 ? `-x${SCALE}` : ''}${DOTS ? '' : '-nodots'}${CULL ? '' : '-nocull'}${TOOLTIP_COPY ? '-ttcopy' : ''}${MUTATIONS ? '-mut' : ''}${GPU_TIME ? '' : '-nogputime'}${CHURN ? `-churn${CHURN}` : ''}${STACK_JS ? '-stackjs' : ''}`;
 
 	/** Runs of the JS stack transform so far (?stack=js), over every chart using it. */
 	let jsApplies = 0;
@@ -167,6 +178,9 @@
 	};
 	/** Builds stop being waited for here, so a stuck build cannot hang a run. */
 	const BUILD_WAIT_CAP_MS = 15_000;
+	/** The hover phase's stops, and how long each is held: past a lookup at 2M rows. */
+	const HOVER_STOPS = 12;
+	const HOVER_HOLD_MS = 250;
 
 	let isLoaded = $state(false);
 	let loadError = $state(LABEL_MODE_ERROR);
@@ -574,6 +588,26 @@
 				leave();
 			}
 
+			// Hovers over a raw scatter, each stop held until its lookup has run:
+			// the tooltip's query time (the log's statements by caller, window
+			// `hover`). After every other phase, so theirs compare with older logs.
+			if (DOTS && has(26)) {
+				const r = plotRect(26);
+				const svg = foreground(26);
+				enter(26, r.left + r.width / 2, r.top + r.height / 2);
+				await sleep(400);
+				phase('hover');
+				for (let i = 0; i < HOVER_STOPS; i++) {
+					// Spread over the plot's middle, the same stops every run.
+					const fx = 0.2 + 0.6 * ((i * 0.381966) % 1);
+					const fy = 0.2 + 0.6 * ((i * 0.618034) % 1);
+					pointer(svg, moveType, r.left + r.width * fx, r.top + r.height * fy);
+					mark('hover', `stop ${i}`);
+					await sleep(HOVER_HOLD_MS);
+				}
+				leave();
+			}
+
 			phase('idle-end');
 			await sleep(1000);
 			mark('end', VARIANT);
@@ -589,10 +623,22 @@
 		}
 	}
 
+	/** Each phase's span in performance.now() ms, to the next phase's start: qlog.py's `--window`. */
+	function phaseWindows() {
+		const starts = events.filter((e) => e.kind === 'phase' || e.kind === 'end');
+		const windows = {};
+		for (let i = 0; i + 1 < starts.length; i++) {
+			if (starts[i].kind !== 'phase') continue;
+			windows[starts[i].label] = { start: starts[i].t, end: starts[i + 1].t };
+		}
+		return windows;
+	}
+
 	function save() {
 		log.download(`dash30-${VARIANT}.json`, {
 			variant: VARIANT,
 			params: Object.fromEntries(params),
+			windows: phaseWindows(),
 			charts: charts.map((c) => c.id),
 			// Each chart's canvas id (a render pass's label in the probe's pass
 			// timings) to its number on this page.

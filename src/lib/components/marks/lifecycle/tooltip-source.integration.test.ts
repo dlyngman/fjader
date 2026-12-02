@@ -1,0 +1,104 @@
+/**
+ * Integration test: a raw-row mark's hover lookup over its table itself
+ * (tableLookupSql), against native DuckDB. It finds exactly the rows its
+ * predicates and box pass, reads a colour as the column's value, names each
+ * row by the rowid the resident order draws it at, and runs inside the
+ * nearest-row search TooltipManager wraps it in.
+ */
+
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import duckdb from 'duckdb';
+import { tableLookupSql } from './tooltip-source';
+
+let db: duckdb.Database;
+const all = (q: string) =>
+	new Promise<Record<string, unknown>[]>((res, rej) =>
+		db.all(q, (e: Error | null, rows: Record<string, unknown>[]) => (e ? rej(e) : res(rows)))
+	);
+
+const ROWS = 20000;
+
+beforeAll(async () => {
+	db = new duckdb.Database(':memory:');
+	// `i` is the row's place; every 13th distance NULL, every 7th carrier NULL.
+	await all(`
+		CREATE TABLE flights AS SELECT
+			i,
+			CASE WHEN i % 13 = 0 THEN NULL ELSE (i % 3000)::INTEGER END AS distance,
+			(hash(i) % 200)::DOUBLE - 50 AS delay,
+			CASE WHEN i % 7 = 0 THEN NULL ELSE ['AA', 'DL', 'UA'][1 + i % 3] END AS carrier,
+			'o' || (i % 11)::VARCHAR AS origin
+		FROM range(${ROWS}) r(i)
+	`);
+});
+
+afterAll(() => db.close());
+
+const lookup = (where: string[], box: { x: [number, number]; y: [number, number] }) =>
+	tableLookupSql({
+		table: 'flights',
+		select: { x: 'distance', y: 'delay', fill: 'carrier', origin: 'origin' },
+		where,
+		box
+	});
+
+describe('a lookup over the table itself', () => {
+	const where = ['"distance" IS NOT NULL', `"carrier" IN ('AA', 'UA')`];
+	const box = { x: [100, 400] as [number, number], y: [-10, 20] as [number, number] };
+
+	it('finds exactly the rows its predicates and box pass', async () => {
+		const rows = await all(lookup(where, box));
+		const reference = await all(`
+			SELECT count(*)::INTEGER AS n FROM flights
+			WHERE distance IS NOT NULL AND carrier IN ('AA', 'UA')
+				AND distance BETWEEN 100 AND 400 AND delay BETWEEN -10 AND 20
+		`);
+		expect(rows.length).toBe(Number(reference[0].n));
+		expect(rows.length).toBeGreaterThan(0);
+	});
+
+	it("reads the colour as the column's value and names the row by its rowid", async () => {
+		const rows = await all(`${lookup(where, box)} LIMIT 50`);
+		const ids = rows.map((r) => Number(r.__dplot_rowid));
+		const places = await all(
+			`SELECT rowid AS id, i, carrier FROM flights WHERE rowid IN (${ids.join(', ')})`
+		);
+		const byId = new Map(places.map((p) => [Number(p.id), p]));
+		for (const row of rows) {
+			const place = byId.get(Number(row.__dplot_rowid))!;
+			// The rowid is the row's place in the table: the resident order's instance.
+			expect(Number(place.i)).toBe(Number(row.__dplot_rowid));
+			expect(row.fill).toBe(place.carrier);
+			expect(['AA', 'UA']).toContain(row.fill);
+			expect(typeof row.x).toBe('number');
+		}
+	});
+
+	it('runs inside the nearest-row search, as TooltipManager wraps it', async () => {
+		const at = { x: 250, y: 5 };
+		const dist = `("x" - ${at.x}) * ("x" - ${at.x}) + ("y" - ${at.y}) * ("y" - ${at.y})`;
+		const inner = `SELECT *, ${dist} AS _distance, MIN(${dist}) OVER () AS _min_distance FROM (${lookup(where, box)}) WHERE x BETWEEN 100 AND 400`;
+		const rows = await all(`SELECT * FROM (${inner}) ORDER BY _distance LIMIT 20`);
+		expect(rows.length).toBeGreaterThan(0);
+		expect(Number(rows[0]._distance)).toBe(Number(rows[0]._min_distance));
+	});
+
+	it("with whole edges on an integer column, then the exact box outside, finds the exact box's rows", async () => {
+		const exact = { x: [100.5, 399.5] as [number, number], y: [-10.25, 20.75] as [number, number] };
+		const rounded = tableLookupSql({
+			table: 'flights',
+			select: { x: 'distance', y: 'delay' },
+			where: ['"distance" IS NOT NULL'],
+			box: exact,
+			isInteger: (column) => column === 'distance'
+		});
+		const rows = await all(
+			`SELECT count(*)::INTEGER AS n FROM (${rounded}) WHERE x BETWEEN 100.5 AND 399.5 AND y BETWEEN -10.25 AND 20.75`
+		);
+		const reference = await all(
+			`SELECT count(*)::INTEGER AS n FROM flights WHERE distance BETWEEN 100.5 AND 399.5 AND delay BETWEEN -10.25 AND 20.75`
+		);
+		expect(Number(rows[0].n)).toBe(Number(reference[0].n));
+		expect(Number(rows[0].n)).toBeGreaterThan(0);
+	});
+});

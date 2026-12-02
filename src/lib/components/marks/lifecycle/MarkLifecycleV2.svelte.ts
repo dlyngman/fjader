@@ -75,9 +75,14 @@ import {
 } from '$lib/query-engine/table-columns';
 import type { TableColumn } from '$lib/gpu/TableColumns.svelte';
 import { maxResidentRows, rawRowPath, type RawRowPath } from './raw-row-path';
+import { tableLookupSql, tooltipLookup } from './tooltip-source';
+
+/** A SQL integer type, by name: TINYINT, SMALLINT, INTEGER, BIGINT, HUGEINT, and unsigned. */
+const INTEGER_SQL_TYPE = /^U?(TINY|SMALL|BIG|HUGE)?INT(EGER)?$/i;
 import { f32AtLeast, f32AtMost, isMaskable, predicateSql } from '$lib/query-engine/mask-clauses';
 import type { MaskClauseKey, TableMask } from '$lib/gpu/TableMasks.svelte';
 import type { DimValue } from '$lib/query-engine/categorical-identity';
+import type { TooltipBox, TooltipSource } from '$lib/interactors/TooltipManager.svelte';
 import {
 	NO_ROUTE,
 	type Clause,
@@ -2065,11 +2070,21 @@ export class MarkLifecycleV2 {
 			const hovered = this.#chartContext.hovered ?? true;
 			const gesturing = this.#chartContext.gesturing ?? false;
 			const eager = !!fitDomain && this.#transformCompiler.hasJSTransforms();
+			// A hover reads the table itself (tooltipSource): no copy is written,
+			// and one written while the mark drew a result goes.
+			const readsTable = this.#readsTable;
 
 			untrack(() => {
 				// The run where a gesture ends, before anything returns early.
 				const gestureEnded = this.#tooltipGesturing && !gesturing;
 				this.#tooltipGesturing = gesturing;
+				if (readsTable) {
+					clearTimeout(this.#tooltipWriteTimeout!);
+					this.#tooltipTableReady = false;
+					this.#tooltipWrittenFor = -1;
+					this.#dropTooltipTable();
+					return;
+				}
 				if (dataVersion === this.#tooltipWrittenFor) return;
 				clearTimeout(this.#tooltipWriteTimeout!);
 				// A data change waits for the data to settle; hover arriving at a
@@ -3351,7 +3366,66 @@ export class MarkLifecycleV2 {
 	}
 
 	get tooltipEnabled(): boolean {
-		return this.#reactiveConfig.tooltip !== false && this.#tooltipTableReady;
+		return this.#reactiveConfig.tooltip !== false && (this.#tooltipTableReady || this.#readsTable);
+	}
+
+	/**
+	 * Whether a hover reads the mark's table itself (tooltipSource) rather than
+	 * a copy of its rows: it draws its table's resident rows, so its rows are
+	 * the table's under its own clauses. Not with a tip expression (an
+	 * aggregate or window), which the copy computes beside the rows. Whether
+	 * a tooltip is on is tooltipEnabled's: a mark with none writes no copy
+	 * either (a fit reads the copy only through JS transforms, never resident).
+	 */
+	#readsTable: boolean = $derived.by(
+		() =>
+			!tooltipLookup.copy &&
+			this.resident !== null &&
+			Object.keys(this.#getTipExtras()).length === 0
+	);
+
+	/**
+	 * The hover lookup over the table itself, for TooltipManager: one object
+	 * for the mark's life, its query built at each hover, so it reads the
+	 * clauses in force then. While the mark draws a result it gives none, and
+	 * the lookup reads the copy (`tooltipTableName`).
+	 */
+	get tooltipSource(): TooltipSource {
+		return (this.#tooltipSource ??= {
+			from: (box) => this.#tooltipFrom(box)
+		});
+	}
+	#tooltipSource: TooltipSource | null = null;
+
+	/** Whether a column of the table holds integers, by its SQL type (TINYINT to HUGEINT, unsigned too). */
+	#isIntegerColumn = (column: string): boolean =>
+		INTEGER_SQL_TYPE.test(this.#schema?.get(column)?.sqlType ?? '');
+
+	/**
+	 * The lookup over the base table (tableLookupSql), WHERE the rows the mark
+	 * draws: its own predicate (`filter()`, `nulls="drop"`), then each clause
+	 * that filters it, as the SQL its mask reads for a clause the GPU cannot
+	 * evaluate. Read at the hover, so a clause that just moved is in it.
+	 */
+	#tooltipFrom(box: TooltipBox): string | null {
+		if (!this.#readsTable) return null;
+		const select = this.#resolvedSelect;
+		if (!select) return null;
+		const where: string[] = [];
+		const own = this.#ownPredicate;
+		if (own !== null) where.push(own);
+		const selection = this.#filterGroup.selection;
+		const route = this.#route;
+		selection.forEach((clause, sourceId) => {
+			if (selection.applies(sourceId, clause, route)) where.push(predicateSql(clause));
+		});
+		return tableLookupSql({
+			table: this.#config.table,
+			select,
+			where,
+			box,
+			isInteger: this.#isIntegerColumn
+		});
 	}
 
 	get channelFieldMap(): Record<string, string> {
