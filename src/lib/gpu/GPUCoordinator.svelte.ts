@@ -89,6 +89,8 @@ interface ChartConfig {
 	facetScale: FacetScaleRef | null;
 	/** Last _version whose value was written into this chart's uniform. */
 	_facetVersion: number;
+	/** The facet id last written into this chart's uniform (debugCharts); -1 before. */
+	_facetId: number;
 	visible: boolean;
 	context: GPUCanvasContext;
 	contextConfigured: boolean;
@@ -2372,6 +2374,7 @@ export class GPUCoordinator {
 			facetIndex: config.facetIndex ?? 0,
 			facetScale: config.facetScale ?? null,
 			_facetVersion: -1,
+			_facetId: -1,
 			visible: true,
 			context: canvas.getContext('webgpu')!,
 			contextConfigured: false,
@@ -2859,6 +2862,7 @@ export class GPUCoordinator {
 		// is what notices a facet permutation moving and calls it.
 		const facetSlot = chartConfig.facetIndex ?? 0;
 		u32[10] = (chartConfig.facetScale?.idAtSlot(facetSlot) ?? facetSlot) >>> 0;
+		chartConfig._facetId = u32[10];
 		chartConfig._facetVersion = chartConfig.facetScale?._version ?? -1;
 		u32[11] = 0; // padding
 		f32[12] = nullColor[0]; // R
@@ -2976,22 +2980,51 @@ export class GPUCoordinator {
 	 * instances. For a chart whose axes draw and whose marks do not: which of
 	 * these stopped it. A cold path, for test pages.
 	 */
-	debugCharts(): Array<Record<string, unknown>> {
+	debugCharts(
+		/** A name for each chart from its canvas (a test page's case title), or none. */
+		nameOf?: (canvas: HTMLCanvasElement) => string | null
+	): Array<Record<string, unknown>> {
 		const out: Array<Record<string, unknown>> = [];
 		for (const chart of this.#registeredCharts.values()) {
 			out.push({
 				chartId: chart.chartId,
+				name: nameOf?.(chart.canvas) ?? null,
 				frame: this.#frameId,
 				lastRenderFrame: chart._lastRenderFrame,
 				scalesKnown: chart.scalesKnown,
 				entranceStarted: chart.entranceStarted,
 				entranceGrow: chart.entranceClock ? chart.entranceClock.t : null,
 				entranceGateOpen: chart.entranceGate ? chart.entranceGate.canEnter : null,
+				// A facet cell: its slot, the id its frame uniform holds, and whether
+				// that was written against the facet order as it stands.
+				facetSlot: chart.facetScale ? chart.facetIndex : null,
+				facetIdWritten: chart.facetScale ? chart._facetId : null,
+				facetIdNow: chart.facetScale ? chart.facetScale.idAtSlot(chart.facetIndex) : null,
+				facetVersion: chart.facetScale ? chart.facetScale._version : null,
+				facetVersionWritten: chart.facetScale ? chart._facetVersion : null,
+				// What decides whether the placement pass places this chart's rows.
+				placements: this.#placementByChart.get(chart.chartId)?.length ?? 0,
+				// Registered layers, against the plan below: one registered and not in
+				// the plan waits for a rebuild that happens only when the chart renders.
+				registeredLayers: [...chart.layers.values()].map((l) => l.markType ?? l.id),
+				needsPlanRebuild: chart.needsPlanRebuild,
+				pendingLayers: (this.#pendingLayers.get(chart.chartId) ?? []).map(
+					(l) => l.markType ?? l.id
+				),
+				drawable: chart.viewport.drawable,
+				frameBindGroup: !!chart.perFrameBindGroup,
 				layers: chart.renderPlan.map((layer) => ({
 					markType: layer.markType,
 					canDraw: layerCanDraw(layer, chart.scalesKnown),
 					instances:
-						(layer.renderer as unknown as { instanceCount?: number } | null)?.instanceCount ?? null
+						(layer.renderer as unknown as { instanceCount?: number } | null)?.instanceCount ?? null,
+					// The rows' facet ids (a faceted mark's vertex slot), against facetIdWritten.
+					vertexSlots:
+						(
+							layer.renderer as unknown as {
+								debugVertexSlots?: () => Array<{ slot: number; rows: number; values: number[] }>;
+							} | null
+						)?.debugVertexSlots?.() ?? null
 				}))
 			});
 		}

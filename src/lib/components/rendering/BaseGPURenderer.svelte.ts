@@ -1443,6 +1443,24 @@ export class BaseGPURenderer {
 	}
 
 	/**
+	 * For debugging (GPUCoordinator.debugCharts): per vertex slot, the rows last
+	 * uploaded and their distinct values, the first twelve (a facet index's
+	 * ids, which a cell's draw compares with its frame uniform).
+	 */
+	debugVertexSlots(): Array<{ slot: number; rows: number; values: number[] }> {
+		const out: Array<{ slot: number; rows: number; values: number[] }> = [];
+		for (const [slot, data] of this.#lastVertex) {
+			const view = ArrayBuffer.isView(data)
+				? new Float32Array(data.buffer, data.byteOffset, data.byteLength >> 2)
+				: new Float32Array(data as ArrayBuffer);
+			const values = new Set<number>();
+			for (let i = 0; i < view.length && values.size < 12; i++) values.add(view[i]);
+			out.push({ slot, rows: view.length, values: [...values] });
+		}
+		return out;
+	}
+
+	/**
 	 * Get a vertex buffer by slot index (for use in draw callbacks).
 	 */
 	getVertexBuffer(slot: number): GPUBuffer | undefined {
