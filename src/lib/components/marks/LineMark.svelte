@@ -22,7 +22,6 @@
 	} from './utils';
 	import { buildReactiveConfig } from './utils/reactive-config';
 	import { getGPUContext } from '$lib/gpu';
-	import { isColorConstant } from '$lib/scales/color-utils';
 	import { M4Decimator, m4Parity } from '$lib/gpu/decimation/M4Decimator.svelte';
 	import { DensityHost } from '$lib/lod/DensityHost.svelte';
 	import { DotsRung } from '$lib/lod/DotsRung.svelte';
@@ -467,11 +466,10 @@
 			{
 				y: () => entry.y,
 				x: () => entry.x,
-				partition: () => {
-					const val = entry.z ?? entry.stroke;
-					if (typeof val === 'string' && isColorConstant(val)) return null;
-					return val;
-				}
+				// The line's series, as it groups them (MarkSeries): an object
+				// stroke's field, a constant colour none. Read from the stroke
+				// itself, an object stroke partitioned by "[object Object]".
+				partition: () => markSeries.selectField
 			},
 			(key, val) => setRungParam('smooth', key, val)
 		);
