@@ -2,7 +2,7 @@
 	import { histogramFitAxis } from './utils/histogram-fit';
 	import { getContext, onDestroy, untrack } from 'svelte';
 	import { MarkLifecycleV2 } from './lifecycle/MarkLifecycleV2.svelte';
-	import { Rects } from '../rendering';
+	import { rectsDriver, type RectsDriver, type RectsInputs } from '../rendering/RectsDriver.svelte';
 	import { getGPUContext } from '$lib/gpu';
 	import { SCALE_PRIORITIES } from '$lib/scales/ScalePriorities';
 	import { isBinExpression } from '$lib/sql/bin';
@@ -27,7 +27,8 @@
 		ScaleType,
 		BaseMarkProps,
 		RectOffsetProps,
-		ChartContext
+		ChartContext,
+		WebGPUCanvasContext
 	} from '$lib/types';
 	import type { ScaleRegistry } from '$lib/scales/ScaleRegistry.svelte';
 	import type { QueryEngine } from '$lib/query-engine/QueryEngine';
@@ -341,6 +342,101 @@
 		return () => tm.unregisterMark(markId);
 	});
 
+	// --- The renderer: a rects driver, made once the mark has what it draws ---
+
+	const webGPUContext = getContext<WebGPUCanvasContext>('webgpu-canvas');
+
+	/** What the driver draws from: getters, so its effects track the mark's state. */
+	const rectsInputs: RectsInputs = {
+		markId,
+		get x0Data() {
+			return x0Data;
+		},
+		get x1Data() {
+			return x1Data;
+		},
+		get y0Data() {
+			return y0Data;
+		},
+		get y1Data() {
+			return y1Data;
+		},
+		get colorValueData() {
+			return markColor.data;
+		},
+		get alphaData() {
+			return opacityData;
+		},
+		get colorMode() {
+			return markColor.colorMode;
+		},
+		get colorScaleIndex() {
+			return markColor.colorScaleIndex;
+		},
+		get groupIndex() {
+			return setup?.groupIndex ?? 0;
+		},
+		get constantColor() {
+			return markColor.constantColor;
+		},
+		get facetData() {
+			return setup?.facetData;
+		},
+		get dataVersion() {
+			return setup?.dataVersion || 0;
+		},
+		get landsFor() {
+			return setup?.landsFor ?? 0;
+		},
+		get rebinSource() {
+			return setup?.rebinSource ?? null;
+		},
+		// Read once, by the driver when it is made: it picks the pipeline.
+		get binnedAxis() {
+			return isBinExpression(ey1) ? ('y' as const) : null;
+		},
+		get bandAxis() {
+			return setup?.alignedBand ?? null;
+		},
+		get grow() {
+			return hasExplicitBounds ? null : ('x' as const);
+		},
+		get inset() {
+			return entry.inset ?? 0.5;
+		},
+		get dx() {
+			return entry.dx ?? 0;
+		},
+		get dy() {
+			return entry.dy ?? 0;
+		}
+	};
+
+	/**
+	 * Whether there is something to draw. A boolean of its own, so the effect
+	 * below depends on THAT and not on the arrays: a new result is a new array,
+	 * and must reach the driver's effects without remaking the driver.
+	 */
+	const canDraw = $derived(
+		!!((setup?.gpuReady || !table) && markColor.ready && x0Data && x1Data && y0Data && y1Data)
+	);
+
+	let rects = $state.raw<RectsDriver | null>(null);
+	// Only `canDraw` is read here; the driver is made untracked, and its own
+	// effects (this one's children) track what they read. Before onDestroy: the
+	// driver retains its renderer by mark id, which onDestroy then releases.
+	$effect(() => {
+		if (!canDraw) return;
+		const driver = untrack(() =>
+			rectsDriver({ chartContext, webGPUContext, gpuCoordinator }, rectsInputs)
+		);
+		rects = driver;
+		return () => {
+			driver.destroy();
+			if (rects === driver) rects = null;
+		};
+	});
+
 	onDestroy(() => {
 		setup?.destroy();
 		// The chart takes back what the mark contributed (extents, requirements).
@@ -349,31 +445,9 @@
 	});
 </script>
 
-{#if (setup?.gpuReady || !table) && markColor.ready && x0Data && x1Data && y0Data && y1Data}
-	<Rects
-		{markId}
-		{x0Data}
-		{x1Data}
-		{y0Data}
-		{y1Data}
-		colorValueData={markColor.data}
-		alphaData={opacityData}
-		colorMode={markColor.colorMode}
-		colorScaleIndex={markColor.colorScaleIndex}
-		groupIndex={setup?.groupIndex ?? 0}
-		constantColor={markColor.constantColor}
-		facetData={setup?.facetData}
-		dataVersion={setup?.dataVersion || 0}
-		landsFor={setup?.landsFor ?? 0}
-		rebinSource={setup?.rebinSource ?? null}
-		binnedAxis={isBinExpression(ey1) ? 'y' : null}
-		bandAxis={setup?.alignedBand ?? null}
-		grow={hasExplicitBounds ? null : 'x'}
-		inset={entry.inset ?? 0.5}
-		dx={entry.dx ?? 0}
-		dy={entry.dy ?? 0}
-	/>
-{:else}
+{#if rects?.error}
+	<div class="rects-error">{rects.error}</div>
+{:else if !canDraw}
 	<text x={chartContext.margin.left} y={chartContext.margin.top} fill="currentColor" font-size="12"
 		>Initializing rects...</text
 	>

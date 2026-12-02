@@ -174,8 +174,10 @@
 
 	/**
 	 * New strings are staged and the rows switch to them once they are painted
-	 * (gpu/text/TextSlots.ts), then the slots are written through the host
-	 * renderer. A renderer that remounts gets the current slots written again.
+	 * (gpu/text/TextSlots.ts). Slots and whole flags are set on the mark's
+	 * label host as columns, which the host commits with its own rows: a hold
+	 * or a cut of the bars carries them, and a renderer that remounts gets
+	 * them in its next commit.
 	 */
 	const textSlots = new TextSlots(textAtlas);
 	let staged = $state(0);
@@ -191,30 +193,25 @@
 			// string until the new one is painted.
 			const interim = textSlots.stage(rows?.strings ?? null, s, markHost.rowKeys());
 			stagedWhole = rows?.whole ?? null;
-			const renderer = rendererHost.renderer();
-			if (interim && renderer?.resourcesCreated) renderer.writeAttribute(slotBinding, interim);
+			if (interim) rendererHost.setColumn(slotBinding, interim);
 			staged++;
 		});
 	});
 
-	let writtenTo: unknown = null;
 	$effect(() => {
 		void staged;
 		void textAtlas.paintVersion;
-		const renderer = rendererHost.renderer();
-		if (!renderer?.resourcesCreated) return;
 		untrack(() => {
 			const committed = textSlots.commit();
-			if (committed) committedWhole = stagedWhole;
-			const slots = committed ?? (writtenTo !== renderer ? textSlots.current : null);
-			if (!slots) return;
-			// Slots and flags in one effect: text and position switch together.
-			renderer.writeAttribute(slotBinding, slots);
-			renderer.writeAttribute(
+			if (!committed) return;
+			committedWhole = stagedWhole;
+			// Slots and flags set together: one commit of the host takes both, so
+			// text and position switch together.
+			rendererHost.setColumn(slotBinding, committed);
+			rendererHost.setColumn(
 				wholeBinding,
-				committedWhole ?? new Float32Array(slots.length).fill(1)
+				committedWhole ?? new Float32Array(committed.length).fill(1)
 			);
-			writtenTo = renderer;
 			version++;
 		});
 	});

@@ -35,6 +35,12 @@ export class LabelRendererHolder implements LabelRendererHost {
 	// `===` against the caller's own object never matches, so it never cleared.
 	#attached = $state.raw<AttachedRenderer | null>(null);
 	#next = FIRST_SLOT_CHANNEL;
+	/**
+	 * The label layers' columns, by binding: what the host commits beside its own
+	 * rows. Replaced whole on a change (raw), so a host reading it in its commit
+	 * runs again.
+	 */
+	#columns = $state.raw<ReadonlyMap<number, Float32Array>>(new Map());
 	#free: number[] = [];
 	readonly recordWGSL: string;
 	readonly recordKind: string;
@@ -68,8 +74,22 @@ export class LabelRendererHolder implements LabelRendererHost {
 	}
 
 	releaseSlotChannel(binding: number): void {
+		this.setColumn(binding, null);
 		this.renderer()?.releaseAttribute(binding);
 		this.#free.push(binding);
+	}
+
+	setColumn(binding: number, data: Float32Array | null): void {
+		if (this.#columns.get(binding) === (data ?? undefined)) return;
+		const next = new Map(this.#columns);
+		if (data) next.set(binding, data);
+		else next.delete(binding);
+		this.#columns = next;
+	}
+
+	/** The label layers' columns, as [binding, rows]: the host adds them to its commit. */
+	get columns(): Iterable<readonly [number, Float32Array]> {
+		return this.#columns;
 	}
 
 	color(): LabelHostColor {

@@ -92,9 +92,15 @@ export interface LabelRendererHost {
 	readonly recordWGSL: string;
 	/** Which kind of record: the label pipeline is built per kind. */
 	readonly recordKind: string;
-	/** A binding for one label layer's slots, written through the host renderer. */
+	/** A binding for one label layer's per-row columns (its slots, its whole flags). */
 	allocateSlotChannel(): number;
 	releaseSlotChannel(binding: number): void;
+	/**
+	 * A label layer's per-row column on its binding, or null to drop it: the
+	 * host commits it with its own rows (a bar's hold and cut carry it), and
+	 * commits it again to a remounted renderer. Not written to the renderer.
+	 */
+	setColumn(binding: number, data: Float32Array | null): void;
 	color(): LabelHostColor;
 	/**
 	 * In a facet grid, each row's facet index (one f32 per row), so a label

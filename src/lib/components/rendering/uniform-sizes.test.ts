@@ -58,7 +58,7 @@ describe('uniform struct sizes', () => {
 	const cases: Array<[keyof typeof UNIFORM_BYTES, string, string]> = [
 		['dotsMarkConstants', './dots-cull.ts', 'MarkConstants'],
 		['dotsCullParams', './dots-cull.ts', 'CullParams'],
-		['rectsMarkConstants', './Rects.svelte', 'MarkConstants'],
+		['rectsMarkConstants', './RectsDriver.svelte.ts', 'MarkConstants'],
 		['ruleXMarkConstants', './RuleX.svelte', 'MarkConstants'],
 		['ruleYMarkConstants', './RuleY.svelte', 'MarkConstants'],
 		['linesMarkConstants', './LinesDriver.svelte.ts', 'MarkConstants'],
@@ -92,7 +92,7 @@ describe('uniform struct sizes', () => {
 	it('every renderer allocates its uniform from these sizes, not a literal', () => {
 		for (const file of [
 			'./DotsDriver.svelte.ts',
-			'./Rects.svelte',
+			'./RectsDriver.svelte.ts',
 			'./RuleX.svelte',
 			'./RuleY.svelte',
 			'./LinesDriver.svelte.ts',
