@@ -66,7 +66,7 @@ class Mark:
     # cannot widen the axes mid-entrance. False for a mark known to be slow:
     # the chart enters without it, and it joins or appears after.
     holds_entrance: bool | None = None
-    scheme: ColorScheme | None = None
+    scheme: ColorScheme | str | None = None
     limit: int | None = None
     transforms: list[TransformSpec] | None = None
     sort: SortConfig | None = None
@@ -163,7 +163,7 @@ class Mark:
     def __add__(self, other: Any) -> Any:
         from ..layout import HConcat
 
-        return HConcat(items=_to_plots(self) + _to_plots(other))
+        return HConcat(items=_to_plots(self) + _to_plots(other), theme=_layout_theme(other))
 
     def __radd__(self, other: Any) -> Any:
         if isinstance(other, Mark):
@@ -183,6 +183,13 @@ def _get_marks(obj: Any) -> list[Mark]:
     if isinstance(obj, Plot):
         return list(obj._marks)
     raise TypeError(f"Cannot get marks from {type(obj).__name__}")
+
+
+def _layout_theme(obj: Any) -> Any:
+    """A layout's own theme, which `_to_plots` drops when it flattens the layout."""
+    from ..layout import HConcat, VConcat
+
+    return obj.theme if isinstance(obj, (HConcat, VConcat)) else None
 
 
 def _to_plots(obj: Any) -> list[Any]:

@@ -24,13 +24,16 @@ class SpecPlot:
         self._dataframes = data or {}
 
     def _to_full_spec(self) -> tuple[dict[str, Any], dict[str, Any]]:
-        return self._spec, self._dataframes
+        return self.to_dict(), self._dataframes
 
     def to_dict(self) -> dict[str, Any]:
-        return self._spec
+        """The spec, with the session theme under its own ``theme`` (the spec's wins)."""
+        from .theme import with_theme
+
+        return with_theme(dict(self._spec), self._spec.get("theme"))
 
     def to_json(self, **kwargs: Any) -> str:
-        return json.dumps(self._spec, **kwargs)
+        return json.dumps(self.to_dict(), **kwargs)
 
     def _repr_mimebundle_(self, **kwargs: Any) -> Any:
         from ._display import make_widget

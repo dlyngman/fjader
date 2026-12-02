@@ -46,7 +46,7 @@ def dot(
     selection_response: Literal["auto", "filter", "ignore"] | None = None,
     nulls: Literal["keep", "drop"] | None = None,
     holds_entrance: bool | None = None,
-    scheme: ColorScheme | None = None,
+    scheme: ColorScheme | str | None = None,
     limit: int | None = None,
     transforms: list[TransformSpec] | None = None,
     sort: SortConfig | None = None,
@@ -84,7 +84,8 @@ def dot(
         holds_entrance: Whether the chart's entrance waits for this mark's
             first data (default ``True``). ``False`` for a mark known to be
             slower than the rest: the chart enters without it.
-        scheme: Color scheme name (e.g. ``'category10'``, ``'viridis'``).
+        scheme: Color scheme name (e.g. ``'category10'``, ``'viridis'``), or one
+            of the theme's ``schemes`` (``fj.set_theme``).
         limit: Maximum number of rows to query.
         transforms: List of transforms (e.g. ``[fj.topN(10), fj.filter(...)]``).
         sort: Sort configuration, e.g. ``{'y': 'count', 'order': 'desc'}``.
@@ -134,7 +135,7 @@ def bar_x(
     selection_response: Literal["auto", "filter", "ignore"] | None = None,
     nulls: Literal["keep", "drop"] | None = None,
     holds_entrance: bool | None = None,
-    scheme: ColorScheme | None = None,
+    scheme: ColorScheme | str | None = None,
     limit: int | None = None,
     transforms: list[TransformSpec] | None = None,
     sort: SortConfig | None = None,
@@ -186,7 +187,7 @@ def bar_x(
         holds_entrance: Whether the chart's entrance waits for this mark's
             first data (default ``True``). ``False`` for a mark known to be
             slower than the rest: the chart enters without it.
-        scheme: Color scheme name.
+        scheme: Color scheme name, or one of the theme's ``schemes``.
         limit: Maximum number of rows.
         transforms: List of transforms.
         sort: Sort configuration, e.g. ``{'y': 'count', 'order': 'desc'}``.
@@ -235,7 +236,7 @@ def bar_y(
     selection_response: Literal["auto", "filter", "ignore"] | None = None,
     nulls: Literal["keep", "drop"] | None = None,
     holds_entrance: bool | None = None,
-    scheme: ColorScheme | None = None,
+    scheme: ColorScheme | str | None = None,
     limit: int | None = None,
     transforms: list[TransformSpec] | None = None,
     sort: SortConfig | None = None,
@@ -287,7 +288,7 @@ def bar_y(
         holds_entrance: Whether the chart's entrance waits for this mark's
             first data (default ``True``). ``False`` for a mark known to be
             slower than the rest: the chart enters without it.
-        scheme: Color scheme name.
+        scheme: Color scheme name, or one of the theme's ``schemes``.
         limit: Maximum number of rows.
         transforms: List of transforms.
         sort: Sort configuration, e.g. ``{'x': 'name', 'order': 'asc'}``.
@@ -334,7 +335,7 @@ def line(
     selection_response: Literal["auto", "filter", "ignore"] | None = None,
     nulls: Literal["keep", "drop"] | None = None,
     holds_entrance: bool | None = None,
-    scheme: ColorScheme | None = None,
+    scheme: ColorScheme | str | None = None,
     limit: int | None = None,
     transforms: list[TransformSpec] | None = None,
     sort: SortConfig | None = None,
@@ -375,7 +376,7 @@ def line(
         holds_entrance: Whether the chart's entrance waits for this mark's
             first data (default ``True``). ``False`` for a mark known to be
             slower than the rest: the chart enters without it.
-        scheme: Color scheme name.
+        scheme: Color scheme name, or one of the theme's ``schemes``.
         limit: Maximum number of rows.
         transforms: List of transforms.
         sort: Sort configuration.
@@ -427,7 +428,7 @@ def area_y(
     selection_response: Literal["auto", "filter", "ignore"] | None = None,
     nulls: Literal["keep", "drop"] | None = None,
     holds_entrance: bool | None = None,
-    scheme: ColorScheme | None = None,
+    scheme: ColorScheme | str | None = None,
     limit: int | None = None,
     transforms: list[TransformSpec] | None = None,
     sort: SortConfig | None = None,
@@ -471,7 +472,7 @@ def area_y(
         holds_entrance: Whether the chart's entrance waits for this mark's
             first data (default ``True``). ``False`` for a mark known to be
             slower than the rest: the chart enters without it.
-        scheme: Color scheme name.
+        scheme: Color scheme name, or one of the theme's ``schemes``.
         limit: Maximum number of rows.
         transforms: List of transforms (e.g. ``[fj.stack_y()]``).
         sort: Sort configuration.
@@ -523,7 +524,7 @@ def area_x(
     selection_response: Literal["auto", "filter", "ignore"] | None = None,
     nulls: Literal["keep", "drop"] | None = None,
     holds_entrance: bool | None = None,
-    scheme: ColorScheme | None = None,
+    scheme: ColorScheme | str | None = None,
     limit: int | None = None,
     transforms: list[TransformSpec] | None = None,
     sort: SortConfig | None = None,
@@ -567,7 +568,7 @@ def area_x(
         holds_entrance: Whether the chart's entrance waits for this mark's
             first data (default ``True``). ``False`` for a mark known to be
             slower than the rest: the chart enters without it.
-        scheme: Color scheme name.
+        scheme: Color scheme name, or one of the theme's ``schemes``.
         limit: Maximum number of rows.
         transforms: List of transforms.
         sort: Sort configuration.
@@ -621,7 +622,7 @@ def rect(
     selection_response: Literal["auto", "filter", "ignore"] | None = None,
     nulls: Literal["keep", "drop"] | None = None,
     holds_entrance: bool | None = None,
-    scheme: ColorScheme | None = None,
+    scheme: ColorScheme | str | None = None,
     limit: int | None = None,
     transforms: list[TransformSpec] | None = None,
     sort: SortConfig | None = None,
@@ -667,7 +668,7 @@ def rect(
         holds_entrance: Whether the chart's entrance waits for this mark's
             first data (default ``True``). ``False`` for a mark known to be
             slower than the rest: the chart enters without it.
-        scheme: Color scheme name.
+        scheme: Color scheme name, or one of the theme's ``schemes``.
         limit: Maximum number of rows.
         transforms: List of transforms.
         sort: Sort configuration.
@@ -718,7 +719,7 @@ def rect_x(
     selection_response: Literal["auto", "filter", "ignore"] | None = None,
     nulls: Literal["keep", "drop"] | None = None,
     holds_entrance: bool | None = None,
-    scheme: ColorScheme | None = None,
+    scheme: ColorScheme | str | None = None,
     limit: int | None = None,
     transforms: list[TransformSpec] | None = None,
     sort: SortConfig | None = None,
@@ -760,7 +761,7 @@ def rect_x(
         holds_entrance: Whether the chart's entrance waits for this mark's
             first data (default ``True``). ``False`` for a mark known to be
             slower than the rest: the chart enters without it.
-        scheme: Color scheme name.
+        scheme: Color scheme name, or one of the theme's ``schemes``.
         limit: Maximum number of rows.
         transforms: List of transforms.
         sort: Sort configuration.
@@ -808,7 +809,7 @@ def rect_y(
     selection_response: Literal["auto", "filter", "ignore"] | None = None,
     nulls: Literal["keep", "drop"] | None = None,
     holds_entrance: bool | None = None,
-    scheme: ColorScheme | None = None,
+    scheme: ColorScheme | str | None = None,
     limit: int | None = None,
     transforms: list[TransformSpec] | None = None,
     sort: SortConfig | None = None,
@@ -850,7 +851,7 @@ def rect_y(
         holds_entrance: Whether the chart's entrance waits for this mark's
             first data (default ``True``). ``False`` for a mark known to be
             slower than the rest: the chart enters without it.
-        scheme: Color scheme name.
+        scheme: Color scheme name, or one of the theme's ``schemes``.
         limit: Maximum number of rows.
         transforms: List of transforms.
         sort: Sort configuration.
@@ -900,7 +901,7 @@ def text(
     selection_response: Literal["auto", "filter", "ignore"] | None = None,
     nulls: Literal["keep", "drop"] | None = None,
     holds_entrance: bool | None = None,
-    scheme: ColorScheme | None = None,
+    scheme: ColorScheme | str | None = None,
     limit: int | None = None,
     transforms: list[TransformSpec] | None = None,
     sort: SortConfig | None = None,
@@ -944,7 +945,7 @@ def text(
         holds_entrance: Whether the chart's entrance waits for this mark's
             first data (default ``True``). ``False`` for a mark known to be
             slower than the rest: the chart enters without it.
-        scheme: Color scheme name.
+        scheme: Color scheme name, or one of the theme's ``schemes``.
         limit: Maximum number of rows.
         transforms: List of transforms.
         sort: Sort configuration.
