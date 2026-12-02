@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { inPinnedOrder } from './pinned-order';
 	import { getContext, onDestroy } from 'svelte';
 	import { isMultiSelect } from '$lib/interactors/modifiers';
 	import type { ColorScaleState } from '$lib/scales/ColorScaleState.svelte';
@@ -85,7 +86,10 @@
 				bucket: identity?.synthetic.has(id) ?? false
 			}));
 		}
-		return scaleState.domain.map((value) => ({
+		// In the fill's pinned order, as a stack takes its series: a legend reads
+		// its levels in the order the bands are drawn.
+		void scaleState._version;
+		return inPinnedOrder(scaleState.domain, scaleState.pinnedDomain).map((value) => ({
 			id: null,
 			value,
 			color: scaleState.getColor(value),

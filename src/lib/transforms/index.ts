@@ -1737,6 +1737,21 @@ function resolveStackColumns(
 }
 
 /**
+ * The order a stack takes `series` in (MarkConfig.seriesOrder), as dim ids, or
+ * null for the column's own order (by id). Only while the column carries ids:
+ * before identity lands it holds raw values, which ids say nothing about (and
+ * the total a band reaches does not depend on the order).
+ */
+function seriesOrderOf(
+	config: MarkConfig | undefined,
+	series: string | null
+): readonly number[] | null {
+	if (!series || !config?.identity?.[series]) return null;
+	const order = config.seriesOrder;
+	return order && order.length > 0 ? order : null;
+}
+
+/**
  * `implicit`: added by the mark (withImplicitStack), not written by the user.
  *
  * With no series column there is one row per band, so the cumulative sum equals
@@ -1802,8 +1817,19 @@ function stackSQL(
 			// running total (they don't poison later segments). Without a series
 			// column there's one row per band, so the "cumulative" total already
 			// equals that row's own value — correct degenerate case.
-			const cumulative = series
-				? sqlTag`SUM(${valueCol}) FILTER (WHERE ${notNaN}) OVER (PARTITION BY ${partition} ORDER BY ${column(series)})`
+			//
+			// The series stack in their id order (the values' sorted order), or in
+			// the fill's pinned order (seriesOrder): its first value at the base,
+			// series it does not list after them, by id. An id goes through INTEGER
+			// for list_position, as a numeric channel may arrive cast to REAL.
+			const order = seriesOrderOf(config, series);
+			const seriesKey = !series
+				? null
+				: order
+					? sqlTag`COALESCE(list_position(${rawSql(`[${order.join(', ')}]`)}, CAST(${column(series)} AS INTEGER)), 2147483647), ${column(series)}`
+					: column(series);
+			const cumulative = seriesKey
+				? sqlTag`SUM(${valueCol}) FILTER (WHERE ${notNaN}) OVER (PARTITION BY ${partition} ORDER BY ${seriesKey})`
 				: sqlTag`SUM(${valueCol}) FILTER (WHERE ${notNaN}) OVER (PARTITION BY ${partition})`;
 
 			// Force this row's own boundaries to NaN when its value is NaN,
@@ -1854,7 +1880,7 @@ function stackYJS(options: StackYOptions): JsTransform {
 		},
 		channels: ['y0', 'y1'],
 		apply(data: DataAccessor, config: MarkConfig) {
-			return computeStack(data, config.x!, config.y!, 'y0', 'y1', options.offset ?? null);
+			return computeStack(data, config.x!, config.y!, 'y0', 'y1', options.offset ?? null, config);
 		},
 		describe() {
 			const parts = ['Stack Y (JS)'];
@@ -1879,7 +1905,7 @@ function stackXJS(options: StackXOptions): JsTransform {
 		},
 		channels: ['x0', 'x1'],
 		apply(data: DataAccessor, config: MarkConfig) {
-			return computeStack(data, config.y!, config.x!, 'x0', 'x1', options.offset ?? null);
+			return computeStack(data, config.y!, config.x!, 'x0', 'x1', options.offset ?? null, config);
 		},
 		describe() {
 			const parts = ['Stack X (JS)'];
@@ -1903,7 +1929,9 @@ function computeStack(
 	valueField: string,
 	loName: string,
 	hiName: string,
-	offset: StackOffset
+	offset: StackOffset,
+	/** For the series and their order (seriesOrderOf), as the SQL stack reads them. */
+	config?: MarkConfig
 ): DataAccessor {
 	const n = data.length;
 	if (n === 0) return data;
@@ -1915,10 +1943,29 @@ function computeStack(
 	const lo = new Float32Array(n);
 	const hi = new Float32Array(n);
 
+	// The rows in stacking order: as they arrive (the query orders them by
+	// series), or in the fill's pinned order (seriesOrder), its first value at
+	// the base and unlisted series after, by id. Each row's boundaries are
+	// written at its own index either way. Per result, not per frame.
+	const fill = config?.fill;
+	const series = typeof fill === 'string' ? fill : null;
+	const order = seriesOrderOf(config, series);
+	const seriesCol = order && series ? data.getColumn(series) : null;
+	let rows: Uint32Array | null = null;
+	if (order && seriesCol) {
+		const position = new Map<number, number>();
+		order.forEach((id, i) => position.set(id, i));
+		const rank = (i: number) => position.get(Number(seriesCol[i])) ?? order.length;
+		rows = new Uint32Array(n);
+		for (let i = 0; i < n; i++) rows[i] = i;
+		rows.sort((a, b) => rank(a) - rank(b) || Number(seriesCol[a]) - Number(seriesCol[b]) || a - b);
+	}
+
 	// Map-based accumulation: works regardless of sort order
 	const cumulatives = new Map<unknown, number>();
 
-	for (let i = 0; i < n; i++) {
+	for (let k = 0; k < n; k++) {
+		const i = rows ? rows[k] : k;
 		const group = groupCol[i];
 		const rawValue = Number(valueCol[i]);
 		if (rawValue !== rawValue) {

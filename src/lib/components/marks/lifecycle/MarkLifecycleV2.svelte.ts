@@ -1368,6 +1368,12 @@ export class MarkLifecycleV2 {
 			get: () => this.#valueAxis,
 			enumerable: true
 		});
+		// The fill's pinned order as dim ids, for a stack (MarkConfig.seriesOrder):
+		// read when the query is assembled, by when identity has landed.
+		Object.defineProperty(this.#transformConfig, 'seriesOrder', {
+			get: () => this.#colorScaleState?.pinnedIds ?? null,
+			enumerable: true
+		});
 		// `dense()` is added here rather than in each of the twelve mark components
 		// that assemble transform lists, and it is added unconditionally: it
 		// refuses itself at apply time unless the mark has exactly one dimmed
@@ -2019,6 +2025,8 @@ export class MarkLifecycleV2 {
 			// Read for tracking only: transforms read their parameters when the query
 			// is assembled, so a changed count needs a re-query and not a rebuild.
 			void this.#transformCompiler.specs;
+			// So is the fill's pinned order, which a stack reads (seriesOrder).
+			void this.#pinnedFillKey;
 			untrack(() => {
 				// A mark sorted at any point takes its band axis from the data from
 				// then on; see the field.
@@ -3616,6 +3624,19 @@ export class MarkLifecycleV2 {
 		const raw = this.data.getColumn('__facet');
 		if (!raw) return null;
 		return raw instanceof Float32Array ? raw : new Float32Array(raw as ArrayLike<number>);
+	});
+
+	/**
+	 * The fill's pinned values, as a key: what a stack's series order
+	 * (MarkConfig.seriesOrder) follows. The values, not their ids: they are
+	 * known from the props before identity lands, so the key changes only when
+	 * the author pins another order, and only that re-queries.
+	 */
+	#pinnedFillKey: string = $derived.by(() => {
+		const color = this.#colorScaleState;
+		if (!color) return '';
+		void color._version;
+		return color.pinnedDomain?.map((v) => String(v)).join('\u0000') ?? '';
 	});
 
 	/**

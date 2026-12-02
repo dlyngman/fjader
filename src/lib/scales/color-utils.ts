@@ -381,7 +381,10 @@ const DIVERGING_SCHEMES: Record<string, Interpolator> = {
 	rdgy: interpolateRdGy,
 	rdylbu: interpolateRdYlBu,
 	rdylgn: interpolateRdYlGn,
-	spectral: interpolateSpectral
+	spectral: interpolateSpectral,
+	// Observable Plot's reversed pairs: blue low, red high (an anomaly).
+	burd: (t: number) => interpolateRdBu(1 - t),
+	buylrd: (t: number) => interpolateRdYlBu(1 - t)
 };
 
 const CYCLICAL_SCHEMES: Record<string, Interpolator> = {
@@ -434,6 +437,20 @@ export function getAllSchemeNames(): {
 		diverging: Object.keys(DIVERGING_SCHEMES),
 		cyclical: Object.keys(CYCLICAL_SCHEMES)
 	};
+}
+
+/**
+ * A sequential, diverging or cyclical scheme as `n` categorical colours, for a
+ * categorical field given one (`scheme: 'blues'` on levels): sampled at
+ * (i + 1) / (n + 1), so the near-white and near-black ends of a sequential
+ * ramp are left out and the colours stay apart. Null for a scheme with no
+ * interpolator (a categorical palette, an unknown name).
+ */
+export function sampleSchemeColors(scheme: string, n: number): string[] | null {
+	const interpolator = getInterpolator(scheme);
+	if (!interpolator) return null;
+	const k = Math.max(1, n);
+	return Array.from({ length: k }, (_, i) => interpolator((i + 1) / (k + 1)));
 }
 
 export function getSchemeType(
@@ -535,6 +552,10 @@ export function bakePalette(
 		} else {
 			colors = looked;
 		}
+	} else if (schemeOrColors.length === 0) {
+		// No colours (an unknown scheme a scale resolved to none): as an unknown name.
+		console.warn('Empty palette, falling back to tableau10');
+		colors = schemeTableau10;
 	} else {
 		colors = schemeOrColors;
 	}

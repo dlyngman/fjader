@@ -4,6 +4,7 @@ import type { ScaleOrdinal } from 'd3-scale';
 import {
 	createD3Scale,
 	getOrdinalColors,
+	sampleSchemeColors,
 	bakeGradient,
 	bakeInterpolator,
 	bakePalette,
@@ -148,6 +149,33 @@ export class ColorScaleState {
 	 * it draw the null colour. Null when ranks follow the domain, the default.
 	 */
 	#pinned: readonly ColorDomainValue[] | null = null;
+	/**
+	 * The type the scale was given (the field's: ordinal for a text column,
+	 * sequential for a numeric one), or null. See #typeFor.
+	 */
+	#declaredType: ColorScaleType | null = null;
+
+	/**
+	 * A scale's type from the one it was given and its scheme, when it is made
+	 * and when its scheme changes: one rule for both. A categorical field stays
+	 * categorical whatever its scheme (`blues` on levels samples the ramp), and
+	 * a transform type (log, symlog, sqrt, pow) is kept, its render type taken
+	 * from the scheme (resolveColorScaleTypes); otherwise the scheme's own type
+	 * wins (a numeric field given `rdbu` is diverging, with its midpoint), else
+	 * the given type, else sequential.
+	 */
+	static #typeFor(declared: ColorScaleType | null, scheme: string): ColorScaleType {
+		if (
+			declared === 'ordinal' ||
+			declared === 'log' ||
+			declared === 'symlog' ||
+			declared === 'sqrt' ||
+			declared === 'pow'
+		) {
+			return declared;
+		}
+		return getSchemeType(scheme) || declared || 'sequential';
+	}
 	#nextRank = 0;
 	/**
 	 * Where this field's colours start in its palette: the ranks of the fields
@@ -269,8 +297,8 @@ export class ColorScaleState {
 		this.#registry = registry;
 		this.#gpuCoordinator = gpuCoordinator;
 
-		// Explicit type wins, fallback to inference from scheme
-		this.#scaleType = config.type || getSchemeType(this.#scheme) || 'sequential';
+		this.#declaredType = config.type ?? null;
+		this.#scaleType = ColorScaleState.#typeFor(this.#declaredType, this.#scheme);
 
 		// Resolve into render type (ramp vs palette) + transform type (normalization math)
 		const resolved = resolveColorScaleTypes(this.#scaleType, this.#scheme);
@@ -487,7 +515,7 @@ export class ColorScaleState {
 			this.#refreshRanks();
 			this.#d3Scale = this.#hasRanks()
 				? this.#buildRankedOrdinalScale()
-				: this.#range || this.#pinned
+				: this.#range || this.#pinned || getSchemeType(this.#scheme) !== 'ordinal'
 					? this.#buildExplicitOrdinalScale()
 					: createD3Scale(this.#scheme, this.domain as number[], { reverse: this.#reverse });
 			this.#uploadOrdinal();
@@ -724,9 +752,21 @@ export class ColorScaleState {
 		return i < 0 ? undefined : i;
 	}
 
-	/** The palette's colours: the explicit range, else the scheme's. */
+	/**
+	 * The palette's colours: the explicit range, else the scheme's; a ramp
+	 * scheme (sequential, diverging, cyclical) sampled into one colour per
+	 * category (sampleSchemeColors), as many as the pinned values, the domain
+	 * or the ranks handed out need.
+	 */
 	#colors(): readonly string[] {
-		const colors = this.#range ?? getOrdinalColors(this.#scheme) ?? [];
+		const colors =
+			this.#range ??
+			getOrdinalColors(this.#scheme) ??
+			sampleSchemeColors(
+				this.#scheme,
+				Math.max(this.#pinned?.length ?? 0, this.domain.length, this.#nextRank)
+			) ??
+			[];
 		return this.#reverse ? [...colors].reverse() : colors;
 	}
 
@@ -783,8 +823,10 @@ export class ColorScaleState {
 
 	/** Called from #uploadToGPU only, which has refreshed the ranks. */
 	#uploadOrdinal(): void {
-		// Bake and upload palette
-		const paletteData = bakePalette(this.#range ?? this.#scheme, { reverse: this.#reverse });
+		// Bake and upload the palette: #colors(), the list getColor reads, so the
+		// GPU draws what the legend and tooltip show (a ramp scheme sampled, a
+		// range, a categorical palette). Reversed there already.
+		const paletteData = bakePalette(this.#colors());
 		this.#gpuCoordinator.writeColorPalette(
 			this.#paletteSlot,
 			paletteData as Float32Array<ArrayBuffer>
@@ -888,14 +930,16 @@ export class ColorScaleState {
 	setScheme(newScheme: string): void {
 		if (newScheme === this.#scheme) return;
 
-		const newSchemeType = getSchemeType(newScheme);
 		const wasOrdinal = this.isOrdinal;
 
 		// Re-resolve render/transform types with new scheme
 		// If the scale type is a transform type (log/symlog/etc.), keep it;
 		// otherwise infer from the new scheme.
+		// As the constructor resolves it (#typeFor).
 		const effectiveType =
-			this.#transformType !== 'linear' ? this.#scaleType : newSchemeType || 'sequential';
+			this.#transformType !== 'linear'
+				? this.#scaleType
+				: ColorScaleState.#typeFor(this.#declaredType, newScheme);
 		const resolved = resolveColorScaleTypes(effectiveType, newScheme);
 		const nowOrdinal = resolved.renderType === 'ordinal';
 
@@ -961,6 +1005,24 @@ export class ColorScaleState {
 	}
 
 	/**
+	 * The pinned values' dim ids, in pinned order: the order a stack takes its
+	 * series in (MarkConfig.seriesOrder). A pinned value the dim does not hold
+	 * is left out. Null with no pinned domain, or before identity has landed
+	 * (the channel carries raw values then, not ids).
+	 */
+	get pinnedIds(): readonly number[] | null {
+		const pinned = this.#pinned;
+		const identity = this.#identity;
+		if (!pinned || !identity?.present) return null;
+		const ids: number[] = [];
+		for (const value of pinned) {
+			const id = ColorScaleState.#idOf(identity, value);
+			if (id !== undefined && !ids.includes(id)) ids.push(id);
+		}
+		return ids;
+	}
+
+	/**
 	 * Update the normalization transform. Triggers GPU re-upload.
 	 * Called when the user changes the color scale type (e.g., linear → symlog)
 	 * while keeping the same field.
@@ -978,6 +1040,7 @@ export class ColorScaleState {
 		}
 
 		this.#scaleType = scaleType;
+		this.#declaredType = scaleType;
 		this.#renderType = resolved.renderType;
 		this.#transformType = resolved.transformType;
 		this.#constant = constant ?? 1;

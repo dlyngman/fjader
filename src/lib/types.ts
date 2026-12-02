@@ -262,6 +262,13 @@ export interface MarkConfig {
 	path?: boolean;
 	/** Every channel carrying category ids, keyed by channel. Absent until identity setup. */
 	identity?: Record<string, ChannelIdentity>;
+	/**
+	 * The order a stack takes its series in, as dim ids: the fill's pinned
+	 * domain (`fill={{ field, domain }}`), first at the base. Series it does
+	 * not list go after, by id. Null or absent: by id, the values' sorted order.
+	 * Read only while the series channel carries ids (`identity`).
+	 */
+	seriesOrder?: readonly number[] | null;
 	/** The query's GROUP BY channels, or null when it does not aggregate. Per query. */
 	groupKeys?: string[] | null;
 	/** The numeric `bin()` channels and their bins, which `dense()` pads from. Per query. */
@@ -348,7 +355,9 @@ export type ColorSchemeDiverging =
 	| 'rdgy'
 	| 'rdylbu'
 	| 'rdylgn'
-	| 'spectral';
+	| 'spectral'
+	| 'burd'
+	| 'buylrd';
 
 export type ColorSchemeCyclical = 'rainbow' | 'sinebow';
 
