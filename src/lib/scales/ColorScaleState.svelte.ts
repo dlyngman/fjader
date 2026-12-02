@@ -961,6 +961,24 @@ export class ColorScaleState {
 	}
 
 	/**
+	 * The pinned values' dim ids, in pinned order: the order a stack takes its
+	 * series in (MarkConfig.seriesOrder). A pinned value the dim does not hold
+	 * is left out. Null with no pinned domain, or before identity has landed
+	 * (the channel carries raw values then, not ids).
+	 */
+	get pinnedIds(): readonly number[] | null {
+		const pinned = this.#pinned;
+		const identity = this.#identity;
+		if (!pinned || !identity?.present) return null;
+		const ids: number[] = [];
+		for (const value of pinned) {
+			const id = ColorScaleState.#idOf(identity, value);
+			if (id !== undefined && !ids.includes(id)) ids.push(id);
+		}
+		return ids;
+	}
+
+	/**
 	 * Update the normalization transform. Triggers GPU re-upload.
 	 * Called when the user changes the color scale type (e.g., linear → symlog)
 	 * while keeping the same field.
