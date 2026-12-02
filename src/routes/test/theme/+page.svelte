@@ -33,6 +33,7 @@
 		AxisBottom,
 		BarMarkY,
 		DotsMark,
+		RuleMarkY,
 		Legend
 	} from '$lib/components';
 	import { stack } from '$lib/transforms';
@@ -125,13 +126,17 @@
 	{:else}
 		<div class="grid">
 			<section>
-				<h2>No colour: the theme's default</h2>
+				<h2>No colour: the theme's default; rules at 50 (no stroke) and 150 (light-dark)</h2>
 				<div class="chart">
 					<ChartContainer xLabel="Island" yLabel="Penguins">
 						<Frame />
 						<AxisLeft />
 						<AxisBottom />
 						<BarMarkY table="penguins" x="island" y={count()} tooltip />
+						<!-- A constant rule given no stroke takes the theme's mark colour. -->
+						<RuleMarkY y={50} strokeWidth={2} />
+						<!-- Red in light, pink in dark, following the switch. -->
+						<RuleMarkY y={150} stroke="light-dark(#dc2626, #fca5a5)" strokeWidth={2} />
 					</ChartContainer>
 				</div>
 			</section>

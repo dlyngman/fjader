@@ -7,7 +7,7 @@
 	import { rulesDriver, type RulesDriver, type RulesInputs } from '../rendering/RulesDriver.svelte';
 	import { getGPUContext } from '$lib/gpu';
 	import { SCALE_PRIORITIES } from '$lib/scales/ScalePriorities';
-	import { parseColorToRGBA, DEFAULT_STROKE_COLOR } from '$lib/scales/color-utils';
+	import { isColorConstant, DEFAULT_STROKE_COLOR } from '$lib/scales/color-utils';
 	import {
 		buildSelectFromChannels,
 		buildConstantsFromChannels,
@@ -78,10 +78,20 @@
 		return new Float32Array([y as number]);
 	});
 
-	const constantColor = $derived.by(() => {
-		if (!isConstant) return DEFAULT_STROKE_COLOR as [number, number, number, number];
-		if (typeof stroke === 'string')
-			return parseColorToRGBA(stroke) as [number, number, number, number];
+	/**
+	 * The constant path's stroke, when it is a colour: MarkColor's, so a
+	 * light-dark() or var() stroke follows theme switches as a data rule's does.
+	 */
+	const constantStroke = $derived(
+		isConstant && typeof stroke === 'string' && isColorConstant(stroke) ? stroke : null
+	);
+
+	// A stroke of its own, else the theme's mark colour when a theme sets one
+	// (MarkColor's default), else the rule default: unthemed rules stay as they were.
+	const constantColor = $derived.by((): [number, number, number, number] => {
+		if (isConstant && (constantStroke || scaleRegistry.themeColors?.defaultColor)) {
+			return markColor.constantColor;
+		}
 		return DEFAULT_STROKE_COLOR as [number, number, number, number];
 	});
 
@@ -137,7 +147,7 @@
 		: null;
 
 	const markColor = new MarkColor(
-		() => (entry ? entry.stroke : null),
+		() => (entry ? entry.stroke : constantStroke),
 		() => (entry ? entry.scheme : scheme),
 		'stroke',
 		() => table,
