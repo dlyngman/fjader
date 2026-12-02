@@ -381,7 +381,10 @@ const DIVERGING_SCHEMES: Record<string, Interpolator> = {
 	rdgy: interpolateRdGy,
 	rdylbu: interpolateRdYlBu,
 	rdylgn: interpolateRdYlGn,
-	spectral: interpolateSpectral
+	spectral: interpolateSpectral,
+	// Observable Plot's reversed pairs: blue low, red high (an anomaly).
+	burd: (t: number) => interpolateRdBu(1 - t),
+	buylrd: (t: number) => interpolateRdYlBu(1 - t)
 };
 
 const CYCLICAL_SCHEMES: Record<string, Interpolator> = {

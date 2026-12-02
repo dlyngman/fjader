@@ -131,6 +131,20 @@ describe('a categorical colour scale with a ramp scheme', () => {
 		expect(s.isContinuous).toBe(true);
 	});
 
+	it('knows Observable Plot’s BuRd and BuYlRd: diverging, RdBu and RdYlBu reversed', () => {
+		const s = new ColorScaleState(
+			{ field: 'anomaly', type: 'sequential', scheme: 'BuRd', domain: [-1, 0, 1] },
+			registry,
+			null
+		);
+		expect(s.scaleType).toBe('diverging');
+		expect(sampleSchemeColors('BuRd', 1)).toEqual(sampleSchemeColors('RdBu', 1));
+		expect(sampleSchemeColors('BuRd', 3)).toEqual([...sampleSchemeColors('RdBu', 3)!].reverse());
+		expect(sampleSchemeColors('BuYlRd', 3)).toEqual(
+			[...sampleSchemeColors('RdYlBu', 3)!].reverse()
+		);
+	});
+
 	it('samples inside the ramp, its ends left out', () => {
 		const four = sampleSchemeColors('blues', 4)!;
 		expect(four).toHaveLength(4);

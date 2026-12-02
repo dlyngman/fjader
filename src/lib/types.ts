@@ -355,7 +355,9 @@ export type ColorSchemeDiverging =
 	| 'rdgy'
 	| 'rdylbu'
 	| 'rdylgn'
-	| 'spectral';
+	| 'spectral'
+	| 'burd'
+	| 'buylrd';
 
 export type ColorSchemeCyclical = 'rainbow' | 'sinebow';
 

@@ -19,7 +19,7 @@ ColorScheme = Literal[
     "bugn", "bupu", "gnbu", "orrd", "pubugn", "pubu", "purd", "rdpu",
     "ylgnbu", "ylgn", "ylorbr", "ylorrd",
     # Diverging
-    "brbg", "prgn", "piyg", "puor", "rdbu", "rdgy", "rdylbu", "rdylgn", "spectral",
+    "brbg", "prgn", "piyg", "puor", "rdbu", "rdgy", "rdylbu", "rdylgn", "spectral", "burd", "buylrd",
     # Cyclical
     "rainbow", "sinebow",
 ]
