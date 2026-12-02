@@ -201,3 +201,85 @@ describe('a lifecycle replaced while its mark stays (a rebuild, or waiting for a
 		expect(chartContext.unregisterScaleType).not.toHaveBeenCalled();
 	});
 });
+
+describe('a lifecycle built before its chart has scales (a faceted container)', () => {
+	it('readies and extends the scales the chart resolves after it', () => {
+		const chartContext: Record<string, unknown> = {
+			chartId: 'chart-1',
+			// The container builds its scales in an effect after its marks'
+			// lifecycles exist; that first resolution rebuilds no lifecycle.
+			xScaleState: null,
+			yScaleState: null,
+			facetBandScale: null,
+			config: {},
+			registerScaleType: () => {},
+			unregisterScaleType: () => {},
+			placeExtent: () => true,
+			placeColumnExtent: () => true
+		};
+		const setup = new MarkLifecycleV2(
+			{
+				markType: 'bary',
+				supportedScaleTypes: { x: ['band'], y: ['linear'] },
+				scaleRequirements: {
+					x: { type: 'band', priority: SCALE_PRIORITIES.MANDATE },
+					y: { type: 'linear', priority: SCALE_PRIORITIES.PREFER }
+				},
+				table: 'flights',
+				transforms: [],
+				select: { x: 'carrier' }
+			} as never,
+			{} as never,
+			{ onIdentityReset: () => () => {} } as never,
+			chartContext as never,
+			'bary-1',
+			{} as never
+		);
+		expect(setup.debugScales().y.id).toBeNull();
+
+		const y = new LinearScaleState('flights #9');
+		chartContext.yScaleState = y;
+		expect(setup.debugScales().y).toEqual({ id: y.id, ready: false });
+		setup.destroy();
+	});
+});
+
+describe('a parallel mark with a column named x', () => {
+	it('holds that column’s scale under x, as before the scale map read through', () => {
+		const column = new LinearScaleState('x');
+		const other = new LinearScaleState('bill_depth');
+		const chartContext = {
+			chartId: 'chart-1',
+			xScaleState: null,
+			yScaleState: null,
+			facetBandScale: null,
+			config: {},
+			parallelScales: { columns: ['x', 'bill_depth'], scaleStates: [column, other] },
+			registerScaleType: () => {},
+			unregisterScaleType: () => {},
+			setParallelColumns: () => {},
+			placeExtent: () => true,
+			placeColumnExtent: () => true
+		};
+		const setup = new MarkLifecycleV2(
+			{
+				markType: 'line',
+				parallelMode: true,
+				supportedScaleTypes: { x: ['linear'], y: ['linear'] },
+				scaleRequirements: { x: null, y: null },
+				table: 'penguins',
+				transforms: [],
+				select: { x: 'x', bill_depth: 'bill_depth' }
+			} as never,
+			{} as never,
+			{ onIdentityReset: () => () => {} } as never,
+			chartContext as never,
+			'line-1',
+			{} as never
+		);
+		const held = setup.debugScales();
+		expect(held.x.id).toBe(column.id);
+		expect(held.bill_depth.id).toBe(other.id);
+		setup.destroy();
+	});
+});

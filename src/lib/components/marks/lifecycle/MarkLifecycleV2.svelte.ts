@@ -1472,16 +1472,36 @@ export class MarkLifecycleV2 {
 		// Register scale requirements with ChartContext (synchronous)
 		this.#registerScaleRequirements();
 
-		// Build scale map (synchronous — scales available from ChartContext)
+		// The scale map: x and y read through to the chart, never a copy. The
+		// chart may not have resolved them yet: a faceted container builds its
+		// scales in an effect after its marks' lifecycles exist, replaying the
+		// requirements queued until then, and that first resolution is not a
+		// scale change (ScaleGeneration), so nothing rebuilds this lifecycle. A
+		// copy held null for good: the mark readied and extended no scale, and a
+		// y scale no other chart readied stayed unready, its bars never drawn.
+		// Every reader runs later (setup queries, field stats, data), when the
+		// chart's scales exist.
 		this.#scaleMap = {
-			x: chartContext.xScaleState,
-			y: chartContext.yScaleState
+			get x() {
+				return chartContext.xScaleState ?? null;
+			},
+			get y() {
+				return chartContext.yScaleState ?? null;
+			}
 		};
 		if (config.parallelMode) {
 			const ps = chartContext.parallelScales;
 			if (ps) {
 				for (let i = 0; i < ps.columns.length; i++) {
-					this.#scaleMap[ps.columns[i]] = ps.scaleStates[i];
+					// Defined, not assigned: a column named x or y replaces the
+					// getter above, as an assignment did before it was one (which
+					// would now throw).
+					Object.defineProperty(this.#scaleMap, ps.columns[i], {
+						value: ps.scaleStates[i],
+						enumerable: true,
+						configurable: true,
+						writable: true
+					});
 				}
 			}
 		}
@@ -3581,6 +3601,21 @@ export class MarkLifecycleV2 {
 		if (!raw) return null;
 		return raw instanceof Float32Array ? raw : new Float32Array(raw as ArrayLike<number>);
 	});
+
+	/**
+	 * For debugging: the scales this mark readies and extends (its scale map),
+	 * by id and readiness.
+	 */
+	debugScales(): Record<string, { id: string | null; ready: boolean | null }> {
+		const out: Record<string, { id: string | null; ready: boolean | null }> = {};
+		for (const [alias, scale] of Object.entries(this.#scaleMap)) {
+			out[alias] = {
+				id: (scale as { id?: string } | null)?.id ?? null,
+				ready: scale?.ready ?? null
+			};
+		}
+		return out;
+	}
 
 	/**
 	 * Whether this mark's scales can be drawn against. Every mark component gates
