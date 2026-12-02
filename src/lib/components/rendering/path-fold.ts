@@ -2,7 +2,7 @@ import type { RowLayout } from '$lib/components/marks/lifecycle/row-layout';
 
 /**
  * Whether a path renderer's values TRAVEL from one result to the next
- * (BaseGPURenderer.writeMorphed) or are replaced (writeAttribute).
+ * (a commit's `morphed`) or are replaced (its `columns`).
  *
  * They travel on a grid: there, row `i` is the same bin of the same series in
  * every result of one layout, so its old value is where it travels from.

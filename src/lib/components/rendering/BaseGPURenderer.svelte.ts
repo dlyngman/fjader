@@ -114,7 +114,7 @@ export function seamFadeStiffnessFor(ms: number): number {
 /** A seam fade ends within 2% of an inset: well under a pixel. */
 const SEAM_FADE_PRECISION = 0.02;
 
-/** How a binned renderer draws rows over bins (setBinning). */
+/** How a binned renderer draws rows over bins (a commit's `binning`). */
 export interface BinningOptions {
 	geometry: BinGeometry;
 	/** The static bindings holding each row's bin edges (lower, upper): a cut writes them. */
@@ -129,7 +129,7 @@ export interface BinningOptions {
 	seamFade?: { binding: number; offset: number } | null;
 }
 
-/** writeMorphed's `scaled` when nothing is: no binding folds. */
+/** A morph's `scaled` when nothing is: no binding folds. */
 const NO_SCALED: readonly number[] = [];
 
 /**
@@ -150,7 +150,7 @@ interface Hold {
 	cut: { fromHeld: Uint32Array; rowIds: Float32Array } | null;
 	generation: number;
 	/** The latest morphed write, in the new layout: written at the swap. */
-	morph: Parameters<BaseGPURenderer['writeMorphed']> | null;
+	morph: MorphedWrite | null;
 	attributes: Map<number, AllowSharedBufferSource>;
 	vertex: Map<number, AllowSharedBufferSource>;
 	/**
@@ -163,23 +163,27 @@ interface Hold {
 	count: number | null;
 }
 
-/** A morphed write's arguments (writeMorphed). */
-type MorphedWrite = Parameters<BaseGPURenderer['writeMorphed']>;
+/**
+ * A morphed write: the band axis, each row's band id, the channels, the
+ * bindings that land at once and those measured on the value axis (a
+ * commit's `morphed`, as #applyMorphed takes it).
+ */
+type MorphedWrite = [
+	bandAxis: 'x' | 'y',
+	bandIds: ArrayLike<number>,
+	channels: readonly (readonly [number, AllowSharedBufferSource])[],
+	land?: readonly number[] | 'all',
+	scaled?: readonly number[]
+];
 
 /** A staged range's key is binding × this + byte offset: offsets stay under it. */
 const RANGE_OFFSETS = 2 ** 32;
 
 /** The kinds of staged call (BaseGPURenderer's staged writes). */
-const OP_ATTRIBUTE = 1;
-const OP_VERTEX = 2;
-const OP_UNIFORM = 3;
-const OP_MORPHED = 4;
-const OP_COUNT = 5;
-const OP_RELEASE = 6;
-const OP_BINNING = 7;
-const OP_LANDED = 8;
-const OP_FADE_REST = 9;
-const OP_COMMIT = 10;
+const OP_COMMIT = 1;
+const OP_RELEASE = 2;
+const OP_LANDED = 3;
+const OP_FADE_REST = 4;
 
 /**
  * A column of a commit: a binding and the rows for it, skipped when the GPU
@@ -200,11 +204,11 @@ export type CommitColumn = readonly [
  * which reach the GPU together (BaseGPURenderer.commit).
  */
 export interface RendererCommit {
-	/** How the rows follow a binned mark's rebins (setBinning). null: as it is. */
+	/** How the rows follow a binned mark's rebins. null: as it is. */
 	binning: { source: RebinSource | null; options: BinningOptions } | null;
 	/**
-	 * The channels that travel from what is drawn to this version
-	 * (writeMorphed). null: none does, and every column is replaced.
+	 * The channels that travel from what is drawn to this version (see
+	 * MorphedChannels). null: none does, and every column is replaced.
 	 */
 	morphed: {
 		bandAxis: 'x' | 'y';
@@ -217,7 +221,7 @@ export interface RendererCommit {
 	/** The columns that are replaced. One the mark does not use is left out. */
 	columns: readonly CommitColumn[];
 	/**
-	 * Per-instance vertex data, by slot (writeVertexBuffer): a facet index for
+	 * Per-instance vertex data, by slot (not in the bind group): a facet index for
 	 * a renderer that carries it as a vertex attribute. Left out: none.
 	 */
 	vertex?: readonly (readonly [slot: number, data: AllowSharedBufferSource])[];
@@ -246,18 +250,14 @@ function sameBytes(a: Uint8Array, b: Uint8Array): boolean {
 }
 
 /**
- * One staged call: its kind, a number (a binding, a slot, a count, a
- * generation) and up to five arguments. One shape for every kind, so the
- * records are reused from flush to flush.
+ * One staged call: its kind, a number (a binding, a generation) and a
+ * commit. One shape for every kind, so the records are reused from flush to
+ * flush.
  */
 interface StagedOp {
 	kind: number;
 	n: number;
-	a: unknown;
-	b: unknown;
-	c: unknown;
-	d: unknown;
-	e: unknown;
+	commit: RendererCommit | null;
 }
 
 /** A staged partial write (writeBufferAt); `live` while it waits for a flush. */
@@ -298,10 +298,10 @@ export class BaseGPURenderer {
 	#morphed: MorphedChannels | null = null;
 	/** The band axis of the last morphed write — whose scale's clock they adopt. */
 	#morphAxis: 'x' | 'y' | null = null;
-	/** The morphed bindings measured on the value axis (writeMorphed's `scaled`). */
+	/** The morphed bindings measured on the value axis (a morph's `scaled`). */
 	#scaledBindings: readonly number[] = NO_SCALED;
 
-	/** A binned mark's rebin source and this renderer's geometry over bins (setBinning). */
+	/** A binned mark's rebin source and this renderer's geometry over bins (a commit's `binning`). */
 	#binning: {
 		source: RebinSource;
 		geometry: BinGeometry;
@@ -326,7 +326,7 @@ export class BaseGPURenderer {
 	 * The version's rows are a path's that MOVED (`RebinDecision`'s `moved`):
 	 * its first morphed write lands every row. Its store has usually said so
 	 * already (a resampled commit goes through `#writeThrough`); this is for a
-	 * write that reaches the renderer plain.
+	 * commit that is not resampled.
 	 */
 	#landMoved = false;
 	/**
@@ -344,16 +344,16 @@ export class BaseGPURenderer {
 
 	// ===== STAGED WRITES =====
 	//
-	// A write is called from the component's effects and reaches the GPU in
-	// the frame: the public methods STAGE (below), and the coordinator calls
-	// `flush` at the start of a frame one of this renderer's charts draws.
-	// Until then every buffer holds what the last frame drew.
+	// A commit is made from the component's effects and reaches the GPU in the
+	// frame: `commit` STAGES it (below), and the coordinator calls `flush` at
+	// the start of a frame one of this renderer's charts draws. Until then
+	// every buffer holds what the last frame drew.
 	//
-	// What is staged is the calls themselves, in the order they were made, and
-	// a flush replays them through the code that used to run at once (the
-	// `#apply…` methods): the rebin decision, the hold, the writes. So the
-	// flip changes WHEN, not what. Nothing replayed stages again: inside a
-	// flush a public method applies at once (`#stage` says so).
+	// What is staged is the calls themselves (commits, releases, a hold's
+	// landing, a fade's rest), in the order they were made, and a flush
+	// replays them through the `#apply…` methods: the rebin decision, the
+	// hold, the writes. Nothing replayed stages again: inside a flush a call
+	// applies at once (`#stage` says so).
 
 	/** The staged calls, as records reused from frame to frame (no allocation once warm). */
 	#ops: StagedOp[] = [];
@@ -373,15 +373,12 @@ export class BaseGPURenderer {
 
 	// ===== COMMITS =====
 	//
-	// A renderer whose mark hands it one commit per data version
-	// (`commit`) is told what belongs together, where the separate writes
-	// above leave it to be inferred. A commit skips what the GPU already
+	// A mark hands its renderer one commit per data version (`commit`): what
+	// belongs together arrives together. A commit skips what the GPU already
 	// holds, so it can be made again whole when one prop changes. What the
 	// GPU holds is recorded where a write reaches it, never where one is
 	// staged or held: a commit replaced before its frame uploaded nothing.
 
-	/** Whether this renderer has been handed a commit: its uniforms are then remembered. */
-	#commits = false;
 	/** The morphed write last applied to the channels by a commit, or null. */
 	#morphOnGpu: NonNullable<RendererCommit['morphed']> | null = null;
 	/** The bytes last written to each uniform: copies, so a reused array is never compared with itself. */
@@ -601,7 +598,7 @@ export class BaseGPURenderer {
 		try {
 			const { dataBindingConfig, markShaderCode, vertexBufferLayout, rendererDefinition } = config;
 
-			// 1. Store config for later use in writeAttribute/rebuildBindGroup
+			// 1. Store config for later use in the writes and #rebuildBindGroup
 			this.#dataBindingConfig = dataBindingConfig;
 
 			this.#device = this.#webGPUContext.getDevice();
@@ -807,16 +804,7 @@ export class BaseGPURenderer {
 
 	// ===== HIGH-LEVEL DATA API =====
 
-	/**
-	 * Write data to a specific shader binding.
-	 * Handles buffer creation, smart resizing, and bind group invalidation.
-	 */
-	writeAttribute(binding: number, data: AllowSharedBufferSource): void {
-		if (!this.#device || !data) return;
-		if (this.#stage(OP_ATTRIBUTE, binding, data)) return;
-		this.#applyAttribute(binding, data);
-	}
-
+	/** A column's write: handles buffer creation, resizing and bind group invalidation. */
 	#applyAttribute(binding: number, data: AllowSharedBufferSource): void {
 		this.#beginWrite();
 		if (this.#hold) {
@@ -856,36 +844,24 @@ export class BaseGPURenderer {
 	 * Keep a call for the flush. False inside a flush: the caller applies it
 	 * at once, so nothing a flush replays is put back for the next one.
 	 */
-	#stage(
-		kind: number,
-		n: number,
-		a: unknown = null,
-		b: unknown = null,
-		c: unknown = null,
-		d: unknown = null,
-		e: unknown = null
-	): boolean {
+	#stage(kind: number, n: number, commit: RendererCommit | null = null): boolean {
 		if (this.#flushing) return false;
-		this.#push(kind, n, a, b, c, d, e);
+		this.#push(kind, n, commit);
 		this.#requestFlush();
 		return true;
 	}
 
 	/** Add a call to the staged list, in a record it already has when it can. */
-	#push(kind: number, n: number, a: unknown, b: unknown, c: unknown, d: unknown, e: unknown): void {
+	#push(kind: number, n: number, commit: RendererCommit | null): void {
 		let op = this.#ops[this.#opCount];
 		if (!op) {
-			op = { kind: 0, n: 0, a: null, b: null, c: null, d: null, e: null };
+			op = { kind: 0, n: 0, commit: null };
 			this.#ops[this.#opCount] = op;
 		}
 		this.#opCount++;
 		op.kind = kind;
 		op.n = n;
-		op.a = a;
-		op.b = b;
-		op.c = c;
-		op.d = d;
-		op.e = e;
+		op.commit = commit;
 	}
 
 	/** Tell the coordinator, once, and wake its loop for this renderer's charts. */
@@ -921,34 +897,8 @@ export class BaseGPURenderer {
 			for (let i = 0; i < this.#opCount; i++) {
 				const op = this.#ops[i];
 				switch (op.kind) {
-					case OP_ATTRIBUTE:
-						this.#applyAttribute(op.n, op.a as AllowSharedBufferSource);
-						break;
-					case OP_VERTEX:
-						this.#applyVertex(op.n, op.a as AllowSharedBufferSource);
-						break;
-					case OP_UNIFORM:
-						this.#applyUniform(op.n, op.a as AllowSharedBufferSource);
-						break;
-					case OP_MORPHED:
-						this.#applyMorphed(
-							op.e as 'x' | 'y',
-							op.a as ArrayLike<number>,
-							op.b as MorphedWrite[2],
-							// A record holds null for an argument left out; the write's
-							// own default is for undefined.
-							(op.c ?? undefined) as MorphedWrite[3],
-							op.d as readonly number[]
-						);
-						break;
-					case OP_COUNT:
-						this.#applyCount(op.n);
-						break;
 					case OP_RELEASE:
 						this.#applyRelease(op.n);
-						break;
-					case OP_BINNING:
-						this.#applyBinning(op.a as RebinSource | null, op.b as BinningOptions);
 						break;
 					case OP_LANDED:
 						this.#landed(op.n);
@@ -957,7 +907,7 @@ export class BaseGPURenderer {
 						this.#onFadeRest(op.n);
 						break;
 					case OP_COMMIT:
-						this.#applyCommit(op.a as RendererCommit);
+						this.#applyCommit(op.commit!);
 						break;
 				}
 			}
@@ -991,7 +941,7 @@ export class BaseGPURenderer {
 	#clearStaged(): void {
 		for (let i = 0; i < this.#opCount; i++) {
 			const op = this.#ops[i];
-			op.a = op.b = op.c = op.d = op.e = null;
+			op.commit = null;
 		}
 		this.#opCount = 0;
 		if (this.#rangeCount > 0) {
@@ -1003,16 +953,14 @@ export class BaseGPURenderer {
 		}
 	}
 
-	/** Whether a staged call will make `binding`'s buffer: a whole write of it is waiting. */
+	/** Whether a staged commit will make `binding`'s buffer: a whole write of it is waiting. */
 	#wholeWriteStaged(binding: number): boolean {
 		for (let i = 0; i < this.#opCount; i++) {
 			const op = this.#ops[i];
-			if ((op.kind === OP_ATTRIBUTE || op.kind === OP_UNIFORM) && op.n === binding) return true;
-			if (op.kind === OP_COMMIT) {
-				const commit = op.a as RendererCommit;
-				for (const [b] of commit.uniforms) if (b === binding) return true;
-				for (const [b] of commit.columns) if (b === binding) return true;
-			}
+			if (op.kind !== OP_COMMIT) continue;
+			const commit = op.commit!;
+			for (const [b] of commit.uniforms) if (b === binding) return true;
+			for (const [b] of commit.columns) if (b === binding) return true;
 		}
 		return false;
 	}
@@ -1041,11 +989,11 @@ export class BaseGPURenderer {
 			// The one it replaces never reached the GPU. If its rows were to
 			// land at once (a catch-up result), so are these: the caller says
 			// so once per data version, and has said it.
-			const before = (op.a as RendererCommit).morphed;
+			const before = op.commit!.morphed;
 			if (before?.land === 'all' && commit.morphed && commit.morphed.land === undefined) {
 				commit = { ...commit, morphed: { ...commit.morphed, land: 'all' } };
 			}
-			op.a = commit;
+			op.commit = commit;
 			this.#requestFlush();
 			return;
 		}
@@ -1053,7 +1001,6 @@ export class BaseGPURenderer {
 	}
 
 	#applyCommit(commit: RendererCommit): void {
-		this.#commits = true;
 		if (commit.binning) this.#applyBinning(commit.binning.source, commit.binning.options);
 		// The rebin decision, once for the commit. During a hold nothing below
 		// is skipped: a hold keeps the latest of each write, not what the GPU
@@ -1139,7 +1086,7 @@ export class BaseGPURenderer {
 		if (!this.#device || this.#isDestroyed) return;
 		// Pushed, not staged: the coordinator is not asked for a flush this
 		// call is about to do itself.
-		this.#push(OP_COMMIT, 0, commit, null, null, null, null);
+		this.#push(OP_COMMIT, 0, commit);
 		this.flush();
 	}
 
@@ -1178,7 +1125,7 @@ export class BaseGPURenderer {
 		return true;
 	}
 
-	/** Keep a copy of what a uniform now holds, for a renderer that commits. */
+	/** Keep a copy of what a uniform now holds: a commit compares its bytes with it. */
 	#rememberUniform(binding: number, data: AllowSharedBufferSource): void {
 		const bytes = ArrayBuffer.isView(data)
 			? new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
@@ -1210,7 +1157,7 @@ export class BaseGPURenderer {
 		return this.#morphed !== null;
 	}
 
-	/** writeAttribute's upload, whatever a hold defers: what the GPU holds for `binding`. */
+	/** A column's upload, whatever a hold defers: what the GPU holds for `binding`. */
 	#writeAttributeNow(binding: number, data: AllowSharedBufferSource): void {
 		if (!this.#device) return;
 		this.#lastStatic.set(binding, data);
@@ -1276,28 +1223,14 @@ export class BaseGPURenderer {
 	 *
 	 * `bandIds` are the category of each row, on `bandAxis`: they are how a
 	 * row set that is not the one being animated gets noticed and snapped, and
-	 * the band axis's scale is whose clock these channels adopt. See
-	 * MorphedChannels for the fold, the snap and the clock.
+	 * the band axis's scale is whose clock these channels adopt. `land`: the
+	 * bindings that land at once rather than travel (see MorphedChannels.write).
+	 * `scaled`: the bindings whose values are measured on the value axis (the
+	 * one that is not `bandAxis`): they resolve in pixel space under that
+	 * scale, so they glide linearly on screen even while the scale moves. Not a
+	 * band id or an Other share. See MorphedChannels for the fold, the snap
+	 * and the clock.
 	 */
-	writeMorphed(
-		bandAxis: 'x' | 'y',
-		bandIds: ArrayLike<number>,
-		channels: readonly (readonly [number, AllowSharedBufferSource])[],
-		/** Bindings that land at once rather than travel (see MorphedChannels.write). */
-		land?: readonly number[] | 'all',
-		/**
-		 * Bindings whose values are measured on the value axis (the one that is
-		 * not `bandAxis`): they resolve in pixel space under that scale, so they
-		 * glide linearly on screen even while the scale moves. Not a band id or
-		 * an Other share.
-		 */
-		scaled: readonly number[] = NO_SCALED
-	): void {
-		if (!this.#device) return;
-		if (this.#stage(OP_MORPHED, 0, bandIds, channels, land, scaled, bandAxis)) return;
-		this.#applyMorphed(bandAxis, bandIds, channels, land, scaled);
-	}
-
 	#applyMorphed(
 		bandAxis: 'x' | 'y',
 		bandIds: ArrayLike<number>,
@@ -1384,15 +1317,7 @@ export class BaseGPURenderer {
 		this.invalidateLayer();
 	}
 
-	/**
-	 * Write data to a uniform binding.
-	 */
-	writeUniform(binding: number, data: AllowSharedBufferSource): void {
-		if (!this.#device || !data) return;
-		if (this.#stage(OP_UNIFORM, binding, data)) return;
-		this.#applyUniform(binding, data);
-	}
-
+	/** A uniform's write, whole. */
 	#applyUniform(binding: number, data: AllowSharedBufferSource): void {
 		if (!this.#device) return;
 		if (this.#hold) {
@@ -1416,7 +1341,7 @@ export class BaseGPURenderer {
 		}
 
 		this.#device.queue.writeBuffer(buffer, 0, data as ArrayBufferView<ArrayBuffer>);
-		if (this.#commits) this.#rememberUniform(binding, data);
+		this.#rememberUniform(binding, data);
 		// The mark rewrote its uniform whole: a seam fade's value goes back on top.
 		if (this.#seamsWritten && this.#binning?.seamFade?.binding === binding) {
 			this.#setFade(this.#fadeNow);
@@ -1471,16 +1396,10 @@ export class BaseGPURenderer {
 	}
 
 	/**
-	 * Write data to a vertex buffer slot (not part of bind group).
-	 * Used for per-instance data like facet indices that should use
-	 * stepMode: 'instance' instead of storage buffers.
+	 * A vertex buffer slot's write (not part of the bind group): per-instance
+	 * data like facet indices, read with stepMode 'instance' rather than from
+	 * a storage buffer.
 	 */
-	writeVertexBuffer(slot: number, data: AllowSharedBufferSource): void {
-		if (!this.#device || !data) return;
-		if (this.#stage(OP_VERTEX, slot, data)) return;
-		this.#applyVertex(slot, data);
-	}
-
 	#applyVertex(slot: number, data: AllowSharedBufferSource): void {
 		this.#beginWrite();
 		if (this.#hold) {
@@ -1490,7 +1409,7 @@ export class BaseGPURenderer {
 		this.#writeVertexNow(slot, data);
 	}
 
-	/** writeVertexBuffer's upload, whatever a hold defers. */
+	/** A vertex slot's upload, whatever a hold defers. */
 	#writeVertexNow(slot: number, data: AllowSharedBufferSource): void {
 		if (!this.#device) return;
 		// A cut's seams are its own, not data a later cut copies.
@@ -1763,24 +1682,16 @@ export class BaseGPURenderer {
 	// their bins, so siblings at one height draw as their parent): it maps,
 	// holds and cuts, with its edge bindings. `point` (a path's vertices): no
 	// row is mapped and nothing holds; the source says `moved`, the mark's
-	// store resamples the shape drawn (MarkColumns), and a write that reaches
-	// this renderer plain lands.
+	// store resamples the shape drawn (MarkColumns), and a commit that reaches
+	// this renderer not resampled lands.
 
 	/**
-	 * Make this renderer's rows follow a binned mark's rebins: `source` says
-	 * what each result is relative to the rows on the GPU, the options how
-	 * this renderer draws rows over bins. null for a mark that is not binned.
-	 * A new source (a rebuilt lifecycle) starts over: its first result has
-	 * nothing committed to map from.
+	 * Make this renderer's rows follow a binned mark's rebins (a commit's
+	 * `binning`): `source` says what each result is relative to the rows on
+	 * the GPU, the options how this renderer draws rows over bins. null for a
+	 * mark that is not binned. A new source (a rebuilt lifecycle) starts over:
+	 * its first result has nothing committed to map from.
 	 */
-	setBinning(source: RebinSource | null, options: BinningOptions): void {
-		// Staged with the writes around it, in their order: it ends a hold and
-		// drops seams, which reach the GPU. Before the device there is nothing
-		// to reach, and nothing else is staged either.
-		if (this.#device && this.#stage(OP_BINNING, 0, source, options)) return;
-		this.#applyBinning(source, options);
-	}
-
 	#applyBinning(source: RebinSource | null, options: BinningOptions): void {
 		const b = this.#binning;
 		const { geometry, edges = null, seams = null, seamFade = null } = options;
@@ -1954,7 +1865,7 @@ export class BaseGPURenderer {
 	 * A morphed write during a hold: gathered into the held rows, and kept for
 	 * the swap. False when it cannot gather (a channel the held rows lack).
 	 */
-	#gatherInto(...write: Parameters<BaseGPURenderer['writeMorphed']>): boolean {
+	#gatherInto(...write: MorphedWrite): boolean {
 		const hold = this.#hold!;
 		const morphed = this.#morphed;
 		const [bandAxis, bandIds, channels, land, scaled = NO_SCALED] = write;
@@ -2014,7 +1925,7 @@ export class BaseGPURenderer {
 			this.#applyMorphed(morph[0], morph[1], morph[2], morph[3], morph[4] ?? NO_SCALED);
 			// What the hold kept is now what the channels took: a commit of the
 			// same arrays after the swap has nothing to write.
-			if (this.#commits && !this.#hold) {
+			if (!this.#hold) {
 				this.#morphOnGpu = { bandAxis: morph[0], bandIds: morph[1], channels: morph[2] };
 			}
 		}
@@ -2055,7 +1966,7 @@ export class BaseGPURenderer {
 		this.#morphed?.whenLanding(null);
 		this.#stopFade();
 		this.#dropSeams();
-		// The applies, not the public methods: this runs inside a flush (or a
+		// The applies, not `commit`: this runs inside a flush (or a
 		// landing a flush replays), and what a hold kept must not be staged
 		// again behind the result that ended it.
 		for (const [binding, data] of hold.attributes) this.#applyAttribute(binding, data);
@@ -2130,7 +2041,7 @@ export class BaseGPURenderer {
 	 * come, as the microtask it used to be came after the code that asked.
 	 */
 	#stageFadeRest(generation: number): void {
-		if (this.#flushing) this.#push(OP_FADE_REST, generation, null, null, null, null, null);
+		if (this.#flushing) this.#push(OP_FADE_REST, generation, null);
 		else this.#stage(OP_FADE_REST, generation);
 	}
 
@@ -2172,7 +2083,7 @@ export class BaseGPURenderer {
 	/**
 	 * The seam fade's value, into the renderer's uniform at the declared
 	 * offset: 4 bytes from a held array. Skipped before the uniform exists;
-	 * rewritten after the mark writes its uniform (writeUniform).
+	 * rewritten after the mark writes its uniform (#applyUniform).
 	 */
 	#setFade(value: number, invalidate = true): void {
 		this.#fadeNow = value;
@@ -2228,13 +2139,6 @@ export class BaseGPURenderer {
 			});
 		}
 		return this.#dummyBuffer;
-	}
-
-	updateInstanceCount(count: number): void {
-		// Before the device nothing is staged (the writes return): the count
-		// alone is kept, as it was.
-		if (this.#device && this.#stage(OP_COUNT, count)) return;
-		this.#applyCount(count);
 	}
 
 	#applyCount(count: number): void {

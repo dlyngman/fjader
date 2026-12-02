@@ -1,11 +1,16 @@
 import { describe, it, expect, beforeAll } from 'vitest';
-import { BaseGPURenderer } from './BaseGPURenderer.svelte';
+import { BaseGPURenderer, type RendererCommit } from './BaseGPURenderer.svelte';
 
 /**
  * A binding can be another owner's buffer (a table's resident column) and
  * later this renderer's own again (a query result's rows): the bind group
  * follows, and letting go of what was never bound does nothing.
  */
+
+/** A commit of just these parts. */
+function parts(p: Partial<RendererCommit>): RendererCommit {
+	return { binning: null, morphed: null, columns: [], uniforms: [], ...p };
+}
 
 beforeAll(() => {
 	(globalThis as Record<string, unknown>).GPUBufferUsage ??= {
@@ -70,8 +75,14 @@ async function setup() {
 describe('an external binding', () => {
 	it("is bound in place of the renderer's own buffer, and let go of again", async () => {
 		const { renderer, frame, bound } = await setup();
-		renderer.writeAttribute(0, new Float32Array(4));
-		renderer.writeAttribute(1, new Float32Array(4));
+		renderer.commit(
+			parts({
+				columns: [
+					[0, new Float32Array(4)],
+					[1, new Float32Array(4)]
+				]
+			})
+		);
 		frame();
 		const own = bound()[0];
 
@@ -88,7 +99,7 @@ describe('an external binding', () => {
 
 	it('that was never set is not let go of: no bind group is rebuilt', async () => {
 		const { renderer, frame, groups } = await setup();
-		renderer.writeAttribute(0, new Float32Array(4));
+		renderer.commit(parts({ columns: [[0, new Float32Array(4)]] }));
 		frame();
 		const before = groups();
 		renderer.clearExternalBinding(0);
