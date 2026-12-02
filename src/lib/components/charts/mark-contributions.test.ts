@@ -243,3 +243,43 @@ describe('a lifecycle built before its chart has scales (a faceted container)', 
 		setup.destroy();
 	});
 });
+
+describe('a parallel mark with a column named x', () => {
+	it('holds that column’s scale under x, as before the scale map read through', () => {
+		const column = new LinearScaleState('x');
+		const other = new LinearScaleState('bill_depth');
+		const chartContext = {
+			chartId: 'chart-1',
+			xScaleState: null,
+			yScaleState: null,
+			facetBandScale: null,
+			config: {},
+			parallelScales: { columns: ['x', 'bill_depth'], scaleStates: [column, other] },
+			registerScaleType: () => {},
+			unregisterScaleType: () => {},
+			setParallelColumns: () => {},
+			placeExtent: () => true,
+			placeColumnExtent: () => true
+		};
+		const setup = new MarkLifecycleV2(
+			{
+				markType: 'line',
+				parallelMode: true,
+				supportedScaleTypes: { x: ['linear'], y: ['linear'] },
+				scaleRequirements: { x: null, y: null },
+				table: 'penguins',
+				transforms: [],
+				select: { x: 'x', bill_depth: 'bill_depth' }
+			} as never,
+			{} as never,
+			{ onIdentityReset: () => () => {} } as never,
+			chartContext as never,
+			'line-1',
+			{} as never
+		);
+		const held = setup.debugScales();
+		expect(held.x.id).toBe(column.id);
+		expect(held.bill_depth.id).toBe(other.id);
+		setup.destroy();
+	});
+});

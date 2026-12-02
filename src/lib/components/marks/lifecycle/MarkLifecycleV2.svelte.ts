@@ -1493,7 +1493,15 @@ export class MarkLifecycleV2 {
 			const ps = chartContext.parallelScales;
 			if (ps) {
 				for (let i = 0; i < ps.columns.length; i++) {
-					this.#scaleMap[ps.columns[i]] = ps.scaleStates[i];
+					// Defined, not assigned: a column named x or y replaces the
+					// getter above, as an assignment did before it was one (which
+					// would now throw).
+					Object.defineProperty(this.#scaleMap, ps.columns[i], {
+						value: ps.scaleStates[i],
+						enumerable: true,
+						configurable: true,
+						writable: true
+					});
 				}
 			}
 		}
