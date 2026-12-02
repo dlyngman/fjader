@@ -150,11 +150,32 @@ export class ColorScaleState {
 	 */
 	#pinned: readonly ColorDomainValue[] | null = null;
 	/**
-	 * The type the scale was given (the field's: ordinal for a text column), or
-	 * null. It wins over the scheme's, when the scale is made and when its
-	 * scheme changes: `blues` on a categorical field keeps it categorical.
+	 * The type the scale was given (the field's: ordinal for a text column,
+	 * sequential for a numeric one), or null. See #typeFor.
 	 */
 	#declaredType: ColorScaleType | null = null;
+
+	/**
+	 * A scale's type from the one it was given and its scheme, when it is made
+	 * and when its scheme changes: one rule for both. A categorical field stays
+	 * categorical whatever its scheme (`blues` on levels samples the ramp), and
+	 * a transform type (log, symlog, sqrt, pow) is kept, its render type taken
+	 * from the scheme (resolveColorScaleTypes); otherwise the scheme's own type
+	 * wins (a numeric field given `rdbu` is diverging, with its midpoint), else
+	 * the given type, else sequential.
+	 */
+	static #typeFor(declared: ColorScaleType | null, scheme: string): ColorScaleType {
+		if (
+			declared === 'ordinal' ||
+			declared === 'log' ||
+			declared === 'symlog' ||
+			declared === 'sqrt' ||
+			declared === 'pow'
+		) {
+			return declared;
+		}
+		return getSchemeType(scheme) || declared || 'sequential';
+	}
 	#nextRank = 0;
 	/**
 	 * Where this field's colours start in its palette: the ranks of the fields
@@ -276,9 +297,8 @@ export class ColorScaleState {
 		this.#registry = registry;
 		this.#gpuCoordinator = gpuCoordinator;
 
-		// Explicit type wins, fallback to inference from scheme
 		this.#declaredType = config.type ?? null;
-		this.#scaleType = config.type || getSchemeType(this.#scheme) || 'sequential';
+		this.#scaleType = ColorScaleState.#typeFor(this.#declaredType, this.#scheme);
 
 		// Resolve into render type (ramp vs palette) + transform type (normalization math)
 		const resolved = resolveColorScaleTypes(this.#scaleType, this.#scheme);
@@ -910,18 +930,16 @@ export class ColorScaleState {
 	setScheme(newScheme: string): void {
 		if (newScheme === this.#scheme) return;
 
-		const newSchemeType = getSchemeType(newScheme);
 		const wasOrdinal = this.isOrdinal;
 
 		// Re-resolve render/transform types with new scheme
 		// If the scale type is a transform type (log/symlog/etc.), keep it;
 		// otherwise infer from the new scheme.
-		// As the constructor resolves it: the declared type wins (a categorical
-		// field stays categorical whatever its scheme), else the scheme's.
+		// As the constructor resolves it (#typeFor).
 		const effectiveType =
 			this.#transformType !== 'linear'
 				? this.#scaleType
-				: this.#declaredType || newSchemeType || 'sequential';
+				: ColorScaleState.#typeFor(this.#declaredType, newScheme);
 		const resolved = resolveColorScaleTypes(effectiveType, newScheme);
 		const nowOrdinal = resolved.renderType === 'ordinal';
 

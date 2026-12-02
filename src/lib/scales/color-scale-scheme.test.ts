@@ -100,6 +100,37 @@ describe('a categorical colour scale with a ramp scheme', () => {
 		agrees();
 	});
 
+	it('a numeric field takes its scheme’s type: a diverging scheme is diverging, made or switched', () => {
+		const numeric = (scheme: string) =>
+			new ColorScaleState(
+				{ field: 'delay', type: 'sequential', scheme, domain: [-10, 0, 40] },
+				registry,
+				null
+			);
+		const switched = numeric('viridis');
+		switched.setScheme('rdbu');
+		expect(switched.scaleType).toBe('diverging');
+		expect(numeric('rdbu').scaleType).toBe('diverging');
+		// The categorical field, by contrast, stays categorical.
+		const levels = new ColorScaleState(
+			{ field: 'level', type: 'ordinal', scheme: 'tableau10', domain: LEVELS },
+			registry,
+			null
+		);
+		levels.setScheme('blues');
+		expect(levels.scaleType).toBe('ordinal');
+	});
+
+	it('a transform type is kept, its render type from the scheme', () => {
+		const s = new ColorScaleState(
+			{ field: 'n', type: 'log', scheme: 'viridis', domain: [1, 1000] },
+			registry,
+			null
+		);
+		expect(s.scaleType).toBe('log');
+		expect(s.isContinuous).toBe(true);
+	});
+
 	it('samples inside the ramp, its ends left out', () => {
 		const four = sampleSchemeColors('blues', 4)!;
 		expect(four).toHaveLength(4);
