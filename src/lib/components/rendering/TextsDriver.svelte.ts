@@ -1,31 +1,86 @@
-<script lang="ts">
-	import { landingTracker } from './path-fold';
-	import { isNegativeOrNanExpr } from '$lib/gpu/NanShaderLib';
-	import { UNIFORM_BYTES } from './uniform-sizes';
-	import { getContext, onMount, onDestroy, untrack } from 'svelte';
-	import { RendererHost } from './RendererHost.svelte';
-	import { getGPUContext } from '$lib/gpu';
-	import { ATLAS_WGSL } from '$lib/gpu/text/atlas-bindings';
-	import { DEFAULT_STROKE_COLOR } from '$lib/scales/color-utils';
-	import type { ChartContext, WebGPUCanvasContext } from '$lib/types';
-	import { activityReads, markActivityWGSL } from './activity-reads';
+import { landingTracker } from './path-fold';
+import { isNegativeOrNanExpr } from '$lib/gpu/NanShaderLib';
+import { UNIFORM_BYTES } from './uniform-sizes';
+import { RendererHost } from './RendererHost.svelte';
+import type { GPUCoordinator } from '$lib/gpu';
+import type { RendererCommit } from './BaseGPURenderer.svelte';
+import { ATLAS_WGSL } from '$lib/gpu/text/atlas-bindings';
+import { DEFAULT_STROKE_COLOR } from '$lib/scales/color-utils';
+import type { ChartContext, WebGPUCanvasContext } from '$lib/types';
+import { activityReads, markActivityWGSL } from './activity-reads';
 
+/** What a texts driver draws from: the mark's state, each read through its getter. */
+export interface TextsInputs {
+	xData: Float32Array;
+	yData: Float32Array;
+	/** Each row's atlas slot; negative draws nothing (no text, no position, atlas full). */
+	slotData: Float32Array;
+	colorValueData: Float32Array | null;
+	dataVersion: number;
+	/** The data version whose first write lands without morphing, or 0 (see Dots). */
+	landsFor?: number;
+	zIndex?: number;
+	colorMode?: number;
+	colorScaleIndex?: number;
+	groupIndex?: number;
+	constantColor?: [number, number, number, number];
+	opacity?: number;
+	textAnchor?: 'start' | 'middle' | 'end';
+	lineAnchor?: 'top' | 'middle' | 'bottom';
+	/** Offsets in CSS pixels. */
+	dx?: number;
+	dy?: number;
+	/** Degrees, clockwise, about the anchor. */
+	rotate?: number;
+	markId?: string;
+	/** The band axis when rows are one per category, so the other axis morphs (see Dots). */
+	bandAxis?: 'x' | 'y' | null;
+	/** In a facet grid, each row's facet index: a cell draws its own rows (see Dots). */
+	facetData?: Float32Array | null;
 	/**
-	 * Text on the GPU: one quad per row, over its string's rectangle in the
-	 * chart's text atlas (gpu/text/TextAtlas.svelte.ts).
-	 *
-	 * A row carries its position (x, y, through the chart's scales, exactly as
-	 * a dot's), its atlas slot and its colour value. Its size comes from the
-	 * atlas entry, in device pixels, so anchoring happens here in the vertex
-	 * stage, every frame, from wherever the scales put the row. That is what
-	 * lets a label travel with its bar through a morph or a reorder: it reads
-	 * the same resolved values the bar does.
-	 *
-	 * Unrotated quads snap to device pixels, so the atlas's whole-texel
-	 * rectangles map one texel to one pixel and the text stays as the browser
-	 * rasterized it.
+	 * In a facet grid, whether the rows carry a facet (a mark with a table).
+	 * False for a fixed annotation, which every cell draws whole. Read once.
 	 */
+	rowsHaveFacets?: boolean;
+}
 
+/** What a driver is handed in place of a component's context. */
+export interface TextsContext {
+	chartContext: ChartContext;
+	webGPUContext: WebGPUCanvasContext;
+	gpuCoordinator: GPUCoordinator;
+}
+
+export interface TextsDriver {
+	/** Its renderer's failure message, if bringing it up threw. */
+	readonly error: string | null;
+	/** As the component's destroy: the renderer is retained by mark id, or destroyed. */
+	destroy(): void;
+}
+
+/**
+ * Text on the GPU: one quad per row, over its string's rectangle in the
+ * chart's text atlas (gpu/text/TextAtlas.svelte.ts).
+ *
+ * A row carries its position (x, y, through the chart's scales, exactly as
+ * a dot's), its atlas slot and its colour value. Its size comes from the
+ * atlas entry, in device pixels, so anchoring happens here in the vertex
+ * stage, every frame, from wherever the scales put the row. That is what
+ * lets a label travel with its bar through a morph or a reorder: it reads
+ * the same resolved values the bar does.
+ *
+ * Unrotated quads snap to device pixels, so the atlas's whole-texel
+ * rectangles map one texel to one pixel and the text stays as the browser
+ * rasterized it.
+ *
+ * Make it inside an effect (its own effects are that effect's children) and
+ * untracked: whether the rows carry a facet is compiled into its shader. One
+ * commit a data version: the positions, the channel that travels on a band
+ * axis, the slots, the colours, the facet index, the constants and the
+ * count reach the GPU together, in the frame (BaseGPURenderer.commit).
+ */
+export function textsDriver(context: TextsContext, inputs: TextsInputs): TextsDriver {
+	const { chartContext, webGPUContext, gpuCoordinator } = context;
 	const textRendererDefinition = {
 		x: { concept: 'position', channels: ['x'] },
 		y: { concept: 'position', channels: ['y'] },
@@ -56,70 +111,29 @@
 	const TEXT_ANCHOR = { start: 0, middle: 1, end: 2 } as const;
 	const LINE_ANCHOR = { top: 0, middle: 1, bottom: 2 } as const;
 
-	interface Props {
-		xData: Float32Array;
-		yData: Float32Array;
-		/** Each row's atlas slot; negative draws nothing (no text, no position, atlas full). */
-		slotData: Float32Array;
-		colorValueData: Float32Array | null;
-		dataVersion: number;
-		/** The data version whose first write lands without morphing, or 0 (see Dots). */
-		landsFor?: number;
-		zIndex?: number;
-		colorMode?: number;
-		colorScaleIndex?: number;
-		groupIndex?: number;
-		constantColor?: [number, number, number, number];
-		opacity?: number;
-		textAnchor?: 'start' | 'middle' | 'end';
-		lineAnchor?: 'top' | 'middle' | 'bottom';
-		/** Offsets in CSS pixels. */
-		dx?: number;
-		dy?: number;
-		/** Degrees, clockwise, about the anchor. */
-		rotate?: number;
-		markId?: string;
-		/** The band axis when rows are one per category, so the other axis morphs (see Dots). */
-		bandAxis?: 'x' | 'y' | null;
-		/** In a facet grid, each row's facet index: a cell draws its own rows (see Dots). */
-		facetData?: Float32Array | null;
-		/**
-		 * In a facet grid, whether the rows carry a facet (a mark with a table).
-		 * False for a fixed annotation, which every cell draws whole.
-		 */
-		rowsHaveFacets?: boolean;
-	}
-
-	let {
-		xData,
-		yData,
-		slotData,
-		colorValueData,
-		dataVersion,
-		landsFor = 0,
-		zIndex = 0,
-		colorMode = 0,
-		colorScaleIndex = 0,
-		groupIndex = 0,
-		constantColor = DEFAULT_STROKE_COLOR,
-		opacity = 1,
-		textAnchor = 'middle',
-		lineAnchor = 'middle',
-		dx = 0,
-		dy = 0,
-		rotate = 0,
-		markId = '',
-		bandAxis = null,
-		facetData = null,
-		rowsHaveFacets = true
-	}: Props = $props();
-
-	const morphX = $derived(bandAxis === 'y');
-	const morphY = $derived(bandAxis === 'x');
-
-	const chartContext = getContext<ChartContext>('chart');
-	const webGPUContext = getContext<WebGPUCanvasContext>('webgpu-canvas');
-	const gpuCoordinator = getGPUContext();
+	// The inputs by the names the props had, each tracking its getter.
+	const xData = $derived(inputs.xData);
+	const yData = $derived(inputs.yData);
+	const slotData = $derived(inputs.slotData);
+	const colorValueData = $derived(inputs.colorValueData ?? null);
+	const dataVersion = $derived(inputs.dataVersion);
+	const landsFor = $derived(inputs.landsFor ?? 0);
+	const colorMode = $derived(inputs.colorMode ?? 0);
+	const colorScaleIndex = $derived(inputs.colorScaleIndex ?? 0);
+	const groupIndex = $derived(inputs.groupIndex ?? 0);
+	const constantColor = $derived(inputs.constantColor ?? DEFAULT_STROKE_COLOR);
+	const opacity = $derived(inputs.opacity ?? 1);
+	const textAnchor = $derived(inputs.textAnchor ?? 'middle');
+	const lineAnchor = $derived(inputs.lineAnchor ?? 'middle');
+	const dx = $derived(inputs.dx ?? 0);
+	const dy = $derived(inputs.dy ?? 0);
+	const rotate = $derived(inputs.rotate ?? 0);
+	const bandAxis = $derived(inputs.bandAxis ?? null);
+	const facetData = $derived(inputs.facetData ?? null);
+	// Read once: the renderer and its pipeline are made with them.
+	const markId = inputs.markId ?? '';
+	const zIndex = inputs.zIndex ?? 0;
+	const rowsHaveFacets = inputs.rowsHaveFacets ?? true;
 
 	// In a facet grid each cell draws this layer (perCell). Rows that carry a
 	// facet are filtered to their own cell (filtered): the facet index arrives
@@ -127,7 +141,7 @@
 	// and Rects take it. A fixed annotation has none, and every cell draws it
 	// whole. Read once, as the facet is.
 	const perCell = !!chartContext.fx;
-	const filtered = perCell && untrack(() => rowsHaveFacets);
+	const filtered = perCell && rowsHaveFacets;
 	const FACET_VERTEX_SLOT = 1;
 
 	const host = new RendererHost({
@@ -137,7 +151,9 @@
 		chartContext,
 		markId,
 		zIndex,
-		label: 'Texts'
+		label: 'Texts',
+		// Destroyed by this driver's destroy, not with a component.
+		detached: true
 	});
 	const renderer = $derived(host.renderer);
 	const initializationError = $derived(host.error);
@@ -286,46 +302,48 @@
 		}
 	];
 
-	// --- WRITES --- (as Dots: see its comments on landing and morphing)
+	// --- THE COMMIT --- (as Dots: see its comments on landing and morphing)
 
+	// One effect hands the renderer one data version whole. On a band axis the
+	// other axis's channel travels, as ONE write a data update; the band's own
+	// channel is a category id, never interpolated. The renderer skips what it
+	// already holds (BaseGPURenderer.commit), so this runs again whole when one
+	// input changes and uploads only that.
 	const lands = landingTracker();
-
 	const SCALED_Y = [BINDINGS.Y];
 	const SCALED_X = [BINDINGS.X];
 	$effect(() => {
-		if (!renderer?.resourcesCreated || !bandAxis) return;
-		const land = lands(dataVersion, landsFor) ? 'all' : undefined;
-		if (bandAxis === 'x') renderer.writeMorphed('x', xData, [[BINDINGS.Y, yData]], land, SCALED_Y);
-		else renderer.writeMorphed('y', yData, [[BINDINGS.X, xData]], land, SCALED_X);
-	});
-	$effect(() => {
-		if (renderer?.resourcesCreated && !morphX) renderer.writeAttribute(BINDINGS.X, xData);
-	});
-	$effect(() => {
-		if (renderer?.resourcesCreated && !morphY) renderer.writeAttribute(BINDINGS.Y, yData);
-	});
-	$effect(() => {
-		if (renderer?.resourcesCreated) renderer.writeAttribute(BINDINGS.SLOT, slotData);
-	});
-	$effect(() => {
-		if (renderer?.resourcesCreated && filtered && facetData)
-			renderer.writeVertexBuffer(FACET_VERTEX_SLOT, facetData);
-	});
-	// A facet grid's cells, as they resolve: one layer per cell.
-	$effect(() => {
-		if (!renderer?.resourcesCreated || !perCell) return;
-		const ids = chartContext.facetChartIds;
-		if (!ids?.length) return;
-		renderer.registerFacetLayers(ids, drawTexts);
-	});
-	$effect(() => {
-		if (renderer?.resourcesCreated && colorValueData)
-			renderer.writeAttribute(BINDINGS.COLOR, colorValueData);
-	});
-
-	$effect(() => {
-		if (!renderer?.resourcesCreated) return;
+		if (!renderer?.resourcesCreated || !xData || !yData || !slotData) return;
+		// Whole or not made: a colour by value whose column has not arrived would
+		// draw from a buffer never written.
 		if (colorMode === 1 && !colorValueData) return;
+
+		const columns: RendererCommit['columns'][number][] = [];
+		let morphed: RendererCommit['morphed'] = null;
+		if (bandAxis) {
+			const land = lands(dataVersion, landsFor) ? 'all' : undefined;
+			morphed =
+				bandAxis === 'x'
+					? {
+							bandAxis: 'x',
+							bandIds: xData,
+							channels: [[BINDINGS.Y, yData]],
+							land,
+							scaled: SCALED_Y
+						}
+					: {
+							bandAxis: 'y',
+							bandIds: yData,
+							channels: [[BINDINGS.X, xData]],
+							land,
+							scaled: SCALED_X
+						};
+			columns.push(bandAxis === 'x' ? [BINDINGS.X, xData] : [BINDINGS.Y, yData]);
+		} else {
+			columns.push([BINDINGS.X, xData], [BINDINGS.Y, yData]);
+		}
+		columns.push([BINDINGS.SLOT, slotData]);
+		if (colorValueData) columns.push([BINDINGS.COLOR, colorValueData]);
 
 		const buffer = new ArrayBuffer(UNIFORM_BYTES.textsMarkConstants);
 		const view = new DataView(buffer);
@@ -343,11 +361,23 @@
 		view.setUint32(UNIFORM_OFFSETS.LINE_ANCHOR, LINE_ANCHOR[lineAnchor], LE);
 		view.setFloat32(UNIFORM_OFFSETS.ROTATION, (rotate * Math.PI) / 180, LE);
 		view.setFloat32(UNIFORM_OFFSETS.OPACITY, opacity, LE);
-		renderer.writeUniform(BINDINGS.CONSTANTS, new Uint8Array(buffer));
-	});
 
+		renderer.commit({
+			binning: null,
+			morphed,
+			columns,
+			vertex: filtered && facetData ? [[FACET_VERTEX_SLOT, facetData]] : undefined,
+			uniforms: [[BINDINGS.CONSTANTS, new Uint8Array(buffer)]],
+			// A row a slot: a result with no rows still draws one (TextSlots keeps one).
+			count: slotData.length
+		});
+	});
+	// A facet grid's cells, as they resolve: one layer per cell.
 	$effect(() => {
-		if (renderer?.resourcesCreated) renderer.updateInstanceCount(slotData?.length ?? 0);
+		if (!renderer?.resourcesCreated || !perCell) return;
+		const ids = chartContext.facetChartIds;
+		if (!ids?.length) return;
+		renderer.registerFacetLayers(ids, drawTexts);
 	});
 
 	// A quad's corners in [0, 1]², two triangles.
@@ -369,35 +399,36 @@
 		passEncoder.draw(6, renderer.instanceCount);
 	}
 
-	onMount(() =>
-		host.mount({
-			init: {
-				markShaderCode: textsShaderCode,
-				vertexBufferLayout,
-				dataBindingConfig,
-				rendererDefinition: textRendererDefinition
-			},
-			async ready(r) {
-				const device = webGPUContext.getDevice()!;
-				quadGeometryBuffer = device.createBuffer({
-					size: corners.byteLength,
-					usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
-					label: 'texts-geometry'
-				});
-				device.queue.writeBuffer(quadGeometryBuffer, 0, corners);
-				// Faceted: each cell's layer, registered as the cells resolve (above).
-				if (!perCell) r.registerLayer(drawTexts);
-			}
-		})
-	);
+	void host.mount({
+		init: {
+			markShaderCode: textsShaderCode,
+			vertexBufferLayout,
+			dataBindingConfig,
+			rendererDefinition: textRendererDefinition
+		},
+		async ready(r) {
+			const device = webGPUContext.getDevice()!;
+			quadGeometryBuffer = device.createBuffer({
+				size: corners.byteLength,
+				usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+				label: 'texts-geometry'
+			});
+			device.queue.writeBuffer(quadGeometryBuffer, 0, corners);
+			// Faceted: each cell's layer, registered as the cells resolve (above).
+			if (!perCell) r.registerLayer(drawTexts);
+		}
+	});
 
 	$effect(() => {
 		if (renderer?.resourcesCreated && markId) gpuCoordinator?.releaseRetained(markId);
 	});
 
-	onDestroy(() => {
-		const r = renderer;
+	const destroy = () => {
+		// From the host, not through this function's deriveds: it runs as the
+		// effect that made the driver is torn down, after them.
+		const r = host.renderer;
 		const qgb = quadGeometryBuffer;
+		host.destroy();
 		const retained =
 			r &&
 			markId &&
@@ -410,9 +441,12 @@
 		if (retained) return;
 		qgb?.destroy();
 		r?.destroy();
-	});
-</script>
+	};
 
-{#if initializationError}
-	<div class="texts-error">{initializationError}</div>
-{/if}
+	return {
+		get error() {
+			return initializationError;
+		},
+		destroy
+	};
+}

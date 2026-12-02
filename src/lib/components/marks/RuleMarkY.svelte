@@ -2,7 +2,8 @@
 	import { ruleHasExtent } from '$lib/components/rendering/activity-reads';
 	import { getContext, onDestroy, untrack } from 'svelte';
 	import { MarkLifecycleV2 } from './lifecycle/MarkLifecycleV2.svelte';
-	import { RuleY, GridLine } from '../rendering';
+	import { GridLine } from '../rendering';
+	import { rulesDriver, type RulesDriver, type RulesInputs } from '../rendering/RulesDriver.svelte';
 	import { getGPUContext } from '$lib/gpu';
 	import { SCALE_PRIORITIES } from '$lib/scales/ScalePriorities';
 	import { parseColorToRGBA, DEFAULT_STROKE_COLOR } from '$lib/scales/color-utils';
@@ -17,7 +18,13 @@
 		resolveTip
 	} from './utils';
 	import { buildReactiveConfig } from './utils/reactive-config';
-	import type { FieldRef, BaseMarkProps, ColorProp, ChartContext } from '$lib/types';
+	import type {
+		FieldRef,
+		BaseMarkProps,
+		ColorProp,
+		ChartContext,
+		WebGPUCanvasContext
+	} from '$lib/types';
 	import type { ScaleRegistry } from '$lib/scales/ScaleRegistry.svelte';
 	import type { QueryEngine } from '$lib/query-engine/QueryEngine';
 	import type { FilterGroupRegistry } from '$lib/query-engine/FilterGroupRegistry.svelte';
@@ -294,6 +301,73 @@
 		return () => tm.unregisterMark(markId);
 	});
 
+	// --- The renderer: a driver, made once the mark has what it draws ---
+
+	const webGPUContext = getContext<WebGPUCanvasContext>('webgpu-canvas');
+
+	/** What the driver draws from: getters, so its effects track the mark's state. */
+	const rulesInputs: RulesInputs = {
+		markId,
+		get position() {
+			return yData;
+		},
+		get extent0() {
+			return x0Data;
+		},
+		get extent1() {
+			return x1Data;
+		},
+		get colorValueData() {
+			return markColor.data;
+		},
+		get alphaData() {
+			return opacityData;
+		},
+		get colorMode() {
+			return markColor.colorMode;
+		},
+		get colorScaleIndex() {
+			return markColor.colorScaleIndex;
+		},
+		get groupIndex() {
+			return setup?.groupIndex ?? 0;
+		},
+		get constantColor() {
+			return markColor.constantColor;
+		},
+		get strokeWidth() {
+			return strokeWidth;
+		},
+		get facetData() {
+			return setup?.facetData;
+		}
+	};
+
+	/**
+	 * Whether there is something to draw. A boolean of its own, so the effect
+	 * below depends on THAT and not on the arrays: a new result is a new array,
+	 * and must reach the driver's effects without remaking the driver.
+	 */
+	const canDraw = $derived(
+		!!(!(isConstant && constantPositions) && setup?.gpuReady && markColor.ready && yData)
+	);
+
+	let rules = $state.raw<RulesDriver | null>(null);
+	// Only `canDraw` is read here; the driver is made untracked, and its own
+	// effects (this one's children) track what they read. Before onDestroy: the
+	// driver retains its renderer by mark id, which onDestroy then releases.
+	$effect(() => {
+		if (!canDraw) return;
+		const driver = untrack(() =>
+			rulesDriver({ chartContext, webGPUContext, gpuCoordinator }, rulesInputs, 'y')
+		);
+		rules = driver;
+		return () => {
+			driver.destroy();
+			if (rules === driver) rules = null;
+		};
+	});
+
 	onDestroy(() => {
 		setup?.destroy();
 		// The chart takes back what the mark contributed (extents, requirements).
@@ -305,21 +379,6 @@
 {#if isConstant && constantPositions}
 	<!-- Constant-only path: render via GridLine -->
 	<GridLine axis="y" positions={constantPositions} color={constantColor} lineWidth={strokeWidth} />
-{:else if setup?.gpuReady && markColor.ready && yData}
-	<!-- Data-driven path: render via RuleY mark renderer -->
-	<RuleY
-		{markId}
-		{yData}
-		{x0Data}
-		{x1Data}
-		colorValueData={markColor.data}
-		alphaData={opacityData}
-		colorMode={markColor.colorMode}
-		colorScaleIndex={markColor.colorScaleIndex}
-		groupIndex={setup?.groupIndex ?? 0}
-		constantColor={markColor.constantColor}
-		{strokeWidth}
-		facetData={setup?.facetData}
-		dataVersion={setup?.dataVersion || 0}
-	/>
+{:else if rules?.error}
+	<div class="rule-error">{rules.error}</div>
 {/if}

@@ -1,4 +1,2 @@
 export { default as GridLine } from './GridLine.svelte';
-export { default as RuleX } from './RuleX.svelte';
-export { default as RuleY } from './RuleY.svelte';
 export { default as ParallelLines } from './ParallelLines.svelte';
