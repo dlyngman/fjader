@@ -15,7 +15,6 @@
 		BarMarkY
 	} from '$lib/components';
 	import { stack, normalize } from '$lib/transforms';
-	import Rects from '$lib/components/rendering/Rects.svelte';
 
 	// Color mode options
 	const colorModes = [

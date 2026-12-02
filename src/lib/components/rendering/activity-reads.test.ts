@@ -175,7 +175,10 @@ describe('an Other row reads no activity on its own field', () => {
 	it('Rects draws an Other row in two parts, mixed in the fragment after an unconditional fwidth', async () => {
 		const { readFileSync } = await import('node:fs');
 		const { fileURLToPath } = await import('node:url');
-		const source = readFileSync(fileURLToPath(new URL('./Rects.svelte', import.meta.url)), 'utf8');
+		const source = readFileSync(
+			fileURLToPath(new URL('./RectsDriver.svelte.ts', import.meta.url)),
+			'utf8'
+		);
 		// The appearance kernel computes both parts into the record.
 		expect(source).toContain('var<storage, read> splitValues');
 		// Below the split: as any bar. Above it: the other fields' activity and

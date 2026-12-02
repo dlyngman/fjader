@@ -1,22 +1,117 @@
-<script lang="ts">
-	import { isNegativeOrNanExpr } from '$lib/gpu/NanShaderLib';
-	import { UNIFORM_BYTES } from './uniform-sizes';
-	import { getContext, onMount, onDestroy, untrack } from 'svelte';
-	import type { LabelRendererHolder } from '../labels/LabelRendererHolder.svelte';
-	import { RendererHost } from './RendererHost.svelte';
-	import { getGPUContext } from '$lib/gpu';
-	import { DEFAULT_FILL_COLOR } from '$lib/scales/color-utils';
-	import type { ChartContext, WebGPUCanvasContext } from '$lib/types';
-	import type { SplitProp } from '../marks/lifecycle/other-rows.svelte';
-	import type { RebinSource } from '$lib/gpu/bin-remap';
-	import { activityReads, markActivityWGSL, otherRowActivityWGSL } from './activity-reads';
-	import {
-		BOX_RECORD_STRIDE,
-		BOX_RECORD_WGSL,
-		PLACEMENT_WORKGROUP,
-		type PlacementConfig
-	} from '$lib/gpu/placement';
+import { isNegativeOrNanExpr } from '$lib/gpu/NanShaderLib';
+import { UNIFORM_BYTES } from './uniform-sizes';
+import { untrack } from 'svelte';
+import type { LabelRendererHolder } from '../labels/LabelRendererHolder.svelte';
+import { RendererHost } from './RendererHost.svelte';
+import type { GPUCoordinator } from '$lib/gpu';
+import type { RendererCommit } from './BaseGPURenderer.svelte';
+import { landingTracker } from './path-fold';
+import { DEFAULT_FILL_COLOR } from '$lib/scales/color-utils';
+import type { ChartContext, WebGPUCanvasContext } from '$lib/types';
+import type { SplitProp } from '../marks/lifecycle/other-rows.svelte';
+import type { RebinSource } from '$lib/gpu/bin-remap';
+import { activityReads, markActivityWGSL, otherRowActivityWGSL } from './activity-reads';
+import {
+	BOX_RECORD_STRIDE,
+	BOX_RECORD_WGSL,
+	PLACEMENT_WORKGROUP,
+	type PlacementConfig
+} from '$lib/gpu/placement';
 
+/** What a rects driver draws from: the mark's state, each read through its getter. */
+export interface RectsInputs {
+	x0Data: Float32Array;
+	x1Data: Float32Array;
+	y0Data: Float32Array;
+	y1Data: Float32Array;
+	colorValueData: Float32Array | null;
+	alphaData: Float32Array | null;
+	/**
+	 * A bar's selected share per row (see BINDINGS.SHARE), or null for none: a
+	 * bar mark with a topN Other bucket passes its lifecycle's `otherRows.split`.
+	 * The fragment draws the bar above the share dimmed.
+	 */
+	share?: SplitProp | null;
+	facetData?: Float32Array | null;
+	dataVersion: number;
+	/**
+	 * The data version whose first write lands without morphing, or 0: a
+	 * catch-up result (MarkLifecycleV2.landsFor). Later writes of that version
+	 * animate as usual.
+	 */
+	landsFor?: number;
+	/**
+	 * A binned mark's rebins (MarkLifecycleV2.rebinSource): the renderer
+	 * asks it once per data version written, so a rebin's bars start where
+	 * the old bars they cover were drawn. Bars span their bins: `interval`.
+	 */
+	rebinSource?: RebinSource | null;
+	zIndex?: number;
+	colorMode?: number;
+	colorScaleIndex?: number;
+	/** The page-wide index of this mark's filter group: which run of a field's activity block it reads. */
+	groupIndex?: number;
+	constantColor?: [number, number, number, number];
+	inset?: number;
+	dx?: number;
+	dy?: number;
+	markId?: string;
+	/**
+	 * The band axis, when this mark's rows are one per category in category
+	 * order and may therefore morph; or a histogram's binned axis, one row per
+	 * bin in bin order. null to morph nothing.
+	 *
+	 * The OTHER axis's channels morph. The band's never do: they carry a
+	 * category id that the shader resolves through the slot table, and
+	 * interpolating an identity produces a fraction that resolves to some
+	 * other category. Position already animates, through the slot table. A
+	 * bin's edges do not change under a filter; a rebin changes the rows,
+	 * which follow it through the renderer's binning (`rebinSource`).
+	 */
+	bandAxis?: 'x' | 'y' | null;
+	/**
+	 * The axis this mark bins, when it does (a histogram), as known when it
+	 * mounts: read once, it picks the pipeline. A binned mark's pipeline
+	 * reads per-rect seams, so the pieces of a bar a merge cuts draw flush
+	 * at the cut (BinCut.seams). Every other mark's pipeline is unchanged.
+	 */
+	binnedAxis?: 'x' | 'y' | null;
+	/**
+	 * The axis this mark grows along when its chart enters: its measure axis,
+	 * for bars and histograms anchored at 0. null fades it in instead, for
+	 * rects with bounds of their own (a Gantt bar has no 0 to grow from).
+	 */
+	grow?: 'x' | 'y' | null;
+	/** The mark's label host, which this renderer fills in while ready. Read once. */
+	labelHost?: LabelRendererHolder | null;
+}
+
+/** What a driver is handed in place of a component's context. */
+export interface RectsContext {
+	chartContext: ChartContext;
+	webGPUContext: WebGPUCanvasContext;
+	gpuCoordinator: GPUCoordinator;
+}
+
+export interface RectsDriver {
+	/** Its renderer's failure message, if bringing it up threw. */
+	readonly error: string | null;
+	/** As the component's destroy: the renderer is retained by mark id, or destroyed. */
+	destroy(): void;
+}
+
+/**
+ * Make a rects driver. Inside an effect (its own effects are that effect's
+ * children) and untracked: whether the chart is faceted, and the axis it
+ * bins, are compiled into its shader.
+ *
+ * One commit a data version: the columns, the channels that travel on a band
+ * axis, the Other share, the labels' columns (its label host's), the facet
+ * index, the uniform, the count and the binning reach the GPU together, in
+ * the frame (BaseGPURenderer.commit). A hold, a cut and a swap carry the
+ * labels with the bars by construction.
+ */
+export function rectsDriver(context: RectsContext, inputs: RectsInputs): RectsDriver {
 	const rectRendererDefinition = {
 		x: { concept: 'extent', channels: ['x0', 'x1'] },
 		y: { concept: 'extent', channels: ['y0', 'y1'] },
@@ -72,114 +167,43 @@
 		SEAM_FADE: 52
 	};
 
-	interface Props {
-		x0Data: Float32Array;
-		x1Data: Float32Array;
-		y0Data: Float32Array;
-		y1Data: Float32Array;
-		colorValueData: Float32Array | null;
-		alphaData: Float32Array | null;
-		/**
-		 * A bar's selected share per row (see BINDINGS.SHARE), or null for none: a
-		 * bar mark with a topN Other bucket passes its lifecycle's `otherRows.split`.
-		 * The fragment draws the bar above the share dimmed.
-		 */
-		share?: SplitProp | null;
-		facetData?: Float32Array | null;
-		dataVersion: number;
-		/**
-		 * The data version whose first write lands without morphing, or 0: a
-		 * catch-up result (MarkLifecycleV2.landsFor). Later writes of that version
-		 * animate as usual.
-		 */
-		landsFor?: number;
-		/**
-		 * A binned mark's rebins (MarkLifecycleV2.rebinSource): the renderer
-		 * asks it once per data version written, so a rebin's bars start where
-		 * the old bars they cover were drawn. Bars span their bins: `interval`.
-		 */
-		rebinSource?: RebinSource | null;
-		zIndex?: number;
-		colorMode?: number;
-		colorScaleIndex?: number;
-		/** The page-wide index of this mark's filter group: which run of a field's activity block it reads. */
-		groupIndex?: number;
-		constantColor?: [number, number, number, number];
-		inset?: number;
-		dx?: number;
-		dy?: number;
-		markId?: string;
-		/**
-		 * The band axis, when this mark's rows are one per category in category
-		 * order and may therefore morph; or a histogram's binned axis, one row per
-		 * bin in bin order. null to morph nothing.
-		 *
-		 * The OTHER axis's channels morph. The band's never do: they carry a
-		 * category id that the shader resolves through the slot table, and
-		 * interpolating an identity produces a fraction that resolves to some
-		 * other category. Position already animates, through the slot table. A
-		 * bin's edges do not change under a filter; a rebin changes the rows,
-		 * which follow it through the renderer's binning (`rebinSource`).
-		 */
-		bandAxis?: 'x' | 'y' | null;
-		/**
-		 * The axis this mark bins, when it does (a histogram), as known when it
-		 * mounts: read once, it picks the pipeline. A binned mark's pipeline
-		 * reads per-rect seams, so the pieces of a bar a merge cuts draw flush
-		 * at the cut (BinCut.seams). Every other mark's pipeline is unchanged.
-		 */
-		binnedAxis?: 'x' | 'y' | null;
-		/**
-		 * The axis this mark grows along when its chart enters: its measure axis,
-		 * for bars and histograms anchored at 0. null fades it in instead, for
-		 * rects with bounds of their own (a Gantt bar has no 0 to grow from).
-		 */
-		grow?: 'x' | 'y' | null;
-		/** The mark's label host, which this renderer fills in while ready. */
-		labelHost?: LabelRendererHolder | null;
-	}
-
-	let {
-		x0Data,
-		x1Data,
-		y0Data,
-		y1Data,
-		colorValueData,
-		alphaData,
-		share = null,
-		facetData = null,
-		dataVersion,
-		landsFor = 0,
-		rebinSource = null,
-		zIndex = 0,
-		colorMode = 0,
-		colorScaleIndex = 0,
-		groupIndex = 0,
-		constantColor = DEFAULT_FILL_COLOR,
-		inset = 0,
-		dx = 0,
-		dy = 0,
-		markId = '',
-		bandAxis = null,
-		binnedAxis = null,
-		grow = null,
-		labelHost = null
-	}: Props = $props();
+	const { chartContext, webGPUContext, gpuCoordinator } = context;
+	// The inputs by the names the props had, each tracking its getter.
+	const x0Data = $derived(inputs.x0Data);
+	const x1Data = $derived(inputs.x1Data);
+	const y0Data = $derived(inputs.y0Data);
+	const y1Data = $derived(inputs.y1Data);
+	const colorValueData = $derived(inputs.colorValueData ?? null);
+	const alphaData = $derived(inputs.alphaData ?? null);
+	const share = $derived(inputs.share ?? null);
+	const facetData = $derived(inputs.facetData ?? null);
+	const dataVersion = $derived(inputs.dataVersion);
+	const landsFor = $derived(inputs.landsFor ?? 0);
+	const rebinSource = $derived(inputs.rebinSource ?? null);
+	const colorMode = $derived(inputs.colorMode ?? 0);
+	const colorScaleIndex = $derived(inputs.colorScaleIndex ?? 0);
+	const groupIndex = $derived(inputs.groupIndex ?? 0);
+	const constantColor = $derived(inputs.constantColor ?? DEFAULT_FILL_COLOR);
+	const inset = $derived(inputs.inset ?? 0);
+	const dx = $derived(inputs.dx ?? 0);
+	const dy = $derived(inputs.dy ?? 0);
+	const bandAxis = $derived(inputs.bandAxis ?? null);
+	const grow = $derived(inputs.grow ?? null);
+	// Read once: the renderer, its pipeline and its label host are made with them.
+	const markId = inputs.markId ?? '';
+	const zIndex = inputs.zIndex ?? 0;
+	const binnedAxis = inputs.binnedAxis ?? null;
+	const labelHost = inputs.labelHost ?? null;
 
 	const splitData = $derived(share?.data ?? null);
 	const splitSlides = $derived(share?.slides ?? true);
 	// Bars grouped on y run along x, so their split does too.
 	const splitAlongX = $derived(share?.axis === 'y');
 	const otherColorOnBand = $derived(share?.colorOnBand ?? false);
-	const morphX = $derived(bandAxis === 'y');
-	const morphY = $derived(bandAxis === 'x');
 
-	const chartContext = getContext<ChartContext>('chart');
-	const webGPUContext = getContext<WebGPUCanvasContext>('webgpu-canvas');
-	const gpuCoordinator = getGPUContext();
 	const faceted = !!chartContext.fx;
 	// The binned axis picks the pipeline, so it is read once, as the facet is.
-	const seamAxis = untrack(() => binnedAxis);
+	const seamAxis = binnedAxis;
 	const SEAM_VERTEX_SLOT = faceted ? 2 : 1;
 	const effectiveMarkType = `rects${faceted ? '-faceted' : ''}${seamAxis ? `-seams-${seamAxis}` : ''}`;
 
@@ -201,7 +225,9 @@
 		chartContext,
 		markId,
 		zIndex,
-		label: 'Rects'
+		label: 'Rects',
+		// Destroyed by this driver's destroy, not with a component.
+		detached: true
 	});
 	const renderer = $derived(host.renderer);
 	const initializationError = $derived(host.error);
@@ -533,156 +559,149 @@
 		}
 	];
 
-	// --- DATA WRITING EFFECTS (Independent & Fine-Grained) ---
+	// --- THE COMMIT ---
 
-	// Before the data effects, so a version's first write already asks it.
+	// One effect hands the renderer one data version whole: the bars' columns,
+	// the channels that travel, the Other share, the labels' columns, the facet
+	// index, the constants, the count and the binning. They reach the GPU
+	// together, in the frame. The renderer skips what it already holds
+	// (BaseGPURenderer.commit), so this runs again whole when one input changes
+	// and uploads only that. A label painted a frame after its data commits the
+	// same version again: during a hold that is not gathered again (a commit of
+	// the morph a hold already has), and its columns wait for the swap.
+	//
+	// On a band axis the measure axis's two edges travel, as ONE write a data
+	// update, so one update starts one transition. The band's ids go with them:
+	// they are how a row set that is not the one being animated gets noticed and
+	// snapped. The band axis's own channels never travel: a horizontal bar puts
+	// literally the same array (the category id) in y0 and y1, and blending two
+	// ids gives a fraction the slot table resolves to a DIFFERENT category. The
+	// Other share travels with the bar's length, on the same clock, so the split
+	// and the bar land together; a share that changes alone (a click) starts a
+	// transition of its own on that clock.
+	//
+	// The edges travelling are measured on the value axis: a folding snap of that
+	// scale holds them on their pixels (MorphedChannels). Not the Other share.
+	const SCALED_Y = [BINDINGS.Y0, BINDINGS.Y1];
+	const SCALED_X = [BINDINGS.X0, BINDINGS.X1];
+	const lands = landingTracker();
+	/**
+	 * Zeros for the Other share, once there were shares and are none now: one
+	 * column of them also drops a travelling share channel (left alone, the
+	 * shader would keep reading the last shares). Kept while the row count
+	 * stays, so a commit after it is skipped as the array the GPU holds.
+	 */
+	let shareZeros: Float32Array | null = null;
+	let shareWritten = false;
 	$effect(() => {
 		if (!renderer?.resourcesCreated) return;
-		// The bin edges are the band axis's static pair: a cut writes the pieces' own.
+		// Whole or not made: the mark makes the driver once it has rows, but they
+		// can go while it is torn down. A colour by value whose column has not
+		// arrived would draw from a buffer never written.
+		if (!x0Data || !x1Data || !y0Data || !y1Data) return;
+		if (colorMode === 1 && !colorValueData) return;
+
+		const columns: RendererCommit['columns'][number][] = [];
+		let morphed: RendererCommit['morphed'] = null;
+		if (bandAxis) {
+			const split = splitData ? ([[BINDINGS.SHARE, splitData]] as const) : [];
+			const land = lands(dataVersion, landsFor)
+				? 'all'
+				: splitData && !splitSlides
+					? [BINDINGS.SHARE]
+					: undefined;
+			morphed =
+				bandAxis === 'x'
+					? {
+							bandAxis: 'x',
+							bandIds: x0Data,
+							channels: [[BINDINGS.Y0, y0Data], [BINDINGS.Y1, y1Data], ...split],
+							land,
+							scaled: SCALED_Y
+						}
+					: {
+							bandAxis: 'y',
+							bandIds: y0Data,
+							channels: [[BINDINGS.X0, x0Data], [BINDINGS.X1, x1Data], ...split],
+							land,
+							scaled: SCALED_X
+						};
+			// The band's own channels: a category id, never interpolated.
+			if (bandAxis === 'x') columns.push([BINDINGS.X0, x0Data], [BINDINGS.X1, x1Data]);
+			else columns.push([BINDINGS.Y0, y0Data], [BINDINGS.Y1, y1Data]);
+		} else {
+			columns.push(
+				[BINDINGS.X0, x0Data],
+				[BINDINGS.X1, x1Data],
+				[BINDINGS.Y0, y0Data],
+				[BINDINGS.Y1, y1Data]
+			);
+		}
+		// Without a band axis the share is a column as it is. A mark that had
+		// shares and has none now writes zeros; one that never had any writes
+		// nothing and reads the zero-filled stand-in.
+		if (splitData) {
+			if (!bandAxis) columns.push([BINDINGS.SHARE, splitData]);
+			shareWritten = true;
+		} else if (shareWritten) {
+			const rows = Math.max(1, x0Data.length);
+			if (shareZeros?.length !== rows) shareZeros = new Float32Array(rows);
+			columns.push([BINDINGS.SHARE, shareZeros]);
+		}
+		if (colorValueData) columns.push([BINDINGS.COLOR, colorValueData]);
+		if (alphaData) columns.push([BINDINGS.ALPHA, alphaData]);
+		// The labels' columns (slots, whole flags), set by each label on the
+		// mark's label host: committed with the bars, held and cut with them.
+		const labelColumns = labelHost?.columns;
+		if (labelColumns) for (const column of labelColumns) columns.push(column);
+
+		const buffer = new ArrayBuffer(UNIFORM_BYTES.rectsMarkConstants);
+		const view = new DataView(buffer);
+		const LE = true;
+		view.setUint32(UNIFORM_OFFSETS.COLOR_MODE, colorMode, LE);
+		view.setUint32(UNIFORM_OFFSETS.COLOR_SCALE_INDEX, colorScaleIndex, LE);
+		view.setUint32(UNIFORM_OFFSETS.GROUP_INDEX, groupIndex, LE);
+		view.setFloat32(UNIFORM_OFFSETS.INSET, inset, LE);
+		view.setFloat32(UNIFORM_OFFSETS.CONSTANT_COLOR + 0, constantColor[0], LE);
+		view.setFloat32(UNIFORM_OFFSETS.CONSTANT_COLOR + 4, constantColor[1], LE);
+		view.setFloat32(UNIFORM_OFFSETS.CONSTANT_COLOR + 8, constantColor[2], LE);
+		view.setFloat32(UNIFORM_OFFSETS.CONSTANT_COLOR + 12, constantColor[3], LE);
+		view.setFloat32(UNIFORM_OFFSETS.DX, dx, LE);
+		view.setFloat32(UNIFORM_OFFSETS.DY, dy, LE);
+		view.setUint32(UNIFORM_OFFSETS.OTHER_COLOR_ON_BAND, otherColorOnBand ? 1 : 0, LE);
+		view.setUint32(UNIFORM_OFFSETS.SPLIT_ALONG_X, splitAlongX ? 1 : 0, LE);
+		view.setUint32(UNIFORM_OFFSETS.ENTRANCE_AXIS, grow === 'x' ? 1 : grow === 'y' ? 2 : 0, LE);
+		// Full gaps on sibling seams; a running fade writes its own value on top.
+		view.setFloat32(UNIFORM_OFFSETS.SEAM_FADE, 1, LE);
+
+		// The bin edges are the band axis's static pair: a cut writes the pieces'
+		// own. Seams only where the pipeline reads them, on the axis it was built for.
 		const edges =
 			bandAxis === 'x'
 				? ([BINDINGS.X0, BINDINGS.X1] as const)
 				: bandAxis === 'y'
 					? ([BINDINGS.Y0, BINDINGS.Y1] as const)
 					: null;
-		// Seams only where the pipeline reads them, on the axis it was built for.
 		const seams = seamAxis && seamAxis === bandAxis ? SEAM_VERTEX_SLOT : null;
-		renderer.setBinning(rebinSource, {
-			geometry: 'interval',
-			edges,
-			seams,
-			seamFade:
-				seams === null ? null : { binding: BINDINGS.CONSTANTS, offset: UNIFORM_OFFSETS.SEAM_FADE }
+		renderer.commit({
+			binning: {
+				source: rebinSource,
+				options: {
+					geometry: 'interval',
+					edges,
+					seams,
+					seamFade:
+						seams === null
+							? null
+							: { binding: BINDINGS.CONSTANTS, offset: UNIFORM_OFFSETS.SEAM_FADE }
+				}
+			},
+			morphed,
+			columns,
+			vertex: facetData ? [[FACET_VERTEX_SLOT, facetData]] : undefined,
+			uniforms: [[BINDINGS.CONSTANTS, new Uint8Array(buffer)]],
+			count: x0Data?.length ?? 0
 		});
-	});
-
-	// Whether this write lands: the first of the catch-up's data version
-	// (landsFor). Plain, not $state: only the write effect reads and sets it.
-	// Assumes a catch-up result is ONE morph write: should it ever take two
-	// (values, then band ids after the instant layout), the second springs.
-	// A morph SPRING right after a morph snap on a return points here.
-	let lastMorphedVersion = -1;
-	// The morphed edges measured on the value axis: a folding snap of that
-	// scale holds them on their pixels (MorphedChannels). Not the Other share.
-	const SCALED_Y = [BINDINGS.Y0, BINDINGS.Y1];
-	const SCALED_X = [BINDINGS.X0, BINDINGS.X1];
-	/** Whether this is the first morphed write of the current data version. */
-	function firstOfVersion(): boolean {
-		const first = dataVersion !== lastMorphedVersion;
-		lastMorphedVersion = dataVersion;
-		return first;
-	}
-
-	// The measure axis's two edges morph, as ONE write per data update, so one
-	// update starts one transition. The band's ids go with them: they are how a
-	// row set that is not the one being animated gets noticed and snapped.
-	//
-	// The band axis's own channels never morph. A horizontal bar puts literally
-	// the same array — the category id — in y0 and y1, and blending two ids gives
-	// a fraction that the slot table resolves to a DIFFERENT category.
-	$effect(() => {
-		if (!renderer?.resourcesCreated || !bandAxis) return;
-		// The Other share travels with the bar's length, on the same clock, so the
-		// split and the bar land together. A share that changes alone (a click)
-		// starts a transition of its own on that clock.
-		const split = splitData ? ([[BINDINGS.SHARE, splitData]] as const) : [];
-		const first = firstOfVersion();
-		const lands = first && landsFor !== 0 && landsFor === dataVersion;
-		const land = lands ? 'all' : splitData && !splitSlides ? [BINDINGS.SHARE] : undefined;
-		if (bandAxis === 'x') {
-			renderer.writeMorphed(
-				'x',
-				x0Data,
-				[[BINDINGS.Y0, y0Data], [BINDINGS.Y1, y1Data], ...split],
-				land,
-				SCALED_Y
-			);
-		} else {
-			renderer.writeMorphed(
-				'y',
-				y0Data,
-				[[BINDINGS.X0, x0Data], [BINDINGS.X1, x1Data], ...split],
-				land,
-				SCALED_X
-			);
-		}
-	});
-	// Without a band axis the share is written as is. A mark that had shares and
-	// has none now writes one array of zeros, which also drops a morphed channel:
-	// left alone, the shader would keep reading the last shares. A mark that
-	// never had any writes nothing and reads the zero-filled stand-in.
-	let splitWritten = false;
-	$effect(() => {
-		if (!renderer?.resourcesCreated) return;
-		if (splitData) {
-			if (!bandAxis) renderer.writeAttribute(BINDINGS.SHARE, splitData);
-			splitWritten = true;
-		} else if (splitWritten) {
-			renderer.writeAttribute(BINDINGS.SHARE, new Float32Array(Math.max(1, x0Data.length)));
-			splitWritten = false;
-		}
-	});
-	$effect(() => {
-		if (renderer?.resourcesCreated && !morphX) renderer.writeAttribute(BINDINGS.X0, x0Data);
-	});
-	$effect(() => {
-		if (renderer?.resourcesCreated && !morphX) renderer.writeAttribute(BINDINGS.X1, x1Data);
-	});
-	$effect(() => {
-		if (renderer?.resourcesCreated && !morphY) renderer.writeAttribute(BINDINGS.Y0, y0Data);
-	});
-	$effect(() => {
-		if (renderer?.resourcesCreated && !morphY) renderer.writeAttribute(BINDINGS.Y1, y1Data);
-	});
-	$effect(() => {
-		if (renderer?.resourcesCreated && colorValueData)
-			renderer.writeAttribute(BINDINGS.COLOR, colorValueData);
-	});
-	$effect(() => {
-		if (renderer?.resourcesCreated) renderer.writeAttribute(BINDINGS.ALPHA, alphaData);
-	});
-	$effect(() => {
-		if (renderer?.resourcesCreated && facetData)
-			renderer.writeVertexBuffer(FACET_VERTEX_SLOT, facetData);
-	});
-
-	// Uniforms
-	$effect(() => {
-		if (renderer?.resourcesCreated) {
-			// Guard: skip uniform write when colorMode=1 but color data hasn't
-			// arrived yet. colorValueData is tracked reactively so the effect
-			// re-fires once data loads.
-			if (colorMode === 1 && !colorValueData) return;
-
-			const buffer = new ArrayBuffer(UNIFORM_BYTES.rectsMarkConstants);
-			const view = new DataView(buffer);
-			const LE = true;
-
-			view.setUint32(UNIFORM_OFFSETS.COLOR_MODE, colorMode, LE);
-			view.setUint32(UNIFORM_OFFSETS.COLOR_SCALE_INDEX, colorScaleIndex, LE);
-			view.setUint32(UNIFORM_OFFSETS.GROUP_INDEX, groupIndex, LE);
-			view.setFloat32(UNIFORM_OFFSETS.INSET, inset, LE);
-			view.setFloat32(UNIFORM_OFFSETS.CONSTANT_COLOR + 0, constantColor[0], LE);
-			view.setFloat32(UNIFORM_OFFSETS.CONSTANT_COLOR + 4, constantColor[1], LE);
-			view.setFloat32(UNIFORM_OFFSETS.CONSTANT_COLOR + 8, constantColor[2], LE);
-			view.setFloat32(UNIFORM_OFFSETS.CONSTANT_COLOR + 12, constantColor[3], LE);
-			view.setFloat32(UNIFORM_OFFSETS.DX, dx, LE);
-			view.setFloat32(UNIFORM_OFFSETS.DY, dy, LE);
-			view.setUint32(UNIFORM_OFFSETS.OTHER_COLOR_ON_BAND, otherColorOnBand ? 1 : 0, LE);
-			view.setUint32(UNIFORM_OFFSETS.SPLIT_ALONG_X, splitAlongX ? 1 : 0, LE);
-			view.setUint32(UNIFORM_OFFSETS.ENTRANCE_AXIS, grow === 'x' ? 1 : grow === 'y' ? 2 : 0, LE);
-			// Full gaps on sibling seams; a running fade writes its own value on top.
-			view.setFloat32(UNIFORM_OFFSETS.SEAM_FADE, 1, LE);
-
-			renderer.writeUniform(BINDINGS.CONSTANTS, new Uint8Array(buffer));
-		}
-	});
-
-	// Instance Count
-	$effect(() => {
-		if (renderer?.resourcesCreated) {
-			renderer.updateInstanceCount(x0Data?.length ?? 0);
-		}
 	});
 
 	// Facet layer registration (reactive — fires when FacetCells resolve)
@@ -723,24 +742,22 @@
 		passEncoder.draw(rectVertexCount, renderer.instanceCount);
 	}
 
-	onMount(() =>
-		host.mount({
-			init: {
-				markShaderCode: rectsShaderCode,
-				vertexBufferLayout,
-				dataBindingConfig,
-				rendererDefinition: rectRendererDefinition,
-				placement
-			},
-			async ready(r) {
-				await initializeRectGeometry();
+	void host.mount({
+		init: {
+			markShaderCode: rectsShaderCode,
+			vertexBufferLayout,
+			dataBindingConfig,
+			rendererDefinition: rectRendererDefinition,
+			placement
+		},
+		async ready(r) {
+			await initializeRectGeometry();
 
-				// Non-faceted: register with the single chart canvas.
-				// Faceted: registration handled by the reactive $effect above.
-				if (!faceted) r.registerLayer(drawRects);
-			}
-		})
-	);
+			// Non-faceted: register with the single chart canvas.
+			// Faceted: registration handled by the reactive $effect above.
+			if (!faceted) r.registerLayer(drawRects);
+		}
+	});
 
 	// Release retained renderer from a previous instance once this one has data
 	$effect(() => {
@@ -749,9 +766,12 @@
 		}
 	});
 
-	onDestroy(() => {
-		const r = renderer;
+	const destroy = () => {
+		// From the host, not through this function's deriveds: it runs as the
+		// effect that made the driver is torn down, after them.
+		const r = host.renderer;
 		const rgb = rectGeometryBuffer;
+		host.destroy();
 		const retained =
 			r &&
 			markId &&
@@ -764,9 +784,12 @@
 		if (retained) return;
 		if (rgb) rgb.destroy();
 		if (r) r.destroy();
-	});
-</script>
+	};
 
-{#if initializationError}
-	<div class="rects-error">{initializationError}</div>
-{/if}
+	return {
+		get error() {
+			return initializationError;
+		},
+		destroy
+	};
+}
