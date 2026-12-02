@@ -549,6 +549,10 @@ export function bakePalette(
 		} else {
 			colors = looked;
 		}
+	} else if (schemeOrColors.length === 0) {
+		// No colours (an unknown scheme a scale resolved to none): as an unknown name.
+		console.warn('Empty palette, falling back to tableau10');
+		colors = schemeTableau10;
 	} else {
 		colors = schemeOrColors;
 	}

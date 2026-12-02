@@ -803,8 +803,10 @@ export class ColorScaleState {
 
 	/** Called from #uploadToGPU only, which has refreshed the ranks. */
 	#uploadOrdinal(): void {
-		// Bake and upload palette
-		const paletteData = bakePalette(this.#range ?? this.#scheme, { reverse: this.#reverse });
+		// Bake and upload the palette: #colors(), the list getColor reads, so the
+		// GPU draws what the legend and tooltip show (a ramp scheme sampled, a
+		// range, a categorical palette). Reversed there already.
+		const paletteData = bakePalette(this.#colors());
 		this.#gpuCoordinator.writeColorPalette(
 			this.#paletteSlot,
 			paletteData as Float32Array<ArrayBuffer>

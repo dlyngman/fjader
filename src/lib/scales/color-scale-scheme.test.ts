@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { ColorScaleState } from './ColorScaleState.svelte';
-import { sampleSchemeColors } from './color-utils';
+import { parseColorToRGBA, sampleSchemeColors } from './color-utils';
 import type { ScaleRegistry } from './ScaleRegistry.svelte';
 import { FieldIdentity } from '$lib/query-engine/categorical-identity';
 
@@ -50,6 +50,54 @@ describe('a categorical colour scale with a ramp scheme', () => {
 		expect(() => s.setScheme('blues')).not.toThrow();
 		expect(s.isOrdinal).toBe(true);
 		expect(new Set(LEVELS.map((v) => s.getColor(v))).size).toBe(LEVELS.length);
+	});
+
+	it('draws on the GPU the colours its legend and tooltip read, through a toggle', () => {
+		// What the GPU draws: the palette uploaded, at a value's rank.
+		let palette: Float32Array = new Float32Array(0);
+		const coordinator = {
+			addAnimatedSource: () => {},
+			removeAnimatedSource: () => {},
+			writeColorConfig: () => {},
+			writeColorConfigSlotBase: () => {},
+			writeColorPalette: (_slot: number, data: Float32Array) => (palette = data),
+			writeColorRamp: () => {}
+		};
+		const PINNED = ['0', '1–4', '5–10', '11+'];
+		const SHADES = ['#deebf7', '#9ecae1', '#4292c6', '#08519c'];
+		const s = new ColorScaleState(
+			{
+				field: 'level',
+				type: 'ordinal',
+				scheme: 'tableau10',
+				domain: LEVELS,
+				range: SHADES,
+				pinnedDomain: PINNED
+			},
+			{ ...registry, chartsUsing: () => [] } as unknown as ScaleRegistry,
+			coordinator as never
+		);
+		s.setIdentity(new FieldIdentity(LEVELS));
+		const agrees = () => {
+			for (const value of LEVELS) {
+				const rank = s.slots.to[LEVELS.indexOf(value)];
+				const gpu = Array.from(palette.slice(rank * 4, rank * 4 + 3)).map((c) =>
+					Math.round(c * 255)
+				);
+				const cpu = parseColorToRGBA(s.getColor(value))
+					.slice(0, 3)
+					.map((c) => Math.round(c * 255));
+				expect(gpu).toEqual(cpu);
+			}
+		};
+		agrees();
+		// The pin switched off, as MarkColor does it: the scheme, then the range.
+		s.setScheme('blues');
+		s.setRange(null, null);
+		agrees();
+		// And on again.
+		s.setRange(SHADES, PINNED);
+		agrees();
 	});
 
 	it('samples inside the ramp, its ends left out', () => {
