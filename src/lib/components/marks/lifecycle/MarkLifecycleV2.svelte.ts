@@ -3373,13 +3373,14 @@ export class MarkLifecycleV2 {
 	 * Whether a hover reads the mark's table itself (tooltipSource) rather than
 	 * a copy of its rows: it draws its table's resident rows, so its rows are
 	 * the table's under its own clauses. Not with a tip expression (an
-	 * aggregate or window), which the copy computes beside the rows.
+	 * aggregate or window), which the copy computes beside the rows. Whether
+	 * a tooltip is on is tooltipEnabled's: a mark with none writes no copy
+	 * either (a fit reads the copy only through JS transforms, never resident).
 	 */
 	#readsTable: boolean = $derived.by(
 		() =>
 			!tooltipLookup.copy &&
 			this.resident !== null &&
-			this.#reactiveConfig.tooltip !== false &&
 			Object.keys(this.#getTipExtras()).length === 0
 	);
 

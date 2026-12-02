@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { sql } from '@uwdata/mosaic-sql';
+import { column, sql } from '@uwdata/mosaic-sql';
 import { tableLookupSql } from './tooltip-source';
 
 const NO_BOX = { x: null, y: null };
@@ -67,6 +67,17 @@ describe('the box on an integer column', () => {
 		expect(q).toContain('"distance" BETWEEN -297 AND 1297');
 		// Not an integer column: its own bounds.
 		expect(q).toContain('"delay" BETWEEN 17.05 AND 262.95');
+	});
+
+	it('is rounded for a column given as a node too', () => {
+		const q = tableLookupSql({
+			table: 't',
+			select: { x: column('distance'), y: 'delay' },
+			where: [],
+			box: { x: [0.5, 1.5], y: null },
+			isInteger: (c) => c === 'distance'
+		});
+		expect(q).toContain('"distance" BETWEEN 0 AND 2');
 	});
 
 	it('is not rounded for an expression, whatever its columns hold', () => {

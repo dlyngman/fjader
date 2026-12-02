@@ -4,7 +4,7 @@
  * not a copy (`_tt_<markId>`). TooltipManager wraps the query this builds in
  * its nearest-row search (distance, window minimum, LIMIT 20).
  */
-import { column as sqlColumn, isNode } from '@uwdata/mosaic-sql';
+import { column as sqlColumn, isColumnParam, isColumnRef, isNode } from '@uwdata/mosaic-sql';
 import type { TooltipBox } from '$lib/interactors/TooltipManager.svelte';
 
 export interface TableLookup {
@@ -27,6 +27,15 @@ export interface TableLookup {
 	 * the copy's 12.8). The exact box is the nearest-row search's, outside.
 	 */
 	isInteger?: (column: string) => boolean;
+}
+
+/** A channel's column, when it is one: its name, or a column node (not a param's). */
+function columnName(value: unknown): string | null {
+	if (typeof value === 'string') return value;
+	if (isNode(value) && isColumnRef(value) && !isColumnParam(value)) {
+		return (value as unknown as { column: string }).column;
+	}
+	return null;
 }
 
 /** A double for SQL: finite only (a box edge at infinity is no edge). */
@@ -58,7 +67,8 @@ export function tableLookupSql({ table, select, where, box, isInteger }: TableLo
 		columns.push(`${positional ? `CAST(${expr} AS DOUBLE)` : expr} AS ${sqlColumn(key)}`);
 		const range = positional ? box[key] : null;
 		if (finite(range)) {
-			const whole = typeof value === 'string' && !!isInteger?.(value);
+			const name = columnName(value);
+			const whole = name !== null && !!isInteger?.(name);
 			const lo = whole ? Math.floor(range[0]) : range[0];
 			const hi = whole ? Math.ceil(range[1]) : range[1];
 			conditions.push(`${expr} BETWEEN ${lo} AND ${hi}`);
