@@ -113,6 +113,16 @@ states and calls `captureCases` in each.
 pixels differ by more than 2 and by more than 16 levels; culled pixels are not identical by
 design.
 
+`/test/marks-grid?capture=1` is the net for the other marks: bars on a band axis (sorted, topN with
+Other and labels, stacked, normalized, binned and zoomed until it rebins, faceted), a 2D rect
+heatmap, text, rules on both axes and parallel coordinates. Its states: load, a brush, cleared, a
+toggle, cleared, the sort flipped, and the histogram zoomed until it rebins. Saved as
+`captures-marksgrid.json`. A rebin's hold or cut mid-transition is not captured (only cases at
+rest): check one by eye.
+
+Every capture net is run in the system's **light appearance**: the axes, labels and frame take the
+theme's colours, so a run in dark appearance differs from a light one everywhere.
+
 `/test/splom-200k` is a scatter plot matrix over 231 083 rows with no selection, for what a
 table's resident columns save: **Save log** writes `qlog-splom200k.json` with every statement
 sent, the `writeBuffer` calls and bytes since load, and the column store's count and bytes.
