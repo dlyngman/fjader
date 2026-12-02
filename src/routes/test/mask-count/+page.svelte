@@ -239,11 +239,6 @@
 	}
 
 	/**
-	 * The compacted lists against the bits: each the set rows in ascending
-	 * order (the capped one their first CAP), each draw's arguments 6 vertices
-	 * and that many instances, and the scratch zero after. 'ok', or what differs.
-	 */
-	/**
 	 * A hover's lookup over the table, no box, under the case's clauses as a
 	 * masked mark writes them: 'ok' when it finds exactly the mask's rows (each
 	 * found row's bit set, as many found as set), or what differs.
@@ -278,6 +273,11 @@
 		return wrong.length ? wrong.join('; ') : 'ok';
 	}
 
+	/**
+	 * The compacted lists against the bits: each the set rows in ascending
+	 * order (the capped one their first CAP), each draw's arguments 6 vertices
+	 * and that many instances, and the scratch zero after. 'ok', or what differs.
+	 */
 	function checkCompacted(bits, selected, out) {
 		const wrong = [];
 		const lists = [
