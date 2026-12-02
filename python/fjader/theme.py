@@ -191,6 +191,8 @@ def set_theme(theme: Theme | None = None, /, **parts: Any) -> None:
     Charts' own themes (``fj.plot(..., theme=...)``) are merged over it.
     """
     global _default
+    if theme is not None and not isinstance(theme, dict):
+        raise TypeError(f"theme: expected a dict, got {type(theme).__name__}")
     combined: dict[str, Any] = dict(theme) if theme else {}
     combined.update(parts)
     _default = validate_theme(combined) or None

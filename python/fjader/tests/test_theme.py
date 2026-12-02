@@ -165,6 +165,10 @@ class TestValidation:
             fj.set_theme(theme)
         assert message in str(raised.value)
 
+    def test_not_a_dict(self):
+        with pytest.raises(TypeError, match="expected a dict, got str"):
+            fj.set_theme("bad")  # type: ignore[arg-type]
+
     def test_checked_where_given(self):
         with pytest.raises(TypeError):
             fj.plot(dot(), theme={"colour": "red"})

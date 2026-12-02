@@ -54,8 +54,7 @@ def _():
                 "#f4a261",
             ]
         },
-        # font="Georgia, serif",
-        font="Helvetica",
+        font="Georgia, serif",
     )
     return fj, penguins
 
