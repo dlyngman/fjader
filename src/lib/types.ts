@@ -3,6 +3,7 @@
 // Shared type definitions for Fjader.
 // This file is the single source of truth for types that cross module boundaries.
 
+import type { FitDomainProp } from '$lib/components/marks/utils/fit-domain';
 import type { ExprNode, SelectQuery } from '@uwdata/mosaic-sql';
 import type { DataAccessor } from '$lib/data/DataAccessor';
 import type { ChartConfig } from '$lib/config/ChartConfig.svelte';
@@ -539,7 +540,7 @@ export interface BaseMarkProps {
 	tooltip?: boolean | { sortTable?: boolean };
 	tooltipProximity?: 'x' | 'y' | 'xy';
 	tip?: (FieldRef | '*')[] | false;
-	fitDomain?: 'x' | 'y' | boolean;
+	fitDomain?: FitDomainProp;
 }
 
 /**

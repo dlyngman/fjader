@@ -18,6 +18,7 @@
  *   Changes trigger re-query for this mark only, no teardown.
  */
 
+import type { ResolvedFit } from '../utils/fit-domain';
 import type { EntranceGate } from '$lib/animation/EntranceGate';
 import { untrack } from 'svelte';
 import type { Table } from '@uwdata/flechette';
@@ -38,7 +39,13 @@ import {
 import type { ExprNode, ExprValue, FilterExpr, GroupByExpr } from '@uwdata/mosaic-sql';
 import type { ScaleRequirement } from '$lib/scales/ScalePriorities';
 import { TransformCompiler } from '$lib/transforms/TransformCompiler';
-import { binLimit, withDenseCategories, withoutOtherMembers, withRanking } from '$lib/transforms';
+import {
+	binLimit,
+	RANK_COLUMN,
+	withDenseCategories,
+	withoutOtherMembers,
+	withRanking
+} from '$lib/transforms';
 import { markValueAxis } from '$lib/transforms/value-axis';
 import { ArrowDataAccessor } from '$lib/data/DataAccessor';
 import type { DataAccessor } from '$lib/data/DataAccessor';
@@ -117,6 +124,7 @@ import {
 	fitSelect,
 	fitWindowWhere,
 	windowEdges,
+	rowsFit,
 	windowedFit,
 	withBaseline
 } from './fit-domain';
@@ -258,7 +266,8 @@ export interface ReactiveConfig {
 	readonly limit: number | undefined;
 	readonly domain: { x?: string[]; y?: string[] } | null | undefined;
 	readonly tooltip: boolean | { sortTable?: boolean };
-	readonly fitDomain: 'x' | 'y' | boolean | undefined;
+	/** The mark's fit, resolved by its component (resolveFitDomain); null for none. */
+	readonly fitDomain: ResolvedFit | null;
 	readonly tip: (unknown | '*')[] | false | undefined;
 	readonly selectionResponse: SelectionResponse | undefined;
 	readonly nulls: NullsResponse | undefined;
@@ -2158,7 +2167,8 @@ export class MarkLifecycleV2 {
 		});
 
 		// fitDomain after a data change (a brush on another chart, the first
-		// result): refit, debounced like the data settling. Marks with JS
+		// result): refit, once the data settles ('settle', 300 ms after the last
+		// result) or on every result ('live'). Marks with JS
 		// transforms refit after their tooltip table is written instead, which
 		// their fit reads (#onTooltipTableWritten). Off screen, like the mark's
 		// re-queries: the return to view refits (#refitOnReturn).
@@ -2176,9 +2186,10 @@ export class MarkLifecycleV2 {
 			// With JS transforms the fit reads the tooltip table, and a data change
 			// refits after its write (#onTooltipTableWritten).
 			if (this.#transformCompiler.hasJSTransforms()) return;
+			const live = fitDomain.mode === 'live';
 			untrack(() => {
 				clearTimeout(this.#refitTimeout!);
-				if (catchUp) this.#refitFromData();
+				if (catchUp || live) this.#refitFromData();
 				else this.#refitTimeout = setTimeout(() => this.#refitFromData(), 300);
 			});
 			return () => clearTimeout(this.#refitTimeout!);
@@ -2190,8 +2201,7 @@ export class MarkLifecycleV2 {
 			if (!fitDomain) return;
 			if (!this.#dataDerivedDomainsSet) return;
 
-			const fittedAxis = this.#resolveFittedAxis(fitDomain);
-			if (!fittedAxis) return;
+			const fittedAxis = fitDomain.axis;
 
 			const drivingAxis = fittedAxis === 'y' ? 'x' : 'y';
 			const drivingSS =
@@ -2682,9 +2692,10 @@ export class MarkLifecycleV2 {
 			let skipAxis = this.#skipDomainUpdateForAxis;
 			let instantFor = this.#instantFor;
 
-			// A path handed a later result (a topN or sort re-reads its series or
-			// ordinal colour from every one) registers no continuous scale again,
-			// but for a rebin with no window: see `registersContinuousAgain`.
+			// A later result (a topN or sort re-reads its band, series or ordinal
+			// colour from every one) registers no continuous scale again, but for a
+			// rebin: see `registersContinuousAgain`. Following the data on the value
+			// axis is fitDomain's.
 			let colorState = this.#colorScaleState;
 			if (
 				!registersContinuousAgain({
@@ -2712,10 +2723,7 @@ export class MarkLifecycleV2 {
 			if (binnedAxis && valueAxis && valueState) {
 				skipAxis = binnedAxis;
 				const fitDomain = this.#reactiveConfig.fitDomain;
-				fitted =
-					!!fitDomain &&
-					!this.#fitDomainSuppressed &&
-					this.#resolveFittedAxis(fitDomain) === valueAxis;
+				fitted = !!fitDomain && !this.#fitDomainSuppressed && fitDomain.axis === valueAxis;
 				if (fitted) {
 					const binnedState =
 						binnedAxis === 'x' ? this.#chartContext.xScaleState : this.#chartContext.yScaleState;
@@ -3929,16 +3937,6 @@ export class MarkLifecycleV2 {
 	// FIT DOMAIN
 	// ===========================================================================
 
-	#resolveFittedAxis(fitDomain: 'x' | 'y' | boolean): 'x' | 'y' | null {
-		if (fitDomain === 'x') return 'x';
-		if (fitDomain === 'y') return 'y';
-		const xHasBins = this.#autoBinNodes.has('x1') || this.#autoBinNodes.has('x2');
-		const yHasBins = this.#autoBinNodes.has('y1') || this.#autoBinNodes.has('y2');
-		if (xHasBins && !yHasBins) return 'y';
-		if (yHasBins && !xHasBins) return 'x';
-		return 'y';
-	}
-
 	#getFitDomainChannels(axis: 'x' | 'y', includeTransformChannels: boolean): string[] {
 		return fitChannels(
 			axis,
@@ -4043,22 +4041,38 @@ export class MarkLifecycleV2 {
 	}
 
 	/**
-	 * The fit from the result this mark holds, for a binned mark whose driving
-	 * axis is the binned one: the extent over the bins in the window (null if
-	 * none has one), read at stride from the validated layout. Undefined when
-	 * the result cannot answer — no bins on the driving axis, a JS transform
-	 * (its channels are not the query's), or rows not in the dense layout (the
-	 * dense cliff, a limit) — and the SQL fit runs instead.
+	 * The fit from the result this mark holds, so no query is sent:
+	 * - a binned mark whose driving axis is the binned one: the extent over the
+	 *   bins in the window (null if none has one), read at stride from the
+	 *   validated layout;
+	 * - a mark whose driving axis is a band (bars on categories, a topN or a
+	 *   sort; `drivingDomain` null, no bins): the extent over its rows, a
+	 *   handful, leaving out the ones a topN padded with no rank (rowsFit).
+	 * Undefined when the result cannot answer — bins on the fitted axis, a JS
+	 * transform (its channels are not the query's), or rows not in the dense
+	 * layout (the dense cliff, a limit) — and the SQL fit runs instead.
 	 */
 	#fitFromResult(
 		fittedAxis: 'x' | 'y',
 		drivingDomain: readonly [number, number] | null
 	): [number, number] | null | undefined {
 		const drivingAxis = fittedAxis === 'y' ? 'x' : 'y';
-		if (this.#binnedAxis() !== drivingAxis) return undefined;
 		if (this.#transformCompiler.hasJSTransforms()) return undefined;
 		const data = this.data;
 		if (!data || data.length === 0) return undefined;
+		const binned = this.#binnedAxis();
+		if (!drivingDomain && binned === null) {
+			const fitted: ArrayLike<number>[] = [];
+			const includeTransform = this.#fitIncludesTransformChannels();
+			for (const ch of this.#getFitDomainChannels(fittedAxis, includeTransform)) {
+				const values = data.getColumn(ch);
+				if (values) fitted.push(values as ArrayLike<number>);
+			}
+			if (fitted.length === 0) return undefined;
+			const rank = data.getColumn(RANK_COLUMN) as ArrayLike<number> | null;
+			return rowsFit(fitted, rank, data.length);
+		}
+		if (binned !== drivingAxis) return undefined;
 		// A result over a window answers inside it only, the window it was
 		// computed over (not the mark's current one: a pan moves that while a
 		// query flies). Past it, the fit would see part of the visible bins.
@@ -4302,7 +4316,7 @@ export class MarkLifecycleV2 {
 			return this.#dataDerivedDomainsSet || this.#config.passiveScales ? axis : null;
 		}
 		const fit = this.#reactiveConfig.fitDomain;
-		return fit === true || fit === (axis === 'x' ? 'y' : 'x') ? axis : null;
+		return fit?.axis === (axis === 'x' ? 'y' : 'x') ? axis : null;
 	}
 
 	/**
@@ -4520,8 +4534,7 @@ export class MarkLifecycleV2 {
 		if (this.#fitDomainSuppressed) return;
 		if (snap) this.#snapFitVersion = this.dataVersion;
 
-		const fittedAxis = this.#resolveFittedAxis(fitDomain);
-		if (!fittedAxis) return;
+		const fittedAxis = fitDomain.axis;
 
 		const drivingAxis = fittedAxis === 'y' ? 'x' : 'y';
 		const drivingSS =

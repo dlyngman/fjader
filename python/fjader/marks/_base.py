@@ -10,7 +10,7 @@ from .._convert import clean_dict, serialize_value, to_camel_case
 
 if TYPE_CHECKING:
     from .._data import TableSnapshot
-    from .._types import ColorScheme, DomainConfig, SortConfig
+    from .._types import ColorScheme, DomainConfig, FitDomain, SortConfig
     from ..fields import AggregateField, TipEntry
     from ..transforms._base import TransformSpec
 
@@ -76,7 +76,7 @@ class Mark:
     tooltip: bool | dict[str, bool] | None = None
     tooltip_proximity: Literal["x", "y", "xy"] | None = None
     tip: list[TipEntry] | Literal[False] | None = None
-    fit_domain: Literal["x", "y"] | bool | None = None
+    fit_domain: FitDomain | None = None
 
     # DataFrame attachment (not serialized — data travels via binary traitlets)
     data: Any = field(default=None, repr=False, compare=False)

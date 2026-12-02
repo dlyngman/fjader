@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { resolveFitDomain } from './utils/fit-domain';
 	import { getContext, onDestroy, untrack } from 'svelte';
 	import { MarkLifecycleV2 } from './lifecycle/MarkLifecycleV2.svelte';
 	import { dotsDriver, type DotsDriver, type DotsInputs } from '../rendering/DotsDriver.svelte';
@@ -141,11 +142,9 @@
 	);
 	const resolvedTip = $derived(resolveTip(entry.tip, channelSelect));
 
-	const resolvedFitAxis = $derived.by(() => {
-		const fd = entry.fitDomain;
-		if (!fd) return null;
-		return fd === 'x' ? 'x' : fd === 'y' ? 'y' : 'y';
-	});
+	// The mark's fit (fitDomain), resolved: y where the prop names no axis.
+	const resolvedFit = $derived(resolveFitDomain(entry.fitDomain, 'y'));
+	const resolvedFitAxis = $derived(resolvedFit?.axis ?? null);
 
 	const config = $derived({
 		markType: 'dot',
@@ -179,7 +178,7 @@
 	});
 
 	const reactiveConfig = buildReactiveConfig(entry, {
-		resolveFitDomain: () => resolvedFitAxis
+		resolveFitDomain: () => resolvedFit
 	});
 
 	// Rebuild only when a scale is replaced, not on its first resolution.

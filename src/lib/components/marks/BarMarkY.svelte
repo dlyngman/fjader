@@ -21,6 +21,7 @@
 	} from './utils';
 	import { barValueAxis } from './utils/extent-axes';
 	import { buildReactiveConfig } from './utils/reactive-config';
+	import { resolveFitDomain } from './utils/fit-domain';
 	import { withImplicitStack } from '$lib/transforms';
 	import type {
 		FieldRef,
@@ -185,6 +186,9 @@
 	let labelFields = $state<Record<string, FieldRef>>({});
 	const labelSelect = $derived(buildSelectFromChannels(labelFields));
 
+	// The mark's fit (fitDomain), resolved: its value axis where the prop names none.
+	const resolvedFit = $derived(resolveFitDomain(entry.fitDomain, 'y'));
+
 	const config = $derived({
 		markType: 'bary',
 		supportedScaleTypes: {
@@ -193,7 +197,12 @@
 		},
 		scaleRequirements: {
 			x: { type: 'band', priority: SCALE_PRIORITIES.MANDATE, config: xScaleConfig },
-			y: { type: valueType ?? 'linear', priority: SCALE_PRIORITIES.PREFER }
+			y: {
+				type: valueType ?? 'linear',
+				priority: SCALE_PRIORITIES.PREFER,
+				// A fitted value axis is this chart's own: its fit moves no other chart.
+				config: resolvedFit?.axis === 'y' ? { __fitDomain: true } : {}
+			}
 		},
 		inferredScaleColumns: {
 			x: entry.x, // X scale uses categorical column
@@ -213,7 +222,7 @@
 		zeroBaseline: hasAggregateY ? { y: true } : null
 	});
 
-	const reactiveConfig = buildReactiveConfig(entry);
+	const reactiveConfig = buildReactiveConfig(entry, { resolveFitDomain: () => resolvedFit });
 
 	// Rebuild only when a scale is replaced, not on its first resolution.
 	let scaleGeneration = $derived(chartContext.scaleGeneration);

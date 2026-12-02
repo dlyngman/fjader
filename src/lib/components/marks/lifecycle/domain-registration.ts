@@ -168,21 +168,25 @@ export function setInitialContinuousDomains(
  * a measure's colour) again, after the first result did.
  *
  * A mark whose band, series or ordinal colour its data decides (a topN, a
- * sort) is handed every result, to read those again. That is all a path is
- * to take from it: a continuous scale registered again resets its zoom
+ * sort) is handed every result, to read those again. That is all it is to
+ * take from it. A continuous scale registered again resets its zoom
  * (`updateExtentFromExtents`), and a path's extent along a binned axis is its
- * bins' edges, which change with the bin width. So a line with a topN,
- * zoomed out until its result has no window, registered coarser bins' edges,
- * which pulled the view back in, which brought the finer bins back, which
- * registered theirs: the view pulsed against the wheel.
+ * bins' edges, which change with the bin width: a line with a topN, zoomed
+ * out until its result has no window, registered coarser bins' edges, which
+ * pulled the view back in, which brought the finer bins back, which
+ * registered theirs: the view pulsed against the wheel. And a topN or sorted
+ * bar chart's value axis was registered again from every result of a brush on
+ * another chart, so its bars chased a moving scale on every frame of the
+ * drag, whatever its `fitDomain` said: following the data on the value axis
+ * is `fitDomain`'s ('settle' or 'live'), and with none the axis keeps the
+ * domain of the first result.
  *
  * - The first result: always.
- * - A path over a window: never. The window's rows would narrow the scale
- *   to what the window holds; following the bins on the value axis is the
- *   rebin ride's.
- * - A path with no window: only for a rebin, which changes the value axis's
- *   unit (the binned axis is skipped by the caller).
- * - Any other mark: as before, whenever it is handed a result.
+ * - A rebin, which changes the value axis's unit (the binned axis is skipped
+ *   by the caller): yes, but for a path over a window. The window's rows would
+ *   narrow the scale to what the window holds; following the bins on the value
+ *   axis is the rebin ride's.
+ * - Any other later result: no.
  */
 export function registersContinuousAgain(result: {
 	/** No result of this mark has registered its domains yet. */
@@ -194,9 +198,9 @@ export function registersContinuousAgain(result: {
 	/** The result is at another bin step than the one before. */
 	rebin: boolean;
 }): boolean {
-	if (result.first || !result.path) return true;
-	if (result.windowed) return false;
-	return result.rebin;
+	if (result.first) return true;
+	if (!result.rebin) return false;
+	return !(result.path && result.windowed);
 }
 
 /**

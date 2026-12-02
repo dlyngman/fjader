@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { resolveFitDomain } from './utils/fit-domain';
 	import { ruleHasExtent } from '$lib/components/rendering/activity-reads';
 	import { getContext, onDestroy, untrack } from 'svelte';
 	import { MarkLifecycleV2 } from './lifecycle/MarkLifecycleV2.svelte';
@@ -164,11 +165,8 @@
 		y: hasExtent ? { type: 'linear' as const, priority: SCALE_PRIORITIES.ACCEPT } : null
 	}));
 
-	const resolvedFitAxis = $derived.by(() => {
-		const fd = entry?.fitDomain;
-		if (!fd) return null;
-		return fd === 'x' ? 'x' : fd === 'y' ? 'y' : 'y';
-	});
+	// The mark's fit (fitDomain), resolved: y where the prop names no axis.
+	const resolvedFit = $derived(resolveFitDomain(entry?.fitDomain, 'y'));
 
 	const config = $derived.by(() => {
 		if (!entry) return null;
@@ -200,7 +198,7 @@
 	});
 
 	const reactiveConfig = buildReactiveConfig(entry ?? {}, {
-		resolveFitDomain: () => resolvedFitAxis
+		resolveFitDomain: () => resolvedFit
 	});
 
 	// Rebuild only when a scale is replaced, not on its first resolution.

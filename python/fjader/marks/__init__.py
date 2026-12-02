@@ -21,6 +21,7 @@ if TYPE_CHECKING:
         ColorScheme,
         CurveType,
         DomainConfig,
+        FitDomain,
         LineAnchor,
         ScaleType,
         SortConfig,
@@ -53,7 +54,7 @@ def dot(
     tooltip: bool | dict[str, bool] | None = None,
     tooltip_proximity: Literal["x", "y", "xy"] | None = None,
     tip: list[TipEntry] | Literal[False] | None = None,
-    fit_domain: Literal["x", "y"] | bool | None = None,
+    fit_domain: FitDomain | None = None,
 ) -> DotMark:
     """Scatter/dot mark.
 
@@ -94,7 +95,10 @@ def dot(
         tip: Tooltip field control — list of channel/field names, ``['*']`` for all, or ``False`` to disable.
             Entries may also be aggregates (``fj.count()``), and any entry may carry a label:
             ``("Month", "month_start")`` or ``("N", fj.count())``.
-        fit_domain: Auto-fit axis domain to visible data — ``'x'``, ``'y'``, or ``True`` for both.
+        fit_domain: Fit an axis to what is in view (``FitDomain``): ``'settle'`` or ``True``
+            refits the mark's value axis once the data settles, ``'live'`` on every result,
+            ``'x'`` or ``'y'`` names the axis, ``{'axis': ..., 'mode': ...}`` both; unset or
+            ``False`` keeps the axis at its first result's domain.
     """
     return DotMark(
         data=data, table=table, x=x, y=y, fill=fill, opacity=opacity, r=r,
@@ -138,7 +142,7 @@ def bar_x(
     tooltip: bool | dict[str, bool] | None = None,
     tooltip_proximity: Literal["x", "y", "xy"] | None = None,
     tip: list[TipEntry] | Literal[False] | None = None,
-    fit_domain: Literal["x", "y"] | bool | None = None,
+    fit_domain: FitDomain | None = None,
 ) -> BarXMark:
     """Horizontal bar mark (bars extend along x-axis).
 
@@ -193,7 +197,10 @@ def bar_x(
         tip: Tooltip field control — list of channel/field names, ``['*']`` for all, or ``False`` to disable.
             Entries may also be aggregates (``fj.count()``), and any entry may carry a label:
             ``("Month", "month_start")`` or ``("N", fj.count())``.
-        fit_domain: Auto-fit axis domain to visible data — ``'x'``, ``'y'``, or ``True`` for both.
+        fit_domain: Fit an axis to what is in view (``FitDomain``): ``'settle'`` or ``True``
+            refits the mark's value axis once the data settles, ``'live'`` on every result,
+            ``'x'`` or ``'y'`` names the axis, ``{'axis': ..., 'mode': ...}`` both; unset or
+            ``False`` keeps the axis at its first result's domain.
     """
     return BarXMark(
         data=data, table=table, x=x, x1=x1, x2=x2, y=y, fill=fill, opacity=opacity,
@@ -236,7 +243,7 @@ def bar_y(
     tooltip: bool | dict[str, bool] | None = None,
     tooltip_proximity: Literal["x", "y", "xy"] | None = None,
     tip: list[TipEntry] | Literal[False] | None = None,
-    fit_domain: Literal["x", "y"] | bool | None = None,
+    fit_domain: FitDomain | None = None,
 ) -> BarYMark:
     """Vertical bar mark (bars extend along y-axis).
 
@@ -291,7 +298,10 @@ def bar_y(
         tip: Tooltip field control — list of channel/field names, ``['*']`` for all, or ``False`` to disable.
             Entries may also be aggregates (``fj.count()``), and any entry may carry a label:
             ``("Month", "month_start")`` or ``("N", fj.count())``.
-        fit_domain: Auto-fit axis domain to visible data — ``'x'``, ``'y'``, or ``True`` for both.
+        fit_domain: Fit an axis to what is in view (``FitDomain``): ``'settle'`` or ``True``
+            refits the mark's value axis once the data settles, ``'live'`` on every result,
+            ``'x'`` or ``'y'`` names the axis, ``{'axis': ..., 'mode': ...}`` both; unset or
+            ``False`` keeps the axis at its first result's domain.
     """
     return BarYMark(
         data=data, table=table, x=x, y=y, y1=y1, y2=y2, fill=fill, opacity=opacity,
@@ -332,7 +342,7 @@ def line(
     tooltip: bool | dict[str, bool] | None = None,
     tooltip_proximity: Literal["x", "y", "xy"] | None = None,
     tip: list[TipEntry] | Literal[False] | None = None,
-    fit_domain: Literal["x", "y"] | bool | None = None,
+    fit_domain: FitDomain | None = None,
 ) -> LineMark:
     """Line mark for connected data points.
 
@@ -376,7 +386,10 @@ def line(
         tip: Tooltip field control — list of channel/field names, ``['*']`` for all, or ``False`` to disable.
             Entries may also be aggregates (``fj.count()``), and any entry may carry a label:
             ``("Month", "month_start")`` or ``("N", fj.count())``.
-        fit_domain: Auto-fit axis domain to visible data — ``'x'``, ``'y'``, or ``True`` for both.
+        fit_domain: Fit an axis to what is in view (``FitDomain``): ``'settle'`` or ``True``
+            refits the mark's value axis once the data settles, ``'live'`` on every result,
+            ``'x'`` or ``'y'`` names the axis, ``{'axis': ..., 'mode': ...}`` both; unset or
+            ``False`` keeps the axis at its first result's domain.
     """
     return LineMark(
         data=data, table=table, x=x, y=y, stroke=stroke, z=z,
@@ -422,7 +435,7 @@ def area_y(
     tooltip: bool | dict[str, bool] | None = None,
     tooltip_proximity: Literal["x", "y", "xy"] | None = None,
     tip: list[TipEntry] | Literal[False] | None = None,
-    fit_domain: Literal["x", "y"] | bool | None = None,
+    fit_domain: FitDomain | None = None,
 ) -> AreaYMark:
     """Vertical area mark (x dimension, y1/y2 boundaries).
 
@@ -469,7 +482,10 @@ def area_y(
         tip: Tooltip field control — list of channel/field names, ``['*']`` for all, or ``False`` to disable.
             Entries may also be aggregates (``fj.count()``), and any entry may carry a label:
             ``("Month", "month_start")`` or ``("N", fj.count())``.
-        fit_domain: Auto-fit axis domain to visible data — ``'x'``, ``'y'``, or ``True`` for both.
+        fit_domain: Fit an axis to what is in view (``FitDomain``): ``'settle'`` or ``True``
+            refits the mark's value axis once the data settles, ``'live'`` on every result,
+            ``'x'`` or ``'y'`` names the axis, ``{'axis': ..., 'mode': ...}`` both; unset or
+            ``False`` keeps the axis at its first result's domain.
     """
     return AreaYMark(
         data=data, table=table, x=x, y=y, y1=y1, y2=y2, fill=fill, z=z,
@@ -515,7 +531,7 @@ def area_x(
     tooltip: bool | dict[str, bool] | None = None,
     tooltip_proximity: Literal["x", "y", "xy"] | None = None,
     tip: list[TipEntry] | Literal[False] | None = None,
-    fit_domain: Literal["x", "y"] | bool | None = None,
+    fit_domain: FitDomain | None = None,
 ) -> AreaXMark:
     """Horizontal area mark (y dimension, x1/x2 boundaries).
 
@@ -562,7 +578,10 @@ def area_x(
         tip: Tooltip field control — list of channel/field names, ``['*']`` for all, or ``False`` to disable.
             Entries may also be aggregates (``fj.count()``), and any entry may carry a label:
             ``("Month", "month_start")`` or ``("N", fj.count())``.
-        fit_domain: Auto-fit axis domain to visible data — ``'x'``, ``'y'``, or ``True`` for both.
+        fit_domain: Fit an axis to what is in view (``FitDomain``): ``'settle'`` or ``True``
+            refits the mark's value axis once the data settles, ``'live'`` on every result,
+            ``'x'`` or ``'y'`` names the axis, ``{'axis': ..., 'mode': ...}`` both; unset or
+            ``False`` keeps the axis at its first result's domain.
     """
     return AreaXMark(
         data=data, table=table, y=y, x=x, x1=x1, x2=x2, fill=fill, z=z,
@@ -610,7 +629,7 @@ def rect(
     tooltip: bool | dict[str, bool] | None = None,
     tooltip_proximity: Literal["x", "y", "xy"] | None = None,
     tip: list[TipEntry] | Literal[False] | None = None,
-    fit_domain: Literal["x", "y"] | bool | None = None,
+    fit_domain: FitDomain | None = None,
 ) -> RectMark:
     """Rectangle mark for 2D binning or heatmaps.
 
@@ -659,7 +678,10 @@ def rect(
         tip: Tooltip field control — list of channel/field names, ``['*']`` for all, or ``False`` to disable.
             Entries may also be aggregates (``fj.count()``), and any entry may carry a label:
             ``("Month", "month_start")`` or ``("N", fj.count())``.
-        fit_domain: Auto-fit axis domain to visible data — ``'x'``, ``'y'``, or ``True`` for both.
+        fit_domain: Fit an axis to what is in view (``FitDomain``): ``'settle'`` or ``True``
+            refits the mark's value axis once the data settles, ``'live'`` on every result,
+            ``'x'`` or ``'y'`` names the axis, ``{'axis': ..., 'mode': ...}`` both; unset or
+            ``False`` keeps the axis at its first result's domain.
     """
     return RectMark(
         data=data, table=table, x=x, x1=x1, x2=x2, y=y, y1=y1, y2=y2,
@@ -704,7 +726,7 @@ def rect_x(
     tooltip: bool | dict[str, bool] | None = None,
     tooltip_proximity: Literal["x", "y", "xy"] | None = None,
     tip: list[TipEntry] | Literal[False] | None = None,
-    fit_domain: Literal["x", "y"] | bool | None = None,
+    fit_domain: FitDomain | None = None,
 ) -> RectXMark:
     """Horizontal rect mark (e.g. histograms along x-axis).
 
@@ -749,7 +771,10 @@ def rect_x(
         tip: Tooltip field control — list of channel/field names, ``['*']`` for all, or ``False`` to disable.
             Entries may also be aggregates (``fj.count()``), and any entry may carry a label:
             ``("Month", "month_start")`` or ``("N", fj.count())``.
-        fit_domain: Auto-fit axis domain to visible data — ``'x'``, ``'y'``, or ``True`` for both.
+        fit_domain: Fit an axis to what is in view (``FitDomain``): ``'settle'`` or ``True``
+            refits the mark's value axis once the data settles, ``'live'`` on every result,
+            ``'x'`` or ``'y'`` names the axis, ``{'axis': ..., 'mode': ...}`` both; unset or
+            ``False`` keeps the axis at its first result's domain.
     """
     return RectXMark(
         data=data, table=table, x=x, x1=x1, x2=x2, y=y, y1=y1, y2=y2,
@@ -791,7 +816,7 @@ def rect_y(
     tooltip: bool | dict[str, bool] | None = None,
     tooltip_proximity: Literal["x", "y", "xy"] | None = None,
     tip: list[TipEntry] | Literal[False] | None = None,
-    fit_domain: Literal["x", "y"] | bool | None = None,
+    fit_domain: FitDomain | None = None,
 ) -> RectYMark:
     """Vertical rect mark (e.g. histograms along y-axis).
 
@@ -836,7 +861,10 @@ def rect_y(
         tip: Tooltip field control — list of channel/field names, ``['*']`` for all, or ``False`` to disable.
             Entries may also be aggregates (``fj.count()``), and any entry may carry a label:
             ``("Month", "month_start")`` or ``("N", fj.count())``.
-        fit_domain: Auto-fit axis domain to visible data — ``'x'``, ``'y'``, or ``True`` for both.
+        fit_domain: Fit an axis to what is in view (``FitDomain``): ``'settle'`` or ``True``
+            refits the mark's value axis once the data settles, ``'live'`` on every result,
+            ``'x'`` or ``'y'`` names the axis, ``{'axis': ..., 'mode': ...}`` both; unset or
+            ``False`` keeps the axis at its first result's domain.
     """
     return RectYMark(
         data=data, table=table, x=x, x1=x1, x2=x2, y=y, y1=y1, y2=y2,
@@ -880,7 +908,7 @@ def text(
     tooltip: bool | dict[str, bool] | None = None,
     tooltip_proximity: Literal["x", "y", "xy"] | None = None,
     tip: list[TipEntry] | Literal[False] | None = None,
-    fit_domain: Literal["x", "y"] | bool | None = None,
+    fit_domain: FitDomain | None = None,
 ) -> TextMark:
     """Text mark for labels and annotations.
 
@@ -927,7 +955,10 @@ def text(
         tip: Tooltip field control — list of channel/field names, ``['*']`` for all, or ``False`` to disable.
             Entries may also be aggregates (``fj.count()``), and any entry may carry a label:
             ``("Month", "month_start")`` or ``("N", fj.count())``.
-        fit_domain: Auto-fit axis domain to visible data — ``'x'``, ``'y'``, or ``True`` for both.
+        fit_domain: Fit an axis to what is in view (``FitDomain``): ``'settle'`` or ``True``
+            refits the mark's value axis once the data settles, ``'live'`` on every result,
+            ``'x'`` or ``'y'`` names the axis, ``{'axis': ..., 'mode': ...}`` both; unset or
+            ``False`` keeps the axis at its first result's domain.
     """
     return TextMark(
         data=data, table=table, x=x, y=y, text=text, fill=fill,

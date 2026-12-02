@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { resolveFitDomain } from './utils/fit-domain';
 	import { pathDimChannels, pathDimTooltipColumns } from './utils/path-dim';
 	import { READS_RUNS_AND_GRIDS } from './lifecycle/row-layout';
 	import { outlineColor } from './utils/area-outline';
@@ -204,11 +205,9 @@
 	);
 	const resolvedTip = $derived(resolveTip(entry.tip, channelSelect));
 
-	const resolvedFitAxis = $derived.by(() => {
-		const fd = entry.fitDomain;
-		if (!fd) return null;
-		return fd === 'x' ? 'x' : fd === 'y' ? 'y' : 'y';
-	});
+	// The mark's fit (fitDomain), resolved: y where the prop names no axis.
+	const resolvedFit = $derived(resolveFitDomain(entry.fitDomain, 'y'));
+	const resolvedFitAxis = $derived(resolvedFit?.axis ?? null);
 
 	const config = $derived({
 		markType: 'areay',
@@ -251,7 +250,7 @@
 	});
 
 	const reactiveConfig = buildReactiveConfig(entry, {
-		resolveFitDomain: () => resolvedFitAxis
+		resolveFitDomain: () => resolvedFit
 	});
 
 	// Rebuild only when a scale is replaced, not on its first resolution.

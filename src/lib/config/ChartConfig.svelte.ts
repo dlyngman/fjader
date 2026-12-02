@@ -13,6 +13,7 @@
 // on re-registration, preventing infinite loops.
 // =============================================================================
 
+import type { FitDomainProp } from '$lib/components/marks/utils/fit-domain';
 import { untrack } from 'svelte';
 import { SvelteMap } from 'svelte/reactivity';
 import { EntranceGate } from '$lib/animation/EntranceGate';
@@ -73,7 +74,7 @@ export interface MarkEntry {
 	inset?: number;
 	dx?: number;
 	dy?: number;
-	fitDomain?: 'x' | 'y' | boolean;
+	fitDomain?: FitDomainProp;
 	[key: string]: unknown;
 }
 

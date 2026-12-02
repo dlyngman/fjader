@@ -1,5 +1,6 @@
 <script lang="ts">
-	import { histogramFitAxis } from './utils/histogram-fit';
+	import type { FitDomainProp } from './utils/fit-domain';
+	import { histogramFit } from './utils/histogram-fit';
 	import { getContext, onDestroy, untrack } from 'svelte';
 	import { MarkLifecycleV2 } from './lifecycle/MarkLifecycleV2.svelte';
 	import type { MarkLODSurface } from '$lib/lod/rung-types';
@@ -44,7 +45,7 @@
 		fill?: FieldRef | null;
 		opacity?: number;
 		preferredXScaleType?: ScaleType | null;
-		fitDomain?: 'x' | 'y' | boolean;
+		fitDomain?: FitDomainProp;
 		onMarkLOD?: (surface: MarkLODSurface | null) => void;
 	}
 
@@ -169,8 +170,8 @@
 	);
 	const resolvedTip = $derived(resolveTip(entry.tip, channelSelect));
 
-	// See histogramFitAxis: a histogram fits its count axis (y) by default.
-	const resolvedFitAxis = $derived(histogramFitAxis(entry.fitDomain, isHistogram, 'y'));
+	// See histogramFit: a histogram fits its count axis (y) by default.
+	const resolvedFit = $derived(histogramFit(entry.fitDomain, isHistogram, 'y'));
 
 	const config = $derived({
 		markType: 'recty',
@@ -207,7 +208,7 @@
 	});
 
 	const reactiveConfig = buildReactiveConfig(entry, {
-		resolveFitDomain: () => resolvedFitAxis
+		resolveFitDomain: () => resolvedFit
 	});
 
 	// Rebuild only when a scale is replaced, not on its first resolution.
