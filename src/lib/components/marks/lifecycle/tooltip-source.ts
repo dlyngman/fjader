@@ -19,6 +19,14 @@ export interface TableLookup {
 	/** Predicates the rows must pass, ANDed: the mark's own, then each clause that filters it. */
 	where: readonly string[];
 	box: TooltipBox;
+	/**
+	 * Whether a column holds integers (its SQL type): the box's edges on it are
+	 * rounded outwards to whole numbers. Compared with a fractional bound, an
+	 * integer column is cast for every row and the scan cannot filter it
+	 * (measured at 1M rows, SMALLINT: 20.1 ms against 12.5 with whole bounds,
+	 * the copy's 12.8). The exact box is the nearest-row search's, outside.
+	 */
+	isInteger?: (column: string) => boolean;
 }
 
 /** A double for SQL: finite only (a box edge at infinity is no edge). */
@@ -34,7 +42,7 @@ const finite = (range: [number, number] | null): range is [number, number] =>
  * excludes. A value in the select that is neither a column nor an
  * expression (a constant) is left out: it is no row's.
  */
-export function tableLookupSql({ table, select, where, box }: TableLookup): string {
+export function tableLookupSql({ table, select, where, box, isInteger }: TableLookup): string {
 	const columns: string[] = [];
 	const conditions = [...where.map((w) => `(${w})`)];
 	for (const key in select) {
@@ -49,7 +57,12 @@ export function tableLookupSql({ table, select, where, box }: TableLookup): stri
 		const positional = key === 'x' || key === 'y';
 		columns.push(`${positional ? `CAST(${expr} AS DOUBLE)` : expr} AS ${sqlColumn(key)}`);
 		const range = positional ? box[key] : null;
-		if (finite(range)) conditions.push(`${expr} BETWEEN ${range[0]} AND ${range[1]}`);
+		if (finite(range)) {
+			const whole = typeof value === 'string' && !!isInteger?.(value);
+			const lo = whole ? Math.floor(range[0]) : range[0];
+			const hi = whole ? Math.ceil(range[1]) : range[1];
+			conditions.push(`${expr} BETWEEN ${lo} AND ${hi}`);
+		}
 	}
 	columns.push(`rowid AS "__dplot_rowid"`);
 	const whereSql = conditions.length ? ` WHERE ${conditions.join(' AND ')}` : '';

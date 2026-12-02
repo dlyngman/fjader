@@ -82,4 +82,23 @@ describe('a lookup over the table itself', () => {
 		expect(rows.length).toBeGreaterThan(0);
 		expect(Number(rows[0]._distance)).toBe(Number(rows[0]._min_distance));
 	});
+
+	it("with whole edges on an integer column, then the exact box outside, finds the exact box's rows", async () => {
+		const exact = { x: [100.5, 399.5] as [number, number], y: [-10.25, 20.75] as [number, number] };
+		const rounded = tableLookupSql({
+			table: 'flights',
+			select: { x: 'distance', y: 'delay' },
+			where: ['"distance" IS NOT NULL'],
+			box: exact,
+			isInteger: (column) => column === 'distance'
+		});
+		const rows = await all(
+			`SELECT count(*)::INTEGER AS n FROM (${rounded}) WHERE x BETWEEN 100.5 AND 399.5 AND y BETWEEN -10.25 AND 20.75`
+		);
+		const reference = await all(
+			`SELECT count(*)::INTEGER AS n FROM flights WHERE distance BETWEEN 100.5 AND 399.5 AND delay BETWEEN -10.25 AND 20.75`
+		);
+		expect(Number(rows[0].n)).toBe(Number(reference[0].n));
+		expect(Number(rows[0].n)).toBeGreaterThan(0);
+	});
 });

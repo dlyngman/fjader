@@ -54,3 +54,29 @@ describe('a lookup over the table itself', () => {
 		expect(q).not.toContain('BETWEEN');
 	});
 });
+
+describe('the box on an integer column', () => {
+	it('is rounded outwards to whole numbers, so the scan can filter it', () => {
+		const q = tableLookupSql({
+			table: 't',
+			select: { x: 'distance', y: 'delay' },
+			where: [],
+			box: { x: [-296.18, 1296.18], y: [17.05, 262.95] },
+			isInteger: (column) => column === 'distance'
+		});
+		expect(q).toContain('"distance" BETWEEN -297 AND 1297');
+		// Not an integer column: its own bounds.
+		expect(q).toContain('"delay" BETWEEN 17.05 AND 262.95');
+	});
+
+	it('is not rounded for an expression, whatever its columns hold', () => {
+		const q = tableLookupSql({
+			table: 't',
+			select: { x: sql`"distance" / 2`, y: 'delay' },
+			where: [],
+			box: { x: [0.5, 1.5], y: null },
+			isInteger: () => true
+		});
+		expect(q).toContain('"distance" / 2 BETWEEN 0.5 AND 1.5');
+	});
+});

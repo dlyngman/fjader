@@ -76,6 +76,9 @@ import {
 import type { TableColumn } from '$lib/gpu/TableColumns.svelte';
 import { maxResidentRows, rawRowPath, type RawRowPath } from './raw-row-path';
 import { tableLookupSql, tooltipLookup } from './tooltip-source';
+
+/** A SQL integer type, by name: TINYINT, SMALLINT, INTEGER, BIGINT, HUGEINT, and unsigned. */
+const INTEGER_SQL_TYPE = /^U?(TINY|SMALL|BIG|HUGE)?INT(EGER)?$/i;
 import { f32AtLeast, f32AtMost, isMaskable, predicateSql } from '$lib/query-engine/mask-clauses';
 import type { MaskClauseKey, TableMask } from '$lib/gpu/TableMasks.svelte';
 import type { DimValue } from '$lib/query-engine/categorical-identity';
@@ -3393,6 +3396,10 @@ export class MarkLifecycleV2 {
 	}
 	#tooltipSource: TooltipSource | null = null;
 
+	/** Whether a column of the table holds integers, by its SQL type (TINYINT to HUGEINT, unsigned too). */
+	#isIntegerColumn = (column: string): boolean =>
+		INTEGER_SQL_TYPE.test(this.#schema?.get(column)?.sqlType ?? '');
+
 	/**
 	 * The lookup over the base table (tableLookupSql), WHERE the rows the mark
 	 * draws: its own predicate (`filter()`, `nulls="drop"`), then each clause
@@ -3411,7 +3418,13 @@ export class MarkLifecycleV2 {
 		selection.forEach((clause, sourceId) => {
 			if (selection.applies(sourceId, clause, route)) where.push(predicateSql(clause));
 		});
-		return tableLookupSql({ table: this.#config.table, select, where, box });
+		return tableLookupSql({
+			table: this.#config.table,
+			select,
+			where,
+			box,
+			isInteger: this.#isIntegerColumn
+		});
 	}
 
 	get channelFieldMap(): Record<string, string> {
