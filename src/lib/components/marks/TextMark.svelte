@@ -14,7 +14,7 @@
 		resolveTip
 	} from './utils';
 	import { buildReactiveConfig } from './utils/reactive-config';
-	import Texts from '../rendering/Texts.svelte';
+	import { textsDriver, type TextsDriver, type TextsInputs } from '../rendering/TextsDriver.svelte';
 	import { TextSlots, withFacetKeys } from '$lib/gpu/text/TextSlots';
 	import type { TextAtlas, TextStyle } from '$lib/gpu/text/TextAtlas.svelte';
 	import type {
@@ -32,7 +32,7 @@
 	/**
 	 * Text, drawn on the GPU. Each row's string is rasterized once into the
 	 * chart's text atlas (gpu/text/TextAtlas.svelte.ts) and drawn as a quad at
-	 * its position (rendering/Texts.svelte), so labels travel with the data
+	 * its position (rendering/TextsDriver.svelte.ts), so labels travel with the data
 	 * through every morph and reorder, in the same frame as the marks they
 	 * label, with no per-frame work on the main thread.
 	 *
@@ -326,6 +326,92 @@
 		return () => tm.unregisterMark(markId);
 	});
 
+	// --- The renderer: a driver, made once the mark has what it draws ---
+
+	/** What the driver draws from: getters, so its effects track the mark's state. */
+	const textsInputs: TextsInputs = {
+		markId,
+		get xData() {
+			return xData;
+		},
+		get yData() {
+			return yData;
+		},
+		get slotData() {
+			return slotData;
+		},
+		get colorValueData() {
+			return markColor.data;
+		},
+		get colorMode() {
+			return markColor.colorMode;
+		},
+		get colorScaleIndex() {
+			return markColor.colorScaleIndex;
+		},
+		get groupIndex() {
+			return setup?.groupIndex ?? 0;
+		},
+		get constantColor() {
+			return constantColor;
+		},
+		get textAnchor() {
+			return textAnchor;
+		},
+		get lineAnchor() {
+			return lineAnchor;
+		},
+		get dx() {
+			return dx;
+		},
+		get dy() {
+			return dy;
+		},
+		get rotate() {
+			return rotate;
+		},
+		get dataVersion() {
+			return setup?.dataVersion || 0;
+		},
+		get landsFor() {
+			return setup?.landsFor ?? 0;
+		},
+		get bandAxis() {
+			return setup?.alignedBand ?? null;
+		},
+		get facetData() {
+			return setup?.facetData ?? null;
+		},
+		get rowsHaveFacets() {
+			return !!table;
+		}
+	};
+
+	/**
+	 * Whether there is something to draw. A boolean of its own, so the effect
+	 * below depends on THAT and not on the arrays: a new result is a new array,
+	 * and must reach the driver's effects without remaking the driver.
+	 */
+	const canDraw = $derived(
+		!!((setup?.gpuReady || !table) && markColor.ready && xData && yData && slotData)
+	);
+
+	let texts = $state.raw<TextsDriver | null>(null);
+	// Only `canDraw` is read here; the driver is made untracked, and its own
+	// effects (this one's children) track what they read. Before onDestroy: the
+	// driver retains its renderer by mark id, which onDestroy then releases.
+	$effect(() => {
+		if (!canDraw) return;
+		const driver = untrack(() =>
+			textsDriver({ chartContext, webGPUContext, gpuCoordinator }, textsInputs)
+		);
+		texts = driver;
+		return () => {
+			driver.destroy();
+			if (texts === driver) texts = null;
+		};
+	});
+
 	onDestroy(() => {
 		textSlots.destroy();
 		textAtlas.unwatchColor(pageText);
@@ -337,26 +423,6 @@
 	});
 </script>
 
-{#if (setup?.gpuReady || !table) && markColor.ready && xData && yData && slotData}
-	<Texts
-		{markId}
-		{xData}
-		{yData}
-		{slotData}
-		colorValueData={markColor.data}
-		colorMode={markColor.colorMode}
-		colorScaleIndex={markColor.colorScaleIndex}
-		groupIndex={setup?.groupIndex ?? 0}
-		{constantColor}
-		{textAnchor}
-		{lineAnchor}
-		{dx}
-		{dy}
-		{rotate}
-		dataVersion={setup?.dataVersion || 0}
-		landsFor={setup?.landsFor ?? 0}
-		bandAxis={setup?.alignedBand ?? null}
-		facetData={setup?.facetData ?? null}
-		rowsHaveFacets={!!table}
-	/>
+{#if texts?.error}
+	<div class="texts-error">{texts.error}</div>
 {/if}
