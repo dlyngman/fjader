@@ -181,8 +181,18 @@ const OP_LANDED = 8;
 const OP_FADE_REST = 9;
 const OP_COMMIT = 10;
 
-/** A column of a commit: a binding and the rows for it. */
-export type CommitColumn = readonly [binding: number, data: AllowSharedBufferSource];
+/**
+ * A column of a commit: a binding and the rows for it, skipped when the GPU
+ * holds that array. `version` is for an array refilled in place (a double
+ * buffer swapped twice within one frame hands back the array the GPU holds,
+ * with other values): the column is then also written when its version is
+ * not the one written last. Left out, the array alone decides.
+ */
+export type CommitColumn = readonly [
+	binding: number,
+	data: AllowSharedBufferSource,
+	version?: number
+];
 
 /**
  * One data version of a mark, as its renderer draws it: the columns, the
@@ -199,7 +209,8 @@ export interface RendererCommit {
 	morphed: {
 		bandAxis: 'x' | 'y';
 		bandIds: ArrayLike<number>;
-		channels: readonly CommitColumn[];
+		// A morph has no version: its channels are written whenever they travel.
+		channels: readonly (readonly [binding: number, data: AllowSharedBufferSource])[];
 		land?: readonly number[] | 'all';
 		scaled?: readonly number[];
 	} | null;
@@ -212,7 +223,11 @@ export interface RendererCommit {
 	vertex?: readonly (readonly [slot: number, data: AllowSharedBufferSource])[];
 	/** The uniforms, each written whole. */
 	uniforms: readonly (readonly [binding: number, data: Uint8Array])[];
-	count: number;
+	/**
+	 * The instances drawn. Left out: as they are, for a layer that draws a count
+	 * of its own (an axis, a border) rather than one a row.
+	 */
+	count?: number;
 	/**
 	 * The mark's own transition carries this result's rows from the ones on
 	 * screen (a path resampled: PathTransition), so the rows are simply
@@ -319,6 +334,8 @@ export class BaseGPURenderer {
 	 * arrays): the layout on the GPU, which a cut copies into its pieces.
 	 */
 	#lastStatic = new Map<number, AllowSharedBufferSource>();
+	/** A versioned column's version as last written (CommitColumn): a column without one has none. */
+	#columnVersion = new Map<number, number>();
 	#lastVertex = new Map<number, AllowSharedBufferSource>();
 	/** A merge holding the drawn layout (#beginWrite), or null. */
 	#hold: Hold | null = null;
@@ -822,6 +839,7 @@ export class BaseGPURenderer {
 	#applyRelease(binding: number): void {
 		this.#hold?.attributes.delete(binding);
 		this.#lastStatic.delete(binding);
+		this.#columnVersion.delete(binding);
 		this.#uniformOnGpu.delete(binding);
 		this.#uniformPatched.delete(binding);
 		if (this.#morphed?.drop(binding)) this.#morphOnGpu = null;
@@ -1057,10 +1075,19 @@ export class BaseGPURenderer {
 			// Held (gathered onto the layout drawn), it is not what the GPU has.
 			this.#morphOnGpu = this.#hold ? null : morphed;
 		}
-		for (const [binding, data] of commit.columns) {
-			if (this.#hold || this.#lastStatic.get(binding) !== data) {
+		for (const column of commit.columns) {
+			const binding = column[0];
+			const data = column[1];
+			const version = column[2];
+			if (
+				this.#hold ||
+				this.#lastStatic.get(binding) !== data ||
+				(version !== undefined && this.#columnVersion.get(binding) !== version)
+			) {
 				this.#applyAttribute(binding, data);
 			}
+			if (version === undefined) this.#columnVersion.delete(binding);
+			else this.#columnVersion.set(binding, version);
 		}
 		// By the array, as a column: a commit for another style does not upload
 		// the facet index again.
@@ -1075,7 +1102,9 @@ export class BaseGPURenderer {
 				this.#applyUniform(binding, data);
 			}
 		}
-		if (this.#hold || commit.count !== this.#instanceCount) this.#applyCount(commit.count);
+		const count = commit.count;
+		if (count !== undefined && (this.#hold || count !== this.#instanceCount))
+			this.#applyCount(count);
 	}
 
 	/**
@@ -1100,8 +1129,11 @@ export class BaseGPURenderer {
 	/**
 	 * Apply a commit now, as a flush would: for a mark's store, which decides
 	 * in its own flush when its renderer's rows are written (a transition's
-	 * old side is read the frame before). Only from inside a frame's flush
-	 * phase; anything this renderer has staged is applied first, in order.
+	 * old side is read the frame before); and for a renderer's `ready`, whose
+	 * buffers another writer then fills in place (a scale block, ticks patched
+	 * with writeBufferAt): staged, a later commit would replace it before it
+	 * reached the GPU. From a frame's flush or outside a frame, never while one
+	 * is encoded; anything this renderer has staged is applied first, in order.
 	 */
 	applyCommit(commit: RendererCommit): void {
 		if (!this.#device || this.#isDestroyed) return;

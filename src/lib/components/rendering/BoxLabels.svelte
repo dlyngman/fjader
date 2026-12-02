@@ -2,6 +2,7 @@
 	import { UNIFORM_BYTES } from './uniform-sizes';
 	import { getContext, onMount, onDestroy } from 'svelte';
 	import { RendererHost } from './RendererHost.svelte';
+	import type { RendererCommit } from './BaseGPURenderer.svelte';
 	import { getGPUContext } from '$lib/gpu';
 	import { ATLAS_WGSL } from '$lib/gpu/text/atlas-bindings';
 	import { isNanExpr, isNegativeOrNanExpr } from '$lib/gpu/NanShaderLib';
@@ -294,8 +295,15 @@
 		view.setFloat32(52, padding, LE);
 		view.setFloat32(56, dx, LE);
 		view.setFloat32(60, dy, LE);
-		renderer.writeUniform(BINDINGS.CONSTANTS, new Uint8Array(buffer));
+		// A uniform only: its rows are the host's (bound above), drawn by the host's count.
+		renderer.commit({
+			binning: null,
+			morphed: null,
+			columns: NO_COLUMNS,
+			uniforms: [[BINDINGS.CONSTANTS, new Uint8Array(buffer)]]
+		});
 	});
+	const NO_COLUMNS: RendererCommit['columns'] = [];
 
 	const corners = new Float32Array([0, 0, 1, 0, 0, 1, 1, 0, 1, 1, 0, 1]);
 

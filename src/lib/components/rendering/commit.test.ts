@@ -430,3 +430,38 @@ describe('a commit again during a hold, of the morph it holds', () => {
 		expect(morphs.filter((m) => m.held)).toHaveLength(1);
 	});
 });
+
+describe('a column refilled in place, with a version', () => {
+	const commitOf = (ticks: Float32Array, version: number): RendererCommit => ({
+		binning: null,
+		morphed: null,
+		columns: [[X, ticks, version]],
+		uniforms: [[CONSTANTS, uniform()]],
+		count: 3
+	});
+
+	it('is written again when its version moves, though the array is the one the GPU holds', async () => {
+		const { renderer, frame } = await setup();
+		// A double buffer: the front array and the back.
+		const front = new Float32Array(3);
+		const back = new Float32Array(3);
+		renderer.commit(commitOf(front, 1));
+		expect(frame()).toContain('binding-0');
+
+		// Two updates in one frame: the back handed over, then the front refilled
+		// and handed back. The second commit replaces the first before the flush.
+		renderer.commit(commitOf(back, 2));
+		front[0] = 5;
+		renderer.commit(commitOf(front, 3));
+		expect(frame()).toContain('binding-0');
+	});
+
+	it('is skipped when array and version are the ones written', async () => {
+		const { renderer, frame } = await setup();
+		const ticks = new Float32Array(3);
+		renderer.commit(commitOf(ticks, 1));
+		frame();
+		renderer.commit(commitOf(ticks, 1));
+		expect(frame()).not.toContain('binding-0');
+	});
+});

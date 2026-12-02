@@ -3,6 +3,7 @@
 	import { PARALLEL_MAX_AXES, UNIFORM_BYTES } from './uniform-sizes';
 	import { getContext, onMount, onDestroy } from 'svelte';
 	import { RendererHost } from './RendererHost.svelte';
+	import type { RendererCommit } from './BaseGPURenderer.svelte';
 	import { getGPUContext } from '$lib/gpu';
 	import { getCurveWGSL, getCurveResolution } from '$lib/gpu/CurveShaderLib';
 	import { NAN_WGSL } from '$lib/gpu/NanShaderLib';
@@ -345,33 +346,44 @@
 		{ binding: BINDINGS.AXIS_SCALES, type: 'uniform', visibility: GPUShaderStage.VERTEX }
 	];
 
-	// --- Data upload: pack all columns into single column-major buffer ---
-	$effect(() => {
-		if (!renderer?.resourcesCreated || !columnData || !rowCount) return;
-		const totalFloats = axisCount * rowCount;
-		const packed = new Float32Array(totalFloats);
+	// --- The data, packed: every column into one column-major buffer ---
+	// Derived, so a frame of an axis reorder (which rewrites the config) does
+	// not pack it again: the same array, which the commit then skips.
+	const packed = $derived.by(() => {
+		if (!columnData || !rowCount) return null;
+		const out = new Float32Array(axisCount * rowCount);
 		for (let colIdx = 0; colIdx < parallelColumns.length; colIdx++) {
 			const colData = columnData[parallelColumns[colIdx]];
-			if (colData) packed.set(colData, colIdx * rowCount);
+			if (colData) out.set(colData, colIdx * rowCount);
 		}
-		renderer.writeAttribute(BINDINGS.DATA, packed);
+		return out;
 	});
 
-	// --- Color data upload ---
-	$effect(() => {
-		if (!renderer?.resourcesCreated || !colorValueData) return;
-		renderer.writeAttribute(BINDINGS.COLOR, colorValueData);
-	});
-
-	// --- Uniform upload ---
-	// One buffer for the mark's life: an axis reorder rewrites this every
-	// frame it animates, and queue.writeBuffer copies, so reuse is safe.
+	// --- The commit: the data, the colours, the config and the count ---
+	// The config is one buffer for the mark's life: an axis reorder rewrites it
+	// every frame it animates, and the renderer compares its bytes with what the
+	// GPU holds. The commit and its columns are reused too: a reorder frame
+	// allocates nothing. The axis scales are not in it: the coordinator fills
+	// that block (registerScaleBlock), sized in `ready`.
 	const configBytes = new Uint8Array(UNIFORM_SIZE);
 	const f32 = new Float32Array(configBytes.buffer);
 	const u32 = new Uint32Array(configBytes.buffer);
+	const dataColumn: [number, Float32Array] = [BINDINGS.DATA, new Float32Array(0)];
+	const colorColumn: [number, Float32Array] = [BINDINGS.COLOR, new Float32Array(0)];
+	const DATA_AND_COLOR: RendererCommit['columns'] = [dataColumn, colorColumn];
+	const DATA_ONLY: RendererCommit['columns'] = [dataColumn];
+	const linesCommit: RendererCommit = {
+		binning: null,
+		morphed: null,
+		columns: DATA_ONLY,
+		uniforms: [[BINDINGS.CONFIG, configBytes]],
+		count: 0
+	};
 
 	$effect(() => {
-		if (!renderer?.resourcesCreated) return;
+		if (!renderer?.resourcesCreated || !packed) return;
+		// Whole or not made: a colour by value whose column has not arrived would
+		// draw from a buffer never written.
 		if (colorMode === 1 && !colorValueData) return;
 
 		u32[0] = axisCount;
@@ -396,7 +408,15 @@
 			f32[28 + i] = i < axisXPositions.length ? axisXPositions[i] : 0;
 		}
 
-		renderer.writeUniform(BINDINGS.CONFIG, configBytes);
+		dataColumn[1] = packed;
+		if (colorValueData) {
+			colorColumn[1] = colorValueData;
+			linesCommit.columns = DATA_AND_COLOR;
+		} else {
+			linesCommit.columns = DATA_ONLY;
+		}
+		linesCommit.count = rowCount;
+		renderer.commit(linesCommit);
 	});
 
 	// --- Axis scales ---
@@ -411,13 +431,6 @@
 			buffer: () => r.getBuffer(BINDINGS.AXIS_SCALES)
 		});
 		return () => block.remove();
-	});
-
-	// --- Instance count ---
-	$effect(() => {
-		if (renderer?.resourcesCreated) {
-			renderer.updateInstanceCount(rowCount);
-		}
 	});
 
 	// --- Geometry buffer ---
@@ -470,14 +483,19 @@
 				});
 				device.queue.writeBuffer(quadGeometryBuffer, 0, quadVertices as Float32Array<ArrayBuffer>);
 
-				// Sized once, before the layer can draw; its contents are the
-				// coordinator's from the first frame on.
-				r.writeUniform(BINDINGS.AXIS_SCALES, new Uint8Array(AXIS_SCALES_SIZE));
+				// The axis scales sized once, before the layer can draw: their
+				// contents are the coordinator's from the first frame on. Colour
+				// zeros until its data arrives. Applied now, not staged: a commit
+				// from the effect above before the first frame would replace a
+				// staged one, and the block would never be made.
+				r.applyCommit({
+					binning: null,
+					morphed: null,
+					columns:
+						!colorValueData && rowCount > 0 ? [[BINDINGS.COLOR, new Float32Array(rowCount)]] : [],
+					uniforms: [[BINDINGS.AXIS_SCALES, new Uint8Array(AXIS_SCALES_SIZE)]]
+				});
 				r.registerLayer(drawParallelLines);
-
-				// Colour defaults to zeros until its data arrives.
-				if (!colorValueData && rowCount > 0)
-					r.writeAttribute(BINDINGS.COLOR, new Float32Array(rowCount));
 			}
 		})
 	);

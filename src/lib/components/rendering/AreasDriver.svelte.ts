@@ -655,6 +655,8 @@ export function areasDriver(context: AreasContext, inputs: AreasInputs): AreasDr
 	const SCALED_EDGES = [AREA_BINDINGS.TOP, AREA_BINDINGS.BOTTOM];
 	const SCALED_TOP = [AREA_BINDINGS.TOP];
 	const lands = landingTracker();
+	/** Zeros for a series or colour not yet arrived: one array while the row count stays. */
+	let zeros: Float32Array | null = null;
 	$effect(() => {
 		if (!renderer?.resourcesCreated) return;
 		// Whole or not made: until the columns this mark uses are all there,
@@ -684,8 +686,13 @@ export function areasDriver(context: AreasContext, inputs: AreasInputs): AreasDr
 		} else {
 			columns.push([AREA_BINDINGS.TOP, topData], [AREA_BINDINGS.BOTTOM, bottomData]);
 		}
-		if (seriesData) columns.push([AREA_BINDINGS.SERIES, seriesData]);
-		if (colorValueData) columns.push([AREA_BINDINGS.COLOR, colorValueData]);
+		// Series and colour are zeros until their data arrives: one array, kept
+		// while the row count stays (so it is not uploaded again), at least one
+		// element (a buffer of no bytes cannot be bound).
+		const rows = Math.max(1, dimData.length);
+		if ((!seriesData || !colorValueData) && zeros?.length !== rows) zeros = new Float32Array(rows);
+		columns.push([AREA_BINDINGS.SERIES, seriesData ?? zeros!]);
+		columns.push([AREA_BINDINGS.COLOR, colorValueData ?? zeros!]);
 		if (facetData) columns.push([AREA_BINDINGS.FACET, facetData]);
 
 		const buffer = new ArrayBuffer(UNIFORM_BYTES.areasMarkConstants);
@@ -859,12 +866,7 @@ export function areasDriver(context: AreasContext, inputs: AreasInputs): AreasDr
 			// Faceted: registration handled by the reactive $effect above.
 			if (!faceted) r.registerLayer(drawAreas);
 
-			// Series and colour default to zeros until their data arrives.
-			// At least one element: a buffer of no bytes cannot be bound.
-			const zeros = Math.max(1, dimData?.length ?? 0);
-			if (!seriesData && dimData) r.writeAttribute(AREA_BINDINGS.SERIES, new Float32Array(zeros));
-			if (!colorValueData && dimData)
-				r.writeAttribute(AREA_BINDINGS.COLOR, new Float32Array(zeros));
+			// Series and colour are in the commit (zeros until their data).
 
 			ensureStore(r);
 		}

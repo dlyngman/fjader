@@ -2,6 +2,7 @@
 	import { UNIFORM_BYTES } from './uniform-sizes';
 	import { getContext, onMount, onDestroy } from 'svelte';
 	import { RendererHost } from './RendererHost.svelte';
+	import type { RendererCommit } from './BaseGPURenderer.svelte';
 	import { getGPUContext } from '$lib/gpu';
 	import { ATLAS_WGSL } from '$lib/gpu/text/atlas-bindings';
 	import type { ChartContext, WebGPUCanvasContext } from '$lib/types';
@@ -254,15 +255,30 @@
 		}
 	];
 
-	$effect(() => {
-		if (renderer?.resourcesCreated && count > 0) renderer.writeAttribute(BINDINGS.TICKS, ticks);
-	});
-
+	// The ticks and the constants as ONE commit, made of reused parts: the ticks
+	// change every frame of a pan, so the commit, its columns and the constants'
+	// bytes are kept, and only refilled. The renderer skips what it already
+	// holds: a uniform by its bytes, a column by its array AND its version. The
+	// ticks need the version: GpuAxis double-buffers them, refilling the back
+	// array in place, and two updates within one frame hand back the array the
+	// GPU holds with other values (the second commit replaces the first before
+	// the flush). No count: the layer draws its own.
+	const constantsBuffer = new ArrayBuffer(UNIFORM_BYTES.axisConstants);
+	const constantsView = new DataView(constantsBuffer);
+	const constantsBytes = new Uint8Array(constantsBuffer);
+	const tickColumn: [number, Float32Array, number] = [BINDINGS.TICKS, new Float32Array(0), 0];
+	const WITH_TICKS: RendererCommit['columns'] = [tickColumn];
+	const NO_TICKS: RendererCommit['columns'] = [];
+	const axisCommit: RendererCommit = {
+		binning: null,
+		morphed: null,
+		columns: NO_TICKS,
+		uniforms: [[BINDINGS.CONSTANTS, constantsBytes]]
+	};
 	$effect(() => {
 		if (!renderer?.resourcesCreated) return;
 		void version;
-		const buffer = new ArrayBuffer(UNIFORM_BYTES.axisConstants);
-		const view = new DataView(buffer);
+		const view = constantsView;
 		const LE = true;
 		for (let k = 0; k < 4; k++) view.setFloat32(k * 4, color[k], LE);
 		view.setUint32(16, count, LE);
@@ -273,7 +289,16 @@
 		view.setFloat32(36, labelGap, LE);
 		view.setFloat32(40, title ? title.offset : 0, LE);
 		view.setFloat32(44, lineWidth, LE);
-		renderer.writeUniform(BINDINGS.CONSTANTS, new Uint8Array(buffer));
+		if (count > 0) {
+			tickColumn[1] = ticks;
+			// A new version each commit of ticks: their array may be the one the GPU
+			// holds, refilled.
+			tickColumn[2]++;
+			axisCommit.columns = WITH_TICKS;
+		} else {
+			axisCommit.columns = NO_TICKS;
+		}
+		renderer.commit(axisCommit);
 	});
 
 	const corners = new Float32Array([0, 0, 1, 0, 0, 1, 1, 0, 1, 1, 0, 1]);
