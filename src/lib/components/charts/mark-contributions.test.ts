@@ -201,3 +201,45 @@ describe('a lifecycle replaced while its mark stays (a rebuild, or waiting for a
 		expect(chartContext.unregisterScaleType).not.toHaveBeenCalled();
 	});
 });
+
+describe('a lifecycle built before its chart has scales (a faceted container)', () => {
+	it('readies and extends the scales the chart resolves after it', () => {
+		const chartContext: Record<string, unknown> = {
+			chartId: 'chart-1',
+			// The container builds its scales in an effect after its marks'
+			// lifecycles exist; that first resolution rebuilds no lifecycle.
+			xScaleState: null,
+			yScaleState: null,
+			facetBandScale: null,
+			config: {},
+			registerScaleType: () => {},
+			unregisterScaleType: () => {},
+			placeExtent: () => true,
+			placeColumnExtent: () => true
+		};
+		const setup = new MarkLifecycleV2(
+			{
+				markType: 'bary',
+				supportedScaleTypes: { x: ['band'], y: ['linear'] },
+				scaleRequirements: {
+					x: { type: 'band', priority: SCALE_PRIORITIES.MANDATE },
+					y: { type: 'linear', priority: SCALE_PRIORITIES.PREFER }
+				},
+				table: 'flights',
+				transforms: [],
+				select: { x: 'carrier' }
+			} as never,
+			{} as never,
+			{ onIdentityReset: () => () => {} } as never,
+			chartContext as never,
+			'bary-1',
+			{} as never
+		);
+		expect(setup.debugScales().y.id).toBeNull();
+
+		const y = new LinearScaleState('flights #9');
+		chartContext.yScaleState = y;
+		expect(setup.debugScales().y).toEqual({ id: y.id, ready: false });
+		setup.destroy();
+	});
+});
