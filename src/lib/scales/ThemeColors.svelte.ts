@@ -250,6 +250,8 @@ const DEFAULT_ORDINAL: SchemeSource = { builtin: 'tableau10' };
 
 /** A colour d3 reads as it is: hex, rgb(), hsl(), a name. */
 function isPlainColor(css: string): boolean {
+	// rgb(var(--brand) / 1), a Tailwind channel colour: rgb() d3 cannot read.
+	if (isDynamicCssColor(css)) return false;
 	const c = css.trim().toLowerCase();
 	return (
 		c.startsWith('#') ||

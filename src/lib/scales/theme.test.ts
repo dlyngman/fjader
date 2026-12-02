@@ -297,6 +297,17 @@ describe('a theme in the colour scales', () => {
 		expect(gpuStart()).toEqual([0, 0, 0]);
 	});
 
+	it('resolves an rgb() built from a var(), a Tailwind channel colour', () => {
+		const theme = new ThemeColors();
+		const css = 'rgb(var(--brand, 10 20 30) / 1)';
+		expect(theme.resolveList([css])).not.toEqual([css]);
+		const reg = new ScaleRegistry({ ordinal: [css, '#ffffff'] });
+		reg.setGPUCoordinator(recordingCoordinator() as never);
+		const scale = ordinalField(reg, 'f', ['x']);
+		expect(scale.dynamicColors).toEqual([css]);
+		expect(() => scale.getColor('x')).not.toThrow();
+	});
+
 	it('a mark’s explicit range wins over the theme, and is followed too', () => {
 		const reg = new ScaleRegistry({ ordinal: ['#111111'] });
 		reg.declareColorField('f');
