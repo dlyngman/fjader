@@ -13,6 +13,10 @@
 	 *   frames       every frame while the session runs: the x domain, and the
 	 *                area layer's instance count (debugCharts)
 	 *   events       the script's steps
+	 *
+	 *   ?x=raw       group by the raw month column instead of a monthly bin: an
+	 *                area of runs, not a grid (it drew polygons per month while
+	 *                its object fill was no series)
 	 */
 	import { count } from '@uwdata/mosaic-sql';
 	import { initFjader, stackY } from '$lib';
@@ -20,6 +24,7 @@
 	import { ChartContainer, Frame, AxisLeft, AxisBottom, AreaMarkY } from '$lib/components';
 	import { bin } from '$lib/sql/bin';
 	import { attachQueryLog } from '$lib/query-engine/debug/query-log';
+	import { page } from '$app/state';
 
 	const { queryEngine, gpuCoordinator } = initFjader();
 	const qlog = attachQueryLog(queryEngine);
@@ -28,7 +33,8 @@
 
 	/** Built once: a new array or bin would rebuild the mark. */
 	const EXPAND = [stackY({ offset: 'expand' })];
-	const MONTHS = bin('month', { interval: 'month' });
+	const RAW_X = page.url.searchParams.get('x') === 'raw';
+	const MONTHS = RAW_X ? 'month' : bin('month', { interval: 'month' });
 	const LEVELS = ['0', '1–4', '5–10', '11+'];
 	const SHADES = ['#deebf7', '#9ecae1', '#4292c6', '#08519c'];
 	const FILL = { field: 'level', domain: LEVELS, range: SHADES };
