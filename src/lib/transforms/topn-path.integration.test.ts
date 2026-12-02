@@ -53,12 +53,12 @@ SELECT
 	CASE WHEN c < 3 THEN 0 ELSE 1 END AS day
 FROM range(${CARRIERS}) cs(c), range(70) r(i)
 WHERE i < 70 - 10 * c AND NOT (c = 6 AND ((i * 7) % 24) >= 12);
-CREATE TABLE c_dim AS SELECT DISTINCT c AS value, c::INT AS id FROM f;
+CREATE TABLE c_dim AS SELECT DISTINCT c AS value, NULL::VARCHAR AS label, c::INT AS id FROM f;
 CREATE TABLE ties AS
 SELECT (i % 24) + 0.5 AS hour, c::INT AS c
 FROM range(3) cs(c), range(60) r(i)
 WHERE i < CASE WHEN c = 2 THEN 30 ELSE 60 END;
-CREATE TABLE t_dim AS SELECT DISTINCT c AS value, c::INT AS id FROM ties;
+CREATE TABLE t_dim AS SELECT DISTINCT c AS value, NULL::VARCHAR AS label, c::INT AS id FROM ties;
 `;
 
 let db: DB;

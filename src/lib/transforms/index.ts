@@ -694,24 +694,27 @@ interface DensePlan {
 }
 
 /**
- * The ids a channel pads from: the ids its mark's own table holds, plus every
- * Other bucket of the dim, when the table's ids are known; the whole dim before.
+ * The ids a channel pads from: the real ids its mark's own table holds (the
+ * dim's real rows, every table's, before that table's are recorded), and its
+ * own Other bucket.
  *
- * The dim spans every table registering the field, so padding from all of it
- * gave a chart a zero row, and a slot on a sorted axis, for every category only
- * another table has. Other buckets stay in: an Other row must find its padding
- * row, and another mark's bucket is kept off the axis by its NaN rank, as
- * before.
+ * The dim spans every table and every mark registering the field. Padding from
+ * all of it gave a chart a zero row, and a slot on its axis, for every
+ * category only another table has, and for every other mark's Other bucket: a
+ * sorted mark with no topN ranked another mark's bucket like a category, and
+ * drew an empty "Other" once that mark had reserved it (timing-dependent: it
+ * depends on which mark's query ran first). A bucket is a synthetic row
+ * (`label` set); the mark's own is `otherId`, which its Other row needs a
+ * padding row for. A real category labelled "Other" is a real row.
  */
 function padIds(id: ChannelIdentity | undefined, dim: string): string {
-	const present = id?.present;
 	// A mark that drops NULL pads no row for it: its rows were filtered out.
-	const notNull = id?.dropNullId != null ? ` WHERE "id" <> ${id.dropNullId}` : '';
-	if (!present) return `(SELECT "id" FROM ${quoteTable(dim)}${notNull})`;
-	return (
-		`(SELECT "id" FROM ${quoteTable(present)}${notNull} UNION ALL ` +
-		`SELECT "id" FROM ${quoteTable(dim)} WHERE "label" IS NOT NULL)`
-	);
+	const notNull = id?.dropNullId != null ? ` AND "id" <> ${id.dropNullId}` : '';
+	const real = id?.present
+		? `SELECT "id" FROM ${quoteTable(id.present)} WHERE TRUE${notNull}`
+		: `SELECT "id" FROM ${quoteTable(dim)} WHERE "label" IS NULL${notNull}`;
+	if (id?.otherId == null) return `(${real})`;
+	return `(${real} UNION ALL SELECT "id" FROM ${quoteTable(dim)} WHERE "id" = ${id.otherId})`;
 }
 
 /**

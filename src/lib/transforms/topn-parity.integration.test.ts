@@ -333,7 +333,7 @@ describe('topN dense join', () => {
 		// dense from 0, never renumbered.
 		await db.run(
 			`CREATE TABLE "${DIM}" AS
-			 SELECT value, (ROW_NUMBER() OVER (ORDER BY value) - 1)::INT AS id
+			 SELECT value, NULL::VARCHAR AS label, (ROW_NUMBER() OVER (ORDER BY value) - 1)::INT AS id
 			 FROM (SELECT DISTINCT category AS value FROM sales)`
 		);
 		// The band channel carries the dim id, as the identity view emits it.
@@ -452,11 +452,12 @@ describe('dense pads only the categories its own table holds', () => {
 	beforeAll(async () => {
 		db = openDB();
 		// A dim shared by two tables: ids 0..3 are this table's, 4 only another
-		// table's, 5 an Other bucket (label set).
+		// table's, 5 this mark's Other bucket (label set), 7 another mark's.
 		await db.run(
 			`CREATE TABLE "${DIM}" AS SELECT * FROM (VALUES
 				('a', NULL, 0), ('b', NULL, 1), ('c', NULL, 2), ('d', NULL, 3),
-				('elsewhere', NULL, 4), (NULL, 'Other', 5), (NULL, NULL, 6)) t(value, label, id)`
+				('elsewhere', NULL, 4), (NULL, 'Other', 5), (NULL, NULL, 6),
+				(NULL, 'Other (rest)', 7)) t(value, label, id)`
 		);
 		// Id 6 is the NULL category, which this table holds (and which a mark
 		// dropping NULL filters out of its own rows).
@@ -469,7 +470,7 @@ describe('dense pads only the categories its own table holds', () => {
 	});
 	afterAll(async () => await db.close());
 
-	async function run(present: boolean, n = 2, dropNull = false) {
+	async function run(present: boolean, n = 2, dropNull = false, others = true) {
 		const config = {
 			markType: 'barY',
 			table: 'mine',
@@ -481,7 +482,7 @@ describe('dense pads only the categories its own table holds', () => {
 					dim: DIM,
 					size: 7,
 					positional: true,
-					otherId: 5,
+					...(others ? { otherId: 5 } : {}),
 					...(present ? { present: PRESENT } : {}),
 					...(dropNull ? { dropNullId: 6 } : {})
 				}
@@ -492,10 +493,26 @@ describe('dense pads only the categories its own table holds', () => {
 			.groupby(column('cat_idx')) as SelectQuery;
 		// nulls="drop": the mark's static filter, on its own scan.
 		if (dropNull) q = q.where(sqlTag`cat_idx <> 6`) as SelectQuery;
-		for (const t of withDenseCategories([topN(n, { by: 'y2', includeOthers: true })]))
+		for (const t of withDenseCategories([topN(n, { by: 'y2', includeOthers: others })]))
 			q = (t as SqlTransform).apply(q, config);
 		return db.all(String(q));
 	}
+
+	it('pads its own Other bucket and not another mark’s', async () => {
+		for (const present of [true, false]) {
+			const xs = (await run(present)).map((r) => Number(r.x));
+			expect(xs).toContain(5);
+			expect(xs).not.toContain(7);
+		}
+	});
+
+	it('pads no Other bucket for a mark that keeps none', async () => {
+		for (const present of [true, false]) {
+			const xs = (await run(present, 2, false, false)).map((r) => Number(r.x));
+			expect(xs).not.toContain(5);
+			expect(xs).not.toContain(7);
+		}
+	});
 
 	it('pads no row for a category only another table holds', async () => {
 		const xs = (await run(true)).map((r) => Number(r.x));
@@ -510,7 +527,7 @@ describe('dense pads only the categories its own table holds', () => {
 		expect(new Set(xs)).toEqual(new Set([0, 1, 2, 3, 5]));
 	});
 
-	it('padded from the whole dim when the table is not recorded, as before', async () => {
+	it('padded from the whole dim’s real rows when the table is not recorded', async () => {
 		const xs = (await run(false)).map((r) => Number(r.x));
 		expect(xs).toContain(4);
 	});
@@ -535,7 +552,7 @@ describe('dense row order', () => {
 		await db.run(SEED_SQL);
 		await db.run(
 			`CREATE TABLE "${DIM}" AS
-			 SELECT value, (ROW_NUMBER() OVER (ORDER BY value) - 1)::INT AS id
+			 SELECT value, NULL::VARCHAR AS label, (ROW_NUMBER() OVER (ORDER BY value) - 1)::INT AS id
 			 FROM (SELECT DISTINCT category AS value FROM sales)`
 		);
 		await db.run(
@@ -664,7 +681,7 @@ describe('dense without topN', () => {
 		await db.run(SEED_SQL);
 		await db.run(
 			`CREATE TABLE "${DIM}" AS
-			 SELECT value, (ROW_NUMBER() OVER (ORDER BY value) - 1)::INT AS id
+			 SELECT value, NULL::VARCHAR AS label, (ROW_NUMBER() OVER (ORDER BY value) - 1)::INT AS id
 			 FROM (SELECT DISTINCT category AS value FROM sales)`
 		);
 		await db.run(
@@ -748,7 +765,7 @@ describe('dense fills identity channels differently from measures', () => {
 		await db.run(SEED_SQL);
 		await db.run(
 			`CREATE TABLE "${DIM}" AS
-			 SELECT value, (ROW_NUMBER() OVER (ORDER BY value) - 1)::INT AS id
+			 SELECT value, NULL::VARCHAR AS label, (ROW_NUMBER() OVER (ORDER BY value) - 1)::INT AS id
 			 FROM (SELECT DISTINCT category AS value FROM sales)`
 		);
 		await db.run(
@@ -875,17 +892,17 @@ describe('dense with a series channel', () => {
 		await db.run(SEED_SQL);
 		await db.run(
 			`CREATE TABLE "${CAT}" AS
-			 SELECT value, (ROW_NUMBER() OVER (ORDER BY value) - 1)::INT AS id
+			 SELECT value, NULL::VARCHAR AS label, (ROW_NUMBER() OVER (ORDER BY value) - 1)::INT AS id
 			 FROM (SELECT DISTINCT category AS value FROM sales)`
 		);
 		// A synthetic Other, reserved by some other mark on the same field. No
 		// row in the data carries it.
 		const [{ n }] = await db.all(`SELECT COUNT(*)::INT AS n FROM "${CAT}"`);
 		otherId = Number(n);
-		await db.run(`INSERT INTO "${CAT}" VALUES ('Other', ${otherId})`);
+		await db.run(`INSERT INTO "${CAT}" (value, label, id) VALUES (NULL, 'Other', ${otherId})`);
 		await db.run(
 			`CREATE TABLE "${REG}" AS
-			 SELECT value, (ROW_NUMBER() OVER (ORDER BY value) - 1)::INT AS id
+			 SELECT value, NULL::VARCHAR AS label, (ROW_NUMBER() OVER (ORDER BY value) - 1)::INT AS id
 			 FROM (SELECT DISTINCT region AS value FROM sales)`
 		);
 		await db.run(
@@ -941,9 +958,11 @@ describe('dense with a series channel', () => {
 		}
 	});
 
-	it('never displays a synthetic row no data carries', async () => {
+	it('pads no row for another mark’s Other bucket, so never displays it', async () => {
 		const rows = await run(null);
-		expect(rows.some((r) => Number(r.x) === otherId)).toBe(true);
+		// This mark keeps no Other: the dim's bucket is another mark's. Padded,
+		// a sorted mark ranked it like a category, an empty "Other" slot.
+		expect(rows.some((r) => Number(r.x) === otherId)).toBe(false);
 		const ids = extractIdsRankedFromData(rowsToAccessor(rows), 'x', RANK_COLUMN);
 		expect(ids).not.toContain(otherId);
 	});
@@ -955,17 +974,17 @@ describe('dense with a series channel', () => {
 		const all = await run(null);
 		const withoutNorth = await run(`region <> 'North'`);
 		expect(key(withoutNorth)).toEqual(key(all));
-		// 11 categories (Other included) x 3 regions, plus a -1 series per
-		// category: a row whose series is NULL carries -1, and is padded like any
-		// other pair rather than dropped by the join.
-		expect(all.length).toBe(11 * (3 + 1));
+		// 10 categories (another mark's Other bucket is not padded) x 3 regions,
+		// plus a -1 series per category: a row whose series is NULL carries -1,
+		// and is padded like any other pair rather than dropped by the join.
+		expect(all.length).toBe(10 * (3 + 1));
 	});
 
 	it('pads an emptied pair at zero, under its own series id rather than a sentinel', async () => {
 		const [{ id: north }] = await db.all(`SELECT id FROM "${REG}" WHERE value = 'North'`);
 		const rows = await run(`region <> 'North'`);
 		const padded = rows.filter((r) => Number(r.fill) === Number(north));
-		expect(padded.length).toBe(11);
+		expect(padded.length).toBe(10);
 		for (const r of padded) {
 			expect(Number(r.y2)).toBe(0);
 			expect(Number.isFinite(Number(r[RANK_COLUMN]))).toBe(false);
@@ -993,15 +1012,15 @@ describe('topN includeOthers in SQL', () => {
 		await db.run(SEED_SQL);
 		await db.run(
 			`CREATE TABLE "${CAT}" AS
-			 SELECT value, (ROW_NUMBER() OVER (ORDER BY value) - 1)::INT AS id
+			 SELECT value, NULL::VARCHAR AS label, (ROW_NUMBER() OVER (ORDER BY value) - 1)::INT AS id
 			 FROM (SELECT DISTINCT category AS value FROM sales)`
 		);
 		const [{ n }] = await db.all(`SELECT COUNT(*)::INT AS n FROM "${CAT}"`);
 		otherId = Number(n);
-		await db.run(`INSERT INTO "${CAT}" VALUES ('Other', ${otherId})`);
+		await db.run(`INSERT INTO "${CAT}" (value, label, id) VALUES (NULL, 'Other', ${otherId})`);
 		await db.run(
 			`CREATE TABLE "${REG}" AS
-			 SELECT value, (ROW_NUMBER() OVER (ORDER BY value) - 1)::INT AS id
+			 SELECT value, NULL::VARCHAR AS label, (ROW_NUMBER() OVER (ORDER BY value) - 1)::INT AS id
 			 FROM (SELECT DISTINCT region AS value FROM sales)`
 		);
 		await db.run(
