@@ -187,7 +187,16 @@
 	const labelSelect = $derived(buildSelectFromChannels(labelFields));
 
 	// The mark's fit (fitDomain), resolved: its value axis where the prop names none.
-	const resolvedFit = $derived(resolveFitDomain(entry.fitDomain, 'y'));
+	// A chart whose categories the data decides (a topN, a sort) refits once the
+	// data settles unless told otherwise: its bars race on the band axis during a
+	// brush on another chart, and the value axis follows when the brush rests.
+	const dataDecidesBand = $derived(
+		!!normalizeSortConfig(entry.sort ?? null) ||
+			(entry.transforms ?? []).some((t) => t.type === 'topN')
+	);
+	const resolvedFit = $derived(
+		resolveFitDomain(entry.fitDomain ?? (dataDecidesBand ? 'settle' : undefined), 'y')
+	);
 
 	const config = $derived({
 		markType: 'bary',
