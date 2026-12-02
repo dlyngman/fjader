@@ -1,3 +1,4 @@
+import { noteTransition, transitionsObserved } from '$lib/animation/transition-log';
 import {
 	MorphedChannels,
 	type ChannelScale,
@@ -406,6 +407,7 @@ export class PathTransition implements MorphWork {
 	 */
 	arm(old: PathSide, plan: TransitionPlan): void {
 		if (this.#destroyed) return;
+		this.#note(false, `arm: ${old.count} rows, ${plan.slotSeries.length} series`);
 		this.#plan = plan;
 		this.#size(plan);
 		this.#device.queue.writeBuffer(this.#slotSeries!, 0, Float32Array.from(plan.slotSeries));
@@ -443,6 +445,7 @@ export class PathTransition implements MorphWork {
 		// the buffers a pack would read hold the transition before, or nothing.
 		// It snaps: the rows are drawn, with whatever was written to them last.
 		if (this.#startPending) {
+			this.#note(true, 'start snapped: the last start had not run');
 			this.land();
 			return;
 		}
@@ -590,6 +593,10 @@ export class PathTransition implements MorphWork {
 			slots,
 			plan
 		};
+		this.#note(
+			false,
+			`${restart ? 'restart' : 'start'}: ${next.count} rows, ${plan.slotSeries.length} series`
+		);
 		this.#plan = plan;
 		this.#armed = null;
 		this.#state = 'running';
@@ -600,6 +607,7 @@ export class PathTransition implements MorphWork {
 	/** Give up an armed old side: the commit it waited for did not come to a transition. */
 	disarm(): void {
 		if (this.#state !== 'armed') return;
+		this.#note(true, 'disarm');
 		this.#oldPending = null;
 		this.#armed = null;
 		this.#state = 'idle';
@@ -608,6 +616,7 @@ export class PathTransition implements MorphWork {
 	/** Stop drawing the samples at once: the renderer draws its rows. */
 	land(): void {
 		if (this.#state === 'idle') return;
+		this.#note(true, `land at once (${this.#state})`);
 		this.#oldPending = null;
 		this.#startPending = null;
 		this.#armed = null;
@@ -620,9 +629,16 @@ export class PathTransition implements MorphWork {
 
 	#landed(): void {
 		if (this.#state !== 'running') return;
+		this.#note(false, 'landed');
 		this.#state = 'idle';
 		this.#drawnPlan = null;
 		this.#options.onLand?.();
+	}
+
+	/** The transition log's record of a step (transition-log): free while nothing observes. */
+	#note(snap: boolean, detail: string): void {
+		if (!transitionsObserved()) return;
+		noteTransition('path', snap, () => this.#options.affectedCharts(), this.#label, detail);
 	}
 
 	prepare(encoder: GPUCommandEncoder): boolean {
