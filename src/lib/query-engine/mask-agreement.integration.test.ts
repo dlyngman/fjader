@@ -15,7 +15,7 @@
 
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import duckdb from 'duckdb';
-import { f32AtLeast, f32AtMost } from './mask-clauses';
+import { f32AtLeast, f32AtMost, f32IntervalSql, maskedClauseSql } from './mask-clauses';
 
 let db: duckdb.Database;
 const all = (sql: string) =>
@@ -128,5 +128,55 @@ describe('an interval on a DOUBLE or a large integer (within one f32 step)', () 
 			`mask agreement, ${column}: ${differing} of ${ROWS * BOUNDS.length} row tests differ`
 		);
 		expect(differing).toBeLessThan(ROWS * BOUNDS.length * 0.001);
+	});
+});
+
+describe("an interval as a lookup's SQL (f32IntervalSql)", () => {
+	/** The rows the GPU passes against the rows the SQL passes: how many differ, either way. */
+	const disagreeing = (column: string, lo: number, hi: number) => {
+		const v = `COALESCE(CAST(${column} AS REAL), 'NaN'::REAL)`;
+		const gpu = `(NOT isnan(${v}) AND ${v} >= CAST(${f32AtLeast(lo)} AS REAL) AND ${v} <= CAST(${f32AtMost(hi)} AS REAL))`;
+		const lookup = `COALESCE((${f32IntervalSql({ id: '', column, lo: f32AtLeast(lo), hi: f32AtMost(hi) })}), false)`;
+		return one(`SELECT count(*)::DOUBLE AS n FROM t WHERE ${gpu} IS DISTINCT FROM ${lookup}`);
+	};
+
+	it.each(['small', 'medium', 'r', 'd', 'big'])(
+		'passes exactly the rows the GPU passes on %s, at every bound',
+		async (column) => {
+			for (const [lo, hi] of BOUNDS) {
+				const [a, b] =
+					column === 'big'
+						? [16777216 + Math.abs(lo) * 17000, 16777216 + 1e6]
+						: column === 'medium'
+							? [lo * 5000, hi * 5000]
+							: [lo, hi];
+				expect(await disagreeing(column, a, b)).toBe(0);
+			}
+		}
+	);
+
+	it('is a 2D brush as both axes, and a category set as its own predicate', () => {
+		const brush = {
+			predicate: 'x',
+			value: null,
+			categorical: null,
+			schema: { kind: 'range', xColumn: 'd', yColumn: 'r', xValues: [0.1, 0.7], yValues: [-1, 1] }
+		};
+		const sql = maskedClauseSql(brush as never, () => true);
+		expect(sql).toContain('CAST("d" AS REAL) >= CAST(');
+		expect(sql).toContain('CAST("r" AS REAL) <= CAST(1 AS REAL)');
+		const toggle = {
+			predicate: `"cat" IN ('a')`,
+			value: null,
+			categorical: { key: 'cat', values: new Set(['a']) },
+			schema: null
+		};
+		expect(
+			maskedClauseSql(
+				toggle as never,
+				() => true,
+				() => true
+			)
+		).toBe(`"cat" IN ('a')`);
 	});
 });
