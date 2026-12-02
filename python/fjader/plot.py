@@ -12,6 +12,7 @@ from .marks._base import Mark
 
 if TYPE_CHECKING:
     from ._types import SortConfig
+    from .theme import Theme
 
 _PLOT_FIELDS = (
     "width", "height", "margin", "x_label", "y_label",
@@ -19,7 +20,7 @@ _PLOT_FIELDS = (
     "x_scale", "y_scale", "fx",
     "columns", "legend",
     "interactors", "use_selection", "zoom_limit", "pan_limit", "disable_zoom",
-    "entrance",
+    "entrance", "theme",
 )
 
 
@@ -48,6 +49,7 @@ class Plot:
     pan_limit: int | float | tuple[int | float, int | float] | None = None
     disable_zoom: str | bool | None = None  # 'x', 'y', 'xy', or True (both)
     entrance: Literal["auto", "fade", "none"] | None = None
+    theme: Theme | None = None
 
     def __init__(self, *marks: Mark, **kwargs: Any) -> None:
         unexpected = set(kwargs) - set(_PLOT_FIELDS)
@@ -67,6 +69,7 @@ class Plot:
         self._marks = flat
         for key in _PLOT_FIELDS:
             setattr(self, key, kwargs.get(key))
+        _check_theme(self)
 
     def opts(self, **kwargs: Any) -> Plot:
         """Return a new Plot with updated chart-level config."""
@@ -81,6 +84,7 @@ class Plot:
         for key, val in kwargs.items():
             if key in _PLOT_FIELDS:
                 setattr(new, key, val)
+        _check_theme(new)
         return new
 
     @staticmethod
@@ -102,7 +106,8 @@ class Plot:
         spec: dict[str, Any] = {"marks": [m.to_mark_dict() for m in self._marks]}
         for key in _PLOT_FIELDS:
             val = getattr(self, key)
-            if val is None:
+            if val is None or key == "theme":
+                # A theme is the whole spec's (with_theme), not one plot's.
                 continue
             if key == "use_selection":
                 spec["useXSelection"] = "x" in val
@@ -125,10 +130,12 @@ class Plot:
         return spec
 
     def to_dict(self) -> dict[str, Any]:
-        """Full FjaderSpec."""
+        """Full FjaderSpec, with the session theme and this chart's merged as its ``theme``."""
+        from .theme import with_theme
+
         result: dict[str, Any] = {}
         result["plot"] = self._to_plot_spec()
-        return result
+        return with_theme(result, self.theme)
 
     def _collect_data(self) -> dict[str, Any]:
         """Return {table_name: snapshot} for all marks with data attached."""
@@ -160,9 +167,9 @@ class Plot:
 
     def __add__(self, other: Any) -> Any:
         from .layout import HConcat
-        from .marks._base import _to_plots
+        from .marks._base import _layout_theme, _to_plots
 
-        return HConcat(items=[self] + _to_plots(other))
+        return HConcat(items=[self] + _to_plots(other), theme=_layout_theme(other))
 
     def __radd__(self, other: Any) -> Any:
         if isinstance(other, (Mark, Plot)):
@@ -192,6 +199,7 @@ def plot(
     pan_limit: int | float | tuple[int | float, int | float] | None = None,
     disable_zoom: str | bool | None = None,
     entrance: Literal["auto", "fade", "none"] | None = None,
+    theme: Theme | None = None,
 ) -> Plot:
     """Create a chart with one or more marks and chart-level configuration.
 
@@ -241,6 +249,8 @@ def plot(
             rest; ``"fade"`` fades everything; ``"none"`` shows them at once.
             The axes never move on load. Reduced motion turns ``"auto"`` into
             ``"fade"``.
+        theme: This chart's data colours and font (see ``fj.set_theme``),
+            merged over the session's default theme.
     """
     return Plot(
         *marks,
@@ -255,4 +265,13 @@ def plot(
         zoom_limit=zoom_limit, pan_limit=pan_limit,
         disable_zoom=disable_zoom,
         entrance=entrance,
+        theme=theme,
     )
+
+
+def _check_theme(p: Plot) -> None:
+    """Validate and normalize a plot's theme as it is set (a TypeError names what is wrong)."""
+    if p.theme is not None:
+        from .theme import validate_theme
+
+        p.theme = validate_theme(p.theme)

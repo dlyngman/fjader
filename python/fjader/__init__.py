@@ -58,6 +58,9 @@ from ._display import show
 # Spec import
 from ._from_spec import from_spec
 
+# Theme: data colours and font
+from .theme import set_theme, get_theme, reset_theme, Theme
+
 # Lazy submodule access — import only when accessed (avoids hard dep on streamlit)
 import importlib as _importlib
 
@@ -92,6 +95,8 @@ __all__ = [
     "show",
     # Spec import
     "from_spec",
+    # Theme
+    "set_theme", "get_theme", "reset_theme", "Theme",
     # Types
     "FieldSpec", "ColorScheme", "CurveType", "ScaleType",
     "SortConfig", "TextAnchor", "LineAnchor",

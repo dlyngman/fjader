@@ -67,6 +67,8 @@ Three things to know before using it in a deployed app:
 
 A chart is a container, and everything in it is its child: axes, grid, marks, and the crosshair, brushes, toggles and legend when you add them; each draws where it belongs. It fills its parent, so give the parent a height; the Python widget and Streamlit set one for you (400 and 500 px). The same chart can be written as a JSON spec and rendered with `Fjader.render(element, spec)`; the npm package ships Svelte source, so this needs a build that compiles Svelte, such as Vite with the Svelte plugin.
 
+Data colours follow a theme: from CSS, `--fjader-color` (marks given no colour) and `--fjader-color-1` to `-N` (the categorical palette, as many colours as you define); from JS, `initFjader({ theme })` or a spec's `theme`, which also sets ramps, named schemes (`scheme="brand"`) and the font. Any colour may be `light-dark()` or `var()`, or in a theme a `{ light, dark }` pair, and charts follow a switch between light and dark with no rebuild. A mark's own colour or scheme wins. Charts inherit the page's font unless `--fjader-font` is set.
+
 When the component that called `initFjader()` unmounts, fjader releases its GPU device and, if it started DuckDB itself, ends that worker; a connection you passed in stays open. A load still running then, such as the `queryEngine.exec` above when its page is left early, rejects with an `AbortError`, which can be ignored.
 
 ## Python
@@ -85,6 +87,8 @@ fj.plot(
 ```
 
 Charts display on their own in marimo and Jupyter; in Streamlit, call `fj.streamlit.render(chart)`. polars DataFrames need nothing more; pandas ones need pyarrow (`pip install "fjader[pyarrow]"`). Marks compose: `*` overlays two marks in one chart, `+` places charts side by side, and `df.fj.dot(x=..., y=...)` works straight from a pandas or polars DataFrame.
+
+Themes set data colours and font, for the session or one chart: `fj.set_theme(color=..., ordinal=[...], sequential=[...], schemes={"brand": [...]}, font=...)`, and `theme=` on `fj.plot`, `fj.hconcat` and `fj.vconcat` or in `.opts(theme=...)`, merged over the session's. A colour can be `{"light": ..., "dark": ...}`: charts follow the notebook's light or dark theme with no re-run. A theme is read when a chart is shown.
 
 A DataFrame goes to the browser once per page: a chart shown again over the same rows (a re-run cell, another chart) uses the copy the page already has. So a notebook saved from a live session, with marimo's _Download as HTML_ or Jupyter's _Save Widget State_, can lack the data of charts shown again; without a kernel they show an error. To share a notebook with its charts, export it with `marimo export html notebook.py` or `jupyter nbconvert --to html --execute notebook.ipynb`: they run it afresh, and each chart carries its data.
 
