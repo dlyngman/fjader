@@ -2970,6 +2970,35 @@ export class GPUCoordinator {
 	}
 
 	/**
+	 * Each chart as the frame sees it: whether its entrance started and how
+	 * far it has grown and faded in, the frame it last drew, and each layer of
+	 * its plan, whether it can draw (a bind group, known scales) and its
+	 * instances. For a chart whose axes draw and whose marks do not: which of
+	 * these stopped it. A cold path, for test pages.
+	 */
+	debugCharts(): Array<Record<string, unknown>> {
+		const out: Array<Record<string, unknown>> = [];
+		for (const chart of this.#registeredCharts.values()) {
+			out.push({
+				chartId: chart.chartId,
+				frame: this.#frameId,
+				lastRenderFrame: chart._lastRenderFrame,
+				scalesKnown: chart.scalesKnown,
+				entranceStarted: chart.entranceStarted,
+				entranceGrow: chart.entranceClock ? chart.entranceClock.t : null,
+				entranceGateOpen: chart.entranceGate ? chart.entranceGate.canEnter : null,
+				layers: chart.renderPlan.map((layer) => ({
+					markType: layer.markType,
+					canDraw: layerCanDraw(layer, chart.scalesKnown),
+					instances:
+						(layer.renderer as unknown as { instanceCount?: number } | null)?.instanceCount ?? null
+				}))
+			});
+		}
+		return out;
+	}
+
+	/**
 	 * Every scale the coordinator can write params for, as it sees them.
 	 *
 	 * The registry's inventory is not this list. The coordinator holds scale
