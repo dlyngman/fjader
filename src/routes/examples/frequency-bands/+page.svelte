@@ -10,6 +10,7 @@
 	 */
 	import { count } from '@uwdata/mosaic-sql';
 	import { initFjader, stackY } from '$lib';
+	import { bin } from '$lib/sql/bin';
 	import { onMount } from 'svelte';
 	import {
 		ChartContainer,
@@ -36,8 +37,10 @@
 		pinned ? { field: 'level', domain: LEVELS, range: SHADES } : { field: 'level', scheme: 'blues' }
 	);
 
-	/** Built once: a new array would rebuild the marks. */
+	/** Built once: a new array or bin would rebuild the marks. */
 	const EXPAND = [stackY({ offset: 'expand' })];
+	/** A month a bin: an area over time counts per time bucket. */
+	const MONTHS = bin('month', { interval: 'month' });
 
 	onMount(async () => {
 		try {
@@ -117,7 +120,7 @@
 						<AxisBottom />
 						<AreaMarkY
 							table="store_months"
-							x="month"
+							x={MONTHS}
 							y={count()}
 							{fill}
 							transforms={EXPAND}

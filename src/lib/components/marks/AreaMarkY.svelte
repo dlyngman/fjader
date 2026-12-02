@@ -69,7 +69,7 @@
 		order = undefined,
 		scheme,
 		curve = 'linear',
-		fillOpacity = 0.5,
+		fillOpacity = undefined,
 		stroke = null,
 		dotRadius = 0,
 		autoDots = false,
@@ -439,8 +439,11 @@
 		get constantColor() {
 			return markColor.constantColor;
 		},
+		// A stack's bands do not overlap, so they draw opaque by default: their
+		// shades as the legend shows them. Areas drawn over one another (no
+		// stack) default to half, so each stays readable through the others.
 		get fillOpacity() {
-			return entry.fillOpacity ?? 0.5;
+			return entry.fillOpacity ?? (hasStackTransform ? 1 : 0.5);
 		},
 		get dotRadius() {
 			return effectiveDotRadius;
