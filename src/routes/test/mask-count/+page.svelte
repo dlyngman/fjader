@@ -14,11 +14,16 @@
 	 * table whose bits must stay 0; every 13th value NULL, which no interval
 	 * may pass. Each mask is then compacted (BitsetCompactor) into the list of
 	 * its set rows, and the list checked against its bits: the `compacted`
-	 * column. Runs at load and saves mask-count.json. No chart is drawn.
+	 * column. Then a hover's lookup over the table (tableLookupSql, no box)
+	 * with the case's clauses as a masked mark's lookup writes them
+	 * (maskedClauseSql: intervals in f32): every row it finds must have its
+	 * bit set, and it must find as many: the `lookup` column. Runs at load and
+	 * saves mask-count.json. No chart is drawn.
 	 */
 	import { initFjader } from '$lib';
 	import { onMount } from 'svelte';
-	import { f32AtLeast, f32AtMost } from '$lib/query-engine/mask-clauses';
+	import { f32AtLeast, f32AtMost, f32IntervalSql } from '$lib/query-engine/mask-clauses';
+	import { tableLookupSql } from '$lib/components/marks/lifecycle/tooltip-source';
 	import { tableColumnExpr } from '$lib/query-engine/table-columns';
 
 	const { queryEngine, gpuCoordinator } = initFjader();
@@ -211,6 +216,8 @@
 		const mapped = readback.getMappedRange();
 		const u32 = (offset, length) => new Uint32Array(mapped, offset, length);
 		const bits = u32(place.mask, words);
+		// Kept past the unmap, for the lookup check.
+		const maskWords = bits.slice();
 		const selected = popcount(bits, words);
 		// The last word's bits past the table: must be 0.
 		const tail = ROWS % 32 === 0 ? 0 : bits[words - 1] >>> ROWS % 32;
@@ -227,7 +234,8 @@
 		for (const target of [full, capped, cleared]) compactor.release(target);
 		masks.release(mask);
 		for (const c of columns) gpuCoordinator.tableColumns.release(c);
-		return { selected, tail, compacted };
+		const lookup = await checkLookup(parts, maskWords, selected);
+		return { selected, tail, compacted, lookup };
 	}
 
 	/**
@@ -235,6 +243,41 @@
 	 * order (the capped one their first CAP), each draw's arguments 6 vertices
 	 * and that many instances, and the scratch zero after. 'ok', or what differs.
 	 */
+	/**
+	 * A hover's lookup over the table, no box, under the case's clauses as a
+	 * masked mark writes them: 'ok' when it finds exactly the mask's rows (each
+	 * found row's bit set, as many found as set), or what differs.
+	 */
+	async function checkLookup(parts, bits, selected) {
+		const where = parts.map((part) =>
+			part.kind === 'range'
+				? f32IntervalSql({
+						id: '',
+						column: part.column,
+						lo: f32AtLeast(part.lo),
+						hi: f32AtMost(part.hi)
+					})
+				: sqlOf(part)
+		);
+		const lookup = tableLookupSql({
+			table: TABLE,
+			select: { x: 'small', y: 'r' },
+			where,
+			box: { x: null, y: null }
+		});
+		const result = await queryEngine.query(
+			`SELECT CAST(__dplot_rowid AS INTEGER) AS id FROM (${lookup})`,
+			{ cache: false }
+		);
+		const ids = result.getChild('id').toArray();
+		let unset = 0;
+		for (const id of ids) if (((bits[id >>> 5] >>> (id & 31)) & 1) === 0) unset++;
+		const wrong = [];
+		if (unset) wrong.push(`${unset} found with the bit clear`);
+		if (ids.length !== selected) wrong.push(`found ${ids.length}, the mask ${selected}`);
+		return wrong.length ? wrong.join('; ') : 'ok';
+	}
+
 	function checkCompacted(bits, selected, out) {
 		const wrong = [];
 		const lists = [
@@ -294,7 +337,8 @@
 					sql,
 					difference: gpu.selected - sql,
 					tailBits: gpu.tail,
-					compacted: gpu.compacted
+					compacted: gpu.compacted,
+					lookup: gpu.lookup
 				});
 				rows = [...out];
 			}
@@ -321,18 +365,24 @@
 		<thead>
 			<tr
 				><th>case</th><th>GPU</th><th>SQL</th><th>difference</th><th>tail bits</th><th>compacted</th
-				></tr
+				><th>lookup</th></tr
 			>
 		</thead>
 		<tbody>
 			{#each rows as row (row.case)}
-				<tr class:differs={row.difference !== 0 || row.tailBits !== 0 || row.compacted !== 'ok'}>
+				<tr
+					class:differs={row.difference !== 0 ||
+						row.tailBits !== 0 ||
+						row.compacted !== 'ok' ||
+						row.lookup !== 'ok'}
+				>
 					<td>{row.case}</td>
 					<td>{row.gpu}</td>
 					<td>{row.sql}</td>
 					<td>{row.difference}</td>
 					<td>{row.tailBits}</td>
 					<td>{row.compacted}</td>
+					<td>{row.lookup}</td>
 				</tr>
 			{/each}
 		</tbody>

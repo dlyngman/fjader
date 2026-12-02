@@ -79,7 +79,13 @@ import { tableLookupSql, tooltipLookup } from './tooltip-source';
 
 /** A SQL integer type, by name: TINYINT, SMALLINT, INTEGER, BIGINT, HUGEINT, and unsigned. */
 const INTEGER_SQL_TYPE = /^U?(TINY|SMALL|BIG|HUGE)?INT(EGER)?$/i;
-import { f32AtLeast, f32AtMost, isMaskable, predicateSql } from '$lib/query-engine/mask-clauses';
+import {
+	f32AtLeast,
+	f32AtMost,
+	isMaskable,
+	maskedClauseSql,
+	predicateSql
+} from '$lib/query-engine/mask-clauses';
 import type { MaskClauseKey, TableMask } from '$lib/gpu/TableMasks.svelte';
 import type { DimValue } from '$lib/query-engine/categorical-identity';
 import type { TooltipBox, TooltipSource } from '$lib/interactors/TooltipManager.svelte';
@@ -3404,8 +3410,9 @@ export class MarkLifecycleV2 {
 	/**
 	 * The lookup over the base table (tableLookupSql), WHERE the rows the mark
 	 * draws: its own predicate (`filter()`, `nulls="drop"`), then each clause
-	 * that filters it, as the SQL its mask reads for a clause the GPU cannot
-	 * evaluate. Read at the hover, so a clause that just moved is in it.
+	 * that filters it as its mask evaluates it (maskedClauseSql: an interval in
+	 * f32, as the GPU compares it, so a row at a brush's edge is found exactly
+	 * when it is drawn). Read at the hover, so a clause that just moved is in it.
 	 */
 	#tooltipFrom(box: TooltipBox): string | null {
 		if (!this.#readsTable) return null;
@@ -3417,7 +3424,8 @@ export class MarkLifecycleV2 {
 		const selection = this.#filterGroup.selection;
 		const route = this.#route;
 		selection.forEach((clause, sourceId) => {
-			if (selection.applies(sourceId, clause, route)) where.push(predicateSql(clause));
+			if (!selection.applies(sourceId, clause, route)) return;
+			where.push(maskedClauseSql(clause, this.#isNumericColumn, this.#hasCategoryIds));
 		});
 		return tableLookupSql({
 			table: this.#config.table,

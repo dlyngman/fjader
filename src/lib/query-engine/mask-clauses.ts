@@ -148,3 +148,40 @@ export function maskIntervals(
 	for (const { column } of out) if (!isNumeric(column)) return null;
 	return out;
 }
+
+/** A column of the table, quoted for SQL. */
+const quoted = (column: string): string => `"${column.replace(/"/g, '""')}"`;
+
+/**
+ * An interval as SQL that passes exactly the rows the GPU's mask does: the
+ * column as the GPU holds it (REAL), against the interval's f32 bounds cast
+ * to REAL too (a decimal literal would widen the comparison to DOUBLE), and
+ * no NaN (DuckDB orders NaN above every number; the GPU passes none). A NULL
+ * passes neither. For a DOUBLE column the database's own `BETWEEN` can differ
+ * from the mask by a row within one f32 step of an edge; this cannot.
+ */
+export function f32IntervalSql(interval: MaskInterval): string {
+	const value = `CAST(${quoted(interval.column)} AS REAL)`;
+	return (
+		`NOT isnan(${value}) AND ${value} >= CAST(${interval.lo} AS REAL)` +
+		` AND ${value} <= CAST(${interval.hi} AS REAL)`
+	);
+}
+
+/**
+ * A clause as SQL that selects the rows a mark's mask passes for it: an
+ * interval the GPU evaluates as the GPU does (f32IntervalSql, both axes of a
+ * 2D brush); a set of categories (ids on the GPU, values in SQL: the same
+ * rows) and a clause the database evaluates as its own predicate. For a
+ * lookup that must find what a masked mark draws (a hover's).
+ */
+export function maskedClauseSql(
+	clause: Clause,
+	isNumeric: (column: string) => boolean,
+	hasIds?: (key: string, values: ReadonlySet<unknown>) => boolean
+): string {
+	if (clause.categorical || !isMaskable(clause, isNumeric, hasIds)) return predicateSql(clause);
+	const intervals = maskIntervals('', clause, isNumeric);
+	if (!intervals) return predicateSql(clause);
+	return intervals.map(f32IntervalSql).join(' AND ');
+}
