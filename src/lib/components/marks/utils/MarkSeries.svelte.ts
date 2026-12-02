@@ -76,6 +76,11 @@ export class MarkSeries {
 
 	// The series field (null if not set or if value is a constant CSS color)
 	// For z channel, skip isColorConstant check — z is always a field reference
+	//
+	// A colour given as an object (`fill={{ field, domain, range }}`, as
+	// MarkColor reads it) groups by its `field` like a bare one. Read as no
+	// series, an area's transitions merged every band into one shape while it
+	// travelled, and it looked gone until each transition landed.
 	#field: string | object | null = $derived.by(() => {
 		const s = this.#seriesProp();
 		if (s == null) return null;
@@ -83,6 +88,10 @@ export class MarkSeries {
 		if (typeof s === 'string') {
 			if (this.#channelName !== 'z' && isColorConstant(s)) return null;
 			return s;
+		}
+		if (typeof s === 'object' && 'field' in s) {
+			const field = (s as { field: unknown }).field;
+			if (typeof field === 'string' || isNode(field)) return field as string | object;
 		}
 		return null;
 	});

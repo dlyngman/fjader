@@ -11,6 +11,9 @@
  * - `slots`: a band axis's categories moving to new slots
  * - `rebin`: a binned mark's decision for a rebin result (`detail`: hold,
  *   forward and why, swap), as its renderer takes it
+ * - `path`: a line's or an area's shape travelling (`detail`: arm, start,
+ *   restart, a start snapped before the last one ran, land, disarm), as its
+ *   PathTransition takes each step
  *
  * The cause is not recorded: the emitters do not know it, and the page does
  * (it knows what it just did).
@@ -25,7 +28,7 @@
 
 import { untrack } from 'svelte';
 
-export type TransitionPart = 'domain' | 'morph' | 'slots' | 'rebin';
+export type TransitionPart = 'domain' | 'morph' | 'slots' | 'rebin' | 'path';
 
 export interface TransitionRecord {
 	part: TransitionPart;
