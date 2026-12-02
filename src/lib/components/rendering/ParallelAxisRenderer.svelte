@@ -2,6 +2,7 @@
 	import { PARALLEL_MAX_AXES, PARALLEL_TICKS_PER_AXIS, UNIFORM_BYTES } from './uniform-sizes';
 	import { getContext, onMount, onDestroy } from 'svelte';
 	import { RendererHost } from './RendererHost.svelte';
+	import type { RendererCommit } from './BaseGPURenderer.svelte';
 	import { getGPUContext } from '$lib/gpu';
 	import { ATLAS_WGSL } from '$lib/gpu/text/atlas-bindings';
 	import type { ChartContext, WebGPUCanvasContext } from '$lib/types';
@@ -337,6 +338,17 @@
 	const constantsView = new DataView(constantsBytes);
 	const constantsU8 = new Uint8Array(constantsBytes);
 
+	// The constants alone, in one reused commit: a drag or a spring rewrites them
+	// every frame, and the renderer compares their bytes. It names neither the
+	// ticks (patched in place by uploadAxis) nor the axis scales (the
+	// coordinator's block): a commit leaves what it does not name as it is.
+	const axesCommit: RendererCommit = {
+		binning: null,
+		morphed: null,
+		columns: [],
+		uniforms: [[BINDINGS.CONSTANTS, constantsU8]]
+	};
+
 	function writeColor(offset: number, rgba: [number, number, number, number]): void {
 		for (let k = 0; k < 4; k++) constantsView.setFloat32(offset + k * 4, rgba[k], true);
 	}
@@ -370,7 +382,7 @@
 		}
 		for (let d = 0; d < MAX_AXES; d++)
 			view.setFloat32(208 + d * 4, d < titleSlots.length ? titleSlots[d] : -1, LE);
-		r.writeUniform(BINDINGS.CONSTANTS, constantsU8);
+		r.commit(axesCommit);
 	});
 
 	// --- Each axis's scale params, from the coordinator (as ParallelLines) ---
@@ -414,9 +426,16 @@
 				device.queue.writeBuffer(quadBuffer, 0, corners);
 				// Sized once, before the layer can draw: the ticks written so far,
 				// and the scale params the coordinator fills from the first frame.
-				r.writeAttribute(BINDINGS.TICKS, ticks);
+				// Applied now, not staged: the constants' commit from the effect above
+				// would replace a staged one before the first frame, and neither
+				// buffer would be made for uploadAxis or the coordinator to write.
+				r.applyCommit({
+					binning: null,
+					morphed: null,
+					columns: [[BINDINGS.TICKS, ticks]],
+					uniforms: [[BINDINGS.AXIS_SCALES, new Uint8Array(UNIFORM_BYTES.parallelAxisScales)]]
+				});
 				ticksUploaded = true;
-				r.writeUniform(BINDINGS.AXIS_SCALES, new Uint8Array(UNIFORM_BYTES.parallelAxisScales));
 				r.registerLayer(draw);
 			}
 		})

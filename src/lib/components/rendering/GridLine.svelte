@@ -2,6 +2,7 @@
 	import { UNIFORM_BYTES } from './uniform-sizes';
 	import { getContext, onMount, onDestroy } from 'svelte';
 	import { RendererHost } from './RendererHost.svelte';
+	import type { RendererCommit } from './BaseGPURenderer.svelte';
 	import { getGPUContext } from '$lib/gpu';
 	import type { ChartContext, WebGPUCanvasContext } from '$lib/types';
 
@@ -187,73 +188,81 @@ ${placement}
 
 	// --- DATA WRITING EFFECTS ---
 
-	// Update positions buffer when positions change
-	$effect(() => {
-		if (renderer?.resourcesCreated && positions) {
-			renderer.writeAttribute(BINDINGS.POSITIONS, positions);
-		}
-	});
-
+	// The positions, the opacities, the constants and the count as ONE commit.
+	//
 	// Opacity. On a band axis it morphs like a bar's height does: the rows are
 	// every id in the dim, so row i is the same category on every update, and
-	// the positions are that id list — which is what writeMorphed checks rows
-	// against.
-	const morphs = $derived(!!bandAxis && !!alpha && alpha.length === positions?.length);
-	// The landed layout last written; plain, read and set by the write alone.
-	let lastLandedLayout = 0;
-	$effect(() => {
-		if (!renderer?.resourcesCreated || !morphs) return;
-		// Only the first write after that layout lands: the opacity it changed.
-		const first = landsFor !== lastLandedLayout;
-		lastLandedLayout = landsFor;
-		const land = first && landsFor !== 0 ? 'all' : undefined;
-		renderer.writeMorphed(bandAxis!, positions, [[BINDINGS.ALPHA, alpha!]], land);
-	});
-
+	// the positions are that id list, which is what a morph checks rows against.
 	// A continuous axis with opacities (its tick frame crossfading through a
-	// discrete change): written as given, one per line.
+	// discrete change) takes them as given, one per line. Otherwise every line
+	// is fully drawn.
+	//
+	// A continuous axis's positions change on every pan frame, so its commit is
+	// made of reused parts: the commit, its columns and the constants' bytes are
+	// kept and refilled, and the ones are one array of exactly the line count,
+	// made again only when the count changes (a fresh view each frame would be a
+	// new array, uploaded each frame). The renderer skips what it already holds:
+	// a column by its array, a uniform by its bytes. A band axis's `morphed` is
+	// made anew each time: the renderer keeps the one on the GPU by reference
+	// and compares the next against it, so one refilled in place would compare
+	// equal to itself and no later fade would be written.
+	const morphs = $derived(!!bandAxis && !!alpha && alpha.length === positions?.length);
 	const fades = $derived(!bandAxis && !!alpha && alpha.length === positions?.length);
-	$effect(() => {
-		if (!renderer?.resourcesCreated || !fades) return;
-		renderer.writeAttribute(BINDINGS.ALPHA, alpha!);
-	});
-
-	// Otherwise every line is fully drawn. Keyed on the line COUNT alone, because
-	// a continuous axis's positions change on every pan frame and its opacity
-	// does not; the ones are reused until the count outgrows them.
-	const lineCount = $derived(positions?.length ?? 0);
+	// The landed layout last written; plain, read and set by the commit alone.
+	let lastLandedLayout = 0;
 	let ones = new Float32Array(0);
+	const constantsBuffer = new ArrayBuffer(UNIFORM_BYTES.gridLineRuleConstants);
+	const constantsView = new DataView(constantsBuffer);
+	const constantsBytes = new Uint8Array(constantsBuffer);
+	const positionsColumn: [number, Float32Array] = [BINDINGS.POSITIONS, new Float32Array(0)];
+	const alphaColumn: [number, Float32Array] = [BINDINGS.ALPHA, new Float32Array(0)];
+	const BOTH: RendererCommit['columns'] = [positionsColumn, alphaColumn];
+	const POSITIONS_ONLY: RendererCommit['columns'] = [positionsColumn];
+	const gridCommit: RendererCommit = {
+		binning: null,
+		morphed: null,
+		columns: BOTH,
+		uniforms: [[BINDINGS.CONSTANTS, constantsBytes]],
+		count: 0
+	};
 	$effect(() => {
-		if (!renderer?.resourcesCreated || morphs || fades) return;
-		if (ones.length < lineCount)
-			ones = new Float32Array(Math.max(lineCount, ones.length * 2)).fill(1);
-		renderer.writeAttribute(BINDINGS.ALPHA, ones.subarray(0, lineCount));
-	});
+		if (!renderer?.resourcesCreated || !positions) return;
 
-	// Update uniform constants
-	$effect(() => {
-		if (renderer?.resourcesCreated) {
-			const buffer = new ArrayBuffer(UNIFORM_BYTES.gridLineRuleConstants);
-			const view = new DataView(buffer);
-			const LE = true;
+		const view = constantsView;
+		const LE = true;
+		view.setFloat32(UNIFORM_OFFSETS.LINE_WIDTH, lineWidth, LE);
+		view.setUint32(UNIFORM_OFFSETS.PLOT_SPACE, space === 'plot' ? 1 : 0, LE);
+		// padding at 8-12
+		view.setFloat32(UNIFORM_OFFSETS.COLOR + 0, color[0], LE);
+		view.setFloat32(UNIFORM_OFFSETS.COLOR + 4, color[1], LE);
+		view.setFloat32(UNIFORM_OFFSETS.COLOR + 8, color[2], LE);
+		view.setFloat32(UNIFORM_OFFSETS.COLOR + 12, color[3], LE);
 
-			view.setFloat32(UNIFORM_OFFSETS.LINE_WIDTH, lineWidth, LE);
-			view.setUint32(UNIFORM_OFFSETS.PLOT_SPACE, space === 'plot' ? 1 : 0, LE);
-			// padding at 8-12
-			view.setFloat32(UNIFORM_OFFSETS.COLOR + 0, color[0], LE);
-			view.setFloat32(UNIFORM_OFFSETS.COLOR + 4, color[1], LE);
-			view.setFloat32(UNIFORM_OFFSETS.COLOR + 8, color[2], LE);
-			view.setFloat32(UNIFORM_OFFSETS.COLOR + 12, color[3], LE);
-
-			renderer.writeUniform(BINDINGS.CONSTANTS, new Uint8Array(buffer));
+		positionsColumn[1] = positions;
+		if (morphs) {
+			// Only the first write after that layout lands: the opacity it changed.
+			const first = landsFor !== lastLandedLayout;
+			lastLandedLayout = landsFor;
+			const land = first && landsFor !== 0 ? 'all' : undefined;
+			gridCommit.morphed = {
+				bandAxis: bandAxis!,
+				bandIds: positions,
+				channels: [[BINDINGS.ALPHA, alpha!]],
+				land
+			};
+			gridCommit.columns = POSITIONS_ONLY;
+		} else {
+			gridCommit.morphed = null;
+			if (fades) {
+				alphaColumn[1] = alpha!;
+			} else {
+				if (ones.length !== positions.length) ones = new Float32Array(positions.length).fill(1);
+				alphaColumn[1] = ones;
+			}
+			gridCommit.columns = BOTH;
 		}
-	});
-
-	// Update instance count
-	$effect(() => {
-		if (renderer?.resourcesCreated) {
-			renderer.updateInstanceCount(positions?.length ?? 0);
-		}
+		gridCommit.count = positions.length;
+		renderer.commit(gridCommit);
 	});
 
 	// Facet layer registration (reactive — fires when FacetCells resolve)

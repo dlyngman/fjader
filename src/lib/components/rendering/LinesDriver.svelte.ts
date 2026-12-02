@@ -612,6 +612,8 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 	const aggregated = (source: RebinSource) => source.aggregated?.() ?? false;
 	const seriesIdsOf = runSeriesIds();
 	const lands = landingTracker();
+	/** Zeros for a series or colour not yet arrived: one array while the row count stays. */
+	let zeros: Float32Array | null = null;
 	$effect(() => {
 		if (!renderer?.resourcesCreated) return;
 		// Whole or not made: until the columns this mark uses are all there,
@@ -647,8 +649,14 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 			columns.push([alongX ? BINDINGS.X : BINDINGS.Y, dim], [valueBinding, value]);
 		}
 		if (!source) {
-			if (seriesData) columns.push([BINDINGS.SERIES, seriesData]);
-			if (colorValueData) columns.push([BINDINGS.COLOR, colorValueData]);
+			// Series and colour are zeros until their data arrives: one array, kept
+			// while the row count stays (so it is not uploaded again), at least one
+			// element (a buffer of no bytes cannot be bound).
+			const rows = Math.max(1, xData.length);
+			if ((!seriesData || !colorValueData) && zeros?.length !== rows)
+				zeros = new Float32Array(rows);
+			columns.push([BINDINGS.SERIES, seriesData ?? zeros!]);
+			columns.push([BINDINGS.COLOR, colorValueData ?? zeros!]);
 			if (facetData) columns.push([BINDINGS.FACET, facetData]);
 		}
 
@@ -1022,13 +1030,8 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 						? (sourceSampleConstants ?? undefined)
 						: r.getBuffer(BINDINGS.CONSTANTS)
 				);
-			} else {
-				// Series and colour default to zeros until their data arrives.
-				// At least one element: a buffer of no bytes cannot be bound.
-				const zeros = Math.max(1, xData?.length ?? 0);
-				if (!seriesData && xData) r.writeAttribute(BINDINGS.SERIES, new Float32Array(zeros));
-				if (!colorValueData && xData) r.writeAttribute(BINDINGS.COLOR, new Float32Array(zeros));
 			}
+			// Otherwise series and colour are in the commit (zeros until their data).
 
 			ensureStore(r);
 

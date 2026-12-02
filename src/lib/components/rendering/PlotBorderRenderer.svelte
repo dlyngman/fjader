@@ -2,6 +2,7 @@
 	import { getContext, onMount, onDestroy } from 'svelte';
 	import { UNIFORM_BYTES } from './uniform-sizes';
 	import { RendererHost } from './RendererHost.svelte';
+	import type { RendererCommit } from './BaseGPURenderer.svelte';
 	import { getGPUContext } from '$lib/gpu';
 	import type { TextAtlas } from '$lib/gpu/text/TextAtlas.svelte';
 	import type { ChartContext, WebGPUCanvasContext } from '$lib/types';
@@ -120,12 +121,19 @@
 	const constantsBytes = new ArrayBuffer(UNIFORM_BYTES.borderConstants);
 	const constantsF32 = new Float32Array(constantsBytes);
 	const constantsU8 = new Uint8Array(constantsBytes);
+	const NO_COLUMNS: RendererCommit['columns'] = [];
 
 	$effect(() => {
 		if (!renderer?.resourcesCreated) return;
 		const rgba = colorWatch.rgba;
 		for (let k = 0; k < 4; k++) constantsF32[k] = rgba[k];
-		renderer.writeUniform(BINDINGS.CONSTANTS, constantsU8);
+		// A uniform only: no rows (the border draws its own quad), no count.
+		renderer.commit({
+			binning: null,
+			morphed: null,
+			columns: NO_COLUMNS,
+			uniforms: [[BINDINGS.CONSTANTS, constantsU8]]
+		});
 	});
 
 	$effect(() => {

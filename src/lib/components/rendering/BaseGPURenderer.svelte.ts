@@ -212,7 +212,11 @@ export interface RendererCommit {
 	vertex?: readonly (readonly [slot: number, data: AllowSharedBufferSource])[];
 	/** The uniforms, each written whole. */
 	uniforms: readonly (readonly [binding: number, data: Uint8Array])[];
-	count: number;
+	/**
+	 * The instances drawn. Left out: as they are, for a layer that draws a count
+	 * of its own (an axis, a border) rather than one a row.
+	 */
+	count?: number;
 	/**
 	 * The mark's own transition carries this result's rows from the ones on
 	 * screen (a path resampled: PathTransition), so the rows are simply
@@ -1075,7 +1079,9 @@ export class BaseGPURenderer {
 				this.#applyUniform(binding, data);
 			}
 		}
-		if (this.#hold || commit.count !== this.#instanceCount) this.#applyCount(commit.count);
+		const count = commit.count;
+		if (count !== undefined && (this.#hold || count !== this.#instanceCount))
+			this.#applyCount(count);
 	}
 
 	/**
@@ -1100,8 +1106,11 @@ export class BaseGPURenderer {
 	/**
 	 * Apply a commit now, as a flush would: for a mark's store, which decides
 	 * in its own flush when its renderer's rows are written (a transition's
-	 * old side is read the frame before). Only from inside a frame's flush
-	 * phase; anything this renderer has staged is applied first, in order.
+	 * old side is read the frame before); and for a renderer's `ready`, whose
+	 * buffers another writer then fills in place (a scale block, ticks patched
+	 * with writeBufferAt): staged, a later commit would replace it before it
+	 * reached the GPU. From a frame's flush or outside a frame, never while one
+	 * is encoded; anything this renderer has staged is applied first, in order.
 	 */
 	applyCommit(commit: RendererCommit): void {
 		if (!this.#device || this.#isDestroyed) return;
