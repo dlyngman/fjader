@@ -35,7 +35,7 @@ function setup(source: { from: (box: TooltipBox) => string | null } | null) {
 		colorColumn: 'fill',
 		// A scale with identity decodes an id: never asked for a column's value.
 		colorScaleState: { getColor: () => '#000', categoryAt: () => 'decoded' } as never,
-		source: source ? { table: 'flights', from: source.from } : undefined
+		source: source ? { from: source.from } : undefined
 	});
 	const hover = async () => {
 		tm.updatePosition(5, 5);
@@ -46,7 +46,7 @@ function setup(source: { from: (box: TooltipBox) => string | null } | null) {
 }
 
 describe('a hover over a mark that reads its table', () => {
-	it('reads its query with the box, routed by its table, not the copy', async () => {
+	it('reads its query with the box, on the main connection, not the copy', async () => {
 		let box: TooltipBox | null = null;
 		const { sent, hover } = setup({
 			from: (b) => {
@@ -58,7 +58,8 @@ describe('a hover over a mark that reads its table', () => {
 		expect(sent).toHaveLength(1);
 		expect(sent[0].sql).toContain('FROM (SELECT 1)');
 		expect(sent[0].sql).not.toContain('_tt_m');
-		expect(sent[0].opts.source).toBe('flights');
+		// Not routed by its table's cost: a slow scan would go to a sliced lane.
+		expect(sent[0].opts.source).toBeUndefined();
 		expect(sent[0].opts.connectionLocal).toBeUndefined();
 		// 50 px either way of the pointer, in data units: 0.5 on a 100 px-a-unit scale.
 		expect(box).toEqual({ x: [4.5, 5.5], y: [4.5, 5.5] });

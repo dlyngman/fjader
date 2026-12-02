@@ -3388,7 +3388,6 @@ export class MarkLifecycleV2 {
 	 */
 	get tooltipSource(): TooltipSource {
 		return (this.#tooltipSource ??= {
-			table: this.#config.table,
 			from: (box) => this.#tooltipFrom(box)
 		});
 	}

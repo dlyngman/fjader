@@ -48,8 +48,6 @@ export interface TooltipBox {
  * a result again and its `tempTable` holds the rows.
  */
 export interface TooltipSource {
-	/** The table read, which routes the lookup by its cost. */
-	table: string;
 	from(box: TooltipBox): string | null;
 }
 
@@ -114,10 +112,10 @@ interface QueryResult {
 	raw: boolean;
 }
 
-/** A lookup: its SQL, and the table it reads when it reads one itself (TooltipSource). */
+/** A lookup: its SQL, and whether it reads the table itself (TooltipSource) rather than a copy. */
 interface Lookup {
 	sql: string;
-	source: string | null;
+	raw: boolean;
 }
 
 /**
@@ -327,7 +325,7 @@ export class TooltipManager {
 
 				const lookup = this.#buildQuery(config, xData, yData);
 				if (!lookup) continue;
-				const { sql, source } = lookup;
+				const { sql, raw } = lookup;
 
 				queryPromises.push(
 					this.#queryEngine
@@ -337,17 +335,19 @@ export class TooltipManager {
 						// change while a lookup's SQL can stay the same.
 						.query(
 							sql,
-							source
-								? // The table itself: routed by what reading it costs, as a
-									// mark's data read is (a slow one off the main connection).
-									{ callerId: `tooltip:${markId}`, cache: false, source }
+							raw
+								? // The table itself, on the main connection: not routed by
+									// its source's cost, which sends a scan of a large table to a
+									// sliced lane, slices a hover waits for (measured at 1M rows:
+									// p50 73 ms there against 42 for the copy on the main one).
+									{ callerId: `tooltip:${markId}`, cache: false }
 								: // The tooltip table is TEMP, on the main connection.
 									{ callerId: `tooltip:${markId}`, cache: false, connectionLocal: true }
 						)
 						.then((result) => {
 							const rows = Array.from(result) as DataRow[];
 							return rows.length > 0
-								? { markId, config, rows, dates: dateColumns(result), raw: source !== null }
+								? { markId, config, rows, dates: dateColumns(result), raw }
 								: null;
 						})
 						.catch(() => null) // Skip marks whose temp table doesn't exist yet
@@ -480,7 +480,7 @@ export class TooltipManager {
 		const hitTestMarks = ['barx', 'bary', 'rect', 'rectx', 'recty'];
 		if (hitTestMarks.includes(markType)) {
 			const sql = this.#buildHitTestQuery(config, xData, yData);
-			return sql ? { sql, source: null } : null;
+			return sql ? { sql, raw: false } : null;
 		}
 		return this.#buildNearestQuery(config, xData, yData);
 	}
@@ -649,16 +649,15 @@ export class TooltipManager {
 		// columns (TooltipSource), or the copy of its rows.
 		const from = config.source?.from(box) ?? null;
 		const relation = from !== null ? `(${from})` : `"${tempTable}"`;
-		const source = from !== null ? config.source!.table : null;
 		const inner = `SELECT *, ${distExpr} AS _distance, MIN(${distExpr}) OVER () AS _min_distance${dedupSelect} FROM ${relation} ${bbWhere}`;
 
 		if (distParts.length > 0) {
 			return {
 				sql: `SELECT * FROM (${inner}) WHERE _distance <= _min_distance + ${tolerancePxSq} AND _distance <= ${dismissPxSq}${dedupFilter} ORDER BY _distance LIMIT 20`,
-				source
+				raw: from !== null
 			};
 		}
-		return { sql: `${inner} ORDER BY _distance LIMIT 20`, source };
+		return { sql: `${inner} ORDER BY _distance LIMIT 20`, raw: from !== null };
 	}
 
 	// =========================================================================
