@@ -346,14 +346,122 @@ describe('a merge that holds the drawn layout', () => {
 		t.setVersion(2);
 		t.setNext({ kind: 'hold', map: HOLD });
 		t.commitAll(MERGED, MERGED_HEIGHTS);
-		t.renderer.commit({
-			binning: { source: null, options: { geometry: 'interval' } },
-			morphed: null,
-			columns: [],
-			uniforms: []
+		// The rebuilt lifecycle's first commit: the whole new state.
+		t.commitAll(MERGED, MERGED_HEIGHTS, {
+			binning: { source: null, options: { geometry: 'interval' } }
 		});
 		expect(t.uploads).toEqual(['rects-binding-0']);
 		expect(t.renderer.instanceCount).toBe(2);
+	});
+});
+
+describe('the held commit', () => {
+	it('is the latest of the hold, written whole at the swap', async () => {
+		const t = await drawn();
+		t.setVersion(2);
+		t.setNext({ kind: 'hold', map: HOLD });
+		// A column only this commit of the hold has.
+		t.commitAll(MERGED, MERGED_HEIGHTS, {
+			columns: [
+				[0, MERGED],
+				[5, new Float32Array([1, 1])]
+			]
+		});
+		t.setVersion(3);
+		t.setNext({ kind: 'hold', map: HOLD });
+		const three = new Float32Array([0, 1, 2]);
+		t.commitAll(three, new Float32Array([4, 5, 6]));
+		expect(t.uploads).toEqual([]);
+
+		t.setNext({ kind: 'forward', map: FORWARD, why: 'not nested' });
+		await t.land();
+		// The latest commit's rows and count; the first one's column is not written.
+		expect(t.uploads).toEqual(['rects-binding-0']);
+		expect(t.renderer.instanceCount).toBe(3);
+		expect(t.written).toEqual([FORWARD]);
+	});
+
+	it('is dropped when a result that does not hold ends the hold: that result is the new state', async () => {
+		const t = await drawn();
+		t.setVersion(2);
+		t.setNext({ kind: 'hold', map: HOLD });
+		t.commitAll(MERGED, MERGED_HEIGHTS, {
+			columns: [
+				[0, MERGED],
+				[5, new Float32Array([1, 1])]
+			]
+		});
+
+		t.setVersion(3);
+		t.setNext({ kind: 'forward', map: FORWARD, why: 'not nested' });
+		const next = new Float32Array([0, 1, 2, 3]);
+		t.commitAll(next, new Float32Array([1, 2, 3, 4]));
+		expect(t.uploads).toEqual(['rects-binding-0']);
+		expect(t.renderer.instanceCount).toBe(4);
+	});
+
+	it('takes a repaint of the morph it holds without gathering again', async () => {
+		const t = await drawn();
+		t.setVersion(2);
+		t.setNext({ kind: 'hold', map: HOLD });
+		t.commitAll(MERGED, MERGED_HEIGHTS);
+		expect(t.gathered).toEqual([HOLD]);
+
+		// The labels' atlas paints a frame later: the same version, the same
+		// morph, new label columns.
+		const slots = new Float32Array([3, 4]);
+		t.commitAll(MERGED, MERGED_HEIGHTS, {
+			columns: [
+				[0, MERGED],
+				[7, slots]
+			]
+		});
+		expect(t.gathered).toEqual([HOLD]);
+		expect(t.uploads).toEqual([]);
+
+		t.setNext({ kind: 'forward', map: FORWARD, why: 'not nested' });
+		await t.land();
+		expect(t.uploads).toEqual(['rects-binding-0', 'rects-binding-7']);
+	});
+
+	it('loses a column released during the hold', async () => {
+		const t = await drawn();
+		t.setVersion(2);
+		t.setNext({ kind: 'hold', map: HOLD });
+		t.commitAll(MERGED, MERGED_HEIGHTS, {
+			columns: [
+				[0, MERGED],
+				[7, new Float32Array([3, 4])]
+			]
+		});
+		// A label layer unmounts mid-hold.
+		t.renderer.releaseAttribute(7);
+
+		t.setNext({ kind: 'forward', map: FORWARD, why: 'not nested' });
+		await t.land();
+		expect(t.uploads).toEqual(['rects-binding-0']);
+		expect(t.renderer.getBuffer(7)).toBeUndefined();
+	});
+
+	it('ends at once on a commit with nothing to gather, which is then written', async () => {
+		const t = await drawn();
+		t.setVersion(2);
+		t.setNext({ kind: 'hold', map: HOLD });
+		t.commitAll(MERGED, MERGED_HEIGHTS);
+
+		// The band axis went: the heights are plain columns now.
+		t.commitAll(MERGED, MERGED_HEIGHTS, {
+			morphed: null,
+			columns: [
+				[0, MERGED],
+				[2, MERGED_HEIGHTS]
+			]
+		});
+		expect(t.uploads).toEqual(['rects-binding-0', 'rects-binding-2']);
+		expect(t.renderer.instanceCount).toBe(2);
+		// Its landing, if it comes, does nothing.
+		await t.land();
+		expect(t.written).toEqual([]);
 	});
 });
 

@@ -134,8 +134,10 @@ const NO_SCALED: readonly number[] = [];
 
 /**
  * A merge holding the layout on the GPU while its rows travel to their
- * parents' values (see BaseGPURenderer's REBINS). The writes it defers are
- * the latest per slot, by reference: the arrays are the result's own.
+ * parents' values (see BaseGPURenderer's REBINS). It keeps the latest commit
+ * made during it, by reference: a binned renderer's caller must not refill a
+ * commit object it handed over in place (guides reuse theirs: they never
+ * bin, so never hold).
  */
 interface Hold {
 	/** The gather from the current result's bins onto the held ones. */
@@ -149,18 +151,14 @@ interface Hold {
 	 */
 	cut: { fromHeld: Uint32Array; rowIds: Float32Array } | null;
 	generation: number;
-	/** The latest morphed write, in the new layout: written at the swap. */
-	morph: MorphedWrite | null;
-	attributes: Map<number, AllowSharedBufferSource>;
-	vertex: Map<number, AllowSharedBufferSource>;
 	/**
-	 * The mark's uniforms, written whole: held too, as they can describe the
-	 * layout (a path's grid: bins per series, series), which must stay the held
-	 * rows' until the swap. Addressed with the new result's grid, a held path's
-	 * last points were read from the wrong rows.
+	 * The latest commit made during the hold, in the new layout: its morph is
+	 * the one gathered onto the held rows, and the swap writes it whole. Its
+	 * uniforms are held too, as they can describe the layout (a path's grid:
+	 * bins per series, series), which must stay the held rows' until the swap.
+	 * A commit replaces the one before: it is the whole data version.
 	 */
-	uniforms: Map<number, AllowSharedBufferSource>;
-	count: number | null;
+	commit: RendererCommit | null;
 }
 
 /**
@@ -804,16 +802,6 @@ export class BaseGPURenderer {
 
 	// ===== HIGH-LEVEL DATA API =====
 
-	/** A column's write: handles buffer creation, resizing and bind group invalidation. */
-	#applyAttribute(binding: number, data: AllowSharedBufferSource): void {
-		this.#beginWrite();
-		if (this.#hold) {
-			this.#hold.attributes.set(binding, data);
-			return;
-		}
-		this.#writeAttributeNow(binding, data);
-	}
-
 	/**
 	 * Drop `binding`'s buffer: a channel nothing reads any more (a label layer
 	 * that unmounted). Its readers stop drawing when `bufferFor` finds nothing.
@@ -825,7 +813,14 @@ export class BaseGPURenderer {
 	}
 
 	#applyRelease(binding: number): void {
-		this.#hold?.attributes.delete(binding);
+		// Out of a held commit too, or the swap would make the buffer again.
+		const hold = this.#hold;
+		if (hold?.commit && hold.commit.columns.some((c) => c[0] === binding)) {
+			hold.commit = {
+				...hold.commit,
+				columns: hold.commit.columns.filter((c) => c[0] !== binding)
+			};
+		}
 		this.#lastStatic.delete(binding);
 		this.#columnVersion.delete(binding);
 		this.#uniformOnGpu.delete(binding);
@@ -976,6 +971,11 @@ export class BaseGPURenderer {
 	 * A column, a morphed write or a uniform the GPU already holds is skipped
 	 * (by the arrays' identity; a uniform by its bytes), so the caller hands
 	 * over everything each time and only what changed is uploaded.
+	 *
+	 * The commit is kept by reference until its flush, and a binned renderer's
+	 * through a rebin hold: such a caller hands over a new commit object each
+	 * time rather than refilling one in place. A guide that never bins may
+	 * reuse one (its new arrays and its uniforms' bytes are what is compared).
 	 */
 	commit(commit: RendererCommit): void {
 		if (!this.#device) return;
@@ -1002,14 +1002,15 @@ export class BaseGPURenderer {
 
 	#applyCommit(commit: RendererCommit): void {
 		if (commit.binning) this.#applyBinning(commit.binning.source, commit.binning.options);
-		// The rebin decision, once for the commit. During a hold nothing below
-		// is skipped: a hold keeps the latest of each write, not what the GPU
-		// has, and keeping costs no upload.
+		// The rebin decision, once for the commit: a hold starts, goes on or ends.
 		if (commit.resampled) this.#writeThrough();
 		else this.#beginWrite();
 
 		const morphed = commit.morphed;
 		if (!morphed) {
+			// Nothing to gather onto the held rows: the hold ends, and this commit
+			// is the new state.
+			if (this.#hold) this.#endHoldNow();
 			this.#morphOnGpu = null;
 		} else if (this.#hold ? !this.#holdsMorph(morphed) : !this.#isMorphOnGpu(morphed)) {
 			this.#applyMorphed(
@@ -1022,16 +1023,30 @@ export class BaseGPURenderer {
 			// Held (gathered onto the layout drawn), it is not what the GPU has.
 			this.#morphOnGpu = this.#hold ? null : morphed;
 		}
+		// Holding: the rest waits for the swap, and the GPU keeps the held
+		// layout, which is what the records below say it has.
+		if (this.#hold) {
+			this.#hold.commit = commit;
+			return;
+		}
+		this.#writeRest(commit);
+	}
+
+	/**
+	 * A commit's columns, vertex data, uniforms and count, each skipped when
+	 * the GPU holds it already (a column by its array and version, a uniform by
+	 * its bytes, a vertex slot by its array).
+	 */
+	#writeRest(commit: RendererCommit): void {
 		for (const column of commit.columns) {
 			const binding = column[0];
 			const data = column[1];
 			const version = column[2];
 			if (
-				this.#hold ||
 				this.#lastStatic.get(binding) !== data ||
 				(version !== undefined && this.#columnVersion.get(binding) !== version)
 			) {
-				this.#applyAttribute(binding, data);
+				this.#writeAttributeNow(binding, data);
 			}
 			if (version === undefined) this.#columnVersion.delete(binding);
 			else this.#columnVersion.set(binding, version);
@@ -1040,18 +1055,17 @@ export class BaseGPURenderer {
 		// the facet index again.
 		if (commit.vertex) {
 			for (const [slot, data] of commit.vertex) {
-				if (this.#hold || this.#lastVertex.get(slot) !== data) this.#applyVertex(slot, data);
+				if (this.#lastVertex.get(slot) !== data) this.#writeVertexNow(slot, data);
 			}
 		}
 		for (const [binding, data] of commit.uniforms) {
 			const onGpu = this.#uniformOnGpu.get(binding);
-			if (this.#hold || !onGpu || this.#uniformPatched.has(binding) || !sameBytes(onGpu, data)) {
+			if (!onGpu || this.#uniformPatched.has(binding) || !sameBytes(onGpu, data)) {
 				this.#applyUniform(binding, data);
 			}
 		}
 		const count = commit.count;
-		if (count !== undefined && (this.#hold || count !== this.#instanceCount))
-			this.#applyCount(count);
+		if (count !== undefined && count !== this.#instanceCount) this.#setCountNow(count);
 	}
 
 	/**
@@ -1111,12 +1125,14 @@ export class BaseGPURenderer {
 	 * every channel's array the same as the write it gathered. A commit of the
 	 * same data version again (its labels painted a frame later, a style) is
 	 * then not gathered again, which would reset the hold's landing and start
-	 * its ride over; its other columns are kept for the swap as any write is.
+	 * its ride over; the commit is still kept for the swap.
 	 */
 	#holdsMorph(morphed: NonNullable<RendererCommit['morphed']>): boolean {
-		const held = this.#hold?.morph;
-		if (!held || held[0] !== morphed.bandAxis || held[1] !== morphed.bandIds) return false;
-		const channels = held[2];
+		const held = this.#hold?.commit?.morphed;
+		if (!held || held.bandAxis !== morphed.bandAxis || held.bandIds !== morphed.bandIds) {
+			return false;
+		}
+		const channels = held.channels;
 		if (channels.length !== morphed.channels.length) return false;
 		for (let i = 0; i < channels.length; i++) {
 			if (channels[i][0] !== morphed.channels[i][0]) return false;
@@ -1239,10 +1255,10 @@ export class BaseGPURenderer {
 		scaled: readonly number[]
 	): void {
 		if (!this.#device) return;
-		this.#beginWrite();
 		if (this.#hold) {
 			if (this.#gatherInto(bandAxis, bandIds, channels, land, scaled)) return;
-			// A channel the held rows do not have: the new layout goes up now.
+			// A channel the held rows do not have: the new layout goes up now,
+			// from the commit being applied.
 			this.#endHoldNow();
 		}
 		// A rebin's map from the rows on screen to these (MorphedChannels.write):
@@ -1262,7 +1278,7 @@ export class BaseGPURenderer {
 					'[Fjader] WGSL immediates are not available, so values will not animate between updates.'
 				);
 			}
-			for (const [binding, data] of channels) this.#applyAttribute(binding, data);
+			for (const [binding, data] of channels) this.#writeAttributeNow(binding, data);
 			return;
 		}
 
@@ -1320,10 +1336,6 @@ export class BaseGPURenderer {
 	/** A uniform's write, whole. */
 	#applyUniform(binding: number, data: AllowSharedBufferSource): void {
 		if (!this.#device) return;
-		if (this.#hold) {
-			this.#hold.uniforms.set(binding, data);
-			return;
-		}
 
 		let buffer = this.#ownedResources.buffers.get(binding);
 
@@ -1396,20 +1408,10 @@ export class BaseGPURenderer {
 	}
 
 	/**
-	 * A vertex buffer slot's write (not part of the bind group): per-instance
+	 * A vertex buffer slot's upload (not part of the bind group): per-instance
 	 * data like facet indices, read with stepMode 'instance' rather than from
 	 * a storage buffer.
 	 */
-	#applyVertex(slot: number, data: AllowSharedBufferSource): void {
-		this.#beginWrite();
-		if (this.#hold) {
-			this.#hold.vertex.set(slot, data);
-			return;
-		}
-		this.#writeVertexNow(slot, data);
-	}
-
-	/** A vertex slot's upload, whatever a hold defers. */
 	#writeVertexNow(slot: number, data: AllowSharedBufferSource): void {
 		if (!this.#device) return;
 		// A cut's seams are its own, not data a later cut copies.
@@ -1718,11 +1720,10 @@ export class BaseGPURenderer {
 	}
 
 	/**
-	 * Before any data write: on the first write of a new data version, ask the
-	 * source what the result is and commit its layout. Keyed by version, not
-	 * by which write comes first: a mark writes each channel from its own
-	 * effect, in no order this could rely on, and every write of a version
-	 * must see the same decision.
+	 * Before a commit's writes: on the first commit of a new data version, ask
+	 * the source what the result is and commit its layout. Keyed by version: a
+	 * version is committed again (its labels painted a frame later, a style),
+	 * and every commit of it must see the same decision.
 	 */
 	#beginWrite(): void {
 		const binning = this.#binning;
@@ -1804,8 +1805,7 @@ export class BaseGPURenderer {
 	}
 
 	/**
-	 * Hold (or keep holding) with this gather map; the hold's deferred writes
-	 * are kept. `seams`: the held rows' (siblings under the new parents, and
+	 * Hold (or keep holding) with this gather map; the held commit is kept. `seams`: the held rows' (siblings under the new parents, and
 	 * a cut's own), written now with their gaps open. A fade already closing
 	 * keeps closing: a result landing as the gaps close does not reopen them.
 	 */
@@ -1826,11 +1826,7 @@ export class BaseGPURenderer {
 			cut: null,
 			landed: false,
 			generation: ++this.#holdGeneration,
-			morph: null,
-			attributes: new Map(),
-			vertex: new Map(),
-			uniforms: new Map(),
-			count: null
+			commit: null
 		};
 		return this.#hold;
 	}
@@ -1872,7 +1868,6 @@ export class BaseGPURenderer {
 		if (!morphed || !MorphedChannels.supported) return false;
 		// A loop, not `every`: no callback allocated per write.
 		for (let i = 0; i < channels.length; i++) if (!morphed.has(channels[i][0])) return false;
-		hold.morph = write;
 		hold.landed = false;
 		this.#morphAxis = bandAxis;
 		this.#scaledBindings = scaled;
@@ -1919,28 +1914,38 @@ export class BaseGPURenderer {
 		if (transitionsObserved()) {
 			noteTransition('rebin', false, () => this.#chartsToRedraw(), this.#rendererId, 'swap');
 		}
-		const morph = hold.morph;
-		this.#endHoldNow();
+		const held = this.#endHoldNow();
+		if (!held) return;
+		// The held commit, whole: what it kept besides the morph, then the morph.
+		this.#writeRest(held);
+		const morph = held.morphed;
 		if (morph) {
-			this.#applyMorphed(morph[0], morph[1], morph[2], morph[3], morph[4] ?? NO_SCALED);
+			this.#applyMorphed(
+				morph.bandAxis,
+				morph.bandIds,
+				morph.channels,
+				morph.land,
+				morph.scaled ?? NO_SCALED
+			);
 			// What the hold kept is now what the channels took: a commit of the
 			// same arrays after the swap has nothing to write.
-			if (!this.#hold) {
-				this.#morphOnGpu = { bandAxis: morph[0], bandIds: morph[1], channels: morph[2] };
-			}
+			if (!this.#hold) this.#morphOnGpu = morph;
 		}
 	}
 
 	/**
-	 * End the hold now: flush what it deferred, then take the current result
-	 * against the held layout as a forward map (for the next morphed write)
-	 * and commit it.
+	 * End the hold now: take the current result against the held layout as a
+	 * forward map (for the next morphed write) and commit it. Returns the held
+	 * commit, for the swap to write; anywhere else the commit being applied
+	 * ends the hold, and it is the whole new state.
 	 */
-	#endHoldNow(): void {
-		this.#releaseHold();
-		if (!this.#binning) return;
-		this.#forward(this.#take(false));
-		this.#commit();
+	#endHoldNow(): RendererCommit | null {
+		const held = this.#releaseHold();
+		if (this.#binning) {
+			this.#forward(this.#take(false));
+			this.#commit();
+		}
+		return held;
 	}
 
 	/** A rebin decision, for the transition log: hold (again, during a hold), or forward and why. */
@@ -1958,21 +1963,19 @@ export class BaseGPURenderer {
 		noteTransition('rebin', false, () => this.#chartsToRedraw(), this.#rendererId, detail);
 	}
 
-	/** Stop holding and write every deferred static write and the instance count. */
-	#releaseHold(): void {
+	/**
+	 * Stop holding, and hand back the held commit without writing it: the
+	 * swap writes it; any other end of a hold is a commit being applied, which
+	 * writes the whole new state itself.
+	 */
+	#releaseHold(): RendererCommit | null {
 		const hold = this.#hold;
-		if (!hold) return;
+		if (!hold) return null;
 		this.#hold = null;
 		this.#morphed?.whenLanding(null);
 		this.#stopFade();
 		this.#dropSeams();
-		// The applies, not `commit`: this runs inside a flush (or a
-		// landing a flush replays), and what a hold kept must not be staged
-		// again behind the result that ended it.
-		for (const [binding, data] of hold.attributes) this.#applyAttribute(binding, data);
-		for (const [slot, data] of hold.vertex) this.#applyVertex(slot, data);
-		for (const [binding, data] of hold.uniforms) this.#applyUniform(binding, data);
-		if (hold.count !== null) this.#applyCount(hold.count);
+		return hold.commit;
 	}
 
 	/** Seams for the rows about to be drawn, or none (null). */
@@ -2139,15 +2142,6 @@ export class BaseGPURenderer {
 			});
 		}
 		return this.#dummyBuffer;
-	}
-
-	#applyCount(count: number): void {
-		this.#beginWrite();
-		if (this.#hold) {
-			this.#hold.count = count;
-			return;
-		}
-		this.#setCountNow(count);
 	}
 
 	registerLayer(

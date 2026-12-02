@@ -243,7 +243,7 @@ describe('what a commit skips', () => {
 		expect(frame()).toEqual(['morph']);
 	});
 
-	it('nothing during a hold: a hold keeps the latest of each write, not what the GPU has', async () => {
+	it('nothing during a hold: a hold keeps its latest commit, not what the GPU has', async () => {
 		const { renderer, source, morphs, frame, setVersion, setNext } = await setup();
 		const binning = { source, options: { geometry: 'point' as const } };
 		const drawn = new Float32Array(3);
@@ -265,14 +265,17 @@ describe('what a commit skips', () => {
 		renderer.commit(path(new Float32Array(3), { travels: true, binning }));
 		expect(frame()).toEqual(['gather']);
 
-		// The hold ends on a result that does not hold: what it kept goes up.
+		// The hold ends on a result that does not hold: that commit is the new
+		// state, compared with what the GPU has (the dim drawn), and what the
+		// hold kept is dropped, not written first to be overwritten.
 		setVersion(4);
 		setNext(null);
 		renderer.commit(path(new Float32Array(3), { travels: true, binning }));
 		const written = frame();
-		expect(written.filter((w) => w === 'binding-0')).toHaveLength(1);
+		expect(written).not.toContain('binding-0');
 		expect(written).toContain('morph');
 		expect(morphs.at(-1)!.held).toBe(false);
+		expect(renderer.instanceCount).toBe(3);
 	});
 });
 
@@ -362,7 +365,7 @@ describe('a vertex slot in a commit', () => {
 		expect(frame()).toEqual([]);
 	});
 
-	it('is kept through a hold and written once when it ends', async () => {
+	it('is kept through a hold, and compared with the GPU by the result that ends it', async () => {
 		const { renderer, source, frame, setVersion, setNext } = await setup();
 		const binning = { source, options: { geometry: 'point' as const } };
 		const travelling = (over: Partial<RendererCommit> = {}) =>
@@ -378,22 +381,21 @@ describe('a vertex slot in a commit', () => {
 		expect(frame()).toEqual(['gather']);
 
 		// Still holding, the array the GPU has: kept over the one the hold had.
-		// Skipped, the release would write `first`.
 		setVersion(3);
 		renderer.commit(travelling({ vertex: [[FACET_SLOT, FACET]] }));
 		expect(frame()).toEqual(['gather']);
 
-		// The hold ends on a result that does not hold: what it kept goes up,
-		// once, the result's own array being that one.
+		// The hold ends on a result that does not hold, with the array the GPU
+		// has: nothing to upload. `first` was dropped with the hold.
 		setVersion(4);
 		setNext(null);
 		renderer.commit(travelling({ vertex: [[FACET_SLOT, FACET]] }));
-		expect(frame().filter((w) => w === 'vertex-slot-1')).toHaveLength(1);
-
-		// And it is what the GPU holds: the same array again is skipped.
-		setVersion(5);
-		renderer.commit(travelling({ vertex: [[FACET_SLOT, FACET]] }));
 		expect(frame()).not.toContain('vertex-slot-1');
+
+		// Another array is uploaded, once.
+		setVersion(5);
+		renderer.commit(travelling({ vertex: [[FACET_SLOT, first]] }));
+		expect(frame().filter((w) => w === 'vertex-slot-1')).toHaveLength(1);
 	});
 });
 
