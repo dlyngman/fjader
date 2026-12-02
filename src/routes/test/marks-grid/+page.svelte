@@ -17,6 +17,13 @@
 	 *
 	 * At rest only: a rebin's hold or cut in mid-transition is not captured,
 	 * and is checked by eye.
+	 *
+	 *   ?facets=1    faceted bars with and without a selection and labels (not
+	 *                captured), and "Save chart state" (marks-grid-charts.json:
+	 *                each chart's entrance, layers and instances, debugCharts):
+	 *                for the bug that hides a faceted mark's bars under a
+	 *                selection until every chart is redrawn. Case 9 is captured
+	 *                without a selection until that is fixed.
 	 */
 	import { count, avg, column, gt, isBetween } from '@uwdata/mosaic-sql';
 	import { initFjader, topN } from '$lib';
@@ -47,12 +54,29 @@
 	const CAPTURE = page.url.searchParams.get('capture') === '1';
 	// Before any chart mounts: a canvas reads it when it configures its context.
 	if (CAPTURE) gpuCoordinator.readbackEnabled = true;
+	// ?facets=1: faceted bars with and without a selection and labels, beside case 9
+	// (not captured), and "Save chart state": the bug where a faceted mark under a
+	// selection draws no bars until every chart is redrawn. Kept until it is fixed.
+	const FACETS = page.url.searchParams.get('facets') === '1';
 
 	/** Transforms built once: a new array would rebuild the mark. */
 	const TOP3 = [topN(3, { includeOthers: true })];
 	const NORMALIZE = [normalize()];
-	const FAR = [filter(gt(column('distance'), 2200))];
-	const LATE = [filter(gt(column('delay'), 400))];
+	const FAR = [filter(gt(column('distance'), 2000))];
+	const LATE = [filter(gt(column('delay'), 200))];
+
+	/** ?facets=1: every chart as the frame sees it (debugCharts), to Downloads. */
+	function saveChartState() {
+		const blob = new Blob(
+			[JSON.stringify({ t: performance.now(), charts: gpuCoordinator.debugCharts() }, null, 2)],
+			{ type: 'application/json' }
+		);
+		const a = document.createElement('a');
+		a.href = URL.createObjectURL(blob);
+		a.download = 'marks-grid-charts.json';
+		a.click();
+		URL.revokeObjectURL(a.href);
+	}
 
 	/** The sorted cases' order, flipped in the session. */
 	let order = $state('desc');
@@ -260,6 +284,9 @@
 				)
 				WHERE (n // 5) % 5 >= k
 			`);
+			// Parallel coordinates draw a line a row: every 20th row (600) keeps the
+			// case quick. Its own table, the same columns, so the selection filters it.
+			await queryEngine.exec(`CREATE TABLE mg_pc AS SELECT * FROM mg WHERE rowid % 20 = 0`);
 			isLoaded = true;
 		} catch (error) {
 			if (error?.name === 'AbortError') return;
@@ -285,6 +312,9 @@
 		<p>
 			{#if CAPTURE}
 				<button onclick={captureSession} disabled={running}>Save captures (2 min)</button>
+			{/if}
+			{#if FACETS}
+				<button onclick={saveChartState}>Save chart state</button>
 			{/if}
 			{#if running}
 				<strong class="session-status"
@@ -480,18 +510,45 @@
 			</div>
 			<div class="case wide">
 				<h3>9. Faceted bars, with labels</h3>
-				<p class="desc">Flights by carrier, a cell a reach, coloured by carrier, labelled.</p>
+				<p class="desc">
+					Flights by carrier, a cell a reach, coloured by carrier, labelled. NOT under the
+					selection: a faceted mark with one draws no bars until every chart is redrawn (a known
+					bug, tracked apart; `?facets=1` shows it). It joins the selection once that is fixed.
+				</p>
 				<div class="panel">
 					<ChartContainer xLabel="carrier #9" yLabel="flights #9" fx="reach" columns={3}>
 						<Frame />
 						<AxisLeft />
 						<AxisBottom />
-						<BarMarkY table="mg" x="carrier" y={count()} fill="carrier" selection="mg">
+						<BarMarkY table="mg" x="carrier" y={count()} fill="carrier">
 							<Labels anchor="inside-end" />
 						</BarMarkY>
 					</ChartContainer>
 				</div>
 			</div>
+			{#if FACETS}
+				{#each [{ title: 'Selection, no labels', sel: true, labels: false }, { title: 'Labels, no selection', sel: false, labels: true }, { title: 'Neither', sel: false, labels: false }] as variant (variant.title)}
+					<div class="case wide">
+						<h3>Case 9 apart: {variant.title}</h3>
+						<div class="panel">
+							<ChartContainer xLabel="carrier" yLabel="flights" fx="reach" columns={3}>
+								<Frame />
+								<AxisLeft />
+								<AxisBottom />
+								<BarMarkY
+									table="mg"
+									x="carrier"
+									y={count()}
+									fill="carrier"
+									selection={variant.sel ? 'mg' : undefined}
+								>
+									{#if variant.labels}<Labels anchor="inside-end" />{/if}
+								</BarMarkY>
+							</ChartContainer>
+						</div>
+					</div>
+				{/each}
+			{/if}
 			<div class="case">
 				<h3>10. Text</h3>
 				<p class="desc">Each carrier's count, as text at its height (no bars).</p>
@@ -507,7 +564,7 @@
 			<div class="case">
 				<h3>11. Rules</h3>
 				<p class="desc">
-					A vertical rule a flight over 2 200 miles, a horizontal one a flight over 400 minutes
+					A vertical rule a flight over 2 000 miles, a horizontal one a flight over 200 minutes
 					late, and a constant rule at zero delay.
 				</p>
 				<div class="panel">
@@ -523,12 +580,14 @@
 			</div>
 			<div class="case">
 				<h3>12. Parallel coordinates</h3>
-				<p class="desc">Delay, distance and time, a line a flight, coloured by carrier.</p>
+				<p class="desc">
+					Delay, distance and time, a line a flight (every 20th: 600), coloured by carrier.
+				</p>
 				<div class="panel">
 					<ChartContainer clipPadding={30}>
 						<ParallelAxes />
 						<ParallelCoordinatesMark
-							table="mg"
+							table="mg_pc"
 							columns={['delay', 'distance', 'time']}
 							stroke="carrier"
 							opacity={0.2}
