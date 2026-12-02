@@ -82,15 +82,15 @@ describe('rank()', () => {
 		// from 0, and a synthetic Other appended past the real categories.
 		await db.run(
 			`CREATE TABLE "${CAT}" AS
-			 SELECT value, (ROW_NUMBER() OVER (ORDER BY value) - 1)::INT AS id
+			 SELECT value, NULL::VARCHAR AS label, (ROW_NUMBER() OVER (ORDER BY value) - 1)::INT AS id
 			 FROM (SELECT DISTINCT category AS value FROM sales)`
 		);
 		const [{ n }] = await db.all(`SELECT COUNT(*)::INT AS n FROM "${CAT}"`);
 		otherId = Number(n);
-		await db.run(`INSERT INTO "${CAT}" VALUES ('Other', ${otherId})`);
+		await db.run(`INSERT INTO "${CAT}" (value, label, id) VALUES (NULL, 'Other', ${otherId})`);
 		await db.run(
 			`CREATE TABLE "${REG}" AS
-			 SELECT value, (ROW_NUMBER() OVER (ORDER BY value) - 1)::INT AS id
+			 SELECT value, NULL::VARCHAR AS label, (ROW_NUMBER() OVER (ORDER BY value) - 1)::INT AS id
 			 FROM (SELECT DISTINCT region AS value FROM sales)`
 		);
 		await db.run(
@@ -225,11 +225,12 @@ describe('rank()', () => {
 		expect(new Set(order)).toEqual(new Set(top3));
 		expect(order).toEqual([...top3].reverse());
 
-		// Every category in the dim is still a row, and the ones past the
-		// cutoff carry NaN, which is what keeps them off the axis.
-		expect(rows.length).toBe(otherId + 1);
+		// Every real category is still a row, and the ones past the cutoff carry
+		// NaN, which is what keeps them off the axis. The dim's Other bucket is
+		// not padded: this mark keeps no Other, so it is another mark's.
+		expect(rows.length).toBe(otherId);
 		const padded = rows.filter((r) => !Number.isFinite(Number(r[RANK_COLUMN])));
-		expect(padded.length).toBe(otherId + 1 - 3);
+		expect(padded.length).toBe(otherId - 3);
 		for (const r of padded) expect(Number(r.y2)).toBe(0);
 	});
 
@@ -294,9 +295,11 @@ describe('rank()', () => {
 		const text = q.toString();
 		expect(text).toContain(RANK_COLUMN);
 		const rows = await db.all(text);
-		// dense() pads the reserved Other id, which no row carries, at zero; on a
-		// plain sorted axis that is a category like any other, and ranks last.
-		expect(ranked(rows)).toEqual([...(await reference('v DESC')), otherId]);
+		// The dim's Other bucket is another mark's (this one has no topN): not
+		// padded, so not ranked. Padded, it ranked last on a plain sorted axis,
+		// an empty "Other" slot.
+		expect(ranked(rows)).toEqual(await reference('v DESC'));
+		expect(rows.map((r) => Number(r.x))).not.toContain(otherId);
 		// Rows are still aligned on the band, in id order: the rank is a VALUE.
 		expect(rows.map((r) => Number(r.x))).toEqual(rows.map((_, i) => i));
 	});

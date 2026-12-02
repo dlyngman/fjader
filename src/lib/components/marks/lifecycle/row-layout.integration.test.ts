@@ -54,10 +54,10 @@ FROM range(6000) r(i)
 WHERE NOT ((i % 4) = 0 AND (i % 240) >= 120)
   AND NOT ((i % 4) = 2 AND (i % 3) = 1);
 CREATE TABLE band_dim AS
-	SELECT value, (ROW_NUMBER() OVER (ORDER BY value) - 1)::INT AS id
+	SELECT value, NULL::VARCHAR AS label, (ROW_NUMBER() OVER (ORDER BY value) - 1)::INT AS id
 	FROM (SELECT DISTINCT band AS value FROM flights);
 CREATE TABLE carrier_dim AS
-	SELECT value, (ROW_NUMBER() OVER (ORDER BY value) - 1)::INT AS id
+	SELECT value, NULL::VARCHAR AS label, (ROW_NUMBER() OVER (ORDER BY value) - 1)::INT AS id
 	FROM (SELECT DISTINCT carrier AS value FROM flights);
 CREATE VIEW flights_v AS
 	SELECT f.*, b.id AS band_idx, c.id AS carrier_idx
