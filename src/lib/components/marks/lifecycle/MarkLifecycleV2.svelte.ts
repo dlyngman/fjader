@@ -41,8 +41,10 @@ import type { ScaleRequirement } from '$lib/scales/ScalePriorities';
 import { TransformCompiler } from '$lib/transforms/TransformCompiler';
 import {
 	binLimit,
-	RANK_COLUMN,
+	FIT_HI_COLUMN,
+	FIT_LO_COLUMN,
 	withDenseCategories,
+	withFitExtent,
 	withoutOtherMembers,
 	withRanking
 } from '$lib/transforms';
@@ -124,7 +126,6 @@ import {
 	fitSelect,
 	fitWindowWhere,
 	windowEdges,
-	rowsFit,
 	windowedFit,
 	withBaseline
 } from './fit-domain';
@@ -1379,10 +1380,17 @@ export class MarkLifecycleV2 {
 		// `rank()` likewise: the `sort` prop is a ranking the query publishes as
 		// a column, read through a getter so a changed sort re-queries rather
 		// than rebuilding. With no sort it passes the query through.
+		//
+		// `fitExtent()` last: a band-driven fit's extent as two columns of the
+		// mark's own result (#fitExtentChannels), so the fit sends no query and
+		// reads one value. With no such fit it passes the query through.
 		this.#transformCompiler = new TransformCompiler(
-			withRanking(
-				withDenseCategories(config.transforms || [], config.dense !== false),
-				() => this.#rankingSort
+			withFitExtent(
+				withRanking(
+					withDenseCategories(config.transforms || [], config.dense !== false),
+					() => this.#rankingSort
+				),
+				() => this.#fitExtentChannels()
 			),
 			this.#transformConfig
 		);
@@ -3937,6 +3945,28 @@ export class MarkLifecycleV2 {
 	// FIT DOMAIN
 	// ===========================================================================
 
+	/**
+	 * The channels whose extent the mark's own query computes for its fit
+	 * (`fitExtent`), or null: a fit driven by a band axis (bars on categories, a
+	 * topN or a sort), on a mark with no bins (whose fit reads its bins,
+	 * #fitFromResult) and no JS transforms (whose channels are not the query's).
+	 * Read when the query is assembled and tracked by the re-query effect, so it
+	 * reads only what is fixed when the lifecycle is built: the resolved fit and
+	 * the DECLARED scale type of the driving axis. The chart's resolved types
+	 * arrive after the first query, and a spec that changed then would send a
+	 * second one. Not the fit's mode, which needs no query.
+	 */
+	#fitExtentChannels(): readonly string[] | null {
+		const fit = this.#reactiveConfig.fitDomain;
+		const compiler = this.#transformCompiler;
+		if (!fit || !compiler || compiler.hasJSTransforms()) return null;
+		if (this.#autoBinNodes.size > 0) return null;
+		const drivingAxis = fit.axis === 'y' ? 'x' : 'y';
+		const driving = this.#config.scaleRequirements?.[drivingAxis]?.type;
+		if (driving !== 'band' && driving !== 'point') return null;
+		return this.#getFitDomainChannels(fit.axis, this.#fitIncludesTransformChannels());
+	}
+
 	#getFitDomainChannels(axis: 'x' | 'y', includeTransformChannels: boolean): string[] {
 		return fitChannels(
 			axis,
@@ -4046,8 +4076,9 @@ export class MarkLifecycleV2 {
 	 *   bins in the window (null if none has one), read at stride from the
 	 *   validated layout;
 	 * - a mark whose driving axis is a band (bars on categories, a topN or a
-	 *   sort; `drivingDomain` null, no bins): the extent over its rows, a
-	 *   handful, leaving out the ones a topN padded with no rank (rowsFit).
+	 *   sort; `drivingDomain` null, no bins): the extent its own query computed
+	 *   over the rows it draws (`fitExtent`), one value read; null for a result
+	 *   with no rows.
 	 * Undefined when the result cannot answer — bins on the fitted axis, a JS
 	 * transform (its channels are not the query's), or rows not in the dense
 	 * layout (the dense cliff, a limit) — and the SQL fit runs instead.
@@ -4059,19 +4090,21 @@ export class MarkLifecycleV2 {
 		const drivingAxis = fittedAxis === 'y' ? 'x' : 'y';
 		if (this.#transformCompiler.hasJSTransforms()) return undefined;
 		const data = this.data;
-		if (!data || data.length === 0) return undefined;
+		if (!data) return undefined;
 		const binned = this.#binnedAxis();
 		if (!drivingDomain && binned === null) {
-			const fitted: ArrayLike<number>[] = [];
-			const includeTransform = this.#fitIncludesTransformChannels();
-			for (const ch of this.#getFitDomainChannels(fittedAxis, includeTransform)) {
-				const values = data.getColumn(ch);
-				if (values) fitted.push(values as ArrayLike<number>);
-			}
-			if (fitted.length === 0) return undefined;
-			const rank = data.getColumn(RANK_COLUMN) as ArrayLike<number> | null;
-			return rowsFit(fitted, rank, data.length);
+			// The extent the query computed (`fitExtent`), on every row: one value
+			// read. Absent where the step passed the query through (an ungrouped
+			// mark, a channel not selected): the fit's own query answers it.
+			const lo = data.getColumn(FIT_LO_COLUMN) as ArrayLike<number> | null;
+			const hi = data.getColumn(FIT_HI_COLUMN) as ArrayLike<number> | null;
+			if (!lo || !hi) return undefined;
+			// No rows (a filter that matches none): nothing to fit, and nothing to ask.
+			if (data.length === 0) return null;
+			const extent: [number, number] = [Number(lo[0]), Number(hi[0])];
+			return Number.isFinite(extent[0]) && Number.isFinite(extent[1]) ? extent : null;
 		}
+		if (data.length === 0) return undefined;
 		if (binned !== drivingAxis) return undefined;
 		// A result over a window answers inside it only, the window it was
 		// computed over (not the mark's current one: a pan moves that while a

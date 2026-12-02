@@ -162,31 +162,3 @@ export function windowedFit(
 	}
 	return lo < hi ? [lo, hi] : null;
 }
-
-/**
- * The fit from a result whose driving axis is a band (bars on categories, a
- * topN or a sort): the extent of `fitted` over the rows the mark holds, a
- * handful a chart, so no query. A row whose rank is not finite is left out:
- * `dense()` pads a category past a topN's cutoff with NaN rank, and it is not
- * drawn. Every row counts with no rank column. Non-finite values are skipped.
- * Null when no row has a finite value. No allocation.
- */
-export function rowsFit(
-	fitted: readonly ArrayLike<number>[],
-	rank: ArrayLike<number> | null,
-	rows: number
-): [number, number] | null {
-	let lo = Infinity;
-	let hi = -Infinity;
-	for (let c = 0; c < fitted.length; c++) {
-		const values = fitted[c];
-		for (let r = 0; r < rows; r++) {
-			if (rank && !Number.isFinite(rank[r])) continue;
-			const v = values[r];
-			if (!Number.isFinite(v)) continue;
-			if (v < lo) lo = v;
-			if (v > hi) hi = v;
-		}
-	}
-	return lo <= hi ? [lo, hi] : null;
-}
