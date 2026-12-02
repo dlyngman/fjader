@@ -73,6 +73,8 @@
 
 	// Reactive: re-renders when the domain, the axis or the palette ranks change.
 	const items = $derived.by((): Item[] => {
+		// The palette: a scheme, a range, or the page's colours (a theme switch).
+		void scaleState._version;
 		const band = bandOnField;
 		if (band) {
 			void band._version;
@@ -88,7 +90,6 @@
 		}
 		// In the fill's pinned order, as a stack takes its series: a legend reads
 		// its levels in the order the bands are drawn.
-		void scaleState._version;
 		return inPinnedOrder(scaleState.domain, scaleState.pinnedDomain).map((value) => ({
 			id: null,
 			value,
@@ -190,7 +191,7 @@
 
 <style>
 	.legend-ordinal {
-		font-family: var(--fjader-font, system-ui, sans-serif);
+		font-family: var(--fjader-font, inherit);
 		font-size: 10px;
 	}
 

@@ -13,6 +13,7 @@ import type {
 	SortConfig
 } from '$lib/types';
 import type { QueryEngine } from '$lib/query-engine/QueryEngine';
+import type { FjaderTheme } from '$lib/scales/theme';
 
 // =============================================================================
 // Top-level spec
@@ -23,6 +24,8 @@ export type LayoutItem = PlotSpec | { hconcat: LayoutItem[] } | { vconcat: Layou
 
 export interface FjaderSpec {
 	data?: Record<string, DataSpec>;
+	/** Data colours and font (FjaderTheme): palettes may be { light, dark } pairs. */
+	theme?: FjaderTheme;
 	plot?: PlotSpec;
 	hconcat?: LayoutItem[];
 	vconcat?: LayoutItem[];

@@ -3,20 +3,26 @@ import { scaleOrdinal } from 'd3-scale';
 import type { ScaleOrdinal } from 'd3-scale';
 import {
 	createD3Scale,
+	createInterpolatorScale,
+	getInterpolator,
 	getOrdinalColors,
 	sampleSchemeColors,
+	sampleInterpolator,
+	interpolateStops,
+	isDynamicCssColor,
 	bakeGradient,
 	bakeInterpolator,
 	bakePalette,
 	getSchemeType,
 	parseColorToRGBA,
 	resolveColorScaleTypes,
-	getResolvedInterpolator,
 	transformTypeToGPU,
 	applyTransform,
 	colorScaleTicks
 } from './color-utils';
-import type { RGBA, D3ColorScale } from './color-utils';
+import type { RGBA, D3ColorScale, Interpolator } from './color-utils';
+import type { SchemeSource } from './ThemeColors.svelte';
+import { interpolateViridis } from 'd3-scale-chromatic';
 import type { DimValue, FieldIdentity } from '$lib/query-engine/categorical-identity';
 import type { ColorDomainValue, ColorScaleType, ColorTransformType } from '$lib/types';
 import type { ScaleRegistry } from './ScaleRegistry.svelte';
@@ -43,6 +49,8 @@ interface ColorScaleConfig {
 	/** Values pinned to palette positions: pinnedDomain[i] draws range[i]. */
 	pinnedDomain?: readonly ColorDomainValue[] | null;
 }
+
+const NO_COLORS: readonly string[] = [];
 
 interface ColorConfigParams {
 	type: number;
@@ -164,7 +172,10 @@ export class ColorScaleState {
 	 * wins (a numeric field given `rdbu` is diverging, with its midpoint), else
 	 * the given type, else sequential.
 	 */
-	static #typeFor(declared: ColorScaleType | null, scheme: string): ColorScaleType {
+	static #typeFor(
+		declared: ColorScaleType | null,
+		schemeType: ColorScaleType | null
+	): ColorScaleType {
 		if (
 			declared === 'ordinal' ||
 			declared === 'log' ||
@@ -174,7 +185,47 @@ export class ColorScaleState {
 		) {
 			return declared;
 		}
-		return getSchemeType(scheme) || declared || 'sequential';
+		return schemeType || declared || 'sequential';
+	}
+
+	/**
+	 * What scheme `name` stands for: a theme's palette or ramp (the defaults,
+	 * THEME_SCHEME, and the theme's named schemes), else a built-in scheme.
+	 */
+	#lookup(name: string): SchemeSource {
+		return this.#registry.themeColors?.scheme(name) ?? { builtin: name };
+	}
+
+	/** The type of scheme `name`, a theme's included; null for a named palette or an unknown name. */
+	#schemeTypeOf(name: string): 'ordinal' | 'sequential' | 'diverging' | 'cyclical' | null {
+		const source = this.#lookup(name);
+		return 'builtin' in source ? getSchemeType(source.builtin) : source.type;
+	}
+
+	/** Colours as d3 and the GPU read them: a theme's light-dark() and var() resolved for the page. */
+	#resolve(colors: readonly string[]): readonly string[] {
+		return this.#registry.themeColors?.resolveList(colors) ?? colors;
+	}
+
+	/**
+	 * The scheme's ramp, reversed if the scale is: a built-in interpolator, or
+	 * one through a theme's stops, resolved. What both the GPU ramp and the CPU
+	 * scale (legend, tooltip) are built from, so they agree through a theme
+	 * switch.
+	 */
+	#interpolator(): Interpolator {
+		const source = this.#lookup(this.#scheme);
+		let interpolator =
+			'builtin' in source
+				? getInterpolator(source.builtin)
+				: interpolateStops(this.#resolve(source.colors));
+		if (!interpolator) {
+			console.warn(`Unknown scheme: ${this.#scheme}, falling back to viridis`);
+			interpolator = interpolateViridis;
+		}
+		if (!this.#reverse) return interpolator;
+		const forward = interpolator;
+		return (t: number) => forward(1 - t);
 	}
 	#nextRank = 0;
 	/**
@@ -298,10 +349,11 @@ export class ColorScaleState {
 		this.#gpuCoordinator = gpuCoordinator;
 
 		this.#declaredType = config.type ?? null;
-		this.#scaleType = ColorScaleState.#typeFor(this.#declaredType, this.#scheme);
+		const schemeType = this.#schemeTypeOf(this.#scheme);
+		this.#scaleType = ColorScaleState.#typeFor(this.#declaredType, schemeType);
 
 		// Resolve into render type (ramp vs palette) + transform type (normalization math)
-		const resolved = resolveColorScaleTypes(this.#scaleType, this.#scheme);
+		const resolved = resolveColorScaleTypes(this.#scaleType, this.#scheme, schemeType);
 		this.#renderType = resolved.renderType;
 		this.#transformType = resolved.transformType;
 
@@ -513,21 +565,29 @@ export class ColorScaleState {
 			// GPU drew another — the two disagreeing quietly, on exactly the
 			// charts the stable rank exists for.
 			this.#refreshRanks();
+			const source = this.#lookup(this.#scheme);
 			this.#d3Scale = this.#hasRanks()
 				? this.#buildRankedOrdinalScale()
-				: this.#range || this.#pinned || getSchemeType(this.#scheme) !== 'ordinal'
+				: this.#range ||
+					  this.#pinned ||
+					  !('builtin' in source) ||
+					  getSchemeType(source.builtin) !== 'ordinal'
 					? this.#buildExplicitOrdinalScale()
-					: createD3Scale(this.#scheme, this.domain as number[], { reverse: this.#reverse });
+					: createD3Scale(source.builtin, this.domain as number[], { reverse: this.#reverse });
 			this.#uploadOrdinal();
 		} else {
 			const effectiveDomain = this.#effectiveDomain();
-			this.#d3Scale = createD3Scale(this.#scheme, effectiveDomain, {
-				reverse: this.#reverse,
-				midpoint: this.#midpoint,
-				transform: this.#scaleType,
-				constant: this.#constant,
-				exponent: this.#exponent
-			});
+			this.#d3Scale = createInterpolatorScale(
+				this.#interpolator(),
+				this.#renderType === 'diverging',
+				effectiveDomain,
+				{
+					midpoint: this.#midpoint,
+					transform: this.#scaleType,
+					constant: this.#constant,
+					exponent: this.#exponent
+				}
+			);
 			this.#uploadContinuous(effectiveDomain);
 		}
 
@@ -544,15 +604,7 @@ export class ColorScaleState {
 			// Non-linear sequential/cyclical: bake from raw interpolator so the ramp
 			// is linearly spaced in color space.  The GPU shader applies the transform
 			// to normalize data values before indexing into this ramp.
-			const interpolator = getResolvedInterpolator(this.#scheme, this.#reverse);
-			if (interpolator) {
-				rampData = bakeInterpolator(interpolator, COLOR_RAMP_RESOLUTION);
-			} else {
-				rampData = bakeGradient(
-					this.#d3Scale as Parameters<typeof bakeGradient>[0],
-					COLOR_RAMP_RESOLUTION
-				);
-			}
+			rampData = bakeInterpolator(this.#interpolator(), COLOR_RAMP_RESOLUTION);
 		} else {
 			// Linear, or diverging+transform: bake from D3 scale.
 			// For diverging, the D3 scale bakes the midpoint into the ramp, so the
@@ -715,7 +767,10 @@ export class ColorScaleState {
 
 	/** The palette the block is taken from: fields on different ones don't share. */
 	get paletteKey(): string {
-		return this.#reverse ? `${this.#scheme}:reversed` : this.#scheme;
+		// A theme default naming a built-in scheme is that scheme's palette.
+		const source = this.#lookup(this.#scheme);
+		const name = 'builtin' in source ? source.builtin : this.#scheme;
+		return this.#reverse ? `${name}:reversed` : name;
 	}
 
 	/** Set by the registry: where this field's colours start (see #rankBase). */
@@ -759,15 +814,44 @@ export class ColorScaleState {
 	 * or the ranks handed out need.
 	 */
 	#colors(): readonly string[] {
-		const colors =
-			this.#range ??
-			getOrdinalColors(this.#scheme) ??
-			sampleSchemeColors(
-				this.#scheme,
-				Math.max(this.#pinned?.length ?? 0, this.domain.length, this.#nextRank)
-			) ??
-			[];
+		const n = Math.max(this.#pinned?.length ?? 0, this.domain.length, this.#nextRank);
+		const source = this.#lookup(this.#scheme);
+		const colors = this.#range
+			? this.#resolve(this.#range)
+			: 'builtin' in source
+				? (getOrdinalColors(source.builtin) ?? sampleSchemeColors(source.builtin, n) ?? [])
+				: source.type === 'sequential' || source.type === 'diverging'
+					? sampleInterpolator(interpolateStops(this.#resolve(source.colors)), n)
+					: this.#resolve(source.colors);
 		return this.#reverse ? [...colors].reverse() : colors;
+	}
+
+	/**
+	 * The colours this scale reads that depend on the page (light-dark(),
+	 * var()): its range's, else its theme palette's or ramp's. What its marks
+	 * follow through theme switches (MarkColor), and what `refreshThemeColors`
+	 * is called for. Reactive on the scheme, the range and the page's palette.
+	 */
+	get dynamicColors(): readonly string[] {
+		void this._version;
+		const source = this.#lookup(this.#scheme);
+		const colors = this.#range ?? ('colors' in source ? source.colors : NO_COLORS);
+		return colors.filter(isDynamicCssColor);
+	}
+
+	/**
+	 * The page's colours changed (a theme switch, the page's palette read):
+	 * bake the palette or ramp again from them, as the legend reads them.
+	 */
+	refreshThemeColors(): void {
+		if (this.#destroyed) return;
+		this._version++;
+		// The page's palette may be another length: the fields are placed again.
+		this.#registry.reportColorField?.(this);
+		if (this.domain.length > 0) {
+			this.#uploadToGPU();
+			this.#registry.invalidateChartsUsingScale(this);
+		}
 	}
 
 	/**
@@ -936,11 +1020,12 @@ export class ColorScaleState {
 		// If the scale type is a transform type (log/symlog/etc.), keep it;
 		// otherwise infer from the new scheme.
 		// As the constructor resolves it (#typeFor).
+		const schemeType = this.#schemeTypeOf(newScheme);
 		const effectiveType =
 			this.#transformType !== 'linear'
 				? this.#scaleType
-				: ColorScaleState.#typeFor(this.#declaredType, newScheme);
-		const resolved = resolveColorScaleTypes(effectiveType, newScheme);
+				: ColorScaleState.#typeFor(this.#declaredType, schemeType);
+		const resolved = resolveColorScaleTypes(effectiveType, newScheme, schemeType);
 		const nowOrdinal = resolved.renderType === 'ordinal';
 
 		// Swap slots if changing between ordinal and continuous
@@ -1028,7 +1113,11 @@ export class ColorScaleState {
 	 * while keeping the same field.
 	 */
 	setTransform(scaleType: ColorScaleType, constant?: number, exponent?: number): void {
-		const resolved = resolveColorScaleTypes(scaleType, this.#scheme);
+		const resolved = resolveColorScaleTypes(
+			scaleType,
+			this.#scheme,
+			this.#schemeTypeOf(this.#scheme)
+		);
 
 		// No change — bail
 		if (

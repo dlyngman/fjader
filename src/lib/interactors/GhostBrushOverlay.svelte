@@ -33,7 +33,7 @@
 			y={ny + 12}
 			font-size="10"
 			fill="rgba(100, 149, 237, 0.7)"
-			font-family="system-ui, sans-serif"
+			style:font-family="var(--fjader-font, inherit)"
 		>
 			{label}
 		</text>

@@ -44,7 +44,9 @@ export async function render(
 	}
 
 	// 3. Create per-render Fjader services
-	const scaleRegistry = new ScaleRegistry();
+	const scaleRegistry = new ScaleRegistry(spec.theme);
+	// The theme's font for everything the spec lays out, titles and legends included.
+	if (spec.theme?.font) target.style.setProperty('--fjader-font', spec.theme.font);
 	const gpuCoordinator = new GPUCoordinator({ msaaSampleCount: 4 });
 
 	// Wire bidirectional references

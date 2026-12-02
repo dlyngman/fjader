@@ -1532,7 +1532,7 @@
 		box-shadow:
 			0 8px 32px rgba(0, 0, 0, 0.4),
 			0 2px 8px rgba(0, 0, 0, 0.2);
-		font-family: var(--fjader-font, system-ui, sans-serif);
+		font-family: var(--fjader-font, inherit);
 		overflow: hidden;
 		outline: none;
 	}

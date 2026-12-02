@@ -449,7 +449,7 @@
 
 <style>
 	.legend-continuous {
-		font-family: var(--fjader-font, system-ui, sans-serif);
+		font-family: var(--fjader-font, inherit);
 		font-size: 10px;
 		pointer-events: auto;
 	}

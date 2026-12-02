@@ -728,7 +728,15 @@
 	data-fjader-chart
 	bind:clientWidth={layout.width}
 	data-fjader-tooltip={tooltipScheme}
+	style:--fjader-font={scaleRegistry.themeColors?.font}
 >
+	<!-- Resolves the theme's page colours (light-dark(), var()) and reads the
+	     page's palette (--fjader-color-1..N): the first chart mounted does. -->
+	<span
+		class="fjader-theme-probe"
+		hidden
+		{@attach (probe) => scaleRegistry.themeColors?.attachProbe(probe)}
+	></span>
 	{#if topLegends.length > 0}
 		<div
 			class="legend-container legend-top"

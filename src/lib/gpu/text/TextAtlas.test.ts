@@ -1,5 +1,11 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { TextAtlas, WARM_FLOOR, type AtlasSurface, type TextStyle } from './TextAtlas.svelte';
+import {
+	TextAtlas,
+	WARM_FLOOR,
+	styleCss,
+	type AtlasSurface,
+	type TextStyle
+} from './TextAtlas.svelte';
 import type { GPUCoordinator } from '$lib/gpu/GPUCoordinator.svelte';
 import { ATLAS_MAX_ENTRIES } from './atlas-bindings';
 
@@ -390,5 +396,20 @@ describe('TextAtlas surfaces (one per canvas: a facet grid paints one per cell)'
 		);
 		atlas.detach(fresh);
 		expect(bound['fx-0']).toBeNull();
+	});
+});
+
+describe('a string’s style', () => {
+	it('inherits the page’s font unless --fjader-font is set, in longhands', () => {
+		// `inherit` is a var() fallback only as a whole declaration: in the `font`
+		// shorthand the declaration was invalid, and the browser dropped it.
+		const css = styleCss({ fontSize: 10, fontWeight: 'bold', fontFamily: null });
+		expect(css).toContain('font-family: var(--fjader-font, inherit)');
+		expect(css).toContain('font-size: 10px');
+		expect(css).toContain('font-weight: bold');
+		expect(css).not.toMatch(/(^|; )font:/);
+		expect(styleCss({ fontSize: 10, fontWeight: 'normal', fontFamily: 'serif' })).toContain(
+			'font-family: serif'
+		);
 	});
 });

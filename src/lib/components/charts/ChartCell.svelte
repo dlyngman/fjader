@@ -1245,7 +1245,7 @@
 	   y title sits above the plot too (facet-margin.ts). */
 	.facet-label {
 		text-align: center;
-		font-family: var(--fjader-font, system-ui, sans-serif);
+		font-family: var(--fjader-font, inherit);
 		font-size: 12px;
 		line-height: 14px;
 		font-weight: 500;

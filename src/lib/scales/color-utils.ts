@@ -14,7 +14,8 @@ import {
 	scaleDivergingSymlog,
 	scaleDivergingPow,
 	scaleLog,
-	scalePow
+	scalePow,
+	scaleLinear
 } from 'd3-scale';
 import { ticks as linearTicks } from 'd3-array';
 import type { ScaleOrdinal, ScaleSequential, ScaleDiverging } from 'd3-scale';
@@ -84,7 +85,7 @@ export const DEFAULT_FILL_COLOR: RGBA = [0.2, 0.4, 0.8, 1.0];
 /** Default stroke color for dot/line marks (forest green). */
 export const DEFAULT_STROKE_COLOR: RGBA = [0.13, 0.55, 0.13, 1.0];
 
-type Interpolator = (t: number) => string;
+export type Interpolator = (t: number) => string;
 
 /**
  * Set of valid CSS named colors for constant color detection.
@@ -257,6 +258,19 @@ export function parseColorToRGBA(colorStr: string): RGBA {
 
 	const trimmed = colorStr.trim().toLowerCase();
 
+	// Colours only the page can resolve, read without one (SSR, tests, before a
+	// chart has mounted): light-dark() as its light branch, var() as its
+	// fallback. A chart resolves them through the page (ThemeColors).
+	if (trimmed.startsWith('light-dark(')) {
+		const args = cssFunctionArgs(trimmed, 'light-dark');
+		if (args?.length === 2) return parseColorToRGBA(args[0]);
+	}
+	if (trimmed.startsWith('var(')) {
+		const args = cssFunctionArgs(trimmed, 'var');
+		return args && args.length > 1 ? parseColorToRGBA(args.slice(1).join(',')) : [0, 0, 0, 1];
+	}
+	if (trimmed === 'currentcolor') return [0, 0, 0, 1];
+
 	// Handle hex colors
 	if (trimmed.startsWith('#')) {
 		return parseHexColor(trimmed);
@@ -274,9 +288,75 @@ export function parseColorToRGBA(colorStr: string): RGBA {
 		return [rgb.r / 255, rgb.g / 255, rgb.b / 255, rgb.opacity];
 	}
 
+	// What d3 does not parse (oklch(), lab(), color-mix(), a computed style in
+	// a wide-gamut space): drawn by the browser into one sRGB pixel.
+	const drawn = rasterizeColor(trimmed);
+	if (drawn) return drawn;
+
 	// Fallback to black
 	console.warn(`Unable to parse color: ${colorStr}`);
 	return [0, 0, 0, 1];
+}
+
+/**
+ * The top-level, comma-separated arguments of the CSS function call `css` to
+ * `name` (`light-dark(a, rgb(1, 2, 3))` gives `['a', 'rgb(1, 2, 3)']`), or
+ * null when `css` is not one.
+ */
+export function cssFunctionArgs(css: string, name: string): string[] | null {
+	const s = css.trim();
+	if (s.slice(0, name.length + 1).toLowerCase() !== `${name}(` || !s.endsWith(')')) return null;
+	const inner = s.slice(name.length + 1, -1);
+	const args: string[] = [];
+	let depth = 0;
+	let start = 0;
+	for (let i = 0; i < inner.length; i++) {
+		const ch = inner[i];
+		if (ch === '(') depth++;
+		else if (ch === ')') depth--;
+		else if (ch === ',' && depth === 0) {
+			args.push(inner.slice(start, i).trim());
+			start = i + 1;
+		}
+	}
+	args.push(inner.slice(start).trim());
+	return args;
+}
+
+let rasterContext: OffscreenCanvasRenderingContext2D | null | undefined;
+const rasterCache = new Map<string, RGBA>();
+const RASTER_CACHE_MAX = 256;
+/** A fill no colour string is likely to name: one that did not parse leaves it set. */
+const RASTER_SENTINEL = '#010203';
+
+/** `css` drawn by the browser into one sRGB pixel, or null where there is none to draw it. */
+function rasterizeColor(css: string): RGBA | null {
+	if (rasterContext === undefined) {
+		rasterContext =
+			typeof OffscreenCanvas === 'undefined'
+				? null
+				: new OffscreenCanvas(1, 1).getContext('2d', { willReadFrequently: true });
+	}
+	const ctx = rasterContext;
+	if (!ctx) return null;
+	const cached = rasterCache.get(css);
+	if (cached) return cached;
+	ctx.fillStyle = RASTER_SENTINEL;
+	ctx.fillStyle = css;
+	if (ctx.fillStyle === RASTER_SENTINEL) return null;
+	ctx.clearRect(0, 0, 1, 1);
+	ctx.fillRect(0, 0, 1, 1);
+	const [r, g, b, a] = ctx.getImageData(0, 0, 1, 1).data;
+	const rgba: RGBA = [r / 255, g / 255, b / 255, a / 255];
+	if (rasterCache.size >= RASTER_CACHE_MAX) rasterCache.clear();
+	rasterCache.set(css, rgba);
+	return rgba;
+}
+
+/** `rgba` as a CSS colour string any parser reads (d3, the DOM, this file). */
+export function rgbaToCss(rgba: Readonly<RGBA>): string {
+	const [r, g, b, a] = rgba;
+	return `rgba(${Math.round(r * 255)}, ${Math.round(g * 255)}, ${Math.round(b * 255)}, ${a})`;
 }
 
 /**
@@ -448,9 +528,29 @@ export function getAllSchemeNames(): {
  */
 export function sampleSchemeColors(scheme: string, n: number): string[] | null {
 	const interpolator = getInterpolator(scheme);
-	if (!interpolator) return null;
+	return interpolator ? sampleInterpolator(interpolator, n) : null;
+}
+
+/** `n` colours sampled from `interpolator`, as sampleSchemeColors samples a scheme. */
+export function sampleInterpolator(interpolator: Interpolator, n: number): string[] {
 	const k = Math.max(1, n);
 	return Array.from({ length: k }, (_, i) => interpolator((i + 1) / (k + 1)));
+}
+
+/**
+ * A ramp through `stops`, evenly spaced and interpolated in RGB (d3's default),
+ * for a custom continuous scheme. The stops must be colours d3 parses: a
+ * theme's are resolved first (ThemeColors).
+ */
+export function interpolateStops(stops: readonly string[]): Interpolator {
+	if (stops.length === 0) return interpolateViridis;
+	if (stops.length === 1) return () => stops[0];
+	const last = stops.length - 1;
+	const ramp = scaleLinear<string>()
+		.domain(stops.map((_, i) => i / last))
+		.range(stops as string[])
+		.clamp(true);
+	return (t: number) => ramp(t);
 }
 
 export function getSchemeType(
@@ -604,7 +704,7 @@ export function createD3Scale(
 	options: CreateD3ScaleOptions = {}
 ): D3ColorScale {
 	const schemeType = getSchemeType(scheme);
-	const { reverse = false, midpoint, transform, constant = 1, exponent = 1 } = options;
+	const { reverse = false } = options;
 
 	if (schemeType === 'ordinal') {
 		let colors = getOrdinalColors(scheme)!;
@@ -626,10 +726,25 @@ export function createD3Scale(
 		interpolator = (t: number) => original(1 - t);
 	}
 
+	return createInterpolatorScale(interpolator, schemeType === 'diverging', domain, options);
+}
+
+/**
+ * A continuous D3 colour scale over `interpolator`, already reversed if it is
+ * to be: createD3Scale for a scheme by name, and a scale on a custom ramp
+ * (interpolateStops), which has no name to look up.
+ */
+export function createInterpolatorScale(
+	interpolator: Interpolator,
+	diverging: boolean,
+	domain: number[],
+	options: Omit<CreateD3ScaleOptions, 'reverse'> = {}
+): ScaleSequential<string> | ScaleDiverging<string> {
+	const { midpoint, transform, constant = 1, exponent = 1 } = options;
 	const [min, max] = [domain[0], domain[domain.length - 1]];
 
 	// Diverging scales use scaleDiverging with 3-point domain
-	if (schemeType === 'diverging') {
+	if (diverging) {
 		const mid = midpoint ?? (min + max) / 2;
 		return createDivergingScale(interpolator, [min, mid, max], transform, constant, exponent);
 	}
@@ -717,7 +832,34 @@ export function isColorConstant(value: string): boolean {
 	// Named CSS color
 	if (CSS_COLOR_NAMES.has(trimmed)) return true;
 
-	return false;
+	// CSS colour functions: var(), light-dark(), the modern colour spaces
+	if (CSS_COLOR_FUNCTIONS.some((f) => trimmed.startsWith(f))) return true;
+
+	return trimmed === 'currentcolor';
+}
+
+/** CSS colour functions a colour prop may hold, beyond rgb() and hsl(). */
+const CSS_COLOR_FUNCTIONS = [
+	'var(',
+	'light-dark(',
+	'oklch(',
+	'oklab(',
+	'lab(',
+	'lch(',
+	'hwb(',
+	'color(',
+	'color-mix('
+];
+
+/**
+ * Whether colour `css` depends on the page it is used in: a custom property
+ * (var()), a light-dark() pair, currentColor. Its value is resolved there, and
+ * followed through theme switches (ThemeColors), where a static colour is
+ * parsed once.
+ */
+export function isDynamicCssColor(css: string): boolean {
+	const s = css.trim().toLowerCase();
+	return s.includes('var(') || s.includes('light-dark(') || s.includes('currentcolor');
 }
 
 // ---------------------------------------------------------------------------
@@ -746,7 +888,9 @@ type TransformType = 'linear' | 'log' | 'symlog' | 'sqrt' | 'pow';
 
 export function resolveColorScaleTypes(
 	scaleType: ColorScaleType,
-	scheme: string
+	scheme: string,
+	/** The scheme's type, for a name getSchemeType does not know (a theme's). */
+	schemeType: RenderType | null = getSchemeType(scheme)
 ): { renderType: RenderType; transformType: TransformType } {
 	if (
 		scaleType === 'log' ||
@@ -755,7 +899,7 @@ export function resolveColorScaleTypes(
 		scaleType === 'pow'
 	) {
 		// Transform type — infer render type from the scheme
-		const inferred = getSchemeType(scheme);
+		const inferred = schemeType;
 		return {
 			renderType: inferred || 'sequential',
 			transformType: scaleType
