@@ -256,14 +256,17 @@
 	];
 
 	// The ticks and the constants as ONE commit, made of reused parts: the ticks
-	// change every frame of a pan (a new array each time: GpuAxis double-buffers
-	// them), so the commit, its columns and the constants' bytes are kept, and
-	// only refilled. The renderer skips what it already holds: a column by its
-	// array, a uniform by its bytes. No count: the layer draws its own.
+	// change every frame of a pan, so the commit, its columns and the constants'
+	// bytes are kept, and only refilled. The renderer skips what it already
+	// holds: a uniform by its bytes, a column by its array AND its version. The
+	// ticks need the version: GpuAxis double-buffers them, refilling the back
+	// array in place, and two updates within one frame hand back the array the
+	// GPU holds with other values (the second commit replaces the first before
+	// the flush). No count: the layer draws its own.
 	const constantsBuffer = new ArrayBuffer(UNIFORM_BYTES.axisConstants);
 	const constantsView = new DataView(constantsBuffer);
 	const constantsBytes = new Uint8Array(constantsBuffer);
-	const tickColumn: [number, Float32Array] = [BINDINGS.TICKS, new Float32Array(0)];
+	const tickColumn: [number, Float32Array, number] = [BINDINGS.TICKS, new Float32Array(0), 0];
 	const WITH_TICKS: RendererCommit['columns'] = [tickColumn];
 	const NO_TICKS: RendererCommit['columns'] = [];
 	const axisCommit: RendererCommit = {
@@ -288,6 +291,9 @@
 		view.setFloat32(44, lineWidth, LE);
 		if (count > 0) {
 			tickColumn[1] = ticks;
+			// A new version each commit of ticks: their array may be the one the GPU
+			// holds, refilled.
+			tickColumn[2]++;
 			axisCommit.columns = WITH_TICKS;
 		} else {
 			axisCommit.columns = NO_TICKS;
