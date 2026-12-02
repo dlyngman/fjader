@@ -77,17 +77,21 @@ A count (statements, objects made, passes) does not have this problem: one run p
 
 ## Instruments
 
-| Page                   | What it measures                                                                                                                                          | Options                                                                                                                                                                                                         | Scripted                                                                        | Log file                    |
-| ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- | --------------------------- |
-| `/test/dashboard-30`   | 30 charts on one selection: per-frame main-thread and GPU time, dropped frames, text atlas uploads, WebGPU objects made, Long Animation Frames, per phase | `?labels=attached\|text\|0`, `?axes=0`, `?charts=N`, `?scale=N`, `?dots=0`, `?mutations=1` (costs time; off for timing runs), `?gputime=0` (no GPU timing: for GC runs), `?stack=js` (counts JS transform runs) | **Run session**: idle, toggle, clear, brush, unbrush, sort, pan, zoom, idle-end | `dash30-<variant>.json`     |
-| `/test/m4-decimation`  | Decimated lines (100K points, three series): per-frame main-thread and GPU time and WebGPU objects made, per phase                                        |                                                                                                                                                                                                                 | **Run session**: idle, hover, pan, zoom, pan-y, idle-end                        | `m4-session.json`           |
-| `/test/query-load`     | Every statement sent to DuckDB at load and during a brush: queue wait, work, connection                                                                   | `?mount=all\|visible\|top`, `?scale=10`, `?dots=0`, `?slow=1`, `?cat=1`, `?share=N`, `?tooltipSort=on\|off`                                                                                                     | **Scripted drag**: one brush sweep                                              | `qlog-<options>.json`       |
-| `/test/entrance`       | When each chart enters, and what held it                                                                                                                  | `?slow=1`                                                                                                                                                                                                       | **Replay**                                                                      | `qlog-entrance[-slow].json` |
-| `/test/click-session`  | Selection clicks: which reach the base table, and their cost                                                                                              | `?rows=N`, `?variant=eager\|patient`                                                                                                                                                                            | **Run session**: hovers, clicks, brush moves                                    | `clog-<tag>-<variant>.json` |
-| `/test/time-stack-fit` | A binned time histogram through zoom-driven rebins: y axis fits, label lag                                                                                | `?fit=0`, `?overlay=1\|line\|labels`, `?sparse=1`                                                                                                                                                               | **Run session**: zooms, pans, shift+scroll, zoom-outs                           | `rebin-<variant>.json`      |
-| `/test/query-slicing`  | DuckDB-WASM facts (sections 9–14): lanes, types, DDL overlap, cancelled CREATE, statistics                                                                |                                                                                                                                                                                                                 | per section                                                                     | console                     |
+| Page                   | What it measures                                                                                                                                          | Options                                                                                                                                                                                                                                                                                                                          | Scripted                                                                               | Log file                    |
+| ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- | --------------------------- |
+| `/test/dashboard-30`   | 30 charts on one selection: per-frame main-thread and GPU time, dropped frames, text atlas uploads, WebGPU objects made, Long Animation Frames, per phase | `?labels=attached\|text\|0`, `?axes=0`, `?charts=N`, `?scale=N`, `?dots=0`, `?mutations=1` (costs time; off for timing runs), `?gputime=0` (no GPU timing: for GC runs), `?stack=js` (counts JS transform runs), `?cull=0` (raw scatters draw every row), `?tooltip=copy` (raw scatters look a hover up in a copy of their rows) | **Run session**: idle, toggle, clear, brush, unbrush, sort, pan, zoom, hover, idle-end | `dash30-<variant>.json`     |
+| `/test/m4-decimation`  | Decimated lines (100K points, three series): per-frame main-thread and GPU time and WebGPU objects made, per phase                                        |                                                                                                                                                                                                                                                                                                                                  | **Run session**: idle, hover, pan, zoom, pan-y, idle-end                               | `m4-session.json`           |
+| `/test/query-load`     | Every statement sent to DuckDB at load and during a brush: queue wait, work, connection                                                                   | `?mount=all\|visible\|top`, `?scale=10`, `?dots=0`, `?slow=1`, `?cat=1`, `?share=N`, `?tooltipSort=on\|off`                                                                                                                                                                                                                      | **Scripted drag**: one brush sweep                                                     | `qlog-<options>.json`       |
+| `/test/entrance`       | When each chart enters, and what held it                                                                                                                  | `?slow=1`                                                                                                                                                                                                                                                                                                                        | **Replay**                                                                             | `qlog-entrance[-slow].json` |
+| `/test/click-session`  | Selection clicks: which reach the base table, and their cost                                                                                              | `?rows=N`, `?variant=eager\|patient`                                                                                                                                                                                                                                                                                             | **Run session**: hovers, clicks, brush moves                                           | `clog-<tag>-<variant>.json` |
+| `/test/time-stack-fit` | A binned time histogram through zoom-driven rebins: y axis fits, label lag                                                                                | `?fit=0`, `?overlay=1\|line\|labels`, `?sparse=1`                                                                                                                                                                                                                                                                                | **Run session**: zooms, pans, shift+scroll, zoom-outs                                  | `rebin-<variant>.json`      |
+| `/test/query-slicing`  | DuckDB-WASM facts (sections 9–14): lanes, types, DDL overlap, cancelled CREATE, statistics                                                                |                                                                                                                                                                                                                                                                                                                                  | per section                                                                            | console                     |
 
 Each page's header comment lists its options and session in full.
+
+A dashboard-30 log names each phase's span (`windows`), so `qlog.py --window hover --by caller`
+gives the hover phase's tooltip lookups, one group a mark. The hover phase comes after every
+other, so the earlier phases compare with logs from before it existed.
 
 ### Pixels: did a change alter what is drawn?
 
@@ -104,18 +108,36 @@ uv run scripts/measure/captures.py main=captures-a.json branch=captures-b.json -
 and by measure, a radius by a column, a band axis, facets; load, a brush, a toggle), saved as
 `captures-dotsgrid.json`. A page adds one with `src/routes/test/capture-net.js`: it drives its own
 states and calls `captureCases` in each.
+`?cull=1` culls every scatter (its 20 000 rows are below the threshold) and saves
+`captures-dotsgrid-cull.json`: compare it with an unculled run WITH A TOLERANCE, by how many
+pixels differ by more than 2 and by more than 16 levels; culled pixels are not identical by
+design.
 
 `/test/splom-200k` is a scatter plot matrix over 231 083 rows with no selection, for what a
 table's resident columns save: **Save log** writes `qlog-splom200k.json` with every statement
 sent, the `writeBuffer` calls and bytes since load, and the column store's count and bytes.
 `?resident=0` draws every mark from a query result (the same page to compare with), `?fill=1`
 colours by a measure. Counts: one run a variant.
+Its scatters are culled (231 083 rows): `?cull=0` draws every row, `?k=N`, `?cell=N` (CSS px) and
+`?sat=N` fix rows a cell keeps, the cell and rows a cell counts in place of the rules, to measure
+them. `?capture=1` adds **Save captures**: every chart once at rest, saved as
+`captures-splom-<variant>.json`. A culled run against `?cull=0`, in the SAME window size (the
+charts stretch with it): how far culling is from every row drawn.
 
 `/test/mask-count` checks a selection mask against the database: for each case it computes the
 mask with the library's kernel, reads it back, and compares its set bits with `SELECT count(*)`
-under the same interval. It runs at load and saves `mask-count.json`. Expected: no difference for
-REAL and integer columns; a DOUBLE row within one f32 step of a bound may differ (the file says
-by how many); `tailBits` always 0.
+under the same interval. Then it compacts each mask (`BitsetCompactor`) and checks the lists
+(`compacted`), and runs a hover's lookup over the table under the case's clauses, which must find
+exactly the mask's rows (`lookup`). It runs at load and saves `mask-count.json`. Expected: no
+difference for REAL and integer columns, against SQL's own `BETWEEN`; a DOUBLE row within one f32
+step of a bound may differ there (the file says by how many); `tailBits` 0, `compacted` and
+`lookup` `ok` in every case.
+
+`/test/raw-rows-gpu` is the spike behind dot culling: a million or ten million generated rows
+on the GPU, drawn every row, as a density grid, one row a cell, or culled (`?mode=`), with a
+scripted session per mode (`rawrows-<variant>.json`). `?compare=1` puts a culled frame against
+every row drawn and counts the pixels that differ, for choosing `?k=` and `?cell=`. Its header
+lists every option.
 
 `/test/scatter-pass` measures ONE scatter's render pass on the GPU (timestamp queries, the
 dashboard's frame probe) with nothing else drawing, swept in one page load over rows (25k to

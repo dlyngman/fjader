@@ -17,7 +17,7 @@ Each group's numbers are the median over its runs.
 
 --window drag     only statements sent during the log's scripted drag (/test/query-load)
 --window NAME     only statements sent during the log's window NAME (`windows` in the log:
-                  /test/path-grid's session records zoom and pan)
+                  /test/path-grid's session records zoom and pan; /test/dashboard-30 each phase)
 --window A:B      only statements sent between A and B ms (performance.now() time)
 --by FIELDS       the group key, from connection,class,purpose,table,source,caller
                   (default connection,class,purpose,table, as report())
@@ -116,7 +116,7 @@ def main() -> int:
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
     parser.add_argument('runs', nargs='+', help='log files, or label=file')
-    parser.add_argument('--window', help='drag, or A:B in ms')
+    parser.add_argument('--window', help='drag, a window the log names, or A:B in ms')
     parser.add_argument('--by', default='connection,class,purpose,table')
     parser.add_argument('--top', type=int, default=15, help='groups to show, by work (default 15)')
     parser.add_argument('--raw', action='store_true', help='keep table names as logged')
