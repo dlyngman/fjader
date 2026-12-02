@@ -1,5 +1,6 @@
 <script lang="ts">
-	import { histogramFitAxis } from './utils/histogram-fit';
+	import type { FitDomainProp } from './utils/fit-domain';
+	import { histogramFit } from './utils/histogram-fit';
 	import { getContext, onDestroy, untrack } from 'svelte';
 	import { MarkLifecycleV2 } from './lifecycle/MarkLifecycleV2.svelte';
 	import { rectsDriver, type RectsDriver, type RectsInputs } from '../rendering/RectsDriver.svelte';
@@ -44,7 +45,7 @@
 		fill?: FieldRef | null;
 		opacity?: number;
 		preferredYScaleType?: ScaleType | null;
-		fitDomain?: 'x' | 'y' | boolean;
+		fitDomain?: FitDomainProp;
 	}
 
 	let {
@@ -163,8 +164,8 @@
 	);
 	const resolvedTip = $derived(resolveTip(entry.tip, channelSelect));
 
-	// See histogramFitAxis: a histogram fits its count axis (x) by default.
-	const resolvedFitAxis = $derived(histogramFitAxis(entry.fitDomain, isHistogram, 'x'));
+	// See histogramFit: a histogram fits its count axis (x) by default.
+	const resolvedFit = $derived(histogramFit(entry.fitDomain, isHistogram, 'x'));
 
 	const config = $derived({
 		markType: 'rectx',
@@ -201,7 +202,7 @@
 	});
 
 	const reactiveConfig = buildReactiveConfig(entry, {
-		resolveFitDomain: () => resolvedFitAxis
+		resolveFitDomain: () => resolvedFit
 	});
 
 	// Rebuild only when a scale is replaced, not on its first resolution.

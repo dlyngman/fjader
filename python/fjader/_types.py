@@ -64,6 +64,36 @@ class SortConfig(TypedDict, total=False):
     """Sort direction: ``'asc'`` (default) or ``'desc'``."""
 
 
+FitDomainMode = Literal["settle", "live"]
+"""When a fitted axis refits after the data changes: once it settles, or on every result."""
+
+
+class FitDomainConfig(TypedDict, total=False):
+    """``fit_domain`` as an object: either part, the other defaulted.
+
+    Examples::
+
+        fit_domain={'mode': 'live'}
+        fit_domain={'axis': 'x', 'mode': 'live'}
+    """
+
+    axis: Literal["x", "y"]
+    """The axis that follows what is in view; the mark's value axis if unset."""
+
+    mode: FitDomainMode
+    """``'settle'`` (default): refit once the data settles; ``'live'``: on every result."""
+
+
+FitDomain = Literal["x", "y", "settle", "live"] | bool | FitDomainConfig
+"""Whether, which axis and when a mark's axis follows what is in view.
+
+``False`` or unset: the axis keeps the domain of its first result. ``True`` or
+``'settle'``: the mark's value axis, refitted once the data settles. ``'live'``:
+on every result. ``'x'`` or ``'y'``: that axis, settling. Or a
+:class:`FitDomainConfig`.
+"""
+
+
 class DomainConfig(TypedDict, total=False):
     """Explicit category domain for band/point scales.
 

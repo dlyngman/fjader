@@ -22,6 +22,7 @@
 	} from './utils';
 	import { barValueAxis } from './utils/extent-axes';
 	import { buildReactiveConfig } from './utils/reactive-config';
+	import { resolveFitDomain } from './utils/fit-domain';
 	import { withImplicitStack } from '$lib/transforms';
 	import type {
 		FieldRef,
@@ -186,11 +187,28 @@
 	let labelFields = $state<Record<string, FieldRef>>({});
 	const labelSelect = $derived(buildSelectFromChannels(labelFields));
 
+	// The mark's fit (fitDomain), resolved: its value axis where the prop names none.
+	// A chart whose categories the data decides (a topN, a sort) refits once the
+	// data settles unless told otherwise: its bars race on the band axis during a
+	// brush on another chart, and the value axis follows when the brush rests.
+	const dataDecidesBand = $derived(
+		!!normalizeSortConfig(entry.sort ?? null) ||
+			(entry.transforms ?? []).some((t) => t.type === 'topN')
+	);
+	const resolvedFit = $derived(
+		resolveFitDomain(entry.fitDomain ?? (dataDecidesBand ? 'settle' : undefined), 'x')
+	);
+
 	const config = $derived({
 		markType: 'barx',
 		supportedScaleTypes: { x: ['linear', 'identity', 'time'], y: ['band'] },
 		scaleRequirements: {
-			x: { type: valueType ?? 'linear', priority: SCALE_PRIORITIES.PREFER },
+			x: {
+				type: valueType ?? 'linear',
+				priority: SCALE_PRIORITIES.PREFER,
+				// A fitted value axis is this chart's own: its fit moves no other chart.
+				config: resolvedFit?.axis === 'x' ? { __fitDomain: true } : {}
+			},
 			y: { type: 'band', priority: SCALE_PRIORITIES.MANDATE, config: yScaleConfig }
 		},
 		inferredScaleColumns: {
@@ -212,7 +230,7 @@
 		zeroBaseline: hasAggregateX ? { x: true } : null
 	});
 
-	const reactiveConfig = buildReactiveConfig(entry);
+	const reactiveConfig = buildReactiveConfig(entry, { resolveFitDomain: () => resolvedFit });
 
 	// Rebuild only when a scale is replaced, not on its first resolution.
 	let scaleGeneration = $derived(chartContext.scaleGeneration);

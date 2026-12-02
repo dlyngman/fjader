@@ -5,9 +5,9 @@ import type { DataAccessor } from '$lib/data/DataAccessor';
 /**
  * SQL transforms that give the same rows over a table holding its padding as
  * padding gives their result: row filters (applied to the table's build), and
- * what runs after padding (rank, stack, normalize).
+ * what runs after padding (rank, stack, normalize, the fit's extent).
  */
-const PAD_SAFE = new Set(['dense', 'filter', 'rank', 'stack', 'normalize']);
+const PAD_SAFE = new Set(['dense', 'filter', 'rank', 'stack', 'normalize', 'fitExtent']);
 
 export class TransformCompiler {
 	transforms: Transform[];

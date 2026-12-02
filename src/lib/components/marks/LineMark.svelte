@@ -1,4 +1,6 @@
 <script lang="ts">
+	import { resolveFitDomain } from './utils/fit-domain';
+	import type { FitDomainProp } from './utils/fit-domain';
 	import { pathDimChannels, pathDimTooltipColumns } from './utils/path-dim';
 	import { isBinExpression } from '$lib/sql/bin';
 	import { READS_RUNS_AND_GRIDS } from './lifecycle/row-layout';
@@ -62,7 +64,7 @@
 		strokeWidth?: number;
 		dotRadius?: number;
 		opacity?: number;
-		fitDomain?: 'x' | 'y' | boolean;
+		fitDomain?: FitDomainProp;
 		lod?: boolean | LODConfig;
 		onMarkLOD?: (surface: MarkLODSurface | null) => void;
 		/** Custom rendering for the smoothing overlay rung. */
@@ -191,11 +193,9 @@
 	const resolvedTip = $derived(resolveTip(entry.tip, channelSelect));
 
 	// Resolve fitted axis for scale isolation (fitDomain gets its own scale instance)
-	const resolvedFitAxis = $derived.by(() => {
-		const fd = entry.fitDomain;
-		if (!fd) return null;
-		return fd === 'x' ? 'x' : fd === 'y' ? 'y' : 'y';
-	});
+	// The mark's fit (fitDomain), resolved: y where the prop names no axis.
+	const resolvedFit = $derived(resolveFitDomain(entry.fitDomain, 'y'));
+	const resolvedFitAxis = $derived(resolvedFit?.axis ?? null);
 
 	const config = $derived({
 		markType: 'line',
@@ -238,7 +238,7 @@
 	});
 
 	const reactiveConfig = buildReactiveConfig(entry, {
-		resolveFitDomain: () => (_isOverlay ? undefined : resolvedFitAxis)
+		resolveFitDomain: () => (_isOverlay ? null : resolvedFit)
 	});
 
 	// Rebuild only when a scale is replaced, not on its first resolution.

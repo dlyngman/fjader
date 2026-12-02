@@ -40,6 +40,10 @@
 	 *                 so a phase's count is the difference to the next phase's.
 	 *                 Against the phase's frames it says whether a mark's JS
 	 *                 transforms run per data update or per animated frame.
+	 *   ?fitBars=M    the bar charts' value axes (sorted and topN bars, stacked
+	 *                 bars) take fitDomain M: false (the axis keeps its first
+	 *                 result's domain), settle (refit once the data settles),
+	 *                 or live (on every result). Unset: no prop, the default.
 	 *
 	 * Run session, wait for the summary, then Save log (dash30-<variant>.json in
 	 * Downloads). One run per page load: reload between runs. Don't move the
@@ -125,6 +129,14 @@
 	const SCALE = Math.max(1, Number(params.get('scale')) || 1);
 	const CHART_COUNT = Math.min(30, Math.max(1, Number(params.get('charts')) || 30));
 	const STACK_JS = params.get('stack') === 'js';
+	// ?fitBars=false|settle|live: the bar charts' fitDomain, to feel each mode.
+	const FIT_BARS_PARAM = params.get('fitBars');
+	const FIT_BARS =
+		FIT_BARS_PARAM === 'settle' || FIT_BARS_PARAM === 'live'
+			? FIT_BARS_PARAM
+			: FIT_BARS_PARAM === 'false'
+				? false
+				: undefined;
 	// ?dots=0: without the raw-row scatters, which read every row on every update
 	// and at ?scale=N swamp what the aggregated marks cost.
 	const DOTS = params.get('dots') !== '0';
@@ -136,7 +148,7 @@
 	tooltipLookup.copy = TOOLTIP_COPY;
 	const VARIANT = `${LABEL_MODE === 'none' ? 'nolabels' : LABEL_MODE === 'text' ? 'textmark' : 'attached'}-${AXES ? 'axes' : 'noaxes'}${
 		CHART_COUNT < 30 ? `-c${CHART_COUNT}` : ''
-	}${SCALE > 1 ? `-x${SCALE}` : ''}${DOTS ? '' : '-nodots'}${CULL ? '' : '-nocull'}${TOOLTIP_COPY ? '-ttcopy' : ''}${MUTATIONS ? '-mut' : ''}${GPU_TIME ? '' : '-nogputime'}${CHURN ? `-churn${CHURN}` : ''}${STACK_JS ? '-stackjs' : ''}`;
+	}${SCALE > 1 ? `-x${SCALE}` : ''}${DOTS ? '' : '-nodots'}${CULL ? '' : '-nocull'}${TOOLTIP_COPY ? '-ttcopy' : ''}${MUTATIONS ? '-mut' : ''}${GPU_TIME ? '' : '-nogputime'}${CHURN ? `-churn${CHURN}` : ''}${STACK_JS ? '-stackjs' : ''}${FIT_BARS === undefined ? '' : `-fit${FIT_BARS}`}`;
 
 	/** Runs of the JS stack transform so far (?stack=js), over every chart using it. */
 	let jsApplies = 0;
@@ -830,6 +842,7 @@
 									transforms={transformsOf(c)}
 									sort={{ x: 'y', order }}
 									selection="brush"
+									fitDomain={FIT_BARS}
 								>
 									{#if ATTACHED}
 										<Labels fontSize={9} format={c.measure ? fmtMean : fmtCount} />
@@ -844,11 +857,19 @@
 									transforms={transformsOf(c)}
 									sort={{ y: 'x', order }}
 									selection="brush"
+									fitDomain={FIT_BARS}
 								>
 									{#if ATTACHED}<Labels fontSize={9} format={fmtCount} />{/if}
 								</BarMarkX>
 							{:else if c.kind === 'stackY'}
-								<BarMarkY table="dash" x={c.cat} y={count()} fill={c.fill} selection="brush" />
+								<BarMarkY
+									table="dash"
+									x={c.cat}
+									y={count()}
+									fill={c.fill}
+									selection="brush"
+									fitDomain={FIT_BARS}
+								/>
 							{:else if c.kind === 'hist'}
 								<RectYMark
 									fitDomain={false}

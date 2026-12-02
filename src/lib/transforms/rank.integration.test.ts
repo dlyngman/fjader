@@ -21,7 +21,11 @@ import {
 	withRanking,
 	withDenseCategories,
 	TransformCompiler,
-	RANK_COLUMN
+	RANK_COLUMN,
+	FIT_LO_COLUMN,
+	FIT_HI_COLUMN,
+	fitExtent,
+	withFitExtent
 } from './index';
 import { buildQueryParts, assembleQuery } from '$lib/components/marks/lifecycle/query-builder';
 import type { MarkConfig, NormalizedSortConfig, SqlTransform } from '$lib/types';
@@ -302,6 +306,69 @@ describe('rank()', () => {
 		expect(rows.map((r) => Number(r.x))).not.toContain(otherId);
 		// Rows are still aligned on the band, in id order: the rank is a VALUE.
 		expect(rows.map((r) => Number(r.x))).toEqual(rows.map((_, i) => i));
+	});
+
+	it('fitExtent: a topN’s fit is the extent of the bars it draws, padding left out', async () => {
+		const transforms = withFitExtent(
+			withRanking(withDenseCategories([topN(3, { by: 'y2' })]), sortX('desc')),
+			() => ['y2']
+		) as SqlTransform[];
+		const rows = await db.all(apply(transforms, grouped(), config()).toString());
+		const drawn = rows.filter((r) => Number.isFinite(Number(r[RANK_COLUMN])));
+		const values = drawn.map((r) => Number(r.y2));
+		// Every row carries the same extent: the drawn bars', not the padded zeros'.
+		for (const r of rows) {
+			expect(Number(r[FIT_LO_COLUMN])).toBe(Math.min(...values));
+			expect(Number(r[FIT_HI_COLUMN])).toBe(Math.max(...values));
+		}
+		expect(Math.min(...values)).toBeGreaterThan(0);
+	});
+
+	it('fitExtent: a stack’s fit spans its bases and tops', async () => {
+		const compiler = new TransformCompiler(
+			withFitExtent(withDenseCategories([stackY()]), () => ['y0', 'y1']),
+			config()
+		);
+		const parts = buildQueryParts(
+			{ x: column('category_idx'), y2: sum(column('revenue')) } as Record<string, ExprNode>,
+			null,
+			true
+		);
+		const q = assembleQuery({ table: 'sales_v', parts, transformCompiler: compiler });
+		const rows = await db.all(q.toString());
+		const tops = rows.map((r) => Math.max(Number(r.y0), Number(r.y1)));
+		const bases = rows.map((r) => Math.min(Number(r.y0), Number(r.y1)));
+		expect(Number(rows[0][FIT_HI_COLUMN])).toBe(Math.max(...tops));
+		expect(Number(rows[0][FIT_LO_COLUMN])).toBe(Math.min(...bases));
+	});
+
+	it('fitExtent: NaN where no bar is drawn, not 0 (a filter that empties the chart)', async () => {
+		const transforms = withFitExtent(withDenseCategories([topN(3, { by: 'y2' })]), () => [
+			'y2'
+		]) as SqlTransform[];
+		const rows = await db.all(apply(transforms, grouped('FALSE'), config()).toString());
+		expect(rows.length).toBeGreaterThan(0);
+		for (const r of rows) {
+			expect(Number.isNaN(Number(r[FIT_LO_COLUMN]))).toBe(true);
+			expect(Number.isNaN(Number(r[FIT_HI_COLUMN]))).toBe(true);
+		}
+	});
+
+	it('fitExtent: passes an ungrouped mark through, and no fit through', () => {
+		const q = grouped();
+		const raw = { ...config(), groupKeys: undefined } as MarkConfig;
+		expect(
+			fitExtent(() => ['y2'])
+				.apply(q, raw)
+				.toString()
+		).toBe(q.toString());
+		expect(
+			fitExtent(() => null)
+				.apply(q, config())
+				.toString()
+		).toBe(q.toString());
+		// Its spec names the channels, not when the fit refits.
+		expect(fitExtent(() => ['y2']).spec).toEqual({ transform: 'fitExtent', channels: ['y2'] });
 	});
 
 	it('reads a getter when the query is assembled, and says so in its spec', () => {

@@ -107,10 +107,17 @@ describe("whether a later result registers a mark's continuous scales again", ()
 		expect(registersContinuousAgain({ ...later, rebin: true, windowed: true })).toBe(false);
 	});
 
-	it('any other mark does whenever it is handed a result, as before', () => {
+	it('any other mark does not for a later result: a topN or sorted bar chart under a brush', () => {
+		// Its value axis registered again from every result, and the bars
+		// chased a moving scale; following the data is fitDomain's.
 		const bars = { ...later, path: false };
-		expect(registersContinuousAgain(bars)).toBe(true);
-		expect(registersContinuousAgain({ ...bars, windowed: true })).toBe(true);
+		expect(registersContinuousAgain(bars)).toBe(false);
+		expect(registersContinuousAgain({ ...bars, windowed: true })).toBe(false);
+	});
+
+	it('any other mark does for a rebin, window or none, as before', () => {
+		const bars = { ...later, path: false };
 		expect(registersContinuousAgain({ ...bars, rebin: true })).toBe(true);
+		expect(registersContinuousAgain({ ...bars, rebin: true, windowed: true })).toBe(true);
 	});
 });

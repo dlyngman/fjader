@@ -3,6 +3,7 @@
  * between spec producers (Python wrapper, JS API) and the spec renderer.
  */
 
+import type { FitDomainProp } from '$lib/components/marks/utils/fit-domain';
 import type {
 	ColorDomainValue,
 	ColorScheme,
@@ -241,7 +242,7 @@ interface BaseMarkSpec {
 	tooltip?: boolean | { sortTable?: boolean };
 	tooltipProximity?: 'x' | 'y' | 'xy';
 	tip?: (string | '*' | AggregateFieldSpec | LabeledTipFieldSpec)[] | false;
-	fitDomain?: 'x' | 'y' | boolean;
+	fitDomain?: FitDomainProp;
 }
 
 interface ContinuousScaleTypeSpec {
@@ -385,7 +386,7 @@ export interface RectXMarkSpec extends BaseMarkSpec {
 	dx?: number;
 	dy?: number;
 	preferredYScaleType?: ScaleType | null;
-	fitDomain?: 'x' | 'y' | boolean;
+	fitDomain?: FitDomainProp;
 }
 
 export interface RectYMarkSpec extends BaseMarkSpec {
@@ -402,7 +403,7 @@ export interface RectYMarkSpec extends BaseMarkSpec {
 	dx?: number;
 	dy?: number;
 	preferredXScaleType?: ScaleType | null;
-	fitDomain?: 'x' | 'y' | boolean;
+	fitDomain?: FitDomainProp;
 }
 
 export interface TextMarkSpec extends BaseMarkSpec, ContinuousScaleTypeSpec {
