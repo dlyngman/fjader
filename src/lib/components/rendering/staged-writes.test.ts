@@ -1,12 +1,12 @@
 import { describe, it, expect, beforeAll, afterEach, vi } from 'vitest';
-import { BaseGPURenderer } from './BaseGPURenderer.svelte';
+import { BaseGPURenderer, type RendererCommit } from './BaseGPURenderer.svelte';
 import { MorphedChannels } from '$lib/gpu/MorphedChannels';
 
 /**
- * A renderer's writes are called from its component's effects and reach the
- * GPU in the frame: the write methods stage, and the coordinator calls
- * `flush` at the start of a frame that draws the renderer. Until then every
- * buffer holds what the last frame drew.
+ * A renderer's commits are made from its component's effects and reach the
+ * GPU in the frame: `commit` stages, and the coordinator calls `flush` at the
+ * start of a frame that draws the renderer. Until then every buffer holds
+ * what the last frame drew.
  */
 
 beforeAll(() => {
@@ -93,13 +93,22 @@ async function setup() {
 
 const ROWS = new Float32Array(8);
 
-describe('a staged write', () => {
-	it('reaches the GPU in the flush, not when it is called', async () => {
+/** A commit of just these parts. */
+function parts(p: Partial<RendererCommit>): RendererCommit {
+	return { binning: null, morphed: null, columns: [], uniforms: [], ...p };
+}
+
+describe('a staged commit', () => {
+	it('reaches the GPU in the flush, not when it is made', async () => {
 		const { renderer, gpu, frame } = await setup();
-		renderer.writeAttribute(0, ROWS);
-		renderer.writeVertexBuffer(1, ROWS);
-		renderer.writeUniform(5, new Uint8Array(48));
-		renderer.updateInstanceCount(8);
+		renderer.commit(
+			parts({
+				columns: [[0, ROWS]],
+				vertex: [[1, ROWS]],
+				uniforms: [[5, new Uint8Array(48)]],
+				count: 8
+			})
+		);
 		expect(gpu).toEqual([]);
 		expect(renderer.getBuffer(0)).toBeUndefined();
 		expect(renderer.instanceCount).toBe(0);
@@ -112,44 +121,71 @@ describe('a staged write', () => {
 		expect(renderer.instanceCount).toBe(8);
 	});
 
-	it('asks the coordinator once however many writes wait, and wakes its chart', async () => {
+	it('asks the coordinator once however many calls wait, and wakes its chart', async () => {
 		const { renderer, asked, frame } = await setup();
-		renderer.writeAttribute(0, ROWS);
-		renderer.writeAttribute(1, ROWS);
-		renderer.updateInstanceCount(8);
+		renderer.commit(parts({ columns: [[0, ROWS]] }));
+		renderer.commit(parts({ columns: [[1, ROWS]], count: 8 }));
+		renderer.releaseAttribute(2);
 		expect(asked).toEqual(['invalidate chart-1', 'stage']);
 		// Nothing more is asked from inside the flush: the frame draws it.
 		frame();
 		expect(asked).toEqual(['invalidate chart-1', 'stage']);
-		// The next write asks again.
-		renderer.writeAttribute(0, ROWS);
+		// The next commit asks again.
+		renderer.commit(parts({ columns: [[0, new Float32Array(8)]] }));
 		expect(asked).toEqual(['invalidate chart-1', 'stage', 'invalidate chart-1', 'stage']);
 	});
 
-	it('is applied in the order it was called', async () => {
+	it('takes the place of one made before it that has not reached a frame', async () => {
 		const { renderer, frame } = await setup();
-		renderer.writeAttribute(1, ROWS);
-		renderer.writeAttribute(0, ROWS);
+		renderer.commit(parts({ columns: [[1, ROWS]] }));
+		renderer.commit(parts({ columns: [[0, ROWS]] }));
 		const writes = frame().filter((c) => c.startsWith('write'));
-		expect(writes).toEqual(['write dots-binding-1@0', 'write dots-binding-0@0']);
+		expect(writes).toEqual(['write dots-binding-0@0']);
+		expect(renderer.getBuffer(1)).toBeUndefined();
+	});
+
+	it('is applied in order with a release around it', async () => {
+		const { renderer, frame } = await setup();
+		renderer.commit(parts({ columns: [[0, ROWS]] }));
+		renderer.releaseAttribute(0);
+		frame();
+		expect(renderer.getBuffer(0)).toBeUndefined();
+
+		renderer.releaseAttribute(1);
+		renderer.commit(parts({ columns: [[1, ROWS]] }));
+		frame();
+		expect(renderer.getBuffer(1)).toBeDefined();
 	});
 
 	it('rebuilds the bind group once, at the end of the flush that replaced a buffer', async () => {
 		const { renderer, frame } = await setup();
-		renderer.writeAttribute(0, ROWS);
-		renderer.writeAttribute(1, ROWS);
+		renderer.commit(
+			parts({
+				columns: [
+					[0, ROWS],
+					[1, ROWS]
+				]
+			})
+		);
 		const issued = frame();
 		expect(issued.filter((c) => c === 'bind group')).toHaveLength(1);
 		expect(issued.at(-1)).toBe('bind group');
 
-		// The same buffers written again: nothing to rebind.
-		renderer.writeAttribute(0, ROWS);
+		// New rows the same size: written into the buffers it has, nothing to rebind.
+		renderer.commit(
+			parts({
+				columns: [
+					[0, new Float32Array(8)],
+					[1, ROWS]
+				]
+			})
+		);
 		expect(frame()).toEqual(['write dots-binding-0@0']);
 	});
 
 	it('leaves nothing staged behind: a flush with nothing new does nothing', async () => {
 		const { renderer, frame, isStaged } = await setup();
-		renderer.writeAttribute(0, ROWS);
+		renderer.commit(parts({ columns: [[0, ROWS]] }));
 		frame();
 		expect(isStaged()).toBe(false);
 		renderer.flush();
@@ -158,10 +194,10 @@ describe('a staged write', () => {
 
 	it('retires a buffer its rows outgrew, for the frame that may still read it', async () => {
 		const { renderer, asked, frame } = await setup();
-		renderer.writeAttribute(0, ROWS);
+		renderer.commit(parts({ columns: [[0, ROWS]] }));
 		frame();
 		asked.length = 0;
-		renderer.writeAttribute(0, new Float32Array(4096));
+		renderer.commit(parts({ columns: [[0, new Float32Array(4096)]] }));
 		const issued = frame();
 		expect(asked).toContain('retire dots-binding-0');
 		expect(issued).not.toContain('destroy dots-binding-0');
@@ -169,7 +205,7 @@ describe('a staged write', () => {
 
 	it('is dropped, and the coordinator told, when the renderer is destroyed first', async () => {
 		const { renderer, gpu, asked, frame } = await setup();
-		renderer.writeAttribute(0, ROWS);
+		renderer.commit(parts({ columns: [[0, ROWS]] }));
 		renderer.destroy();
 		expect(asked).toContain('unstage');
 		gpu.length = 0;
@@ -178,10 +214,10 @@ describe('a staged write', () => {
 	});
 });
 
-describe('a staged morphed write', () => {
+describe("a staged commit's morph", () => {
 	afterEach(() => vi.restoreAllMocks());
 
-	it('reaches the channels with the arguments it was called with, one left out included', async () => {
+	it('reaches the channels with the parts it was made with, one left out included', async () => {
 		vi.spyOn(MorphedChannels, 'supported', 'get').mockReturnValue(true);
 		const calls: unknown[][] = [];
 		vi.spyOn(MorphedChannels.prototype, 'write').mockImplementation((...args) => {
@@ -190,17 +226,28 @@ describe('a staged morphed write', () => {
 		});
 		const { renderer, frame } = await setup();
 		const ids = new Float32Array([0, 1, 2]);
-		const heights = new Float32Array([5, 6, 7]);
-		// As most marks call it: no `land`. Left out, it must arrive left out:
+		// As most marks commit one: no `land`. Left out, it must arrive left out:
 		// the channels' own default is for undefined, and null is not that.
-		renderer.writeMorphed('x', ids, [[2, heights]]);
+		renderer.commit(
+			parts({ morphed: { bandAxis: 'x', bandIds: ids, channels: [[2, new Float32Array(3)]] } })
+		);
 		expect(calls).toEqual([]);
 		frame();
 		expect(calls).toHaveLength(1);
 		expect(calls[0][0]).toBe(ids);
 		expect(calls[0][2]).toBeUndefined();
 
-		renderer.writeMorphed('x', ids, [[2, heights]], 'all', [2]);
+		renderer.commit(
+			parts({
+				morphed: {
+					bandAxis: 'x',
+					bandIds: ids,
+					channels: [[2, new Float32Array(3)]],
+					land: 'all',
+					scaled: [2]
+				}
+			})
+		);
 		frame();
 		expect(calls[1][2]).toBe('all');
 	});
@@ -211,11 +258,11 @@ describe('a staged partial write', () => {
 
 	it('goes after the whole writes of its flush, whichever was called first', async () => {
 		const { renderer, frame } = await setup();
-		renderer.writeUniform(5, new Uint8Array(48));
+		renderer.commit(parts({ uniforms: [[5, new Uint8Array(48)]] }));
 		frame();
-		// The rung writes its radius, then the component rewrites the uniform whole.
+		// The rung writes its radius, then the component commits the uniform anew.
 		renderer.writeBufferAt(5, 32, RADIUS);
-		renderer.writeUniform(5, new Uint8Array(48));
+		renderer.commit(parts({ uniforms: [[5, new Uint8Array(48).fill(1)]] }));
 		const writes = frame().filter((c) => c.startsWith('write'));
 		expect(writes).toEqual(['write dots-uniform-5@0', 'write dots-uniform-5@32 (1)']);
 	});
@@ -223,7 +270,7 @@ describe('a staged partial write', () => {
 	it('is kept when its buffer does not exist yet but a whole write of it is waiting', async () => {
 		const { renderer, frame } = await setup();
 		// A table's first upload, then one region of it, before any frame.
-		renderer.writeAttribute(0, ROWS);
+		renderer.commit(parts({ columns: [[0, ROWS]] }));
 		expect(renderer.writeBufferAt(0, 16, RADIUS)).toBe(true);
 		const writes = frame().filter((c) => c.startsWith('write'));
 		expect(writes).toEqual(['write dots-binding-0@0', 'write dots-binding-0@16 (1)']);
@@ -238,7 +285,7 @@ describe('a staged partial write', () => {
 
 	it('keeps one write per place: the latest', async () => {
 		const { renderer, frame } = await setup();
-		renderer.writeUniform(5, new Uint8Array(48));
+		renderer.commit(parts({ uniforms: [[5, new Uint8Array(48)]] }));
 		frame();
 		// Several axes of one table in a tick, and one of them twice.
 		renderer.writeBufferAt(5, 0, RADIUS);

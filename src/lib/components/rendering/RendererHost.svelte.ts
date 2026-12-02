@@ -18,8 +18,8 @@ import type { ChartContext, WebGPUCanvasContext } from '$lib/types';
  * as `ready`, which runs once the pipeline exists.
  *
  * WHY THE RENDERER IS EXPOSED RATHER THAN WRAPPED. Components reach into it
- * constantly — `writeAttribute`, `updateInstanceCount`, `instanceCount` in a
- * draw callback — and proxying that surface would be a second API to keep in
+ * constantly — `commit`, `writeBufferAt`, `instanceCount` in a draw
+ * callback — and proxying that surface would be a second API to keep in
  * step with the first. This owns the LIFECYCLE and hands the object over.
  */
 export interface RendererHostOptions {

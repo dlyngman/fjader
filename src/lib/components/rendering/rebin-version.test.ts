@@ -1,5 +1,9 @@
 import { describe, it, expect, beforeAll, afterEach, vi } from 'vitest';
-import { BaseGPURenderer } from './BaseGPURenderer.svelte';
+import {
+	BaseGPURenderer,
+	type BinningOptions,
+	type RendererCommit
+} from './BaseGPURenderer.svelte';
 import { MorphedChannels } from '$lib/gpu/MorphedChannels';
 import {
 	buildBinCut,
@@ -12,11 +16,9 @@ import {
 } from '$lib/gpu/bin-remap';
 
 /**
- * A binned mark's rebin decision is taken once per data version, on that
- * version's FIRST write of any kind, and committed then. A mark writes each
- * channel from its own effect, in no order to rely on: the decision must not
- * depend on whether the bin edges or the morphed heights are written first.
- * The map goes to the version's first morphed write only.
+ * A binned mark's rebin decision is taken once per data version, by that
+ * version's first commit, and committed then. The map goes to the version's
+ * first morph only: a later commit of the same version is aligned.
  */
 
 beforeAll(() => {
@@ -96,6 +98,7 @@ function setup() {
 	);
 
 	let version = 1;
+	let binning: RendererCommit['binning'] = null;
 	const log: string[] = [];
 	let next: RebinDecision = null;
 	const source: RebinSource = {
@@ -129,7 +132,19 @@ function setup() {
 			await Promise.resolve();
 		},
 		setVersion: (v: number) => (version = v),
-		setNext: (d: RebinDecision) => (next = d)
+		setNext: (d: RebinDecision) => (next = d),
+		/** The binning every later commit carries: this source, these options. */
+		bin: (options: BinningOptions) => (binning = { source, options }),
+		/** What Rects commits per result: edges, heights (morphed), count, and `more`. */
+		commitAll: (edges: Float32Array, heights: Float32Array, more: Partial<RendererCommit> = {}) =>
+			renderer.commit({
+				binning,
+				morphed: { bandAxis: 'x', bandIds: edges, channels: [[2, heights]] },
+				columns: [[0, edges]],
+				uniforms: [],
+				count: edges.length,
+				...more
+			})
 	};
 }
 
@@ -137,52 +152,49 @@ const EDGES = new Float32Array([0, 1, 2]);
 const HEIGHTS = new Float32Array([5, 6, 7]);
 
 describe('the rebin decision, per data version', () => {
-	it('is taken once, on the first write, whichever write that is', async () => {
-		const { renderer, source, log, written, setVersion, setNext } = setup();
-		await initialized(renderer);
-		renderer.setBinning(source, { geometry: 'interval', edges: [0, 1] });
+	it('is taken once, by the commit, and its map goes to the morph', async () => {
+		const t = setup();
+		await initialized(t.renderer);
+		t.bin({ geometry: 'interval', edges: [0, 1] });
 
 		const map = new Uint32Array([1, 2, 3]);
-		setNext({ kind: 'forward', map, why: 'split' });
-		// The static edges first, then the heights: the map still reaches the heights.
-		renderer.writeAttribute(0, EDGES);
-		renderer.writeMorphed('x', EDGES, [[2, HEIGHTS]]);
-		renderer.updateInstanceCount(3);
-		expect(log).toEqual(['take 1', 'commit 1']);
-		expect(written).toEqual([map]);
+		t.setNext({ kind: 'forward', map, why: 'split' });
+		t.commitAll(EDGES, HEIGHTS);
+		expect(t.log).toEqual(['take 1', 'commit 1']);
+		expect(t.written).toEqual([map]);
 
-		// A later morphed write of the same version (an Other split click) is aligned.
-		renderer.writeMorphed('x', EDGES, [[2, HEIGHTS]]);
-		expect(written).toEqual([map, null]);
+		// A later commit of the same version (an Other split click) is aligned.
+		t.commitAll(EDGES, new Float32Array([5, 6, 8]));
+		expect(t.log).toEqual(['take 1', 'commit 1']);
+		expect(t.written).toEqual([map, null]);
 
-		// The next version asks again, on its first write.
-		setVersion(2);
-		setNext(null);
-		renderer.writeMorphed('x', EDGES, [[2, HEIGHTS]]);
-		renderer.writeAttribute(0, EDGES);
+		// The next version asks again.
+		t.setVersion(2);
+		t.setNext(null);
+		t.commitAll(EDGES, new Float32Array([1, 2, 3]));
 		// With rows drawn, a hold is possible: the source is told so.
-		expect(log).toEqual(['take 1', 'commit 1', 'take 2 canHold', 'commit 2']);
-		expect(written).toEqual([map, null, null]);
+		expect(t.log).toEqual(['take 1', 'commit 1', 'take 2 canHold', 'commit 2']);
+		expect(t.written).toEqual([map, null, null]);
 	});
 
-	it('drops a map no morphed write of its version took', async () => {
-		const { renderer, source, written, setVersion, setNext } = setup();
-		await initialized(renderer);
-		renderer.setBinning(source, { geometry: 'interval', edges: [0, 1] });
+	it('drops a map no morph of its version took', async () => {
+		const t = setup();
+		await initialized(t.renderer);
+		t.bin({ geometry: 'interval', edges: [0, 1] });
 
-		setNext({ kind: 'forward', map: new Uint32Array([9]), why: 'split' });
-		renderer.writeAttribute(0, EDGES);
-		setVersion(2);
-		setNext(null);
-		renderer.writeMorphed('x', EDGES, [[2, HEIGHTS]]);
-		expect(written).toEqual([null]);
+		t.setNext({ kind: 'forward', map: new Uint32Array([9]), why: 'split' });
+		t.commitAll(EDGES, HEIGHTS, { morphed: null });
+		t.setVersion(2);
+		t.setNext(null);
+		t.commitAll(EDGES, HEIGHTS);
+		expect(t.written).toEqual([null]);
 	});
 
 	it('starts over for a new source (a rebuilt lifecycle)', async () => {
-		const first = setup();
-		await initialized(first.renderer);
-		first.renderer.setBinning(first.source, { geometry: 'interval' });
-		first.renderer.writeAttribute(0, EDGES);
+		const t = setup();
+		await initialized(t.renderer);
+		t.bin({ geometry: 'interval' });
+		t.commitAll(EDGES, HEIGHTS);
 
 		const log: string[] = [];
 		const other: RebinSource = {
@@ -191,17 +203,17 @@ describe('the rebin decision, per data version', () => {
 			layout: () => ({ kind: 'runs' }),
 			commitLayout: () => log.push('commit')
 		};
-		first.renderer.setBinning(other, { geometry: 'interval' });
-		first.renderer.writeAttribute(0, EDGES);
+		t.commitAll(new Float32Array([0, 1, 2]), HEIGHTS, {
+			binning: { source: other, options: { geometry: 'interval' } }
+		});
 		expect(log).toEqual(['take', 'commit']);
 	});
 
 	it('asks nothing without a binned source', async () => {
-		const { renderer, log } = setup();
-		await initialized(renderer);
-		renderer.writeAttribute(0, EDGES);
-		renderer.writeMorphed('x', EDGES, [[2, HEIGHTS]]);
-		expect(log).toEqual([]);
+		const t = setup();
+		await initialized(t.renderer);
+		t.commitAll(EDGES, HEIGHTS);
+		expect(t.log).toEqual([]);
 	});
 });
 
@@ -223,27 +235,20 @@ const MERGED_HEIGHTS = new Float32Array([11, 13]);
 async function drawn() {
 	const t = setup();
 	await initialized(t.renderer);
-	t.renderer.setBinning(t.source, { geometry: 'interval', edges: [0, 1] });
-	writeAll(t.renderer, EDGES, HEIGHTS);
+	t.bin({ geometry: 'interval', edges: [0, 1] });
+	t.commitAll(EDGES, HEIGHTS);
 	t.log.length = 0;
 	t.uploads.length = 0;
 	t.written.length = 0;
 	return t;
 }
 
-/** What Rects writes per result: edges, heights (morphed), count. */
-function writeAll(r: BaseGPURenderer, edges: Float32Array, heights: Float32Array) {
-	r.writeAttribute(0, edges);
-	r.writeMorphed('x', edges, [[2, heights]]);
-	r.updateInstanceCount(edges.length);
-}
-
 describe('a merge that holds the drawn layout', () => {
-	it('defers the static writes and the count, gathers the heights, commits nothing', async () => {
+	it('defers the columns and the count, gathers the heights, commits nothing', async () => {
 		const t = await drawn();
 		t.setVersion(2);
 		t.setNext({ kind: 'hold', map: HOLD });
-		writeAll(t.renderer, MERGED, MERGED_HEIGHTS);
+		t.commitAll(MERGED, MERGED_HEIGHTS);
 
 		expect(t.log).toEqual(['take 2 canHold']);
 		expect(t.uploads).toEqual([]);
@@ -256,9 +261,8 @@ describe('a merge that holds the drawn layout', () => {
 		const t = await drawn();
 		t.setVersion(2);
 		t.setNext({ kind: 'hold', map: HOLD });
-		writeAll(t.renderer, MERGED, MERGED_HEIGHTS);
-		// A path writes its grid (bins per series, series) into its uniform.
-		t.renderer.writeUniform(5, new Uint8Array(16));
+		// A path commits its grid (bins per series, series) in its uniform.
+		t.commitAll(MERGED, MERGED_HEIGHTS, { uniforms: [[5, new Uint8Array(16)]] });
 		expect(t.uploads.some((label) => label.includes('uniform'))).toBe(false);
 
 		t.setNext({ kind: 'forward', map: FORWARD, why: 'not nested' });
@@ -270,7 +274,7 @@ describe('a merge that holds the drawn layout', () => {
 		const t = await drawn();
 		t.setVersion(2);
 		t.setNext({ kind: 'hold', map: HOLD });
-		writeAll(t.renderer, MERGED, MERGED_HEIGHTS);
+		t.commitAll(MERGED, MERGED_HEIGHTS);
 
 		t.setNext({ kind: 'forward', map: FORWARD, why: 'not nested' });
 		await t.land();
@@ -284,12 +288,12 @@ describe('a merge that holds the drawn layout', () => {
 		const t = await drawn();
 		t.setVersion(2);
 		t.setNext({ kind: 'hold', map: HOLD });
-		writeAll(t.renderer, MERGED, MERGED_HEIGHTS);
+		t.commitAll(MERGED, MERGED_HEIGHTS);
 
 		const again = new Uint32Array([9]);
 		t.setVersion(3);
 		t.setNext({ kind: 'hold', map: again });
-		writeAll(t.renderer, MERGED, new Float32Array([12, 14]));
+		t.commitAll(MERGED, new Float32Array([12, 14]));
 		expect(t.log).toEqual(['take 2 canHold', 'take 3 canHold']);
 		expect(t.gathered).toEqual([HOLD, again]);
 		expect(t.uploads).toEqual([]);
@@ -299,13 +303,23 @@ describe('a merge that holds the drawn layout', () => {
 		const t = await drawn();
 		t.setVersion(2);
 		t.setNext({ kind: 'hold', map: HOLD });
-		writeAll(t.renderer, MERGED, MERGED_HEIGHTS);
-		// A slot only the held version wrote: a mark rewrites only what changed.
-		t.renderer.writeAttribute(5, new Float32Array([1, 1]));
+		// A column only the held version has.
+		const five = new Float32Array([1, 1]);
+		t.commitAll(MERGED, MERGED_HEIGHTS, {
+			columns: [
+				[0, MERGED],
+				[5, five]
+			]
+		});
 
 		t.setVersion(3);
 		t.setNext({ kind: 'forward', map: FORWARD, why: 'not nested' });
-		t.renderer.writeMorphed('x', MERGED, [[2, MERGED_HEIGHTS]]);
+		t.commitAll(MERGED, new Float32Array([12, 14]), {
+			columns: [
+				[0, MERGED],
+				[5, five]
+			]
+		});
 		expect(t.log).toEqual(['take 2 canHold', 'take 3 canHold', 'commit 3']);
 		expect(t.uploads).toEqual(['rects-binding-0', 'rects-binding-5']);
 		expect(t.renderer.instanceCount).toBe(2);
@@ -319,10 +333,10 @@ describe('a merge that holds the drawn layout', () => {
 	it('is never asked for by a point geometry: a path does not hold, its store resamples it', async () => {
 		const t = setup();
 		await initialized(t.renderer);
-		t.renderer.setBinning(t.source, { geometry: 'point' });
-		writeAll(t.renderer, EDGES, HEIGHTS);
+		t.bin({ geometry: 'point' });
+		t.commitAll(EDGES, HEIGHTS);
 		t.setVersion(2);
-		writeAll(t.renderer, MERGED, MERGED_HEIGHTS);
+		t.commitAll(MERGED, MERGED_HEIGHTS);
 		// With rows drawn too, the source is not told this renderer can hold.
 		expect(t.log).toEqual(['take 1', 'commit 1', 'take 2', 'commit 2']);
 	});
@@ -331,8 +345,13 @@ describe('a merge that holds the drawn layout', () => {
 		const t = await drawn();
 		t.setVersion(2);
 		t.setNext({ kind: 'hold', map: HOLD });
-		writeAll(t.renderer, MERGED, MERGED_HEIGHTS);
-		t.renderer.setBinning(null, { geometry: 'interval' });
+		t.commitAll(MERGED, MERGED_HEIGHTS);
+		t.renderer.commit({
+			binning: { source: null, options: { geometry: 'interval' } },
+			morphed: null,
+			columns: [],
+			uniforms: []
+		});
 		expect(t.uploads).toEqual(['rects-binding-0']);
 		expect(t.renderer.instanceCount).toBe(2);
 	});
@@ -342,8 +361,8 @@ describe('a path’s rows that moved', () => {
 	async function path() {
 		const t = setup();
 		await initialized(t.renderer);
-		t.renderer.setBinning(t.source, { geometry: 'point' });
-		writeAll(t.renderer, EDGES, HEIGHTS);
+		t.bin({ geometry: 'point' });
+		t.commitAll(EDGES, HEIGHTS);
 		t.written.length = 0;
 		t.lands.length = 0;
 		t.log.length = 0;
@@ -355,7 +374,7 @@ describe('a path’s rows that moved', () => {
 		// As many rows, on other bins: a window that moved.
 		t.setVersion(2);
 		t.setNext(REBIN_MOVED);
-		writeAll(t.renderer, new Float32Array([1, 2, 3]), HEIGHTS);
+		t.commitAll(new Float32Array([1, 2, 3]), HEIGHTS);
 		expect(t.log).toEqual(['take 2', 'commit 2']);
 		expect(t.written).toEqual([null]);
 		expect(t.lands).toEqual(['all']);
@@ -367,10 +386,10 @@ describe('a path’s rows that moved', () => {
 		t.setVersion(2);
 		t.setNext(REBIN_MOVED);
 		// Its rows' positions only: nothing morphed is written for this version.
-		t.renderer.writeAttribute(0, new Float32Array([1, 2, 3]));
+		t.commitAll(new Float32Array([1, 2, 3]), HEIGHTS, { morphed: null });
 		t.setVersion(3);
 		t.setNext(null);
-		writeAll(t.renderer, new Float32Array([1, 2, 3]), new Float32Array([8, 9, 10]));
+		t.commitAll(new Float32Array([1, 2, 3]), new Float32Array([8, 9, 10]));
 		expect(t.lands).toEqual([undefined]);
 	});
 
@@ -378,10 +397,10 @@ describe('a path’s rows that moved', () => {
 		const t = await path();
 		t.setVersion(2);
 		t.setNext(REBIN_MOVED);
-		writeAll(t.renderer, new Float32Array([1, 2, 3]), HEIGHTS);
+		t.commitAll(new Float32Array([1, 2, 3]), HEIGHTS);
 		t.setVersion(3);
 		t.setNext(null);
-		writeAll(t.renderer, new Float32Array([1, 2, 3]), new Float32Array([8, 9, 10]));
+		t.commitAll(new Float32Array([1, 2, 3]), new Float32Array([8, 9, 10]));
 		expect(t.lands).toEqual(['all', undefined]);
 	});
 });
@@ -390,7 +409,12 @@ describe('a merge that does not nest: the cut', () => {
 	it('writes the pieces at once, from the held rows, and holds them', async () => {
 		const t = await drawn();
 		const colour = new Float32Array([1, 2, 3]);
-		t.renderer.writeAttribute(4, colour);
+		t.commitAll(EDGES, HEIGHTS, {
+			columns: [
+				[0, EDGES],
+				[4, colour]
+			]
+		});
 		t.uploads.length = 0;
 
 		// Held bins [0,1], [1,2], [2,3]; a new edge at 1.5 cuts the middle one.
@@ -399,7 +423,7 @@ describe('a merge that does not nest: the cut', () => {
 		const cut = buildBinCut(held, next)!;
 		t.setVersion(2);
 		t.setNext({ kind: 'cut', cut });
-		writeAll(t.renderer, MERGED, MERGED_HEIGHTS);
+		t.commitAll(MERGED, MERGED_HEIGHTS);
 
 		expect(t.log).toEqual(['take 2 canHold', 'commit 2']);
 		// The pieces' edges and the colour run-copied: written now, not deferred.
@@ -407,8 +431,8 @@ describe('a merge that does not nest: the cut', () => {
 		expect(t.renderer.instanceCount).toBe(4);
 		expect(t.cuts).toEqual([{ rows: [0, 1, 1.5, 2], remap: cut.fromHeld, gather: cut.fromNew }]);
 
-		// A later morphed write of the same version gathers into the pieces.
-		t.renderer.writeMorphed('x', MERGED, [[2, MERGED_HEIGHTS]]);
+		// A later commit of the same version gathers into the pieces.
+		t.commitAll(MERGED, new Float32Array([11, 14]));
 		expect(t.gathered).toEqual([cut.fromNew]);
 
 		// Landing: the new layout goes up through the forward map.
@@ -424,14 +448,10 @@ describe('the seam fade', () => {
 	async function withFade() {
 		const t = setup();
 		await initialized(t.renderer);
-		t.renderer.setBinning(t.source, {
-			geometry: 'interval',
-			edges: [0, 1],
-			seams: 9,
-			seamFade: FADE
+		t.bin({ geometry: 'interval', edges: [0, 1], seams: 9, seamFade: FADE });
+		t.commitAll(new Float32Array([0, 1, 2, 3]), new Float32Array([1, 2, 3, 4]), {
+			uniforms: [[6, new Uint8Array(64)]]
 		});
-		t.renderer.writeUniform(6, new Float32Array(16));
-		writeAll(t.renderer, new Float32Array([0, 1, 2, 3]), new Float32Array([1, 2, 3, 4]));
 		t.uploads.length = 0;
 		t.fades.length = 0;
 		t.written.length = 0;
@@ -444,7 +464,7 @@ describe('the seam fade', () => {
 		const map = buildBinRemap(side([0, 2, 4]), side([0, 1, 2, 3, 4]), 1e-3)!;
 		t.setVersion(2);
 		t.setNext({ kind: 'hold', map });
-		writeAll(t.renderer, MERGED, MERGED_HEIGHTS);
+		t.commitAll(MERGED, MERGED_HEIGHTS);
 		expect(t.uploads).toContain('rects-vertex-slot-9');
 		expect(t.fades).toEqual([1]);
 
@@ -465,7 +485,7 @@ describe('the seam fade', () => {
 		const map = buildBinRemap(side([0, 2, 4]), side([0, 1, 2, 3, 4]))!;
 		t.setVersion(2);
 		t.setNext({ kind: 'forward', map, why: 'split' });
-		writeAll(t.renderer, new Float32Array([0, 1, 2, 3]), new Float32Array([1, 1, 2, 2]));
+		t.commitAll(new Float32Array([0, 1, 2, 3]), new Float32Array([1, 1, 2, 2]));
 		expect(t.uploads).toContain('rects-vertex-slot-9');
 		expect(t.fades).toEqual([0]);
 
@@ -478,7 +498,7 @@ describe('the seam fade', () => {
 		const map = buildBinRemap(side([0, 1, 2, 3]), side([1, 2, 3, 4]))!;
 		t.setVersion(2);
 		t.setNext({ kind: 'forward', map, why: 'window' });
-		writeAll(t.renderer, new Float32Array([1, 2, 3]), MERGED_HEIGHTS);
+		t.commitAll(new Float32Array([1, 2, 3]), MERGED_HEIGHTS);
 		expect(t.uploads).not.toContain('rects-vertex-slot-9');
 		expect(t.fades).toEqual([]);
 	});
@@ -488,14 +508,14 @@ describe('a cut’s seams', () => {
 	it('go to the declared slot with the cut, and leave with its hold', async () => {
 		const t = setup();
 		await initialized(t.renderer);
-		t.renderer.setBinning(t.source, { geometry: 'interval', edges: [0, 1], seams: 9 });
-		writeAll(t.renderer, EDGES, HEIGHTS);
+		t.bin({ geometry: 'interval', edges: [0, 1], seams: 9 });
+		t.commitAll(EDGES, HEIGHTS);
 		t.uploads.length = 0;
 
 		const cut = buildBinCut(side([0, 1, 2, 3]), side([0, 1.5, 3]))!;
 		t.setVersion(2);
 		t.setNext({ kind: 'cut', cut });
-		writeAll(t.renderer, MERGED, MERGED_HEIGHTS);
+		t.commitAll(MERGED, MERGED_HEIGHTS);
 		expect(t.uploads).toContain('rects-vertex-slot-9');
 		expect(t.renderer.getVertexBuffer(9)).toBeDefined();
 

@@ -1,11 +1,16 @@
 import { describe, it, expect, beforeAll } from 'vitest';
-import { BaseGPURenderer } from './BaseGPURenderer.svelte';
+import { BaseGPURenderer, type RendererCommit } from './BaseGPURenderer.svelte';
 
 /**
  * A writer other than the component that owns a buffer (an LOD rung's radius,
  * one axis's ticks) writes part of it through the renderer, by binding. It
  * never holds the buffer: the renderer replaces one its contents outgrow.
  */
+
+/** A commit of just these parts. */
+function parts(p: Partial<RendererCommit>): RendererCommit {
+	return { binning: null, morphed: null, columns: [], uniforms: [], ...p };
+}
 
 beforeAll(() => {
 	(globalThis as Record<string, unknown>).GPUBufferUsage ??= {
@@ -75,7 +80,7 @@ describe('writeBufferAt', () => {
 
 	it("writes into the binding's buffer at the offset", async () => {
 		const { renderer, writes } = await setup();
-		renderer.writeUniform(4, new Uint8Array(80));
+		renderer.commit(parts({ uniforms: [[4, new Uint8Array(80)]] }));
 		writes.length = 0;
 		expect(renderer.writeBufferAt(4, 32, RADIUS)).toBe(true);
 		expect(writes).toEqual([{ buffer: 1, offset: 32, dataOffset: 0, size: undefined }]);
@@ -83,7 +88,7 @@ describe('writeBufferAt', () => {
 
 	it('passes a range of the data on, in its elements', async () => {
 		const { renderer, writes } = await setup();
-		renderer.writeAttribute(0, new Float32Array(64));
+		renderer.commit(parts({ columns: [[0, new Float32Array(64)]] }));
 		writes.length = 0;
 		// One axis's region of a table of ticks.
 		renderer.writeBufferAt(0, 16 * 4, new Float32Array(64), 16, 16);
@@ -92,10 +97,10 @@ describe('writeBufferAt', () => {
 
 	it('follows the binding to the buffer that replaced one it outgrew', async () => {
 		const { renderer, writes } = await setup();
-		renderer.writeUniform(4, new Uint8Array(80));
+		renderer.commit(parts({ uniforms: [[4, new Uint8Array(80)]] }));
 		renderer.writeBufferAt(4, 32, RADIUS);
 		// The component writes more than the buffer holds: a new one.
-		renderer.writeUniform(4, new Uint8Array(160));
+		renderer.commit(parts({ uniforms: [[4, new Uint8Array(160)]] }));
 		writes.length = 0;
 		renderer.writeBufferAt(4, 32, RADIUS);
 		expect(writes).toEqual([{ buffer: 2, offset: 32, dataOffset: 0, size: undefined }]);

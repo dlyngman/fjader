@@ -85,7 +85,7 @@ export type BinGeometry = 'interval' | 'point';
 
 /**
  * A binned mark's side of a rebin (MarkLifecycleV2), for its renderer
- * (BaseGPURenderer.setBinning). The mark knows the bins and the layouts; the
+ * (a commit's `binning`, BaseGPURenderer). The mark knows the bins and the layouts; the
  * renderer knows what it has written to the GPU.
  */
 export interface RebinSource {
