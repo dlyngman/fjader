@@ -56,6 +56,19 @@
 					</div>
 				</div>
 			</a>
+			<a class="card" href="/examples/frequency-bands">
+				<div class="route">/examples/frequency-bands</div>
+				<div class="cols">
+					<div class="col">
+						<span class="label">Components</span>
+						AreaMarkY, BarMarkY, Legend
+					</div>
+					<div class="col">
+						<span class="label">Description</span>
+						100% stacked levels of a monthly count, stacked and shaded in their pinned order
+					</div>
+				</div>
+			</a>
 			<a class="card" href="/examples/grid">
 				<div class="route">/examples/grid</div>
 				<div class="cols">
