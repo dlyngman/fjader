@@ -8,6 +8,7 @@
 	import type { BandScaleState } from '$lib/scales/BandScaleState.svelte';
 	import type { DimValue } from '$lib/query-engine/categorical-identity';
 	import { categoryLabel } from '$lib/query-engine/categorical-identity';
+	import TooltipSurface from '$lib/interactors/TooltipSurface.svelte';
 
 	interface Props {
 		scaleState: ColorScaleState;
@@ -140,16 +141,89 @@
 		if (item.bucket && item.id !== null) toggle?.toggleOther(item.id, null, multi);
 		else toggle?.toggle([item.value], multi, scaleState.domain.length);
 	}
+
+	// --- The full text of a truncated title or entry ---
+
+	/**
+	 * Shown in the data tooltip's box (TooltipSurface), so it looks like it and
+	 * follows the same theme variables, and in the top layer, so a right
+	 * legend's scroll area does not clip it. Only for text that is cut: a label
+	 * that fits gets nothing. Checked when the pointer enters, never before.
+	 */
+	let fullVisible = $state(false);
+	let fullText = $state('');
+	let fullLeft = $state(0);
+	let fullTop = $state(0);
+	let fullOrigin = $state('0% 0%');
+	/** What it explains, its size, and the viewport's: read on entering, not per frame. */
+	let anchor: DOMRect | null = null;
+	let fullW = 0;
+	let fullH = 0;
+	let viewW = 0;
+	let viewH = 0;
+
+	const GAP = 4;
+	const MARGIN = 8;
+	/** The surface's horizontal padding: the full text starts where the cut one does. */
+	const PAD_X = 10;
+
+	/** Below the text, or above where there is no room; clamped into the viewport. */
+	function placeFull() {
+		if (!anchor) return;
+		const below = anchor.bottom + GAP;
+		const above = anchor.top - GAP - fullH;
+		const flip = below + fullH > viewH - MARGIN && above >= MARGIN;
+		fullTop = flip ? above : below;
+		fullLeft = Math.max(MARGIN, Math.min(anchor.left - PAD_X, viewW - fullW - MARGIN));
+		fullOrigin = flip ? '0% 100%' : '0% 0%';
+	}
+
+	function showFull(el: Element | null, text: string) {
+		// A pixel of slack: at a fractional zoom scrollWidth is rounded up and
+		// clientWidth to the nearest, so a label that fits can read 1 px over.
+		if (!(el instanceof HTMLElement) || el.scrollWidth <= el.clientWidth + 1) return;
+		const root = document.documentElement;
+		viewW = root.clientWidth;
+		viewH = root.clientHeight;
+		anchor = el.getBoundingClientRect();
+		fullText = text;
+		placeFull();
+		fullVisible = true;
+	}
+
+	function hideFull() {
+		fullVisible = false;
+	}
+
+	function handleFullSize(width: number, height: number) {
+		fullW = width;
+		fullH = height;
+		placeFull();
+	}
+
+	function enterItem(event: PointerEvent, value: DimValue) {
+		const label = (event.currentTarget as HTMLElement).querySelector('.legend-label');
+		showFull(label, String(categoryLabel(value)));
+	}
 </script>
+
+<!-- A scroll anywhere (a right legend's own included) or a resize moves what it points at. -->
+<svelte:window onscrollcapture={hideFull} onresize={hideFull} />
 
 <div
 	class="legend-ordinal {className}"
 	class:legend-interactive={isInteractive}
 	style:--columns={columns}
 	onpointerenter={() => toggle?.activate()}
+	onpointerdown={hideFull}
+	onwheel={hideFull}
 >
 	{#if title}
-		<span class="legend-title">{title}</span>
+		<span
+			class="legend-title"
+			onpointerenter={(e) => showFull(e.currentTarget, title)}
+			onpointerleave={hideFull}>{title}</span
+		>
 	{/if}
 	<div
 		class="legend-swatches"
@@ -163,6 +237,8 @@
 					class="legend-item legend-item-interactive"
 					style:opacity={opacityOf(item)}
 					onclick={(e) => handleClick(item, e)}
+					onpointerenter={(e) => enterItem(e, value)}
+					onpointerleave={hideFull}
 				>
 					<span
 						class="legend-swatch"
@@ -174,7 +250,12 @@
 					<span class="legend-label">{categoryLabel(value)}</span>
 				</button>
 			{:else}
-				<span class="legend-item" style:opacity={opacityOf(item)}>
+				<span
+					class="legend-item"
+					style:opacity={opacityOf(item)}
+					onpointerenter={(e) => enterItem(e, value)}
+					onpointerleave={hideFull}
+				>
 					<span
 						class="legend-swatch"
 						style:background={color}
@@ -189,10 +270,22 @@
 	</div>
 </div>
 
+<TooltipSurface
+	visible={fullVisible}
+	left={fullLeft}
+	top={fullTop}
+	origin={fullOrigin}
+	onsize={handleFullSize}>{fullText}</TooltipSurface
+>
+
 <style>
+	/* Never wider than where it is placed: a long title or label ellipsises,
+	   its full text in a tooltip. */
 	.legend-ordinal {
 		font-family: var(--fjader-font, inherit);
 		font-size: 10px;
+		max-width: 100%;
+		min-width: 0;
 	}
 
 	.legend-interactive {
@@ -203,6 +296,9 @@
 		font-weight: 700;
 		display: block;
 		margin-bottom: 4px;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
 	}
 
 	.legend-swatches {
@@ -210,11 +306,13 @@
 		flex-wrap: wrap;
 		gap: 4px 12px;
 		align-items: center;
+		min-width: 0;
+		max-width: 100%;
 	}
 
 	.legend-columns {
 		display: grid;
-		grid-template-columns: repeat(var(--columns, 1), auto);
+		grid-template-columns: repeat(var(--columns, 1), minmax(0, auto));
 	}
 
 	.legend-vertical {
@@ -229,6 +327,9 @@
 		align-items: center;
 		gap: 4px;
 		white-space: nowrap;
+		min-width: 0;
+		/* Apps may cap an entry's width with --fjader-legend-max-width. */
+		max-width: min(100%, var(--fjader-legend-max-width, 100%));
 	}
 
 	.legend-item-interactive {
@@ -248,5 +349,8 @@
 
 	.legend-label {
 		color: var(--fjader-text-secondary, #6b7280);
+		overflow: hidden;
+		text-overflow: ellipsis;
+		min-width: 0;
 	}
 </style>
