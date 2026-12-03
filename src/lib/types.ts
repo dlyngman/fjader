@@ -729,6 +729,11 @@ export interface ChartContext {
 	readonly currentYDataPoint: number | null | undefined;
 	readonly currentXScreenPoint: number | null | undefined;
 	readonly currentYScreenPoint: number | null | undefined;
+	/**
+	 * Whether the pointer is over this cell itself. A cell sharing a scale with
+	 * the hovered one has a screen point too (a synced crosshair), but not this.
+	 */
+	readonly pointerInCell: boolean;
 
 	// Scale states
 	readonly xScaleState: ScaleStateInstance | null | undefined;

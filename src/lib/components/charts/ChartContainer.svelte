@@ -583,6 +583,9 @@
 		get currentYScreenPoint() {
 			return scales?.currentYScreenPoint;
 		},
+		get pointerInCell() {
+			return chartHover.hovered;
+		},
 
 		get xScaleState() {
 			return scales?.xScaleState;

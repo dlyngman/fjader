@@ -397,11 +397,29 @@
 		get currentYDataPoint() {
 			return scales?.yScaleState?.currentDataPoint;
 		},
+		// The hovered cell uses the pointer's own position: projecting the data
+		// point back would drift when the animation loop moves the domain between
+		// the inversion and this render. A cell sharing the scale but not under the
+		// pointer projects the shared data point through its own layout, which is
+		// what syncs crosshairs across charts and facet cells.
 		get currentXScreenPoint() {
-			return currentInnerX;
+			if (currentInnerX !== null) return currentInnerX;
+			const ss = scales?.xScaleState;
+			const dp = ss?.currentDataPoint;
+			if (!ss || dp === null || dp === undefined) return null;
+			ss.domainForReactivity;
+			return ss.scaleDataToScreen(dp, layout.innerWidth, false);
 		},
 		get currentYScreenPoint() {
-			return currentInnerY;
+			if (currentInnerY !== null) return currentInnerY;
+			const ss = scales?.yScaleState;
+			const dp = ss?.currentDataPoint;
+			if (!ss || dp === null || dp === undefined) return null;
+			ss.domainForReactivity;
+			return ss.scaleDataToScreen(dp, layout.innerHeight, true);
+		},
+		get pointerInCell() {
+			return currentInnerX !== null;
 		},
 
 		// Scale states + types — shared
