@@ -20,13 +20,29 @@ describe('MarkContributions', () => {
 		const remove = vi.spyOn(before, 'removeMark');
 
 		expect(contributions.place('dot-1', 'x', before)).toBe(true);
-		before.addMark([0, 10], 'dot-1');
+		before.addMark([0, 10], 'dot-1', { axis: 'x' });
 		// Every data update places again on the same state: nothing removed.
 		expect(contributions.place('dot-1', 'x', before)).toBe(true);
 		expect(remove).not.toHaveBeenCalled();
 
 		expect(contributions.place('dot-1', 'x', after)).toBe(true);
-		expect(remove).toHaveBeenCalledWith('dot-1');
+		expect(remove).toHaveBeenCalledWith('dot-1', 'x');
+		expect(before.hasDomain).toBe(false);
+	});
+
+	it('with x and y on one scale, moving x leaves y where it is', () => {
+		const contributions = new MarkContributions();
+		const both = new LinearScaleState('body_mass');
+		both.entered = true;
+		contributions.place('dot-1', 'x', both);
+		both.addMark([0, 10], 'dot-1', { axis: 'x', instant: true });
+		contributions.place('dot-1', 'y', both);
+		both.addMark([0, 500], 'dot-1', { axis: 'y', instant: true });
+		expect(both.effectiveExtent).toEqual([0, 500]);
+
+		contributions.place('dot-1', 'x', new LinearScaleState('flipper'));
+		expect(both.hasDomain).toBe(true);
+		expect(both.effectiveExtent).toEqual([0, 500]);
 	});
 
 	it('release takes the mark off every state, and refuses its later writes', () => {

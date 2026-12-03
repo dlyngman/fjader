@@ -52,6 +52,26 @@ const SCALE_SPRING_PRESETS = {
 // TYPES
 // =============================================================================
 
+/** The axis a mark's extent is drawn on, where one scale can be both. */
+export type ExtentAxisName = 'x' | 'y';
+
+export interface ExtentOptions {
+	instant?: boolean;
+	axis?: ExtentAxisName;
+}
+
+/** Where a mark's extent on `axis` is kept: the mark id, with the axis when given. */
+export function extentSource(identifier: string, axis?: ExtentAxisName): string {
+	return axis ? `${identifier}@${axis}` : identifier;
+}
+
+/** The sources `identifier` may hold on `axis`, or on any axis (and none). */
+export function extentSources(identifier: string, axis?: ExtentAxisName): string[] {
+	return axis
+		? [extentSource(identifier, axis)]
+		: [identifier, extentSource(identifier, 'x'), extentSource(identifier, 'y')];
+}
+
 export interface LinearScaleOptions {
 	/** Who to ask which charts use this scale. Set by ScaleRegistry. */
 	registry?: { chartsUsing(scale: unknown): string[] } | null;
@@ -1241,9 +1261,11 @@ export class LinearScaleState {
 
 	/**
 	 * Register a mark's data extent with this scale (its data layer: a fit
-	 * from the same mark shadows it, `setFit`).
+	 * from the same mark shadows it, `setFit`). Under the axis it is drawn on,
+	 * when given: one scale can be both a chart's x and y (the same column on
+	 * both), and the two extents are not one.
 	 */
-	addMark(range: number[], identifier: string, options: { instant?: boolean } = {}): this {
+	addMark(range: number[], identifier: string, options: ExtentOptions = {}): this {
 		let lo: number;
 		let hi: number;
 		if (range.length === 2 || range.length === 1) {
@@ -1254,33 +1276,43 @@ export class LinearScaleState {
 		} else {
 			return this;
 		}
-		this.#domain.setData(identifier, lo, hi);
+		this.#domain.setData(extentSource(identifier, options.axis), lo, hi);
 		this.refreshExtent(options.instant ?? false);
 		return this;
 	}
 
 	/**
 	 * A mark's fit (`fitDomain`): the extent of what it draws within the
-	 * driving axis's window. It shadows the mark's data extent until
-	 * `clearFit`, so a later data write neither overwrites it nor races it.
+	 * driving axis's window. It shadows the mark's data extent on that axis
+	 * until `clearFit`, so a later data write neither overwrites it nor races it.
 	 */
-	setFit(
-		range: readonly [number, number],
-		identifier: string,
-		options: { instant?: boolean } = {}
-	): void {
-		this.#domain.setFit(identifier, range[0], range[1]);
+	setFit(range: readonly [number, number], identifier: string, options: ExtentOptions = {}): void {
+		this.#domain.setFit(extentSource(identifier, options.axis), range[0], range[1]);
 		this.refreshExtent(options.instant ?? false, true);
 	}
 
-	/** Drop a mark's fit: the axis returns to the mark's data extent. */
-	clearFit(identifier: string): void {
-		if (this.#domain.clearFit(identifier)) this.refreshExtent(false, true);
+	/**
+	 * Drop a mark's fit (on `axis`, else on any): the axis returns to the
+	 * mark's data extent.
+	 */
+	clearFit(identifier: string, axis?: ExtentAxisName): void {
+		let changed = false;
+		for (const source of extentSources(identifier, axis)) {
+			changed = this.#domain.clearFit(source) || changed;
+		}
+		if (changed) this.refreshExtent(false, true);
 	}
 
-	/** Remove a mark from this scale: its data and its fit. */
-	removeMark(identifier: string): this {
-		if (this.#domain.remove(identifier)) this.refreshExtent(false);
+	/**
+	 * Remove a mark from this scale, its data and its fit: on `axis` (the mark
+	 * moved that axis to another scale), else on every axis (it left).
+	 */
+	removeMark(identifier: string, axis?: ExtentAxisName): this {
+		let changed = false;
+		for (const source of extentSources(identifier, axis)) {
+			changed = this.#domain.remove(source) || changed;
+		}
+		if (changed) this.refreshExtent(false);
 		return this;
 	}
 

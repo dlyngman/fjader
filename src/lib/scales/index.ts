@@ -19,7 +19,8 @@ export {
 export type {
 	ScaleRequirement,
 	RegisteredScaleRequirement,
-	ResolvedScaleConfiguration
+	ResolvedScaleConfiguration,
+	ScaleRequirementFacts
 } from './ScalePriorities';
 
 // NEW exports for extensible configuration

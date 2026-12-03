@@ -205,6 +205,19 @@ export class TransformCompiler {
 		return this.transforms.some((t) => t.type === 'stack');
 	}
 
+	/**
+	 * Whether a transform derives the measure on `axis`: a stack (on the axis
+	 * of its channels, y0/y1 or x0/x1) or a normalize (on the mark's value
+	 * axis). The axis then shows running sums or shares, not the column.
+	 */
+	derivesAxis(axis: 'x' | 'y', valueAxis: 'x' | 'y'): boolean {
+		return this.transforms.some((t) =>
+			t.type === 'stack'
+				? t.channels?.[0]?.[0] === axis
+				: t.type === 'normalize' && valueAxis === axis
+		);
+	}
+
 	describe(): string {
 		const parts: string[] = [];
 

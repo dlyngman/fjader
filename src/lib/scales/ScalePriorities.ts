@@ -24,7 +24,17 @@ export interface ScaleRequirement {
 	 * no say (a rule at 10).
 	 */
 	title?: string | null;
+	/** The table the mark's column is in: implicit sharing is per table and column. */
+	table?: string | null;
 	config?: Record<string, unknown>;
+}
+
+/** What a mark says about its axis beside the type and column (ChartScales.registerScaleType). */
+export interface ScaleRequirementFacts {
+	/** The mark's table. */
+	table?: string | null;
+	/** A transform stacks or normalizes the measure on this axis: derived, like an aggregate. */
+	derived?: boolean;
 }
 
 /** A fully populated scale requirement as stored by ChartScales after registration. */
@@ -36,6 +46,7 @@ export interface RegisteredScaleRequirement {
 	columnName: string | null;
 	aggregate: boolean;
 	title?: string | null;
+	table?: string | null;
 }
 
 export interface ResolvedScaleConfiguration {
@@ -46,6 +57,11 @@ export interface ResolvedScaleConfiguration {
 	aggregate: boolean;
 	/** The axis's title without a label: the one column all its marks show, else null. */
 	title: string | null;
+	/**
+	 * The table of the marks that show a column on the axis (a constant rule
+	 * has none and no say); several, joined in order; null when none has one.
+	 */
+	table?: string | null;
 }
 
 export function resolveScaleType(requirements: ScaleRequirement[] | null): string {
@@ -103,7 +119,16 @@ export function resolveScaleConfiguration(
 	const titles = new Set(requirements.map((req) => req.title).filter((t) => t !== undefined));
 	const title = titles.size === 1 ? ([...titles][0] ?? null) : null;
 
-	return { type: resolvedType, config: resolvedConfig, columnName, aggregate, title };
+	// Only marks that draw a column: a constant (a rule at 0) has no table and
+	// must not keep the axis from sharing with its data marks' table.
+	const tables = [
+		...new Set(
+			requirements.filter((req) => req.columnName && req.table).map((req) => req.table as string)
+		)
+	].sort();
+	const table = tables.length > 0 ? tables.join(',') : null;
+
+	return { type: resolvedType, config: resolvedConfig, columnName, aggregate, title, table };
 }
 
 function resolveConfigurationForType(

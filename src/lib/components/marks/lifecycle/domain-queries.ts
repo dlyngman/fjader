@@ -400,12 +400,14 @@ export async function fetchGlobalAggregates(
 		// Step 4: Apply extents to scales
 		if (channelsNeedingDataDomain.has('x') && extents.min_x != null && extents.max_x != null) {
 			const xExtent = [extents.min_x as number, extents.max_x as number];
-			if (xScaleState && place('x', xScaleState)) xScaleState.addMark(xExtent, markId);
+			if (xScaleState && place('x', xScaleState))
+				xScaleState.addMark(xExtent, markId, { axis: 'x' });
 		}
 
 		if (channelsNeedingDataDomain.has('y') && extents.min_y != null && extents.max_y != null) {
 			const yExtent = [extents.min_y as number, extents.max_y as number];
-			if (yScaleState && place('y', yScaleState)) yScaleState.addMark(yExtent, markId);
+			if (yScaleState && place('y', yScaleState))
+				yScaleState.addMark(yExtent, markId, { axis: 'y' });
 		}
 
 		if (

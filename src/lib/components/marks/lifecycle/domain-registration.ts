@@ -154,10 +154,15 @@ export function setInitialContinuousDomains(
 						? place(alias, scaleState)
 						: placeColumn(alias, scaleState);
 				if (!placed) continue;
-				// A time axis takes epoch ms and sets its origin t0 from them.
+				// A time axis takes epoch ms and sets its origin t0 from them. Under
+				// the axis, where one scale can be both x and y; a parallel column's
+				// scale is its alone.
+				const axis = alias === 'x' || alias === 'y' ? alias : undefined;
 				if (time)
-					(scaleState as TimeScaleState).addDatetimeExtent([combinedMin, combinedMax], markId);
-				else (scaleState as LinearScaleState).addMark([combinedMin, combinedMax], markId);
+					(scaleState as TimeScaleState).addDatetimeExtent([combinedMin, combinedMax], markId, {
+						axis
+					});
+				else (scaleState as LinearScaleState).addMark([combinedMin, combinedMax], markId, { axis });
 			}
 		}
 	}
@@ -300,7 +305,7 @@ export function registerDataDerivedDomains(
 
 			const instant = !!xScaleState && (instantFor?.(xScaleState) ?? false);
 			if (xScaleState && place('x', xScaleState))
-				registerExtentOnScale(xScaleState, actualXScaleType, extent, markId, instant);
+				registerExtentOnScale(xScaleState, actualXScaleType, extent, markId, 'x', instant);
 		}
 	}
 
@@ -320,7 +325,7 @@ export function registerDataDerivedDomains(
 
 			const instant = !!yScaleState && (instantFor?.(yScaleState) ?? false);
 			if (yScaleState && place('y', yScaleState))
-				registerExtentOnScale(yScaleState, actualYScaleType, extent, markId, instant);
+				registerExtentOnScale(yScaleState, actualYScaleType, extent, markId, 'y', instant);
 		}
 	}
 
@@ -402,12 +407,13 @@ function registerExtentOnScale(
 	scaleType: string,
 	extent: [number, number],
 	markId: string,
+	axis: 'x' | 'y',
 	instant: boolean
 ): void {
 	if (scaleType === 'time' && (scaleState as TimeScaleState | null)?.addOffsetExtent) {
 		// Time scale: data is in offset form, use addOffsetExtent
-		(scaleState as TimeScaleState).addOffsetExtent(extent, markId, { instant });
+		(scaleState as TimeScaleState).addOffsetExtent(extent, markId, { instant, axis });
 	} else if (scaleState?.addMark) {
-		scaleState.addMark(extent, markId, { instant });
+		scaleState.addMark(extent, markId, { instant, axis });
 	}
 }

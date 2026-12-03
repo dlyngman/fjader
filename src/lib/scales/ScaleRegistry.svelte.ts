@@ -15,6 +15,7 @@ import type { ColorDomainValue, ColorScaleType } from '$lib/types';
 import { isTransformType } from './color-utils';
 import { ThemeColors } from './ThemeColors.svelte';
 import { THEME_SCHEME, type FjaderTheme } from './theme';
+import { canonicalKey } from './scale-key';
 
 export type AnyScaleState =
 	| LinearScaleState
@@ -33,16 +34,6 @@ interface GPUSlots {
 	paletteSlot?: number;
 	sizeConfigSlot?: number;
 }
-
-// Helper to stringify sorted
-const stableStringify = (obj: unknown): string => {
-	if (typeof obj !== 'object' || obj === null) return JSON.stringify(obj);
-	if (Array.isArray(obj)) return `[${obj.map(stableStringify).join(',')}]`;
-	return `{${Object.keys(obj as Record<string, unknown>)
-		.sort()
-		.map((k) => `${JSON.stringify(k)}:${stableStringify((obj as Record<string, unknown>)[k])}`)
-		.join(',')}}`;
-};
 
 /**
  * The empty redraw list, shared. Returned for a scale this registry has never
@@ -358,8 +349,7 @@ export class ScaleRegistry {
 				key = `${name}-color-${keyType}`;
 			} else {
 				// Other scales: key by full config (padding etc. matter)
-				const configKey = Object.keys(config).length > 0 ? `-${stableStringify(config)}` : '';
-				key = `${name}-${type}${configKey}`;
+				key = canonicalKey(name, type, config);
 			}
 
 			// Dynamic Map creation
@@ -862,9 +852,7 @@ export class ScaleRegistry {
 	): AnyScaleState | null {
 		const bucket = this.scales[type];
 		if (!bucket) return null;
-		const configKey = Object.keys(config).length > 0 ? `-${stableStringify(config)}` : '';
-		const key = `${name}-${type}${configKey}`;
-		return bucket.get(key) ?? null;
+		return bucket.get(canonicalKey(name, type, config)) ?? null;
 	}
 
 	getScaleByField(field: string, type: string): AnyScaleState | null {

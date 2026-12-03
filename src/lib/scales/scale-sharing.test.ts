@@ -1,8 +1,8 @@
 /**
  * Which charts share an axis scale (its domain, zoom and pan). Shared by
- * default: the same label, else the same column across tables. An aggregate
- * without a label is the chart's own. `xScale` names a group, or keeps the
- * axis to the chart (false).
+ * default: the same column across tables. An aggregate or a stacked measure
+ * is the chart's own. `xScale` names a group, or keeps the axis to the chart
+ * (false). Labels are display only: they neither join nor split axes.
  */
 import { describe, it, expect, vi } from 'vitest';
 import { column, count, dateMonthDay, sql, sum } from '@uwdata/mosaic-sql';
@@ -32,22 +32,53 @@ function chart(
 	});
 }
 
+function onTable(scales: ChartScales, column: string, table: string, markId = `m${charts}`) {
+	scales.registerScaleType('x', 'linear', SCALE_PRIORITIES.PREFER, markId, {}, column, { table });
+	return scales.xScaleState;
+}
+
 function onX(scales: ChartScales, column: unknown, markId = `m${charts}`) {
 	scales.registerScaleType('x', 'linear', SCALE_PRIORITIES.PREFER, markId, {}, column as never);
 	return scales.xScaleState;
 }
 
 describe('which charts share an axis', () => {
-	it('the same label: shared, whatever the columns', () => {
+	it('the same label on different columns: each its own (a label is display only)', () => {
 		const a = onX(chart({ xLabel: 'Delay (min)' }), 'dep_delay');
 		const b = onX(chart({ xLabel: 'Delay (min)' }), 'delay_min');
+		expect(a).not.toBe(b);
+	});
+
+	it('the same column under different labels: shared ("date" and "Date" are one axis)', () => {
+		const a = onX(chart({ xLabel: 'date' }), 'label_date');
+		const b = onX(chart({ xLabel: 'Date' }), 'label_date');
 		expect(a).toBe(b);
 	});
 
-	it('no label, the same column: shared, across tables', () => {
-		const a = onX(chart(), 'distance');
-		const b = onX(chart(), 'distance');
+	it('the same table and column: shared', () => {
+		const a = onTable(chart(), 'distance', 'flights');
+		const b = onTable(chart(), 'distance', 'flights');
 		expect(a).toBe(b);
+	});
+
+	it('the same column of another table: its own axis (two datasets with a `date`)', () => {
+		const a = onTable(chart(), 'date', 'aapl');
+		const b = onTable(chart(), 'date', 'unemployment');
+		expect(a).not.toBe(b);
+		// A group joins them on purpose.
+		expect(onTable(chart({ xScale: 'when' }), 'date', 'aapl')).toBe(
+			onTable(chart({ xScale: 'when' }), 'date', 'unemployment')
+		);
+	});
+
+	it('a constant mark beside a data mark does not keep the axis from sharing', () => {
+		const withRule = chart();
+		onTable(withRule, 'temp', 'weather', 'data');
+		// A rule at 0: no column, no table.
+		withRule.registerScaleType('x', 'linear', SCALE_PRIORITIES.PREFER, 'rule', {}, 0 as never);
+		const resolved = resolveScaleConfiguration(withRule.scaleRequirements.x as never);
+		expect(resolved?.table).toBe('weather');
+		expect(onTable(chart(), 'temp', 'weather')).toBe(withRule.xScaleState);
 	});
 
 	it('no label, an aggregate: each chart its own', () => {
@@ -56,10 +87,24 @@ describe('which charts share an axis', () => {
 		expect(a).not.toBe(b);
 	});
 
-	it('the same label on aggregates: shared, since the label says so', () => {
+	it('the same label on aggregates: still each its own', () => {
 		const a = onX(chart({ xLabel: 'flights' }), count());
 		const b = onX(chart({ xLabel: 'flights' }), count());
-		expect(a).toBe(b);
+		expect(a).not.toBe(b);
+	});
+
+	it('a stacked or normalized measure on a column: its own, like an aggregate', () => {
+		const stacked = (scales: ChartScales, column: string) => {
+			scales.registerScaleType('x', 'linear', SCALE_PRIORITIES.PREFER, `s${charts}`, {}, column, {
+				derived: true
+			});
+			return scales.xScaleState;
+		};
+		const dots = onX(chart(), 'stack_mass');
+		const bars = stacked(chart(), 'stack_mass');
+		expect(bars).not.toBe(dots);
+		expect(stacked(chart(), 'stack_mass')).not.toBe(bars);
+		expect(onX(chart(), 'stack_mass')).toBe(dots);
 	});
 
 	it('a named group shares different columns and labels', () => {
@@ -76,10 +121,10 @@ describe('which charts share an axis', () => {
 });
 
 describe('a pinned domain (xDomain)', () => {
-	it("makes the axis the chart's own, though a label is shared", () => {
-		const a = onX(chart({ xLabel: 'Pinned value', xDomain: [0, 100] }), 'v');
-		const b = onX(chart({ xLabel: 'Pinned value' }), 'v');
-		const c = onX(chart({ xLabel: 'Pinned value' }), 'w');
+	it("makes the axis the chart's own, though its column is shared", () => {
+		const a = onX(chart({ xDomain: [0, 100] }), 'pinned_v');
+		const b = onX(chart(), 'pinned_v');
+		const c = onX(chart(), 'pinned_v');
 		expect(a).not.toBe(b);
 		expect(b).toBe(c);
 	});
@@ -154,10 +199,10 @@ describe('time axes share as numeric ones do', () => {
 		warn.mockRestore();
 	});
 
-	it('the same label shares two date columns', () => {
+	it('the same label does not share two date columns (a group does)', () => {
 		const a = onTime(chart({ xLabel: 'when' }), 'ordered');
 		const b = onTime(chart({ xLabel: 'when' }), 'shipped');
-		expect(a).toBe(b);
+		expect(a).not.toBe(b);
 	});
 
 	it('without a label, only the same column shares', () => {
@@ -166,27 +211,38 @@ describe('time axes share as numeric ones do', () => {
 		expect(onTime(chart(), 'opened')).toBe(a);
 	});
 
-	it('a following chart takes the brushed overview on another date column', () => {
-		const overview = chart({ xLabel: 'period' });
+	it('a following chart in the same group takes the overview on another date column', () => {
+		const overview = chart({ xScale: 'period' });
 		const written = onTime(overview, 'from_date');
 		const release = overview.registerBrushTarget('x');
-		const follower = chart({ xLabel: 'period', xScale: false, useXSelection: true });
-		onTime(follower, 'to_date');
+		const follower = chart({ xScale: 'period', useXSelection: true });
+		const own = onTime(follower, 'to_date');
+		expect(own).not.toBe(written);
 		expect(follower.selectionSourceScale('x')).toBe(written);
 		release?.();
 	});
 
+	it('a label does not link a follower to another date column', () => {
+		const overview = chart({ xLabel: 'unlinked span' });
+		onTime(overview, 'unlinked_from');
+		const release = overview.registerBrushTarget('x');
+		const follower = chart({ xLabel: 'unlinked span', useXSelection: true });
+		onTime(follower, 'unlinked_to');
+		expect(follower.selectionSourceScale('x')).toBeNull();
+		release?.();
+	});
+
 	it('of several brushed overviews, a follower takes the one on its own column', () => {
-		const from = chart({ xLabel: 'span', xScale: false });
+		const from = chart({ xScale: false });
 		onTime(from, 'from_date');
 		const releaseFrom = from.registerBrushTarget('x');
-		const to = chart({ xLabel: 'span', xScale: false });
+		const to = chart({ xScale: false });
 		const own = onTime(to, 'to_date');
 		const releaseTo = to.registerBrushTarget('x');
 
-		const follower = chart({ xLabel: 'span', xScale: false, useXSelection: true });
+		const follower = chart({ xScale: false, useXSelection: true });
 		onTime(follower, 'to_date');
-		// from_date's brush registered first; the follower's own column wins.
+		// from_date's brush registered first; the follower links by its column.
 		expect(follower.selectionSourceScale('x')).toBe(own);
 		releaseFrom?.();
 		releaseTo?.();

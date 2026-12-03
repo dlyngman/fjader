@@ -35,9 +35,13 @@
  */
 export type ExtentAxis = 'x' | 'y' | 'fx';
 
-/** A scale state a mark's extent can be on: linear, time and band all key extents by mark id. */
+/**
+ * A scale state a mark's extent can be on: linear, time and band all key
+ * extents by mark id. A continuous one also by the axis (x and y can be one
+ * scale), and removes only that axis's when given one.
+ */
 export interface ExtentHolder {
-	removeMark(id: string): unknown;
+	removeMark(id: string, axis?: 'x' | 'y'): unknown;
 }
 
 /**
@@ -74,7 +78,9 @@ export class MarkContributions {
 		const entry = this.#entry(markId);
 		const previous = entry[axis];
 		if (previous !== state) {
-			previous?.removeMark(markId);
+			// Only this axis's extent: with x and y on one scale, the other axis
+			// stays where it is.
+			previous?.removeMark(markId, axis === 'fx' ? undefined : axis);
 			entry[axis] = state;
 		}
 		return true;
