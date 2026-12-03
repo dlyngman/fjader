@@ -820,7 +820,7 @@ describe('preagg brush bins over every column type a brush can target', () => {
 		await settled(() => mark.updateParams({ sort: undefined, limit: undefined }));
 
 		const isTime = name === 'v_date' || name === 'v_timestamp';
-		const columnRef = buildColumnRef(name, isTime ? { t0 } : null)!;
+		const columnRef = buildColumnRef(name, isTime ? { originSeconds: t0.getTime() / 1000 } : null)!;
 		const views: Array<[number, number]> = [full, [0, 10], [-12.5, 87.3]];
 
 		for (const [v, [lo, hi]] of views.entries()) {

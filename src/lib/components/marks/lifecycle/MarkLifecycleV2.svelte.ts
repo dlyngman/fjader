@@ -2597,8 +2597,7 @@ export class MarkLifecycleV2 {
 		const scaleType = axis === 'x' ? this.actualXScaleType : this.actualYScaleType;
 		if (scaleType !== 'time') return null;
 		const scaleState = this.#chartContext[`${axis}ScaleState`] as TimeScaleState | null;
-		if (!scaleState?.t0) return null;
-		return Math.floor(scaleState.t0.getTime() / 1000);
+		return scaleState?.originSeconds ?? null;
 	}
 
 	/**

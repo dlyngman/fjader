@@ -40,10 +40,10 @@
 	const resolvedXField = $derived(xField ?? chart.xColumnName ?? chart.xLabel);
 	const resolvedYField = $derived(yField ?? chart.yColumnName ?? chart.yLabel);
 	const xColumnRef = $derived(
-		buildColumnRef(resolvedXField, chart.xScaleState as { t0?: Date } | null)
+		buildColumnRef(resolvedXField, chart.xScaleState as { originSeconds?: number | null } | null)
 	);
 	const yColumnRef = $derived(
-		buildColumnRef(resolvedYField, chart.yScaleState as { t0?: Date } | null)
+		buildColumnRef(resolvedYField, chart.yScaleState as { originSeconds?: number | null } | null)
 	);
 
 	const source = `interval-2d-${chart.chartId}`;
