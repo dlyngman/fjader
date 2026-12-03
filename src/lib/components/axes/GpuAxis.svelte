@@ -260,8 +260,8 @@
 	let titleSlot = -1;
 	let titleText: string | null = null;
 	// The label, else the column the axis shows (ChartScales.xTitle): a title
-	// needs no label, so a label is only written to name the axis, which also
-	// shares it.
+	// needs no label, so a label is only written to rename the axis. It is
+	// display only: sharing is by table and column, or a named group.
 	const titleString = $derived(spec.title ? (axis === 'x' ? c.xTitle : c.yTitle) : null);
 	const titleSlotNow = $derived.by(() => {
 		const text = titleString;
