@@ -6,6 +6,7 @@ import type { ColorScaleState } from '$lib/scales/ColorScaleState.svelte';
 import type { ChartContext } from '$lib/types';
 import type { ScaleRegistry } from '$lib/scales/ScaleRegistry.svelte';
 import type { MarkSetupState } from './mark-types';
+import { ScaleHold } from './ScaleHold';
 
 /**
  * MarkSeries - Handles series grouping for connected topology marks (Lines, Areas)
@@ -19,6 +20,7 @@ export class MarkSeries {
 	#channelName: string;
 	#setupState: () => MarkSetupState;
 	#scaleRegistry: ScaleRegistry;
+	#hold: ScaleHold;
 	#chartContext: ChartContext;
 	#colorScale: () => ColorScaleState | null;
 
@@ -38,6 +40,11 @@ export class MarkSeries {
 		this.#scaleRegistry = scaleRegistry;
 		this.#chartContext = chartContext;
 		this.#colorScale = getColorScale;
+		this.#hold = new ScaleHold(scaleRegistry);
+
+		// The hold on the scale ends with the mark (an effect with no
+		// dependencies: its cleanup runs only at teardown).
+		$effect(() => () => this.#hold.release());
 
 		// Lifecycle: Create/Destroy Scale
 		// Series grouping is always ordinal
@@ -57,11 +64,13 @@ export class MarkSeries {
 						scaleName as string,
 						'color',
 						{ type: 'ordinal' },
-						this.#chartContext.chartId
+						null
 					) as ColorScaleState;
+					this.#hold.hold(this.scaleState, this.#chartContext.chartId);
 				});
 			} else {
 				this.scaleState = null;
+				untrack(() => this.#hold.release());
 			}
 		});
 

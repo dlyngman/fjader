@@ -14,6 +14,7 @@ import type { ColorScaleState } from '$lib/scales/ColorScaleState.svelte';
 import type { ColorDomainValue, ColorProp, ColorScaleType, ChartContext } from '$lib/types';
 import type { ScaleRegistry } from '$lib/scales/ScaleRegistry.svelte';
 import type { MarkSetupState } from './mark-types';
+import { ScaleHold } from './ScaleHold';
 
 interface ColorConfig {
 	mode: 'constant' | 'field';
@@ -37,6 +38,7 @@ export class MarkColor {
 	#tableProp: () => string | null;
 	#setupState: () => MarkSetupState;
 	#scaleRegistry: ScaleRegistry;
+	#hold: ScaleHold;
 	#chartContext: ChartContext;
 
 	// Managed State
@@ -67,6 +69,7 @@ export class MarkColor {
 		this.#scaleRegistry = scaleRegistry;
 		this.#chartContext = chartContext;
 		this.#atlas = getContext<TextAtlas | undefined>(CHART_TEXT_ATLAS);
+		this.#hold = new ScaleHold(scaleRegistry);
 
 		// Its place in the page's colour order: declared at mount, which runs in
 		// document order, not when the scale is created (that waits for the
@@ -77,6 +80,10 @@ export class MarkColor {
 				scaleRegistry.declareColorField(isNode(field) ? field.toString() : (field as string));
 			}
 		});
+
+		// The hold on the scale ends with the mark (an effect with no
+		// dependencies: its cleanup runs only at teardown).
+		$effect(() => () => this.#hold.release());
 
 		// 1. Lifecycle: Create/Destroy Scale (type-based key, NOT scheme)
 		// Blocks scale creation until type is determined (schema ready)
@@ -114,8 +121,11 @@ export class MarkColor {
 							range: this.config.range,
 							pinnedDomain: this.config.pinnedDomain
 						},
-						this.#chartContext.chartId
+						null
 					) as ColorScaleState;
+					// Held, not registered to the chart: released when this channel
+					// switches field or goes, so a scale no mark uses is freed.
+					this.#hold.hold(this.scaleState, this.#chartContext.chartId);
 					// What the chart's legend may infer its scale from.
 					release = this.#scaleRegistry.useAsColor(
 						this.scaleState,
@@ -131,8 +141,10 @@ export class MarkColor {
 					tableSchemaService.getSchema(table); // Trigger fetch
 				}
 				this.scaleState = null;
+				untrack(() => this.#hold.release());
 			} else {
 				this.scaleState = null;
+				untrack(() => this.#hold.release());
 			}
 		});
 

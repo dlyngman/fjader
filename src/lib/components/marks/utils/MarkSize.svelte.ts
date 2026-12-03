@@ -4,12 +4,14 @@ import type { SizeScaleState } from '$lib/scales/SizeScaleState.svelte';
 import type { ChartContext } from '$lib/types';
 import type { ScaleRegistry } from '$lib/scales/ScaleRegistry.svelte';
 import type { MarkSetupState } from './mark-types';
+import { ScaleHold } from './ScaleHold';
 
 export class MarkSize {
 	#sizeProp: () => number | string | ((point: { x: number; y: number }) => number) | null;
 	#rangeProp: () => [number, number];
 	#setupState: () => MarkSetupState;
 	#scaleRegistry: ScaleRegistry;
+	#hold: ScaleHold;
 	#chartContext: ChartContext;
 
 	// Managed State
@@ -28,6 +30,12 @@ export class MarkSize {
 		this.#scaleRegistry = scaleRegistry;
 		this.#chartContext = chartContext;
 
+		this.#hold = new ScaleHold(scaleRegistry);
+
+		// The hold on the scale ends with the mark (an effect with no
+		// dependencies: its cleanup runs only at teardown).
+		$effect(() => () => this.#hold.release());
+
 		// 1. Lifecycle: Create/Destroy Scale
 		$effect(() => {
 			const mode = this.#mode;
@@ -43,11 +51,13 @@ export class MarkSize {
 						field,
 						'size',
 						{ range: this.#rangeProp() },
-						this.#chartContext.chartId
+						null
 					) as SizeScaleState;
+					this.#hold.hold(this.scaleState, this.#chartContext.chartId);
 				});
 			} else {
 				this.scaleState = null;
+				untrack(() => this.#hold.release());
 			}
 		});
 
