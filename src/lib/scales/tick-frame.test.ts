@@ -372,6 +372,16 @@ describe("the ticks' signal (_ticksVersion): what a GPU axis and grid re-run on"
 		expect(s._ticksVersion).toBeGreaterThan(before);
 	});
 
+	it('a discrete change that cannot tween (a single-value domain) bumps it', () => {
+		const s = onScreen(new LinearScaleState('y'), 5, 5);
+		s.tickFrame(5);
+		const before = s._ticksVersion;
+		s.discrete(() => s.domain.set([0, 1000], { instant: true }));
+		expect(s.crossfading).toBe(false);
+		expect(s._ticksVersion).toBeGreaterThan(before);
+		expect(s.tickFrame(5).map((t) => t.value)).toEqual([0, 200, 400, 600, 800, 1000]);
+	});
+
 	it('with no tick consumer, nothing to tell', () => {
 		const s = onScreen(new LinearScaleState('y'), 0, 1000);
 		const before = s._ticksVersion;

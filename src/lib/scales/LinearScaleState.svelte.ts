@@ -1779,7 +1779,9 @@ export class LinearScaleState {
 		this.#renderMin = min;
 		this.#renderMax = max;
 		this.#updateGpuState();
+		this.#frameNo++;
 		this._version++;
+		this.#ticksVersion++;
 		this._targetVersion++;
 	}
 
