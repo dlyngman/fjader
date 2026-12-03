@@ -158,10 +158,8 @@ export class ChartScales {
 				if (xConfig && yConfig) {
 					const xKey = this.#scaleKey('x', xConfig);
 					const yKey = this.#scaleKey('y', yConfig);
-					const xScaleConfig = this.#buildAxisScaleConfig(xConfig);
-					const yScaleConfig = this.#buildAxisScaleConfig(yConfig);
-					if (this.config.useXSelection) xScaleConfig.__selectionConsumer = this.chartId;
-					if (this.config.useYSelection) yScaleConfig.__selectionConsumer = this.chartId;
+					const xScaleConfig = this.#chartAxisScaleConfig('x', xConfig);
+					const yScaleConfig = this.#chartAxisScaleConfig('y', yConfig);
 					for (const cellId of facetIds) {
 						this.#scaleRegistry.getOrCreateScale(xKey, xConfig.type, xScaleConfig, cellId);
 						this.#scaleRegistry.getOrCreateScale(yKey, yConfig.type, yScaleConfig, cellId);
@@ -388,6 +386,26 @@ export class ChartScales {
 	}
 
 	/**
+	 * This chart's config for an axis scale: what the axis is
+	 * (#buildAxisScaleConfig), and what makes it this chart's own where it
+	 * would otherwise be shared by label or column: following another chart's
+	 * selection, or fitting the data in view. The axis and its facet cells take
+	 * the same one: a different config is a different scale.
+	 */
+	#chartAxisScaleConfig(
+		axis: 'x' | 'y',
+		config: ResolvedScaleConfiguration
+	): Record<string, unknown> {
+		const cfg = this.#buildAxisScaleConfig(config);
+		const x = axis === 'x';
+		if (x ? this.config.useXSelection : this.config.useYSelection)
+			cfg.__selectionConsumer = this.chartId;
+		if (this.scaleRequirements[axis]?.some((r) => r.config?.__fitDomain))
+			cfg.__fitDomain = this.chartId;
+		return cfg;
+	}
+
+	/**
 	 * Which axis scale this chart uses: charts whose axes get the same key share
 	 * one scale state, its domain and its zoom and pan. Shared by default:
 	 * - `xScale` names a group: shared with the charts naming it, and only those
@@ -519,10 +537,7 @@ export class ChartScales {
 		// Resolve each axis independently — parallel coordinates only registers x.
 		if (xConfig) {
 			const xKey = this.#scaleKey('x', xConfig);
-			const xScaleConfig = this.#buildAxisScaleConfig(xConfig);
-			if (this.config.useXSelection) xScaleConfig.__selectionConsumer = this.chartId;
-			if (this.scaleRequirements.x?.some((r) => r.config?.__fitDomain))
-				xScaleConfig.__fitDomain = this.chartId;
+			const xScaleConfig = this.#chartAxisScaleConfig('x', xConfig);
 
 			const neededXScale = this.#scaleRegistry.getOrCreateScale(
 				xKey,
@@ -541,10 +556,7 @@ export class ChartScales {
 
 		if (yConfig) {
 			const yKey = this.#scaleKey('y', yConfig);
-			const yScaleConfig = this.#buildAxisScaleConfig(yConfig);
-			if (this.config.useYSelection) yScaleConfig.__selectionConsumer = this.chartId;
-			if (this.scaleRequirements.y?.some((r) => r.config?.__fitDomain))
-				yScaleConfig.__fitDomain = this.chartId;
+			const yScaleConfig = this.#chartAxisScaleConfig('y', yConfig);
 
 			const neededYScale = this.#scaleRegistry.getOrCreateScale(
 				yKey,
