@@ -4,13 +4,15 @@
 	 * declares (charts/declarations), so it reads that cell's chart context.
 	 */
 	import { getContext } from 'svelte';
-	import type { ChartContext, ContinuousScaleState } from '$lib/types';
+	import type { ChartContext, ContinuousScaleState, ScaleStateInstance } from '$lib/types';
+	import type { BandScaleState } from '$lib/scales/BandScaleState.svelte';
 
 	interface Props {
 		show?: 'both' | 'x' | 'y';
+		bands?: boolean;
 	}
 
-	let { show = 'both' }: Props = $props();
+	let { show = 'both', bands = false }: Props = $props();
 
 	const c = getContext<ChartContext>('chart');
 
@@ -18,26 +20,37 @@
 	const isValid = (v: unknown): v is number =>
 		v !== null && v !== undefined && !Number.isNaN(v as number);
 
-	const xFormatter = $derived(
-		c.xScaleState && c.xScaleState.scaleType !== 'band'
-			? (v: unknown) => (c.xScaleState as ContinuousScaleState).formatValue(v as number)
-			: String
+	// A band axis's data point is the slot under the pointer, not a category:
+	// decode it through the slot table to what that slot displays.
+	const formatterFor = (ss: ScaleStateInstance | null | undefined) => {
+		if (!ss) return String;
+		if (ss.scaleType === 'band') {
+			const band = ss as BandScaleState;
+			return (v: unknown) => {
+				const id = band.idAtSlot(v as number);
+				return id === null ? '' : String(band.categoryAt(id) ?? '');
+			};
+		}
+		return (v: unknown) => (ss as ContinuousScaleState).formatValue(v as number);
+	};
+	const xFormatter = $derived(formatterFor(c.xScaleState));
+	const yFormatter = $derived(formatterFor(c.yScaleState));
+	const showX = $derived(
+		(show === 'both' || show === 'x') && (bands || c.xScaleState?.scaleType !== 'band')
 	);
-	const yFormatter = $derived(
-		c.yScaleState && c.yScaleState.scaleType !== 'band'
-			? (v: unknown) => (c.yScaleState as ContinuousScaleState).formatValue(v as number)
-			: String
+	const showY = $derived(
+		(show === 'both' || show === 'y') && (bands || c.yScaleState?.scaleType !== 'band')
 	);
 </script>
 
 {#if c.xScale && c.yScale && c.innerHeight && c.innerWidth}
 	<g class="margin-label">
-		{#if isValid(c.currentXScreenPoint) && isValid(c.currentXDataPoint) && (show === 'both' || show === 'x') && c.active}
+		{#if isValid(c.currentXScreenPoint) && isValid(c.currentXDataPoint) && showX && c.pointerInCell}
 			<text text-anchor="middle" x={c.currentXScreenPoint} y={-5}>
 				{xFormatter(c.currentXDataPoint)}
 			</text>
 		{/if}
-		{#if isValid(c.currentYScreenPoint) && isValid(c.currentYDataPoint) && (show === 'both' || show === 'y') && c.active}
+		{#if isValid(c.currentYScreenPoint) && isValid(c.currentYDataPoint) && showY && c.pointerInCell}
 			<text
 				text-anchor="start"
 				dominant-baseline="middle"

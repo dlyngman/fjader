@@ -9,13 +9,18 @@
 	 */
 	interface Props {
 		show?: 'both' | 'x' | 'y';
+		/**
+		 * Label a band axis too. Off by default: the axis already names the band
+		 * under the pointer, right next to where the label would go.
+		 */
+		bands?: boolean;
 	}
 
-	let { show = 'both' }: Props = $props();
+	let { show = 'both', bands = false }: Props = $props();
 
 	declareOverlay(cell, { slot: 'margins' });
 </script>
 
 {#snippet cell()}
-	<MarginLabelCell {show} />
+	<MarginLabelCell {show} {bands} />
 {/snippet}

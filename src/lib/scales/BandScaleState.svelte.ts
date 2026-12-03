@@ -1028,6 +1028,18 @@ export class BandScaleState {
 	// =========================================================================
 
 	/**
+	 * Centre of a band slot on screen: the inverse of invertScreenToData, for a
+	 * crosshair synced from another chart's pointer. Null for a slot this axis
+	 * does not display. Slots run top-down on y (slotPosition), so the axis
+	 * flag changes nothing.
+	 */
+	scaleDataToScreen(slot: number, rangeSize: number, _isYAxis: boolean = false): number | null {
+		this._version; // Register svelte dependency
+		if (!(slot >= 0 && slot < this.effectiveDomain.length)) return null;
+		return this.slotPosition(slot, rangeSize);
+	}
+
+	/**
 	 * Convert screen position to band index.
 	 * Returns the 0-based index of the band under the cursor, or null if
 	 * no bands exist.

@@ -2,6 +2,9 @@
 	/**
 	 * Crosshair's drawing in one cell: rendered by each cell from the overlay Crosshair
 	 * declares (charts/declarations), so it reads that cell's chart context.
+	 *
+	 * Continuous axes only. On a band axis a line marks nothing the bars do not
+	 * already show: the position inside a band means nothing.
 	 */
 	import { getContext } from 'svelte';
 	import type { ChartContext } from '$lib/types';
@@ -14,16 +17,19 @@
 
 	const c = getContext<ChartContext>('chart');
 
+	const showX = $derived((show === 'both' || show === 'x') && c.xScaleState?.scaleType !== 'band');
+	const showY = $derived((show === 'both' || show === 'y') && c.yScaleState?.scaleType !== 'band');
+
 	const isValid = (val: unknown): val is number =>
 		val !== null && val !== undefined && !isNaN(val as number);
 </script>
 
 {#if c.xScale && c.yScale && c.innerHeight && c.innerWidth}
 	<g class="crosshair">
-		{#if isValid(c.currentXScreenPoint) && (show === 'both' || show === 'x')}
+		{#if showX && isValid(c.currentXScreenPoint)}
 			<line x1={c.currentXScreenPoint} y1={c.innerHeight} x2={c.currentXScreenPoint} y2={0} />
 		{/if}
-		{#if isValid(c.currentYScreenPoint) && (show === 'both' || show === 'y')}
+		{#if showY && isValid(c.currentYScreenPoint)}
 			<line x1={0} y1={c.currentYScreenPoint} x2={c.innerWidth} y2={c.currentYScreenPoint} />
 		{/if}
 	</g>
