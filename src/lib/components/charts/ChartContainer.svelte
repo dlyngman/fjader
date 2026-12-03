@@ -875,6 +875,9 @@
 
 	.legend-right {
 		position: absolute;
+		/* Bounded by the chart's right edge: a long label ellipsises in the
+		   margin rather than running off it. The plot's width is unchanged. */
+		right: 0;
 		z-index: 4;
 		overflow-y: auto;
 		max-height: calc(100% - 60px);
