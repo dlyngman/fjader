@@ -41,9 +41,11 @@
 	import { Toggle, IntervalX } from '$lib/interactors';
 	import { bin } from '$lib/sql/bin';
 	import { filter, normalize } from '$lib/transforms';
-	import { captureCases, saveCaptures } from '../capture-net.js';
+	import { captureCases, saveCaptures, scaleDomains } from '../capture-net.js';
 
-	const { queryEngine, gpuCoordinator, filterGroups } = initFjader();
+	const { queryEngine, gpuCoordinator, filterGroups, scaleRegistry } = initFjader();
+	/** Each state's continuous domains at rest, saved beside the pixels. */
+	let domains = [];
 	const CAPTURE = page.url.searchParams.get('capture') === '1';
 	// Before any chart mounts: a canvas reads it when it configures its context.
 	if (CAPTURE) gpuCoordinator.readbackEnabled = true;
@@ -99,6 +101,7 @@
 		// Queries for the new state, and the travel to it.
 		await sleep(1500);
 		await captureCases(gpuCoordinator, state, numbered(), out);
+		domains.push(...scaleDomains(scaleRegistry, state));
 		window.scrollTo(0, 0);
 		await sleep(300);
 	}
@@ -118,6 +121,7 @@
 	async function captureSession() {
 		running = true;
 		const out = [];
+		domains = [];
 		// The real pointer out of it: a case scrolled under a resting mouse is
 		// hovered, and draws its hover. Dispatched events are not hit-tested.
 		const pointerEvents = document.body.style.pointerEvents;
@@ -231,7 +235,7 @@
 			await zoomIn(titled('7.'), await delayCentre());
 			await captureState('zoomed', out);
 
-			done = saveCaptures('marks-grid', 'captures-marksgrid.json', out);
+			done = saveCaptures('marks-grid', 'captures-marksgrid.json', out, { domains });
 		} finally {
 			Element.prototype.setPointerCapture = capture;
 			Element.prototype.releasePointerCapture = release;
