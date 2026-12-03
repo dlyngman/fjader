@@ -1,7 +1,9 @@
 <script lang="ts">
 	import { getContext, onDestroy, untrack } from 'svelte';
 	import BoxLabels from '../rendering/BoxLabels.svelte';
-	import { parseColorToRGBA } from '$lib/scales/color-utils';
+	import { isDynamicCssColor, parseColorToRGBA } from '$lib/scales/color-utils';
+	import type { AtlasColor } from '$lib/gpu/text/TextAtlas.svelte';
+	import type { ScaleRegistry } from '$lib/scales/ScaleRegistry.svelte';
 	import type { TextAtlas, TextStyle } from '$lib/gpu/text/TextAtlas.svelte';
 	import { TextSlots } from '$lib/gpu/text/TextSlots';
 	import type { FieldRef, WebGPUCanvasContext } from '$lib/types';
@@ -50,9 +52,11 @@
 		anchor?: LabelAnchor;
 		/**
 		 * `contrast` (default): black or white against the bar on an inside label,
-		 * the chart's text colour outside. `inherit`: the bar's colour. Or a colour.
+		 * the tick labels' colour outside. `inherit`: the bar's colour. Or a colour,
+		 * which may be `var()` or `light-dark()` and follows a theme switch.
 		 */
 		fill?: 'contrast' | 'inherit' | string;
+		/** CSS pixels. Default 10, as the tick labels. */
 		fontSize?: number;
 		fontWeight?: string;
 		fontFamily?: string | null;
@@ -67,7 +71,7 @@
 		format = defaultFormat,
 		anchor = 'end',
 		fill = 'contrast',
-		fontSize = 11,
+		fontSize = 10,
 		fontWeight = 'normal',
 		fontFamily = null,
 		padding = 3,
@@ -84,6 +88,7 @@
 	const rendererHost = getContext<LabelRendererHolder | undefined>(LABEL_RENDERER_HOST);
 	const textAtlas = getContext<TextAtlas | undefined>('text-atlas');
 	const canvas = getContext<WebGPUCanvasContext | undefined>('webgpu-canvas');
+	const scaleRegistry = getContext<ScaleRegistry | undefined>('scale-registry');
 	if (!markHost || !rendererHost || !textAtlas || !canvas) {
 		throw new Error(
 			'<Labels> attaches to a mark: place it inside one, as in <BarMarkY …><Labels /></BarMarkY>, a child of <ChartContainer>.'
@@ -218,23 +223,48 @@
 
 	// --- Colour ---
 
-	/** The page's text colour, followed through theme switches (TextAtlas.watchColor). */
-	const pageText = textAtlas.watchColor('currentColor', canvas.getTextColor());
+	/**
+	 * An outside label's colour: the tick labels' (GpuAxis), so a value at a
+	 * bar's end reads as the axis does, followed through theme switches
+	 * (TextAtlas.watchColor).
+	 */
+	const AXIS_TEXT = 'var(--fjader-text-secondary, #6b7280)';
+	const axisText = textAtlas.watchColor(
+		AXIS_TEXT,
+		canvas.getCssColor('--fjader-text-secondary', '#6b7280')
+	);
+
+	/** An explicit fill in var() or light-dark(): watched the same way, while it is the fill. */
+	let fillWatch: AtlasColor | null = $state(null);
+	$effect(() => {
+		const css = fill;
+		const atlas = textAtlas;
+		if (css === 'contrast' || css === 'inherit' || !isDynamicCssColor(css)) return;
+		const watch = untrack(() =>
+			atlas.watchColor(css, scaleRegistry?.themeColors?.resolveRGBA(css) ?? parseColorToRGBA(css))
+		);
+		fillWatch = watch;
+		return () => {
+			untrack(() => atlas.unwatchColor(watch));
+			if (fillWatch === watch) fillWatch = null;
+		};
+	});
 
 	const fillMode: LabelFillMode = $derived(
 		fill === 'contrast' || fill === 'inherit' ? fill : 'color'
 	);
 	const color = $derived.by((): [number, number, number, number] => {
 		if (fill !== 'contrast' && fill !== 'inherit') {
+			if (fillWatch && fillWatch.css === fill) return fillWatch.rgba;
 			const [r, g, b, a] = parseColorToRGBA(fill);
 			return [r, g, b, a];
 		}
-		return pageText.rgba;
+		return axisText.rgba;
 	});
 
 	onDestroy(() => {
 		textSlots.destroy();
-		textAtlas.unwatchColor(pageText);
+		textAtlas.unwatchColor(axisText);
 		rendererHost.releaseSlotChannel(slotBinding);
 		rendererHost.releaseSlotChannel(wholeBinding);
 	});
