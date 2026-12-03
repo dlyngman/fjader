@@ -17,7 +17,12 @@ const registry = new ScaleRegistry();
 let charts = 0;
 
 function chart(
-	options: { xLabel?: string; xScale?: string | false; useXSelection?: boolean } = {}
+	options: {
+		xLabel?: string;
+		xScale?: string | false;
+		useXSelection?: boolean;
+		xDomain?: [number | null, number | null] | null;
+	} = {}
 ) {
 	return new ChartScales({
 		gpuCoordinator: {} as never,
@@ -67,6 +72,45 @@ describe('which charts share an axis', () => {
 		const a = onX(chart({ xLabel: 'price' }), 'price');
 		const b = onX(chart({ xLabel: 'price', xScale: false }), 'price');
 		expect(a).not.toBe(b);
+	});
+});
+
+describe('a pinned domain (xDomain)', () => {
+	it("makes the axis the chart's own, though a label is shared", () => {
+		const a = onX(chart({ xLabel: 'Pinned value', xDomain: [0, 100] }), 'v');
+		const b = onX(chart({ xLabel: 'Pinned value' }), 'v');
+		const c = onX(chart({ xLabel: 'Pinned value' }), 'w');
+		expect(a).not.toBe(b);
+		expect(b).toBe(c);
+	});
+
+	it("passed as null, still the chart's own: it may be set later", () => {
+		const a = onX(chart({ xLabel: 'Pinned later', xDomain: null }), 'v');
+		const b = onX(chart({ xLabel: 'Pinned later' }), 'v');
+		expect(a).not.toBe(b);
+	});
+
+	it('cleared to undefined after being set, keeps the same scale (it springs back)', () => {
+		let domain: [number, number] | undefined = [0, 100];
+		const scales = new ChartScales({
+			gpuCoordinator: {} as never,
+			scaleRegistry: registry,
+			layout: { chartId: `chart-${++charts}` } as never,
+			xLabel: 'Cleared later',
+			get xDomain() {
+				return domain;
+			}
+		});
+		const pinned = onX(scales, 'v', 'cleared-1');
+		domain = undefined;
+		expect(onX(scales, 'v', 'cleared-2')).toBe(pinned);
+		expect(onX(chart({ xLabel: 'Cleared later' }), 'v')).not.toBe(pinned);
+	});
+
+	it('stays in a named group, which is shared on purpose', () => {
+		const a = onX(chart({ xScale: 'pinned-group', xDomain: [0, 100] }), 'v');
+		const b = onX(chart({ xScale: 'pinned-group' }), 'w');
+		expect(a).toBe(b);
 	});
 });
 

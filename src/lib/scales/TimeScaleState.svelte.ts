@@ -173,6 +173,24 @@ export class TimeScaleState extends LinearScaleState {
 		this.resetZoom(instant);
 	}
 
+	/**
+	 * A pinned end, a Date, an ISO string or epoch milliseconds, as an offset
+	 * from the origin. Before the data gives an origin there is none, and the
+	 * end applies once it does: the axis shows nothing until then anyway.
+	 */
+	protected override pinnedToScale(value: unknown): number | null {
+		if (!this.#t0) return null;
+		const ms =
+			value instanceof Date
+				? value.getTime()
+				: typeof value === 'number' || typeof value === 'string'
+					? toDate(value).getTime()
+					: NaN;
+		if (Number.isFinite(ms)) return (ms - this.#t0.getTime()) / (this.#unit * 1000);
+		this.warnPinned(`has an end that is not a date (${String(value)})`);
+		return null;
+	}
+
 	// ===========================================================================
 	// CONVERSION UTILITIES
 	// ===========================================================================

@@ -440,6 +440,16 @@ export type NormalizedSortConfig = {
 // ---------------------------------------------------------------------------
 
 /**
+ * One end of a continuous axis's fixed range (ChartContainer `xDomain`): a
+ * number, or on a time axis a Date, an ISO string or epoch milliseconds;
+ * null leaves that end to the data.
+ */
+export type AxisDomainEnd = number | Date | string | null;
+
+/** A continuous axis's fixed range, `[min, max]`: `[0, 100]`, or `[0, null]` from zero up to the data. */
+export type AxisDomain = readonly [AxisDomainEnd, AxisDomainEnd];
+
+/**
  * Explicit category domain for band/point scales.
  *
  * DimValue rather than string: a band axis over an INTEGER or BIGINT column has

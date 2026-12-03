@@ -153,6 +153,18 @@ function tickSpecInto(start: number, stop: number, count: number, out: Float64Ar
 /** Two sets' ticks within this share of the plot are one tick (a value in both). */
 const SAME_TICK = 1e-3;
 
+/** Two pinned domains alike: the same ends, a Date by its time. */
+function samePinned(
+	a: readonly [unknown, unknown] | null,
+	b: readonly [unknown, unknown] | null
+): boolean {
+	if (a === null || b === null) return a === b;
+	const same = (x: unknown, y: unknown) =>
+		(x ?? null) === (y ?? null) ||
+		(x instanceof Date && y instanceof Date && x.getTime() === y.getTime());
+	return same(a[0], b[0]) && same(a[1], b[1]);
+}
+
 /** A tick as drawn: its value at its place (to SAME_TICK), whichever sets it is in. */
 const tickId = (value: number, position: number) => `${value}@${Math.round(position / SAME_TICK)}`;
 
@@ -1276,12 +1288,82 @@ export class LinearScaleState {
 	}
 
 	/**
-	 * Get the effective extent (respects frozen state).
+	 * Get the effective extent (respects frozen state), with the pinned ends
+	 * (`setPinnedDomain`) in place of the data's. A pinned end is exact; an
+	 * end left to the data keeps its nice rounding.
 	 */
 	get effectiveExtent(): [number, number] {
-		return this.#enableUpdates
-			? [this.#extent[0], this.#extent[1]]
-			: this.#frozenExtent || [this.#extent[0], this.#extent[1]];
+		const lo = this.#enableUpdates ? this.#extent[0] : (this.#frozenExtent?.[0] ?? this.#extent[0]);
+		const hi = this.#enableUpdates ? this.#extent[1] : (this.#frozenExtent?.[1] ?? this.#extent[1]);
+		const pinned = this.#pinned;
+		if (!pinned) return [lo, hi];
+		const pinLo = pinned[0] === null ? null : this.pinnedToScale(pinned[0]);
+		const pinHi = pinned[1] === null ? null : this.pinnedToScale(pinned[1]);
+		const min = pinLo ?? lo;
+		const max = pinHi ?? hi;
+		// A pinned end the data's other end has crossed ([0, null] over all
+		// negative data): no range to draw, so the data's own.
+		if (!(min < max)) {
+			this.warnPinned(`gives an empty range [${min}, ${max}] with the data`);
+			return [lo, hi];
+		}
+		return [min, max];
+	}
+
+	// ===========================================================================
+	// PINNED DOMAIN (ChartContainer xDomain / yDomain)
+	// ===========================================================================
+
+	/** The ends the chart fixes, as given; null for an end the data decides. */
+	#pinned: readonly [unknown, unknown] | null = null;
+	#warnedPinned = false;
+
+	/**
+	 * Fix one or both ends of the domain: `[0, 100]`, `[0, null]` (from zero,
+	 * up to the data). Null, or `[null, null]`, gives the axis back to the data.
+	 * The extent is the data's with these ends in place, so zoom and pan limits
+	 * and a double-click reset follow it, and a fitted axis (`fitDomain`) fits
+	 * only an end left free.
+	 */
+	setPinnedDomain(domain: readonly [unknown, unknown] | null): void {
+		const next = domain && (domain[0] != null || domain[1] != null) ? domain : null;
+		if (samePinned(this.#pinned, next)) return;
+		this.#pinned = next ? [next[0] ?? null, next[1] ?? null] : null;
+		this.#warnedPinned = false;
+		this.#userDriven = false;
+		this.resetDomainLimits();
+		if (!this.#externalDomainActive) this.resetZoom();
+	}
+
+	/** Whether both ends are pinned (and valid): nothing about the data moves this axis. */
+	get fullyPinned(): boolean {
+		const pinned = this.#pinned;
+		if (!pinned || pinned[0] === null || pinned[1] === null) return false;
+		const lo = this.pinnedToScale(pinned[0]);
+		const hi = this.pinnedToScale(pinned[1]);
+		return lo !== null && hi !== null && lo < hi;
+	}
+
+	/**
+	 * A pinned end in this scale's units, or null where it cannot be one: a
+	 * finite number here. A time scale converts dates to its offsets, a log
+	 * scale refuses what is not positive.
+	 */
+	protected pinnedToScale(value: unknown): number | null {
+		const n = typeof value === 'number' ? value : value instanceof Date ? value.getTime() : NaN;
+		if (Number.isFinite(n)) return n;
+		this.warnPinned(`has an end that is not a finite number (${String(value)})`);
+		return null;
+	}
+
+	/** Once per pinned domain set: a bad end is ignored, and says so. */
+	protected warnPinned(reason: string): void {
+		if (this.#warnedPinned) return;
+		this.#warnedPinned = true;
+		console.warn(
+			`[${this.constructor.name}] "${this.name}": the pinned domain ${reason}. ` +
+				`The data's end is used instead.`
+		);
 	}
 
 	/**

@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Literal
+from datetime import date, datetime
+from typing import TYPE_CHECKING, Any, Literal, Union
 
 from ._convert import serialize_value, to_camel_case
 from .interactors import InteractorSpec
@@ -20,8 +21,12 @@ _PLOT_FIELDS = (
     "x_scale", "y_scale", "fx",
     "columns", "legend",
     "interactors", "use_selection", "zoom_limit", "pan_limit", "disable_zoom",
-    "entrance", "theme",
+    "x_domain", "y_domain", "entrance", "theme",
 )
+
+# One end of a continuous axis's fixed range: a number, or on a time axis a
+# date, datetime or ISO string; None leaves that end to the data.
+DomainEnd = Union[int, float, str, date, datetime, None]
 
 
 @dataclass
@@ -48,6 +53,8 @@ class Plot:
     zoom_limit: int | float | tuple[int | float, int | float] | None = None
     pan_limit: int | float | tuple[int | float, int | float] | None = None
     disable_zoom: str | bool | None = None  # 'x', 'y', 'xy', or True (both)
+    x_domain: tuple[DomainEnd, DomainEnd] | None = None
+    y_domain: tuple[DomainEnd, DomainEnd] | None = None
     entrance: Literal["auto", "fade", "none"] | None = None
     theme: Theme | None = None
 
@@ -116,6 +123,8 @@ class Plot:
                 self._expand_axis_pair(val, "xZoomLimit", "yZoomLimit", spec)
             elif key == "pan_limit":
                 self._expand_axis_pair(val, "xPanLimit", "yPanLimit", spec)
+            elif key in ("x_domain", "y_domain"):
+                spec[to_camel_case(key)] = _domain_to_spec(key, val)
             elif key == "disable_zoom":
                 if val is True or val == "xy":
                     spec["xDisableZoom"] = True
@@ -198,6 +207,8 @@ def plot(
     zoom_limit: int | float | tuple[int | float, int | float] | None = None,
     pan_limit: int | float | tuple[int | float, int | float] | None = None,
     disable_zoom: str | bool | None = None,
+    x_domain: tuple[DomainEnd, DomainEnd] | None = None,
+    y_domain: tuple[DomainEnd, DomainEnd] | None = None,
     entrance: Literal["auto", "fade", "none"] | None = None,
     theme: Theme | None = None,
 ) -> Plot:
@@ -244,6 +255,13 @@ def plot(
         disable_zoom: Disable user zoom/pan on axes — ``'x'``, ``'y'``,
             ``'xy'``, or ``True`` (both). Useful for auto-scaled axes
             driven by ``fit_domain``.
+        x_domain: A fixed range for a continuous x axis, ``(min, max)``:
+            ``(0, 100)``, or ``(0, None)`` from zero up to the data (a
+            ``None`` end follows it). Dates, datetimes or ISO strings on a
+            time axis. Zoom and pan stay on unless ``disable_zoom``, and a
+            double-click returns here. The axis is this chart's own unless
+            ``x_scale`` names a group. Not for band axes.
+        y_domain: As ``x_domain``, for the y axis.
         entrance: How the marks enter when their data first draws. ``"auto"``
             (default) grows bars, histograms and areas from 0 and fades the
             rest; ``"fade"`` fades everything; ``"none"`` shows them at once.
@@ -264,9 +282,25 @@ def plot(
         use_selection=use_selection,
         zoom_limit=zoom_limit, pan_limit=pan_limit,
         disable_zoom=disable_zoom,
+        x_domain=x_domain, y_domain=y_domain,
         entrance=entrance,
         theme=theme,
     )
+
+
+def _domain_to_spec(key: str, value: Any) -> list[Any]:
+    """An axis range as the spec takes it: two ends, dates as ISO strings, None kept."""
+    if not isinstance(value, (list, tuple)) or len(value) != 2:
+        raise TypeError(f"{key} must be a (min, max) pair, got {value!r}")
+
+    def end(v: Any) -> Any:
+        if v is None or isinstance(v, (str, int, float)) and not isinstance(v, bool):
+            return v
+        if isinstance(v, (datetime, date)):
+            return v.isoformat()
+        raise TypeError(f"{key} ends must be numbers, dates or ISO strings, got {v!r}")
+
+    return [end(value[0]), end(value[1])]
 
 
 def _check_theme(p: Plot) -> None:

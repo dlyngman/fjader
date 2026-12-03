@@ -9,6 +9,7 @@ import type { GPUCoordinator } from '$lib/gpu/GPUCoordinator.svelte';
 import { ParallelAxisReorder } from './ParallelAxisReorder.svelte';
 import type { ChartLayout } from '$lib/layout/ChartLayout.svelte';
 import type {
+	AxisDomain,
 	ScaleStateInstance,
 	ContinuousScaleState,
 	D3Scale,
@@ -71,6 +72,9 @@ interface ChartScalesConfig {
 	yPanLimit?: number;
 	xDisableZoom?: boolean;
 	yDisableZoom?: boolean;
+	/** Fixed ends of a continuous axis (LinearScaleState.setPinnedDomain); null ends follow the data. */
+	xDomain?: AxisDomain | null;
+	yDomain?: AxisDomain | null;
 	useXSelection?: boolean;
 	useYSelection?: boolean;
 	/** The chart's entrance gate: its scales snap, and show no ticks, until it opens. */
@@ -182,6 +186,8 @@ export class ChartScales {
 				this.config.yDisableZoom,
 				this.#appliedPanZoom.y
 			);
+			this.#applyPinned('x', this.#xScaleInstance, this.config.xDomain ?? null);
+			this.#applyPinned('y', this.#yScaleInstance, this.config.yDomain ?? null);
 		});
 
 		// Effect: Notify GPU coordinator of scale mapping changes
@@ -256,6 +262,32 @@ export class ChartScales {
 		if (disableZoom) inst.disableZoom = true;
 		else if (applied.disable) inst.disableZoom = false;
 		applied.disable = !!disableZoom;
+	}
+
+	/** The scale each axis's pinned domain was last set on, so unsetting clears only that. */
+	#pinnedOn: { x: LinearScaleState | null; y: LinearScaleState | null } = { x: null, y: null };
+	#warnedPinnedBand = { x: false, y: false };
+
+	/**
+	 * Pin an axis's domain ends (`xDomain`), or give them back to the data. On
+	 * the chart's own scale unless the axis is in a named group (#chartAxisScaleConfig),
+	 * so a label shared with another chart does not pin that chart's axis too.
+	 */
+	#applyPinned(axis: 'x' | 'y', inst: ScaleStateInstance | null, domain: AxisDomain | null): void {
+		const previous = this.#pinnedOn[axis];
+		if (domain && inst && !(inst instanceof LinearScaleState)) {
+			if (!this.#warnedPinnedBand[axis]) {
+				this.#warnedPinnedBand[axis] = true;
+				console.warn(
+					`<ChartContainer> ${axis}Domain is ignored on a ${inst.scaleType} axis: it fixes a ` +
+						`continuous range. A band axis takes its categories from a mark's domain prop.`
+				);
+			}
+		}
+		const scale = domain && inst instanceof LinearScaleState ? inst : null;
+		if (previous && previous !== scale) untrack(() => previous.setPinnedDomain(null));
+		if (scale) untrack(() => scale.setPinnedDomain(domain));
+		this.#pinnedOn[axis] = scale;
 	}
 
 	/**
@@ -388,9 +420,11 @@ export class ChartScales {
 	/**
 	 * This chart's config for an axis scale: what the axis is
 	 * (#buildAxisScaleConfig), and what makes it this chart's own where it
-	 * would otherwise be shared by label or column: following another chart's
-	 * selection, or fitting the data in view. The axis and its facet cells take
-	 * the same one: a different config is a different scale.
+	 * would otherwise be shared by label or column — following another chart's
+	 * selection, fitting the data in view, or a domain prop. A named group
+	 * (`xScale="name"`) is shared on purpose, so a pinned domain stays in it.
+	 * The axis and its facet cells take the same one: a different config is a
+	 * different scale.
 	 */
 	#chartAxisScaleConfig(
 		axis: 'x' | 'y',
@@ -402,8 +436,24 @@ export class ChartScales {
 			cfg.__selectionConsumer = this.chartId;
 		if (this.scaleRequirements[axis]?.some((r) => r.config?.__fitDomain))
 			cfg.__fitDomain = this.chartId;
+		// Passed at all, even as null, the axis is the chart's own from then on:
+		// clearing or setting the range later moves this scale (it springs)
+		// rather than swapping it for another, which would snap the axis and
+		// rebuild the chart's marks.
+		if ((x ? this.config.xDomain : this.config.yDomain) !== undefined)
+			this.#pinsOwnAxis[axis] = true;
+		if (
+			this.#pinsOwnAxis[axis] &&
+			!this.#groupName(axis, config) &&
+			config.type !== 'band' &&
+			config.type !== 'point'
+		)
+			cfg.__pinnedDomain = this.chartId;
 		return cfg;
 	}
+
+	/** Whether the chart has passed each axis's domain prop: sticky (#chartAxisScaleConfig). */
+	#pinsOwnAxis = { x: false, y: false };
 
 	/**
 	 * Which axis scale this chart uses: charts whose axes get the same key share

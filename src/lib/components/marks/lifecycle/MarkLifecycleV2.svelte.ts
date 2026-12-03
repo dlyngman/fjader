@@ -4012,6 +4012,12 @@ export class MarkLifecycleV2 {
 		/** A return-to-view fit (#snapFitVersion): lands without a spring. */
 		snap: boolean = false
 	): Promise<void> {
+		// An axis whose ends the chart fixes (xDomain): no fit would move it, so
+		// none is asked for. One end fixed, the other is still fitted.
+		const fittedState =
+			fittedAxis === 'x' ? this.#chartContext.xScaleState : this.#chartContext.yScaleState;
+		if (fittedState && 'fullyPinned' in fittedState && fittedState.fullyPinned) return;
+
 		if (!force && drivingDomain) {
 			const [lastLo, lastHi] = this.#fitDomainLastTarget;
 			const lastWidth = lastHi - lastLo;

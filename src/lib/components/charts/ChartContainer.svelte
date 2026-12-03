@@ -5,7 +5,7 @@
 	import { setContext, getContext, onDestroy, untrack } from 'svelte';
 	import type { Snippet } from 'svelte';
 	import { ChartLayout } from '$lib/layout/ChartLayout.svelte';
-	import type { Margin } from '$lib/types';
+	import type { AxisDomain, Margin } from '$lib/types';
 	import { ChartScales } from '$lib/scales/ChartScales.svelte';
 	import { MarkContributions } from './MarkContributions';
 	import { ChartConfig } from '$lib/config';
@@ -109,6 +109,21 @@
 		yPanLimit?: number;
 		xDisableZoom?: boolean;
 		yDisableZoom?: boolean;
+		/**
+		 * A fixed range for a continuous x axis, `[min, max]`: `[0, 100]`, or
+		 * `[0, null]` from zero up to the data (a null end follows it, rounded;
+		 * a given one is exact). Dates, ISO strings or epoch milliseconds on a
+		 * time axis. Zoom and pan stay on unless `xDisableZoom`, and a
+		 * double-click returns here. Changing it moves the axis; null, the axis
+		 * follows the data again. Passed at all, even as null, the axis is this
+		 * chart's own from then on (unless `xScale` names a group), so an axis
+		 * label shared with another chart does not pin that chart's too; never
+		 * passed, it shares by label as usual. Not for band axes, whose
+		 * categories a mark's `domain` gives.
+		 */
+		xDomain?: AxisDomain | null;
+		/** As `xDomain`, for the y axis. */
+		yDomain?: AxisDomain | null;
 		margin?: Partial<Margin>;
 		clipPadding?: number;
 		/**
@@ -161,6 +176,8 @@
 		yPanLimit = undefined,
 		xDisableZoom = undefined,
 		yDisableZoom = undefined,
+		xDomain = undefined,
+		yDomain = undefined,
 		margin: marginOverride = {},
 		clipPadding = 0,
 		useXSelection = false,
@@ -441,6 +458,12 @@
 			},
 			get yDisableZoom() {
 				return yDisableZoom;
+			},
+			get xDomain() {
+				return xDomain;
+			},
+			get yDomain() {
+				return yDomain;
 			},
 			// Fixed when the chart mounts: ChartScales sets up the selection link in
 			// its constructor, so a getter would subscribe this effect and a toggle
