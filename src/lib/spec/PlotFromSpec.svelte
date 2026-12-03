@@ -75,6 +75,8 @@
 		yPanLimit={spec.yPanLimit}
 		xDisableZoom={spec.xDisableZoom}
 		yDisableZoom={spec.yDisableZoom}
+		xDomain={spec.xDomain}
+		yDomain={spec.yDomain}
 		entrance={spec.entrance}
 	>
 		<!-- The chart's components as its children: each draws where it belongs,

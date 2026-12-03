@@ -5,6 +5,7 @@
 
 import type { FitDomainProp } from '$lib/components/marks/utils/fit-domain';
 import type {
+	AxisDomain,
 	ColorDomainValue,
 	ColorScheme,
 	CurveType,
@@ -99,6 +100,9 @@ export interface PlotSpec {
 	yPanLimit?: number;
 	xDisableZoom?: boolean;
 	yDisableZoom?: boolean;
+	/** A fixed range for a continuous axis, `[min, max]`, null ends following the data (ChartContainer.xDomain). */
+	xDomain?: AxisDomain | null;
+	yDomain?: AxisDomain | null;
 	legend?: LegendSpec | boolean;
 	/** How the marks enter when data first draws; see ChartContainer. Default 'auto'. */
 	entrance?: EntranceMode;

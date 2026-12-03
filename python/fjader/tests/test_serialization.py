@@ -102,6 +102,33 @@ class TestFullSpec:
         plot = fj.plot(fj.dot(table="t", x="a", y="b")).opts(frame=False).to_dict()["plot"]
         assert plot["frame"] is False
 
+    def test_axis_domains(self):
+        plot = fj.plot(
+            fj.dot(table="t", x="a", y="b"), x_domain=(0, 100), y_domain=(0, None)
+        ).to_dict()["plot"]
+        assert plot["xDomain"] == [0, 100]
+        assert plot["yDomain"] == [0, None]
+
+    def test_axis_domain_dates_as_iso_strings(self):
+        from datetime import date, datetime
+
+        plot = fj.plot(
+            fj.dot(table="t", x="a", y="b"),
+            x_domain=(date(2022, 1, 1), datetime(2025, 1, 1, 12, 30)),
+        ).to_dict()["plot"]
+        assert plot["xDomain"] == ["2022-01-01", "2025-01-01T12:30:00"]
+
+    def test_axis_domain_unset_and_opts(self):
+        base = fj.plot(fj.dot(table="t", x="a", y="b"))
+        assert "xDomain" not in base.to_dict()["plot"]
+        assert base.opts(y_domain=(1, 10)).to_dict()["plot"]["yDomain"] == [1, 10]
+
+    def test_axis_domain_rejects_bad_values(self):
+        with pytest.raises(TypeError):
+            fj.plot(fj.dot(table="t", x="a", y="b"), x_domain=(0,)).to_dict()
+        with pytest.raises(TypeError):
+            fj.plot(fj.dot(table="t", x="a", y="b"), x_domain=(0, [1])).to_dict()
+
 
 class TestJsonRoundTrip:
     def test_to_json(self):

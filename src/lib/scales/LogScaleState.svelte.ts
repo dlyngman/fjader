@@ -48,6 +48,14 @@ export class LogScaleState extends LinearScaleState {
 	// TEMPLATE METHOD OVERRIDES
 	// ===========================================================================
 
+	/** A pinned end must be positive: a log axis has no 0. */
+	protected override pinnedToScale(value: unknown): number | null {
+		const n = super.pinnedToScale(value);
+		if (n === null || n > 0) return n;
+		this.warnPinned(`has an end a log axis cannot show (${n}: it must be positive)`);
+		return null;
+	}
+
 	protected override toSpringSpace(value: number): number {
 		return Math.log(Math.max(value, LOG_MIN_CLAMP));
 	}
