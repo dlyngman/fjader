@@ -27,6 +27,19 @@
 	 *                 never used). They add wrapper objects for Blink's
 	 *                 collector and nothing else, so a trace with and without
 	 *                 them says whether that garbage is what its sweeps cost.
+	 *   ?present=0    an experiment: every chart renders into a texture of its
+	 *                 own instead of its canvas's current texture
+	 *                 (GPUCoordinator.offscreenFrames), so the charts show
+	 *                 nothing and no canvas texture is taken per frame. The
+	 *                 frame's other work stays: what those textures cost.
+	 *   ?churnKind=K  what ?churn=N makes per frame, one suspect at a time:
+	 *                 view     N texture views (the default)
+	 *                 pass     N empty render passes in one encoder, submitted
+	 *                 canvas   N small WebGPU canvases on the page, each taking
+	 *                          its current texture and a clear pass, as the
+	 *                          charts' canvases do
+	 *                 message  N round trips to an echo worker with a copied
+	 *                          4 KB buffer, as query traffic to DuckDB's worker
 	 *   ?scale=N      the flights table N times over (default 1: 200k rows)
 	 *   ?dots=0       without the three raw-row scatters (charts 26-28)
 	 *   ?cull=0       the scatters draw every row (no culling: GPUCoordinator.cullFrom
@@ -126,6 +139,11 @@
 	const MUTATIONS = params.get('mutations') === '1';
 	const GPU_TIME = params.get('gputime') !== '0';
 	const CHURN = Math.max(0, Number(params.get('churn')) || 0);
+	const CHURN_KINDS = ['view', 'pass', 'canvas', 'message'];
+	const CHURN_KIND = params.get('churnKind') ?? 'view';
+	const CHURN_ERROR = CHURN_KINDS.includes(CHURN_KIND)
+		? null
+		: `Unknown ?churnKind=${CHURN_KIND}: use ${CHURN_KINDS.join(', ')}.`;
 	const SCALE = Math.max(1, Number(params.get('scale')) || 1);
 	const CHART_COUNT = Math.min(30, Math.max(1, Number(params.get('charts')) || 30));
 	const STACK_JS = params.get('stack') === 'js';
@@ -142,13 +160,15 @@
 	const DOTS = params.get('dots') !== '0';
 	// ?cull=0: every row drawn, set before any mark sets up (the lifecycle reads it).
 	const CULL = params.get('cull') !== '0';
+	// ?present=0: charts render into kept textures, not their canvases' (shows nothing).
+	const PRESENT = params.get('present') !== '0';
 	// ?tooltip=copy: raw scatters look a hover up in a copy of their rows, as before
 	// they read their table: the hover phase compared in one build.
 	const TOOLTIP_COPY = params.get('tooltip') === 'copy';
 	tooltipLookup.copy = TOOLTIP_COPY;
 	const VARIANT = `${LABEL_MODE === 'none' ? 'nolabels' : LABEL_MODE === 'text' ? 'textmark' : 'attached'}-${AXES ? 'axes' : 'noaxes'}${
 		CHART_COUNT < 30 ? `-c${CHART_COUNT}` : ''
-	}${SCALE > 1 ? `-x${SCALE}` : ''}${DOTS ? '' : '-nodots'}${CULL ? '' : '-nocull'}${TOOLTIP_COPY ? '-ttcopy' : ''}${MUTATIONS ? '-mut' : ''}${GPU_TIME ? '' : '-nogputime'}${CHURN ? `-churn${CHURN}` : ''}${STACK_JS ? '-stackjs' : ''}${FIT_BARS === undefined ? '' : `-fit${FIT_BARS}`}`;
+	}${SCALE > 1 ? `-x${SCALE}` : ''}${DOTS ? '' : '-nodots'}${CULL ? '' : '-nocull'}${PRESENT ? '' : '-nopresent'}${TOOLTIP_COPY ? '-ttcopy' : ''}${MUTATIONS ? '-mut' : ''}${GPU_TIME ? '' : '-nogputime'}${CHURN ? `-churn${CHURN}${CHURN_KIND === 'view' ? '' : CHURN_KIND}` : ''}${STACK_JS ? '-stackjs' : ''}${FIT_BARS === undefined ? '' : `-fit${FIT_BARS}`}`;
 
 	/** Runs of the JS stack transform so far (?stack=js), over every chart using it. */
 	let jsApplies = 0;
@@ -175,6 +195,7 @@
 
 	const { queryEngine, gpuCoordinator } = initFjader();
 	if (!CULL) gpuCoordinator.cullFrom = Infinity;
+	gpuCoordinator.offscreenFrames = !PRESENT;
 	const log = attachQueryLog(queryEngine);
 
 	// Activations (preagg builds a hover starts), so a phase can wait for the
@@ -195,7 +216,7 @@
 	const HOVER_HOLD_MS = 250;
 
 	let isLoaded = $state(false);
-	let loadError = $state(LABEL_MODE_ERROR);
+	let loadError = $state(LABEL_MODE_ERROR ?? CHURN_ERROR);
 	let running = $state(false);
 	let done = $state(false);
 	let summary = $state(null);
@@ -203,6 +224,8 @@
 	let order = $state('desc');
 
 	let dashEl = $state();
+	/** ?churnKind=canvas: the extra canvases, configured when the session starts. */
+	const churnCanvases = [];
 	/** @type {FrameProbe | null} */
 	let probe = null;
 	/** Whether the probe exists: `probe` itself is not reactive, this is. */
@@ -502,18 +525,52 @@
 			}
 		};
 		const has = (id) => charts.some((c) => c.id === id);
-		// ?churn=N: wrapper garbage, on every frame of the session.
+		// ?churn=N&churnKind=K: one kind of garbage, on every frame of the session.
 		let churning = CHURN > 0;
+		const device = gpuCoordinator.device;
 		const churnTexture = churning
-			? gpuCoordinator.device.createTexture({
+			? device.createTexture({
 					size: [4, 4],
 					format: 'rgba8unorm',
-					usage: GPUTextureUsage.TEXTURE_BINDING
+					usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.RENDER_ATTACHMENT
 				})
 			: null;
+		const churnContexts =
+			churning && CHURN_KIND === 'canvas'
+				? churnCanvases.map((canvas) => {
+						const context = canvas.getContext('webgpu');
+						context.configure({ device, format: navigator.gpu.getPreferredCanvasFormat() });
+						return context;
+					})
+				: [];
+		const churnWorker =
+			churning && CHURN_KIND === 'message'
+				? new Worker(
+						URL.createObjectURL(
+							new Blob(['onmessage = (e) => postMessage(e.data);'], { type: 'text/javascript' })
+						)
+					)
+				: null;
+		const churnPayload = new Uint8Array(4096);
+		if (churnWorker) churnWorker.onmessage = () => {};
+		const clearPass = (view) => ({
+			colorAttachments: [{ view, loadOp: 'clear', storeOp: 'store', clearValue: [0, 0, 0, 0] }]
+		});
 		const churn = () => {
 			if (!churning) return;
-			for (let i = 0; i < CHURN; i++) churnTexture.createView();
+			if (CHURN_KIND === 'view') {
+				for (let i = 0; i < CHURN; i++) churnTexture.createView();
+			} else if (CHURN_KIND === 'pass' || CHURN_KIND === 'canvas') {
+				const encoder = device.createCommandEncoder();
+				for (let i = 0; i < CHURN; i++) {
+					const texture =
+						CHURN_KIND === 'canvas' ? churnContexts[i].getCurrentTexture() : churnTexture;
+					encoder.beginRenderPass(clearPass(texture.createView())).end();
+				}
+				device.queue.submit([encoder.finish()]);
+			} else {
+				for (let i = 0; i < CHURN; i++) churnWorker.postMessage(churnPayload);
+			}
 			requestAnimationFrame(churn);
 		};
 		try {
@@ -627,6 +684,8 @@
 			probe.stop();
 			churning = false;
 			churnTexture?.destroy();
+			churnWorker?.terminate();
+			for (const context of churnContexts) context.unconfigure();
 			Element.prototype.setPointerCapture = capture;
 			Element.prototype.releasePointerCapture = release;
 			summary = probe.summarize('idle');
@@ -745,6 +804,14 @@
 			{#if !probeReady}<span class="warn">waiting for the GPU…</span>{/if}
 			{#if running}<span class="warn">don't move the mouse</span>{/if}
 		</header>
+
+		{#if CHURN > 0 && CHURN_KIND === 'canvas'}
+			<div class="churn-canvases" aria-hidden="true">
+				{#each { length: CHURN }, i (i)}
+					<canvas width="8" height="8" bind:this={churnCanvases[i]}></canvas>
+				{/each}
+			</div>
+		{/if}
 
 		{#if summary}
 			<table class="summary">
@@ -963,6 +1030,18 @@
 {/if}
 
 <style>
+	/* Composited like the charts' canvases, but out of the way. */
+	.churn-canvases {
+		position: fixed;
+		right: 0;
+		bottom: 0;
+		display: flex;
+		flex-wrap: wrap;
+		width: 80px;
+		opacity: 0.01;
+		pointer-events: none;
+	}
+
 	.page {
 		height: 100vh;
 		display: flex;

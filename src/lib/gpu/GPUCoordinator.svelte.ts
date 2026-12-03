@@ -116,6 +116,11 @@ interface ChartConfig {
 	 * before it is laid over what the canvas holds. Made when first needed.
 	 */
 	scratch: { texture: GPUTexture; view: GPUTextureView; bindGroup: GPUBindGroup } | null;
+	/**
+	 * The canvas texture this chart last rendered into, destroyed once the
+	 * canvas hands out a different one (#acquireCanvasTexture).
+	 */
+	lastCanvasTexture: GPUTexture | null;
 	/** The chart's pass descriptors, by what they draw to; built once, their views set each frame. */
 	passToCanvasClear: GPURenderPassDescriptor | null;
 	passResolveToCanvas: GPURenderPassDescriptor | null;
@@ -1583,7 +1588,10 @@ export class GPUCoordinator {
 		const numCharts = chartsNeedingRender.length;
 		const views = this.#acquiredViews;
 		for (let i = 0; i < numCharts; i++) {
-			views[i] = chartsNeedingRender[i].context.getCurrentTexture().createView();
+			const chart = chartsNeedingRender[i];
+			views[i] = (
+				this.offscreenFrames ? this.#offscreenTexture(chart) : this.#acquireCanvasTexture(chart)
+			).createView();
 		}
 		// Drop any tail left by a frame that rendered more charts than this one,
 		// so a grid shrinking from forty cells to two stops holding thirty-eight
@@ -2389,6 +2397,7 @@ export class GPUCoordinator {
 			runEnds: [],
 			runSamples: [],
 			scratch: null,
+			lastCanvasTexture: null,
 			passToCanvasClear: null,
 			passResolveToCanvas: null,
 			passToCanvasLoad: null,
@@ -2505,6 +2514,8 @@ export class GPUCoordinator {
 				chartConfig.scratch.texture.destroy();
 				chartConfig.scratch = null;
 			}
+			// Dropped, not destroyed: this may run before the frame that took it is presented.
+			chartConfig.lastCanvasTexture = null;
 
 			this.#registeredCharts.delete(chartId);
 			this.#hoveredCharts.delete(chartId);
@@ -3546,6 +3557,59 @@ fn fragmentMain(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32
 	 * cull every scatter.
 	 */
 	cullFrom = 50_000;
+	/**
+	 * A measurement switch, not a mode: every chart renders into a texture of
+	 * its own, kept between frames, in place of its canvas's current texture,
+	 * so nothing is shown. Everything else a frame does stays, a view per chart
+	 * per frame included. A test page sets it to measure what taking a canvas
+	 * texture every frame costs (Blink's collector finalizes each one).
+	 */
+	offscreenFrames = false;
+	#offscreenTextures = new WeakMap<ChartConfig, GPUTexture>();
+
+	/**
+	 * The chart's canvas texture for this frame, destroying the one it rendered
+	 * into last.
+	 *
+	 * Chrome counts each canvas texture's pixels against the garbage collector
+	 * and frees what it holds only when Blink finalizes its wrapper, on the main
+	 * thread: with every chart redrawing at 120 Hz, major GCs follow one another
+	 * and their sweeps run 20 to 160 ms (dropped frames). Presenting a frame
+	 * already destroys its texture by spec (WebGPU §21.2, "expire the current
+	 * texture", without touching the drawing buffer that is shown), but Chrome's
+	 * expiry leaves the expensive part to the finalizer; a script's destroy()
+	 * does it at once. Measured on a standalone page with 26 canvases: sweep time
+	 * 358 to 43 ms, longest slice 84 to 6.8 ms, no dropped frames.
+	 *
+	 * Destroyed only when the canvas hands out a DIFFERENT texture: the canvas
+	 * returns the same object until it expires, so a different one proves the
+	 * last has been presented. Work already submitted with it is safe: destroy()
+	 * frees memory only after that work completes (§6.1.4).
+	 */
+	#acquireCanvasTexture(chart: ChartConfig): GPUTexture {
+		const texture = chart.context.getCurrentTexture();
+		const last = chart.lastCanvasTexture;
+		if (last !== null && last !== texture) last.destroy();
+		chart.lastCanvasTexture = texture;
+		return texture;
+	}
+
+	/** The chart's kept texture at its canvas's size (offscreenFrames). */
+	#offscreenTexture(chart: ChartConfig): GPUTexture {
+		const { width, height } = chart.canvas;
+		let texture = this.#offscreenTextures.get(chart);
+		if (!texture || texture.width !== width || texture.height !== height) {
+			texture?.destroy();
+			texture = this.#device!.createTexture({
+				label: `offscreen-${chart.chartId}`,
+				size: [Math.max(1, width), Math.max(1, height)],
+				format: this.#presentationFormat!,
+				usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC
+			});
+			this.#offscreenTextures.set(chart, texture);
+		}
+		return texture;
+	}
 	/**
 	 * Rows a cell keeps and the cell's side in CSS pixels, in place of what
 	 * each scatter's look says (dots-cull.ts: cullK, cullCell): for measuring
