@@ -24,6 +24,15 @@ export const DEFAULT_ZOOM_LIMIT = 100;
 const TWEEN_PRECISION = 1e-4;
 
 /**
+ * When the domain spring is at rest, as fractions of the target's span in
+ * spring space: each end within span × REST_POSITION of its target (a
+ * hundredth of a pixel on a 1000 px axis), moving slower than
+ * span × REST_VELOCITY per second. The end is then snapped onto the target.
+ */
+const REST_POSITION = 1e-5;
+const REST_VELOCITY = 1e-4;
+
+/**
  * The floor of a tween's `a` (target width over drawn width): the drawn
  * domain at most 1e4 times the target's width, which is far past anything a
  * rebin produces, and keeps the width finite and positive.
@@ -664,18 +673,41 @@ export class LinearScaleState {
 	}
 
 	/**
-	 * Check if spring is at rest.
-	 * Used by AnimationLoop to determine when to stop.
+	 * Whether the loop can stop driving this scale.
+	 *
+	 * Measured against the target's span in spring space, not in fixed data
+	 * units: a fixed 1e-6 kept a [0, 4000] axis animating for about 500 frames
+	 * after every change, and a [0, 1e9] one could not settle at all within
+	 * double precision. Within span × 1e-5 of the target (a hundredth of a pixel
+	 * on a 1000 px axis), moving slower than span × 1e-4 per second.
 	 */
 	isAtRest(): boolean {
-		return !this.#tween && !this.#crossfading && this.#springPair.isAtRest();
+		if (this.#tween || this.#crossfading) return false;
+		const pair = this.#springPair;
+		const span = Math.abs(pair.targetB - pair.targetA) || 1;
+		return pair.isAtRest(span * REST_POSITION, span * REST_VELOCITY);
 	}
 
 	/**
-	 * Called by GPUCoordinator when this scale stops animating.
+	 * Called by GPUCoordinator when this scale stops animating, before it draws
+	 * the frame. Lands exactly on the target: a spring only approaches it, and a
+	 * domain that rests a hair below a round end loses that end's tick
+	 * (d3 leaves out 4000 from [0, 3999.99999995]).
 	 */
 	_markAtRest(): void {
 		this.#isAnimating = false;
+		const pair = this.#springPair;
+		// Velocity too: a spring that reached the target with some left would
+		// have had this frame's render state extrapolated past it.
+		if (
+			pair.currentA !== pair.targetA ||
+			pair.currentB !== pair.targetB ||
+			pair.a.velocity !== 0 ||
+			pair.b.velocity !== 0
+		) {
+			pair.set(pair.targetA, pair.targetB);
+			this.updateRenderState(0);
+		}
 	}
 
 	// ===========================================================================

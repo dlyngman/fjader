@@ -104,9 +104,12 @@ export class Spring {
 		this.velocity = 0;
 	}
 
-	isAtRest(precision?: number): boolean {
+	/** Within `precision` of the target, and slower than `velocityPrecision` (default: the same). */
+	isAtRest(precision?: number, velocityPrecision?: number): boolean {
 		const p = precision ?? this.#precision;
-		return Math.abs(this.current - this.target) < p && Math.abs(this.velocity) < p;
+		return (
+			Math.abs(this.current - this.target) < p && Math.abs(this.velocity) < (velocityPrecision ?? p)
+		);
 	}
 
 	get omega(): number {
@@ -171,8 +174,11 @@ export class SpringPair {
 		this.#springB.set(b);
 	}
 
-	isAtRest(precision?: number): boolean {
-		return this.#springA.isAtRest(precision) && this.#springB.isAtRest(precision);
+	isAtRest(precision?: number, velocityPrecision?: number): boolean {
+		return (
+			this.#springA.isAtRest(precision, velocityPrecision) &&
+			this.#springB.isAtRest(precision, velocityPrecision)
+		);
 	}
 
 	get a(): Spring {
