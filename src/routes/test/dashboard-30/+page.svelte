@@ -47,6 +47,11 @@
 	 *   ?tooltip=copy the raw scatters look a hover up in a copy of their rows
 	 *                 (`_tt_<markId>`), as before they read their table: the hover
 	 *                 phase's lookups compared in one build
+	 *   ?reruns=1     counts reads of a scale's per-frame state by Svelte
+	 *                 effects and deriveds (lib/scales/debug/scale-reads), by
+	 *                 kind, cumulative at each event: a phase's re-runs are the
+	 *                 difference to the next phase's start. A count: one run
+	 *                 per build.
 	 *   ?stack=js     the stacked histogram and area charts (20 and 25) stack
 	 *                 in JS, not SQL, and every run of that transform is counted:
 	 *                 each event in the log carries the count so far (`jsApplies`),
@@ -114,6 +119,7 @@
 	import { bin } from '$lib/sql/bin';
 	import { attachQueryLog } from '$lib/query-engine/debug/query-log';
 	import { FrameProbe, CREATED } from './frame-probe';
+	import { enableScaleReads, scaleReads } from '$lib/scales/debug/scale-reads.svelte';
 	import { tooltipLookup } from '$lib/components/marks/lifecycle/tooltip-source';
 
 	const params = page.url.searchParams;
@@ -147,6 +153,9 @@
 	const SCALE = Math.max(1, Number(params.get('scale')) || 1);
 	const CHART_COUNT = Math.min(30, Math.max(1, Number(params.get('charts')) || 30));
 	const STACK_JS = params.get('stack') === 'js';
+	const RERUNS = params.get('reruns') === '1';
+	// Before any chart mounts: its first reads count too.
+	if (RERUNS) enableScaleReads();
 	// ?fitBars=false|settle|live: the bar charts' fitDomain, to feel each mode.
 	const FIT_BARS_PARAM = params.get('fitBars');
 	const FIT_BARS =
@@ -168,7 +177,7 @@
 	tooltipLookup.copy = TOOLTIP_COPY;
 	const VARIANT = `${LABEL_MODE === 'none' ? 'nolabels' : LABEL_MODE === 'text' ? 'textmark' : 'attached'}-${AXES ? 'axes' : 'noaxes'}${
 		CHART_COUNT < 30 ? `-c${CHART_COUNT}` : ''
-	}${SCALE > 1 ? `-x${SCALE}` : ''}${DOTS ? '' : '-nodots'}${CULL ? '' : '-nocull'}${PRESENT ? '' : '-nopresent'}${TOOLTIP_COPY ? '-ttcopy' : ''}${MUTATIONS ? '-mut' : ''}${GPU_TIME ? '' : '-nogputime'}${CHURN ? `-churn${CHURN}${CHURN_KIND === 'view' ? '' : CHURN_KIND}` : ''}${STACK_JS ? '-stackjs' : ''}${FIT_BARS === undefined ? '' : `-fit${FIT_BARS}`}`;
+	}${SCALE > 1 ? `-x${SCALE}` : ''}${DOTS ? '' : '-nodots'}${CULL ? '' : '-nocull'}${PRESENT ? '' : '-nopresent'}${TOOLTIP_COPY ? '-ttcopy' : ''}${MUTATIONS ? '-mut' : ''}${GPU_TIME ? '' : '-nogputime'}${CHURN ? `-churn${CHURN}${CHURN_KIND === 'view' ? '' : CHURN_KIND}` : ''}${STACK_JS ? '-stackjs' : ''}${RERUNS ? '-reruns' : ''}${FIT_BARS === undefined ? '' : `-fit${FIT_BARS}`}`;
 
 	/** Runs of the JS stack transform so far (?stack=js), over every chart using it. */
 	let jsApplies = 0;
@@ -393,6 +402,7 @@
 			label,
 			t: performance.now(),
 			...(STACK_JS ? { jsApplies } : {}),
+			...(RERUNS ? { reruns: scaleReads() } : {}),
 			...extra
 		});
 		// Mirrored as User Timing, so a Chrome performance trace shows it (docs/measuring.md).

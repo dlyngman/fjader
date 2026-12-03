@@ -9,6 +9,7 @@ import { extent as d3Extent } from 'd3-array';
 import { DT, Spring, SpringPair, SPRING_PRESETS } from '$lib/animation';
 import { ContinuousDomain, applyPins } from './ContinuousDomain';
 import type { GPUCoordinator } from '$lib/gpu/GPUCoordinator.svelte';
+import { countScaleRead, READ_LINEAR } from './debug/scale-reads.svelte';
 
 /** How far past the data a user may pan, in data widths (`xPanLimit` unset). */
 export const DEFAULT_PAN_LIMIT = 10;
@@ -275,8 +276,15 @@ export class LinearScaleState {
 	ready: boolean = $state(false);
 	currentDataPoint: number | null = $state(null);
 
-	// Reactivity trigger - bump when render state changes
-	_version: number = $state(0);
+	/** Reactivity trigger, bumped when render state changes (every animated frame). Read through the accessor, which the measuring counter sees (debug/scale-reads). */
+	#version = $state(0);
+	get _version(): number {
+		countScaleRead(READ_LINEAR);
+		return this.#version;
+	}
+	set _version(value: number) {
+		this.#version = value;
+	}
 	_targetVersion: number = $state(0); // Increments only when target changes, not every frame
 
 	// --- Identity ---

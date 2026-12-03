@@ -7,6 +7,7 @@ import type { DimValue, FieldIdentity, SyntheticId } from '$lib/query-engine/cat
 import type { ClockLoop } from '$lib/animation';
 import { SlotTransition, type BandSlots } from './SlotTransition';
 import { DomainResolver } from './DomainResolver';
+import { countScaleRead, READ_BAND, READ_BAND_SLOT_FRAME } from './debug/scale-reads.svelte';
 
 /**
  * Driver constants, taken from ParallelAxisReorder, which is the same
@@ -91,7 +92,15 @@ export class BandScaleState {
 	name: string = $state('');
 	type: string = 'band';
 	ready: boolean = $state(false);
-	_version: number = $state(0);
+	/** Reactivity trigger, bumped when the domain or layout changes. Read through the accessor, which the measuring counter sees (debug/scale-reads). */
+	#version = $state(0);
+	get _version(): number {
+		countScaleRead(READ_BAND);
+		return this.#version;
+	}
+	set _version(value: number) {
+		this.#version = value;
+	}
 
 	// =========================================================================
 	// SELECTION STATE
@@ -751,6 +760,7 @@ export class BandScaleState {
 		// change WITH the bars rather than on the frame the data landed. The
 		// coordinator writes this to the GPU every frame, and the CPU layout
 		// below reads it, so the two agree. At rest it is the domain's length.
+		countScaleRead(READ_BAND_SLOT_FRAME);
 		void this.#slotFrame;
 		const categoryCount = this.#slots.isAnimating
 			? this.#slots.animatedCount
@@ -899,6 +909,7 @@ export class BandScaleState {
 
 	/** Where a tick's category is now — its fractional slot. Per frame, O(1). */
 	tickSlot(key: number): number {
+		countScaleRead(READ_BAND_SLOT_FRAME);
 		void this.#slotFrame;
 		return this.#slots.slotOf(key);
 	}
@@ -918,6 +929,7 @@ export class BandScaleState {
 	 * marks the axis labels, so the axis multiplies it in (BandAxisTicks).
 	 */
 	tickOpacity(key: number): number {
+		countScaleRead(READ_BAND_SLOT_FRAME);
 		void this.#slotFrame;
 		const slot = this.#slots.slotOf(key);
 		const n = this.getConfig().categoryCount;

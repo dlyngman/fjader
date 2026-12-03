@@ -17,6 +17,11 @@ variant: one row per phase, one column per kind, each cell the median frame's co
 phase's total (medians over the variant's runs). What a phase makes on every frame is what
 Blink's garbage collector later sweeps.
 
+With --reruns (runs with ?reruns=1), also how often Svelte effects and deriveds re-read a scale's
+per-frame state (lib/scales/debug/scale-reads), a table per variant: one row per phase, one
+column per kind, each cell the reads per frame and the phase's total (medians over the runs). A
+phase runs from its event to the next phase's.
+
 See docs/measuring.md.
 """
 
@@ -67,6 +72,19 @@ def phase_rows(log: dict) -> dict[str, dict[str, float | None]]:
     return rows
 
 
+def phase_reruns(log: dict) -> dict[str, dict[str, float]]:
+    """Per phase: the scale reads from its event to the next phase's (or the end), by kind."""
+    marks = [e for e in log.get('events') or [] if e.get('kind') in ('phase', 'end') and 'reruns' in e]
+    out: dict[str, dict[str, float]] = {}
+    for here, there in zip(marks, marks[1:]):
+        if here['kind'] != 'phase':
+            continue
+        out[here['label']] = {
+            kind: there['reruns'].get(kind, 0) - count for kind, count in here['reruns'].items()
+        }
+    return out
+
+
 def fmt(values: list[float]) -> str:
     if not values:
         return '–'
@@ -91,6 +109,11 @@ def main() -> int:
     parser.add_argument(
         '--created', action='store_true', help='also WebGPU objects made per frame, by kind'
     )
+    parser.add_argument(
+        '--reruns',
+        action='store_true',
+        help='also Svelte re-reads of scale state per frame, by kind (runs with ?reruns=1)',
+    )
     args = parser.parse_args()
     metrics = [m.strip() for m in args.metrics.split(',') if m.strip()]
     unknown = [m for m in metrics if m not in METRICS]
@@ -98,6 +121,7 @@ def main() -> int:
         parser.error(f'unknown metric(s): {", ".join(unknown)}')
 
     groups: dict[str, list[dict[str, dict]]] = {}
+    reruns: dict[str, list[dict[str, dict[str, float]]]] = {}
     phases: list[str] = []
     meta: dict[str, set[str]] = {}
     for arg in args.runs:
@@ -108,6 +132,7 @@ def main() -> int:
         label = label or log.get('variant') or Path(path).stem
         rows = phase_rows(log)
         groups.setdefault(label, []).append(rows)
+        reruns.setdefault(label, []).append(phase_reruns(log))
         for name in rows:
             if name not in phases:
                 phases.append(name)
@@ -168,6 +193,28 @@ def main() -> int:
                     total = statistics.median(m['total'] for m in made)
                     cells.append(f'{p50:g} ({total:g})')
                 print(f'| {name} | ' + ' | '.join(cells) + ' |')
+    if args.reruns:
+        for label in labels:
+            runs = [r for r in reruns[label] if r]
+            if not runs:
+                print(f'\n{label}: no `reruns` in these logs (run with ?reruns=1).')
+                continue
+            kinds = [k for k in next(iter(runs[0].values()))]
+            print(f'\n### Svelte re-reads of scale state, {label}: per frame (phase total)\n')
+            print('| phase | frames | ' + ' | '.join(kinds + ['all']) + ' |')
+            print('|---|---|' + '---|' * (len(kinds) + 1))
+            for name in phases:
+                frames = [rows[name]['frames'] for rows in groups[label] if name in rows]
+                per_run = [run[name] for run in runs if name in run]
+                if not per_run or not frames:
+                    continue
+                n = statistics.median(frames)
+                cells = []
+                for kind in kinds + ['all']:
+                    totals = [sum(r.values()) if kind == 'all' else r.get(kind, 0) for r in per_run]
+                    total = statistics.median(totals)
+                    cells.append(f'{total / n:.1f} ({total:g})' if n else f'– ({total:g})')
+                print(f'| {name} | {n:g} | ' + ' | '.join(cells) + ' |')
     return 0
 
 

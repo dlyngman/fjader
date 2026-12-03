@@ -34,6 +34,7 @@ import {
 	NULL_COLOR_RANK
 } from '$lib/gpu/ColorScaleShaderLib';
 import type { SlotSource } from '$lib/gpu/identity-slot-packing';
+import { countScaleRead, READ_COLOR } from './debug/scale-reads.svelte';
 
 interface ColorScaleConfig {
 	field: string;
@@ -99,7 +100,15 @@ export class ColorScaleState {
 
 	// Bumped on any visual-config change (transform type, constant, exponent, scheme).
 	// Legend components read this to know when to re-render the gradient.
-	_version: number = $state(0);
+	/** Bumped on any visual-config change. Read through the accessor, which the measuring counter sees (debug/scale-reads). */
+	#version = $state(0);
+	get _version(): number {
+		countScaleRead(READ_COLOR);
+		return this.#version;
+	}
+	set _version(value: number) {
+		this.#version = value;
+	}
 
 	// D3 scale instance (for legends and CPU lookups)
 	#d3Scale: D3ColorScale | null = null;
