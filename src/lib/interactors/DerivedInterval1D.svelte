@@ -51,7 +51,9 @@
 	const columnRef = $derived.by(() =>
 		buildColumnRef(
 			resolvedField,
-			scaleState && 't0' in scaleState ? (scaleState as { t0?: Date | null }) : null
+			scaleState && 'originSeconds' in scaleState
+				? (scaleState as { originSeconds?: number | null })
+				: null
 		)
 	);
 

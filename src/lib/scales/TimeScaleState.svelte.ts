@@ -13,7 +13,7 @@ import { formatDate } from './format-date';
  *
  * Data flow:
  * 1. Receives raw datetime extents from sidecar queries
- * 2. Computes shared origin t0 = global min datetime
+ * 2. Computes shared origin t0 = global min datetime, floored to a whole second
  * 3. Each mark selects its own columns as offsets: CAST((EPOCH(col) - EPOCH(t0)) AS REAL)
  * 4. All GPU/scale math operates on float offsets (identical to linear)
  * 5. Ticks and labels rehydrate offsets back to datetimes for display
@@ -57,9 +57,22 @@ export class TimeScaleState extends LinearScaleState {
 	// TIME ORIGIN
 	// ===========================================================================
 
-	/** The origin datetime. All offsets are relative to this. */
+	/**
+	 * The origin datetime: a whole second, the earliest registered one's
+	 * floor. All offsets are relative to this.
+	 */
 	get t0(): Date | null {
 		return this.#t0;
+	}
+
+	/**
+	 * The origin in epoch seconds, a whole number: what SQL subtracts from a
+	 * column (`epoch(col) - originSeconds`) and what JS counts offsets from,
+	 * so a row's offset names the same instant on both sides. Null before an
+	 * origin.
+	 */
+	get originSeconds(): number | null {
+		return this.#t0 ? this.#t0.getTime() / 1000 : null;
 	}
 
 	/** Seconds per offset unit. */
@@ -292,7 +305,10 @@ export class TimeScaleState extends LinearScaleState {
 			minMs = Math.min(minMs, minDate.getTime());
 		}
 
-		const newT0 = new Date(minMs);
+		// A whole second: SQL subtracts the origin in whole seconds, and an
+		// origin with a fraction put every JS offset (ticks, tooltips, pins,
+		// brush dates) that fraction away from the rows SQL computed.
+		const newT0 = new Date(Math.floor(minMs / 1000) * 1000);
 
 		if (this.#t0 && this.#t0.getTime() === newT0.getTime()) return;
 

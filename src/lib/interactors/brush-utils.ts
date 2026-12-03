@@ -103,14 +103,14 @@ export function scaleBrushExtent2D(
 
 export function buildColumnRef(
 	field: string | ExprNode | null,
-	scaleState: { t0?: Date | null } | null
+	scaleState: { originSeconds?: number | null } | null
 ): ExprNode | null {
 	if (!field) return null;
-	const isTimeScale = scaleState?.t0 != null;
-	if (isTimeScale) {
-		const t0Epoch = Math.floor(scaleState!.t0!.getTime() / 1000);
+	// A time scale with an origin: the column as offsets from it, as the marks draw it.
+	const origin = scaleState?.originSeconds;
+	if (origin != null) {
 		const expr = typeof field === 'string' ? column(field) : field;
-		return sql`CAST((epoch(${expr}) - ${t0Epoch}) AS REAL)`;
+		return sql`CAST((epoch(${expr}) - ${origin}) AS REAL)`;
 	}
 	return typeof field === 'string' ? column(field) : field;
 }
