@@ -697,7 +697,14 @@ export class LinearScaleState {
 	_markAtRest(): void {
 		this.#isAnimating = false;
 		const pair = this.#springPair;
-		if (pair.currentA !== pair.targetA || pair.currentB !== pair.targetB) {
+		// Velocity too: a spring that reached the target with some left would
+		// have had this frame's render state extrapolated past it.
+		if (
+			pair.currentA !== pair.targetA ||
+			pair.currentB !== pair.targetB ||
+			pair.a.velocity !== 0 ||
+			pair.b.velocity !== 0
+		) {
 			pair.set(pair.targetA, pair.targetB);
 			this.updateRenderState(0);
 		}
