@@ -147,7 +147,12 @@
 			// A date or timestamp column, read as epoch milliseconds.
 			if (dateFields.includes(key)) return formatDate(new Date(value));
 			const channel = getChannel(key);
-			const fmt = channel === 'x' ? xFormat : channel === 'y' ? yFormat : null;
+			// Not with the axis's format where the axis is in other units than the
+			// value: an expanded stack's axis is shares, its value a count. Its
+			// bounds (y0, y1) are shares, and keep the axis's format.
+			const offScale =
+				channel && !/^[xy][01]$/.test(key) && tm?.currentOffScaleAxes?.[channel as 'x' | 'y'];
+			const fmt = offScale ? null : channel === 'x' ? xFormat : channel === 'y' ? yFormat : null;
 			if (fmt) return fmt(value);
 			return commaFormat(value);
 		}

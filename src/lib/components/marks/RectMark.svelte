@@ -338,6 +338,7 @@
 					chartContext,
 					columns: { xLow: 'x1', xHigh: 'x2', yLow: 'y1', yHigh: 'y2' },
 					channelFields: setup!.channelFieldMap,
+					offScaleAxes: setup!.offScaleAxes,
 					colorColumn: 'fill',
 					bandAxes: { x: true, y: true },
 					markColor,

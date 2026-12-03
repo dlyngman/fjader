@@ -314,6 +314,7 @@
 					markType: 'text',
 					chartContext,
 					channelFields: setup!.channelFieldMap,
+					offScaleAxes: setup!.offScaleAxes,
 					colorColumn: 'fill',
 					bandAxes: { x: true, y: true },
 					markColor,

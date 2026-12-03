@@ -3518,6 +3518,14 @@ export class MarkLifecycleV2 {
 		return buildChannelFieldMap(this.#config.select);
 	}
 
+	/** The axes this mark's values are not in the units of (TransformCompiler.rescalesAxis). */
+	get offScaleAxes(): { x: boolean; y: boolean } {
+		return {
+			x: this.#transformCompiler.rescalesAxis('x'),
+			y: this.#transformCompiler.rescalesAxis('y')
+		};
+	}
+
 	// --- Selection routing ---
 
 	/**

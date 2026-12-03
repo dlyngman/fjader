@@ -548,6 +548,7 @@
 					markType: 'line',
 					chartContext,
 					channelFields: setup!.channelFieldMap,
+					offScaleAxes: setup!.offScaleAxes,
 					colorColumn: 'stroke',
 					...(entry.z != null && { seriesColumn: 'z', markSeries }),
 					// A bin() shows as its range, not as one of its three values.

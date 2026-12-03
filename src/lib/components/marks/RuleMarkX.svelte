@@ -303,6 +303,7 @@
 					// (the default, both axes, asked its table for a y column).
 					proximityAxis: hasExtent ? 'xy' : 'x',
 					channelFields: setup!.channelFieldMap,
+					offScaleAxes: setup!.offScaleAxes,
 					colorColumn: 'stroke',
 					markColor,
 					displayFields: resolvedTip.displayFields,
