@@ -341,6 +341,7 @@
 						y: 'y'
 					},
 					channelFields: setup!.channelFieldMap,
+					offScaleAxes: setup!.offScaleAxes,
 					colorColumn: 'fill',
 					bandAxes: { y: true },
 					markColor,

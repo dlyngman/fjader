@@ -355,6 +355,7 @@
 					markType: 'areax',
 					chartContext,
 					channelFields: setup!.channelFieldMap,
+					offScaleAxes: setup!.offScaleAxes,
 					colorColumn: 'fill',
 					...(entry.z != null && { seriesColumn: 'z', markSeries }),
 					// Stacked areas: containment-based proximity (x0 ≤ cursor ≤ x1)

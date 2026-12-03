@@ -218,6 +218,21 @@ export class TransformCompiler {
 		);
 	}
 
+	/**
+	 * Whether `axis` is in other units than the mark's value on it: a stack
+	 * on it with offset 'expand' draws shares (0 to 1) while the value stays
+	 * the measure (a count, a sum). A tooltip then writes the value as itself,
+	 * not with the axis's format.
+	 */
+	rescalesAxis(axis: 'x' | 'y'): boolean {
+		return this.transforms.some(
+			(t) =>
+				t.type === 'stack' &&
+				t.channels?.[0]?.[0] === axis &&
+				(t.spec as { offset?: string } | undefined)?.offset === 'expand'
+		);
+	}
+
 	describe(): string {
 		const parts: string[] = [];
 

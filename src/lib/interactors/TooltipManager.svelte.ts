@@ -57,6 +57,8 @@ interface TooltipMarkRegistration {
 	markType: string;
 	scaleTypes: { x: string; y: string };
 	channelFields?: Record<string, string>;
+	/** Axes the mark's values are not in the units of (a stack with offset 'expand'). */
+	offScaleAxes?: { x: boolean; y: boolean };
 	columns?: {
 		xLow?: string | number;
 		xHigh?: string | number;
@@ -152,6 +154,8 @@ export class TooltipManager {
 	currentMarkType: string | null = $state(null);
 	currentColorField: string | null = $state(null);
 	currentChannelFields: Record<string, string> | null = $state(null);
+	/** The hovered mark's off-scale axes: their values are written as numbers. */
+	currentOffScaleAxes: { x: boolean; y: boolean } | null = $state(null);
 	currentDisplayFields: string[] | null = $state(null);
 	currentDisplayLabels: Record<string, string> | null = $state(null);
 	/** The shown point's date and timestamp fields, by the names the point uses. */
@@ -406,6 +410,7 @@ export class TooltipManager {
 				this.currentMarkId = markId;
 				this.currentMarkType = config.markType;
 				this.currentChannelFields = config.channelFields ?? null;
+				this.currentOffScaleAxes = config.offScaleAxes ?? null;
 				this.currentDisplayFields = config.displayFields ?? null;
 				this.currentDisplayLabels = config.displayLabels ?? null;
 				// Named as #resolveLabels names the point's keys: a channel by its field.
@@ -982,6 +987,7 @@ export class TooltipManager {
 		this.currentMarkType = null;
 		this.currentColorField = null;
 		this.currentChannelFields = null;
+		this.currentOffScaleAxes = null;
 		this.currentDisplayFields = null;
 		this.currentDisplayLabels = null;
 		this.currentDateFields = NO_DATES;

@@ -21,6 +21,8 @@ interface TooltipConfigParams {
 	markType: string;
 	chartContext: ChartContext;
 	channelFields: Record<string, string | undefined>;
+	/** Axes the mark's values are not in the units of: written as numbers, not with the axis's format. */
+	offScaleAxes?: { x: boolean; y: boolean };
 	columns?: Record<string, unknown>;
 	bandAxes?: { x?: boolean; y?: boolean };
 	colorColumn?: string;
@@ -46,6 +48,7 @@ interface TooltipConfig {
 	scaleTypes: { x: string | undefined; y: string | undefined };
 	columns?: Record<string, unknown>;
 	channelFields: Record<string, string | undefined>;
+	offScaleAxes?: { x: boolean; y: boolean };
 	colorColumn?: string;
 	constantColor?: string;
 	/**
@@ -73,6 +76,7 @@ export function buildTooltipConfig({
 	markType,
 	chartContext,
 	channelFields,
+	offScaleAxes,
 	columns,
 	bandAxes,
 	colorColumn,
@@ -97,6 +101,7 @@ export function buildTooltipConfig({
 		},
 		...(columns && { columns }),
 		channelFields,
+		...(offScaleAxes && { offScaleAxes }),
 		...(colorColumn && channelFields[colorColumn] && { colorColumn }),
 		...(constantColor && { constantColor }),
 		bandDomains: {

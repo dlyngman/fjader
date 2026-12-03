@@ -1287,6 +1287,8 @@ export class MarkLifecycleV2 {
 	#fitDomainLastTarget: [number, number] = [0, 0];
 	#fitDomainQuerySequence = 0;
 	#fitDomainSuppressed = false;
+	/** The last query error reported (#handle.error): each message once. */
+	#reportedError: string | null = null;
 	/** The data version fitted as it landed (a rebin result): its debounced refit is skipped. */
 	#fittedVersion = 0;
 
@@ -2070,8 +2072,22 @@ export class MarkLifecycleV2 {
 		});
 
 		// A failed query has nothing to enter with; it must not hold the chart.
+		// And it is said: the mark draws nothing, and DuckDB's message names why
+		// (a column its table does not have, say). It used to be kept on the
+		// handle only, and the chart was just empty. Once per message, not per
+		// retry: a brush re-queries on every frame.
 		$effect(() => {
-			if (this.#handle?.error) untrack(() => this.#releaseEntrance());
+			const error = this.#handle?.error;
+			if (!error) return;
+			untrack(() => {
+				this.#releaseEntrance();
+				if (error.message === this.#reportedError) return;
+				this.#reportedError = error.message;
+				console.error(
+					`fjader: ${this.#markId} on table "${String(this.#config.table)}" draws nothing: ` +
+						`its query failed. ${error.message}`
+				);
+			});
 		});
 
 		// Tooltip: two effects, so a data update does not take the table away.
@@ -3500,6 +3516,14 @@ export class MarkLifecycleV2 {
 
 	get channelFieldMap(): Record<string, string> {
 		return buildChannelFieldMap(this.#config.select);
+	}
+
+	/** The axes this mark's values are not in the units of (TransformCompiler.rescalesAxis). */
+	get offScaleAxes(): { x: boolean; y: boolean } {
+		return {
+			x: this.#transformCompiler.rescalesAxis('x'),
+			y: this.#transformCompiler.rescalesAxis('y')
+		};
 	}
 
 	// --- Selection routing ---

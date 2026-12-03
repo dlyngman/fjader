@@ -1,5 +1,4 @@
 <script>
-	import { loadParquet } from '@uwdata/mosaic-sql';
 	import { initFjader } from '$lib';
 	import { onMount } from 'svelte';
 	import MainView from './MainView.svelte';
@@ -10,10 +9,19 @@
 
 	onMount(async () => {
 		try {
-			// Load flights dataset
-			await queryEngine.exec(
-				loadParquet('flights', `${window.location.origin}/data/flights-200k.parquet`).toString()
-			);
+			// The flights data with two categories it does not carry (it has
+			// delay, distance and time only): an origin airport for the bar's x
+			// axis and a carrier to colour by, each cycling with the row number on
+			// its own period, so the two do not line up.
+			const url = `${window.location.origin}/data/flights-200k.parquet`;
+			await queryEngine.exec(`
+				CREATE TABLE flights AS
+				SELECT
+					delay, distance, "time",
+					['ATL', 'ORD', 'DFW', 'DEN', 'LAX', 'JFK'][1 + (n % 6)::INT] AS origin,
+					['AA', 'DL', 'UA', 'WN', 'B6'][1 + (n % 5)::INT] AS carrier
+				FROM (SELECT *, row_number() OVER () AS n FROM read_parquet('${url}'))
+			`);
 
 			isLoaded = true;
 		} catch (error) {

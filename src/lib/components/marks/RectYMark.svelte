@@ -339,6 +339,7 @@
 						yHigh: hasStackTransform ? 'y1' : 'y2'
 					},
 					channelFields: setup!.channelFieldMap,
+					offScaleAxes: setup!.offScaleAxes,
 					colorColumn: 'fill',
 					bandAxes: { x: true },
 					markColor,
