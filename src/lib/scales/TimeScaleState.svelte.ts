@@ -35,10 +35,12 @@ export class TimeScaleState extends LinearScaleState {
 	#unit: number = 1; // Seconds per offset unit (1 = seconds)
 
 	// --- Datetime Extent Tracking ---
+	/**
+	 * The datetime extents that set the origin t0, per mark. The domain's own
+	 * sources (in epoch ms) are the base class's (`domainSources`); a fit and
+	 * an extent given in offsets join those without moving t0.
+	 */
 	#datetimeExtents: Map<string, [Date, Date]> = new Map(); // Map<markId, [minDate, maxDate]>
-
-	// --- Batching ---
-	#suppressUpdate: boolean = false;
 
 	constructor(
 		name: string,
@@ -85,17 +87,44 @@ export class TimeScaleState extends LinearScaleState {
 		// Recompute t0 (marks re-query their offsets when it changes)
 		this.#recomputeT0();
 
-		// Recompute ALL parent offsets with current t0, suppress intermediate updates
-		this.#suppressUpdate = true;
-		for (const [id, [min, max]] of this.#datetimeExtents) {
-			const offMin = (min.getTime() - this.#t0!.getTime()) / (this.#unit * 1000);
-			const offMax = (max.getTime() - this.#t0!.getTime()) / (this.#unit * 1000);
-			super.addMark([offMin, offMax], id);
-		}
-		this.#suppressUpdate = false;
+		this.domainSources.setData(markId, minDate.getTime(), maxDate.getTime());
+		this.refreshExtent(options.instant ?? false);
+	}
 
-		// Single update with time-aware nice
-		this.updateExtentFromExtents(true, options.instant);
+	/**
+	 * A data extent in offsets from t0, from a caller that does not know the
+	 * axis is a time axis (a sidecar's aggregates). It joins the domain
+	 * without moving t0. Before there is an origin, an offset names no
+	 * instant: ignored.
+	 */
+	override addMark(range: number[], identifier: string, options: { instant?: boolean } = {}): this {
+		if (range.length === 0 || !this.#t0) return this;
+		const [lo, hi] = this.#offsetsToMs(Math.min(...range), Math.max(...range));
+		this.domainSources.setData(identifier, lo, hi);
+		this.refreshExtent(options.instant ?? false);
+		return this;
+	}
+
+	/**
+	 * A mark's fit, in offsets from t0. Joins the domain's fit layer in epoch
+	 * ms and does not move t0: a fit within a zoomed window must not re-base
+	 * the axis. Before there is an origin, ignored.
+	 */
+	override setFit(
+		range: readonly [number, number],
+		identifier: string,
+		options: { instant?: boolean } = {}
+	): void {
+		if (!this.#t0) return;
+		const [lo, hi] = this.#offsetsToMs(range[0], range[1]);
+		this.domainSources.setFit(identifier, lo, hi);
+		this.refreshExtent(options.instant ?? false, true);
+	}
+
+	#offsetsToMs(lo: number, hi: number): [number, number] {
+		const t0 = this.#t0!.getTime();
+		const unitMs = this.#unit * 1000;
+		return [t0 + lo * unitMs, t0 + hi * unitMs];
 	}
 
 	/**
@@ -118,7 +147,8 @@ export class TimeScaleState extends LinearScaleState {
 	}
 
 	/**
-	 * Remove a mark's datetime extent.
+	 * Remove a mark's datetime extent, and the origin it set with it.
+	 * (`removeMark` takes the mark's range out of the domain and leaves t0.)
 	 */
 	removeDatetimeExtent(markId: string): void {
 		this.#datetimeExtents.delete(markId);
@@ -134,43 +164,18 @@ export class TimeScaleState extends LinearScaleState {
 	}
 
 	/**
-	 * Override: apply time-aware nice instead of linear nice.
-	 * Called by super.addMark via polymorphism.
+	 * Time-aware nice: the union in epoch ms rounded to calendar boundaries,
+	 * as offsets from t0.
 	 */
-	updateExtentFromExtents(nice: boolean = true, instant: boolean = false): void {
-		if (this.#suppressUpdate) return;
-
-		// If no datetime extents, fall through to linear behavior
-		if (this.#datetimeExtents.size === 0) {
-			super.updateExtentFromExtents(nice, instant);
-			return;
-		}
-
-		// Compute global datetime range
-		let allMinMs = Infinity;
-		let allMaxMs = -Infinity;
-		for (const [minDate, maxDate] of this.#datetimeExtents.values()) {
-			allMinMs = Math.min(allMinMs, minDate.getTime());
-			allMaxMs = Math.max(allMaxMs, maxDate.getTime());
-		}
-
-		if (nice) {
-			// Time-aware nice: round to calendar boundaries
-			const niceScale = scaleUtc()
-				.domain([new Date(allMinMs), new Date(allMaxMs)])
-				.nice();
-			const [niceMin, niceMax] = niceScale.domain();
-			const niceMinOffset = (niceMin.getTime() - this.#t0!.getTime()) / (this.#unit * 1000);
-			const niceMaxOffset = (niceMax.getTime() - this.#t0!.getTime()) / (this.#unit * 1000);
-			this._setExtent(niceMinOffset, niceMaxOffset);
-		} else {
-			const minOffset = (allMinMs - this.#t0!.getTime()) / (this.#unit * 1000);
-			const maxOffset = (allMaxMs - this.#t0!.getTime()) / (this.#unit * 1000);
-			this._setExtent(minOffset, maxOffset);
-		}
-
-		this.resetDomainLimits();
-		this.resetZoom(instant);
+	protected override niceExtent(lo: number, hi: number, out: Float64Array): void {
+		const [niceMin, niceMax] = scaleUtc()
+			.domain([new Date(lo), new Date(hi)])
+			.nice()
+			.domain();
+		const t0 = this.#t0?.getTime() ?? 0;
+		const unitMs = this.#unit * 1000;
+		out[0] = (niceMin.getTime() - t0) / unitMs;
+		out[1] = (niceMax.getTime() - t0) / unitMs;
 	}
 
 	/**

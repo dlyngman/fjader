@@ -1,0 +1,276 @@
+/**
+ * A continuous axis's extent as layers (ContinuousDomain): per source a data
+ * extent and a fit that shadows it, their union niced, the pins on top; and
+ * the scales that resolve through it (linear, log, time).
+ */
+import { describe, it, expect } from 'vitest';
+import { scaleLinear } from 'd3-scale';
+import { ContinuousDomain, applyPins } from './ContinuousDomain';
+import { LinearScaleState } from './LinearScaleState.svelte';
+import { LogScaleState } from './LogScaleState.svelte';
+import { TimeScaleState } from './TimeScaleState.svelte';
+
+const niced = (lo: number, hi: number) =>
+	scaleLinear().domain([lo, hi]).nice(5).domain() as [number, number];
+
+function model(sanitize?: (v: number) => number) {
+	return new ContinuousDomain({
+		sanitize,
+		nice: (lo, hi, out) => {
+			out[0] = lo;
+			out[1] = hi;
+		}
+	});
+}
+
+function resolved(m: ContinuousDomain): number[] | null {
+	const out = new Float64Array(2);
+	return m.resolve(out) ? Array.from(out) : null;
+}
+
+describe('ContinuousDomain', () => {
+	it('is the union of the sources, ends in either order', () => {
+		const m = model();
+		m.setData('a', 10, 0);
+		m.setData('b', 5, 20);
+		expect(resolved(m)).toEqual([0, 20]);
+		expect(m.size).toBe(2);
+	});
+
+	it('has nothing to resolve without a source, and leaves out alone', () => {
+		const m = model();
+		const out = new Float64Array([3, 4]);
+		expect(m.resolve(out)).toBe(false);
+		expect(Array.from(out)).toEqual([3, 4]);
+	});
+
+	it("a source's fit shadows its data, whichever is written last", () => {
+		const m = model();
+		m.setData('a', 0, 100);
+		m.setData('b', 40, 50);
+		m.setFit('a', 45, 48);
+		expect(resolved(m)).toEqual([40, 50]);
+		m.setData('a', 0, 500);
+		expect(resolved(m)).toEqual([40, 50]);
+	});
+
+	it('clearing the fit returns to the data written meanwhile', () => {
+		const m = model();
+		m.setData('a', 0, 100);
+		m.setFit('a', 45, 48);
+		m.setData('a', 0, 500);
+		expect(m.clearFit('a')).toBe(true);
+		expect(m.clearFit('a')).toBe(false);
+		expect(resolved(m)).toEqual([0, 500]);
+	});
+
+	it('a fit without data counts as a source', () => {
+		const m = model();
+		m.setFit('a', 1, 2);
+		expect(m.size).toBe(1);
+		expect(resolved(m)).toEqual([1, 2]);
+	});
+
+	it('removing a source drops both layers', () => {
+		const m = model();
+		m.setData('a', 0, 100);
+		m.setFit('a', 45, 48);
+		m.setData('b', 40, 50);
+		expect(m.remove('a')).toBe(true);
+		expect(m.hasFit('a')).toBe(false);
+		expect(resolved(m)).toEqual([40, 50]);
+		expect(m.remove('a')).toBe(false);
+	});
+
+	it('sanitizes fits as it does data', () => {
+		const m = model((v) => Math.max(v, 1e-10));
+		m.setFit('a', 0, 10);
+		expect(resolved(m)).toEqual([1e-10, 10]);
+	});
+});
+
+describe('applyPins', () => {
+	const out = new Float64Array(2);
+
+	it('puts a pinned end in place of the extent', () => {
+		expect(applyPins([10, 90], 0, null, out)).toBe(true);
+		expect(Array.from(out)).toEqual([0, 90]);
+	});
+
+	it('refuses pins that leave no range', () => {
+		expect(applyPins([-50, -10], 0, null, out)).toBe(false);
+	});
+});
+
+/** A scale with data on it, entered and ready, so a reset lands where it aims when instant. */
+function linear(data: [number, number] = [13, 87]) {
+	const s = new LinearScaleState('y');
+	s.entered = true;
+	s.addMark(data, 'mark-1', { instant: true });
+	s.setReady();
+	return s;
+}
+
+describe('a linear scale through its layers', () => {
+	it('a filter round trip returns to the load target', () => {
+		const s = linear([13, 870]);
+		const load = s.domain.target;
+		s.addMark([13, 120], 'mark-1', { instant: true });
+		expect(s.domain.target).toEqual(niced(13, 120));
+		s.addMark([13, 870], 'mark-1', { instant: true });
+		expect(s.domain.target).toEqual(load);
+	});
+
+	it('a fit narrows the axis, and its release returns it to the data', () => {
+		const s = linear([0, 870]);
+		s.setFit([200, 300], 'mark-1', { instant: true });
+		expect(s.effectiveExtent).toEqual(niced(200, 300));
+		expect(s.domain.target).toEqual(niced(200, 300));
+		s.clearFit('mark-1');
+		expect(s.effectiveExtent).toEqual(niced(0, 870));
+	});
+
+	it("a data write under a fit waits behind it (a rebin's result)", () => {
+		const s = linear([0, 870]);
+		s.setFit([200, 300], 'mark-1', { instant: true });
+		s.addMark([0, 5000], 'mark-1', { instant: true });
+		expect(s.effectiveExtent).toEqual(niced(200, 300));
+		s.clearFit('mark-1');
+		expect(s.effectiveExtent).toEqual(niced(0, 5000));
+	});
+
+	it("another mark's data still joins a fitted axis", () => {
+		const s = linear([0, 870]);
+		s.setFit([200, 300], 'mark-1', { instant: true });
+		s.addMark([250, 400], 'mark-2', { instant: true });
+		expect(s.effectiveExtent).toEqual(niced(200, 400));
+	});
+
+	it('removing the mark takes its fit along', () => {
+		const s = linear([0, 870]);
+		s.addMark([0, 50], 'mark-2', { instant: true });
+		s.setFit([200, 300], 'mark-1', { instant: true });
+		s.removeMark('mark-1');
+		expect(s.effectiveExtent).toEqual(niced(0, 50));
+		expect(s.hasDomain).toBe(true);
+	});
+
+	it("a fit's jump to a domain that does not overlap springs", () => {
+		const s = linear([0, 100]);
+		s.setFit([1000, 2000], 'mark-1');
+		expect(s.domain.target).toEqual([1000, 2000]);
+		expect(Array.from(s.domain.current)).toEqual([0, 100]);
+	});
+
+	it('after a fit, a data change that does not overlap snaps again (not sticky)', () => {
+		const s = linear([0, 100]);
+		s.setFit([20, 40], 'mark-1', { instant: true });
+		s.clearFit('mark-1');
+		s.removeMark('mark-1');
+		s.addMark([5000, 6000], 'mark-2');
+		expect(Array.from(s.domain.current)).toEqual([5000, 6000]);
+	});
+
+	it('zoom depth is measured against the pinned extent the limits use', () => {
+		const s = linear([0, 100]);
+		s.setPinnedDomain([0, 1000]);
+		s.resetZoom(true);
+		s.setZoomLimit(100);
+		s.accumulateZoom(0.5, 1e6);
+		s._applyInput();
+		const [lo, hi] = s.domain.target;
+		expect(hi - lo).toBeCloseTo(1000 / 100, 9);
+	});
+});
+
+describe('a log scale through its layers', () => {
+	function log(data: [number, number]) {
+		const s = new LogScaleState('y');
+		s.entered = true;
+		s.addMark(data, 'mark-1', { instant: true });
+		return s;
+	}
+
+	it('rounds the data to powers of ten', () => {
+		expect(log([3, 870]).effectiveExtent).toEqual([1, 1000]);
+	});
+
+	it('a pin does not stay in the extent after it is unset', () => {
+		const s = log([3, 870]);
+		s.setPinnedDomain([0.5, null]);
+		expect(s.effectiveExtent).toEqual([0.5, 1000]);
+		// A data change while pinned rounded the pinned range and kept it as the data's.
+		s.addMark([3, 880], 'mark-1', { instant: true });
+		s.setPinnedDomain(null);
+		expect(s.effectiveExtent).toEqual([1, 1000]);
+	});
+
+	it("a fit's zero baseline is clamped like data", () => {
+		const s = log([3, 870]);
+		s.setFit([0, 50], 'mark-1', { instant: true });
+		const [lo, hi] = s.effectiveExtent;
+		expect(lo).toBeGreaterThan(0);
+		expect(hi).toBe(100);
+	});
+});
+
+describe('a time scale through its layers', () => {
+	function time() {
+		const s = new TimeScaleState('t', [0, 1], 'time', [10, 100], {}, null);
+		s.entered = true;
+		return s;
+	}
+	const day = 86_400;
+
+	it('a fit in offsets narrows the axis and does not move t0', () => {
+		const s = time();
+		s.addDatetimeExtent([new Date('2024-01-01'), new Date('2024-12-31')], 'mark-1', {
+			instant: true
+		});
+		const t0 = s.t0!.getTime();
+		s.setFit([30 * day, 60 * day], 'mark-1', { instant: true });
+		expect(s.t0!.getTime()).toBe(t0);
+		const [lo, hi] = s.effectiveExtent;
+		expect(lo).toBeGreaterThanOrEqual(29 * day);
+		expect(hi).toBeLessThanOrEqual(62 * day);
+		s.clearFit('mark-1');
+		expect(s.offsetToDate(s.effectiveExtent[1])!.getTime()).toBeGreaterThanOrEqual(
+			new Date('2024-12-31').getTime()
+		);
+	});
+
+	it('a fit before there is an origin is ignored', () => {
+		const s = time();
+		s.setFit([0, 10], 'mark-1', { instant: true });
+		expect(s.hasDomain).toBe(false);
+	});
+
+	it("a departed mark's range leaves the domain (t0 stays)", () => {
+		const s = time();
+		s.addDatetimeExtent([new Date('2024-01-01'), new Date('2024-02-01')], 'mark-1', {
+			instant: true
+		});
+		s.addDatetimeExtent([new Date('2024-01-01'), new Date('2030-01-01')], 'mark-2', {
+			instant: true
+		});
+		const t0 = s.t0!.getTime();
+		s.removeMark('mark-2');
+		expect(s.t0!.getTime()).toBe(t0);
+		expect(s.offsetToDate(s.effectiveExtent[1])!.getTime()).toBeLessThan(
+			new Date('2025-01-01').getTime()
+		);
+	});
+
+	it('takes a data extent in offsets without moving t0', () => {
+		const s = time();
+		s.addDatetimeExtent([new Date('2024-01-01'), new Date('2024-02-01')], 'mark-1', {
+			instant: true
+		});
+		const t0 = s.t0!.getTime();
+		s.addMark([-400 * day, 10 * day], 'mark-2', { instant: true });
+		expect(s.t0!.getTime()).toBe(t0);
+		expect(s.offsetToDate(s.effectiveExtent[0])!.getTime()).toBeLessThan(
+			new Date('2023-01-01').getTime()
+		);
+	});
+});

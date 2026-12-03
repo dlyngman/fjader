@@ -2214,6 +2214,10 @@ export class MarkLifecycleV2 {
 		// fitDomain — query DuckDB for fitted axis extent on driving axis change.
 		$effect(() => {
 			const fitDomain = this.#reactiveConfig.fitDomain;
+			// A fit this mark no longer makes (fitDomain turned off, moved to the
+			// other axis, or left by a predecessor lifecycle under the same id)
+			// is cleared: the axis returns to the mark's data.
+			this.#clearStaleFits(fitDomain?.axis ?? null);
 			if (!fitDomain) return;
 			if (!this.#dataDerivedDomainsSet) return;
 
@@ -2241,10 +2245,6 @@ export class MarkLifecycleV2 {
 			// driving axis after any run off screen, and brushes made once the
 			// chart was back on screen sent no fit at all.
 			if (!untrack(() => this.#chartContext.visible ?? true)) return;
-
-			if (fittedSS) {
-				(fittedSS as ContinuousScaleState).fitDomainActive = true;
-			}
 
 			untrack(() => {
 				if (fittedUserDriven) {
@@ -4076,25 +4076,48 @@ export class MarkLifecycleV2 {
 		return !!scaleState && !this.#chartContext.shownElsewhere(scaleState);
 	}
 
-	/** Register a fit's extent on the fitted axis, and remember the window it was for. */
+	/**
+	 * Register a fit's extent on the fitted axis (its fit layer, which shadows
+	 * the mark's data extent there), and remember the window it was for.
+	 */
 	#applyFit(
 		fittedAxis: 'x' | 'y',
 		extent: readonly [number, number],
 		drivingDomain: readonly [number, number] | null,
 		instant: boolean
 	): void {
+		// A fit that lands after fitDomain was turned off or moved to the other
+		// axis (a query or timeout in flight) is not this mark's any more.
+		if (this.#reactiveConfig.fitDomain?.axis !== fittedAxis) return;
 		const [lo, hi] = withBaseline(extent, !!this.#config.zeroBaseline?.[fittedAxis]);
 		const scaleState =
 			fittedAxis === 'x' ? this.#chartContext.xScaleState : this.#chartContext.yScaleState;
-		const scaleType = fittedAxis === 'x' ? this.actualXScaleType : this.actualYScaleType;
-		if (!scaleState || !this.#placeExtent(fittedAxis, scaleState as ContinuousScaleState)) {
-			// No scale, or the mark has left its chart.
-		} else if (scaleType === 'time' && 'addOffsetExtent' in scaleState) {
-			(scaleState as TimeScaleState).addOffsetExtent([lo, hi], this.#markId, { instant });
-		} else if ('addMark' in scaleState) {
-			(scaleState as ContinuousScaleState).addMark([lo, hi], this.#markId, { instant });
+		if (
+			scaleState &&
+			scaleState.scaleType !== 'band' &&
+			this.#placeExtent(fittedAxis, scaleState as ContinuousScaleState)
+		) {
+			// A time axis takes the fit in offsets and keeps its origin.
+			(scaleState as ContinuousScaleState).setFit([lo, hi], this.#markId, { instant });
 		}
 		if (drivingDomain) this.#fitDomainLastTarget = [drivingDomain[0], drivingDomain[1]];
+	}
+
+	/**
+	 * Clear this mark's fit from each of its continuous axes but `fittedAxis`'s
+	 * scale (null: from both). A no-op where it has none. With x and y on one
+	 * scale, that scale keeps the fit.
+	 */
+	#clearStaleFits(fittedAxis: 'x' | 'y' | null): void {
+		const xs = this.#chartContext.xScaleState;
+		const ys = this.#chartContext.yScaleState;
+		const keep = fittedAxis === 'x' ? xs : fittedAxis === 'y' ? ys : null;
+		untrack(() => {
+			for (const scale of [xs, ys]) {
+				if (!scale || scale === keep || scale.scaleType === 'band') continue;
+				(scale as ContinuousScaleState).clearFit(this.#markId);
+			}
+		});
 	}
 
 	/**

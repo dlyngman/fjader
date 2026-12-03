@@ -118,7 +118,9 @@ Other and labels, stacked, normalized, binned and zoomed until it rebins, facete
 heatmap, text, rules on both axes and parallel coordinates. Its states: load, a brush, cleared, a
 toggle, cleared, the sort flipped, and the histogram zoomed until it rebins. Saved as
 `captures-marksgrid.json`. A rebin's hold or cut mid-transition is not captured (only cases at
-rest): check one by eye.
+rest): check one by eye. Its JSON also holds `domains`: every continuous scale's drawn domain,
+target and extent per state, at full precision (`scaleDomains` in `capture-net.js`), for when
+pixels show a domain moved by a hair (text shifted by a subpixel, a round end's tick gone).
 
 Every capture net is run in the system's **light appearance**: the axes, labels and frame take the
 theme's colours, so a run in dark appearance differs from a light one everywhere.

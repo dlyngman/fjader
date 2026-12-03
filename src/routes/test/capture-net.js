@@ -74,6 +74,31 @@ export async function captureCases(gpuCoordinator, state, els, out) {
 	}
 }
 
+/**
+ * Every continuous scale in use, as `state`: its domain as drawn, its target
+ * and its extent, at full precision. Pixels show that a domain moved; this
+ * says by how much (a resting domain a hair off a round end shifts text by a
+ * subpixel and drops a tick).
+ */
+export function scaleDomains(scaleRegistry, state) {
+	const rows = [];
+	for (const [scale, charts] of scaleRegistry.scaleUsage) {
+		if (scale.scaleType === 'band' || !scale.domain?.current || !('effectiveExtent' in scale)) {
+			continue;
+		}
+		rows.push({
+			state,
+			name: scale.name,
+			type: scale.scaleType,
+			charts: charts.size,
+			current: Array.from(scale.domain.current),
+			target: Array.from(scale.domain.target),
+			extent: scale.effectiveExtent
+		});
+	}
+	return rows;
+}
+
 /** Download `captures` as `filename`, with what a comparison needs to know of the run. */
 export function saveCaptures(page, filename, captures, extra = {}) {
 	const blob = new Blob(
