@@ -111,7 +111,7 @@
 		<!-- Stack + Normalize -->
 		<div class="chart-wrapper wide">
 			<h3>Stack + Normalize (100%)</h3>
-			<ChartContainer xLabel="X (norm)" yLabel="Normalized %">
+			<ChartContainer xScale={false} yScale={false} xLabel="X (norm)" yLabel="Normalized %">
 				<Grid />
 				<AreaMarkY
 					table="stacked_timeseries"

@@ -154,7 +154,7 @@
 
 			<div class="panel">
 				<h3>Top 4, ranked over the whole (front follows the axis)</h3>
-				<ChartContainer xLabel="carrier, top 4 whole" yLabel="flights, top 4 whole">
+				<ChartContainer xScale={false} xLabel="carrier, top 4 whole" yLabel="flights, top 4 whole">
 					<Frame />
 					<AxisLeft />
 					<AxisBottom />
@@ -183,7 +183,7 @@
 
 			<div class="panel">
 				<h3>Top 4, re-ranked within the selection (whole follows the axis)</h3>
-				<ChartContainer xLabel="carrier, top 4 part" yLabel="flights, top 4 part">
+				<ChartContainer xScale={false} xLabel="carrier, top 4 part" yLabel="flights, top 4 part">
 					<Frame />
 					<AxisLeft />
 					<AxisBottom />
@@ -212,7 +212,7 @@
 
 			<div class="panel">
 				<h3>Top 4 + Other (ignore only): click Other twice</h3>
-				<ChartContainer xLabel="carrier, top 4" yLabel="flights, top 4">
+				<ChartContainer xScale={false} xLabel="carrier, top 4" yLabel="flights, top 4">
 					<Frame />
 					<AxisLeft />
 					<AxisBottom />

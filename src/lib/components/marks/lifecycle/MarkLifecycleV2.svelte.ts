@@ -1587,6 +1587,19 @@ export class MarkLifecycleV2 {
 	#registerScaleRequirements(): void {
 		const { scaleRequirements, inferredScaleColumns, table } = this.#config;
 		const hasCatReducing = this.#transformCompiler.hasCategoryReducingTransforms();
+		// A stacked or normalized measure is derived, like an aggregate: its axis
+		// is the chart's own (scaleKeyFor). The declared types, not the chart's
+		// resolved ones: this registration is what resolves them.
+		const valueAxis = markValueAxis(
+			this.#config.markType,
+			scaleRequirements?.x?.type,
+			scaleRequirements?.y?.type
+		);
+		// The table too: an axis is shared implicitly by table and column.
+		const facts = (axis: 'x' | 'y') => ({
+			table: typeof table === 'string' ? table : null,
+			derived: this.#transformCompiler.derivesAxis(axis, valueAxis)
+		});
 
 		if (scaleRequirements?.x) {
 			let config = scaleRequirements.x.config || {};
@@ -1605,7 +1618,8 @@ export class MarkLifecycleV2 {
 				scaleRequirements.x.priority,
 				this.#markId,
 				config,
-				inferredScaleColumns?.x
+				inferredScaleColumns?.x,
+				facts('x')
 			);
 		} else {
 			// The chart keeps one requirement per mark per dimension, replaced by
@@ -1631,7 +1645,8 @@ export class MarkLifecycleV2 {
 				scaleRequirements.y.priority,
 				this.#markId,
 				config,
-				inferredScaleColumns?.y
+				inferredScaleColumns?.y,
+				facts('y')
 			);
 		} else {
 			this.#chartContext.unregisterScaleType('y', this.#markId);
@@ -1639,7 +1654,11 @@ export class MarkLifecycleV2 {
 
 		if (this.#config.parallelMode && this.#config.parallelColumns) {
 			// The whole list: columns this mark no longer has lose their axes.
-			this.#chartContext.setParallelColumns(this.#markId, this.#config.parallelColumns);
+			this.#chartContext.setParallelColumns(
+				this.#markId,
+				this.#config.parallelColumns,
+				typeof table === 'string' ? table : null
+			);
 		}
 	}
 
@@ -4098,24 +4117,29 @@ export class MarkLifecycleV2 {
 			this.#placeExtent(fittedAxis, scaleState as ContinuousScaleState)
 		) {
 			// A time axis takes the fit in offsets and keeps its origin.
-			(scaleState as ContinuousScaleState).setFit([lo, hi], this.#markId, { instant });
+			(scaleState as ContinuousScaleState).setFit([lo, hi], this.#markId, {
+				instant,
+				axis: fittedAxis
+			});
 		}
 		if (drivingDomain) this.#fitDomainLastTarget = [drivingDomain[0], drivingDomain[1]];
 	}
 
 	/**
-	 * Clear this mark's fit from each of its continuous axes but `fittedAxis`'s
-	 * scale (null: from both). A no-op where it has none. With x and y on one
-	 * scale, that scale keeps the fit.
+	 * Clear this mark's fit on each axis but `fittedAxis` (null: on both). A
+	 * no-op where it has none. By axis, so with x and y on one scale the fitted
+	 * axis keeps its fit.
 	 */
 	#clearStaleFits(fittedAxis: 'x' | 'y' | null): void {
 		const xs = this.#chartContext.xScaleState;
 		const ys = this.#chartContext.yScaleState;
-		const keep = fittedAxis === 'x' ? xs : fittedAxis === 'y' ? ys : null;
 		untrack(() => {
-			for (const scale of [xs, ys]) {
-				if (!scale || scale === keep || scale.scaleType === 'band') continue;
-				(scale as ContinuousScaleState).clearFit(this.#markId);
+			for (const [axis, scale] of [
+				['x', xs],
+				['y', ys]
+			] as const) {
+				if (!scale || axis === fittedAxis || scale.scaleType === 'band') continue;
+				(scale as ContinuousScaleState).clearFit(this.#markId, axis);
 			}
 		});
 	}

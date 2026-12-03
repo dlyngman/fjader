@@ -584,7 +584,7 @@
 					back at once, with nothing to travel from.
 				</p>
 				<div class="panel" data-case="1">
-					<ChartContainer xLabel="delay" yLabel="count">
+					<ChartContainer xScale="delay" xLabel="delay" yLabel="count">
 						<Frame />
 						<AxisLeft />
 						<AxisBottom />
@@ -608,7 +608,7 @@
 					overshoot at the first and last bin, where a curve has no neighbour to lean on.
 				</p>
 				<div class="panel">
-					<ChartContainer xLabel="delay" yLabel="count">
+					<ChartContainer xScale="delay" xLabel="delay" yLabel="count">
 						<Frame />
 						<AxisLeft />
 						<AxisBottom />
@@ -632,7 +632,7 @@
 					follows the fill exactly. Curved. No gaps between bands.
 				</p>
 				<div class="panel">
-					<ChartContainer xLabel="delay" yLabel="count">
+					<ChartContainer xScale="delay" xLabel="delay" yLabel="count">
 						<Frame />
 						<AxisLeft />
 						<AxisBottom />
@@ -661,7 +661,7 @@
 					cell at either edge.
 				</p>
 				<div class="panel" data-case="4">
-					<ChartContainer xLabel="delay" yLabel="count" fx="carrier">
+					<ChartContainer xScale="delay" xLabel="delay" yLabel="count" fx="carrier">
 						<Frame />
 						<AxisLeft />
 						<AxisBottom />
@@ -692,7 +692,7 @@
 					>
 				</div>
 				<div class="panel">
-					<ChartContainer xLabel="delay" yLabel="count">
+					<ChartContainer xScale="delay" xLabel="delay" yLabel="count">
 						<Frame />
 						<AxisLeft />
 						<AxisBottom />
@@ -719,7 +719,7 @@
 					for UA.
 				</p>
 				<div class="panel">
-					<ChartContainer xLabel="delay" yLabel="mean distance">
+					<ChartContainer xScale="delay" xLabel="delay" yLabel="mean distance">
 						<Frame />
 						<AxisLeft />
 						<AxisBottom />
@@ -743,7 +743,7 @@
 					the plot, where the first and last bars have their middles.
 				</p>
 				<div class="panel">
-					<ChartContainer xLabel="delay" yLabel="count">
+					<ChartContainer xScale="delay" xLabel="delay" yLabel="count">
 						<Frame />
 						<AxisLeft />
 						<AxisBottom />
@@ -776,7 +776,7 @@
 					that it bins along y.
 				</p>
 				<div class="panel tall">
-					<ChartContainer xLabel="count" yLabel="delay">
+					<ChartContainer yScale="delay" xLabel="count" yLabel="delay">
 						<Frame />
 						<AxisLeft />
 						<AxisBottom />
@@ -812,7 +812,7 @@
 				</p>
 				<button onclick={() => remounts++}>Remount ({remounts})</button>
 				<div class="panel">
-					<ChartContainer xLabel="delay" yLabel="count">
+					<ChartContainer xScale="delay" xLabel="delay" yLabel="count">
 						<Frame />
 						<AxisLeft />
 						<AxisBottom />
@@ -839,7 +839,7 @@
 					the y axis can stay as it is. Points past the old rows appear at once, as do gaps.
 				</p>
 				<div class="panel">
-					<ChartContainer xLabel="delay" yLabel="mean distance">
+					<ChartContainer xScale="delay" xLabel="delay" yLabel="mean distance">
 						<Frame />
 						<AxisLeft />
 						<AxisBottom />
@@ -863,7 +863,7 @@
 					and no gap opens between bands at any frame.
 				</p>
 				<div class="panel">
-					<ChartContainer xLabel="delay" yLabel="mean distance (stacked)">
+					<ChartContainer xScale="delay" xLabel="delay" yLabel="mean distance (stacked)">
 						<Frame />
 						<AxisLeft />
 						<AxisBottom />
@@ -891,7 +891,7 @@
 					and pan. The y axis must not shrink to the rows in view; it stays the whole extent's.
 				</p>
 				<div class="panel">
-					<ChartContainer xLabel="delay" yLabel="count">
+					<ChartContainer xScale="delay" xLabel="delay" yLabel="count">
 						<Frame />
 						<AxisLeft />
 						<AxisBottom />
@@ -926,6 +926,7 @@
 					</div>
 					<div class="panel">
 						<ChartContainer
+							xScale="delay"
 							xLabel="delay"
 							yLabel={stackOffset === 'expand' ? 'share of three' : 'count of three'}
 						>
@@ -962,7 +963,7 @@
 						−5. No band bridges a stretch in a straight line with a gap under it.
 					</p>
 					<div class="panel">
-						<ChartContainer xLabel="delay" yLabel="count a minute">
+						<ChartContainer xScale="delay" xLabel="delay" yLabel="count a minute">
 							<Frame />
 							<AxisLeft />
 							<AxisBottom />

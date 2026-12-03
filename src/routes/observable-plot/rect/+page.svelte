@@ -67,7 +67,7 @@
 
 		<div class="charts">
 			<div class="chart-wrapper">
-				<ChartContainer yLabel="Count (stacked)" xLabel="Weight (kg, stacked)">
+				<ChartContainer xScale={false} yLabel="Count (stacked)" xLabel="Weight (kg, stacked)">
 					<Legend color="sex" />
 					<Frame />
 					<AxisLeft />
@@ -88,7 +88,7 @@
 
 		<div class="charts">
 			<div class="chart-wrapper">
-				<ChartContainer xLabel="Count (horizontal)" yLabel="Weight (kg, horizontal)">
+				<ChartContainer yScale={false} xLabel="Count (horizontal)" yLabel="Weight (kg, horizontal)">
 					<Frame />
 					<AxisLeft />
 					<AxisBottom />
@@ -135,7 +135,11 @@
 
 		<div class="charts">
 			<div class="chart-wrapper">
-				<ChartContainer yLabel="Count (overlapping)" xLabel="Weight (kg, overlapping)">
+				<ChartContainer
+					xScale={false}
+					yLabel="Count (overlapping)"
+					xLabel="Weight (kg, overlapping)"
+				>
 					<Legend color="sex" />
 					<Frame />
 					<AxisLeft />

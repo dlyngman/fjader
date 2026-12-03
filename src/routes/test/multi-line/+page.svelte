@@ -95,7 +95,7 @@
 				<p class="note">Each band and its outline dim with the selection.</p>
 				<!-- A label of its own gives it its own y scale: the stacked totals would
 				     otherwise stretch the line charts' shared "unemployed" domain. -->
-				<ChartContainer yLabel="unemployed, stacked">
+				<ChartContainer yScale={false} yLabel="unemployed, stacked">
 					<Frame />
 					<AxisLeft />
 					<AxisBottom />

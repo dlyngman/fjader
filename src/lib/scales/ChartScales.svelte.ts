@@ -3,7 +3,11 @@ import { PARALLEL_MAX_AXES } from '$lib/components/rendering/uniform-sizes';
 import { untrack } from 'svelte';
 import type { EntranceGate } from '$lib/animation/EntranceGate';
 import { resolveScaleConfiguration, SCALE_PRIORITIES } from './ScalePriorities';
-import type { RegisteredScaleRequirement, ResolvedScaleConfiguration } from './ScalePriorities';
+import type {
+	RegisteredScaleRequirement,
+	ResolvedScaleConfiguration,
+	ScaleRequirementFacts
+} from './ScalePriorities';
 import type { ScaleRegistry } from './ScaleRegistry.svelte';
 import type { GPUCoordinator } from '$lib/gpu/GPUCoordinator.svelte';
 import { ParallelAxisReorder } from './ParallelAxisReorder.svelte';
@@ -20,6 +24,8 @@ import { isBinExpression } from '$lib/sql/bin';
 import { isNode, isAggregateExpression, isColumnRef, isColumnParam } from '@uwdata/mosaic-sql';
 import { isContinuousScale } from '$lib/scales/scale-categories';
 import { originShift } from './TimeScaleState.svelte';
+import { scaleKeyFor, groupScaleName, columnScaleName, type ScaleKey } from './scale-key';
+import { FacetCellScales } from './FacetCellScales';
 import {
 	LinearScaleState,
 	DEFAULT_PAN_LIMIT,
@@ -94,6 +100,16 @@ export class ChartScales {
 	// --- PARALLEL COORDINATES SCALES ---
 	// Each parallel mark's columns, in its order. The axes are their union.
 	#parallelColumnsByMark = new Map<string, string[]>();
+	/** Each parallel mark's table: its columns' axes are named by table and column. */
+	#parallelTableByMark = new Map<string, string | null>();
+
+	/** The table of the first parallel mark drawing `column`. */
+	#parallelTableOf(column: string): string | null {
+		for (const [markId, columns] of this.#parallelColumnsByMark) {
+			if (columns.includes(column)) return this.#parallelTableByMark.get(markId) ?? null;
+		}
+		return null;
+	}
 	#parallelScaleInstances = $state(new Map<string, LinearScaleState>());
 	#parallelAxisOrder = $state<number[]>([]);
 
@@ -160,14 +176,9 @@ export class ChartScales {
 				const xConfig = this.scaleConfigurations.x;
 				const yConfig = this.scaleConfigurations.y;
 				if (xConfig && yConfig) {
-					const xKey = this.#scaleKey('x', xConfig);
-					const yKey = this.#scaleKey('y', yConfig);
-					const xScaleConfig = this.#chartAxisScaleConfig('x', xConfig);
-					const yScaleConfig = this.#chartAxisScaleConfig('y', yConfig);
-					for (const cellId of facetIds) {
-						this.#scaleRegistry.getOrCreateScale(xKey, xConfig.type, xScaleConfig, cellId);
-						this.#scaleRegistry.getOrCreateScale(yKey, yConfig.type, yScaleConfig, cellId);
-					}
+					const xKey = this.#axisKey('x', xConfig);
+					const yKey = this.#axisKey('y', yConfig);
+					this.#registerFacetCells(facetIds, xKey, yKey);
 				}
 			}
 
@@ -399,87 +410,49 @@ export class ChartScales {
 	}
 
 	/**
-	 * Build the config object for a single axis scale, adding discriminators
-	 * (sourceField for band/point, __selectionConsumer for selection-driven).
+	 * What configures an axis's scale itself: the marks' resolved settings, and
+	 * on a band or point axis its column (`sourceField`), since two columns'
+	 * categories are not one axis.
 	 */
-	#buildAxisScaleConfig(axisConfig: ResolvedScaleConfiguration): Record<string, unknown> {
+	#scaleConfig(axisConfig: ResolvedScaleConfiguration): Record<string, unknown> {
 		const cfg: Record<string, unknown> = { ...(axisConfig.config || {}) };
 		const col = axisConfig.columnName;
-		if (typeof col === 'string') {
-			// Band/point: sourceField, since two columns' categories are not one axis.
-			// Not on continuous scales, time included: they share as one measurement
-			// (each mark draws its own column), and the column in the config hash would
-			// break sharing by label, by group and for use_selection.
-			if (axisConfig.type === 'band' || axisConfig.type === 'point') {
-				cfg.sourceField = col;
-			}
+		if (typeof col === 'string' && (axisConfig.type === 'band' || axisConfig.type === 'point')) {
+			cfg.sourceField = col;
 		}
 		return cfg;
 	}
 
 	/**
-	 * This chart's config for an axis scale: what the axis is
-	 * (#buildAxisScaleConfig), and what makes it this chart's own where it
-	 * would otherwise be shared by label or column — following another chart's
-	 * selection, fitting the data in view, or a domain prop. A named group
-	 * (`xScale="name"`) is shared on purpose, so a pinned domain stays in it.
-	 * The axis and its facet cells take the same one: a different config is a
-	 * different scale.
+	 * Which scale this chart's axis uses (`scaleKeyFor`, where the rule lives):
+	 * the axis and its facet cells take the same one.
 	 */
-	#chartAxisScaleConfig(
-		axis: 'x' | 'y',
-		config: ResolvedScaleConfiguration
-	): Record<string, unknown> {
-		const cfg = this.#buildAxisScaleConfig(config);
+	#axisKey(axis: 'x' | 'y', config: ResolvedScaleConfiguration): ScaleKey {
 		const x = axis === 'x';
-		if (x ? this.config.useXSelection : this.config.useYSelection)
-			cfg.__selectionConsumer = this.chartId;
-		if (this.scaleRequirements[axis]?.some((r) => r.config?.__fitDomain))
-			cfg.__fitDomain = this.chartId;
 		// Passed at all, even as null, the axis is the chart's own from then on:
 		// clearing or setting the range later moves this scale (it springs)
 		// rather than swapping it for another, which would snap the axis and
 		// rebuild the chart's marks.
 		if ((x ? this.config.xDomain : this.config.yDomain) !== undefined)
 			this.#pinsOwnAxis[axis] = true;
-		if (
-			this.#pinsOwnAxis[axis] &&
-			!this.#groupName(axis, config) &&
-			config.type !== 'band' &&
-			config.type !== 'point'
-		)
-			cfg.__pinnedDomain = this.chartId;
-		return cfg;
+		return scaleKeyFor({
+			chartId: this.chartId,
+			axis,
+			type: config.type,
+			group: this.#groupName(axis, config),
+			unshared: (x ? this.config.xScale : this.config.yScale) === false,
+			column: config.columnName ?? null,
+			table: config.table ?? null,
+			aggregate: !!config.aggregate,
+			followsSelection: !!(x ? this.config.useXSelection : this.config.useYSelection),
+			fitted: !!this.scaleRequirements[axis]?.some((r) => r.config?.__fitDomain),
+			pinned: this.#pinsOwnAxis[axis],
+			config: this.#scaleConfig(config)
+		});
 	}
 
-	/** Whether the chart has passed each axis's domain prop: sticky (#chartAxisScaleConfig). */
+	/** Whether the chart has passed each axis's domain prop: sticky (#axisKey). */
 	#pinsOwnAxis = { x: false, y: false };
-
-	/**
-	 * Which axis scale this chart uses: charts whose axes get the same key share
-	 * one scale state, its domain and its zoom and pan. Shared by default:
-	 * - `xScale` names a group: shared with the charts naming it, and only those
-	 *   (its key has a prefix, so no label or column falls into it). Continuous
-	 *   axes only, see #groupName.
-	 * - `xScale={false}`: this chart's own.
-	 * - Otherwise the label: axes with the same title are the same axis.
-	 * - Otherwise the column (a bin's field), across tables.
-	 * - An axis showing an aggregate (count(), sum(x)) without a label, or no
-	 *   column: this chart's own, since two counts are rarely one quantity.
-	 *
-	 * Band and point scales also key by their column (#buildAxisScaleConfig), so
-	 * a label only joins those that show the same one.
-	 */
-	#scaleKey(axis: 'x' | 'y', config: ResolvedScaleConfiguration): string {
-		const group = this.#groupName(axis, config);
-		if (group) return `group:${group}`;
-		const own = `${this.chartId}:${axis}`;
-		if ((axis === 'x' ? this.config.xScale : this.config.yScale) === false) return own;
-		const label = axis === 'x' ? this.xLabel : this.yLabel;
-		if (label) return label;
-		if (config.columnName && !config.aggregate) return config.columnName;
-		return own;
-	}
 
 	#warnedGroup = new Set<string>();
 
@@ -505,19 +478,21 @@ export class ChartScales {
 			this.#warnedGroup.add(warning);
 			console.warn(
 				`<ChartContainer> ${axis}Scale="${share}" is ignored on a ${type} axis: named ` +
-					`groups are for continuous axes. It shares by label or column instead.`
+					`groups are for continuous axes. It shares by table and column instead.`
 			);
 		}
 		return null;
 	}
 
 	/**
-	 * What links a detail chart to its overview: the label, else the column,
-	 * whatever either chart's `xScale` says and aggregates included. Linking
-	 * follows what an axis shows; `xScale` only says who shares a scale.
+	 * What links a detail chart to an overview's brush: the table and column,
+	 * whatever either chart's `xScale` says and aggregates included, the same
+	 * name a shared axis has. Linking follows what an axis shows; a label is
+	 * only what it is called. Across columns or tables, a named group links
+	 * (selectionSourceScale looks there first).
 	 */
-	#linkKey(axis: 'x' | 'y', config: ResolvedScaleConfiguration): string | null {
-		return (axis === 'x' ? this.xLabel : this.yLabel) || config.columnName;
+	#linkKey(_axis: 'x' | 'y', config: ResolvedScaleConfiguration): string | null {
+		return config.columnName ? columnScaleName(config.table ?? null, config.columnName) : null;
 	}
 
 	/**
@@ -547,31 +522,48 @@ export class ChartScales {
 	selectionSourceScale(axis: 'x' | 'y'): LinearScaleState | null {
 		const config = this.scaleConfigurations?.[axis];
 		if (!config) return null;
-		// Without the __selectionConsumer / __fitDomain discriminators a following
-		// chart adds, so a lookup by key cannot return a follower's scale.
-		const sourceConfig = this.#buildAxisScaleConfig(config);
-		const byKey = (key: string) => {
-			const scale = this.#scaleRegistry.findScale(key, config.type, sourceConfig);
+		// Shared scales only (a group's or a column's): an own axis is named by
+		// its chart, so a lookup here cannot return a follower's scale.
+		const sourceConfig = this.#scaleConfig(config);
+		const byKey = (name: string) => {
+			const scale = this.#scaleRegistry.findScale(name, config.type, sourceConfig);
 			return scale instanceof LinearScaleState ? scale : null;
 		};
 
 		const group = this.#groupName(axis, config);
-		const grouped = group ? byKey(`group:${group}`) : null;
+		const grouped = group ? byKey(groupScaleName(group)) : null;
 		if (grouped) return grouped;
 
 		const linkKey = this.#linkKey(axis, config);
 		if (!linkKey) return null;
 		const shared = byKey(linkKey);
-		// Of the type, those on the follower's own column first: another column
-		// under one label is one axis too (its window shifted into this scale's
-		// offsets), but the follower's own is the overview it most likely means.
-		const ofType = this.#scaleRegistry
+		const brushed = this.#scaleRegistry
 			.brushTargetsOf(linkKey)
-			.filter((target) => target.scale.type === config.type);
-		const ownColumn = ofType.filter((target) => target.column === config.columnName);
-		const brushed = (ownColumn.length > 0 ? ownColumn : ofType).map((target) => target.scale);
+			.filter((target) => target.scale.type === config.type)
+			.map((target) => target.scale);
 		if (shared && brushed.includes(shared)) return shared;
 		return brushed[0] ?? shared;
+	}
+
+	/** The scale a key names, counted as used by `holderId` (a chart or a facet cell). */
+	#acquire(key: ScaleKey, holderId: string): ScaleStateInstance {
+		return this.#scaleRegistry.getOrCreateScale(
+			key.name,
+			key.type,
+			key.config,
+			holderId
+		) as ScaleStateInstance;
+	}
+
+	/** The axis scales the facet cells hold (FacetCellScales). */
+	#facetCells: FacetCellScales | null = null;
+
+	/** Each facet cell holds the chart's axis scales, and lets go of what it held before. */
+	#registerFacetCells(cellIds: readonly string[], xKey: ScaleKey, yKey: ScaleKey): void {
+		this.#facetCells ??= new FacetCellScales(this.#scaleRegistry);
+		this.#facetCells.register(cellIds, (axis, cellId) =>
+			this.#acquire(axis === 'x' ? xKey : yKey, cellId)
+		);
 	}
 
 	/**
@@ -585,43 +577,21 @@ export class ChartScales {
 		const yConfig = this.scaleConfigurations.y;
 
 		// Resolve each axis independently — parallel coordinates only registers x.
-		if (xConfig) {
-			const xKey = this.#scaleKey('x', xConfig);
-			const xScaleConfig = this.#chartAxisScaleConfig('x', xConfig);
-
-			const neededXScale = this.#scaleRegistry.getOrCreateScale(
-				xKey,
-				xConfig.type,
-				xScaleConfig,
-				this.chartId
-			) as ScaleStateInstance;
-
-			if (this.#xScaleInstance !== neededXScale) {
-				if (this.#xScaleInstance) {
-					this.#scaleRegistry.deregisterChart(this.#xScaleInstance, this.chartId);
-				}
-				this.#xScaleInstance = neededXScale;
-			}
+		// Both are acquired before either old one is released: with x and y on
+		// one scale, a re-keyed x must not release (and so destroy) the scale y
+		// keeps, only for y to be handed a fresh empty one.
+		const oldX = this.#xScaleInstance;
+		const oldY = this.#yScaleInstance;
+		const nextX = xConfig ? this.#acquire(this.#axisKey('x', xConfig), this.chartId) : oldX;
+		const nextY = yConfig ? this.#acquire(this.#axisKey('y', yConfig), this.chartId) : oldY;
+		if (oldX && oldX !== nextX && oldX !== nextY) {
+			this.#scaleRegistry.deregisterChart(oldX, this.chartId);
 		}
-
-		if (yConfig) {
-			const yKey = this.#scaleKey('y', yConfig);
-			const yScaleConfig = this.#chartAxisScaleConfig('y', yConfig);
-
-			const neededYScale = this.#scaleRegistry.getOrCreateScale(
-				yKey,
-				yConfig.type,
-				yScaleConfig,
-				this.chartId
-			) as ScaleStateInstance;
-
-			if (this.#yScaleInstance !== neededYScale) {
-				if (this.#yScaleInstance) {
-					this.#scaleRegistry.deregisterChart(this.#yScaleInstance, this.chartId);
-				}
-				this.#yScaleInstance = neededYScale;
-			}
+		if (oldY && oldY !== oldX && oldY !== nextY && oldY !== nextX) {
+			this.#scaleRegistry.deregisterChart(oldY, this.chartId);
 		}
+		if (nextX !== oldX) this.#xScaleInstance = nextX;
+		if (nextY !== oldY) this.#yScaleInstance = nextY;
 		this.#markScalesEntered();
 	}
 
@@ -711,11 +681,15 @@ export class ChartScales {
 		priority: number = SCALE_PRIORITIES.PREFER,
 		markId: string = 'unknown',
 		config: Record<string, unknown> = {},
-		columnName: FieldRef | null = null
+		columnName: FieldRef | null = null,
+		facts: ScaleRequirementFacts = {}
 	): void => {
 		let rawColumn: FieldRef | null = columnName;
 		const title = columnTitle(columnName);
-		const aggregate = isNode(rawColumn) && !!isAggregateExpression(rawColumn);
+		// A stacked or normalized measure (`derived`, from the mark's transforms)
+		// is derived as an aggregate is: running sums or shares, not the column.
+		const aggregate = (isNode(rawColumn) && !!isAggregateExpression(rawColumn)) || !!facts.derived;
+		const table = facts.table ?? null;
 		if (isBinExpression(rawColumn)) {
 			rawColumn = rawColumn.field;
 		}
@@ -738,6 +712,7 @@ export class ChartScales {
 			current.columnName === resolvedColumnName &&
 			current.aggregate === aggregate &&
 			current.title === title &&
+			(current.table ?? null) === table &&
 			JSON.stringify(current.config) === JSON.stringify(config);
 
 		if (!unchanged) {
@@ -748,7 +723,8 @@ export class ChartScales {
 				config,
 				columnName: resolvedColumnName,
 				aggregate,
-				title
+				title,
+				table
 			};
 			this.scaleRequirements[dimension] =
 				index >= 0
@@ -802,9 +778,11 @@ export class ChartScales {
 	 */
 	#warnedParallelColumns = false;
 
-	setParallelColumns = (markId: string, columns: string[]): void => {
+	setParallelColumns = (markId: string, columns: string[], table: string | null = null): void => {
 		if (columns.length > 0) this.#parallelColumnsByMark.set(markId, [...columns]);
 		else this.#parallelColumnsByMark.delete(markId);
+		if (columns.length > 0) this.#parallelTableByMark.set(markId, table);
+		else this.#parallelTableByMark.delete(markId);
 
 		// At most PARALLEL_MAX_AXES across the chart's marks (parallelAxisColumns).
 		const wanted = parallelAxisColumns(this.#parallelColumnsByMark);
@@ -817,26 +795,35 @@ export class ChartScales {
 				);
 			}
 		}
-		const current = [...this.#parallelScaleInstances.keys()];
-		if (wanted.length === current.length && wanted.every((c, i) => c === current[i])) return;
+		// Named as a shared axis is (table and column), so each shares with any
+		// other chart showing the same column (domain sync). A held scale is kept
+		// only under the same name: a mark on another table, same columns, re-keys.
+		const names = wanted.map((column) => columnScaleName(this.#parallelTableOf(column), column));
+		const current = [...this.#parallelScaleInstances];
+		if (
+			wanted.length === current.length &&
+			wanted.every((c, i) => c === current[i][0] && current[i][1].name === names[i])
+		)
+			return;
 
 		const next = new Map<string, LinearScaleState>();
-		for (const column of wanted) {
-			// Via ScaleRegistry, keyed by the raw column name, so it shares with any
-			// other chart using the same column (domain sync).
+		wanted.forEach((column, i) => {
+			const held = this.#parallelScaleInstances.get(column);
 			next.set(
 				column,
-				this.#parallelScaleInstances.get(column) ??
-					(this.#scaleRegistry.getOrCreateScale(
-						column,
-						'linear',
-						{},
-						this.chartId
-					) as LinearScaleState)
+				held && held.name === names[i]
+					? held
+					: (this.#scaleRegistry.getOrCreateScale(
+							names[i],
+							'linear',
+							{},
+							this.chartId
+						) as LinearScaleState)
 			);
-		}
-		for (const [column, scale] of this.#parallelScaleInstances) {
-			if (!next.has(column)) this.#scaleRegistry.deregisterChart(scale, this.chartId);
+		});
+		const kept = new Set(next.values());
+		for (const scale of this.#parallelScaleInstances.values()) {
+			if (!kept.has(scale)) this.#scaleRegistry.deregisterChart(scale, this.chartId);
 		}
 		this.#parallelScaleInstances = next;
 		this.#markScalesEntered();
@@ -1256,6 +1243,8 @@ export class ChartScales {
 
 		if (this.#scaleRegistry) {
 			this.#scaleRegistry.removeChartUsage(this.chartId);
+			this.#facetCells?.release();
+			this.#facetCells = null;
 		}
 
 		// Clean up parallel column scales

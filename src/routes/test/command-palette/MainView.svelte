@@ -44,7 +44,7 @@
 		<div class="chart-cell">
 			<h3>LineMark</h3>
 			<div class="chart">
-				<ChartContainer xLabel="Time Step" yLabel="Amplitude">
+				<ChartContainer yScale={false} xLabel="Time Step" yLabel="Amplitude">
 					<MarginLabel />
 					<AxisLeft />
 					<AxisBottom />
@@ -114,7 +114,7 @@
 		<div class="chart-cell">
 			<h3>Multi-mark (Dots + Line)</h3>
 			<div class="chart">
-				<ChartContainer xLabel="Step" yLabel="Value">
+				<ChartContainer xScale={false} yScale={false} xLabel="Step" yLabel="Value">
 					<MarginLabel />
 					<AxisLeft />
 					<AxisBottom />
@@ -129,7 +129,7 @@
 		<div class="chart-cell">
 			<h3>Multi-mark (Dot + Dot — same type)</h3>
 			<div class="chart">
-				<ChartContainer xLabel="Bill Length (mm)" yLabel="Bill Depth / Body Mass">
+				<ChartContainer yScale={false} xLabel="Bill Length (mm)" yLabel="Bill Depth / Body Mass">
 					<MarginLabel />
 					<AxisLeft />
 					<AxisBottom />

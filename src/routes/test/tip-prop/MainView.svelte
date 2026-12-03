@@ -131,7 +131,7 @@
 				computed lazily in the tooltip query only (Path A, no JS transforms).
 			</p>
 			<div class="chart-wrapper">
-				<ChartContainer xLabel="species" yLabel="body_mass">
+				<ChartContainer xScale={false} xLabel="species" yLabel="body_mass">
 					<MarginLabel />
 					<Grid />
 					<LineMark

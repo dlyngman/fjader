@@ -103,7 +103,7 @@
 			<h2>Normalized Bins (JS Transform)</h2>
 			<p>Each bin shows percentage of total</p>
 			<div class="chart-wrapper">
-				<ChartContainer xLabel="count" yLabel="body_mass">
+				<ChartContainer xScale={false} xLabel="count" yLabel="body_mass">
 					<DotsMark
 						table="penguins"
 						selection="brush"

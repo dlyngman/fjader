@@ -3,8 +3,8 @@
 // =============================================================================
 
 import { scaleUtc } from 'd3-scale';
-import { LinearScaleState } from './LinearScaleState.svelte';
-import type { LinearScaleOptions } from './LinearScaleState.svelte';
+import { LinearScaleState, extentSource, extentSources } from './LinearScaleState.svelte';
+import type { ExtentOptions, LinearScaleOptions } from './LinearScaleState.svelte';
 import type { GPUCoordinator } from '$lib/gpu/GPUCoordinator.svelte';
 import { formatDate } from './format-date';
 
@@ -78,16 +78,17 @@ export class TimeScaleState extends LinearScaleState {
 	addDatetimeExtent(
 		datetimeRange: [Date | number | bigint | string, Date | number | bigint | string],
 		markId: string,
-		options: { instant?: boolean } = {}
+		options: ExtentOptions = {}
 	): void {
 		const minDate = toDate(datetimeRange[0]);
 		const maxDate = toDate(datetimeRange[1]);
-		this.#datetimeExtents.set(markId, [minDate, maxDate]);
+		const source = extentSource(markId, options.axis);
+		this.#datetimeExtents.set(source, [minDate, maxDate]);
 
 		// Recompute t0 (marks re-query their offsets when it changes)
 		this.#recomputeT0();
 
-		this.domainSources.setData(markId, minDate.getTime(), maxDate.getTime());
+		this.domainSources.setData(source, minDate.getTime(), maxDate.getTime());
 		this.refreshExtent(options.instant ?? false);
 	}
 
@@ -97,10 +98,10 @@ export class TimeScaleState extends LinearScaleState {
 	 * without moving t0. Before there is an origin, an offset names no
 	 * instant: ignored.
 	 */
-	override addMark(range: number[], identifier: string, options: { instant?: boolean } = {}): this {
+	override addMark(range: number[], identifier: string, options: ExtentOptions = {}): this {
 		if (range.length === 0 || !this.#t0) return this;
 		const [lo, hi] = this.#offsetsToMs(Math.min(...range), Math.max(...range));
-		this.domainSources.setData(identifier, lo, hi);
+		this.domainSources.setData(extentSource(identifier, options.axis), lo, hi);
 		this.refreshExtent(options.instant ?? false);
 		return this;
 	}
@@ -113,11 +114,11 @@ export class TimeScaleState extends LinearScaleState {
 	override setFit(
 		range: readonly [number, number],
 		identifier: string,
-		options: { instant?: boolean } = {}
+		options: ExtentOptions = {}
 	): void {
 		if (!this.#t0) return;
 		const [lo, hi] = this.#offsetsToMs(range[0], range[1]);
-		this.domainSources.setFit(identifier, lo, hi);
+		this.domainSources.setFit(extentSource(identifier, options.axis), lo, hi);
 		this.refreshExtent(options.instant ?? false, true);
 	}
 
@@ -135,7 +136,7 @@ export class TimeScaleState extends LinearScaleState {
 	addOffsetExtent(
 		offsetRange: [number, number],
 		markId: string,
-		options: { instant?: boolean } = {}
+		options: ExtentOptions = {}
 	): void {
 		if (!this.#t0) {
 			console.warn(`[TimeScaleState] Cannot add offset extent: t0 not set yet`);
@@ -151,7 +152,7 @@ export class TimeScaleState extends LinearScaleState {
 	 * (`removeMark` takes the mark's range out of the domain and leaves t0.)
 	 */
 	removeDatetimeExtent(markId: string): void {
-		this.#datetimeExtents.delete(markId);
+		for (const source of extentSources(markId)) this.#datetimeExtents.delete(source);
 
 		if (this.#datetimeExtents.size === 0) {
 			this.#t0 = null;

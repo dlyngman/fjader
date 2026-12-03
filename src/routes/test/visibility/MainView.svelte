@@ -102,14 +102,14 @@
 		<h2>4. Off-screen charts — should be disabled until scrolled into view</h2>
 		<div class="chart-row">
 			<div class="chart-wrapper">
-				<ChartContainer xLabel="x" yLabel="y (filtered)">
+				<ChartContainer yScale={false} xLabel="x" yLabel="y (filtered)">
 					<Grid />
 					<LineMark table="timeseries" x="x" y="y" strokeWidth={1.5} selection="brush" />
 					<Crosshair />
 				</ChartContainer>
 			</div>
 			<div class="chart-wrapper">
-				<ChartContainer xLabel="x" yLabel="y2 (filtered)">
+				<ChartContainer yScale={false} xLabel="x" yLabel="y2 (filtered)">
 					<Grid />
 					<LineMark table="timeseries" x="x" y="y2" strokeWidth={1.5} selection="brush" />
 					<Crosshair />

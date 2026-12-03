@@ -12,6 +12,7 @@
 	import { getGPUContext } from '$lib/gpu';
 	import type { ScaleRegistry, AnyScaleState } from '$lib/scales/ScaleRegistry.svelte';
 	import type { ChartContext, EntranceMode, FieldRef } from '$lib/types';
+	import type { ScaleRequirementFacts } from '$lib/scales/ScalePriorities';
 	import type { BandScaleState } from '$lib/scales/BandScaleState.svelte';
 	import type { DimValue } from '$lib/query-engine/categorical-identity';
 	import { identityKeyFor } from '$lib/query-engine/identity-key';
@@ -33,12 +34,13 @@
 		yLabel?: string | null;
 		/**
 		 * Which charts share the x axis (domain, zoom and pan). By default axes
-		 * with the same label share, else the same column, across tables; an
-		 * aggregate without a label is this chart's own. A name shares with the
-		 * charts naming it (different columns that are one measurement) on numeric
-		 * and time axes (start and end dates, say); band and point ignore it with a
-		 * warning, and share only the same column. False keeps the axis to this
-		 * chart.
+		 * on the same table and column share; an aggregate or a stacked or
+		 * normalized measure is this chart's own. Labels are display only: they
+		 * neither join nor split axes. A name shares with the charts naming it,
+		 * across columns or tables (one measurement: start and end dates, two
+		 * datasets' dates) on numeric and time axes; band and point ignore it with
+		 * a warning, and share only the same table and column. False keeps the
+		 * axis to this chart.
 		 */
 		xScale?: string | false;
 		/** As `xScale`, for the y axis. */
@@ -116,9 +118,9 @@
 		 * time axis. Zoom and pan stay on unless `xDisableZoom`, and a
 		 * double-click returns here. Changing it moves the axis; null, the axis
 		 * follows the data again. Passed at all, even as null, the axis is this
-		 * chart's own from then on (unless `xScale` names a group), so an axis
-		 * label shared with another chart does not pin that chart's too; never
-		 * passed, it shares by label as usual. Not for band axes, whose
+		 * chart's own from then on (unless `xScale` names a group), so a column
+		 * shared with another chart does not pin that chart's too; never passed,
+		 * it shares by table and column as usual. Not for band axes, whose
 		 * categories a mark's `domain` gives.
 		 */
 		xDomain?: AxisDomain | null;
@@ -128,8 +130,8 @@
 		clipPadding?: number;
 		/**
 		 * The x domain follows an IntervalX brush (a linked detail chart) on an
-		 * axis with the same label, else the same column, of the same scale type,
-		 * whatever either chart's `xScale`. Interval2D and ParallelBrushes only
+		 * axis in the same named group (`xScale`, across columns or tables), else
+		 * on the same table and column, of the same scale type. Interval2D and ParallelBrushes only
 		 * filter: they can't be followed. Fixed at mount.
 		 */
 		useXSelection?: boolean;
@@ -347,6 +349,7 @@
 		markId: string;
 		config: Record<string, unknown>;
 		columnName: FieldRef | null;
+		facts?: ScaleRequirementFacts;
 	}
 	let pendingScaleRegistrations: PendingRegistration[] = [];
 
@@ -367,13 +370,14 @@
 		priority,
 		markId,
 		config,
-		columnName
+		columnName,
+		facts
 	) => {
 		// A lifecycle's registration landing after its mark left.
 		if (markContributions.departed(markId)) return;
 		const dim = dimension as 'x' | 'y';
 		if (scales) {
-			scales.registerScaleType(dim, type, priority, markId, config, columnName);
+			scales.registerScaleType(dim, type, priority, markId, config, columnName, facts);
 		} else {
 			pendingScaleRegistrations.push({
 				dimension: dim,
@@ -381,7 +385,8 @@
 				priority,
 				markId,
 				config,
-				columnName
+				columnName,
+				facts
 			});
 		}
 	};
@@ -394,9 +399,9 @@
 			);
 	};
 	/** A parallel mark's columns; refused for a mark that has left. */
-	const setParallelColumns: ChartContext['setParallelColumns'] = (markId, columns) => {
+	const setParallelColumns: ChartContext['setParallelColumns'] = (markId, columns, table) => {
 		if (markContributions.departed(markId)) return;
-		scales?.setParallelColumns(markId, columns);
+		scales?.setParallelColumns(markId, columns, table);
 	};
 	const placeExtent: ChartContext['placeExtent'] = (markId, axis, state) =>
 		markContributions.place(markId, axis, state);
@@ -485,7 +490,8 @@
 					reg.priority,
 					reg.markId,
 					reg.config,
-					reg.columnName
+					reg.columnName,
+					reg.facts
 				);
 			}
 		});

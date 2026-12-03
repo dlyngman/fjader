@@ -15,6 +15,7 @@ import type { SelectionResponse } from '$lib/components/rendering/activity-reads
 /** What a mark does with NULL in its categorical channels; see BaseMarkProps.nulls. */
 export type NullsResponse = 'keep' | 'drop';
 import type { RollingAvgNode } from '$lib/sql/rolling-avg';
+import type { ScaleRequirementFacts } from '$lib/scales/ScalePriorities';
 
 // ---------------------------------------------------------------------------
 // Scales
@@ -783,7 +784,8 @@ export interface ChartContext {
 		priority: number,
 		markId: string,
 		config: Record<string, unknown>,
-		columnName: FieldRef | null
+		columnName: FieldRef | null,
+		facts?: ScaleRequirementFacts
 	) => void;
 	unregisterScaleType: (dimension: 'x' | 'y', markId: string) => void;
 	/**
@@ -824,7 +826,7 @@ export interface ChartContext {
 		axisOrder: number[];
 	} | null;
 	/** A parallel mark's columns, its whole list in its order; empty when it goes. */
-	setParallelColumns: (markId: string, columns: string[]) => void;
+	setParallelColumns: (markId: string, columns: string[], table?: string | null) => void;
 	reorderParallelAxis: (from: number, to: number) => void;
 	readonly parallelReorderState?: { dataIdx: number | null; currentX: number | null };
 	readonly animatedAxisXPositions?: number[];
