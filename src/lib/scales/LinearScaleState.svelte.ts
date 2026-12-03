@@ -9,6 +9,7 @@ import { extent as d3Extent } from 'd3-array';
 import { DT, Spring, SpringPair, SPRING_PRESETS } from '$lib/animation';
 import { ContinuousDomain, applyPins } from './ContinuousDomain';
 import type { GPUCoordinator } from '$lib/gpu/GPUCoordinator.svelte';
+import { untrack } from 'svelte';
 import { countScaleRead, READ_LINEAR } from './debug/scale-reads.svelte';
 
 /** How far past the data a user may pan, in data widths (`xPanLimit` unset). */
@@ -286,6 +287,54 @@ export class LinearScaleState {
 		this.#version = value;
 	}
 	_targetVersion: number = $state(0); // Increments only when target changes, not every frame
+
+	/**
+	 * The ticks' signal: bumped when a tick consumer's ticks change, not on
+	 * every frame of a pan. At rest and through a gesture that is when the tick
+	 * set changes for a count some consumer asked for (#restTicks); through a
+	 * crossfade, every frame (its opacities move); and on a discrete change (an
+	 * instant domain, a crossfade's start or end, invalidated ticks). What
+	 * `tickFrame`, `tickFormatFor` and `crossfading` read, so an axis or grid
+	 * drawn on the GPU (tick values projected by the shader) re-runs only then.
+	 */
+	#ticksVersion = $state(0);
+	get _ticksVersion(): number {
+		countScaleRead(READ_LINEAR);
+		return this.#ticksVersion;
+	}
+	/** Frames rendered: what a crossfade's frame is kept by, read without subscribing. */
+	#frameNo = 0;
+	/** Set by #checkTicks when a cached count's ticks moved this frame. */
+	#ticksMoved = false;
+	/** For each cached count: whether its ticks change at the domain drawn now (no allocation). */
+	#checkTicks = (rest: RestTicks, count: number): void => {
+		if (this.#ticksMoved) return;
+		const min = this.#renderMin;
+		const max = this.#renderMax;
+		if (rest.min === min && rest.max === max) return;
+		const plain = this.ticksFor === LinearScaleState.prototype.ticksFor;
+		if (!plain || !(count > 0 && min < max && Number.isFinite(min) && Number.isFinite(max))) {
+			// Log, symlog and time ticks are not known without making them: as
+			// before, their consumers re-read on every frame the domain moves.
+			this.#ticksMoved = true;
+			return;
+		}
+		const spec = this.#specScratch;
+		tickSpecInto(min, max, count, spec);
+		if (spec[0] !== rest.spec[0] || spec[1] !== rest.spec[1] || spec[2] !== rest.spec[2])
+			this.#ticksMoved = true;
+	};
+
+	/** Bump the ticks' signal if a crossfade runs or a consumer's ticks moved (#checkTicks). */
+	#signalTicks(): void {
+		if (this.#crossfading) {
+			this.#ticksVersion++;
+			return;
+		}
+		this.#ticksMoved = false;
+		this.#restTicks.forEach(this.#checkTicks);
+		if (this.#ticksMoved) this.#ticksVersion++;
+	}
 
 	// --- Identity ---
 	id: string;
@@ -692,7 +741,9 @@ export class LinearScaleState {
 			: 1;
 
 		// Trigger Svelte reactivity
+		this.#frameNo++;
 		this._version++;
+		this.#signalTicks();
 	}
 
 	/**
@@ -945,7 +996,7 @@ export class LinearScaleState {
 	 * entries change, so at rest an unchanged array is unchanged ticks.
 	 */
 	tickFrame(count: number = this.defaultTickCount): readonly TickEntry[] {
-		this._version;
+		this._ticksVersion;
 		if (!this.#crossfading) {
 			if (this.#tickFades.size > 0) this.#tickFades.clear();
 			return this.#restFrame(count);
@@ -965,7 +1016,7 @@ export class LinearScaleState {
 		}
 		const segment = this.#published.segment;
 		if (fade.segment !== segment) this.#freezeTicks(fade, count, segment);
-		if (fade.version === this._version) return fade.frame;
+		if (fade.version === this.#frameNo) return fade.frame;
 		if (!fade.built) this.#buildFade(fade);
 
 		// On the fade's own clock (FADE_SECONDS), not the tween's f. Within a
@@ -978,7 +1029,7 @@ export class LinearScaleState {
 			const a0 = fade.a0[i];
 			e.alpha = e.target ? a0 + (1 - a0) * into : a0 * (1 - out);
 		}
-		fade.version = this._version;
+		fade.version = this.#frameNo;
 		return frame;
 	}
 
@@ -1139,12 +1190,13 @@ export class LinearScaleState {
 	 * positions are fixed fractions of the plot rather than live values.
 	 */
 	get crossfading(): boolean {
-		this._version;
+		this._ticksVersion;
 		return this.#crossfading;
 	}
 
 	/** End a crossfade: live ticks from here (a gesture, or the tween's end). */
 	#endCrossfade(): void {
+		if (this.#crossfading) this.#ticksVersion++;
 		this.#crossfading = false;
 		if (this.#tickFades.size > 0) this.#tickFades.clear();
 	}
@@ -1190,6 +1242,7 @@ export class LinearScaleState {
 		this.#restTicks.clear();
 		// Readers of the ticks re-read them, whether or not the domain moves.
 		this._version++;
+		this.#ticksVersion++;
 	}
 
 	/**
@@ -1200,13 +1253,15 @@ export class LinearScaleState {
 	 * by identity sees one per set of ticks.
 	 */
 	tickFormatFor(count: number = this.defaultTickCount): (value: number) => string {
-		this._version;
+		this._ticksVersion;
 		const custom = this.#customFormat;
 		this.#restFrame(count);
 		const revision = this.#restTicks.get(count)!.revision;
 		const cached = this.#formatCache.get(count);
 		if (cached && cached.revision === revision && cached.custom === custom) return cached.fn;
-		const fn = this.tickFormat(count);
+		// Untracked: a subclass's tickFormat reads the per-frame version, and the
+		// formatter changes only with the ticks (the revision above).
+		const fn = untrack(() => this.tickFormat(count));
 		if (cached) {
 			cached.fn = fn;
 			cached.revision = revision;
@@ -1532,7 +1587,10 @@ export class LinearScaleState {
 		// on this scale moves linearly in pixels from where it is drawn.
 		if (this.#foldDepth > 0 && this.entered) {
 			this.#tweenTo(min, max);
-			if (this.#tween) this.#crossfading = true;
+			if (this.#tween && !this.#crossfading) {
+				this.#crossfading = true;
+				this.#ticksVersion++;
+			}
 			return;
 		}
 		this.#tween = null;
@@ -1541,7 +1599,9 @@ export class LinearScaleState {
 		this.#renderMin = min;
 		this.#renderMax = max;
 		this.#updateGpuState();
+		this.#frameNo++;
 		this._version++;
+		this.#ticksVersion++;
 		this._targetVersion++; // Trigger reactivity for target watchers
 	}
 

@@ -907,6 +907,17 @@ export class BandScaleState {
 		return ticks;
 	}
 
+	/**
+	 * The morph's frame: changes on every frame a slot transition is driven,
+	 * and once on settling. Read once by a consumer that then reads `tickSlot`
+	 * or `tickOpacity` per tick untracked: one dependency per re-run, not one
+	 * per tick.
+	 */
+	get morphFrame(): number {
+		countScaleRead(READ_BAND_SLOT_FRAME);
+		return this.#slotFrame;
+	}
+
 	/** Where a tick's category is now — its fractional slot. Per frame, O(1). */
 	tickSlot(key: number): number {
 		countScaleRead(READ_BAND_SLOT_FRAME);

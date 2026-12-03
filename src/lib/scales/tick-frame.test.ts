@@ -328,3 +328,69 @@ describe('tickFrame without work per frame', () => {
 		expect(s.tickFormatFor(5)).not.toBe(format);
 	});
 });
+
+describe("the ticks' signal (_ticksVersion): what a GPU axis and grid re-run on", () => {
+	/** Frames, each followed by the consumer's re-read of its counts (as GpuAxis and Grid do). */
+	function framesReading(scale: LinearScaleState, n: number, counts: number[]): void {
+		for (let i = 0; i < n; i++) {
+			scale.step();
+			scale.updateRenderState(0);
+			for (const count of counts) scale.tickFrame(count);
+		}
+	}
+
+	it('a pan that keeps the tick set does not bump it', () => {
+		const s = onScreen(new LinearScaleState('y'), 5, 1005);
+		s.tickFrame(5);
+		const before = s._ticksVersion;
+		// Ticks 200 to 1000 at both ends of the pan.
+		s.domain.set([15, 1015]);
+		framesReading(s, 30, [5]);
+		expect(s._ticksVersion).toBe(before);
+	});
+
+	it('a zoom that changes the tick step bumps it, once per new set', () => {
+		const s = onScreen(new LinearScaleState('y'), 0, 1000);
+		s.tickFrame(5);
+		const before = s._ticksVersion;
+		s.domain.set([0, 100]);
+		framesReading(s, 400, [5]);
+		const bumps = s._ticksVersion - before;
+		expect(bumps).toBeGreaterThan(0);
+		// Far fewer than the 400 frames the domain moved on.
+		expect(bumps).toBeLessThan(100);
+	});
+
+	it('any count a consumer asked for: a change for the finer one bumps it', () => {
+		const s = onScreen(new LinearScaleState('y'), 5, 1005);
+		s.tickFrame(2);
+		s.tickFrame(20);
+		const before = s._ticksVersion;
+		// Count 2 keeps 500 and 1000; count 20 (ticks every 50) loses 50 at 55.
+		s.domain.set([55, 1055]);
+		framesReading(s, 400, [2, 20]);
+		expect(s._ticksVersion).toBeGreaterThan(before);
+	});
+
+	it('with no tick consumer, nothing to tell', () => {
+		const s = onScreen(new LinearScaleState('y'), 0, 1000);
+		const before = s._ticksVersion;
+		s.domain.set([0, 100]);
+		frames(s, 400);
+		expect(s._ticksVersion).toBe(before);
+	});
+
+	it('a crossfade bumps it on every frame, and once more when it ends', () => {
+		const s = onScreen(new LinearScaleState('y'), 0, 700);
+		s.tickFrame(5);
+		s.discrete(() => s.domain.set([0, 100], { instant: true }));
+		expect(s.crossfading).toBe(true);
+		const start = s._ticksVersion;
+		framesReading(s, 10, [5]);
+		expect(s._ticksVersion).toBe(start + 10);
+		const during = s._ticksVersion;
+		framesReading(s, 1000, [5]);
+		expect(s.crossfading).toBe(false);
+		expect(s._ticksVersion).toBeGreaterThan(during);
+	});
+});
