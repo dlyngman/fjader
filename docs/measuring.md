@@ -191,7 +191,20 @@ is in aggregated queries, and say so with the numbers (the log's name carries `-
   - **`?churn=N`** is an experiment, not a setting for timing runs: N texture views of one small
     unused texture, made and dropped on every frame of the session (they show in `created` as
     `textureViews`). Wrapper garbage and nothing else, so a trace with and without it is a dose
-    test of whether that garbage is what the collector's sweeps cost.
+    test of whether that garbage is what the collector's sweeps cost. **`?churnKind=`** picks
+    the kind: `view` (the default), `pass` (N empty render passes in one encoder, submitted),
+    `canvas` (N small WebGPU canvases on the page, each taking its current texture and a clear
+    pass, as the charts' canvases do), `message` (N round trips to an echo worker with a copied
+    4 KB buffer, as query traffic to DuckDB's worker).
+  - **`?present=0`** is the opposite test: every chart renders into a texture of its own
+    (`GPUCoordinator.offscreenFrames`) instead of its canvas's current texture, so nothing shows
+    and no canvas texture is taken; the frame's other work stays.
+  - How these found the cause of Blink's long sweeps (2026-12): the `canvas` dose multiplied the
+    sweep time sevenfold, `?present=0` removed 97 % of it, and the other kinds moved nothing.
+    Chrome counts a canvas texture's pixels against the collector and frees it expensively when
+    its wrapper is finalized; `GPUCoordinator` now destroys each chart's previous canvas texture
+    once the canvas hands out a new one. `scripts/measure/canvas-texture-gc.html` reproduces it
+    with no fjader code (its header lists its options).
 - **Entrance observer**: `gpuCoordinator.observeEntrances` for when charts enter.
 
 ## Scripted interactions
@@ -270,6 +283,19 @@ it, and the GPU process's main-thread busy time (`CrGpuMain`); then the events w
 time in one phase, so nested events (`RunTask` > `FunctionCall` > `MinorGC`) aren't counted
 twice. Event names vary across Chrome versions; check what a trace contains before relying on
 one.
+
+**For Blink's garbage collector in detail** (what its sweeps spend their time on), a DevTools
+trace is not enough: record with Perfetto instead. Open https://ui.perfetto.dev, **Record new
+trace**, target **Chrome** (it asks for its extension the first time), and in the Chrome
+categories tick `cppgc`, `disabled-by-default-cppgc`, `v8.gc`, `disabled-by-default-v8.gc`,
+`blink.user_timing` (the phase marks), `devtools.timeline`,
+`disabled-by-default-devtools.timeline` and `toplevel`. Start, run the session, stop, and
+**Download** the `.pftrace`. `chrome://tracing` no longer records in Chrome 157 and later. Read
+it with Perfetto's trace processor (`uv run --with perfetto python …`, its `TraceProcessor`
+class runs SQL over the trace's slices). The page thread's sweep is in `CppGC.SweepFinalize*`,
+`CppGC.SweepOnAllocation` and `CppGC.SweepFinish`. With GC statistics recorded, V8's atomic
+pause includes `V8.GC_OBJECT_DUMP_STATISTICS`, up to hundreds of milliseconds: an artifact of
+tracing, so read V8's pauses from a DevTools trace.
 
 ## Analysis
 
