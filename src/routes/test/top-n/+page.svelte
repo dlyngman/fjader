@@ -117,7 +117,7 @@
 					from the SQL result, so the axis must show only these 5.
 				</p>
 				<div class="chart-wrapper">
-					<ChartContainer xLabel="Top 5 Category" yLabel="Revenue">
+					<ChartContainer xScale={false} xLabel="Top 5 Category" yLabel="Revenue">
 						<Frame />
 						<AxisLeft />
 						<AxisBottom />
@@ -143,7 +143,7 @@
 					a SQL bucket over a reserved dim id, so this mark gets dense rows like any other.
 				</p>
 				<div class="chart-wrapper">
-					<ChartContainer xLabel="Top 5+ Category" yLabel="Revenue">
+					<ChartContainer xScale={false} xLabel="Top 5+ Category" yLabel="Revenue">
 						<Frame />
 						<AxisLeft />
 						<AxisBottom />
@@ -384,7 +384,7 @@
 					through Music (320), and no "(null)" in the axis or the legend.
 				</p>
 				<div class="chart-wrapper">
-					<ChartContainer xLabel="Category (NULL dropped)" yLabel="Revenue">
+					<ChartContainer xScale={false} xLabel="Category (NULL dropped)" yLabel="Revenue">
 						<Legend color="category" selection="nulls-drop" />
 						<Frame />
 						<AxisLeft />
@@ -419,7 +419,7 @@
 					members.
 				</p>
 				<div class="chart-wrapper">
-					<ChartContainer xLabel="Every category" yLabel="Revenue">
+					<ChartContainer xScale={false} xLabel="Every category" yLabel="Revenue">
 						<Frame />
 						<AxisLeft />
 						<AxisBottom />

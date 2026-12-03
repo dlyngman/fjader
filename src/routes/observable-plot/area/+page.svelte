@@ -250,7 +250,7 @@
 
 		<div class="charts">
 			<div class="chart-wrapper">
-				<ChartContainer xLabel="Date (aapl-vfill)">
+				<ChartContainer xScale={false} xLabel="Date (aapl-vfill)">
 					<Legend color="Volume" />
 					<Frame />
 					<AxisLeft />

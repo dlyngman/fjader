@@ -361,7 +361,7 @@
 				<h3>2. Horizontal bars</h3>
 				<p class="desc">Flights by carrier, growing to the right.</p>
 				<div class="panel">
-					<ChartContainer xLabel="flights #2" yLabel="carrier #2">
+					<ChartContainer yScale={false} xLabel="flights #2" yLabel="carrier #2">
 						<Frame />
 						<AxisLeft />
 						<AxisBottom />
@@ -375,7 +375,7 @@
 					Carriers by mean delay, sorted; the session flips the order: the bars swap places.
 				</p>
 				<div class="panel">
-					<ChartContainer xLabel="carrier #3" yLabel="mean delay #3">
+					<ChartContainer xScale={false} xLabel="carrier #3" yLabel="mean delay #3">
 						<Frame />
 						<AxisLeft />
 						<AxisBottom />
@@ -397,7 +397,7 @@
 					its share drawn apart. Labels on every bar.
 				</p>
 				<div class="panel">
-					<ChartContainer xLabel="carrier #4" yLabel="flights #4">
+					<ChartContainer xScale={false} xLabel="carrier #4" yLabel="flights #4">
 						<Frame />
 						<AxisLeft />
 						<AxisBottom />
@@ -419,7 +419,7 @@
 				<h3>5. Stacked</h3>
 				<p class="desc">Flights by reach, stacked by carrier.</p>
 				<div class="panel">
-					<ChartContainer xLabel="reach #5" yLabel="flights #5">
+					<ChartContainer xScale={false} xLabel="reach #5" yLabel="flights #5">
 						<Frame />
 						<AxisLeft />
 						<AxisBottom />
@@ -431,7 +431,7 @@
 				<h3>6. Normalized</h3>
 				<p class="desc">The same stack, each bar to one.</p>
 				<div class="panel">
-					<ChartContainer xLabel="reach #6" yLabel="share #6">
+					<ChartContainer xScale={false} xLabel="reach #6" yLabel="share #6">
 						<Frame />
 						<AxisLeft />
 						<AxisBottom />
@@ -471,7 +471,7 @@
 				<h3>8. A 2D histogram</h3>
 				<p class="desc">Distance by delay, a rect a cell, coloured by its count.</p>
 				<div class="panel">
-					<ChartContainer xLabel="distance #8" yLabel="delay #8">
+					<ChartContainer xScale={false} yScale={false} xLabel="distance #8" yLabel="delay #8">
 						<Frame />
 						<AxisLeft />
 						<AxisBottom />
@@ -493,7 +493,13 @@
 					itself.
 				</p>
 				<div class="panel">
-					<ChartContainer xLabel="carrier #9" yLabel="flights #9" fx="reach" columns={3}>
+					<ChartContainer
+						xScale={false}
+						xLabel="carrier #9"
+						yLabel="flights #9"
+						fx="reach"
+						columns={3}
+					>
 						<Frame />
 						<AxisLeft />
 						<AxisBottom />
@@ -507,7 +513,7 @@
 				<h3>10. Text</h3>
 				<p class="desc">Each carrier's count, as text at its height (no bars).</p>
 				<div class="panel">
-					<ChartContainer xLabel="carrier #10" yLabel="flights #10">
+					<ChartContainer xScale={false} xLabel="carrier #10" yLabel="flights #10">
 						<Frame />
 						<AxisLeft />
 						<AxisBottom />
@@ -522,7 +528,7 @@
 					late, and a constant rule at zero delay.
 				</p>
 				<div class="panel">
-					<ChartContainer xLabel="distance #11" yLabel="delay #11">
+					<ChartContainer xScale={false} yScale={false} xLabel="distance #11" yLabel="delay #11">
 						<Frame />
 						<AxisLeft />
 						<AxisBottom />

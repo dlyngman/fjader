@@ -175,7 +175,7 @@
 	<!-- Same group as the bars: a bucket inside Other splits the Other bar, with
 	     no query. On screen, that split slides (a click is a change you made). -->
 	<div class="toggle-wrapper">
-		<ChartContainer xLabel="bucket (click one in Other)" yLabel="rows">
+		<ChartContainer xScale={false} xLabel="bucket (click one in Other)" yLabel="rows">
 			<BarMarkY table="timeseries_split" x="bucket" y={count()} fill="#999" selection="series" />
 
 			<Toggle selection="series" field="bucket" />

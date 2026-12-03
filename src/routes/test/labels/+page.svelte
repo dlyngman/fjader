@@ -157,7 +157,7 @@
 
 			<section>
 				<h3>4. Mean net delay by carrier (below zero)</h3>
-				<ChartContainer xLabel="carrier #4" yLabel="mean net delay #4">
+				<ChartContainer xScale={false} xLabel="carrier #4" yLabel="mean net delay #4">
 					<Frame /><AxisLeft /><AxisBottom />
 					<BarMarkY table="lab" x="carrier" y={avg('net_delay')} fill="#7c3aed" selection="brush">
 						<Labels {anchor} {fill} format={(v) => Number(v).toFixed(1)} />
@@ -167,7 +167,7 @@
 
 			<section>
 				<h3>5. Flights by origin (all 12)</h3>
-				<ChartContainer xLabel="origin #5" yLabel="count #5">
+				<ChartContainer xScale={false} xLabel="origin #5" yLabel="count #5">
 					<Frame /><AxisLeft /><AxisBottom />
 					<BarMarkY table="lab" x="origin" y={count()} fill="#0e7490" selection="brush">
 						<Labels {anchor} {fill} fontSize={9} />
@@ -194,7 +194,7 @@
 
 			<section>
 				<h3>7. Carriers, top 5 + Other (click carriers in chart 1)</h3>
-				<ChartContainer xLabel="carrier #7" yLabel="count #7">
+				<ChartContainer xScale={false} xLabel="carrier #7" yLabel="count #7">
 					<Frame /><AxisLeft /><AxisBottom />
 					<BarMarkY
 						table="lab"
