@@ -563,6 +563,51 @@ export class ScaleRegistry {
 	}
 
 	/**
+	 * How many holds each scale has for each chart (`retain`): a chart uses a
+	 * scale while it has one.
+	 */
+	#holds = new Map<AnyScaleState, Map<string, number>>();
+
+	/**
+	 * A hold on `scale` for `chartId` (a mark's colour, size or series
+	 * channel). Returns its release, for when the holder switches scales or
+	 * goes: the chart stops using the scale once its last hold is released,
+	 * and a scale no chart uses is destroyed and its GPU slots freed. Several
+	 * marks of one chart on one field share the scale, so the chart's usage
+	 * alone cannot say when it is free: one mark switching field would release
+	 * it from under the others.
+	 *
+	 * Each call is its own hold, so a holder takes the new one before
+	 * releasing the old: a re-run on the same scale then never lets it go.
+	 * Obtain the scale without a chart id (`getOrCreateScale(..., null)`) and
+	 * retain it in the same synchronous block. The release is idempotent.
+	 */
+	retain(scale: AnyScaleState, chartId: string): () => void {
+		if (!scale || !chartId) return () => {};
+		untrack(() => {
+			let byChart = this.#holds.get(scale);
+			if (!byChart) this.#holds.set(scale, (byChart = new Map()));
+			byChart.set(chartId, (byChart.get(chartId) ?? 0) + 1);
+		});
+		this.registerChart(scale, chartId);
+		let released = false;
+		return () => {
+			if (released) return;
+			released = true;
+			untrack(() => {
+				// Gone with a destroyed scale or a departed chart: nothing to release.
+				const byChart = this.#holds.get(scale);
+				const count = byChart?.get(chartId);
+				if (!byChart || !count) return;
+				if (count > 1) return void byChart.set(chartId, count - 1);
+				byChart.delete(chartId);
+				if (byChart.size === 0) this.#holds.delete(scale);
+				this.deregisterChart(scale, chartId);
+			});
+		};
+	}
+
+	/**
 	 * The charts currently using `scale`, as the animation loop wants them.
 	 *
 	 * The live array, rebuilt only when usage changes — never copied per call,
@@ -746,6 +791,8 @@ export class ScaleRegistry {
 		if (!scale || !chartId) return;
 
 		untrack(() => {
+			// The chart still uses the scale through a holder (`retain`).
+			if (this.#holds.get(scale)?.get(chartId)) return;
 			if (this.scaleUsage.has(scale)) {
 				const usage = this.scaleUsage.get(scale)!;
 				if (usage.delete(chartId)) {
@@ -772,6 +819,11 @@ export class ScaleRegistry {
 		untrack(() => {
 			let scaleDestroyed = false;
 
+			// The chart is gone: so are its holders.
+			for (const [scale, byChart] of this.#holds) {
+				if (byChart.delete(chartId) && byChart.size === 0) this.#holds.delete(scale);
+			}
+
 			for (const [scale, usageSet] of this.scaleUsage) {
 				if (usageSet.has(chartId)) {
 					usageSet.delete(chartId);
@@ -797,6 +849,8 @@ export class ScaleRegistry {
 	}
 
 	_removeScaleFromStorage(scaleInstance: AnyScaleState): void {
+		this.#holds.delete(scaleInstance);
+
 		// Release GPU slots if this is a color or size scale
 		if ('gpuSlots' in scaleInstance && typeof scaleInstance.gpuSlots === 'object') {
 			const slots = scaleInstance.gpuSlots as GPUSlots;

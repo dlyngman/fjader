@@ -14,6 +14,7 @@ import { describe, it, expect } from 'vitest';
 import { ScaleRegistry } from './ScaleRegistry.svelte';
 import type { BandScaleState } from './BandScaleState.svelte';
 import type { ColorScaleState } from './ColorScaleState.svelte';
+import { ScaleHold } from '$lib/components/marks/utils/ScaleHold';
 
 function registry() {
 	// No GPU coordinator: this exercises the refcount only, which is pure
@@ -201,5 +202,86 @@ describe('ScaleRegistry color use (what a Legend infers from)', () => {
 		// The mark's later release finds nothing to drop.
 		expect(() => release()).not.toThrow();
 		expect(scalesOf(reg, 'chart-1')).toEqual([]);
+	});
+});
+
+describe('ScaleRegistry holds (a mark channel on a colour, size or series scale)', () => {
+	const color = (reg: ScaleRegistry, field: string) =>
+		reg.getOrCreateScale(field, 'color', { type: 'ordinal' }, null) as ColorScaleState;
+	const active = (reg: ScaleRegistry) => reg.getColorSlotStats().color.active;
+
+	it('a mark switching field frees the old scale and its GPU slot', () => {
+		const reg = registry();
+		const before = active(reg);
+		const species = color(reg, 'species');
+		const hold = new ScaleHold(reg);
+		hold.hold(species, 'chart-1');
+		expect(active(reg)).toBe(before + 1);
+
+		const island = color(reg, 'island');
+		hold.hold(island, 'chart-1');
+		expect(species.isDestroyed).toBe(true);
+		expect(reg.findScale('species', 'color', { type: 'ordinal' })).toBeNull();
+		expect(island.isDestroyed).toBe(false);
+		expect(active(reg)).toBe(before + 1);
+	});
+
+	it('two marks of one chart on one field: one switching leaves the scale to the other', () => {
+		const reg = registry();
+		const species = color(reg, 'species');
+		const first = new ScaleHold(reg);
+		const second = new ScaleHold(reg);
+		first.hold(species, 'chart-1');
+		second.hold(species, 'chart-1');
+
+		first.hold(color(reg, 'island'), 'chart-1');
+		expect(species.isDestroyed).toBe(false);
+		expect(reg.chartsUsing(species)).toEqual(['chart-1']);
+		second.release();
+		expect(species.isDestroyed).toBe(true);
+	});
+
+	it('a re-run on the same scale keeps it (the new hold before the old release)', () => {
+		const reg = registry();
+		const species = color(reg, 'species');
+		const hold = new ScaleHold(reg);
+		hold.hold(species, 'chart-1');
+		hold.hold(color(reg, 'species'), 'chart-1');
+		expect(species.isDestroyed).toBe(false);
+		hold.release();
+		expect(species.isDestroyed).toBe(true);
+	});
+
+	it('another chart still holding keeps the scale alive', () => {
+		const reg = registry();
+		const species = color(reg, 'species');
+		const a = reg.retain(species, 'chart-1');
+		reg.retain(species, 'chart-2');
+		a();
+		a();
+		expect(species.isDestroyed).toBe(false);
+		expect(reg.chartsUsing(species)).toEqual(['chart-2']);
+	});
+
+	it('a direct deregister does not drop a chart that still holds the scale', () => {
+		const reg = registry();
+		const species = color(reg, 'species');
+		reg.retain(species, 'chart-1');
+		reg.deregisterChart(species, 'chart-1');
+		expect(species.isDestroyed).toBe(false);
+	});
+
+	it('the chart leaving drops its holds; a later release touches nothing, not a new scale', () => {
+		const reg = registry();
+		const species = color(reg, 'species');
+		const release = reg.retain(species, 'chart-1');
+		reg.removeChartUsage('chart-1');
+		expect(species.isDestroyed).toBe(true);
+
+		const again = color(reg, 'species');
+		reg.retain(again, 'chart-2');
+		release();
+		expect(again.isDestroyed).toBe(false);
+		expect(reg.chartsUsing(again)).toEqual(['chart-2']);
 	});
 });
