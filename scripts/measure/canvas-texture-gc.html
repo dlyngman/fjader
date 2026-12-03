@@ -1,0 +1,271 @@
+<!doctype html>
+<html lang="en">
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1" />
+		<title>WebGPU canvas textures and Blink GC sweeps</title>
+		<!--
+			Standalone repro, no dependencies: N WebGPU canvases, each taking its
+			current texture and a clear pass on every animation frame, nothing else.
+
+			Observed (Chrome, macOS, M-series, 120 Hz): the GPUTexture objects that
+			getCurrentTexture() returns are finalized by Blink's Oilpan sweeper on the
+			main thread (CppGC.SweepFinalizeEmptyPages / SweepFinalizeSweptPages), in
+			tasks of 20 to 160 ms that overrun their 5 ms budget, dropping frames.
+			The same work rendering into kept textures (?mode=offscreen) does not.
+			Nor does it at 1 % of the pixels (?w=30&h=20, same object count): the V8
+			heap stays at 1-2 MB, yet a major GC runs every 1.6 s at 300 x 200 @2x,
+			so the textures' size (external memory, presumably) schedules the GCs.
+
+			Options:
+			  ?canvases=N   how many canvases (default 26)
+			  ?w=W&h=H      each canvas's CSS size (default 300 x 200)
+			  ?mode=        present    getCurrentTexture() on every canvas, every frame (default)
+			                offscreen  the same passes into a texture per canvas, kept
+			  ?seconds=S    how long a run lasts (default 20)
+			  ?destroy=1    destroy() each canvas's texture of the previous frame (already
+			                presented) before taking the next one
+
+			Serve it from any static server on localhost (WebGPU needs a secure context),
+			e.g. uv run python -m http.server -d scripts/measure 4191, then open
+			http://localhost:4191/canvas-texture-gc.html.
+
+			Run, then Save log (canvas-gc-<mode>-<N>.json). One run per page load.
+			For a trace: chrome://tracing or ui.perfetto.dev with the cppgc and
+			disabled-by-default-cppgc categories; the run is between the User Timing
+			marks fjader:phase:run and fjader:end:<variant>.
+		-->
+		<style>
+			body {
+				font:
+					13px system-ui,
+					sans-serif;
+				margin: 12px;
+			}
+			header {
+				display: flex;
+				gap: 12px;
+				align-items: center;
+				margin-bottom: 8px;
+			}
+			#grid {
+				display: flex;
+				flex-wrap: wrap;
+				gap: 4px;
+			}
+			canvas {
+				display: block;
+			}
+			table {
+				border-collapse: collapse;
+				margin: 8px 0;
+			}
+			td,
+			th {
+				padding: 2px 8px;
+				text-align: right;
+				border-bottom: 1px solid #ddd;
+			}
+			th:first-child,
+			td:first-child {
+				text-align: left;
+			}
+			.error {
+				color: #b00;
+			}
+		</style>
+	</head>
+	<body>
+		<header>
+			<strong>Canvas textures and GC</strong>
+			<span id="variant"></span>
+			<button id="run" disabled>Run</button>
+			<button id="save" disabled>Save log</button>
+			<span id="status">waiting for the GPU…</span>
+		</header>
+		<div id="summary"></div>
+		<div id="grid"></div>
+		<script type="module">
+			const params = new URLSearchParams(location.search);
+			const N = Math.max(1, Number(params.get('canvases')) || 26);
+			const W = Math.max(1, Number(params.get('w')) || 300);
+			const H = Math.max(1, Number(params.get('h')) || 200);
+			const MODE = params.get('mode') === 'offscreen' ? 'offscreen' : 'present';
+			const SECONDS = Math.max(1, Number(params.get('seconds')) || 20);
+			const DESTROY = params.get('destroy') === '1' && MODE === 'present';
+			const VARIANT = `${MODE}-${N}-${W}x${H}${DESTROY ? '-destroy' : ''}`;
+			const $ = (id) => document.getElementById(id);
+			$('variant').textContent = VARIANT;
+
+			const status = (text, error = false) => {
+				$('status').textContent = text;
+				$('status').className = error ? 'error' : '';
+			};
+
+			if (!navigator.gpu) {
+				status('WebGPU is not available', true);
+				throw new Error('no WebGPU');
+			}
+			const adapter = await navigator.gpu.requestAdapter();
+			const device = await adapter.requestDevice();
+			const format = navigator.gpu.getPreferredCanvasFormat();
+			const dpr = devicePixelRatio;
+
+			const targets = [];
+			for (let i = 0; i < N; i++) {
+				const canvas = document.createElement('canvas');
+				canvas.style.width = `${W}px`;
+				canvas.style.height = `${H}px`;
+				canvas.width = Math.round(W * dpr);
+				canvas.height = Math.round(H * dpr);
+				$('grid').append(canvas);
+				const context = canvas.getContext('webgpu');
+				context.configure({ device, format, alphaMode: 'premultiplied' });
+				const kept =
+					MODE === 'offscreen'
+						? device.createTexture({
+								size: [canvas.width, canvas.height],
+								format,
+								usage: GPUTextureUsage.RENDER_ATTACHMENT
+							})
+						: null;
+				targets.push({ context, kept, previous: null });
+			}
+
+			// One descriptor, reused: the only objects made per frame are the ones
+			// under test (a texture per canvas when presenting, a view, the encoder,
+			// the pass, the command buffer).
+			const attachment = {
+				view: null,
+				loadOp: 'clear',
+				storeOp: 'store',
+				clearValue: [0, 0, 0, 1]
+			};
+			const passDescriptor = { colorAttachments: [attachment] };
+			const submitArray = [null];
+
+			function frame(t) {
+				const encoder = device.createCommandEncoder();
+				for (let i = 0; i < N; i++) {
+					const target = targets[i];
+					const { context, kept } = target;
+					if (DESTROY && target.previous) target.previous.destroy();
+					const texture = kept ?? context.getCurrentTexture();
+					if (DESTROY) target.previous = texture;
+					attachment.view = texture.createView();
+					const c = attachment.clearValue;
+					c[0] = 0.5 + 0.5 * Math.sin(t / 400 + i);
+					c[1] = 0.5 + 0.5 * Math.sin(t / 530 + i * 2);
+					c[2] = 0.5 + 0.5 * Math.sin(t / 670 + i * 3);
+					encoder.beginRenderPass(passDescriptor).end();
+				}
+				attachment.view = null;
+				submitArray[0] = encoder.finish();
+				device.queue.submit(submitArray);
+				submitArray[0] = null;
+			}
+
+			// Measurement: frame intervals and Long Animation Frames.
+			const dts = [];
+			const loafs = [];
+			let observer = null;
+			let log = null;
+
+			function summarize() {
+				const sorted = [...dts].sort((a, b) => a - b);
+				const q = (p) => sorted[Math.min(sorted.length - 1, Math.floor(p * sorted.length))];
+				const median = q(0.5);
+				const dropped = dts.reduce((n, dt) => n + Math.max(0, Math.round(dt / median) - 1), 0);
+				return {
+					frames: dts.length,
+					dtP50: median,
+					dtP95: q(0.95),
+					dtP99: q(0.99),
+					dtMax: sorted[sorted.length - 1],
+					framesOver2x: dts.filter((dt) => dt > 2 * median).length,
+					droppedEstimate: dropped,
+					loafs: loafs.length,
+					loafsOver50: loafs.filter((l) => l.duration > 50).length,
+					loafMax: loafs.reduce((m, l) => Math.max(m, l.duration), 0)
+				};
+			}
+
+			function show(s) {
+				const rows = Object.entries(s)
+					.map(
+						([k, v]) => `<tr><td>${k}</td><td>${Number.isInteger(v) ? v : v.toFixed(2)}</td></tr>`
+					)
+					.join('');
+				$('summary').innerHTML = `<table><tr><th>${VARIANT}</th><th></th></tr>${rows}</table>`;
+			}
+
+			function run() {
+				$('run').disabled = true;
+				status('running… hands off');
+				if (PerformanceObserver.supportedEntryTypes?.includes('long-animation-frame')) {
+					observer = new PerformanceObserver((list) => {
+						for (const e of list.getEntries())
+							loafs.push({
+								start: e.startTime,
+								duration: e.duration,
+								blocking: e.blockingDuration
+							});
+					});
+					observer.observe({ type: 'long-animation-frame' });
+				}
+				performance.mark(`fjader:session:${VARIANT}`);
+				performance.mark('fjader:phase:run');
+				const start = performance.now();
+				let last = start;
+				const tick = (t) => {
+					dts.push(t - last);
+					last = t;
+					frame(t);
+					if (t - start < SECONDS * 1000) requestAnimationFrame(tick);
+					else finish();
+				};
+				requestAnimationFrame((t) => {
+					last = t;
+					frame(t);
+					requestAnimationFrame(tick);
+				});
+			}
+
+			function finish() {
+				performance.mark(`fjader:end:${VARIANT}`);
+				observer?.disconnect();
+				const summary = summarize();
+				show(summary);
+				log = {
+					variant: VARIANT,
+					params: Object.fromEntries(params),
+					mode: MODE,
+					canvases: N,
+					cssSize: [W, H],
+					dpr,
+					viewport: { w: innerWidth, h: innerHeight },
+					userAgent: navigator.userAgent,
+					summary,
+					dts,
+					loafs
+				};
+				$('save').disabled = false;
+				status('done (reload to rerun)');
+			}
+
+			$('save').onclick = () => {
+				const url = URL.createObjectURL(
+					new Blob([JSON.stringify(log)], { type: 'application/json' })
+				);
+				const a = document.createElement('a');
+				a.href = url;
+				a.download = `canvas-gc-${VARIANT}.json`;
+				a.click();
+				URL.revokeObjectURL(url);
+			};
+			$('run').onclick = run;
+			$('run').disabled = false;
+			status('ready');
+		</script>
+	</body>
+</html>

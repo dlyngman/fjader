@@ -1583,7 +1583,10 @@ export class GPUCoordinator {
 		const numCharts = chartsNeedingRender.length;
 		const views = this.#acquiredViews;
 		for (let i = 0; i < numCharts; i++) {
-			views[i] = chartsNeedingRender[i].context.getCurrentTexture().createView();
+			const chart = chartsNeedingRender[i];
+			views[i] = (
+				this.offscreenFrames ? this.#offscreenTexture(chart) : chart.context.getCurrentTexture()
+			).createView();
 		}
 		// Drop any tail left by a frame that rendered more charts than this one,
 		// so a grid shrinking from forty cells to two stops holding thirty-eight
@@ -3546,6 +3549,32 @@ fn fragmentMain(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32
 	 * cull every scatter.
 	 */
 	cullFrom = 50_000;
+	/**
+	 * A measurement switch, not a mode: every chart renders into a texture of
+	 * its own, kept between frames, in place of its canvas's current texture,
+	 * so nothing is shown. Everything else a frame does stays, a view per chart
+	 * per frame included. A test page sets it to measure what taking a canvas
+	 * texture every frame costs (Blink's collector finalizes each one).
+	 */
+	offscreenFrames = false;
+	#offscreenTextures = new WeakMap<ChartConfig, GPUTexture>();
+
+	/** The chart's kept texture at its canvas's size (offscreenFrames). */
+	#offscreenTexture(chart: ChartConfig): GPUTexture {
+		const { width, height } = chart.canvas;
+		let texture = this.#offscreenTextures.get(chart);
+		if (!texture || texture.width !== width || texture.height !== height) {
+			texture?.destroy();
+			texture = this.#device!.createTexture({
+				label: `offscreen-${chart.chartId}`,
+				size: [Math.max(1, width), Math.max(1, height)],
+				format: this.#presentationFormat!,
+				usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC
+			});
+			this.#offscreenTextures.set(chart, texture);
+		}
+		return texture;
+	}
 	/**
 	 * Rows a cell keeps and the cell's side in CSS pixels, in place of what
 	 * each scatter's look says (dots-cull.ts: cullK, cullCell): for measuring
