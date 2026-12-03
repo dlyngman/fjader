@@ -21,9 +21,12 @@
 
 	// The range in this cell's pixels, clamped to the plot.
 	const overlayScreen = $derived.by(() => {
+		// The range first: with none, no scale is read, and a moving domain does
+		// not re-run this on every frame.
 		const range = extent();
+		if (!range) return null;
 		const s = isX ? chart.xScale : chart.yScale;
-		if (!range || !s) return null;
+		if (!s) return null;
 		const p0 = s(Math.min(range[0], range[1]));
 		const p1 = s(Math.max(range[0], range[1]));
 		const lo = Math.max(0, Math.min(p0, p1));

@@ -24,7 +24,7 @@
 		val !== null && val !== undefined && !isNaN(val as number);
 </script>
 
-{#if c.xScale && c.yScale && c.innerHeight && c.innerWidth}
+{#if c.xScaleState && c.yScaleState && c.innerHeight && c.innerWidth}
 	<g class="crosshair">
 		{#if showX && isValid(c.currentXScreenPoint)}
 			<line x1={c.currentXScreenPoint} y1={c.innerHeight} x2={c.currentXScreenPoint} y2={0} />

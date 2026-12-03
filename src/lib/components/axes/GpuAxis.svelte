@@ -208,7 +208,9 @@
 			const key = b.identityKey ?? b.sourceField;
 			const gs = groups;
 			// Tracked: a selection's fade moves label opacities with no change to
-			// the ticks. Only the bookkeeping and the write are untracked.
+			// the ticks, and a morph's frame moves them (one dependency, read once;
+			// the per-tick opacities below are read untracked).
+			void b.morphFrame;
 			const out = ensureBack(list.length);
 			for (let i = 0; i < list.length; i++) {
 				const tick = list[i];
@@ -218,10 +220,11 @@
 						? filterGroups.opacityOfId(key, gs, tick.key)
 						: filterGroups.opacityOfValue(key, gs, tick.value);
 				out[i * 4] = tick.key;
-				out[i * 4 + 1] = b.tickOpacity(tick.key) * selected;
+				out[i * 4 + 1] = selected;
 			}
 			untrack(() => {
 				for (let i = 0; i < list.length; i++) {
+					out[i * 4 + 1] *= b.tickOpacity(list[i].key);
 					const text = labelOf(list[i].value, true);
 					measure(text, s);
 					out[i * 4 + 2] = slotOf(text);

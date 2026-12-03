@@ -31,10 +31,12 @@
 		webGPUContext.getCssColor('--fjader-text-muted', '#d1d5db')
 	);
 
+	// Whether there is a plot to frame: its scales and a size. The scale states,
+	// not the D3 scales (xScale), which re-derive on every frame a domain moves.
 	const visible = $derived(
 		!!(
-			chartContext.xScale &&
-			chartContext.yScale &&
+			chartContext.xScaleState &&
+			chartContext.yScaleState &&
 			chartContext.innerWidth > 0 &&
 			chartContext.innerHeight > 0
 		)

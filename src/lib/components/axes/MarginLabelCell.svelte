@@ -43,7 +43,7 @@
 	);
 </script>
 
-{#if c.xScale && c.yScale && c.innerHeight && c.innerWidth}
+{#if c.xScaleState && c.yScaleState && c.innerHeight && c.innerWidth}
 	<g class="margin-label">
 		{#if isValid(c.currentXScreenPoint) && isValid(c.currentXDataPoint) && showX && c.pointerInCell}
 			<text text-anchor="middle" x={c.currentXScreenPoint} y={-5}>

@@ -51,9 +51,12 @@
 	// The range in this cell's pixels. Reads chart.xScale/yScale directly so the
 	// domain getter registers as a dependency (the D3 scale object's identity
 	// never changes, so an intermediate $derived would swallow updates).
+	// The brush first: an idle brush reads no scale, so a moving domain does
+	// not re-run it on every frame.
 	const brushScreen = $derived.by(() => {
+		if (!brush.active) return null;
 		const s = isX ? chart.xScale : chart.yScale;
-		if (!brush.active || !s) return null;
+		if (!s) return null;
 		const [min, max] = brush.screenExtent(s);
 		// Clamped for drawing only: the data range is kept, so a brush dragged
 		// past the edge keeps its size when dragged back.

@@ -5,6 +5,7 @@
 
 import { Spring } from '$lib/animation';
 import type { GPUCoordinator } from '$lib/gpu/GPUCoordinator.svelte';
+import { countScaleRead, READ_PARALLEL_REORDER } from './debug/scale-reads.svelte';
 
 interface ParallelAxisReorderConfig {
 	gpuCoordinator: GPUCoordinator;
@@ -32,7 +33,15 @@ export class ParallelAxisReorder {
 	// --- SPRING ANIMATION ---
 	#axisSprings: Spring[] = [];
 	#axisAnimating = false;
-	animatedAxisXPositions = $state<number[]>([]);
+	#positions = $state<number[]>([]);
+	/** The axes' x positions as they animate. Read through the accessor, which the measuring counter sees (debug/scale-reads). */
+	get animatedAxisXPositions(): number[] {
+		countScaleRead(READ_PARALLEL_REORDER);
+		return this.#positions;
+	}
+	set animatedAxisXPositions(value: number[]) {
+		this.#positions = value;
+	}
 
 	constructor(config: ParallelAxisReorderConfig) {
 		this.#config = config;
