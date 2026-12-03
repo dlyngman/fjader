@@ -15,7 +15,7 @@
 
 	// Available options
 	const categoricalFields = [
-		// { value: 'origin', label: 'Origin (Categorical)' },
+		{ value: 'origin', label: 'Origin (Categorical)' },
 		{ value: 'carrier', label: 'Carrier (Categorical)' },
 		{ value: null, label: 'None' }
 	];
