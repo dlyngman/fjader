@@ -7,6 +7,7 @@ import { scaleLinear } from 'd3-scale';
 import type { ScaleLinear, ScaleContinuousNumeric } from 'd3-scale';
 import { extent as d3Extent } from 'd3-array';
 import { DT, Spring, SpringPair, SPRING_PRESETS } from '$lib/animation';
+import { ContinuousDomain, applyPins } from './ContinuousDomain';
 import type { GPUCoordinator } from '$lib/gpu/GPUCoordinator.svelte';
 
 /** How far past the data a user may pan, in data widths (`xPanLimit` unset). */
@@ -276,9 +277,19 @@ export class LinearScaleState {
 	#renderMin: number = 0;
 	#renderMax: number = 1;
 
-	// --- Initial/Base Extent ---
-	#initExtent: Float64Array = new Float64Array(2);
+	// --- Extent ---
+	/** What the marks registered: data and fit layers per source (ContinuousDomain). */
+	#domain = new ContinuousDomain({
+		sanitize: (value) => this.sanitizeValue(value),
+		nice: (lo, hi, out) => this.niceExtent(lo, hi, out)
+	});
+	/** The niced union of the sources, in scale units: the extent before the pins. */
 	#extent: Float64Array = new Float64Array(2);
+	/** The extent with the pins in place (`effectiveExtent`), as of the last limits update. */
+	#resolved: Float64Array = new Float64Array(2);
+	#resolveScratch: Float64Array = new Float64Array(2);
+	/** Set while a fit's change resets the view: it springs even to a domain that does not overlap. */
+	#fitChange = false;
 
 	// --- D3 Scale (reused to avoid allocation) ---
 	#sharedScale: ScaleLinear<number, number> = scaleLinear();
@@ -385,17 +396,6 @@ export class LinearScaleState {
 	// Set false by data-driven (addMark/resetZoom) or external (setExternalDomain) changes.
 	#userDriven = $state(false);
 
-	// --- fitDomain flag ---
-	// When true, skip the disjoint-domain instant snap in resetZoom. fitDomain intentionally
-	// produces large domain jumps (e.g., brush moves to a region with very different Y values)
-	// that should still animate smoothly.
-	#fitDomainActive = false;
-
-	// --- Mark Extent Tracking ---
-	#extents: Map<string, [number, number]> = new Map();
-	#enableUpdates: boolean = $state(true);
-	#frozenExtent: [number, number] | null = null;
-
 	// --- Animation State ---
 	#isAnimating: boolean = false;
 	#gpuCoordinator: GPUCoordinator | null = null;
@@ -455,11 +455,11 @@ export class LinearScaleState {
 			this.disableZoom = options.disableZoom;
 		}
 
-		// Store initial extent
-		this.#initExtent[0] = extent[0];
-		this.#initExtent[1] = extent[1];
+		// The placeholder extent, until a mark registers one
 		this.#extent[0] = extent[0];
 		this.#extent[1] = extent[1];
+		this.#resolved[0] = extent[0];
+		this.#resolved[1] = extent[1];
 
 		// Initialize spring pair with default stiffness
 		this.#springPair = new SpringPair(
@@ -552,11 +552,6 @@ export class LinearScaleState {
 	/** Whether the last domain change was from direct user zoom/pan (vs data-driven or external). */
 	get userDriven(): boolean {
 		return this.#userDriven;
-	}
-
-	/** Mark this scale as a fitDomain target — skips disjoint-domain instant snap in resetZoom. */
-	set fitDomainActive(value: boolean) {
-		this.#fitDomainActive = value;
 	}
 
 	/** Whether the last selection change came from 'brush' or 'external' (detail pan/zoom). */
@@ -809,16 +804,18 @@ export class LinearScaleState {
 	 * Reset zoom to show full extent.
 	 */
 	resetZoom(instant: boolean = false): void {
-		const [min, max] = this.effectiveExtent;
+		const resolved = this.#effectiveInto(this.#resolveScratch);
+		const min = resolved[0];
+		const max = resolved[1];
 		if (!isFinite(min) || !isFinite(max) || min === max) return;
 
 		// Snap when the new extent is completely disjoint from the current domain.
 		// This handles column reassignment (e.g., bill_length → body_mass) where
 		// animating between unrelated domains looks like random motion.
-		// Skip this when fitDomainActive — fitDomain intentionally produces large
-		// domain jumps (brush moves to a region with very different values) that
-		// should still animate smoothly.
-		if (!instant && this.ready && !this.#fitDomainActive) {
+		// Not for a fit's change: a fit intentionally makes large jumps (a brush
+		// moves to a region with very different values) that should still
+		// animate smoothly.
+		if (!instant && this.ready && !this.#fitChange) {
 			if (min > this.#renderMax || max < this.#renderMin) {
 				instant = true;
 			}
@@ -1243,103 +1240,124 @@ export class LinearScaleState {
 	// ===========================================================================
 
 	/**
-	 * Register a mark's data extent with this scale.
+	 * Register a mark's data extent with this scale (its data layer: a fit
+	 * from the same mark shadows it, `setFit`).
 	 */
 	addMark(range: number[], identifier: string, options: { instant?: boolean } = {}): this {
-		let processedRange: [number, number];
-
-		if (range.length === 2) {
-			processedRange = [Math.min(range[0], range[1]), Math.max(range[0], range[1])];
+		let lo: number;
+		let hi: number;
+		if (range.length === 2 || range.length === 1) {
+			lo = range[0];
+			hi = range[range.length - 1];
 		} else if (range.length > 2) {
-			processedRange = d3Extent(range) as [number, number];
-		} else if (range.length === 1) {
-			processedRange = [range[0], range[0]];
+			[lo, hi] = d3Extent(range) as [number, number];
 		} else {
 			return this;
 		}
-
-		this.#extents.set(identifier, processedRange);
-
-		if (this.#enableUpdates) {
-			this.updateExtentFromExtents(true, options.instant);
-		}
-
+		this.#domain.setData(identifier, lo, hi);
+		this.refreshExtent(options.instant ?? false);
 		return this;
 	}
 
 	/**
-	 * Remove a mark's extent from this scale.
+	 * A mark's fit (`fitDomain`): the extent of what it draws within the
+	 * driving axis's window. It shadows the mark's data extent until
+	 * `clearFit`, so a later data write neither overwrites it nor races it.
 	 */
+	setFit(
+		range: readonly [number, number],
+		identifier: string,
+		options: { instant?: boolean } = {}
+	): void {
+		this.#domain.setFit(identifier, range[0], range[1]);
+		this.refreshExtent(options.instant ?? false, true);
+	}
+
+	/** Drop a mark's fit: the axis returns to the mark's data extent. */
+	clearFit(identifier: string): void {
+		if (this.#domain.clearFit(identifier)) this.refreshExtent(false, true);
+	}
+
+	/** Remove a mark from this scale: its data and its fit. */
 	removeMark(identifier: string): this {
-		if (this.#extents.has(identifier)) {
-			this.#extents.delete(identifier);
-
-			if (this.#enableUpdates) {
-				this.updateExtentFromExtents();
-			}
-		}
+		if (this.#domain.remove(identifier)) this.refreshExtent(false);
 		return this;
 	}
 
+	/** The sources, for a subclass that registers in its own units (a time axis, in ms). */
+	protected get domainSources(): ContinuousDomain {
+		return this.#domain;
+	}
+
 	/**
-	 * Recompute extent from all registered marks.
+	 * Recompute the extent from the sources and, when it moved, the limits and
+	 * the view. `fromFit`: the change is a fit's (set or cleared), which
+	 * springs even to a domain that does not overlap the one drawn.
 	 */
-	updateExtentFromExtents(nice: boolean = true, instant: boolean = false): void {
-		// No extents left (the axis's last mark left its chart): the domain stays
+	protected refreshExtent(instant: boolean, fromFit = false): void {
+		// No sources left (the axis's last mark left its chart): the domain stays
 		// as it was, by design. Collapsing to a default the moment its only mark
 		// unmounts would flicker, and a new mark animates in from it.
-		if (!this.#enableUpdates || this.#extents.size === 0) return;
-
-		const extents = Array.from(this.#extents.values());
-		const minStart = Math.min(...extents.map((r) => r[0]));
-		const maxEnd = Math.max(...extents.map((r) => r[1]));
-
-		let newMin: number;
-		let newMax: number;
-		if (nice) {
-			const niceDomain = scaleLinear().domain([minStart, maxEnd]).nice(5).domain();
-			newMin = niceDomain[0];
-			newMax = niceDomain[1];
-		} else {
-			newMin = minStart;
-			newMax = maxEnd;
-		}
+		const next = this.#resolveScratch;
+		if (!this.#domain.resolve(next)) return;
 
 		// Skip if extent hasn't changed (e.g. a shared scale losing a mark
 		// whose extent was identical to the remaining marks)
-		if (newMin === this.#extent[0] && newMax === this.#extent[1]) return;
+		if (next[0] === this.#extent[0] && next[1] === this.#extent[1]) return;
 
-		this.#extent[0] = newMin;
-		this.#extent[1] = newMax;
+		this.#extent[0] = next[0];
+		this.#extent[1] = next[1];
 		this.#userDriven = false;
 
 		this.resetDomainLimits();
 		if (!this.#externalDomainActive) {
-			this.resetZoom(instant);
+			this.#fitChange = fromFit;
+			try {
+				this.resetZoom(instant);
+			} finally {
+				this.#fitChange = false;
+			}
 		}
 	}
 
+	/** A value as this axis can hold it. Log clamps to its positive floor. */
+	protected sanitizeValue(value: number): number {
+		return value;
+	}
+
+	/** Round the union [lo, hi] (source units) into `out` (scale units). */
+	protected niceExtent(lo: number, hi: number, out: Float64Array): void {
+		const niced = scaleLinear().domain([lo, hi]).nice(5).domain();
+		out[0] = niced[0];
+		out[1] = niced[1];
+	}
+
 	/**
-	 * Get the effective extent (respects frozen state), with the pinned ends
-	 * (`setPinnedDomain`) in place of the data's. A pinned end is exact; an
-	 * end left to the data keeps its nice rounding.
+	 * The extent, with the pinned ends (`setPinnedDomain`) in place of the
+	 * data's. A pinned end is exact; an end left to the data keeps its nice
+	 * rounding.
 	 */
 	get effectiveExtent(): [number, number] {
-		const lo = this.#enableUpdates ? this.#extent[0] : (this.#frozenExtent?.[0] ?? this.#extent[0]);
-		const hi = this.#enableUpdates ? this.#extent[1] : (this.#frozenExtent?.[1] ?? this.#extent[1]);
+		const out = this.#effectiveInto(this.#resolveScratch);
+		return [out[0], out[1]];
+	}
+
+	/** `effectiveExtent` into `out`, without allocating. */
+	#effectiveInto(out: Float64Array): Float64Array {
+		const lo = this.#extent[0];
+		const hi = this.#extent[1];
+		out[0] = lo;
+		out[1] = hi;
 		const pinned = this.#pinned;
-		if (!pinned) return [lo, hi];
+		if (!pinned) return out;
 		const pinLo = pinned[0] === null ? null : this.pinnedToScale(pinned[0]);
 		const pinHi = pinned[1] === null ? null : this.pinnedToScale(pinned[1]);
-		const min = pinLo ?? lo;
-		const max = pinHi ?? hi;
 		// A pinned end the data's other end has crossed ([0, null] over all
 		// negative data): no range to draw, so the data's own.
-		if (!(min < max)) {
-			this.warnPinned(`gives an empty range [${min}, ${max}] with the data`);
-			return [lo, hi];
+		if (!applyPins(this.#extent, pinLo, pinHi, out)) {
+			this.warnPinned(`gives an empty range [${pinLo ?? lo}, ${pinHi ?? hi}] with the data`);
 		}
-		return [min, max];
+		return out;
 	}
 
 	// ===========================================================================
@@ -1399,10 +1417,17 @@ export class LinearScaleState {
 	}
 
 	/**
-	 * Reset domain limits based on current extent and zoom limits.
+	 * Reset the pan and zoom limits from the extent with its pins
+	 * (`effectiveExtent`): the one extent that zoom depth, pan bounds and a
+	 * reset all measure against.
 	 */
 	resetDomainLimits(): void {
-		const [min, max] = this.effectiveExtent;
+		const resolved = this.#effectiveInto(this.#resolved);
+		this.setDomainLimits(resolved[0], resolved[1]);
+	}
+
+	/** The pan and zoom limits around [min, max]. Log and symlog widen them in their own space. */
+	protected setDomainLimits(min: number, max: number): void {
 		const w = max - min;
 		this.domainLimits.min = min - this.zoomLimits.max * w;
 		this.domainLimits.max = max + this.zoomLimits.max * w;
@@ -1414,7 +1439,7 @@ export class LinearScaleState {
 	 */
 	setZoomLimit(zoomDivisor: number): void {
 		this.zoomLimits.min = zoomDivisor;
-		if (this.#extents.size > 0) {
+		if (this.#domain.size > 0) {
 			this.resetDomainLimits();
 		}
 	}
@@ -1424,7 +1449,7 @@ export class LinearScaleState {
 	 */
 	setPanLimit(panMultiplier: number): void {
 		this.zoomLimits.max = panMultiplier;
-		if (this.#extents.size > 0) {
+		if (this.#domain.size > 0) {
 			this.resetDomainLimits();
 		}
 	}
@@ -1434,7 +1459,7 @@ export class LinearScaleState {
 	 * Returns true if at least one mark has contributed extent data.
 	 */
 	get hasDomain(): boolean {
-		return this.#extents.size > 0;
+		return this.#domain.size > 0;
 	}
 
 	/**
@@ -1709,10 +1734,10 @@ export class LinearScaleState {
 		let newMin = this.denormalizeValue(newTMin, min, max);
 		let newMax = this.denormalizeValue(newTMax, min, max);
 
-		// Enforce minimum zoom level in visual space (works for all scale types)
-		const ext = this.#enableUpdates ? this.#extent : (this.#frozenExtent ?? this.#extent);
-		const extMin = ext[0];
-		const extMax = ext[1];
+		// Enforce minimum zoom level in visual space (works for all scale types),
+		// against the extent the limits were set from (pins included)
+		const extMin = this.#resolved[0];
+		const extMax = this.#resolved[1];
 		const minVisualWidth = 1.0 / this.zoomLimits.min;
 		const visNewMin = this.normalizeValue(newMin, extMin, extMax);
 		const visNewMax = this.normalizeValue(newMax, extMin, extMax);
@@ -1758,14 +1783,6 @@ export class LinearScaleState {
 	// ===========================================================================
 	// PROTECTED METHODS (for subclass access)
 	// ===========================================================================
-
-	/**
-	 * Set the extent values directly. Used by TimeScaleState for time-aware nice rounding.
-	 */
-	_setExtent(min: number, max: number): void {
-		this.#extent[0] = min;
-		this.#extent[1] = max;
-	}
 
 	/**
 	 * Reinitialize spring and GPU state after subclass private fields are ready.

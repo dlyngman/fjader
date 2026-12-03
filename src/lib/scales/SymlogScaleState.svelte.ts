@@ -196,8 +196,7 @@ export class SymlogScaleState extends LinearScaleState {
 	// EXTENT MANAGEMENT
 	// ===========================================================================
 
-	override resetDomainLimits(): void {
-		const [min, max] = this.effectiveExtent;
+	protected override setDomainLimits(min: number, max: number): void {
 		const sMin = this.#symlog(min);
 		const sMax = this.#symlog(max);
 		const sRange = sMax - sMin;
@@ -209,23 +208,15 @@ export class SymlogScaleState extends LinearScaleState {
 		this.domainLimits.minWidth = 0;
 	}
 
-	override updateExtentFromExtents(nice: boolean = true, instant: boolean = false): void {
-		// Let parent compute raw extent from marks (no nice rounding)
-		super.updateExtentFromExtents(false, instant);
-
-		if (nice) {
-			const [rawMin, rawMax] = this.effectiveExtent;
-			if (!isFinite(rawMin) || !isFinite(rawMax) || rawMin >= rawMax) return;
-
-			// Apply symlog-aware nice
-			const niceDomain = scaleSymlog()
-				.constant(this.#constant)
-				.domain([rawMin, rawMax])
-				.nice()
-				.domain();
-			this._setExtent(niceDomain[0], niceDomain[1]);
-			this.resetDomainLimits();
-			this.resetZoom(instant);
+	/** Symlog-aware nice. */
+	protected override niceExtent(lo: number, hi: number, out: Float64Array): void {
+		if (!(lo < hi)) {
+			out[0] = lo;
+			out[1] = hi;
+			return;
 		}
+		const niced = scaleSymlog().constant(this.#constant).domain([lo, hi]).nice().domain();
+		out[0] = niced[0];
+		out[1] = niced[1];
 	}
 }

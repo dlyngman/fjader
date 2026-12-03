@@ -124,14 +124,24 @@ export class LogScaleState extends LinearScaleState {
 	// EXTENT MANAGEMENT (clamp to positive)
 	// ===========================================================================
 
-	override addMark(range: number[], identifier: string, options: { instant?: boolean } = {}): this {
-		// Clamp to positive for log scale
-		const clamped = range.map((v) => Math.max(v, LOG_MIN_CLAMP));
-		return super.addMark(clamped, identifier, options);
+	/** Data and fits alike: a log axis has no 0 (a fit's zero baseline included). */
+	protected override sanitizeValue(value: number): number {
+		return Math.max(value, LOG_MIN_CLAMP);
 	}
 
-	override resetDomainLimits(): void {
-		const [min, max] = this.effectiveExtent;
+	/** Log-aware nice: rounds out to powers of 10. */
+	protected override niceExtent(lo: number, hi: number, out: Float64Array): void {
+		if (!(lo < hi)) {
+			out[0] = lo;
+			out[1] = hi;
+			return;
+		}
+		const niced = scaleLog().domain([lo, hi]).nice().domain();
+		out[0] = niced[0];
+		out[1] = niced[1];
+	}
+
+	protected override setDomainLimits(min: number, max: number): void {
 		const logMin = Math.log(Math.max(min, LOG_MIN_CLAMP));
 		const logMax = Math.log(Math.max(max, LOG_MIN_CLAMP));
 		const logRange = logMax - logMin;
@@ -141,24 +151,5 @@ export class LogScaleState extends LinearScaleState {
 		this.domainLimits.max = Math.exp(logMax + this.zoomLimits.max * logRange);
 		// minWidth unused — zoom depth enforced in visual space by base class
 		this.domainLimits.minWidth = 0;
-	}
-
-	override updateExtentFromExtents(nice: boolean = true, instant: boolean = false): void {
-		// Let parent compute raw extent from marks (no nice rounding)
-		super.updateExtentFromExtents(false, instant);
-
-		if (nice) {
-			const [rawMin, rawMax] = this.effectiveExtent;
-			if (!isFinite(rawMin) || !isFinite(rawMax) || rawMin >= rawMax) return;
-
-			// Apply log-aware nice (rounds to powers of 10)
-			const niceDomain = scaleLog()
-				.domain([Math.max(rawMin, LOG_MIN_CLAMP), Math.max(rawMax, LOG_MIN_CLAMP)])
-				.nice()
-				.domain();
-			this._setExtent(niceDomain[0], niceDomain[1]);
-			this.resetDomainLimits();
-			this.resetZoom(instant);
-		}
 	}
 }
