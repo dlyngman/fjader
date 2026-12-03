@@ -478,7 +478,7 @@ export class ChartScales {
 			this.#warnedGroup.add(warning);
 			console.warn(
 				`<ChartContainer> ${axis}Scale="${share}" is ignored on a ${type} axis: named ` +
-					`groups are for continuous axes. It shares by column instead.`
+					`groups are for continuous axes. It shares by table and column instead.`
 			);
 		}
 		return null;
@@ -577,27 +577,21 @@ export class ChartScales {
 		const yConfig = this.scaleConfigurations.y;
 
 		// Resolve each axis independently — parallel coordinates only registers x.
-		if (xConfig) {
-			const neededXScale = this.#acquire(this.#axisKey('x', xConfig), this.chartId);
-
-			if (this.#xScaleInstance !== neededXScale) {
-				if (this.#xScaleInstance) {
-					this.#scaleRegistry.deregisterChart(this.#xScaleInstance, this.chartId);
-				}
-				this.#xScaleInstance = neededXScale;
-			}
+		// Both are acquired before either old one is released: with x and y on
+		// one scale, a re-keyed x must not release (and so destroy) the scale y
+		// keeps, only for y to be handed a fresh empty one.
+		const oldX = this.#xScaleInstance;
+		const oldY = this.#yScaleInstance;
+		const nextX = xConfig ? this.#acquire(this.#axisKey('x', xConfig), this.chartId) : oldX;
+		const nextY = yConfig ? this.#acquire(this.#axisKey('y', yConfig), this.chartId) : oldY;
+		if (oldX && oldX !== nextX && oldX !== nextY) {
+			this.#scaleRegistry.deregisterChart(oldX, this.chartId);
 		}
-
-		if (yConfig) {
-			const neededYScale = this.#acquire(this.#axisKey('y', yConfig), this.chartId);
-
-			if (this.#yScaleInstance !== neededYScale) {
-				if (this.#yScaleInstance) {
-					this.#scaleRegistry.deregisterChart(this.#yScaleInstance, this.chartId);
-				}
-				this.#yScaleInstance = neededYScale;
-			}
+		if (oldY && oldY !== oldX && oldY !== nextY && oldY !== nextX) {
+			this.#scaleRegistry.deregisterChart(oldY, this.chartId);
 		}
+		if (nextX !== oldX) this.#xScaleInstance = nextX;
+		if (nextY !== oldY) this.#yScaleInstance = nextY;
 		this.#markScalesEntered();
 	}
 
@@ -801,26 +795,35 @@ export class ChartScales {
 				);
 			}
 		}
-		const current = [...this.#parallelScaleInstances.keys()];
-		if (wanted.length === current.length && wanted.every((c, i) => c === current[i])) return;
+		// Named as a shared axis is (table and column), so each shares with any
+		// other chart showing the same column (domain sync). A held scale is kept
+		// only under the same name: a mark on another table, same columns, re-keys.
+		const names = wanted.map((column) => columnScaleName(this.#parallelTableOf(column), column));
+		const current = [...this.#parallelScaleInstances];
+		if (
+			wanted.length === current.length &&
+			wanted.every((c, i) => c === current[i][0] && current[i][1].name === names[i])
+		)
+			return;
 
 		const next = new Map<string, LinearScaleState>();
-		for (const column of wanted) {
-			// Via ScaleRegistry, named as a shared axis is (table and column), so it
-			// shares with any other chart showing the same column (domain sync).
+		wanted.forEach((column, i) => {
+			const held = this.#parallelScaleInstances.get(column);
 			next.set(
 				column,
-				this.#parallelScaleInstances.get(column) ??
-					(this.#scaleRegistry.getOrCreateScale(
-						columnScaleName(this.#parallelTableOf(column), column),
-						'linear',
-						{},
-						this.chartId
-					) as LinearScaleState)
+				held && held.name === names[i]
+					? held
+					: (this.#scaleRegistry.getOrCreateScale(
+							names[i],
+							'linear',
+							{},
+							this.chartId
+						) as LinearScaleState)
 			);
-		}
-		for (const [column, scale] of this.#parallelScaleInstances) {
-			if (!next.has(column)) this.#scaleRegistry.deregisterChart(scale, this.chartId);
+		});
+		const kept = new Set(next.values());
+		for (const scale of this.#parallelScaleInstances.values()) {
+			if (!kept.has(scale)) this.#scaleRegistry.deregisterChart(scale, this.chartId);
 		}
 		this.#parallelScaleInstances = next;
 		this.#markScalesEntered();

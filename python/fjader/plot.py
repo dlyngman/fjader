@@ -232,11 +232,12 @@ def plot(
             ``"center"`` (default) or ``"end"``.
         frame: Draw the border around the plot area (default ``True``).
         x_scale: Which charts share the x axis (domain, zoom and pan). By
-            default axes on the same column share, across tables; an
-            aggregate or a stacked or normalized measure is this chart's own.
-            Labels are display only. A name shares with the charts naming it,
-            on numeric and time axes (band and point axes ignore it with a
-            warning); ``False`` keeps the axis to this chart.
+            default axes on the same table and column share; an aggregate or
+            a stacked or normalized measure is this chart's own. Labels are
+            display only. A name shares with the charts naming it, across
+            columns or tables, on numeric and time axes (band and point axes
+            ignore it with a warning); ``False`` keeps the axis to this
+            chart.
         y_scale: As ``x_scale``, for the y axis.
         fx: Facet column name.
         columns: Number of columns for facet grid.
@@ -246,8 +247,9 @@ def plot(
         use_selection: Follow a brush as a linked detail chart — ``'x'``,
             ``'y'``, or ``'xy'`` for both axes. Follows an ``interval_x()``
             (``interval_y()`` for y) on an axis in the same named group
-            (``x_scale``), else on the same column, of the same scale type. ``interval_2d()`` only filters:
-            it can't be followed.
+            (``x_scale``, across columns or tables), else on the same table
+            and column, of the same scale type. ``interval_2d()`` only
+            filters: it can't be followed.
         zoom_limit: Max zoom depth. A number applies to both axes;
             a ``(x, y)`` tuple sets per-axis limits.
         pan_limit: How far past data edges the user can pan. A number

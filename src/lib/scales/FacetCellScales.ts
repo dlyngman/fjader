@@ -29,8 +29,11 @@ export class FacetCellScales {
 			const x = acquire('x', cellId);
 			const y = acquire('y', cellId);
 			const held = this.#held.get(cellId);
-			if (held && held.x !== x) this.#registry.deregisterChart(held.x, cellId);
-			if (held && held.y !== y) this.#registry.deregisterChart(held.y, cellId);
+			// Only a scale neither axis still holds: with x and y on one scale, a
+			// re-keyed x must not release the scale y keeps.
+			if (held && held.x !== x && held.x !== y) this.#registry.deregisterChart(held.x, cellId);
+			if (held && held.y !== y && held.y !== x && held.y !== held.x)
+				this.#registry.deregisterChart(held.y, cellId);
 			this.#held.set(cellId, { x, y });
 		}
 	}

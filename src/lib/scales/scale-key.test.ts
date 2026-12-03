@@ -80,6 +80,15 @@ describe('FacetCellScales', () => {
 		expect(registry.findScale('old-y', 'linear')).not.toBeNull();
 	});
 
+	it('with x and y on one scale, a re-keyed x keeps the scale y holds', () => {
+		const { registry, cells, scaleOf } = setup();
+		cells.register(['c1'], (_axis, cell) => scaleOf('both', cell));
+		const both = registry.findScale('both', 'linear')!;
+		cells.register(['c1'], (axis, cell) => scaleOf(axis === 'x' ? 'x-only' : 'both', cell));
+		expect(registry.findScale('both', 'linear')).toBe(both);
+		expect(registry.chartsUsing(both)).toEqual(['c1']);
+	});
+
 	it('a cell that is gone lets go; the scale lives while another cell holds it', () => {
 		const { registry, cells, scaleOf } = setup();
 		cells.register(['c1', 'c2'], (axis, cell) => scaleOf(`s-${axis}`, cell));

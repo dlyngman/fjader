@@ -1,7 +1,7 @@
 /**
  * Which charts share an axis scale (its domain, zoom and pan). Shared by
- * default: the same column across tables. An aggregate or a stacked measure
- * is the chart's own. `xScale` names a group, or keeps the axis to the chart
+ * default: the same table and column; another table's column only through a
+ * named group. An aggregate or a stacked measure is the chart's own. `xScale` names a group, or keeps the axis to the chart
  * (false). Labels are display only: they neither join nor split axes.
  */
 import { describe, it, expect, vi } from 'vitest';
@@ -117,6 +117,73 @@ describe('which charts share an axis', () => {
 		const a = onX(chart({ xLabel: 'price' }), 'price');
 		const b = onX(chart({ xLabel: 'price', xScale: false }), 'price');
 		expect(a).not.toBe(b);
+	});
+});
+
+describe('x and y on one scale', () => {
+	it('re-keying x keeps the scale y still holds, alive and the same', () => {
+		let domain: [number, number] | undefined = undefined;
+		const scales = new ChartScales({
+			gpuCoordinator: {} as never,
+			scaleRegistry: registry,
+			layout: { chartId: `chart-${++charts}` } as never,
+			get xDomain() {
+				return domain;
+			}
+		});
+		const on = (axis: 'x' | 'y', markId: string) =>
+			scales.registerScaleType(axis, 'linear', SCALE_PRIORITIES.PREFER, markId, {}, 'xy_mass', {
+				table: 'xy_penguins'
+			});
+		// Both axes' requirements before the first resolution: on the server,
+		// where Vitest compiles runes, scaleConfigurations keeps what it first
+		// computed (see 'an aggregate among several marks').
+		const requirement = {
+			type: 'linear',
+			priority: SCALE_PRIORITIES.PREFER,
+			markId: 'xy-1',
+			config: {},
+			columnName: 'xy_mass',
+			aggregate: false,
+			title: 'xy_mass',
+			table: 'xy_penguins'
+		};
+		scales.scaleRequirements = { x: [requirement], y: [requirement] };
+		on('x', 'xy-1');
+		const both = scales.yScaleState!;
+		expect(scales.xScaleState).toBe(both);
+
+		// x becomes the chart's own (a pin); y stays on the shared scale.
+		domain = [0, 100];
+		on('x', 'xy-2');
+		expect(scales.xScaleState).not.toBe(both);
+		expect(scales.yScaleState).toBe(both);
+		expect(registry.findScale((both as LinearScaleState).name, 'linear')).toBe(both);
+		expect(registry.chartsUsing(both)).toContain(scales.chartId);
+	});
+});
+
+describe('parallel axes', () => {
+	it('are named by table and column, and re-key when the table changes', () => {
+		const noop = () => {};
+		const scales = new ChartScales({
+			gpuCoordinator: {
+				addPhysicsCallback: noop,
+				addFrameCallback: noop,
+				removePhysicsCallback: noop,
+				removeFrameCallback: noop,
+				invalidateChart: noop
+			} as never,
+			scaleRegistry: registry,
+			layout: { chartId: `chart-${++charts}` } as never
+		});
+		scales.setParallelColumns('pc', ['pc_a', 'pc_b'], 'pc_one');
+		const first = scales.parallelScales!.scaleStates;
+		expect(first.map((s) => s.name)).toEqual(['"pc_one"."pc_a"', '"pc_one"."pc_b"']);
+		scales.setParallelColumns('pc', ['pc_a', 'pc_b'], 'pc_two');
+		const second = scales.parallelScales!.scaleStates;
+		expect(second.map((s) => s.name)).toEqual(['"pc_two"."pc_a"', '"pc_two"."pc_b"']);
+		expect(registry.findScale(first[0].name, 'linear')).toBeNull();
 	});
 });
 

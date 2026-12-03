@@ -34,12 +34,13 @@
 		yLabel?: string | null;
 		/**
 		 * Which charts share the x axis (domain, zoom and pan). By default axes
-		 * on the same column share, across tables; an aggregate or a stacked or
+		 * on the same table and column share; an aggregate or a stacked or
 		 * normalized measure is this chart's own. Labels are display only: they
-		 * neither join nor split axes. A name shares with the charts naming it
-		 * (different columns that are one measurement) on numeric and time axes
-		 * (start and end dates, say); band and point ignore it with a warning, and
-		 * share only the same column. False keeps the axis to this chart.
+		 * neither join nor split axes. A name shares with the charts naming it,
+		 * across columns or tables (one measurement: start and end dates, two
+		 * datasets' dates) on numeric and time axes; band and point ignore it with
+		 * a warning, and share only the same table and column. False keeps the
+		 * axis to this chart.
 		 */
 		xScale?: string | false;
 		/** As `xScale`, for the y axis. */
@@ -119,7 +120,7 @@
 		 * follows the data again. Passed at all, even as null, the axis is this
 		 * chart's own from then on (unless `xScale` names a group), so a column
 		 * shared with another chart does not pin that chart's too; never passed,
-		 * it shares by column as usual. Not for band axes, whose
+		 * it shares by table and column as usual. Not for band axes, whose
 		 * categories a mark's `domain` gives.
 		 */
 		xDomain?: AxisDomain | null;
@@ -129,8 +130,8 @@
 		clipPadding?: number;
 		/**
 		 * The x domain follows an IntervalX brush (a linked detail chart) on an
-		 * axis in the same named group (`xScale`), else on the same column, of the
-		 * same scale type. Interval2D and ParallelBrushes only
+		 * axis in the same named group (`xScale`, across columns or tables), else
+		 * on the same table and column, of the same scale type. Interval2D and ParallelBrushes only
 		 * filter: they can't be followed. Fixed at mount.
 		 */
 		useXSelection?: boolean;
