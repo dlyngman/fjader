@@ -87,6 +87,7 @@ import {
 } from '$lib/query-engine/table-columns';
 import type { TableColumn } from '$lib/gpu/TableColumns.svelte';
 import { maxResidentRows, rawRowPath, type RawRowPath } from './raw-row-path';
+import { drawsColumns, registrationFor, type DrawnSourceState } from './drawn-source';
 import { tableLookupSql, tooltipLookup } from './tooltip-source';
 
 /** A SQL integer type, by name: TINYINT, SMALLINT, INTEGER, BIGINT, HUGEINT, and unsigned. */
@@ -812,23 +813,57 @@ export class MarkLifecycleV2 {
 	 * never what it shows.
 	 */
 	resident: ResidentRows | null = $derived.by(() => {
+		// Eligibility first: a mark that is not eligible reads nothing else.
 		if (this.#rawRowsStatic?.ok !== true) return null;
 		const resident = this.#residentColumns;
-		if (!resident || !this.#residentLanded) return null;
+		if (!resident) return null;
 		const handle = this.#handle;
-		if (handle?.arrowTable) return null;
-		if (handle && this.#residentVersion === 0) return null;
-		// Under a mask whose bits are not there yet: a mark with a filter of
-		// its own is never drawn without it, nor one mounted under a selection
-		// (it has shown nothing yet). A clause that has just begun to filter
-		// rows already drawn leaves them as they were for the frame or two.
-		if (!this.#maskDrawn) {
-			// Whether or not its mask can be read: without it, its rows are not its own.
-			if (this.#ownPredicate !== null) return null;
-			if (this.#masked && this.#residentVersion === 0) return null;
-		}
-		return resident;
+		return drawsColumns(
+			this.#drawnSourceState(
+				true,
+				handle !== null,
+				!!handle?.arrowTable,
+				this.#residentVersion > 0,
+				true
+			)
+		)
+			? resident
+			: null;
 	});
+
+	/**
+	 * The facts `resident` and the registration effect both decide from
+	 * (drawn-source.ts). The mask's and the columns' are read here, reactively;
+	 * the handle's and whether the columns were ever shown are the caller's,
+	 * which decides whether it tracks them.
+	 *
+	 * `unmaskedBits`: whether bits on the GPU count for a mark that is not
+	 * masked (its mask could not be read, and one from before is still held).
+	 * `resident` asks so. The registration effect does not, and so reads the
+	 * mask only while the mark is under one: unmasked it may be registered,
+	 * and a run of that effect registers it again.
+	 */
+	#drawnSourceState(
+		eligible: boolean,
+		hasHandle: boolean,
+		hasResult: boolean,
+		shownOnce: boolean,
+		unmaskedBits: boolean
+	): DrawnSourceState {
+		const masked = eligible && this.#masked;
+		return {
+			eligible,
+			landed: eligible && this.#residentLanded,
+			hasHandle,
+			hasResult,
+			shownOnce,
+			ownFilter: this.#ownPredicate !== null,
+			filtered: eligible && this.#selectionMode === 'mask',
+			masked,
+			maskReady: masked && (this.#mask?.ready ?? false),
+			maskDrawn: (masked || unmaskedBits) && this.#maskDrawn !== null
+		};
+	}
 
 	/**
 	 * Whether the resident rows are drawn culled: only those each cell of the
@@ -1933,29 +1968,26 @@ export class MarkLifecycleV2 {
 			// A clause the mask evaluates leaves it there too. (`response` is
 			// read above for its change alone: the route carries it.)
 			void response;
-			const eligible = this.#rawRowsStatic?.ok === true;
-			const masked = eligible && this.#masked;
-			// On its columns: nothing filters it, or what does is a mask. A mark
-			// whose mask could not be read is neither: a query result.
-			const unfiltered =
-				eligible && (masked || (this.#selectionMode === 'none' && this.#ownPredicate === null));
-			const landed = eligible && this.#residentLanded;
-			const maskDrawn = !masked || this.#maskDrawn !== null;
-			const maskReady = !masked || (this.#mask?.ready ?? false);
-			const ownFilter = this.#ownPredicate !== null;
+			// Tracked: the columns' and the mask's facts. The handle's and whether
+			// the columns were shown are filled in below, untracked: this effect
+			// writes both.
+			const state = this.#drawnSourceState(
+				this.#rawRowsStatic?.ok === true,
+				false,
+				false,
+				false,
+				false
+			);
 
 			untrack(() => {
-				if (unfiltered) {
-					// Until the columns land, whatever is drawn stays: nothing
-					// at load, a result when the last clause has just cleared.
-					if (!landed) return;
-					const handle = this.#handle;
-					// A result drawn stays until the mask is computed: its rows
-					// are the filtered ones, and the table's unmasked are not.
-					if (handle && !maskReady) return;
-					// Nor is a mark first shown without its mask: one with a filter
-					// of its own, or mounted under a selection (`resident`).
-					if (!maskDrawn && (ownFilter || this.#residentVersion === 0)) return;
+				const handle = this.#handle;
+				state.hasHandle = handle !== null;
+				state.hasResult = !!handle?.arrowTable;
+				state.shownOnce = this.#residentVersion > 0;
+				const registration = registrationFor(state);
+				// Whatever is drawn stays (see registrationFor).
+				if (registration === 'keep') return;
+				if (registration === 'resident') {
 					const columns = this.#residentColumns;
 					if (handle || this.#residentShownFor !== columns) {
 						if (handle) {
