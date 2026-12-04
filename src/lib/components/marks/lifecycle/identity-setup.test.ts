@@ -7,7 +7,9 @@ import { ensureIdentityColumns, OtherClaims, type IdentitySetup } from './identi
 /** An engine, as far as identity setup asks one. */
 function engine() {
 	return {
-		ensureColumns: vi.fn(async () => {}),
+		ensureColumns: vi.fn(
+			async (_table: string, _columns: { categorical: { key: string; sql: string }[] }) => {}
+		),
 		identityFor: vi.fn((key: string) => ({ key, values: ['a', 'b', 'c'], nullId: 7 })),
 		dimTableFor: (key: string) => `dim_${key}`,
 		presentTableFor: () => null,
