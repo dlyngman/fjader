@@ -24,7 +24,14 @@
 					('mean_transaction_amount_30d', 0.31), ('days_since_last_login', 0.22),
 					('number_of_support_tickets', 0.17), ('account_age_in_months', 0.12),
 					('region', 0.08)
-				) AS t(feature, importance)`
+				) AS t(feature, importance)`,
+				// One row a day through 2024, every third day left out, and none on
+				// March 10–19 (cases 9–10)
+				`CREATE TABLE sparse_days AS
+				SELECT CAST(d AS DATE) AS day, 1.0 AS v
+				FROM generate_series(DATE '2024-01-01', DATE '2024-12-31', INTERVAL 1 DAY) t(d)
+				WHERE dayofyear(d) % 3 <> 0
+				  AND NOT (d >= DATE '2024-03-10' AND d < DATE '2024-03-20')`
 			]);
 			isLoaded = true;
 		} catch (error) {
@@ -180,6 +187,40 @@
 				frame: false,
 				legend: { color: 'species', position: 'right' },
 				marks: [{ mark: 'barX', table: 'penguins', x: 'count()', y: 'species', fill: 'species' }]
+			}
+		},
+		{
+			title: '9. A window over a span of time (range)',
+			desc: 'range: ["-7 days", 0] over a daily table with every third day missing: the days with a row among the eight ending on each, 5 or 6 all year. After the March 10–19 gap it climbs 1, 2, 3, 4, as in early January.',
+			spec: {
+				height: 200,
+				xLabel: 'day',
+				yLabel: 'days in week',
+				marks: [
+					{
+						mark: 'line',
+						table: 'sparse_days',
+						x: 'day',
+						y: { window: 'sum', field: 'v', orderBy: 'day', range: ['-7 days', 0] }
+					}
+				]
+			}
+		},
+		{
+			title: '10. The same over rows (frame)',
+			desc: 'frame: [-7, 0]: eight rows, however many days they span, so 8 all year (fewer only in the first week).',
+			spec: {
+				height: 200,
+				xLabel: 'day',
+				yLabel: 'rows in window',
+				marks: [
+					{
+						mark: 'line',
+						table: 'sparse_days',
+						x: 'day',
+						y: { window: 'sum', field: 'v', orderBy: 'day', frame: [-7, 0] }
+					}
+				]
 			}
 		}
 	];

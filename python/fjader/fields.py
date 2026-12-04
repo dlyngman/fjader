@@ -5,8 +5,11 @@ Users can pass these as channel values on marks, or use string shorthand.
 
 from __future__ import annotations
 
+import json
+import math
+import re
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Union
 
 if TYPE_CHECKING:
     from ._types import AggregateType
@@ -40,6 +43,77 @@ class BinField:
         return result
 
 
+RangeBound = Union[str, int, None]
+"""A bound of a window's ``range``: a signed duration (``"-7 days"``), ``0`` or ``None``."""
+
+_RANGE_SECONDS = {"second": 1, "minute": 60, "hour": 3600, "day": 86400, "week": 604800}
+_RANGE_MONTHS = {"month": 1, "year": 12}
+_RANGE_UNITS = "second, minute, hour, day, week, month, year"
+_DURATION = re.compile(r"^([+-]?)\s*(\d+)\s*([a-z]+)$", re.IGNORECASE)
+
+
+def _range_bound(bound: RangeBound, end: bool) -> tuple[float, str | None]:
+    """Where a ``range`` bound lies: signed seconds or months, or +-inf; and what it counts.
+
+    The same grammar and messages as the Spec's parser (ExpressionParser.ts),
+    which writes the frame: checked here so a notebook fails at the call.
+    """
+    if bound is None:
+        return (math.inf if end else -math.inf), None
+    if bound == 0 and not isinstance(bound, bool):
+        return 0, None
+    if not isinstance(bound, str):
+        raise ValueError(
+            f"Window range bound {json.dumps(bound)} is not a duration: write \"-7 days\" (back) or "
+            "\"7 days\" (ahead), 0 for the current row, None for unbounded. "
+            "For a count of rows, use frame."
+        )
+    match = _DURATION.match(bound.strip())
+    if not match:
+        raise ValueError(
+            f'Window range bound "{bound}" is not a duration: a whole number and a unit, signed, '
+            f'as "-7 days" or "3 hours". Units: {_RANGE_UNITS}.'
+        )
+    sign, digits, word = match.groups()
+    lower = word.lower()
+    unit = lower if lower in _RANGE_SECONDS or lower in _RANGE_MONTHS else re.sub(r"s$", "", lower)
+    if unit not in _RANGE_SECONDS and unit not in _RANGE_MONTHS:
+        raise ValueError(
+            f'Window range bound "{bound}" has an unknown unit "{word}": one of {_RANGE_UNITS}.'
+        )
+    steps = int(digits)
+    if steps == 0:
+        return 0, None
+    if unit in _RANGE_SECONDS:
+        per, family = _RANGE_SECONDS[unit], "seconds"
+    else:
+        per, family = _RANGE_MONTHS[unit], "months"
+    return (-1 if sign == "-" else 1) * steps * per, family
+
+
+def _check_range(window_range: Any, frame: Any, order_by: str | None) -> None:
+    """A window's ``range``, checked as the Spec's parser checks it."""
+    if frame is not None:
+        raise ValueError(
+            "A window takes one of frame (rows) and range (a span of time), not both."
+        )
+    if not order_by:
+        raise ValueError("A window range needs order_by: the date or timestamp column it spans.")
+    pair = isinstance(window_range, (tuple, list)) and len(window_range) == 2
+    if not pair:
+        raise ValueError(f'Window range is (start, end), as ("-7 days", 0); got {window_range!r}.')
+    start_at, start_family = _range_bound(window_range[0], False)
+    end_at, end_family = _range_bound(window_range[1], True)
+    comparable = (
+        start_family is None
+        or end_family is None
+        or start_family == end_family
+        or (start_at > 0) != (end_at > 0)
+    )
+    if comparable and start_at > end_at:
+        raise ValueError(f"Window range {list(window_range)!r} starts after it ends.")
+
+
 @dataclass(frozen=True)
 class WindowField:
     """Structured window function field spec.
@@ -53,10 +127,16 @@ class WindowField:
     - 0 → current row
     - positive → following rows
 
+    The ``range`` argument spans time over ``order_by``, a date or timestamp
+    column, as a ``(start, end)`` pair signed like ``frame``: a duration with a
+    minus is that far back, without one (or with a plus) that far ahead; ``0``
+    is the current row, ``None`` unbounded.
+
     Examples::
 
         fj.window("avg", "value", order_by="date", frame=[-10, 0])   # trailing 10
         fj.window("sum", "value", order_by="ts", partition_by="grp", frame=[-5, 5])  # centered ±5
+        fj.window("sum", "value", order_by="ts", range=("-7 days", 0))  # trailing week
     """
 
     window: AggregateType
@@ -66,6 +146,12 @@ class WindowField:
     partition_by: str | None = None
     frame: tuple[int, int] | list[int] | None = None
     """Row frame as ``[start, end]``. Negative = preceding, 0 = current row, positive = following."""
+    range: tuple[RangeBound, RangeBound] | list[RangeBound] | None = None
+    """Range frame over ``order_by`` as ``(start, end)``: signed durations, ``0``, or ``None``."""
+
+    def __post_init__(self) -> None:
+        if self.range is not None:
+            _check_range(self.range, self.frame, self.order_by)
 
     def to_dict(self) -> dict[str, Any]:
         result: dict[str, Any] = {"window": self.window}
@@ -77,6 +163,8 @@ class WindowField:
             result["partitionBy"] = self.partition_by
         if self.frame is not None:
             result["frame"] = list(self.frame)
+        if self.range is not None:
+            result["range"] = list(self.range)
         return result
 
 
@@ -210,6 +298,7 @@ def window(
     order_by: str | None = None,
     partition_by: str | None = None,
     frame: tuple[int, int] | list[int] | None = None,
+    range: tuple[RangeBound, RangeBound] | list[RangeBound] | None = None,
 ) -> WindowField:
     """Window function field spec.
 
@@ -221,8 +310,22 @@ def window(
         frame: Row frame as ``[start, end]``. Negative = preceding,
             0 = current row, positive = following.
             E.g. ``[-10, 0]`` = trailing 10 rows.
+        range: Range frame over ``order_by``, a date or timestamp column, as
+            ``(start, end)``, signed like ``frame``: ``"-7 days"`` is a week
+            back, ``"3 days"`` (or ``"+3 days"``) three days ahead, ``0`` the
+            current row, ``None`` unbounded. A duration is a whole number of
+            second, minute, hour, day, week, month or year (plural allowed);
+            months and years are calendar lengths. Both ends are included.
+            E.g. ``("-7 days", 0)`` = the trailing week, ``("-3 days", "3 days")``
+            = centred, ``("-14 days", "-7 days")`` = the week before last,
+            ``(None, 0)`` = cumulative. Not with ``frame``; needs ``order_by``.
+
+    Raises:
+        ValueError: A ``range`` with ``frame``, without ``order_by``, with a
+            bound that is not a duration, ``0`` or ``None``, or that starts
+            after it ends.
     """
     return WindowField(
         window=aggregate, field=field,
-        order_by=order_by, partition_by=partition_by, frame=frame,
+        order_by=order_by, partition_by=partition_by, frame=frame, range=range,
     )

@@ -213,7 +213,21 @@ export interface WindowFieldSpec {
 	 * E.g. [-10, 0] = trailing 10 rows, [-5, 5] = centered ±5.
 	 */
 	frame?: [number, number];
+	/**
+	 * Range frame over `orderBy`, a date or timestamp column, as [start, end],
+	 * signed like `frame`: a duration with a minus is that far back, without one
+	 * (or with a plus) that far ahead; 0 is the current row, null unbounded.
+	 * A duration is a whole number of second, minute, hour, day, week, month or
+	 * year (plural allowed). Months and years are calendar lengths.
+	 * E.g. ["-7 days", 0] = the trailing week, ["-3 days", "3 days"] = centred,
+	 * ["-14 days", "-7 days"] = the week before last, [null, 0] = cumulative.
+	 * Not with `frame`; needs `orderBy`.
+	 */
+	range?: [RangeBound, RangeBound];
 }
+
+/** A bound of a window's `range`: a signed duration ("-7 days"), 0 (the current row) or null (unbounded). */
+export type RangeBound = string | 0 | null;
 
 // =============================================================================
 // Mark specs — discriminated union on `mark`
