@@ -855,3 +855,85 @@ export function tipExtrasStatement(opts: TipExtrasOptions): string | null {
 		`FROM ${target} LEFT JOIN (${sidecar.toString()}) _s ON ${on} ORDER BY ${target}.rowid`
 	);
 }
+
+// ---------------------------------------------------------------------------
+// A mark's whole query, as SQL
+// ---------------------------------------------------------------------------
+
+/** What a mark's query is assembled from, and for whom. */
+export interface MarkSQLOptions {
+	/** The relation the mark reads: its table, or its identity view. */
+	table: string;
+	parts: QueryParts;
+	/** For the window split's and the casts' type decisions; null: none are known. */
+	schema: Map<string, ColumnSchema> | null;
+	transformCompiler: TransformCompiler;
+	/** The selection's filter. The window's own source filter is added here. */
+	filter: readonly unknown[];
+	/** The bin window the query is over, or null: the whole extent. */
+	binWindow: BinWindow | null;
+	limit?: number;
+	/**
+	 * Wrap the numeric channels in REAL casts, as a mark's own read has them
+	 * (the GPU draws f32, and a cast column arrives as a Float32Array). Not
+	 * for a query something else reads: a tooltip shows the values, a fit
+	 * takes their extent, and neither should see them rounded to f32 or a
+	 * NULL made NaN.
+	 */
+	cast: boolean;
+}
+
+/**
+ * A mark's query as SQL: the ONE assembly. The engine sends it (cast), and
+ * what describes the rows a mark holds wraps it (not cast): its tooltip
+ * table, a count of its points in view, a fit by query. So the two cannot
+ * differ in what they select, group, pad or order.
+ *
+ * - A windowed binned mark aggregates only the rows its window can hold
+ *   (windowSourceFilter).
+ * - Window aggregates (a rolling mean): DuckDB requires the inner
+ *   aggregate's columns to be in GROUP BY or inside a regular aggregate, so
+ *   the query is split into an inner GROUP BY and an outer window CTE.
+ */
+export function assembleMarkSQL(opts: MarkSQLOptions): string | null {
+	const { table, parts, schema, transformCompiler, binWindow, limit } = opts;
+	const range = windowSourceFilter(parts, transformCompiler, binWindow);
+	const filter = (range ? [...opts.filter, range] : opts.filter) as unknown[];
+
+	if (parts.hasWindowAggregates) {
+		const split = splitWindowSelect(parts.selectDef, parts.passthroughChannels, schema);
+		return assembleQuery({
+			table,
+			parts: {
+				...parts,
+				selectDef: split.innerSelect,
+				nonAggregateGroupBy: split.innerGroupBy,
+				groupByChannels: split.innerGroupChannels,
+				hasAggregates: true
+			},
+			filter,
+			transformCompiler,
+			limit,
+			binWindow,
+			window: { channels: split.windowChannels, cteName: '__window_cte' }
+		}).toString();
+	}
+
+	let selected = parts;
+	if (opts.cast) {
+		// So DuckDB returns each numeric channel as a Float32Array.
+		const castSelectDef: Record<string, unknown> = {};
+		for (const [ch, expr] of Object.entries(parts.selectDef)) {
+			castSelectDef[ch] = castNumeric(expr, schema);
+		}
+		selected = { ...parts, selectDef: castSelectDef };
+	}
+	return assembleQuery({
+		table,
+		parts: selected,
+		filter,
+		transformCompiler,
+		limit,
+		binWindow
+	}).toString();
+}
