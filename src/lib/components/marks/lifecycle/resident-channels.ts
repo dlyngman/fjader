@@ -1,0 +1,107 @@
+/**
+ * What a mark's resident channels hold: for each channel the mark says it
+ * draws from its table's rows, the column of the table (TableColumnSpec), or
+ * the reason the mark cannot be resident. Pure: over what the mark declared,
+ * the table's schema and the fields with identity. The columns themselves
+ * are ResidentColumns'.
+ *
+ * A mark is resident by the channels it declares, not by what it is: nothing
+ * here names one.
+ */
+
+import { column as sqlColumn, isNode } from '@uwdata/mosaic-sql';
+import { identityKeyFor } from '$lib/query-engine/identity-key';
+import { tableColumnExpr, type TableColumnSpec } from '$lib/query-engine/table-columns';
+import type { FieldRef } from '$lib/types';
+
+/** One channel a mark would draw from a resident column. */
+export interface ResidentChannel {
+	/** The channel, which its column is held under. */
+	readonly channel: string;
+	/**
+	 * `number`: the column's own value, as f32. `id`: a category, as its
+	 * dim's identity id, joined in rowid order.
+	 */
+	readonly kind: 'number' | 'id';
+	/**
+	 * A number: what the mark's select holds for the channel, a column name or
+	 * an expression. An id: the field, as the mark was given it (the select's
+	 * own value would be the identity view's id column).
+	 */
+	readonly source: unknown;
+	/** A positional channel: its axis's scale type. A band axis is not resident. */
+	readonly scaleType?: string | null;
+}
+
+/** A field's identity over the mark's table, or null: it has none there. */
+export type ResidentIdentity = (key: string) => { keySql: string; dim: string } | null;
+
+/**
+ * The spec of each channel, in the order given, or the first reason one
+ * cannot be resident, said as the mark's author would read it.
+ */
+export function residentSpecs(
+	channels: readonly ResidentChannel[],
+	schema: { get(column: string): { jsType?: string } | undefined },
+	identityOf: ResidentIdentity
+): Record<string, TableColumnSpec> | string {
+	const specs: Record<string, TableColumnSpec> = {};
+	for (const { channel, kind, source, scaleType } of channels) {
+		if (kind === 'id') {
+			const key = identityKeyFor(source as FieldRef)?.key;
+			const identity = key != null ? identityOf(key) : null;
+			if (key == null || identity === null) return `its ${channel} channel has no identity`;
+			specs[channel] = { encoding: 'id', field: key, keySql: identity.keySql, dim: identity.dim };
+			continue;
+		}
+		// Said as what it is: a category's column is "not a number" too.
+		if (scaleType === 'band' || scaleType === 'point') return 'it is on a band axis';
+		if (typeof source === 'string') {
+			if (schema.get(source)?.jsType !== 'number') return `its ${channel} channel is not a number`;
+			specs[channel] = { encoding: 'f32', expr: sqlColumn(source).toString() };
+		} else if (isNode(source)) {
+			specs[channel] = { encoding: 'f32', expr: String(source) };
+		} else return `its ${channel} channel is not a column or an expression`;
+	}
+	return specs;
+}
+
+/** Each channel's SQL over the table, for rawRowPath: one row's own expression, or not. */
+export function residentChannelSql(
+	specs: Readonly<Record<string, TableColumnSpec>>
+): Record<string, string> {
+	const channels: Record<string, string> = {};
+	for (const channel in specs) {
+		const spec = specs[channel];
+		channels[channel] = spec.encoding === 'f32' ? spec.expr : spec.keySql;
+	}
+	return channels;
+}
+
+/**
+ * The columns as one string, so they are held again only when what is held
+ * would change: the rows, and each channel's column (an id's, with its dim).
+ */
+export function residentKey(
+	rows: number,
+	specs: Readonly<Record<string, TableColumnSpec>>
+): string {
+	let key = `${rows}`;
+	for (const channel in specs) {
+		const spec = specs[channel];
+		key += `\u001f${channel}=${tableColumnExpr(spec)}`;
+		if (spec.encoding === 'id') key += `@${spec.dim}`;
+	}
+	return key;
+}
+
+/** Whether every column's rows are on the GPU. */
+export function columnsLanded(
+	columns: Readonly<Record<string, { version: number; buffer: unknown } | undefined>>
+): boolean {
+	for (const channel in columns) {
+		const column = columns[channel];
+		if (column && !(column.version > 0 && column.buffer)) return false;
+	}
+	return true;
+}
