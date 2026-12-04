@@ -137,21 +137,50 @@ export class MarkHandle {
 	_onActivate: (() => boolean) | null = null;
 
 	/**
+	 * Engine-internal: the number of a query the mark is sending, one more than
+	 * the last. Its result or error is delivered with it, and is dropped when a
+	 * later query's has landed already: a query answered from the cache lands at
+	 * once, past one still running, which would otherwise land after it with
+	 * older rows and stay (a brush cleared during its last query left the
+	 * brushed rows drawn). An earlier query's result that lands FIRST is shown,
+	 * as before: while brushing, each in-flight query's rows are drawn as they
+	 * come. Plain: never read reactively.
+	 */
+	_nextQuery(): number {
+		return ++this.#sent;
+	}
+
+	#sent = 0;
+	/** The number of the query whose result or error the mark holds. */
+	#landed = 0;
+
+	/** Whether query `query`'s outcome is older than the one the mark holds; takes it if not. */
+	#outdated(query: number | undefined): boolean {
+		if (query === undefined) return false;
+		if (query < this.#landed) return true;
+		this.#landed = query;
+		return false;
+	}
+
+	/**
 	 * Engine-internal: called to deliver query results.
 	 *
 	 * The table it already holds changes nothing, so it bumps nothing: a cache
 	 * hit hands back the same object, and bumping `dataVersion` for it reran
 	 * every effect that reads it (the tooltip table, data-following domains).
 	 * The error is cleared either way, so a success after a failure still
-	 * clears it.
+	 * clears it. `query`: the number it was sent with (`_nextQuery`); an
+	 * outdated result changes nothing.
 	 */
 	_setResult(
 		table: Table,
 		cause: ResultCause = 'update',
 		parts: QueryParts | null = null,
 		window: BinWindow | null = null,
-		filter: unknown[] | null = null
+		filter: unknown[] | null = null,
+		query?: number
 	): void {
+		if (this.#outdated(query)) return;
 		this.error = null;
 		if (table === this.arrowTable) return;
 		this.resultCause = cause;
@@ -162,8 +191,9 @@ export class MarkHandle {
 		this.dataVersion++;
 	}
 
-	/** Engine-internal: called on query error. */
-	_setError(error: Error): void {
+	/** Engine-internal: called on query error. `query`: as `_setResult`'s. */
+	_setError(error: Error, query?: number): void {
+		if (this.#outdated(query)) return;
 		this.error = error;
 	}
 
