@@ -20,13 +20,7 @@
 
 import { tableFromIPC, type Table } from '@uwdata/flechette';
 export type { BrushActivation } from './sufficient-statistics';
-import {
-	assembleQuery,
-	windowSourceFilter,
-	castNumeric,
-	splitWindowSelect,
-	type QueryParts
-} from '$lib/components/marks/lifecycle/query-builder';
+import { assembleMarkSQL, type QueryParts } from '$lib/components/marks/lifecycle/query-builder';
 import { Preagg, type BuildEvent } from './preagg/Preagg';
 import type { ActivationSource } from './preagg/plan';
 export type { ActiveDim, ActivationSource } from './preagg/plan';
@@ -1828,7 +1822,12 @@ export class QueryEngine {
 			.finally(settled);
 	}
 
-	/** The query a mark runs on its base table, applying every clause. */
+	/**
+	 * The query a mark runs on its base table, applying every clause.
+	 *
+	 * `cast`: as the mark's own read has it, its numeric channels REAL. False
+	 * for the same query read by something else (`markSQL`).
+	 */
 	#baseSQL(
 		markId: string,
 		reg: MarkRegistration,
@@ -1837,73 +1836,58 @@ export class QueryEngine {
 		 * it must answer what its result is stamped with, not a brush or window
 		 * moved since. Current ones without.
 		 */
-		at?: { parts: QueryParts; filter: unknown[]; window: QueryParams['binWindow'] }
+		at?: { parts: QueryParts; filter: unknown[]; window: QueryParams['binWindow'] },
+		cast: boolean = true
 	): string | null {
-		const { handle } = reg;
-		const descriptor = at ? { ...reg.descriptor, parts: at.parts } : reg.descriptor;
+		const { handle, descriptor } = reg;
 		const filter = (at?.filter ??
-			reg.filterGroup.selection.predicate(reg.descriptor.route ?? NO_ROUTE)) as unknown[];
-		const window = at ? at.window : (handle.params.binWindow ?? null);
-		const params = at ? { ...handle.params, binWindow: window } : handle.params;
-		// A windowed binned mark aggregates only the rows its window can hold.
-		const range = windowSourceFilter(descriptor.parts, descriptor.transformCompiler, window);
-		return this.#assembleSQL(
-			descriptor,
-			descriptor.table,
-			range ? [...filter, range] : filter,
-			params
-		);
+			reg.filterGroup.selection.predicate(descriptor.route ?? NO_ROUTE) ??
+			[]) as unknown[];
+		return assembleMarkSQL({
+			table: descriptor.table,
+			parts: at ? at.parts : descriptor.parts,
+			schema: descriptor.schema,
+			transformCompiler: descriptor.transformCompiler,
+			filter,
+			binWindow: (at ? at.window : handle.params.binWindow) ?? null,
+			limit: handle.params.limit,
+			cast
+		});
 	}
 
 	/**
-	 * Assemble SQL from a query descriptor + filter + per-mark params.
-	 * Moves CAST wrapping logic from MarkLifecycleV2.#buildQueryString.
+	 * A registered mark's LOGICAL query, as SQL: over its own table, whatever
+	 * answered its read. A read answered from a preagg table runs against that
+	 * table, which nothing else can wrap (it is not the mark's relation, and
+	 * holds only what the preagg kept); this is the query that read stands
+	 * for, built on demand from what the engine already has. Nothing is kept
+	 * per result.
+	 *
+	 * By default, of the RESULT the mark holds: the parts, bin window and
+	 * selection filter stamped on it as its query was sent, so it describes
+	 * the rows drawn and not a brush or window moved since. Before a first
+	 * result, and with `current`, of the mark as it is registered now.
+	 *
+	 * Without the REAL casts of the mark's own read (see `assembleMarkSQL`).
+	 * Undefined for a mark that is not registered; null when it has no query.
 	 */
-	#assembleSQL(
-		descriptor: QueryDescriptor,
-		sourceTable: string,
-		filter: unknown[],
-		params: QueryParams
-	): string | null {
-		const { parts, schema, transformCompiler } = descriptor;
-		const { selectDef } = parts;
-
-		// Window aggregates (e.g. smooth overlay): DuckDB requires the inner
-		// aggregate's columns to be in GROUP BY or inside a regular aggregate,
-		// so split into inner GROUP BY + outer window CTE.
-		if (parts.hasWindowAggregates) {
-			const split = splitWindowSelect(selectDef, parts.passthroughChannels, schema);
-			return assembleQuery({
-				table: sourceTable,
-				parts: {
-					...parts,
-					selectDef: split.innerSelect,
-					nonAggregateGroupBy: split.innerGroupBy,
-					groupByChannels: split.innerGroupChannels,
-					hasAggregates: true
-				},
-				filter,
-				transformCompiler,
-				limit: params.limit,
-				binWindow: params.binWindow ?? null,
-				window: { channels: split.windowChannels, cteName: '__window_cte' }
-			}).toString();
-		}
-
-		// Flat path: CAST-wrap numeric channels so DuckDB returns Float32Array.
-		const castSelectDef: Record<string, unknown> = {};
-		for (const [ch, expr] of Object.entries(selectDef)) {
-			castSelectDef[ch] = castNumeric(expr, schema);
-		}
-
-		return assembleQuery({
-			table: sourceTable,
-			parts: { ...parts, selectDef: castSelectDef },
-			filter,
-			transformCompiler,
-			limit: params.limit,
-			binWindow: params.binWindow ?? null
-		}).toString();
+	markSQL(markId: string, opts: { current?: boolean } = {}): string | null | undefined {
+		const reg = this.#marks.get(markId);
+		if (!reg) return undefined;
+		const { handle } = reg;
+		const held = opts.current ? null : handle.resultParts;
+		return this.#baseSQL(
+			markId,
+			reg,
+			held
+				? {
+						parts: held,
+						filter: (handle.resultFilter ?? []) as unknown[],
+						window: handle.resultWindow
+					}
+				: undefined,
+			false
+		);
 	}
 
 	/**

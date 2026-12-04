@@ -14,6 +14,7 @@ import { TransformCompiler } from '$lib/transforms/TransformCompiler';
 import {
 	buildQueryParts,
 	assembleQuery,
+	assembleMarkSQL,
 	splitWindowSelect
 } from '$lib/components/marks/lifecycle/query-builder';
 
@@ -237,6 +238,66 @@ describe('window CTE correctness (skewed group sizes)', () => {
 			// Aggregates are CAST to REAL (float32) on this path
 			expect(rows[i].y).toBeCloseTo(EXPECTED[i].y, 4);
 		}
+	});
+
+	it('a mark’s logical query (assembleMarkSQL) is the same CTE, and can be wrapped', async () => {
+		// What describes the rows a rolling mean draws (its tooltip table, a
+		// count of its points, a fit by query) wraps the mark's query as a
+		// subquery. Assembled by hand it had no window CTE, which DuckDB runs
+		// without complaint as another query: one row a RAW row, the window
+		// over rows and not over each group's mean. Assembled as the engine's
+		// own query is, it is the rows the mark draws.
+		const selectDef = {
+			x: column('date'),
+			stroke: column('series'),
+			y: avg('value')
+				.partitionby('series')
+				.orderby('date')
+				.frame(frameRows([preceding(1), following(1)]))
+		};
+		const passthrough = new Map([
+			['x', 'date'],
+			['stroke', 'series']
+		]);
+		const parts = buildQueryParts(
+			selectDef,
+			{ seriesChannel: 'stroke', dimensionChannel: 'x' },
+			false,
+			passthrough
+		);
+		const logical = assembleMarkSQL({
+			table: 'skewed',
+			parts,
+			schema: null,
+			transformCompiler: new TransformCompiler([]),
+			filter: [],
+			binWindow: null,
+			cast: false
+		});
+		expect(logical).toContain('__window_cte');
+
+		// The hand assembly, for what it gave: far more rows than the mark has.
+		const byHand = assembleQuery({
+			table: 'skewed',
+			parts,
+			transformCompiler: new TransformCompiler([])
+		}).toString();
+		expect((await db.all(byHand)).length).toBeGreaterThan(EXPECTED.length);
+
+		const rows = await db.all(logical!);
+		expect(rows).toHaveLength(EXPECTED.length);
+		for (let i = 0; i < rows.length; i++) {
+			expect(rows[i].x).toBe(EXPECTED[i].x);
+			expect(rows[i].stroke).toBe(EXPECTED[i].stroke);
+			expect(rows[i].y).toBeCloseTo(EXPECTED[i].y, 4);
+		}
+
+		// As a tooltip table and a fit wrap it.
+		const wrapped = await db.all(
+			`SELECT count(*) AS n, min(y) AS lo, max(y) AS hi FROM (${logical}) AS mark_data`
+		);
+		expect(Number(wrapped[0].n)).toBe(EXPECTED.length);
+		expect(Number(wrapped[0].lo)).toBeLessThan(Number(wrapped[0].hi));
 	});
 
 	it('AVG-of-means differs from pooled mean for skewed series A', async () => {

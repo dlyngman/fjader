@@ -128,7 +128,7 @@ import { binSpecKey, rebinTweens } from './rebin';
 import {
 	buildQueryParts,
 	assembleQuery,
-	windowSourceFilter,
+	assembleMarkSQL,
 	pathGapChannels,
 	tipExtrasStatement,
 	castReal,
@@ -2345,19 +2345,22 @@ export class MarkLifecycleV2 {
 	// ===========================================================================
 
 	/**
-	 * The mark's query for the rows on screen: the parts, bin window and
-	 * selection filter of the result it holds (before its first, the current
-	 * ones), with the window's source filter the engine adds
-	 * (windowSourceFilter). What the tooltip table is written from, the
-	 * viewport count wraps and the SQL fit reads: each describes the data
-	 * drawn, so not a window set since, whose bins may be others. Without a
-	 * window, a mark whose bins are sized for one (a path, Bins) would pad
-	 * the whole extent past the row limit, and get unpadded rows.
+	 * The mark's query for the rows on screen, as SQL: the parts, bin window
+	 * and selection filter of the result it holds (before its first, the
+	 * current ones). What the tooltip table is written from, the viewport
+	 * count wraps and the SQL fit reads: each describes the data drawn, so not
+	 * a window set since, whose bins may be others.
 	 *
-	 * Not the engine's assembly in every respect: it does not split window
-	 * aggregates into the engine's CTE or apply its numeric cast, so for a
-	 * rolling mean the SQL can differ from what the engine sends. Null before
-	 * setup completes (scale domains and time offsets aren't available yet).
+	 * The engine's own assembly (`assembleMarkSQL`), so it cannot differ from
+	 * what the mark's read selects, groups, pads or orders: a rolling mean has
+	 * its window CTE here too. Without the REAL casts of that read: a tooltip
+	 * shows these values, and a fit takes their extent. A registered mark's
+	 * comes from the engine (`markSQL`), which answers for a read a preagg
+	 * table served as for any other; a mark on its table's resident rows is
+	 * not registered, and its query is assembled here, the same way.
+	 *
+	 * Null before setup completes (scale domains and time offsets aren't
+	 * available yet).
 	 *
 	 * `current`: the current parts, window and filter instead, for the SQL fit,
 	 * which answers for the view as it is: it takes over from the held result
@@ -2365,27 +2368,43 @@ export class MarkLifecycleV2 {
 	 * (#fitFromResult), and the current window is placed around the view.
 	 */
 	buildQuery(opts: { current?: boolean } = {}): string | null {
-		const handle = this.#handle;
-		const held = opts.current ? null : (handle?.resultParts ?? null);
-		const parts = held ?? this.#resolvedQueryParts;
-		if (!this.setupComplete || !parts) return null;
-		// The filter too: a newer query in flight has another one.
-		const filter = (
-			held
-				? (handle?.resultFilter ?? [])
-				: (this.#filterGroup.selection.predicate(this.#route) ?? [])
-		) as unknown[];
-		const binWindow = held ? (handle?.resultWindow ?? null) : (handle?.params.binWindow ?? null);
-		const range = windowSourceFilter(parts, this.#transformCompiler, binWindow);
-		const q = assembleQuery({
+		if (!this.setupComplete) return null;
+		if (this.#handle) {
+			const sql = this.#queryEngine.markSQL(this.#markId, opts);
+			if (sql !== undefined) return sql;
+		}
+		const parts = this.#resolvedQueryParts;
+		if (!parts) return null;
+		return assembleMarkSQL({
 			table: this.#sourceTable,
 			parts,
-			filter: range ? [...filter, range] : filter,
+			schema: this.#schema,
 			transformCompiler: this.#transformCompiler,
+			filter: (this.#filterGroup.selection.predicate(this.#route) ?? []) as unknown[],
+			binWindow: null,
 			limit: this.#reactiveConfig.limit,
-			binWindow
+			cast: false
 		});
-		return q ? q.toString() : null;
+	}
+
+	/**
+	 * The parts and the selection filter of the result the mark holds, as its
+	 * query was sent with them (stamped by the engine); the current ones
+	 * before a first result, and for a mark that is not registered. What is
+	 * written beside the rows on screen (the tooltip table's casts, its tip
+	 * expressions) is built from these, so it describes the same rows: not a
+	 * brush moved, or parts replaced, while a newer query is in flight.
+	 */
+	#heldQuery(): { parts: QueryParts; filter: unknown[] } | null {
+		const handle = this.#handle;
+		const held = handle?.resultParts ?? null;
+		if (held) return { parts: held, filter: (handle?.resultFilter ?? []) as unknown[] };
+		const parts = this.#resolvedQueryParts;
+		if (!parts) return null;
+		return {
+			parts,
+			filter: (this.#filterGroup.selection.predicate(this.#route) ?? []) as unknown[]
+		};
 	}
 
 	/**
@@ -2826,7 +2845,8 @@ export class MarkLifecycleV2 {
 			table,
 			query,
 			select: this.#config.select,
-			resolved: this.#resolvedQueryParts?.selectDef ?? {},
+			// The select the copied query was built from: the held result's.
+			resolved: this.#heldQuery()?.parts.selectDef ?? {},
 			schema: this.#schema,
 			sorted:
 				typeof this.#reactiveConfig.tooltip === 'object' &&
@@ -2861,14 +2881,18 @@ export class MarkLifecycleV2 {
 	 * the main query, and the table rebuilt with them (tipExtrasStatement).
 	 */
 	#tipExtrasStatement(table: string, tipExtras: Record<string, unknown>): string | null {
-		if (!this.#resolvedQueryParts) return null;
+		// Of the rows the copy holds: a brush moved since, with its result still
+		// in flight, would put the new selection's aggregates beside the old
+		// one's rows.
+		const held = this.#heldQuery();
+		if (!held) return null;
 		return (
 			tipExtrasStatement({
 				tooltipTable: table,
 				table: this.#sourceTable,
-				parts: this.#resolvedQueryParts,
+				parts: held.parts,
 				tipExtras,
-				filter: this.#filterGroup.selection.predicate(this.#route) ?? [],
+				filter: held.filter,
 				transformCompiler: this.#transformCompiler
 			}) ?? null
 		);
