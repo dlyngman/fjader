@@ -52,13 +52,20 @@ export const SPEC_MARK_TYPES: Record<string, string> = {
 	text: 'text'
 };
 
-/** A colour channel with explicit `domain`/`range`, which is not a FieldSpec. */
+/** What makes an object a FieldSpec, each of its object forms. */
+const FIELD_SPEC_KEYS = ['window', 'aggregate', 'bin', 'sql'] as const;
+
+/**
+ * A colour channel with explicit `domain`/`range`, which is not a FieldSpec.
+ * Not a window with a `range` (a span of time), which has a `field` too.
+ */
 export function isColorFieldSpec(value: unknown): value is ColorFieldSpec {
 	return (
 		typeof value === 'object' &&
 		value !== null &&
 		typeof (value as ColorFieldSpec).field === 'string' &&
-		('domain' in value || 'range' in value)
+		('domain' in value || 'range' in value) &&
+		!FIELD_SPEC_KEYS.some((key) => key in value)
 	);
 }
 

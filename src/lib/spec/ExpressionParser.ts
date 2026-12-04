@@ -16,6 +16,8 @@ import {
 	isNode,
 	sql,
 	frameRows,
+	frameRange,
+	interval,
 	preceding,
 	following,
 	currentRow
@@ -27,7 +29,8 @@ import type {
 	AggregateFieldSpec,
 	BinFieldSpec,
 	WindowFieldSpec,
-	RawSqlFieldSpec
+	RawSqlFieldSpec,
+	RangeBound
 } from './types';
 
 const AGG_PATTERN = /^(count|sum|avg|min|max|median)\(([^)]*)\)$/;
@@ -122,6 +125,109 @@ function frameBoundary(n: number) {
 	return currentRow();
 }
 
+/** A window range's units, each as long as a fixed count of seconds, or a calendar count of months. */
+const RANGE_SECONDS: Record<string, number> = {
+	second: 1,
+	minute: 60,
+	hour: 3600,
+	day: 86400,
+	week: 604800
+};
+const RANGE_MONTHS: Record<string, number> = { month: 1, year: 12 };
+const RANGE_UNITS = 'second, minute, hour, day, week, month, year';
+/** A signed whole number and a unit, plural allowed: "-7 days", "+1 month", "3 hours". */
+const DURATION = /^([+-]?)\s*(\d+)\s*([a-z]+)$/i;
+
+/** A bound of a window's range: its frame node, and where it lies, to tell a start after its end. */
+interface RangeFrameBound {
+	node: ReturnType<typeof currentRow>;
+	/** Signed: seconds or months from the current row, or ±Infinity unbounded. */
+	at: number;
+	/** What `at` counts; null for the current row and an unbounded bound, which compare with any. */
+	family: 'seconds' | 'months' | null;
+}
+
+/**
+ * One bound of `range` as a frame bound: a duration with a minus is
+ * PRECEDING, without one FOLLOWING; 0 the current row; null unbounded (on
+ * the side the bound is). Written as mosaic's interval(), never as SQL text.
+ */
+function rangeBound(bound: RangeBound, end: boolean): RangeFrameBound {
+	if (bound === null) {
+		return {
+			node: end ? following(null) : preceding(null),
+			at: end ? Infinity : -Infinity,
+			family: null
+		};
+	}
+	if (bound === 0) return { node: currentRow(), at: 0, family: null };
+	if (typeof bound !== 'string') {
+		throw new Error(
+			`Window range bound ${JSON.stringify(bound)} is not a duration: write "-7 days" (back) or ` +
+				`"7 days" (ahead), 0 for the current row, null for unbounded. For a count of rows, use frame.`
+		);
+	}
+	const match = DURATION.exec(bound.trim());
+	if (!match) {
+		throw new Error(
+			`Window range bound "${bound}" is not a duration: a whole number and a unit, signed, ` +
+				`as "-7 days" or "3 hours". Units: ${RANGE_UNITS}.`
+		);
+	}
+	const [, sign, digits, word] = match;
+	const lower = word.toLowerCase();
+	const unit = lower in RANGE_SECONDS || lower in RANGE_MONTHS ? lower : lower.replace(/s$/, '');
+	const seconds = RANGE_SECONDS[unit];
+	const months = RANGE_MONTHS[unit];
+	if (seconds === undefined && months === undefined) {
+		throw new Error(
+			`Window range bound "${bound}" has an unknown unit "${word}": one of ${RANGE_UNITS}.`
+		);
+	}
+	const steps = Number(digits);
+	if (steps === 0) return { node: currentRow(), at: 0, family: null };
+	// A week as seven days: one unit fewer for the database to know.
+	const value = unit === 'week' ? interval('day', steps * 7) : interval(unit, steps);
+	const back = sign === '-';
+	return {
+		node: back ? preceding(value) : following(value),
+		at: (back ? -1 : 1) * steps * (seconds ?? months),
+		family: seconds !== undefined ? 'seconds' : 'months'
+	};
+}
+
+/**
+ * A window's `range` as a RANGE frame. Refused with `frame` (one frame a
+ * window), without `orderBy` (a range is over its values), and when it
+ * starts after it ends, wherever that can be told: a month and some days of
+ * the same sign cannot be, and are left to the database.
+ */
+function rangeFrame(spec: WindowFieldSpec) {
+	const range = spec.range!;
+	if (spec.frame) {
+		throw new Error('A window takes one of frame (rows) and range (a span of time), not both.');
+	}
+	if (!spec.orderBy) {
+		throw new Error('A window range needs orderBy: the date or timestamp column it spans.');
+	}
+	if (!Array.isArray(range) || range.length !== 2) {
+		throw new Error(
+			`Window range is [start, end], as ["-7 days", 0]; got ${JSON.stringify(range)}.`
+		);
+	}
+	const start = rangeBound(range[0], false);
+	const end = rangeBound(range[1], true);
+	const comparable =
+		start.family === null ||
+		end.family === null ||
+		start.family === end.family ||
+		Math.sign(start.at) !== Math.sign(end.at);
+	if (comparable && start.at > end.at) {
+		throw new Error(`Window range ${JSON.stringify(range)} starts after it ends.`);
+	}
+	return frameRange([start.node, end.node]);
+}
+
 function resolveWindowSpec(spec: WindowFieldSpec): ResolvedField {
 	const fnName = spec.window as keyof typeof AGG_FUNCTIONS;
 	const fn = AGG_FUNCTIONS[fnName];
@@ -144,7 +250,9 @@ function resolveWindowSpec(spec: WindowFieldSpec): ResolvedField {
 	if (spec.orderBy) {
 		windowed = windowed.orderby(spec.orderBy);
 	}
-	if (spec.frame) {
+	if (spec.range != null) {
+		windowed = windowed.frame(rangeFrame(spec));
+	} else if (spec.frame) {
 		const [start, end] = spec.frame;
 		windowed = windowed.frame(frameRows([frameBoundary(start), frameBoundary(end)]));
 	}

@@ -25,4 +25,13 @@ describe('colour channel with explicit colours in a spec', () => {
 		expect(isColorFieldSpec({ aggregate: 'sum', field: 'v' })).toBe(false);
 		expect(isColorFieldSpec('won')).toBe(false);
 	});
+
+	it('is told apart from a window over a span of time, which has a field and a range', () => {
+		const week = { window: 'sum', field: 'v', orderBy: 'day', range: ['-7 days', 0] };
+		expect(isColorFieldSpec(week)).toBe(false);
+		const spec = { mark: 'line', table: 't', x: 'day', y: week } as MarkSpec;
+		expect(String(resolveMarkEntry(spec).props.y)).toBe(
+			'sum("v") OVER (ORDER BY "day" RANGE BETWEEN INTERVAL 7 day PRECEDING AND CURRENT ROW)'
+		);
+	});
 });

@@ -1,6 +1,11 @@
 """Tests for FieldSpec helpers."""
 
+import re
+
+import pytest
+
 import fjader as fj
+from fjader.fields import WindowField
 
 
 class TestAggregateFields:
@@ -89,6 +94,80 @@ class TestWindowField:
             "orderBy": "date",
             "frame": [-10, 0],
         }
+
+
+class TestWindowRange:
+    """A window's ``range``: checked as the Spec's parser checks it (ExpressionParser.test.ts)."""
+
+    @pytest.mark.parametrize(
+        "window_range",
+        [
+            ("-7 days", 0),
+            ("-3 days", "3 days"),
+            ("-14 days", "-7 days"),
+            (0, "+1 month"),
+            (None, 0),
+            ("-1 year", None),
+            ("-2 weeks", "0 days"),
+            ("-90 Minutes", "-1 second"),
+            ("-6 hour", 0),
+            ("-1 month", "-30 days"),
+        ],
+    )
+    def test_accepted_and_serialized(self, window_range):
+        w = fj.window("sum", "v", order_by="t", range=window_range)
+        assert w.to_dict() == {
+            "window": "sum",
+            "field": "v",
+            "orderBy": "t",
+            "range": list(window_range),
+        }
+
+    def test_with_partition(self):
+        w = fj.window("sum", "v", order_by="t", partition_by="g", range=["-7 days", 0])
+        assert w.to_dict()["range"] == ["-7 days", 0]
+        assert w.to_dict()["partitionBy"] == "g"
+
+    @pytest.mark.parametrize(
+        ("kwargs", "message"),
+        [
+            ({"order_by": "t", "range": ("-7 days", 0), "frame": [-6, 0]}, "one of frame"),
+            ({"range": ("-7 days", 0)}, "needs order_by"),
+            ({"order_by": "t", "range": ("-7 days",)}, "(start, end)"),
+            ({"order_by": "t", "range": "-7 days"}, "(start, end)"),
+            ({"order_by": "t", "range": (-7, 0)}, "use frame"),
+            ({"order_by": "t", "range": (True, 0)}, "is not a duration"),
+            ({"order_by": "t", "range": ("-7", 0)}, '"-7" is not a duration'),
+            ({"order_by": "t", "range": ("seven days", 0)}, "is not a duration"),
+            ({"order_by": "t", "range": ("-1.5 days", 0)}, "is not a duration"),
+            ({"order_by": "t", "range": ("-7 fortnights", 0)}, 'unknown unit "fortnights"'),
+            ({"order_by": "t", "range": ("3 days", 0)}, "starts after it ends"),
+            ({"order_by": "t", "range": ("-3 days", "-7 days")}, "starts after it ends"),
+            ({"order_by": "t", "range": ("-1 hour", "-2 days")}, "starts after it ends"),
+            ({"order_by": "t", "range": ("1 month", "-1 day")}, "starts after it ends"),
+            ({"order_by": "t", "range": (0, "-1 year")}, "starts after it ends"),
+        ],
+    )
+    def test_refused(self, kwargs, message):
+        with pytest.raises(ValueError, match=re.escape(message)):
+            fj.window("sum", "v", **kwargs)
+
+    def test_refused_for_any_other_object(self):
+        """Not a TypeError from formatting the message: a ValueError, as for any bound."""
+        from datetime import timedelta
+
+        with pytest.raises(ValueError, match="is not a duration"):
+            fj.window("sum", "v", order_by="t", range=(timedelta(days=-7), 0))
+
+    def test_refused_when_built_directly(self):
+        with pytest.raises(ValueError, match="needs order_by"):
+            WindowField(window="sum", field="v", range=("-7 days", 0))
+
+    def test_in_mark(self):
+        m = fj.line(
+            table="t", x="t", y=fj.window("sum", "v", order_by="t", range=("-7 days", 0))
+        )
+        assert m.to_mark_dict()["y"]["range"] == ["-7 days", 0]
 
 
 class TestRawSqlField:
