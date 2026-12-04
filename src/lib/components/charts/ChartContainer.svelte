@@ -826,6 +826,12 @@
 				<div class="chart-problem">{facetCheck.message}</div>
 			{/if}
 			<div class="facet-grid" style:grid-template-columns="repeat({effectiveColumns}, 1fr)">
+				{#if problems?.panel}
+					<!-- Over the grid of cells: no mark of the chart that draws data can. -->
+					<div class="chart-problem fatal over grid" role="alert">
+						{@render problemLines(problems)}
+					</div>
+				{/if}
 				{#each facetCategories as cat, i (cat)}
 					<ChartCell
 						cellChartId={facetChartIds[i]}
@@ -860,6 +866,25 @@
 		     waiting for WebGPU, and everything they hand the chart's scales
 		     (requirements, parallel columns) needs them there. Replaced, never
 		     unset, so this does not remount the cell. -->
+		{#if problems?.panel}
+			<!-- A panel over the plot area, inside the axes: no mark of the chart
+			     that draws data can. Over it, not in its place: the marks stay
+			     mounted, and say when they can draw again. Hung from an anchor of
+			     no height at the cell's top, so it follows the cell under a legend
+			     above it and takes no room in the layout. -->
+			<div class="chart-problem-anchor">
+				<div
+					class="chart-problem fatal over"
+					role="alert"
+					style:top="{cellMargin.top}px"
+					style:left="{cellMargin.left}px"
+					style:width="{layout.innerWidth}px"
+					style:height="{layout.innerHeight}px"
+				>
+					{@render problemLines(problems)}
+				</div>
+			</div>
+		{/if}
 		<ChartCell
 			cellChartId={layout.chartId}
 			margin={cellMargin}
@@ -891,15 +916,6 @@
 			{#each rightLegends as declared (declared)}
 				{@render declared.snippet()}
 			{/each}
-		</div>
-	{/if}
-
-	{#if problems?.panel}
-		<!-- A panel over the plot: no mark of the chart that draws data can. Over
-		     it, not in its place: the marks stay mounted, and say when they can
-		     draw again. -->
-		<div class="chart-problem fatal over" role="alert">
-			{@render problemLines(problems)}
 		</div>
 	{/if}
 </div>
@@ -964,6 +980,8 @@
 		flex: 1;
 		min-height: 0;
 		gap: 4px;
+		/* For the problem panel laid over it. */
+		position: relative;
 	}
 
 	/* What is wrong with the chart, said on it: a strip in the layout above the
@@ -1007,11 +1025,23 @@
 		flex: 1;
 	}
 
+	.chart-problem-anchor {
+		position: relative;
+		flex: 0 0 0;
+		height: 0;
+		z-index: 2;
+	}
+
+	/* Sized to the plot area by the template; to the whole grid of a faceted
+	   chart, which has a plot area a cell. */
 	.chart-problem.over {
 		position: absolute;
+		overflow: auto;
+	}
+
+	.chart-problem.over.grid {
 		inset: 0;
 		z-index: 2;
-		overflow: auto;
 	}
 
 	.facet-loading {
