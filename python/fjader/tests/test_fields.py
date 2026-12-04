@@ -152,6 +152,13 @@ class TestWindowRange:
         with pytest.raises(ValueError, match=re.escape(message)):
             fj.window("sum", "v", **kwargs)
 
+    def test_refused_for_any_other_object(self):
+        """Not a TypeError from formatting the message: a ValueError, as for any bound."""
+        from datetime import timedelta
+
+        with pytest.raises(ValueError, match="is not a duration"):
+            fj.window("sum", "v", order_by="t", range=(timedelta(days=-7), 0))
+
     def test_refused_when_built_directly(self):
         with pytest.raises(ValueError, match="needs order_by"):
             WindowField(window="sum", field="v", range=("-7 days", 0))

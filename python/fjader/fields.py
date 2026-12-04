@@ -5,7 +5,6 @@ Users can pass these as channel values on marks, or use string shorthand.
 
 from __future__ import annotations
 
-import json
 import math
 import re
 from dataclasses import dataclass
@@ -64,7 +63,7 @@ def _range_bound(bound: RangeBound, end: bool) -> tuple[float, str | None]:
         return 0, None
     if not isinstance(bound, str):
         raise ValueError(
-            f"Window range bound {json.dumps(bound)} is not a duration: write \"-7 days\" (back) or "
+            f"Window range bound {bound!r} is not a duration: write \"-7 days\" (back) or "
             "\"7 days\" (ahead), 0 for the current row, None for unbounded. "
             "For a count of rows, use frame."
         )
