@@ -515,6 +515,12 @@
 		const current = chartConfig.problems;
 		return current.length === 0 ? null : problemView(current, [...chartConfig.entries.values()]);
 	});
+	// A strip its reader dismissed stays away while it would say the same
+	// thing; anything else to say brings it back.
+	const problemsKey = $derived(
+		problems ? `${problems.severity}\n${problems.lines.join('\n')}\n${problems.more}` : ''
+	);
+	let dismissedProblems = $state<string | null>(null);
 	onDestroy(() => chartConfig.entrance.destroy());
 	onDestroy(() => chartHover.destroy());
 
@@ -765,6 +771,17 @@
 <!-- What is wrong with the chart's marks, said on the chart: a blank plot and
      a console line is no way to learn that a table is missing. Nothing is
      mounted for a chart with no problem. -->
+<!-- Over the plot area, inside the axes: no mark of the chart that draws data
+     can. Over it, not in its place: the marks stay mounted, and say when
+     they can draw again. Placed by the cell, which knows where its plot is. -->
+{#snippet plotPanel()}
+	{#if problems}
+		<div class="chart-problem fatal over" role="alert">
+			{@render problemLines(problems)}
+		</div>
+	{/if}
+{/snippet}
+
 {#snippet problemLines(view)}
 	{#each view.lines as line, i (i)}
 		<p>{line}</p>
@@ -800,14 +817,24 @@
 		</div>
 	{/if}
 
-	{#if problems && !problems.panel}
-		<!-- A strip, in the layout: some mark still draws, and the plot stays. -->
+	{#if problems && !problems.panel && problemsKey !== dismissedProblems}
+		<!-- A strip, in the layout: some mark still draws, and the plot stays.
+		     Its reader can put it away; it comes back when what it says changes. -->
 		<div
-			class="chart-problem"
+			class="chart-problem strip"
 			class:fatal={problems.severity === 'fatal'}
 			role={problems.severity === 'fatal' ? 'alert' : 'status'}
 		>
-			{@render problemLines(problems)}
+			<div class="chart-problem-lines">
+				{@render problemLines(problems)}
+			</div>
+			<button
+				type="button"
+				class="chart-problem-dismiss"
+				aria-label="Dismiss"
+				title="Dismiss"
+				onclick={() => (dismissedProblems = problemsKey)}>×</button
+			>
 		</div>
 	{/if}
 
@@ -866,25 +893,6 @@
 		     waiting for WebGPU, and everything they hand the chart's scales
 		     (requirements, parallel columns) needs them there. Replaced, never
 		     unset, so this does not remount the cell. -->
-		{#if problems?.panel}
-			<!-- A panel over the plot area, inside the axes: no mark of the chart
-			     that draws data can. Over it, not in its place: the marks stay
-			     mounted, and say when they can draw again. Hung from an anchor of
-			     no height at the cell's top, so it follows the cell under a legend
-			     above it and takes no room in the layout. -->
-			<div class="chart-problem-anchor">
-				<div
-					class="chart-problem fatal over"
-					role="alert"
-					style:top="{cellMargin.top}px"
-					style:left="{cellMargin.left}px"
-					style:width="{layout.innerWidth}px"
-					style:height="{layout.innerHeight}px"
-				>
-					{@render problemLines(problems)}
-				</div>
-			</div>
-		{/if}
 		<ChartCell
 			cellChartId={layout.chartId}
 			margin={cellMargin}
@@ -904,6 +912,7 @@
 			{gpuCoordinator}
 			{wheelInteraction}
 			canvas={chartCanvas}
+			plotProblem={problems?.panel ? plotPanel : null}
 		/>
 	{/if}
 
@@ -1025,21 +1034,48 @@
 		flex: 1;
 	}
 
-	.chart-problem-anchor {
-		position: relative;
-		flex: 0 0 0;
-		height: 0;
-		z-index: 2;
-	}
-
-	/* Sized to the plot area by the template; to the whole grid of a faceted
-	   chart, which has a plot area a cell. */
+	/* Fills the plot area the cell lays it over; or the whole grid of a
+	   faceted chart, which has a plot area a cell. */
 	.chart-problem.over {
-		position: absolute;
+		flex: 1;
+		min-width: 0;
 		overflow: auto;
 	}
 
+	.chart-problem.strip {
+		display: flex;
+		align-items: flex-start;
+		gap: 8px;
+	}
+
+	.chart-problem-lines {
+		flex: 1;
+		min-width: 0;
+	}
+
+	.chart-problem-dismiss {
+		flex: 0 0 auto;
+		margin: -4px -4px 0 0;
+		padding: 2px 6px;
+		border: none;
+		border-radius: 4px;
+		background: none;
+		color: inherit;
+		font: inherit;
+		font-size: 14px;
+		line-height: 1;
+		cursor: pointer;
+		opacity: 0.7;
+	}
+
+	.chart-problem-dismiss:hover,
+	.chart-problem-dismiss:focus-visible {
+		opacity: 1;
+		background: color-mix(in srgb, currentColor 12%, transparent);
+	}
+
 	.chart-problem.over.grid {
+		position: absolute;
 		inset: 0;
 		z-index: 2;
 	}
