@@ -24,8 +24,13 @@ export class ReadoutSlot {
 	/** The cell it was asked in: only that one draws it (facets). */
 	cellId = $state('');
 	text = $state('');
-	/** Where on its axis it is centred, in the scale's units (a brush's middle); null: at the pointer. */
-	at = $state<number | null>(null);
+	/**
+	 * The span on its axis it is centred over, in the scale's units (a brush's
+	 * ends): centred between their positions on screen, which is the middle on
+	 * any scale, log included. NaN: at the pointer.
+	 */
+	from = $state(NaN);
+	to = $state(NaN);
 	fading = $state(false);
 
 	/**
@@ -38,10 +43,11 @@ export class ReadoutSlot {
 	#last = 0;
 	#timer: ReturnType<typeof setTimeout> | null = null;
 
-	show(cellId: string, text: string, at: number | null, now: number): void {
+	show(cellId: string, text: string, from: number, to: number, now: number): void {
 		this.cellId = cellId;
 		this.text = text;
-		this.at = at;
+		this.from = from;
+		this.to = to;
 		this.fading = false;
 		this.active = true;
 		this.#last = now;
@@ -91,17 +97,19 @@ export class ChartReadout {
 	readonly y = new ReadoutSlot();
 
 	/**
-	 * Say `text` in `cellId`'s `axis` spot, for a moment: centred on `at` (in
-	 * the axis scale's units, as a brush's middle), or at the pointer.
+	 * Say `text` in `cellId`'s `axis` spot, for a moment: centred over the span
+	 * `from`..`to` (in the axis scale's units, as a brush's ends), or at the
+	 * pointer without one.
 	 */
 	show(
 		cellId: string,
 		axis: 'x' | 'y',
 		text: string,
-		at: number | null = null,
+		from: number = NaN,
+		to: number = NaN,
 		now: number = performance.now()
 	): void {
-		(axis === 'x' ? this.x : this.y).show(cellId, text, at, now);
+		(axis === 'x' ? this.x : this.y).show(cellId, text, from, to, now);
 	}
 
 	/** Whether `axis`'s spot in `cellId` is taken by a readout. Reactive. */

@@ -20,28 +20,31 @@
 	const x = $derived(c.readout?.holds(c.chartId, 'x') ? c.readout.x : null);
 	const y = $derived(c.readout?.holds(c.chartId, 'y') ? c.readout.y : null);
 
-	/** On its axis: at the value it is centred on (a brush's middle), else at the pointer, else midway. */
+	/**
+	 * On its axis: midway between its span's ends on screen (a brush's), the
+	 * middle on any scale; else at the pointer; else midway along the axis.
+	 */
 	const place = (
-		at: number | null | undefined,
+		slot: { from: number; to: number } | null,
 		scale: ((v: number) => number) | null | undefined,
 		pointer: number | null | undefined,
 		size: number
 	): number => {
-		const fromAt = at != null && scale ? scale(at) : NaN;
-		if (isValid(fromAt)) return fromAt;
+		const middle = slot && scale ? (scale(slot.from) + scale(slot.to)) / 2 : NaN;
+		if (isValid(middle)) return middle;
 		return isValid(pointer) ? pointer : size / 2;
 	};
 
 	const xPos = $derived.by(() => {
 		const w = c.innerWidth;
-		const px = place(x?.at, c.xScale, c.currentXScreenPoint, w);
+		const px = place(x, c.xScale, c.currentXScreenPoint, w);
 		const at = Math.max(0, Math.min(w, px));
 		const anchor = at < w * EDGE ? 'start' : at > w * (1 - EDGE) ? 'end' : 'middle';
 		return { at, anchor };
 	});
 	const yPos = $derived.by(() => {
 		const h = c.innerHeight;
-		const py = place(y?.at, c.yScale, c.currentYScreenPoint, h);
+		const py = place(y, c.yScale, c.currentYScreenPoint, h);
 		return Math.max(0, Math.min(h, py));
 	});
 </script>

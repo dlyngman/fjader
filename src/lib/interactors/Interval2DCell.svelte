@@ -109,10 +109,9 @@
 			brush.y.dataMin as number,
 			brush.y.dataMax as number
 		);
-		const middle = (b: { dataMin: unknown; dataMax: unknown }) =>
-			((b.dataMin as number) + (b.dataMax as number)) / 2;
-		if (x) chart.readout?.show(chart.chartId, 'x', x, middle(brush.x));
-		if (y) chart.readout?.show(chart.chartId, 'y', y, middle(brush.y));
+		const { x: bx, y: by } = brush;
+		if (x) chart.readout?.show(chart.chartId, 'x', x, bx.dataMin as number, bx.dataMax as number);
+		if (y) chart.readout?.show(chart.chartId, 'y', y, by.dataMin as number, by.dataMax as number);
 	}
 
 	function handlePointerUp(event: PointerEvent) {

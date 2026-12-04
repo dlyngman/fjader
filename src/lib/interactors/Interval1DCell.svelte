@@ -113,8 +113,15 @@
 			brush.dataMin as number,
 			brush.dataMax as number
 		);
-		const middle = ((brush.dataMin as number) + (brush.dataMax as number)) / 2;
-		if (text) chart.readout?.show(chart.chartId, axis, text, middle);
+		if (text) {
+			chart.readout?.show(
+				chart.chartId,
+				axis,
+				text,
+				brush.dataMin as number,
+				brush.dataMax as number
+			);
+		}
 	}
 
 	function handlePointerUp(event: PointerEvent) {
