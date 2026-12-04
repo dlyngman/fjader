@@ -31,8 +31,10 @@ import {
 	COLOR_CONFIG_BYTES,
 	COLOR_CONFIG_SLOT_BASE_OFFSET,
 	NO_SLOT_TABLE,
-	NULL_COLOR_RANK
+	NULL_COLOR_RANK,
+	OTHER_COLOR_RANK
 } from '$lib/gpu/ColorScaleShaderLib';
+import { DEFAULT_MISSING_COLOR } from './theme';
 import type { SlotSource } from '$lib/gpu/identity-slot-packing';
 import { countScaleRead, READ_COLOR } from './debug/scale-reads.svelte';
 
@@ -731,21 +733,22 @@ export class ColorScaleState {
 		for (const [id, rank] of this.#paletteRank) {
 			if (id >= 0 && id < table.length) table[id] = this.#rankBase + rank;
 		}
-		// The NULL category and the Other buckets draw the null colour: no palette
-		// slot, so they read as missing data or "the rest" and shift no category's
-		// colour. Not -1, which the shader draws transparent: a category outside
-		// this scale's domain. With a pinned domain, so does every category the
-		// pin leaves out: drawn, but plainly not one of the named ones.
+		// The NULL category draws the null colour, and the Other buckets the Other
+		// colour (the theme's: ThemeColors): no palette slot, so they read as
+		// missing data or "the rest" and shift no category's colour. Not -1, which
+		// the shader draws transparent: a category outside this scale's domain.
+		// With a pinned domain, every category the pin leaves out draws the Other
+		// colour: drawn, but plainly not one of the named ones.
 		if (pinned) {
 			for (const value of this.domain) {
 				const id = identity.ids.get(value as never);
-				if (id !== undefined && table[id] === -1) table[id] = NULL_COLOR_RANK;
+				if (id !== undefined && table[id] === -1) table[id] = OTHER_COLOR_RANK;
 			}
 		}
 		if (identity.nullId !== null && !this.#paletteRank.has(identity.nullId)) {
 			table[identity.nullId] = NULL_COLOR_RANK;
 		}
-		for (const id of identity.synthetic) if (id < table.length) table[id] = NULL_COLOR_RANK;
+		for (const id of identity.synthetic) if (id < table.length) table[id] = OTHER_COLOR_RANK;
 		this.#ranksRevision++;
 		const slots = this.#slots;
 		slots.from = table;
@@ -845,7 +848,16 @@ export class ColorScaleState {
 		void this._version;
 		const source = this.#lookup(this.#scheme);
 		const colors = this.#range ?? ('colors' in source ? source.colors : NO_COLORS);
-		return colors.filter(isDynamicCssColor);
+		const dynamic = colors.filter(isDynamicCssColor);
+		// The theme's null and Other colours, which this scale's marks draw too:
+		// followed through theme switches with the palette's.
+		const theme = this.#registry.themeColors;
+		if (theme) {
+			for (const css of [theme.nullColor, theme.otherColor]) {
+				if (isDynamicCssColor(css) && !dynamic.includes(css)) dynamic.push(css);
+			}
+		}
+		return dynamic;
 	}
 
 	/**
@@ -893,7 +905,7 @@ export class ColorScaleState {
 			const rank = id === undefined ? undefined : this.#paletteRank.get(id);
 			// Same wrap the shader applies, so an over-32 palette agrees too.
 			return rank === undefined
-				? ColorScaleState.NULL_COLOR
+				? this.#unrankedColor(id)
 				: colors[(this.#rankBase + rank) % colors.length];
 		});
 
@@ -1193,8 +1205,33 @@ export class ColorScaleState {
 		return colorScaleTicks(lo, hi, count, this.#transformType, this.#constant, this.#exponent);
 	}
 
-	/** CSS color for the null/unmappable sentinel (matches GPU default nullColor). */
-	static readonly NULL_COLOR = '#808080';
+	/** fjader's own null and Other colour, when the theme and the page set none. */
+	static readonly NULL_COLOR = DEFAULT_MISSING_COLOR;
+
+	/** The theme's null colour (ThemeColors.nullColor), as d3 parses it: what the GPU draws too. */
+	#nullCss(): string {
+		const theme = this.#registry.themeColors;
+		return theme ? theme.resolve(theme.nullColor) : DEFAULT_MISSING_COLOR;
+	}
+
+	/** The theme's Other colour (ThemeColors.otherColor), as d3 parses it. */
+	#otherCss(): string {
+		const theme = this.#registry.themeColors;
+		return theme ? theme.resolve(theme.otherColor) : DEFAULT_MISSING_COLOR;
+	}
+
+	/**
+	 * A category this scale gives no palette colour, as the shader draws it
+	 * (#uploadRanks): an Other bucket, or one a pinned domain leaves out, in
+	 * the Other colour; anything else (the NULL category, a value with no id)
+	 * in the null colour.
+	 */
+	#unrankedColor(id: number | undefined): string {
+		const identity = this.#identity;
+		if (id === undefined || !identity || id === identity.nullId) return this.#nullCss();
+		if (identity.synthetic.has(id) || this.#pinned) return this.#otherCss();
+		return this.#nullCss();
+	}
 
 	/**
 	 * Get color for a value (CPU-side lookup).
@@ -1209,23 +1246,43 @@ export class ColorScaleState {
 		// palette colour.
 		void this.#ranksRevision;
 		if (this.#hasRanks()) return this.#rankedColor(value);
+		// No value to colour: the null colour, as the shader draws a NaN. d3
+		// would read null as 0 and hand it the ramp's colour there.
+		if (value === null || (typeof value === 'number' && Number.isNaN(value))) {
+			return this.#nullCss();
+		}
 		if (!this.#d3Scale) return '#000000';
 		if (this.#transformType === 'log' && typeof value === 'number' && value <= 0) {
-			return ColorScaleState.NULL_COLOR;
+			return this.#nullCss();
 		}
 		return (this.#d3Scale as (v: string | number) => string)(value as string | number);
 	}
 
 	#rankedColor(value: string | number | null): string {
-		const identity = this.#identity!;
-		const id = identity.ids.get(value as never);
-		const rank = id === undefined ? undefined : this.#paletteRank.get(id);
-		if (rank === undefined) return ColorScaleState.NULL_COLOR;
+		const id = this.#identity!.ids.get(value as never);
+		return id === undefined ? this.#nullCss() : this.#colorOfId(id);
+	}
+
+	/**
+	 * The colour the shader draws for identity id `id`: the only way to an
+	 * Other bucket's, which no value names (its label is not a value). For a
+	 * legend that lists ids, and a tooltip whose colour column carries them.
+	 * Without palette ranks, the colour of the value the id stands for.
+	 */
+	getColorById(id: number): string {
+		void this.#ranksRevision;
+		if (!this.#hasRanks()) {
+			return this.getColor((this.#identity?.values[id] ?? null) as string | number | null);
+		}
+		return this.#colorOfId(id);
+	}
+
+	#colorOfId(id: number): string {
+		const rank = this.#paletteRank.get(id);
+		if (rank === undefined) return this.#unrankedColor(id);
 		const colors = this.#colors();
 		// Same wrap the shader applies, so an over-32 palette agrees too.
-		return colors.length
-			? colors[(this.#rankBase + rank) % colors.length]
-			: ColorScaleState.NULL_COLOR;
+		return colors.length ? colors[(this.#rankBase + rank) % colors.length] : this.#nullCss();
 	}
 
 	/**

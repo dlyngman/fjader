@@ -79,7 +79,12 @@ interface TooltipMarkRegistration {
 	 */
 	bandDomains?: Record<string, DimValue[]>;
 	colorDomain?: string[];
-	colorScaleState?: { getColor: (value: unknown) => string | null };
+	colorScaleState?: {
+		getColor: (value: unknown) => string | null;
+		/** The colour by identity id, where the scale has identity: an Other bucket's, a NULL's. */
+		getColorById?: (id: number) => string;
+		readonly identity?: unknown;
+	};
 	/** A `z` channel separate from colour, decoded through its own scale. */
 	seriesColumn?: string;
 	seriesScaleState?: { categoryAt?(id: number): unknown } | null;
@@ -118,6 +123,36 @@ interface QueryResult {
 interface Lookup {
 	sql: string;
 	raw: boolean;
+}
+
+/** What a tooltip's swatch is coloured by: a colour scale, as TooltipMarkRegistration holds one. */
+type TooltipColorScale = NonNullable<TooltipMarkRegistration['colorScaleState']>;
+
+/**
+ * The colour of a hovered row's swatch, as its mark draws it.
+ *
+ * By the row's id where its colour column carries one (a scale with
+ * identity, a query that is not raw): the only way to an Other bucket's
+ * colour, whose label is no value. A NULL row's id is -1 (the join to its
+ * dim matches no NULL), which the shader draws in the null colour, and so
+ * does this. A raw query's colour column holds the data's own value, which
+ * is no id: by value then, as for a scale without identity, a NULL (or a
+ * continuous scale's NaN) included. With no colour value, the mark's
+ * constant colour.
+ */
+export function tooltipRowColor(row: {
+	scale: TooltipColorScale | null;
+	colorId: unknown;
+	colorValue: unknown;
+	raw: boolean;
+	constantColor: string | null;
+}): string | null {
+	const { scale, colorId, colorValue, raw, constantColor } = row;
+	if (scale?.identity && scale.getColorById && !raw && typeof colorId === 'number') {
+		return colorId < 0 ? scale.getColor(null) : scale.getColorById(colorId);
+	}
+	if (colorValue !== undefined && scale) return scale.getColor(colorValue) ?? null;
+	return constantColor;
 }
 
 /**
@@ -396,11 +431,13 @@ export class TooltipManager {
 					const screenX = this.#resolveScreenPos('x', row, config, xScale, cols);
 					const screenY = this.#resolveScreenPos('y', row, config, yScale, cols);
 
-					const colorValue = colorFieldName ? resolved[colorFieldName] : undefined;
-					const color =
-						colorValue != null
-							? (config.colorScaleState?.getColor(colorValue) ?? null)
-							: (config.constantColor ?? null);
+					const color = tooltipRowColor({
+						scale: config.colorScaleState ?? null,
+						colorId: colorCol ? row[colorCol] : undefined,
+						colorValue: colorFieldName ? resolved[colorFieldName] : undefined,
+						raw: !!raw,
+						constantColor: config.constantColor ?? null
+					});
 
 					matched.push({ screenX, screenY, color });
 				}
@@ -420,7 +457,9 @@ export class TooltipManager {
 				this.visible = true;
 
 				const firstColorValue = colorFieldName ? resolvedPoints[0]?.[colorFieldName] : undefined;
-				this.currentColorField = firstColorValue != null ? colorFieldName : null;
+				// A NULL is a category with a colour of its own (the theme's null
+				// colour): only a row with no colour value at all has no swatch.
+				this.currentColorField = firstColorValue !== undefined ? colorFieldName : null;
 
 				// Restore focused index to sticky category, or default to 0
 				if (this.#stickyCategory != null && colorFieldName) {

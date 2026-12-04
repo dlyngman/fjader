@@ -174,3 +174,23 @@ class TestValidation:
             fj.plot(dot(), theme={"colour": "red"})
         with pytest.raises(TypeError):
             fj.hconcat(dot(), theme={"font": 1})
+
+
+class TestNullAndOtherColors:
+    def test_python_names_become_the_spec_names(self):
+        fj.set_theme(null_color="#aaaaaa", other_color=PAIR)
+        assert fj.get_theme() == {"nullColor": "#aaaaaa", "otherColor": PAIR}
+        assert dot().to_dict()["theme"] == {"nullColor": "#aaaaaa", "otherColor": PAIR}
+
+    def test_spec_names_are_taken_too(self):
+        fj.set_theme({"nullColor": "#aaaaaa"})
+        assert fj.get_theme() == {"nullColor": "#aaaaaa"}
+
+    def test_a_chart_theme_over_the_session_one(self):
+        fj.set_theme(null_color="#aaaaaa", other_color="#bbbbbb")
+        spec = fj.plot(dot(), theme={"other_color": "#cccccc"}).to_dict()
+        assert spec["theme"] == {"nullColor": "#aaaaaa", "otherColor": "#cccccc"}
+
+    def test_not_a_colour_is_refused(self):
+        with pytest.raises(TypeError, match="other_color"):
+            fj.set_theme(other_color=42)

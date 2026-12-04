@@ -321,7 +321,8 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
         baseColor = getColorFromScale(
           markConstants.colorScaleIndex,
           input.colorValue,
-          frameUniforms.nullColor
+          frameUniforms.nullColor,
+          frameUniforms.otherColor
         );
       }
 

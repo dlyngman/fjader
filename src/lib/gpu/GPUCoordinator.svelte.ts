@@ -58,9 +58,12 @@ import {
 /**
  * Bytes of a chart's frame uniforms (FrameUniforms in ScaleTemplateSystem):
  * resolution, range, DPR, facet index, null colour; the plot's origin and
- * the cell's size for layers in the margins.
+ * the cell's size for layers in the margins; the Other colour.
  */
-export const FRAME_UNIFORM_BYTES = 80;
+export const FRAME_UNIFORM_BYTES = 96;
+
+/** The null and Other colour without a theme to read (fjader's grey), as the shader takes it. */
+const DEFAULT_MISSING_RGBA = [0.5, 0.5, 0.5, 1] as const;
 
 /** Number of color stops per ramp slot. Shared with ColorScaleState for bakeGradient(). */
 export const COLOR_RAMP_RESOLUTION = 256;
@@ -2814,8 +2817,14 @@ export class GPUCoordinator {
 		this.invalidateChart(chartId);
 	}
 
-	// nullColor, where should we set this? per chart or per mark or theme wide?
-	updateChartFrameUniforms(chartId: string, nullColor: number[] = [0.5, 0.5, 0.5, 1.0]): void {
+	/**
+	 * Write a chart's frame uniforms. The null and Other colours are the
+	 * theme's, for every chart alike (ThemeColors: the app's theme, the page's
+	 * --fjader-null-color and --fjader-other-color, fjader's grey), resolved
+	 * where the page is; `refreshFrameUniforms` writes them again when the
+	 * page's colours change.
+	 */
+	updateChartFrameUniforms(chartId: string): void {
 		const chartConfig = this.#registeredCharts.get(chartId);
 		if (!chartConfig?.contextConfigured) {
 			this.#pendingFrameUpdates.set(chartId, { timestamp: Date.now() });
@@ -2876,17 +2885,27 @@ export class GPUCoordinator {
 		chartConfig._facetId = u32[10];
 		chartConfig._facetVersion = chartConfig.facetScale?._version ?? -1;
 		u32[11] = 0; // padding
-		f32[12] = nullColor[0]; // R
-		f32[13] = nullColor[1]; // G
-		f32[14] = nullColor[2]; // B
-		f32[15] = nullColor[3]; // A
+		const theme = this.#scaleRegistry?.themeColors ?? null;
+		f32.set(theme ? theme.resolveRGBA(theme.nullColor) : DEFAULT_MISSING_RGBA, 12);
 		// For layers in the margins: the plot's origin on the canvas, and the canvas.
 		f32[16] = viewport.x;
 		f32[17] = viewport.y;
 		f32[18] = canvas.width;
 		f32[19] = canvas.height;
+		f32.set(theme ? theme.resolveRGBA(theme.otherColor) : DEFAULT_MISSING_RGBA, 20);
 
 		this.#device!.queue.writeBuffer(chartConfig.frameUniformsBuffer!, 0, buf);
+	}
+
+	/**
+	 * Every chart's frame uniforms again: the theme's null or Other colour now
+	 * resolves to another colour (a theme switch). One write a chart.
+	 */
+	refreshFrameUniforms(): void {
+		for (const chartId of this.#registeredCharts.keys()) {
+			this.updateChartFrameUniforms(chartId);
+			this.invalidateChart(chartId);
+		}
 	}
 
 	#processPendingFrameUpdates(chartId: string): void {

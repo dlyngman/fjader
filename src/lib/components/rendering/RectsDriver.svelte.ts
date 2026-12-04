@@ -314,7 +314,8 @@ export function rectsDriver(context: RectsContext, inputs: RectsInputs): RectsDr
         baseColor = getColorFromScale(
           markConstants.colorScaleIndex,
           input.colorValue,
-          frameUniforms.nullColor
+          frameUniforms.nullColor,
+          frameUniforms.otherColor
         );
       }
   

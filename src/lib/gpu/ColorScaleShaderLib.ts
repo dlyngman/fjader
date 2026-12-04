@@ -44,10 +44,17 @@ export const NO_SLOT_TABLE = 0xffffffff;
 /**
  * The rank of a category an ordinal colour scale draws in the null colour: it
  * takes no palette slot, so it reads as missing data and shifts no category's
- * colour. The NULL category and the Other buckets. -1, by contrast, is a category
- * outside this scale's domain, which draws transparent.
+ * colour. The NULL category. -1, by contrast, is a category outside this
+ * scale's domain, which draws transparent.
  */
 export const NULL_COLOR_RANK = -2;
+
+/**
+ * The rank of a category drawn in the Other colour, which takes no palette
+ * slot either: an Other bucket, and a category a pinned domain leaves out
+ * (drawn, but not one of the named ones). Below NULL_COLOR_RANK.
+ */
+export const OTHER_COLOR_RANK = -3;
 
 /**
  * How many colour configs the buffer holds. A uniform array has a fixed length
@@ -147,7 +154,12 @@ fn sampleRamp(config: ColorConfig, t: f32) -> vec4<f32> {
     return colorRamps[config.rampOffset + idx];
 }
 
-fn samplePalette(config: ColorConfig, categoryIndex: u32, nullColor: vec4<f32>) -> vec4<f32> {
+fn samplePalette(
+    config: ColorConfig,
+    categoryIndex: u32,
+    nullColor: vec4<f32>,
+    otherColor: vec4<f32>
+) -> vec4<f32> {
     // The channel carries an identity id, which is stable and has nothing to do
     // with this scale's palette. Resolve it to this scale's own rank first; the
     // palette is indexed by rank, so the plotted categories take palette colours
@@ -156,8 +168,12 @@ fn samplePalette(config: ColorConfig, categoryIndex: u32, nullColor: vec4<f32>) 
     if (config.slotBase != NO_SLOT_TABLE) {
         let slot = identitySlot(config.slotBase, categoryIndex);
         if (slot < 0.0) {
-            // ${NULL_COLOR_RANK}: a category drawn in the null colour, which takes no
-            // palette slot (the NULL category, an Other bucket).
+            // ${OTHER_COLOR_RANK}: drawn in the Other colour (an Other bucket, a
+            // category a pinned domain leaves out). ${NULL_COLOR_RANK}: the null
+            // colour (the NULL category). Neither takes a palette slot.
+            if (slot < -2.5) {
+                return otherColor;
+            }
             if (slot < -1.5) {
                 return nullColor;
             }
@@ -169,7 +185,12 @@ fn samplePalette(config: ColorConfig, categoryIndex: u32, nullColor: vec4<f32>) 
     return ordinalPalettes[config.paletteOffset + (idx % config.paletteSize)];
 }
 
-fn getColorFromScale(scaleIndex: u32, value: f32, nullColor: vec4<f32>) -> vec4<f32> {
+fn getColorFromScale(
+    scaleIndex: u32,
+    value: f32,
+    nullColor: vec4<f32>,
+    otherColor: vec4<f32>
+) -> vec4<f32> {
     let config = colorConfigs[scaleIndex];
 
     if (config.scaleType == COLOR_SCALE_ORDINAL) {
@@ -178,7 +199,7 @@ fn getColorFromScale(scaleIndex: u32, value: f32, nullColor: vec4<f32>) -> vec4<
             return nullColor;
         }
         let catIdx = u32(value);
-        return samplePalette(config, catIdx, nullColor);
+        return samplePalette(config, catIdx, nullColor, otherColor);
     }
 
     if (${isNanExpr('value')}) {
@@ -194,10 +215,15 @@ fn getColorFromScale(scaleIndex: u32, value: f32, nullColor: vec4<f32>) -> vec4<
     return sampleRamp(config, t);
 }
 
-fn getOrdinalColor(scaleIndex: u32, categoryIndex: u32, nullColor: vec4<f32>) -> vec4<f32> {
+fn getOrdinalColor(
+    scaleIndex: u32,
+    categoryIndex: u32,
+    nullColor: vec4<f32>,
+    otherColor: vec4<f32>
+) -> vec4<f32> {
     // Note: This function expects u32, so caller must handle -1 check before casting
     let config = colorConfigs[scaleIndex];
-    return samplePalette(config, categoryIndex, nullColor);
+    return samplePalette(config, categoryIndex, nullColor, otherColor);
 }
 
 fn getContinuousColor(scaleIndex: u32, value: f32, nullColor: vec4<f32>) -> vec4<f32> {

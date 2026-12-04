@@ -474,6 +474,7 @@ export class ScaleTemplateSystem {
 				nullColor: vec4<f32>,         // bytes 48-64
 				plotOrigin: vec2<f32>,        // bytes 64-72: the plot's top left on the canvas, device px
 				cellSize: vec2<f32>,          // bytes 72-80: the canvas (the whole chart cell), device px
+				otherColor: vec4<f32>,        // bytes 80-96: an Other bucket's, a pinned-out category's
 			};
 			@group(0) @binding(0) var<uniform> frameUniforms: FrameUniforms;
 

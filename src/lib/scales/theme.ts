@@ -41,9 +41,23 @@ export interface FjaderTheme {
 	 * through them.
 	 */
 	schemes?: Record<string, Exclude<ThemePalette, string>>;
+	/**
+	 * Colour of the NULL category: missing data. Defaults to
+	 * --fjader-null-color, else fjader's grey.
+	 */
+	nullColor?: ThemeColor;
+	/**
+	 * Colour of the Other buckets (a topN's rest) and of categories a pinned
+	 * colour domain leaves out. Defaults to --fjader-other-color, else fjader's
+	 * grey.
+	 */
+	otherColor?: ThemeColor;
 	/** Font of chart text: sets --fjader-font, which otherwise inherits the page's font. */
 	font?: string;
 }
+
+/** The null and Other colour when neither the theme nor the page sets one. */
+export const DEFAULT_MISSING_COLOR = '#808080';
 
 /**
  * The scheme names fields without a scheme of their own are given: the theme's

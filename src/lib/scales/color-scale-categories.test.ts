@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { ColorScaleState } from './ColorScaleState.svelte';
 import type { ScaleRegistry } from './ScaleRegistry.svelte';
 import { FieldIdentity } from '$lib/query-engine/categorical-identity';
-import { NULL_COLOR_RANK } from '$lib/gpu/ColorScaleShaderLib';
+import { NULL_COLOR_RANK, OTHER_COLOR_RANK } from '$lib/gpu/ColorScaleShaderLib';
 
 /**
  * The ordinal colour channel's raw-value path, and the cache behind it.
@@ -81,10 +81,10 @@ describe('ColorScaleState ordinal categories', () => {
 		expect(scale.processDataForGPU(ids)).toBe(ids);
 	});
 
-	it('gives an Other bucket the null-colour rank, not a palette slot', () => {
+	it('gives an Other bucket the Other-colour rank, not a palette slot', () => {
 		// Colour on the band's own field: the Other row carries the bucket's id in
 		// the colour channel. A bucket is not a category, so it takes no palette
-		// slot and shifts no category's colour; it draws grey, like a null.
+		// slot and shifts no category's colour; it draws the theme's Other colour.
 		const identity = new FieldIdentity();
 		identity.reset(['a', 'b', 'Other'], [2]);
 		const scale = ordinal(['a', 'b']);
@@ -93,7 +93,7 @@ describe('ColorScaleState ordinal categories', () => {
 		const ranks = Array.from(scale.slots.to as Float32Array);
 		expect(ranks[0]).toBeGreaterThanOrEqual(0);
 		expect(ranks[1]).toBeGreaterThanOrEqual(0);
-		expect(ranks[2]).toBe(NULL_COLOR_RANK);
+		expect(ranks[2]).toBe(OTHER_COLOR_RANK);
 	});
 
 	it('gives the NULL category the null-colour rank, not a palette slot', () => {
@@ -122,7 +122,7 @@ describe('ColorScaleState ordinal categories', () => {
 		identity.reset(['a', 'b', 'Other'], [2]);
 		const ranks = Array.from(scale.slots.to as Float32Array);
 		expect(ranks).toHaveLength(3);
-		expect(ranks[2]).toBe(NULL_COLOR_RANK);
+		expect(ranks[2]).toBe(OTHER_COLOR_RANK);
 	});
 
 	it('gives the legend the colour the bar draws: grey for NULL, the palette for the rest', () => {
