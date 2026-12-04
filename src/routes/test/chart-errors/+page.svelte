@@ -46,6 +46,9 @@
 	let isLoaded = $state(false);
 	let loadError = $state(null);
 	let lateLoaded = $state(false);
+	// Case 8's chart, mounted again by its button: its load is over before a
+	// reader has scrolled down to it.
+	let facetMount = $state(0);
 	// What `onstatus` was called with, case 7: newest last.
 	let statusLog = $state([]);
 	const logStatus = (status) => {
@@ -249,22 +252,26 @@
 			<p class="desc">
 				Faceted by <code>feature</code>, bars of <code>good</code>. Expected: "loading" in the
 				host's box while the facet's categories are found (the library shows nothing of its own
-				there), then four cells and no box.
+				there), then four cells and no box. It loads before this far down the page is in view:
+				"Mount it again" shows it.
 			</p>
+			<button onclick={() => facetMount++}>Mount it again</button>
 			<div class="panel">
-				<ChartContainer fx="feature" xLabel="v" yLabel="count">
-					{#snippet status(current)}
-						{#if current.loading || current.problems.length > 0}
-							<div class="host-status">
-								{current.loading ? 'loading' : `${current.problems.length} problem(s)`}
-							</div>
-						{/if}
-					{/snippet}
-					<Grid />
-					<AxisLeft />
-					<AxisBottom />
-					<BarMarkY table="good" x="feature" y={count()} />
-				</ChartContainer>
+				{#key facetMount}
+					<ChartContainer fx="feature" xLabel="v" yLabel="count">
+						{#snippet status(current)}
+							{#if current.loading || current.problems.length > 0}
+								<div class="host-status">
+									{current.loading ? 'loading' : `${current.problems.length} problem(s)`}
+								</div>
+							{/if}
+						{/snippet}
+						<Grid />
+						<AxisLeft />
+						<AxisBottom />
+						<BarMarkY table="good" x="feature" y={count()} />
+					</ChartContainer>
+				{/key}
 			</div>
 		</section>
 	</div>
