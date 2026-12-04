@@ -81,6 +81,7 @@ import type { TableColumn } from '$lib/gpu/TableColumns.svelte';
 import { ResidentColumns, type HeldColumns } from './resident-columns.svelte';
 import { residentSpecs, type ResidentChannel } from './resident-channels';
 import { Bins } from './bins.svelte';
+import { ResultGrid } from './result-grid';
 import { ensureIdentityColumns, OtherClaims } from './identity-setup';
 import { FitDomain } from './fit-domain.svelte';
 import { TooltipTable } from './tooltip-table.svelte';
@@ -119,7 +120,6 @@ import { generateMarkId, buildChannelFieldMap, resolveSortChannel } from '../uti
 import { buildExpressionLabel, isLabeledTipEntry } from '../utils/channel-field-map';
 import { detectChannelsNeedingDataDomain } from './domain-computation';
 import { fitChannels, fitSelect, fitWindowWhere, windowEdges, windowedFit } from './fit-domain';
-import { binLayout } from './bin-layout';
 import { layoutFor, rowLayoutOf, RUNS, type ReadableLayout, type RowLayout } from './row-layout';
 import type { RebinSource } from '$lib/gpu/bin-remap';
 import { insideBinWindow, viewInBinUnits } from './bin-window';
@@ -939,7 +939,8 @@ export class MarkLifecycleV2 {
 			data: () => this.data,
 			dataVersion: () => this.dataVersion,
 			rowLayout: () => this.rowLayout,
-			transformCompiler: this.#transformCompiler,
+			grid: () => this.#resultGrid,
+			hasJSTransforms: () => this.#transformCompiler.hasJSTransforms(),
 			fit: () => this.#reactiveConfig.fitDomain,
 			domainsSet: () => this.#dataDerivedDomainsSet,
 			// 2D bins keep the reset: a heatmap's continuous colour domain
@@ -2822,11 +2823,10 @@ export class MarkLifecycleV2 {
 		const includeTransform = this.#fitIncludesTransformChannels();
 		const edges = windowEdges(this.#getFitDomainChannels(drivingAxis, includeTransform));
 		if (!edges || !('lower' in edges)) return undefined;
-		const lower = data.getColumn(edges.lower) as ArrayLike<number> | null;
-		const upper = data.getColumn(edges.upper) as ArrayLike<number> | null;
-		if (!lower || !upper) return undefined;
-		const layout = binLayout(lower, data.length);
-		if (!layout) return undefined;
+		// The driving axis is the binned one: its edges are the grid's.
+		const bins = this.#resultGrid?.bins;
+		if (!bins) return undefined;
+		const { lower, upper, layout } = bins;
 
 		const fitted: ArrayLike<number>[] = [];
 		for (const ch of this.#getFitDomainChannels(fittedAxis, includeTransform)) {
@@ -2844,6 +2844,24 @@ export class MarkLifecycleV2 {
 	readonly rebinSource: RebinSource;
 
 	/**
+	 * The current result as a grid (result-grid.ts), or null: no result, or
+	 * one with no rows. One a result: its alignment and its bins' layout are
+	 * worked out once, whoever asks (`rowLayout`, a rebin, a fit).
+	 */
+	#resultGrid: ResultGrid | null = $derived.by(() => {
+		const data = this.data;
+		if (!data || data.length === 0) return null;
+		const handle = this.#handle;
+		return new ResultGrid(
+			data,
+			handle?.resultParts ?? null,
+			handle?.resultWindow ?? null,
+			this.#bins.binnedAxis(),
+			(channels, facts) => this.#transformCompiler.alignment(channels, facts)
+		);
+	});
+
+	/**
 	 * How the current result's rows are laid out, for a renderer that joins
 	 * them into a path (row-layout.ts). Declared by the query: the order its
 	 * transforms promised for the parts this result was computed from, as
@@ -2853,21 +2871,14 @@ export class MarkLifecycleV2 {
 	 * would draw nothing and say nothing. Reported by the constructor's effect.
 	 */
 	readonly rowLayout: RowLayout = $derived.by(() => {
-		const data = this.data;
-		const parts = this.#handle?.resultParts;
-		if (!data || data.length === 0 || !parts) return RUNS;
-		const channels = Object.keys(parts.selectDef);
-		const aligned = this.#transformCompiler.alignment(channels, {
-			groupKeys: parts.groupKeys,
-			bins: parts.bins ?? null,
-			// The window this result was computed over, as with its parts.
-			binWindow: this.#handle?.resultWindow ?? null
-		});
+		const grid = this.#resultGrid;
+		if (!grid || !grid.parts) return RUNS;
+		const data = grid.data;
 		const declared = rowLayoutOf(
-			aligned,
+			grid.aligned,
 			data.length,
 			(channel) => data.getColumn(channel) as ArrayLike<number> | null,
-			channels.includes('__facet')
+			grid.channels.includes(FACET_CHANNEL)
 		);
 		const readable = this.#config._rowLayouts;
 		return readable ? layoutFor(declared, readable, this.#config.markType) : declared;

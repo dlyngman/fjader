@@ -35,10 +35,8 @@ import { type AutoBinNode, isBinExpression, rebinLevel } from '$lib/sql/bin';
 import { isWindowExpression } from '$lib/sql/expression-utils';
 import { isRollingAvgExpression } from '$lib/sql/rolling-avg';
 import { binLimit } from '$lib/transforms';
-import type { TransformCompiler } from '$lib/transforms/TransformCompiler';
 import type { BinPadding, BinWindow, ChannelIdentity } from '$lib/types';
 import type { ResolvedFit } from '../utils/fit-domain';
-import { binLayout } from './bin-layout';
 import {
 	binExtent,
 	binWindowFor,
@@ -49,6 +47,7 @@ import {
 } from './bin-window';
 import type { QueryParts } from './query-builder';
 import { binRowsMoved, binSpecKey, heldCoversView, isRebin } from './rebin';
+import type { ResultGrid } from './result-grid';
 import type { RowLayout } from './row-layout';
 
 /** One result's rows as a remap reads them, with the bins and window they were computed over. */
@@ -105,7 +104,10 @@ export interface BinsHost {
 	readonly dataVersion: () => number;
 	/** How the current result's rows are laid out. */
 	readonly rowLayout: () => RowLayout;
-	readonly transformCompiler: TransformCompiler;
+	/** The current result as a grid, or null: no result, or one with no rows. */
+	readonly grid: () => ResultGrid | null;
+	/** Whether JS transforms follow the mark's query: such a mark is not padded. */
+	readonly hasJSTransforms: () => boolean;
 	/** The mark's fit, or null. */
 	readonly fit: () => ResolvedFit | null;
 	/** Whether the mark's data-derived domains are registered. */
@@ -483,23 +485,16 @@ export class Bins {
 
 	/** The current result as one side of a remap, or null when it is not the dense layout. */
 	#remapSide(): TakenSide | null {
-		const axis = this.binnedAxis();
-		const data = this.#host.data();
-		const parts = this.#host.handle()?.resultParts;
-		if (!axis || !data || data.length === 0 || !parts) return null;
-		const lower = data.getColumn(`${axis}1`) as ArrayLike<number> | null;
-		const upper = data.getColumn(`${axis}2`) as ArrayLike<number> | null;
-		if (!lower || !upper) return null;
-		const layout = binLayout(lower, data.length);
-		if (!layout) return null;
+		const grid = this.#host.grid();
+		const parts = grid?.parts;
+		if (!grid || !parts) return null;
+		const bins = grid.bins;
+		if (!bins) return null;
+		const { lower, upper, layout } = bins;
+		const data = grid.data;
 		// The crossed keys, as dense() ordered the rows by them: the series and,
 		// faceted, the facet. Their ids are what must match slot for slot.
-		const aligned = this.#host.transformCompiler.alignment(Object.keys(parts.selectDef), {
-			groupKeys: parts.groupKeys,
-			bins: parts.bins ?? null,
-			// The window this result was computed over, as with its parts.
-			binWindow: this.#host.handle()?.resultWindow ?? null
-		});
+		const aligned = grid.aligned;
 		const ids: ArrayLike<number>[] = [];
 		for (const channel of aligned?.slice(1) ?? []) {
 			const column = data.getColumn(channel) as ArrayLike<number> | null;
@@ -512,7 +507,7 @@ export class Bins {
 			layout,
 			ids,
 			binKey: parts.binKey ?? null,
-			window: this.#host.handle()?.resultWindow ?? null
+			window: grid.window
 		};
 	}
 
@@ -555,7 +550,7 @@ export class Bins {
 	 */
 	#windowedAxis(): 'x' | 'y' | null {
 		const axis = this.binnedAxis();
-		if (!axis || this.#host.transformCompiler.hasJSTransforms()) return null;
+		if (!axis || this.#host.hasJSTransforms()) return null;
 		if (this.#host.path) {
 			return this.#host.domainsSet() || this.#host.passiveScales ? axis : null;
 		}
