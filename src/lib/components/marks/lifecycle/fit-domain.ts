@@ -162,3 +162,37 @@ export function windowedFit(
 	}
 	return lo < hi ? [lo, hi] : null;
 }
+
+/**
+ * Whether a driving window is, for a fit, the one last fitted: about the
+ * same width (within 5 %) and start (within 2 % of the width). A fit for it
+ * would land where the last one did, so none is asked for. False when either
+ * window has no width, the last one before any fit included.
+ */
+export function fitWindowUnchanged(
+	last: readonly [number, number],
+	current: readonly [number, number]
+): boolean {
+	const lastWidth = last[1] - last[0];
+	const width = current[1] - current[0];
+	if (!(lastWidth > 0 && width > 0)) return false;
+	const ratio = lastWidth / width;
+	const shift = Math.abs(current[0] - last[0]) / width;
+	return ratio > 0.95 && ratio < 1.05 && shift < 0.02;
+}
+
+/**
+ * Whether a mark's fit stays out of the way after a driving-axis change. The
+ * user moving the FITTED axis suppresses it: the axis is theirs. It comes
+ * back once the driving axis is no longer the user's either (a reset), and
+ * not before: a pan along the driving axis must not undo their zoom.
+ */
+export function fitSuppressed(
+	suppressed: boolean,
+	fittedUserDriven: boolean,
+	drivingUserDriven: boolean
+): boolean {
+	if (fittedUserDriven) suppressed = true;
+	if (suppressed && !drivingUserDriven) suppressed = false;
+	return suppressed;
+}

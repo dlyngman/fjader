@@ -81,6 +81,7 @@ import type { TableColumn } from '$lib/gpu/TableColumns.svelte';
 import { ResidentColumns, type HeldColumns } from './resident-columns.svelte';
 import { residentSpecs, type ResidentChannel } from './resident-channels';
 import { Bins } from './bins.svelte';
+import { FitDomain } from './fit-domain.svelte';
 import { TooltipTable } from './tooltip-table.svelte';
 import { copyFromQuery, copyFromRows } from './tooltip-copy';
 import { SelectionMask } from './selection-mask.svelte';
@@ -116,15 +117,7 @@ import type { LODRung, MarkLODParts, MarkLODSurface } from '$lib/lod/rung-types'
 import { generateMarkId, buildChannelFieldMap, resolveSortChannel } from '../utils';
 import { buildExpressionLabel, isLabeledTipEntry } from '../utils/channel-field-map';
 import { detectChannelsNeedingDataDomain } from './domain-computation';
-import {
-	extentFromFitRow,
-	fitChannels,
-	fitSelect,
-	fitWindowWhere,
-	windowEdges,
-	windowedFit,
-	withBaseline
-} from './fit-domain';
+import { fitChannels, fitSelect, fitWindowWhere, windowEdges, windowedFit } from './fit-domain';
 import { binLayout } from './bin-layout';
 import { layoutFor, rowLayoutOf, RUNS, type ReadableLayout, type RowLayout } from './row-layout';
 import type { RebinSource } from '$lib/gpu/bin-remap';
@@ -782,27 +775,13 @@ export class MarkLifecycleV2 {
 	readonly #tooltipTable: TooltipTable;
 
 	// --- fitDomain ---
-	#fitDomainTimeout: ReturnType<typeof setTimeout> | null = null;
-	/**
-	 * The data version whose fit snaps instead of springing: the version the
-	 * chart came back into view with, or its catch-up result's. A spring means
-	 * the user just caused the change; a return to view is not that. Tied to a
-	 * version rather than a flag waiting for the next fit: a fit issued for any
-	 * other reason (a driving-axis zoom, later data) or skipped clears it, and
-	 * a superseded fit for the same version keeps it.
-	 */
-	#snapFitVersion: number | null = null;
-	/** Debounces a refit after a data change (#refitFromData). */
-	#refitTimeout: ReturnType<typeof setTimeout> | null = null;
-	#fitDomainLastTarget: [number, number] = [0, 0];
-	#fitDomainQuerySequence = 0;
-	#fitDomainSuppressed = false;
-	/** The last query error reported (#handle.error): each message once. */
-	#reportedError: string | null = null;
-	/** The data version fitted as it landed (a rebin result): its debounced refit is skipped. */
-	#fittedVersion = 0;
+	/** The mark's fit: when one is asked for, and whether it lands. */
+	readonly #fit: FitDomain;
 	/** A driving view in the bins' units, reused (#fitFromResult). */
 	#fitViewScratch: [number, number] = [0, 0];
+
+	/** The last query error reported (#handle.error): each message once. */
+	#reportedError: string | null = null;
 
 	// --- Cleanup ---
 	#destroyed = false;
@@ -970,6 +949,26 @@ export class MarkLifecycleV2 {
 		});
 		this.rebinSource = this.#bins.rebinSource;
 
+		this.#fit = new FitDomain({
+			markId,
+			table: config.table,
+			queryEngine,
+			fit: () => this.#reactiveConfig.fitDomain,
+			scaleOf: (axis) => this.#scaleOf(axis),
+			visible: () => chartContext.visible ?? true,
+			shownElsewhere: (scale) => chartContext.shownElsewhere(scale),
+			dataVersion: () => this.dataVersion,
+			domainsSet: () => this.#dataDerivedDomainsSet,
+			catchUp: () => this.#handle?.resultCause === 'catchUp',
+			readsCopy: () => this.#transformCompiler.hasJSTransforms(),
+			copyReady: () => this.#tooltipTable.ready,
+			fromResult: (fittedAxis, drivingDomain) => this.#fitFromResult(fittedAxis, drivingDomain),
+			buildQuery: (fittedAxis, drivingDomain) =>
+				this.#buildFitDomainQuery(fittedAxis, drivingDomain),
+			place: this.#placeExtent,
+			zeroBaseline: config.zeroBaseline
+		});
+
 		this.#tooltipTable = new TooltipTable({
 			markId,
 			queryEngine,
@@ -991,7 +990,7 @@ export class MarkLifecycleV2 {
 				// The row under a still pointer was read from the old table: read it
 				// again, so the tooltip and a click show the new data without a move.
 				chartContext.tooltipManager?.refresh();
-				this.#onTooltipTableWritten();
+				this.#fit.onCopyWritten();
 			}
 		});
 
@@ -1374,8 +1373,8 @@ export class MarkLifecycleV2 {
 		// The one owner of a return to view. A fitted axis may have moved
 		// meanwhile (a shared axis zoomed from another chart), and the fit
 		// effects do not run off screen. If the mark came back stale, its
-		// catch-up result refits like any data change (#refitFromData, or
-		// #onTooltipTableWritten with JS transforms). Refitting here as well
+		// catch-up result refits like any data change (FitDomain, or after
+		// its tooltip table is written, with JS transforms). Refitting here as well
 		// would fit to the old data first, then to the new: two fits.
 		// Otherwise its data is current and nothing else will refit, so
 		// refit now.
@@ -1386,8 +1385,8 @@ export class MarkLifecycleV2 {
 			untrack(() => {
 				const cameBack = visible && !handle.active;
 				const caughtUp = handle.setActive(visible);
-				if (!visible) this.#snapFitVersion = null;
-				if (cameBack && !caughtUp) this.#refitOnReturn();
+				if (!visible) this.#fit.leftView();
+				if (cameBack && !caughtUp) this.#fit.refitOnReturn();
 			});
 		});
 
@@ -1471,86 +1470,8 @@ export class MarkLifecycleV2 {
 		// and someone may hover it.
 		this.#tooltipTable.effects();
 
-		// fitDomain after a data change (a brush on another chart, the first
-		// result): refit, once the data settles ('settle', 300 ms after the last
-		// result) or on every result ('live'). Marks with JS
-		// transforms refit after their tooltip table is written instead, which
-		// their fit reads (#onTooltipTableWritten). Off screen, like the mark's
-		// re-queries: the return to view refits (#refitOnReturn).
-		$effect(() => {
-			const fitDomain = this.#reactiveConfig.fitDomain;
-			if (!fitDomain) return;
-			const dataVersion = this.dataVersion;
-			if (dataVersion === 0) return;
-			// Untracked: a return to view refits from the setActive effect, which
-			// knows whether a catch-up result is coming.
-			if (!untrack(() => this.#chartContext.visible ?? true)) return;
-			// A catch-up result's fit snaps, and has no data to wait for.
-			const catchUp = untrack(() => this.#handle?.resultCause === 'catchUp');
-			this.#snapFitVersion = catchUp ? dataVersion : null;
-			// With JS transforms the fit reads the tooltip table, and a data change
-			// refits after its write (#onTooltipTableWritten).
-			if (this.#transformCompiler.hasJSTransforms()) return;
-			const live = fitDomain.mode === 'live';
-			untrack(() => {
-				clearTimeout(this.#refitTimeout!);
-				if (catchUp || live) this.#refitFromData();
-				else this.#refitTimeout = setTimeout(() => this.#refitFromData(), 300);
-			});
-			return () => clearTimeout(this.#refitTimeout!);
-		});
-
-		// fitDomain — query DuckDB for fitted axis extent on driving axis change.
-		$effect(() => {
-			const fitDomain = this.#reactiveConfig.fitDomain;
-			// A fit this mark no longer makes (fitDomain turned off, moved to the
-			// other axis, or left by a predecessor lifecycle under the same id)
-			// is cleared: the axis returns to the mark's data.
-			this.#clearStaleFits(fitDomain?.axis ?? null);
-			if (!fitDomain) return;
-			if (!this.#dataDerivedDomainsSet) return;
-
-			const fittedAxis = fitDomain.axis;
-
-			const drivingAxis = fittedAxis === 'y' ? 'x' : 'y';
-			const drivingSS = this.#scaleOf(drivingAxis);
-			if (!drivingSS || drivingSS.scaleType === 'band') return;
-
-			const target = drivingSS.domain?.target;
-			if (!target) return;
-
-			const fittedSS = this.#scaleOf(fittedAxis);
-			const fittedUserDriven = (fittedSS as ContinuousScaleState | null)?.userDriven ?? false;
-			const drivingUserDriven = (drivingSS as ContinuousScaleState).userDriven;
-
-			// Off screen, like the mark's re-queries (MarkHandle.active): no fit.
-			// Read untracked: the return to view fits once (#refitOnReturn, or
-			// the catch-up result), at the driving axis's domain then; tracking
-			// it here too sent a second fit for the same return. Checked only
-			// AFTER the driving domain is read: an effect re-runs on what its last
-			// run read, so returning before that left the effect deaf to the
-			// driving axis after any run off screen, and brushes made once the
-			// chart was back on screen sent no fit at all.
-			if (!untrack(() => this.#chartContext.visible ?? true)) return;
-
-			untrack(() => {
-				if (fittedUserDriven) {
-					this.#fitDomainSuppressed = true;
-				}
-				if (this.#fitDomainSuppressed && !drivingUserDriven) {
-					this.#fitDomainSuppressed = false;
-				}
-				// The driving axis moved: whatever fit follows is that zoom's, and
-				// springs.
-				this.#snapFitVersion = null;
-				if (this.#fitDomainSuppressed) return;
-
-				clearTimeout(this.#fitDomainTimeout!);
-				this.#fitDomainTimeout = setTimeout(() => {
-					this.#issueFitDomainQuery(fittedAxis, target as [number, number]);
-				}, 200);
-			});
-		});
+		// The fit's: a refit after a data change, and on a driving-axis change.
+		this.#fit.effects();
 	}
 
 	// ===========================================================================
@@ -1995,7 +1916,7 @@ export class MarkLifecycleV2 {
 			if (binnedAxis && valueAxis && valueState) {
 				skipAxis = binnedAxis;
 				const fitDomain = this.#reactiveConfig.fitDomain;
-				fitted = !!fitDomain && !this.#fitDomainSuppressed && fitDomain.axis === valueAxis;
+				fitted = !!fitDomain && !this.#fit.suppressed && fitDomain.axis === valueAxis;
 				if (fitted) {
 					const binnedState = this.#scaleOf(binnedAxis);
 					const target = (binnedState as ContinuousScaleState | null)?.domain?.target;
@@ -2053,14 +1974,18 @@ export class MarkLifecycleV2 {
 				// The fit for this version is taken: drop a SQL fit still in flight
 				// (it is at the old bin step), skip this version's debounced refit,
 				// and let the driving-axis fit dedupe against this window.
-				++this.#fitDomainQuerySequence;
-				if (drivingTarget) this.#fitDomainLastTarget = drivingTarget;
+				this.#fit.supersede(drivingTarget);
 				if (fit !== undefined) {
-					this.#fittedVersion = dv;
+					this.#fit.fittedAt(dv);
 					if (fit) {
 						// A change of unit, as the registration above.
 						const apply = () =>
-							this.#applyFit(valueAxis, fit, drivingTarget, tweens || this.#instantFor(valueState));
+							this.#fit.apply(
+								valueAxis,
+								fit,
+								drivingTarget,
+								tweens || this.#instantFor(valueState)
+							);
 						if (tweens) valueState.discrete(apply);
 						else apply();
 					}
@@ -2068,12 +1993,12 @@ export class MarkLifecycleV2 {
 					// The result cannot answer (its rows are not the dense layout, as
 					// past the dense row limit): ask the database now, not after the
 					// refit's debounce, since nothing registered the new unit.
-					this.#fittedVersion = dv;
+					this.#fit.fittedAt(dv);
 					const snap = this.#handle?.resultCause === 'catchUp';
-					void this.#issueFitDomainQuery(valueAxis, drivingTarget, true, snap);
+					void this.#fit.request(valueAxis, drivingTarget, true, snap);
 				}
 				// With JS transforms the fit reads the tooltip table, written after
-				// this result: its write refits (#onTooltipTableWritten).
+				// this result: its write refits (FitDomain.onCopyWritten).
 			}
 
 			markDeferredScalesReady(
@@ -3099,123 +3024,6 @@ export class MarkLifecycleV2 {
 		return this.#transformCompiler.getAdditionalChannels().length > 0;
 	}
 
-	async #issueFitDomainQuery(
-		fittedAxis: 'x' | 'y',
-		drivingDomain: [number, number] | null,
-		force: boolean = false,
-		/** A return-to-view fit (#snapFitVersion): lands without a spring. */
-		snap: boolean = false
-	): Promise<void> {
-		// An axis whose ends the chart fixes (xDomain): no fit would move it, so
-		// none is asked for. One end fixed, the other is still fitted.
-		const fittedState = this.#scaleOf(fittedAxis);
-		if (fittedState && 'fullyPinned' in fittedState && fittedState.fullyPinned) return;
-
-		if (!force && drivingDomain) {
-			const [lastLo, lastHi] = this.#fitDomainLastTarget;
-			const lastWidth = lastHi - lastLo;
-			const curWidth = drivingDomain[1] - drivingDomain[0];
-			if (lastWidth > 0 && curWidth > 0) {
-				const ratio = lastWidth / curWidth;
-				const shift = Math.abs(drivingDomain[0] - lastLo) / curWidth;
-				if (ratio > 0.95 && ratio < 1.05 && shift < 0.02) return;
-			}
-		}
-
-		const seq = ++this.#fitDomainQuerySequence;
-
-		// A binned mark fits from the result it holds: the bins it draws, so
-		// the fit cannot describe another bin step, and no query is sent.
-		const fromResult = this.#fitFromResult(fittedAxis, drivingDomain);
-		if (fromResult !== undefined) {
-			if (fromResult) {
-				this.#applyFit(fittedAxis, fromResult, drivingDomain, this.#fitInstant(fittedAxis, snap));
-			}
-			return;
-		}
-
-		try {
-			const q = this.#buildFitDomainQuery(fittedAxis, drivingDomain);
-			if (!q) return;
-
-			const result = await this.#queryEngine.query(q.toString(), {
-				callerId: `${this.#markId}:fitDomain`,
-				cache: false,
-				// With JS transforms the fit reads the TEMP tooltip table;
-				// otherwise the mark's base table, routed by it.
-				connectionLocal: this.#transformCompiler.hasJSTransforms(),
-				source: this.#config.table
-			});
-			if (seq !== this.#fitDomainQuerySequence) return;
-
-			const row = result.get(0) as Record<string, unknown> | undefined;
-			const extent = row ? extentFromFitRow(row) : null;
-			if (!extent) return;
-			this.#applyFit(fittedAxis, extent, drivingDomain, this.#fitInstant(fittedAxis, snap));
-		} catch {
-			// Silently ignore — query may fail during teardown or table recreation
-		}
-	}
-
-	/**
-	 * Whether a fit lands without a spring: a return-to-view fit, asked as it
-	 * lands. A chart in view that shares the axis keeps the spring, and
-	 * everything on the axis moves together through it.
-	 */
-	#fitInstant(fittedAxis: 'x' | 'y', snap: boolean): boolean {
-		if (!snap) return false;
-		const scaleState = this.#scaleOf(fittedAxis);
-		return !!scaleState && !this.#chartContext.shownElsewhere(scaleState);
-	}
-
-	/**
-	 * Register a fit's extent on the fitted axis (its fit layer, which shadows
-	 * the mark's data extent there), and remember the window it was for.
-	 */
-	#applyFit(
-		fittedAxis: 'x' | 'y',
-		extent: readonly [number, number],
-		drivingDomain: readonly [number, number] | null,
-		instant: boolean
-	): void {
-		// A fit that lands after fitDomain was turned off or moved to the other
-		// axis (a query or timeout in flight) is not this mark's any more.
-		if (this.#reactiveConfig.fitDomain?.axis !== fittedAxis) return;
-		const [lo, hi] = withBaseline(extent, !!this.#config.zeroBaseline?.[fittedAxis]);
-		const scaleState = this.#scaleOf(fittedAxis);
-		if (
-			scaleState &&
-			scaleState.scaleType !== 'band' &&
-			this.#placeExtent(fittedAxis, scaleState as ContinuousScaleState)
-		) {
-			// A time axis takes the fit in offsets and keeps its origin.
-			(scaleState as ContinuousScaleState).setFit([lo, hi], this.#markId, {
-				instant,
-				axis: fittedAxis
-			});
-		}
-		if (drivingDomain) this.#fitDomainLastTarget = [drivingDomain[0], drivingDomain[1]];
-	}
-
-	/**
-	 * Clear this mark's fit on each axis but `fittedAxis` (null: on both). A
-	 * no-op where it has none. By axis, so with x and y on one scale the fitted
-	 * axis keeps its fit.
-	 */
-	#clearStaleFits(fittedAxis: 'x' | 'y' | null): void {
-		const xs = this.#chartContext.xScaleState;
-		const ys = this.#chartContext.yScaleState;
-		untrack(() => {
-			for (const [axis, scale] of [
-				['x', xs],
-				['y', ys]
-			] as const) {
-				if (!scale || axis === fittedAxis || scale.scaleType === 'band') continue;
-				(scale as ContinuousScaleState).clearFit(this.#markId, axis);
-			}
-		});
-	}
-
 	/**
 	 * The fit from the result this mark holds, so no query is sent:
 	 * - a binned mark whose driving axis is the binned one: the extent over the
@@ -3364,64 +3172,6 @@ export class MarkLifecycleV2 {
 		return q;
 	}
 
-	/**
-	 * A tooltip table was written. A fit over a mark with JS transforms reads that
-	 * table (#buildFitDomainQuery), so its refit after a data change waits for
-	 * the write; every other fit refits from the data itself (#refitFromData).
-	 */
-	#onTooltipTableWritten(): void {
-		if (this.#transformCompiler.hasJSTransforms()) this.#refitFromData();
-	}
-
-	/**
-	 * Refit the fitted axis to the mark's current data, at the driving axis's
-	 * current domain. The data-driven trigger: the fitDomain effect reacts to the
-	 * driving axis, not to new data, and returns for a band driving axis, so this
-	 * is also a band-driven fit's only trigger, its first fit included.
-	 */
-	#refitFromData(): void {
-		const fitDomain = this.#reactiveConfig.fitDomain;
-		if (!fitDomain) return;
-		// Fitted as it landed (#handleDataDomains, a rebin result).
-		if (this.dataVersion === this.#fittedVersion) return;
-		// The fit for the snap's version, if this is it; a refit for any other
-		// version springs, and a skipped one gives the snap up.
-		const snap = this.#snapFitVersion !== null && this.#snapFitVersion === this.dataVersion;
-		this.#snapFitVersion = null;
-		if (this.#fitDomainSuppressed) return;
-		if (snap) this.#snapFitVersion = this.dataVersion;
-
-		const fittedAxis = fitDomain.axis;
-
-		const drivingAxis = fittedAxis === 'y' ? 'x' : 'y';
-		const drivingSS = this.#scaleOf(drivingAxis);
-		if (!drivingSS) return;
-
-		if (drivingSS.scaleType === 'band') {
-			this.#issueFitDomainQuery(fittedAxis, null, true, snap);
-			return;
-		}
-
-		const target = drivingSS.domain?.target;
-		if (!target) return;
-
-		this.#issueFitDomainQuery(fittedAxis, target as [number, number], true, snap);
-	}
-
-	/**
-	 * The chart came back into view with current data: fit to the driving
-	 * axis as it is now. Not debounced, since no data is settling. With JS
-	 * transforms the fit reads the tooltip table; if its write is still
-	 * pending, #onTooltipTableWritten fits after it instead.
-	 */
-	#refitOnReturn(): void {
-		if (!this.#reactiveConfig.fitDomain || this.dataVersion === 0) return;
-		this.#snapFitVersion = this.dataVersion;
-		if (this.#transformCompiler.hasJSTransforms() && !this.#tooltipTable.ready) return;
-		clearTimeout(this.#refitTimeout!);
-		this.#refitFromData();
-	}
-
 	// ===========================================================================
 	// CLEANUP
 	// ===========================================================================
@@ -3429,9 +3179,7 @@ export class MarkLifecycleV2 {
 	destroy(): void {
 		this.#destroyed = true;
 		this.#selectionMask.destroy();
-		// A fit still in flight would land on the mark's extent after its
-		// successor's, under the same id: its sequence check now fails.
-		++this.#fitDomainQuerySequence;
+		this.#fit.destroy();
 		// Not releasing the entrance here: a mark rebuilds its lifecycle when
 		// its scales resolve, and the rebuilt one re-holds the same id. The
 		// mark's unmount releases it (ChartConfig.unregisterMark).
@@ -3440,8 +3188,6 @@ export class MarkLifecycleV2 {
 		this.otherRows.unregister();
 		for (const scale of [...this.#otherScales]) this.#releaseOther(scale);
 		this.#handle?.destroy();
-		clearTimeout(this.#fitDomainTimeout!);
-		clearTimeout(this.#refitTimeout!);
 
 		if (this.#lodRegistered) {
 			this.#chartContext.config.unregisterMarkLOD(this.#markId);
