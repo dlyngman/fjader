@@ -17,6 +17,9 @@
 	 * - The text can be selected and copied, and names the mark by what it
 	 *   is, never by its id.
 	 *
+	 * - A host that draws the status itself gets it, and the library then
+	 *   draws none of its own (cases 7 and 8).
+	 *
 	 * And in the console: each case says one line, once, in one form
 	 * (`fjader: <mark type> <mark id> on "<table>" <what>`).
 	 *
@@ -43,6 +46,15 @@
 	let isLoaded = $state(false);
 	let loadError = $state(null);
 	let lateLoaded = $state(false);
+	// What `onstatus` was called with, case 7: newest last.
+	let statusLog = $state([]);
+	const logStatus = (status) => {
+		statusLog = [
+			...statusLog,
+			`loading: ${status.loading}, problems: ${status.problems.length}` +
+				(status.problems.length ? ` (${status.problems.map((p) => p.kind).join(', ')})` : '')
+		];
+	};
 
 	const ROWS = `
 		SELECT
@@ -196,6 +208,65 @@
 				</ChartContainer>
 			</div>
 		</section>
+
+		<section>
+			<h2>7. A host that draws the status itself</h2>
+			<p class="desc">
+				The same chart as case 2 (bars of <code>good</code>, a line of <code>late</code>), given a
+				<code>status</code> snippet and an <code>onstatus</code> callback. Expected: the host's own box
+				at the chart's top right, saying "loading" for a moment and then "1 problem", and NO strip of
+				the library's. The log under the chart starts with the first change (never "loading: true, problems:
+				0", which is where a chart starts). After "Load the missing table": the box goes, and the log
+				ends "loading: false, problems: 0".
+			</p>
+			<div class="panel">
+				<ChartContainer xLabel="feature" yLabel="count" onstatus={logStatus}>
+					{#snippet status(current)}
+						{#if current.loading || current.problems.length > 0}
+							<div class="host-status">
+								{current.loading
+									? 'loading'
+									: `${current.problems.length} problem${current.problems.length === 1 ? '' : 's'}`}
+							</div>
+						{/if}
+					{/snippet}
+					<Grid />
+					<AxisLeft />
+					<AxisBottom />
+					<BarMarkY table="good" x="feature" y={count()} />
+					<LineMark table="late" x="feature" y={count()} />
+				</ChartContainer>
+			</div>
+			<ol class="status-log">
+				{#each statusLog as line, i (i)}
+					<li>{line}</li>
+				{/each}
+			</ol>
+		</section>
+
+		<section>
+			<h2>8. A faceted chart, its status drawn by the host</h2>
+			<p class="desc">
+				Faceted by <code>feature</code>, bars of <code>good</code>. Expected: "loading" in the
+				host's box while the facet's categories are found (the library shows nothing of its own
+				there), then four cells and no box.
+			</p>
+			<div class="panel">
+				<ChartContainer fx="feature" xLabel="v" yLabel="count">
+					{#snippet status(current)}
+						{#if current.loading || current.problems.length > 0}
+							<div class="host-status">
+								{current.loading ? 'loading' : `${current.problems.length} problem(s)`}
+							</div>
+						{/if}
+					{/snippet}
+					<Grid />
+					<AxisLeft />
+					<AxisBottom />
+					<BarMarkY table="good" x="feature" y={count()} />
+				</ChartContainer>
+			</div>
+		</section>
 	</div>
 {/if}
 
@@ -222,5 +293,20 @@
 	}
 	section {
 		margin-top: 24px;
+	}
+	.host-status {
+		position: absolute;
+		top: 8px;
+		right: 8px;
+		padding: 2px 8px;
+		border-radius: 10px;
+		background: #1f2937;
+		color: white;
+		font-size: 12px;
+	}
+	.status-log {
+		margin: 8px 0 0;
+		color: #555;
+		font-size: 12px;
 	}
 </style>

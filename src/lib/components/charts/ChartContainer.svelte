@@ -8,7 +8,7 @@
 	import type { AxisDomain, Margin } from '$lib/types';
 	import { ChartScales } from '$lib/scales/ChartScales.svelte';
 	import { MarkContributions } from './MarkContributions';
-	import { ChartConfig } from '$lib/config';
+	import { ChartConfig, type ChartProblem, type ChartStatus } from '$lib/config';
 	import { getGPUContext } from '$lib/gpu';
 	import type { ScaleRegistry, AnyScaleState } from '$lib/scales/ScaleRegistry.svelte';
 	import type { ChartContext, EntranceMode, FieldRef } from '$lib/types';
@@ -96,6 +96,27 @@
 		 */
 		children?: Snippet;
 		/**
+		 * The chart's status, drawn by the host: given `{ loading, problems }`
+		 * (ChartStatus), rendered in a layer over the whole chart, and rendered
+		 * again as either changes.
+		 *
+		 * Given, it TAKES OVER: the chart then draws nothing of its own for a
+		 * problem (no strip, no panel, no facet refusal). The library never
+		 * draws a loading indicator; this is where a host draws one.
+		 *
+		 * The layer lets the pointer through to the chart; what the snippet
+		 * renders takes it.
+		 */
+		status?: Snippet<[ChartStatus]>;
+		/**
+		 * Called with the chart's status (a plain copy) each time it changes:
+		 * for chrome outside the chart, or a dashboard's own list of what is
+		 * wrong. Not called at mount: a chart starts
+		 * `{ loading: true, problems: [] }`, and the first call is the first
+		 * change from that.
+		 */
+		onstatus?: (status: ChartStatus) => void;
+		/**
 		 * Removed in 0.3.0, with `canvas`, `foreground`, `interactors` and
 		 * `overlay`: place the components as the chart's children. Typed never so
 		 * an upgrade fails to type-check rather than render a blank chart.
@@ -162,6 +183,8 @@
 		fxDomain = null,
 		columns: facetColumns = null,
 		children = undefined,
+		status = undefined,
+		onstatus = undefined,
 		background: removedBackground,
 		canvas: removedCanvas,
 		foreground: removedForeground,
@@ -508,6 +531,7 @@
 	});
 
 	// --- ChartConfig (reactive configuration store) ---
+	const NO_FACET_PROBLEMS: readonly ChartProblem[] = [];
 	const chartConfig = new ChartConfig();
 	// What the chart says of its problems, or null: none. The marks are read
 	// only when there is one.
@@ -515,6 +539,35 @@
 		const current = chartConfig.problems;
 		return current.length === 0 ? null : problemView(current, [...chartConfig.entries.values()]);
 	});
+	// The container's side of the chart's status (ChartConfig.describe): what
+	// it knows of the chart that the marks do not, its facet.
+	const facetProblems = $derived.by((): readonly ChartProblem[] => {
+		if (!facetCheck?.message) return NO_FACET_PROBLEMS;
+		return [
+			{
+				markId: null,
+				kind: 'facet',
+				severity: facetCheck.ok ? 'warning' : 'fatal',
+				message: facetCheck.message
+			}
+		];
+	});
+	chartConfig.describe({
+		// A faceted chart is loading until its categories are known: its cells,
+		// and their marks, mount only then. Not when it is refused, nor when its
+		// marks failed before the facet was known: neither will ever load. An
+		// unfaceted chart, and a faceted one with its grid: the entrance gate's.
+		loading: () => {
+			if (!fx) return null;
+			if (facetRefusal) return false;
+			if (!facetCategories) return !chartConfig.problems.some((p) => p.severity === 'fatal');
+			return null;
+		},
+		problems: () => facetProblems
+	});
+	// Read as it is called: a callback replaced is the one called.
+	chartConfig.watchStatus(() => onstatus);
+
 	// What its reader dismissed (a strip, or the panel) stays away while it
 	// would say the same thing; anything else to say brings it back, a strip
 	// that became a panel included (the mark that still drew has left).
@@ -834,7 +887,7 @@
 		</div>
 	{/if}
 
-	{#if problems && !problems.panel && problemsKey !== dismissedProblems}
+	{#if !status && problems && !problems.panel && problemsKey !== dismissedProblems}
 		<!-- A strip, in the layout: some mark still draws, and the plot stays.
 		     Its reader can put it away; it comes back when what it says changes. -->
 		<div
@@ -857,14 +910,17 @@
 
 		{#if facetRefusal}
 			<!-- Shown, not logged. A blank area plus a console line is the failure
-			     mode the dim's refusals were written to avoid. -->
-			<div class="chart-problem fatal fills" role="alert">{facetRefusal}</div>
+			     mode the dim's refusals were written to avoid. A host that draws
+			     the status itself is handed it instead (`status.problems`). -->
+			{#if !status}
+				<div class="chart-problem fatal fills" role="alert">{facetRefusal}</div>
+			{/if}
 		{:else if facetCategories}
-			{#if facetCheck?.message}
+			{#if facetCheck?.message && !status}
 				<div class="chart-problem">{facetCheck.message}</div>
 			{/if}
 			<div class="facet-grid" style:grid-template-columns="repeat({effectiveColumns}, 1fr)">
-				{#if problems?.panel && problemsKey !== dismissedProblems}
+				{#if !status && problems?.panel && problemsKey !== dismissedProblems}
 					<!-- Over the grid of cells: no mark of the chart that draws data can. -->
 					<div class="chart-problem fatal over grid" role="alert">
 						{@render problemLines(problems)}
@@ -896,7 +952,7 @@
 					/>
 				{/each}
 			</div>
-		{:else if problems?.panel && problemsKey !== dismissedProblems}
+		{:else if !status && problems?.panel && problemsKey !== dismissedProblems}
 			<!-- No categories yet, and none coming: the chart's marks failed before
 			     its facet was known (a table that is not there, a facet with no
 			     identity, props a mark refuses). In the grid's place. -->
@@ -904,9 +960,10 @@
 				{@render problemLines(problems)}
 				{@render dismissProblems('corner')}
 			</div>
-		{:else}
-			<div class="facet-loading">Discovering facet categories...</div>
 		{/if}
+		<!-- Nothing while the facet's categories are being found: the library
+		     draws no loading indicator. A host draws its own from the chart's
+		     status, which says it is loading. -->
 	{:else if scales}
 		<!-- Normal (non-faceted) mode. Once the chart's scales exist (the effect
 		     above, right after the first render): the cell's marks mount without
@@ -932,7 +989,9 @@
 			{gpuCoordinator}
 			{wheelInteraction}
 			canvas={chartCanvas}
-			plotProblem={problems?.panel && problemsKey !== dismissedProblems ? plotPanel : null}
+			plotProblem={!status && problems?.panel && problemsKey !== dismissedProblems
+				? plotPanel
+				: null}
 		/>
 	{/if}
 
@@ -945,6 +1004,12 @@
 			{#each rightLegends as declared (declared)}
 				{@render declared.snippet()}
 			{/each}
+		</div>
+	{/if}
+
+	{#if status}
+		<div class="chart-status">
+			{@render status(chartConfig.status)}
 		</div>
 	{/if}
 </div>
@@ -1111,12 +1176,16 @@
 		z-index: 2;
 	}
 
-	.facet-loading {
-		flex: 1;
-		display: flex;
-		align-items: center;
-		justify-content: center;
-		color: var(--fjader-text-muted, #d1d5db);
-		font-size: 13px;
+	/* The host's own status chrome: over the whole chart, letting the pointer
+	   through to it but for what the host renders there. */
+	.chart-status {
+		position: absolute;
+		inset: 0;
+		z-index: 5;
+		pointer-events: none;
+	}
+
+	.chart-status > :global(*) {
+		pointer-events: auto;
 	}
 </style>

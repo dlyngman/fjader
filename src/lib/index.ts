@@ -90,3 +90,4 @@ export type { FilterGroupRegistry, FilterGroup, FilterItem } from '$lib/query-en
 // Spec-driven rendering API
 export { Fjader, render } from './spec';
 export type { FjaderSpec, FjaderHandle, RenderOptions } from './spec';
+export type { ChartStatus, ChartProblem, ProblemSeverity } from './config';
