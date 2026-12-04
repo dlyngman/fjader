@@ -1,5 +1,6 @@
 // src/lib/scales/ChartScales.svelte.ts
 import { PARALLEL_MAX_AXES } from '$lib/components/rendering/uniform-sizes';
+import { BIN_MULTIPLIER_MAX, BIN_MULTIPLIER_MIN } from '$lib/lod/bin-multiplier';
 import { untrack } from 'svelte';
 import type { EntranceGate } from '$lib/animation/EntranceGate';
 import { resolveScaleConfiguration, SCALE_PRIORITIES } from './ScalePriorities';
@@ -1119,7 +1120,7 @@ export class ChartScales {
 	});
 
 	setBinStepMultiplier(value: number): void {
-		const clamped = Math.max(0.1, Math.min(20.0, value));
+		const clamped = Math.max(BIN_MULTIPLIER_MIN, Math.min(BIN_MULTIPLIER_MAX, value));
 		if (Math.abs(clamped - this.binStepMultiplier) > 0.001) {
 			this.binStepMultiplier = clamped;
 		}

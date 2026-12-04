@@ -203,3 +203,75 @@ describe('Shift+scroll at a held bound', () => {
 		rung.destroy();
 	});
 });
+
+describe('the bins readout', () => {
+	function rungWith(label: string | null, held: 'finest' | 'coarsest' | null) {
+		const views: number[][] = [];
+		const rung = new AdaptiveBinRung(
+			{ addFrameCallback: () => {}, removeFrameCallback: () => {} } as never,
+			{ xScaleState: { domain: { target: [100, 900] } }, binStepMultiplier: 1 } as never,
+			{
+				binAxes: ['x'],
+				setParam: () => {},
+				getData: () => null,
+				levelOf: () => 0,
+				binsDiffer: () => true,
+				triggerReBin: () => {},
+				held: () => held,
+				binLabel: (_axis, lo, hi) => {
+					views.push([lo, hi]);
+					return label;
+				}
+			}
+		);
+		return { rung, views };
+	}
+
+	it('the bins as planned at the view now', () => {
+		const { rung, views } = rungWith('1 h bins', null);
+		expect(rung.readout()).toBe('1 h bins');
+		expect(views).toEqual([[100, 900]]);
+		rung.destroy();
+	});
+
+	it('with the bound the bins are held at', () => {
+		const { rung } = rungWith('1 h bins', 'finest');
+		expect(rung.readout()).toBe('1 h bins · finest');
+		rung.destroy();
+	});
+
+	it('nothing without a label', () => {
+		const { rung } = rungWith(null, 'coarsest');
+		expect(rung.readout()).toBeNull();
+		rung.destroy();
+	});
+});
+
+describe('the bins readout at the multiplier’s bounds', () => {
+	function rungAt(multiplier: number, held: 'finest' | 'coarsest' | null = null) {
+		return new AdaptiveBinRung(
+			{ addFrameCallback: () => {}, removeFrameCallback: () => {} } as never,
+			{ xScaleState: { domain: { target: [0, 1000] } }, binStepMultiplier: multiplier } as never,
+			{
+				binAxes: ['x'],
+				setParam: () => {},
+				getData: () => null,
+				levelOf: () => 0,
+				binsDiffer: () => true,
+				triggerReBin: () => {},
+				held: () => held,
+				binLabel: () => '12 h bins'
+			}
+		);
+	}
+
+	it('names the bound a bar chart’s multiplier is clamped at', () => {
+		expect(rungAt(20).readout()).toBe('12 h bins · finest');
+		expect(rungAt(0.1).readout()).toBe('12 h bins · coarsest');
+		expect(rungAt(4.5).readout()).toBe('12 h bins');
+	});
+
+	it('a path mark’s own bound first', () => {
+		expect(rungAt(4.5, 'finest').readout()).toBe('12 h bins · finest');
+	});
+});

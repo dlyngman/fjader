@@ -35,11 +35,18 @@
 	};
 	const xFormatter = $derived(formatterFor(c.xScaleState));
 	const yFormatter = $derived(formatterFor(c.yScaleState));
+	// A gesture's readout takes the spot while it is up (ReadoutCell).
 	const showX = $derived(
-		(show === 'both' || show === 'x') && (bands || c.xScaleState?.scaleType !== 'band')
+		(show === 'both' || show === 'x') &&
+			(bands || c.xScaleState?.scaleType !== 'band') &&
+			!c.readout?.holds(c.chartId, 'x') &&
+			!c.readout?.hushed(c.chartId, 'x')
 	);
 	const showY = $derived(
-		(show === 'both' || show === 'y') && (bands || c.yScaleState?.scaleType !== 'band')
+		(show === 'both' || show === 'y') &&
+			(bands || c.yScaleState?.scaleType !== 'band') &&
+			!c.readout?.holds(c.chartId, 'y') &&
+			!c.readout?.hushed(c.chartId, 'y')
 	);
 </script>
 

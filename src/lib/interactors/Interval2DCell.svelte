@@ -9,6 +9,7 @@
 	import BrushOverlay from './BrushOverlay.svelte';
 	import { createPanModeHandlers, brushHandleAt, WHEEL_SENSITIVITY } from './brush-utils';
 	import { shiftWheelDelta } from './wheel';
+	import { brushWidthText } from '$lib/components/charts/readout-format';
 	import type { ChartContext, Point } from '$lib/types';
 	import type { IntervalDrag2D, IntervalShared } from './interval-drag.svelte';
 
@@ -30,6 +31,7 @@
 
 	onDestroy(() => {
 		chart.activators.delete(activate);
+		hush(false);
 		// A drag this cell held ends here; its size stays the brush's until
 		// another cell activates it.
 		drag.abandon(chart);
@@ -78,6 +80,8 @@
 			return false;
 		}
 		shared.pixels.use(chart);
+		// A move changes no width: its readouts go, and the cursor's wait.
+		if (brush.phase === 'moving') hush(true);
 		return true;
 	}
 
@@ -86,19 +90,49 @@
 		if (!drag.owns(chart, event.pointerId)) return false;
 		// The cell's point, not the event's offsetX: that is measured from the event's
 		// target, which is not always the chart's SVG.
-		return drag.move(chart, event.pointerId, inner.x, inner.y, chart.xScale, chart.yScale);
+		const handled = drag.move(chart, event.pointerId, inner.x, inner.y, chart.xScale, chart.yScale);
+		// Drawn or resized, not moved: a move keeps the widths.
+		if (brush.phase === 'creating' || brush.phase === 'resizing') sayWidths();
+		return handled;
+	}
+
+	/** The brush's width on each axis, for a moment, in each axis's readout spot (ChartReadout). */
+	function sayWidths() {
+		if (!brush.active) return;
+		const x = brushWidthText(
+			chart.xScaleState,
+			brush.x.dataMin as number,
+			brush.x.dataMax as number
+		);
+		const y = brushWidthText(
+			chart.yScaleState,
+			brush.y.dataMin as number,
+			brush.y.dataMax as number
+		);
+		const middle = (b: { dataMin: unknown; dataMax: unknown }) =>
+			((b.dataMin as number) + (b.dataMax as number)) / 2;
+		if (x) chart.readout?.show(chart.chartId, 'x', x, middle(brush.x));
+		if (y) chart.readout?.show(chart.chartId, 'y', y, middle(brush.y));
 	}
 
 	function handlePointerUp(event: PointerEvent) {
 		// Another pointer's (a second finger or pen) is not this drag's: ChartCell handles it.
 		if (!drag.owns(chart, event.pointerId)) return false;
 		(event.target as Element).releasePointerCapture(event.pointerId);
+		hush(false);
 		return drag.release(chart, event.pointerId);
 	}
 
 	/** The chart re-routes the press: end the drag as it stands, never as a click. */
 	function handleDragEnd() {
+		hush(false);
 		drag.abandon(chart);
+	}
+
+	/** Both axes' readout spots kept empty while the brush is moved (ChartReadout.hush). */
+	function hush(on: boolean) {
+		chart.readout?.hush(chart.chartId, 'x', on);
+		chart.readout?.hush(chart.chartId, 'y', on);
 	}
 
 	function handleWheel(event: WheelEvent) {
@@ -106,6 +140,7 @@
 		event.preventDefault();
 		event.stopPropagation();
 		drag.zoom(1 + shiftWheelDelta(event) * WHEEL_SENSITIVITY);
+		sayWidths();
 	}
 
 	// Register pointer callbacks; the keys are on <svelte:window> below.

@@ -117,6 +117,7 @@ import {
 import { AdaptiveBinRung } from '$lib/lod/AdaptiveBinRung.svelte';
 import { countRowsInView, type HeldCount } from '$lib/lod/DensityHost.svelte';
 import type { LODRung, MarkLODParts, MarkLODSurface } from '$lib/lod/rung-types';
+import { binIntervalText } from '$lib/components/charts/readout-format';
 import { generateMarkId, buildChannelFieldMap, resolveSortChannel } from '../utils';
 import { buildExpressionLabel, isLabeledTipEntry } from '../utils/channel-field-map';
 import { detectChannelsNeedingDataDomain } from './domain-computation';
@@ -1056,6 +1057,19 @@ export class MarkLifecycleV2 {
 					chartContext.config.setMarkProp(markId, 'lod', { ...cfg, multiplier: value });
 				},
 				getData: () => this.data,
+				// The bins as planned now, at the multiplier just set: not the last
+				// result's, which a wheel tick has not re-queried yet.
+				binLabel: (axis, lo, hi) => {
+					const planned = this.#bins.padding({ axis, domain: [lo, hi] });
+					const bins = planned?.[`${axis}1`] ?? planned?.[axis] ?? planned?.[`${axis}2`];
+					if (!bins) return null;
+					const state = axis === 'x' ? chartContext.xScaleState : chartContext.yScaleState;
+					const formatValue =
+						state && 'formatValue' in state
+							? (v: number) => (state as ContinuousScaleState).formatValue(v)
+							: String;
+					return binIntervalText(bins, formatValue);
+				},
 				onViewport: (axis, domain) => this.#bins.onViewport(axis, domain),
 				triggerReBin: (axis, domain) => this.#bins.rebinTo(axis, domain)
 			});
@@ -1076,6 +1090,11 @@ export class MarkLifecycleV2 {
 					const own = ownLOD?.();
 					if (own?.adjustResolution) return own.adjustResolution(wheel);
 					return chartContext.adjustBinMultiplier?.(wheel < 0 ? 0.035 : -0.035) ?? false;
+				},
+				// What the gesture changed, routed as it was.
+				readout: () => {
+					if (binRung && !binRung.destroyed) return binRung.readout();
+					return ownLOD?.()?.readout?.() ?? null;
 				},
 				getRungs: () => {
 					const rungs: LODRung[] = [];

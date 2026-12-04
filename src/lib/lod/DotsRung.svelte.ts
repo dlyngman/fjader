@@ -112,6 +112,11 @@ export class DotsRung implements LODRung {
 	// Shift+scroll — adjust threshold
 	// =========================================================================
 
+	/** The spacing the dots fade in at, for the readout. */
+	readout(): string {
+		return `dots ${this.#getThreshold()} px`;
+	}
+
 	adjustResolution(wheel: number): boolean {
 		if (wheel === 0) return false;
 		const step = wheel < 0 ? -1 : 1;

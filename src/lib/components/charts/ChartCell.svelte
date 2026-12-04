@@ -3,6 +3,8 @@
 	import type { ChartVisibility } from './ChartVisibility.svelte';
 	import { SETTLE_MS, type ChartHover } from './ChartHover.svelte';
 	import type { MarkLODSurface } from '$lib/lod/rung-types';
+	import type { ChartReadout } from './ChartReadout.svelte';
+	import ReadoutCell from './ReadoutCell.svelte';
 	import { setContext, getContext, onMount } from 'svelte';
 	import { DECLARATION_REGISTRY, type DeclarationRegistry } from './declarations.svelte';
 	import InCell from './InCell.svelte';
@@ -71,6 +73,8 @@
 		chartVisibility: ChartVisibility;
 		/** Whether the pointer is over any of the chart's cells; this cell reports into it. */
 		chartHover: ChartHover;
+		/** What a gesture just did, said for a moment in the margins; this cell draws its own. */
+		chartReadout?: ChartReadout | null;
 		chartConfig: ChartConfig;
 		facetingProps?: FacetingProps;
 		gpuCoordinator: GPUCoordinator;
@@ -103,6 +107,7 @@
 		scaleGeneration,
 		chartVisibility,
 		chartHover,
+		chartReadout = null,
 		chartConfig,
 		facetingProps = {
 			fx: null,
@@ -397,6 +402,10 @@
 		},
 		get yColumnName() {
 			return scales?.yColumnName ?? null;
+		},
+
+		get readout() {
+			return chartReadout;
 		},
 
 		// Data points — from shared scale state
@@ -697,7 +706,7 @@
 	 * (SETTLE_MS after its last event). Its data changes under the pointer at
 	 * the first rebin, and a mark whose data changes leaves the tooltip manager
 	 * until its table is rewritten: read afresh, the rest of the gesture went to
-	 * the chart's bins instead, past the bounds the mark's bins are held at.
+	 * the chart's bins instead, past the mark's bounds and with no readout.
 	 * Plain: read and written by the wheel handler only.
 	 */
 	let gestureLOD: MarkLODSurface | null = null;
@@ -728,6 +737,10 @@
 				: // Fallback: chart-level bin multiplier
 					scales.adjustBinMultiplier(delta < 0 ? 0.035 : -0.035);
 			if (changed) wheelGesture();
+			// Said whether or not it changed: at a bound, the readout is why not.
+			// In the x spot for either axis, where a longer readout has room.
+			const said = lodSurface?.readout?.() ?? null;
+			if (said) chartReadout?.show(chartContext.chartId, 'x', said);
 			return;
 		}
 
@@ -1258,6 +1271,7 @@
 						{#each declarationRegistry.overlays('margins') as declared (declared)}
 							{@render declared.snippet(chartContext)}
 						{/each}
+						<ReadoutCell />
 					</InCell>
 				</g>
 			</svg>
