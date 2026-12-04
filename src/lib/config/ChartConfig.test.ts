@@ -277,3 +277,28 @@ describe('ChartConfig', () => {
 		});
 	});
 });
+
+describe('binnedMarkLOD', () => {
+	const surface = (...names: string[]) =>
+		({
+			adjustResolution: () => false,
+			getRungs: () => names.map((name) => ({ name, destroyed: false })),
+			getDensityCtx: () => null,
+			getDensityHost: () => null
+		}) as never as MarkLODSurface;
+
+	it('a mark with bins, for a Shift+scroll over no mark the chart knows', () => {
+		const config = new ChartConfig();
+		const line = surface('dots', 'smooth');
+		const bars = surface('bins');
+		config.registerMarkLOD('line', line);
+		config.registerMarkLOD('bars', bars);
+		expect(config.binnedMarkLOD()).toBe(bars);
+	});
+
+	it('none without bins', () => {
+		const config = new ChartConfig();
+		config.registerMarkLOD('line', surface('dots'));
+		expect(config.binnedMarkLOD()).toBeNull();
+	});
+});

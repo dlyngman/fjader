@@ -1,7 +1,8 @@
 <script lang="ts">
 	import type { ScaleGeneration } from '$lib/scales/ScaleGeneration.svelte';
 	import type { ChartVisibility } from './ChartVisibility.svelte';
-	import type { ChartHover } from './ChartHover.svelte';
+	import { SETTLE_MS, type ChartHover } from './ChartHover.svelte';
+	import type { MarkLODSurface } from '$lib/lod/rung-types';
 	import { setContext, getContext, onMount } from 'svelte';
 	import { DECLARATION_REGISTRY, type DeclarationRegistry } from './declarations.svelte';
 	import InCell from './InCell.svelte';
@@ -691,6 +692,25 @@
 		tooltipManager?.suppress(100);
 	}
 
+	/**
+	 * The mark a Shift+scroll gesture adjusts, kept until the gesture settles
+	 * (SETTLE_MS after its last event). Its data changes under the pointer at
+	 * the first rebin, and a mark whose data changes leaves the tooltip manager
+	 * until its table is rewritten: read afresh, the rest of the gesture went to
+	 * the chart's bins instead, past the bounds the mark's bins are held at.
+	 * Plain: read and written by the wheel handler only.
+	 */
+	let gestureLOD: MarkLODSurface | null = null;
+	let gestureLODAt = 0;
+
+	function lodForGesture(now: number): MarkLODSurface | null {
+		const hovered = tooltipManager?.currentMarkLOD ?? null;
+		if (hovered) gestureLOD = hovered;
+		else if (now - gestureLODAt > SETTLE_MS) gestureLOD = null;
+		gestureLODAt = now;
+		return gestureLOD ?? chartConfig.binnedMarkLOD();
+	}
+
 	function handleWheel(event: WheelEvent) {
 		if (!wheelControl.shouldCaptureWheel(event)) return;
 		event.preventDefault();
@@ -699,8 +719,8 @@
 			// A mouse wheel under Shift scrolls sideways (shiftWheelDelta).
 			const delta = shiftWheelDelta(event);
 			if (delta === 0) return;
-			// Per-mark routing via rung-based API
-			const lodSurface = tooltipManager?.currentMarkLOD;
+			// Per-mark routing via rung-based API: the gesture's mark, held through it.
+			const lodSurface = lodForGesture(performance.now());
 			// Re-binning changes the data as a zoom does: a gesture too, when it
 			// changed anything (not at a bound), as a zoom counts when it zoomed.
 			const changed = lodSurface
