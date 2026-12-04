@@ -1,0 +1,271 @@
+import { describe, expect, it, vi } from 'vitest';
+import { fitSuppressed, fitWindowUnchanged } from './fit-domain';
+import { FitDomain, type FitDomainHost } from './fit-domain.svelte';
+
+describe('fitWindowUnchanged', () => {
+	it('is a window about the one last fitted', () => {
+		expect(fitWindowUnchanged([0, 100], [0, 100])).toBe(true);
+		expect(fitWindowUnchanged([0, 100], [1, 102])).toBe(true);
+	});
+
+	it('is not one much wider, much narrower or moved', () => {
+		expect(fitWindowUnchanged([0, 100], [0, 110])).toBe(false);
+		expect(fitWindowUnchanged([0, 100], [0, 90])).toBe(false);
+		expect(fitWindowUnchanged([0, 100], [5, 105])).toBe(false);
+	});
+
+	it('is never before a first fit, or for a window without width', () => {
+		expect(fitWindowUnchanged([0, 0], [0, 100])).toBe(false);
+		expect(fitWindowUnchanged([0, 100], [50, 50])).toBe(false);
+		expect(fitWindowUnchanged([0, 100], [100, 0])).toBe(false);
+	});
+});
+
+describe('fitSuppressed', () => {
+	it('starts when the user moves the fitted axis, with the driving axis theirs too', () => {
+		expect(fitSuppressed(false, true, true)).toBe(true);
+	});
+
+	it('lasts while the driving axis is the user’s: a pan must not undo their zoom', () => {
+		expect(fitSuppressed(true, false, true)).toBe(true);
+	});
+
+	it('ends when the driving axis is no longer theirs', () => {
+		expect(fitSuppressed(true, false, false)).toBe(false);
+		// The fitted axis theirs, the driving one not: nothing to hold against.
+		expect(fitSuppressed(false, true, false)).toBe(false);
+	});
+
+	it('does not start by itself', () => {
+		expect(fitSuppressed(false, false, true)).toBe(false);
+		expect(fitSuppressed(false, false, false)).toBe(false);
+	});
+});
+
+/** A continuous scale, as far as a fit touches one. */
+function scale(over: Record<string, unknown> = {}) {
+	return {
+		scaleType: 'linear',
+		domain: { target: [0, 100] },
+		userDriven: false,
+		setFit: vi.fn(),
+		clearFit: vi.fn(),
+		...over
+	};
+}
+
+function fit(over: Partial<FitDomainHost> = {}) {
+	const x = scale();
+	const y = scale();
+	const host: FitDomainHost = {
+		markId: 'mark-1',
+		table: 'events',
+		queryEngine: { query: vi.fn(async () => ({ get: () => undefined })) } as never,
+		fit: () => ({ axis: 'y', mode: 'settle' }) as never,
+		scaleOf: (axis) => (axis === 'x' ? x : y) as never,
+		visible: () => true,
+		shownElsewhere: () => false,
+		dataVersion: () => 1,
+		domainsSet: () => true,
+		catchUp: () => false,
+		readsCopy: () => false,
+		copyReady: () => true,
+		fromResult: () => [2, 8],
+		buildQuery: () => null,
+		place: () => true,
+		zeroBaseline: undefined,
+		...over
+	};
+	return { controller: new FitDomain(host), host, x, y };
+}
+
+describe('a fit asked for', () => {
+	it('lands on the fitted axis from the result the mark holds, without a query', async () => {
+		const { controller, host, y } = fit();
+		await controller.request('y', [0, 100]);
+		expect(y.setFit).toHaveBeenCalledWith([2, 8], 'mark-1', { instant: false, axis: 'y' });
+		expect(host.queryEngine.query).not.toHaveBeenCalled();
+	});
+
+	it('is not asked again for about the same driving window, unless forced', async () => {
+		const { controller, y } = fit();
+		await controller.request('y', [0, 100]);
+		await controller.request('y', [1, 101]);
+		expect(y.setFit).toHaveBeenCalledTimes(1);
+		await controller.request('y', [1, 101], true);
+		expect(y.setFit).toHaveBeenCalledTimes(2);
+	});
+
+	it('is asked again once the window has moved', async () => {
+		const { controller, y } = fit();
+		await controller.request('y', [0, 100]);
+		await controller.request('y', [50, 150]);
+		expect(y.setFit).toHaveBeenCalledTimes(2);
+	});
+
+	it('includes zero on an axis with a zero baseline', async () => {
+		const { controller, y } = fit({ zeroBaseline: { y: true } });
+		await controller.request('y', [0, 100]);
+		expect(y.setFit.mock.calls[0][0]).toEqual([0, 8]);
+	});
+
+	it('moves nothing for a result with nothing to fit', async () => {
+		const { controller, host, y } = fit({ fromResult: () => null });
+		await controller.request('y', [0, 100]);
+		expect(y.setFit).not.toHaveBeenCalled();
+		expect(host.queryEngine.query).not.toHaveBeenCalled();
+	});
+
+	it('asks nothing of an axis the chart pins at both ends', async () => {
+		const fromResult = vi.fn(() => [2, 8] as [number, number]);
+		const pinned = scale({ fullyPinned: true });
+		const { controller } = fit({ fromResult, scaleOf: () => pinned as never });
+		await controller.request('y', [0, 100]);
+		expect(fromResult).not.toHaveBeenCalled();
+		expect(pinned.setFit).not.toHaveBeenCalled();
+	});
+
+	it('snaps only a return-to-view fit on an axis no other chart in view draws', async () => {
+		const alone = fit();
+		await alone.controller.request('y', [0, 100], true, true);
+		expect(alone.y.setFit.mock.calls[0][2]).toEqual({ instant: true, axis: 'y' });
+
+		const shared = fit({ shownElsewhere: () => true });
+		await shared.controller.request('y', [0, 100], true, true);
+		expect(shared.y.setFit.mock.calls[0][2]).toEqual({ instant: false, axis: 'y' });
+	});
+});
+
+describe('a fit by query', () => {
+	const row = { get: () => ({ min_y: 3, max_y: 9 }) };
+
+	it('is sent when the result cannot answer, routed by the mark’s table', async () => {
+		const query = vi.fn(async () => row);
+		const { controller, host } = fit({
+			fromResult: () => undefined,
+			buildQuery: () => ({ toString: () => 'SELECT 1' }) as never,
+			queryEngine: { query } as never
+		});
+		await controller.request('y', [0, 100]);
+		expect(query).toHaveBeenCalledWith('SELECT 1', {
+			callerId: 'mark-1:fitDomain',
+			cache: false,
+			connectionLocal: false,
+			source: host.table
+		});
+	});
+
+	it('lands the extent of its row', async () => {
+		const { controller, y } = fit({
+			fromResult: () => undefined,
+			buildQuery: () => ({ toString: () => 'SELECT 1' }) as never,
+			queryEngine: { query: vi.fn(async () => row) } as never
+		});
+		await controller.request('y', [0, 100]);
+		expect(y.setFit).toHaveBeenCalledWith([3, 9], 'mark-1', { instant: false, axis: 'y' });
+	});
+
+	it('does not land once a later fit was asked for', async () => {
+		let release!: (value: unknown) => void;
+		const query = vi.fn(() => new Promise((resolve) => (release = resolve)));
+		const { controller, y } = fit({
+			fromResult: () => undefined,
+			buildQuery: () => ({ toString: () => 'SELECT 1' }) as never,
+			queryEngine: { query } as never
+		});
+		const first = controller.request('y', [0, 100]);
+		controller.supersede([0, 50]);
+		release(row);
+		await first;
+		expect(y.setFit).not.toHaveBeenCalled();
+	});
+
+	it('does not land after its owner has gone', async () => {
+		let release!: (value: unknown) => void;
+		const query = vi.fn(() => new Promise((resolve) => (release = resolve)));
+		const { controller, y } = fit({
+			fromResult: () => undefined,
+			buildQuery: () => ({ toString: () => 'SELECT 1' }) as never,
+			queryEngine: { query } as never
+		});
+		const pending = controller.request('y', [0, 100]);
+		controller.destroy();
+		release(row);
+		await pending;
+		expect(y.setFit).not.toHaveBeenCalled();
+	});
+
+	it('is swallowed when it fails: a table recreated, a mark torn down', async () => {
+		const { controller, y } = fit({
+			fromResult: () => undefined,
+			buildQuery: () => ({ toString: () => 'SELECT 1' }) as never,
+			queryEngine: { query: vi.fn(async () => Promise.reject(new Error('gone'))) } as never
+		});
+		await expect(controller.request('y', [0, 100])).resolves.toBeUndefined();
+		expect(y.setFit).not.toHaveBeenCalled();
+	});
+});
+
+describe('a fit applied', () => {
+	it('is refused when it is no longer this mark’s: the fit turned off or moved axis', () => {
+		const off = fit({ fit: () => null });
+		off.controller.apply('y', [2, 8], null, false);
+		expect(off.y.setFit).not.toHaveBeenCalled();
+
+		const moved = fit({ fit: () => ({ axis: 'x', mode: 'settle' }) as never });
+		moved.controller.apply('y', [2, 8], null, false);
+		expect(moved.y.setFit).not.toHaveBeenCalled();
+	});
+
+	it('is refused where the chart does not place the mark’s extent', () => {
+		const { controller, y } = fit({ place: () => false });
+		controller.apply('y', [2, 8], null, false);
+		expect(y.setFit).not.toHaveBeenCalled();
+	});
+
+	it('is remembered as the window fitted, for the driving-axis fit to dedupe against', async () => {
+		const { controller, y } = fit();
+		controller.apply('y', [2, 8], [0, 100], false);
+		await controller.request('y', [0, 100]);
+		expect(y.setFit).toHaveBeenCalledTimes(1);
+	});
+});
+
+describe('a fit after its copy is written', () => {
+	it('refits only a mark whose fit reads the copy', () => {
+		const reads = fit({ readsCopy: () => true });
+		reads.controller.onCopyWritten();
+		expect(reads.y.setFit).toHaveBeenCalledTimes(1);
+
+		const direct = fit();
+		direct.controller.onCopyWritten();
+		expect(direct.y.setFit).not.toHaveBeenCalled();
+	});
+
+	it('is skipped for a version fitted as it landed', () => {
+		const { controller, y } = fit({ readsCopy: () => true });
+		controller.fittedAt(1);
+		controller.onCopyWritten();
+		expect(y.setFit).not.toHaveBeenCalled();
+	});
+});
+
+describe('a return to view', () => {
+	it('fits at once, and snaps', () => {
+		const { controller, y } = fit();
+		controller.refitOnReturn();
+		expect(y.setFit).toHaveBeenCalledWith([2, 8], 'mark-1', { instant: true, axis: 'y' });
+	});
+
+	it('waits for the copy when the fit reads it and it is not written', () => {
+		const { controller, y } = fit({ readsCopy: () => true, copyReady: () => false });
+		controller.refitOnReturn();
+		expect(y.setFit).not.toHaveBeenCalled();
+	});
+
+	it('fits nothing before the mark has data', () => {
+		const { controller, y } = fit({ dataVersion: () => 0 });
+		controller.refitOnReturn();
+		expect(y.setFit).not.toHaveBeenCalled();
+	});
+});
