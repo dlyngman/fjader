@@ -1,0 +1,130 @@
+import { describe, expect, it, vi } from 'vitest';
+import type { DataAccessor } from '$lib/data/DataAccessor';
+import type { QueryParts } from './query-builder';
+import { ResultGrid, type Alignment } from './result-grid';
+
+/** Rows as a mark's result holds them. */
+const rows = (columns: Record<string, number[]>): DataAccessor =>
+	({
+		length: Object.values(columns)[0]?.length ?? 0,
+		columnNames: Object.keys(columns),
+		getColumn: vi.fn((name: string) => columns[name] ?? null)
+	}) as unknown as DataAccessor;
+
+const parts = (channels: string[], over: Partial<QueryParts> = {}): QueryParts =>
+	({
+		selectDef: Object.fromEntries(channels.map((c) => [c, c])),
+		groupKeys: null,
+		bins: null,
+		...over
+	}) as unknown as QueryParts;
+
+/** Three bins of two series: rows (b·2 + s). */
+const HISTOGRAM = {
+	x1: [0, 0, 10, 10, 20, 20],
+	x2: [10, 10, 20, 20, 30, 30],
+	y: [1, 2, 3, 4, 5, 6],
+	fill: [0, 1, 0, 1, 0, 1]
+};
+const aligned: Alignment = () => ['x1', 'fill'];
+
+describe('the alignment of a result', () => {
+	it('is asked with the parts and the window the result was computed from', () => {
+		const alignment = vi.fn(aligned);
+		const window = { lo: 0, hi: 30 } as never;
+		const from = parts(['x1', 'x2', 'y', 'fill'], { groupKeys: ['x1', 'fill'] as never });
+		const grid = new ResultGrid(rows(HISTOGRAM), from, window, 'x', alignment);
+		expect(grid.aligned).toEqual(['x1', 'fill']);
+		expect(alignment).toHaveBeenCalledWith(['x1', 'x2', 'y', 'fill'], {
+			groupKeys: ['x1', 'fill'],
+			bins: null,
+			binWindow: window
+		});
+	});
+
+	it('is worked out once, however often it is read', () => {
+		const alignment = vi.fn(aligned);
+		const grid = new ResultGrid(rows(HISTOGRAM), parts(['x1', 'fill']), null, 'x', alignment);
+		void grid.aligned;
+		void grid.aligned;
+		expect(alignment).toHaveBeenCalledTimes(1);
+	});
+
+	it('is kept when it is null: rows that are not aligned are not asked about again', () => {
+		const alignment = vi.fn(() => null);
+		const grid = new ResultGrid(rows(HISTOGRAM), parts(['x1']), null, 'x', alignment);
+		expect(grid.aligned).toBeNull();
+		expect(grid.aligned).toBeNull();
+		expect(alignment).toHaveBeenCalledTimes(1);
+	});
+
+	it('is none without the result’s parts, and nothing is asked', () => {
+		const alignment = vi.fn(aligned);
+		const grid = new ResultGrid(rows(HISTOGRAM), null, null, 'x', alignment);
+		expect(grid.aligned).toBeNull();
+		expect(grid.channels).toEqual([]);
+		expect(alignment).not.toHaveBeenCalled();
+	});
+
+	it('is not worked out for a result nobody reads at stride', () => {
+		const alignment = vi.fn(aligned);
+		const data = rows(HISTOGRAM);
+		new ResultGrid(data, parts(['x1']), null, 'x', alignment);
+		expect(alignment).not.toHaveBeenCalled();
+		expect(data.getColumn).not.toHaveBeenCalled();
+	});
+});
+
+describe('the bins of a result', () => {
+	it('are the binned axis’s edges with their layout', () => {
+		const grid = new ResultGrid(rows(HISTOGRAM), parts(['x1']), null, 'x', aligned);
+		expect(grid.bins).toEqual({
+			lower: HISTOGRAM.x1,
+			upper: HISTOGRAM.x2,
+			layout: { series: 2, bins: 3, facets: 1 }
+		});
+	});
+
+	it('are read once', () => {
+		const data = rows(HISTOGRAM);
+		const grid = new ResultGrid(data, parts(['x1']), null, 'x', aligned);
+		expect(grid.bins).toBe(grid.bins);
+		expect(data.getColumn).toHaveBeenCalledTimes(2);
+	});
+
+	it('are of the y axis for a mark binned there', () => {
+		const data = rows({ y1: [0, 5], y2: [5, 10], x: [3, 4] });
+		const grid = new ResultGrid(data, parts(['y1']), null, 'y', aligned);
+		expect(grid.bins?.layout).toEqual({ series: 1, bins: 2, facets: 1 });
+	});
+
+	it('are none for a mark not binned on one axis', () => {
+		const data = rows(HISTOGRAM);
+		expect(new ResultGrid(data, parts(['x1']), null, null, aligned).bins).toBeNull();
+		expect(data.getColumn).not.toHaveBeenCalled();
+	});
+
+	it('are none when an edge is not in the result', () => {
+		const grid = new ResultGrid(
+			rows({ x1: [0, 10], y: [1, 2] }),
+			parts(['x1']),
+			null,
+			'x',
+			aligned
+		);
+		expect(grid.bins).toBeNull();
+	});
+
+	it('are none when the rows are not the dense layout', () => {
+		// The second bin has one row where the first has two.
+		const ragged = { x1: [0, 0, 10, 20, 20], x2: [10, 10, 20, 30, 30] };
+		const grid = new ResultGrid(rows(ragged), parts(['x1']), null, 'x', aligned);
+		expect(grid.bins).toBeNull();
+		expect(grid.bins).toBeNull();
+	});
+
+	it('do not need the result’s parts', () => {
+		const grid = new ResultGrid(rows(HISTOGRAM), null, null, 'x', aligned);
+		expect(grid.bins?.layout).toEqual({ series: 2, bins: 3, facets: 1 });
+	});
+});
