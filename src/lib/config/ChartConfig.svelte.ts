@@ -130,6 +130,37 @@ export interface ChartProblem {
 
 const NO_PROBLEMS: readonly ChartProblem[] = Object.freeze([]);
 
+/**
+ * How a chart is doing, for its host to draw its own loading and error
+ * chrome with: the library draws no loading indicator of its own.
+ */
+export interface ChartStatus {
+	/**
+	 * True until the chart has entered: its marks have their first data (or
+	 * cannot have any), and a faceted chart knows its categories. The INITIAL
+	 * load only: a brush, a pan, a rebin or a reload never sets it again.
+	 *
+	 * It is the chart's entrance gate, so it turns false a second after the
+	 * chart's first mark has landed even when a slower one is still on its
+	 * way, and a mark with `holdsEntrance={false}` is not waited for.
+	 */
+	readonly loading: boolean;
+	/** What is wrong with the chart now, its own problems first; empty when nothing is. */
+	readonly problems: readonly ChartProblem[];
+}
+
+/** What a chart's container knows of it that its marks do not: its facet. */
+export interface ChartFacts {
+	/**
+	 * Whether the chart is loading, where the container knows better than the
+	 * entrance gate (a faceted chart before its categories are known, or one
+	 * that is refused); null: the gate says.
+	 */
+	readonly loading: () => boolean | null;
+	/** The chart's own problems (its facet's refusal or warning); the same array while none. */
+	readonly problems: () => readonly ChartProblem[];
+}
+
 // ---- ChartConfig ----
 
 export class ChartConfig {
@@ -149,6 +180,70 @@ export class ChartConfig {
 
 	get problems(): readonly ChartProblem[] {
 		return this.#problems;
+	}
+
+	/** Whether the entrance gate has opened: set by the gate itself, once. */
+	#entered = $state(false);
+
+	constructor() {
+		// For the chart's life: the gate drops its listeners with the chart.
+		this.entrance.onOpen(() => {
+			this.#entered = true;
+		});
+	}
+
+	/** The container's side of the status (`describe`). */
+	#facts = $state.raw<ChartFacts | null>(null);
+
+	/** The container says what it knows of the chart, as getters it keeps true. */
+	describe(facts: ChartFacts): void {
+		this.#facts = facts;
+	}
+
+	#loading: boolean = $derived.by(() => this.#facts?.loading() ?? !this.#entered);
+
+	#allProblems: readonly ChartProblem[] = $derived.by(() => {
+		const own = this.#facts?.problems() ?? NO_PROBLEMS;
+		const marks = this.#problems;
+		return own.length === 0 ? marks : [...own, ...marks];
+	});
+
+	/**
+	 * The chart's status: one object for the chart's life, its fields read
+	 * when asked, so whatever reads them follows them. Nothing is computed
+	 * for a chart nobody asks.
+	 */
+	readonly status: ChartStatus = Object.defineProperties({} as ChartStatus, {
+		// Arrow functions, so `this.#x` is this class's own access to its
+		// state: through any other name for the object it would not be read
+		// as state at all.
+		loading: { get: () => this.#loading, enumerable: true },
+		problems: { get: () => this.#allProblems, enumerable: true }
+	});
+
+	/**
+	 * Tell a host of the chart's status when it changes: `listener` is asked
+	 * for the host's callback each time (a getter, so a callback replaced is
+	 * the one called), and nothing is read or called while it gives none.
+	 *
+	 * The callback is handed a plain copy, after the change, never during the
+	 * chart's mount: a chart starts `{ loading: true, problems: [] }`, and its
+	 * first call is the first change from that.
+	 *
+	 * An effect, created here: call during a component's initialisation. It
+	 * is what `$effect` is for, state leaving Svelte for its host.
+	 */
+	watchStatus(listener: () => ((status: ChartStatus) => void) | undefined | null): void {
+		let told: ChartStatus = { loading: true, problems: NO_PROBLEMS };
+		$effect(() => {
+			const tell = listener();
+			if (!tell) return;
+			const loading = this.#loading;
+			const problems = this.#allProblems;
+			if (loading === told.loading && problems === told.problems) return;
+			told = { loading, problems };
+			untrack(() => tell(told));
+		});
 	}
 
 	/**

@@ -708,8 +708,4 @@
 			/>
 		{/if}
 	{/if}
-{:else}
-	<text x={chartContext.margin.left} y={chartContext.margin.top} fill="currentColor" font-size="12">
-		Initializing mark...
-	</text>
 {/if}

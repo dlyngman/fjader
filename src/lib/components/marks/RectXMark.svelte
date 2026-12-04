@@ -445,9 +445,3 @@
 		gpuCoordinator?.releaseRetained(markId);
 	});
 </script>
-
-{#if !rects?.error && !canDraw}
-	<text x={chartContext.margin.left} y={chartContext.margin.top} fill="currentColor" font-size="12"
-		>Initializing rects...</text
-	>
-{/if}
