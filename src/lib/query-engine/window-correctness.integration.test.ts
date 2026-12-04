@@ -9,7 +9,7 @@
 
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import duckdb from 'duckdb';
-import { column, avg, frameRows, preceding, following } from '@uwdata/mosaic-sql';
+import { column, avg, sum, sql, frameRows, preceding, following } from '@uwdata/mosaic-sql';
 import { TransformCompiler } from '$lib/transforms/TransformCompiler';
 import {
 	buildQueryParts,
@@ -298,6 +298,58 @@ describe('window CTE correctness (skewed group sizes)', () => {
 		);
 		expect(Number(wrapped[0].n)).toBe(EXPECTED.length);
 		expect(Number(wrapped[0].lo)).toBeLessThan(Number(wrapped[0].hi));
+	});
+
+	it('a window ordered by a column the mark bins runs, and rolls over the bins', async () => {
+		// A rolling sum over time on a line whose x is binned time: the window
+		// names the column, the grouped rows hold only the bins. It reached the
+		// database as `ORDER BY "date"` over a subquery with no such column
+		// (Binder Error); it orders by the bins' channel.
+		const selectDef = {
+			x1: sql`"date"`,
+			x2: sql`"date" + 1`,
+			stroke: column('series'),
+			y: sum('value')
+				.partitionby('series')
+				.orderby('date')
+				.frame(frameRows([preceding(1), following(0)]))
+		};
+		const passthrough = new Map([['stroke', 'series']]);
+		const parts = buildQueryParts(
+			selectDef,
+			{ seriesChannel: 'stroke', dimensionChannel: 'x1' },
+			false,
+			passthrough
+		);
+		const base = {
+			table: 'skewed',
+			schema: null,
+			transformCompiler: new TransformCompiler([]),
+			filter: [],
+			binWindow: null,
+			cast: false
+		};
+		// Without the bins' channel: refused before it reaches the database.
+		expect(() => assembleMarkSQL({ ...base, parts })).toThrow(/orders or partitions by "date"/);
+
+		const query = assembleMarkSQL({
+			...base,
+			parts: { ...parts, binColumns: new Map([['date', 'x1']]) }
+		})!;
+		const rows = await db.all(query);
+		// One row a day a series, in day order within a series.
+		expect(rows).toHaveLength(EXPECTED.length);
+
+		// Each row is its day's sum plus the day before's, within its series.
+		const sums = await db.all(
+			`SELECT "date" AS d, series AS s, sum(value) AS v FROM skewed GROUP BY ALL ORDER BY s, d`
+		);
+		for (let i = 0; i < rows.length; i++) {
+			const sameSeries = i > 0 && sums[i - 1].s === sums[i].s;
+			const expected = Number(sums[i].v) + (sameSeries ? Number(sums[i - 1].v) : 0);
+			expect(rows[i].stroke).toBe(sums[i].s);
+			expect(Number(rows[i].y)).toBeCloseTo(expected, 3);
+		}
 	});
 
 	it('AVG-of-means differs from pooled mean for skewed series A', async () => {

@@ -1771,8 +1771,20 @@ export class QueryEngine {
 			return;
 		}
 		reg.stale = false;
-		const preagg = this.#preagg.sqlFor(markId, reg);
-		const sqlStr = preagg?.sql || this.#baseSQL(markId, reg);
+		// A query that cannot be assembled (a window naming a column the mark
+		// does not select) is the MARK's error, as one the database refuses is:
+		// it goes to the mark's handle, which its chart shows. Thrown from here
+		// it would end the batch this mark is re-queried in, and the marks after
+		// it in the batch would not be asked.
+		let preagg: ReturnType<Preagg['sqlFor']>;
+		let sqlStr: string | null | undefined;
+		try {
+			preagg = this.#preagg.sqlFor(markId, reg);
+			sqlStr = preagg?.sql || this.#baseSQL(markId, reg);
+		} catch (e) {
+			handle._setError(e as Error);
+			return;
+		}
 		if (!sqlStr) return;
 		// Only once a first query actually goes out.
 		reg.needsFirst = false;
@@ -1876,6 +1888,8 @@ export class QueryEngine {
 		if (!reg) return undefined;
 		const { handle } = reg;
 		const held = opts.current ? null : handle.resultParts;
+		// May throw where the mark's query cannot be assembled: the mark's own
+		// read said so already (its handle's error).
 		return this.#baseSQL(
 			markId,
 			reg,
