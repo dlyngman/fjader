@@ -85,6 +85,13 @@ import type { TableColumn } from '$lib/gpu/TableColumns.svelte';
 import { ResidentColumns, type HeldColumns } from './resident-columns.svelte';
 import { residentSpecs, type ResidentChannel } from './resident-channels';
 import { SelectionMask } from './selection-mask.svelte';
+import {
+	categoricalChannels,
+	channelRoles,
+	FACET_CHANNEL,
+	isCategoricalType,
+	type ChannelRoles
+} from './channel-roles';
 import { drawsColumns, registrationFor, type DrawnSourceState } from './drawn-source';
 import { tableLookupSql, tooltipLookup } from './tooltip-source';
 
@@ -308,6 +315,8 @@ export class MarkLifecycleV2 {
 	readonly #placeColumnExtent: PlaceColumnExtent = (column, state) =>
 		this.#chartContext.placeColumnExtent(this.#markId, column, state);
 	#filterGroup: FilterGroup;
+	/** Which channels are the mark's colour, size and series (channel-roles.ts). Fixed per lifecycle. */
+	readonly #roles: ChannelRoles;
 	#scaleMap: Record<string, ScaleStateInstance | null> = {};
 	#colorScaleState = $state<ColorScaleState | null>(null);
 	#seriesScaleState = $state<ColorScaleState | null>(null);
@@ -427,7 +436,7 @@ export class MarkLifecycleV2 {
 			{ channel: 'x', kind: 'number', source: select.x, scaleType: this.actualXScaleType },
 			{ channel: 'y', kind: 'number', source: select.y, scaleType: this.actualYScaleType }
 		];
-		const colorChannel = this.#config.colorChannel || 'fill';
+		const colorChannel = this.#roles.color;
 		if (select[colorChannel] != null) {
 			channels.push(
 				this.#colorScaleState?.isOrdinal
@@ -435,7 +444,7 @@ export class MarkLifecycleV2 {
 					: { channel: colorChannel, kind: 'number', source: select[colorChannel] }
 			);
 		}
-		const sizeChannel = this.#config.sizeChannel || 'r';
+		const sizeChannel = this.#roles.size;
 		if (select[sizeChannel] != null) {
 			channels.push({ channel: sizeChannel, kind: 'number', source: select[sizeChannel] });
 		}
@@ -471,8 +480,8 @@ export class MarkLifecycleV2 {
 			columns: {
 				x: columns.x,
 				y: columns.y,
-				fill: columns[this.#config.colorChannel || 'fill'],
-				r: columns[this.#config.sizeChannel || 'r'],
+				fill: columns[this.#roles.color],
+				r: columns[this.#roles.size],
 				facet: columns.__facet
 			}
 		};
@@ -745,7 +754,7 @@ export class MarkLifecycleV2 {
 		return {
 			axis,
 			fieldInfo: this.#fieldStats as Record<string, { min?: number; max?: number; type?: string }>,
-			scaleType: axis === 'x' ? this.actualXScaleType : this.actualYScaleType,
+			scaleType: this.#scaleTypeOf(axis),
 			currentDomain: this.#lastBinDomain[axis] ?? null,
 			multiplier: this.#chartContext.binStepMultiplier || 1.0,
 			maxBins: this.#maxBins(),
@@ -928,16 +937,9 @@ export class MarkLifecycleV2 {
 	 */
 	#categoricalChannels(select: Record<string, unknown>): [channel: string, source: unknown][] {
 		const out: [string, unknown][] = [];
-		const categorical = (type: string) => type === 'band' || type === 'point';
-		if (categorical(this.actualXScaleType)) out.push(['x', select.x]);
-		if (categorical(this.actualYScaleType)) out.push(['y', select.y]);
-		const colorChannel = this.#config.colorChannel || 'fill';
-		if (this.#colorScaleState?.isOrdinal) out.push([colorChannel, select[colorChannel]]);
-		const seriesChannel = this.#config._orderConfig?.seriesChannel ?? null;
-		if (seriesChannel && seriesChannel !== colorChannel) {
-			out.push([seriesChannel, select[seriesChannel]]);
+		for (const channel of this.#categoricalChannelNames()) {
+			out.push([channel, channel === FACET_CHANNEL ? this.#chartContext.fx : select[channel]]);
 		}
-		if (this.#chartContext.fx) out.push(['__facet', this.#chartContext.fx]);
 		// Only row-level values: an aggregate has no NULL category to drop.
 		return out.filter(
 			([, source]) =>
@@ -945,6 +947,20 @@ export class MarkLifecycleV2 {
 				typeof source !== 'number' &&
 				!(isNode(source) && isAggregateExpression(source as ExprNode))
 		);
+	}
+
+	/**
+	 * The channels that carry categories now (categoricalChannels): by the
+	 * chart's resolved scale types, its colour scale and its facet. Reactive
+	 * reads, from whoever calls it.
+	 */
+	#categoricalChannelNames(): string[] {
+		return categoricalChannels(this.#roles, {
+			xScaleType: this.actualXScaleType,
+			yScaleType: this.actualYScaleType,
+			ordinalColor: !!this.#colorScaleState?.isOrdinal,
+			faceted: !!this.#chartContext.fx
+		});
 	}
 
 	/**
@@ -1103,6 +1119,7 @@ export class MarkLifecycleV2 {
 	) {
 		this.#residentAllowed = options?.residentRows ?? null;
 		this.#config = config;
+		this.#roles = channelRoles(config);
 		this.#reactiveConfig = reactiveConfig;
 		this.#queryEngine = queryEngine;
 		this.#chartContext = chartContext;
@@ -1238,9 +1255,7 @@ export class MarkLifecycleV2 {
 				return color?.isOrdinal ? color.identityKey : null;
 			},
 			bandScaleKey: (axis) => {
-				const band = (
-					axis === 'x' ? this.#chartContext.xScaleState : this.#chartContext.yScaleState
-				) as BandScaleState | null;
+				const band = this.#scaleOf(axis) as BandScaleState | null;
 				return band?.identityKey ?? null;
 			}
 		});
@@ -1490,11 +1505,9 @@ export class MarkLifecycleV2 {
 			// Series too, since it takes a dim like colour: #ensureIdentityColumns
 			// hands the series scale its identity, and a scale that is not there
 			// yet would be handed nothing.
-			const colorKey = this.#config.colorChannel || 'fill';
-			const seriesKey = this.#config._orderConfig?.seriesChannel ?? null;
 			const scalesReady =
-				(!this.#config.select?.[colorKey] || !!this.#colorScaleState) &&
-				(!seriesKey || seriesKey === colorKey || !!this.#seriesScaleState);
+				(!this.#config.select?.[this.#roles.color] || !!this.#colorScaleState) &&
+				(!this.#roles.ownSeries || !!this.#seriesScaleState);
 
 			untrack(() => {
 				// A run already in flight against these same scales would produce
@@ -1862,15 +1875,13 @@ export class MarkLifecycleV2 {
 			const fittedAxis = fitDomain.axis;
 
 			const drivingAxis = fittedAxis === 'y' ? 'x' : 'y';
-			const drivingSS =
-				drivingAxis === 'x' ? this.#chartContext.xScaleState : this.#chartContext.yScaleState;
+			const drivingSS = this.#scaleOf(drivingAxis);
 			if (!drivingSS || drivingSS.scaleType === 'band') return;
 
 			const target = drivingSS.domain?.target;
 			if (!target) return;
 
-			const fittedSS =
-				fittedAxis === 'x' ? this.#chartContext.xScaleState : this.#chartContext.yScaleState;
+			const fittedSS = this.#scaleOf(fittedAxis);
 			const fittedUserDriven = (fittedSS as ContinuousScaleState | null)?.userDriven ?? false;
 			const drivingUserDriven = (drivingSS as ContinuousScaleState).userDriven;
 
@@ -1984,7 +1995,7 @@ export class MarkLifecycleV2 {
 		}
 
 		try {
-			const seriesKey = this.#config._orderConfig?.seriesChannel ?? null;
+			const seriesKey = this.#roles.series;
 			if (this.#transformCompiler.hasCategoryReducingTransforms() || this.#rankingSort) {
 				this.#bandDomainFromData = true;
 			}
@@ -2003,9 +2014,9 @@ export class MarkLifecycleV2 {
 					this.#bandScaleForDomain('y'),
 					this.#chartContext.facetBandScale,
 					this.#chartContext.fx,
-					this.#config.colorChannel || 'fill',
+					this.#roles.color,
 					this.#colorScaleState,
-					this.#config.sizeChannel || 'r',
+					this.#roles.size,
 					this.#sizeScaleState,
 					this.#seriesScaleState,
 					seriesKey,
@@ -2103,7 +2114,7 @@ export class MarkLifecycleV2 {
 	 * id column.
 	 */
 	#inlineIdentityColumns(select: Record<string, unknown>): void {
-		// Band/point x and y: always the view's identity id column, never a CASE.
+		// Always the view's identity id column, never a CASE.
 		//
 		// The CASE this replaced was built from the scale's DOMAIN, so the query
 		// text depended on display order and a reorder invalidated preagg cubes
@@ -2114,70 +2125,41 @@ export class MarkLifecycleV2 {
 		// the dim, are independent of which categories survive, and topN filters
 		// them as integers.
 		//
-		// An axis with no identity is one #identityKey refused: bin(), or an
-		// aggregate. #ensureIdentityColumns reports it; there is no fallback to
-		// fall into, which is the point.
-		for (const axis of ['x', 'y'] as const) {
-			const scaleType = axis === 'x' ? this.actualXScaleType : this.actualYScaleType;
-			if (scaleType !== 'band' && scaleType !== 'point') continue;
-
-			// The same derivation #ensureIdentityColumns registered under, so a
-			// dimmed expression axis selects its id column like a dimmed column.
-			const key = this.#identityKey(axis)?.key;
-			if (key == null || !this.#identityFields.has(key)) continue;
+		// By channel:
+		// - A band or point axis. One with no identity is one identityKeyFor
+		//   refused: bin(), or an aggregate. #ensureIdentityColumns reports it;
+		//   there is no fallback to fall into, which is the point.
+		// - Ordinal colour. The fragment shader resolves the id to this scale's
+		//   palette rank through the shared slot table, so display order never
+		//   reaches the query text. No CASE fallback here either, and nothing
+		//   lost by that: a field this cannot dim is an aggregate, a window or a
+		//   bin, and none of those produced a working ordinal colour scale (no
+		//   domain, no palette upload, and paletteSize 0 against a
+		//   `% paletteSize` in the shader).
+		// - A series of its own (`z`). The renderer only compares neighbouring
+		//   rows for equality, and ids compare exactly as values did.
+		// - The facet. The renderers compile a faceted pipeline whenever
+		//   chartContext.fx is set and discard instances whose __facet differs
+		//   from the cell's value, so the column has to be in the select or the
+		//   facet vertex buffer is never written. It carries the dim ID, not the
+		//   cell index: GPUCoordinator resolves the frame uniform through
+		//   idAtSlot, so both sides are ids, and a facet reorder changes which
+		//   id sits in which cell and rewrites nothing.
+		for (const channel of this.#categoricalChannelNames()) {
+			// The field as the mark was given it: the same derivation
+			// #ensureIdentityColumns registered under, so a dimmed expression
+			// selects its id column like a dimmed column.
+			const source =
+				channel === FACET_CHANNEL ? this.#chartContext.fx : this.#config.select[channel];
+			const key = identityKeyFor(source)?.key;
+			if (!key || !this.#identityFields.has(key)) continue;
 
 			// CAST to REAL explicitly. processDataForGPU's zero-copy path keys on
 			// Float32Array, and castNumeric cannot help: it casts a column ref only
 			// when the schema says the column is numeric, and the schema comes from
 			// DESCRIBE of the BASE table, which has no __dplot_*_idx columns. An INT
 			// column would arrive as an Int32Array and miss the fast path.
-			select[axis] = castReal(sqlColumn(this.#queryEngine.identityColumn(key)));
-		}
-
-		// Ordinal colour. The id column, like every other categorical channel —
-		// the fragment shader resolves it to this scale's palette rank through
-		// the shared slot table, so display order never reaches the query text.
-		//
-		// No CASE fallback, and nothing lost by that. A field this cannot dim is
-		// an aggregate, a window or a bin, and none of those produced a working
-		// ordinal colour scale anyway: the domain fetch skips aggregates
-		// entirely, so there was no domain, no palette upload, and paletteSize 0
-		// against a `% paletteSize` in the shader. bin() reached the domain query
-		// as "[object Object]". The fallback was unreachable for exactly the
-		// cases it appeared to cover.
-		const colorChannel = this.#config.colorChannel || 'fill';
-		const colorField = this.#colorScaleState?.isOrdinal
-			? identityKeyFor(this.#config.select[colorChannel])?.key
-			: null;
-		if (colorField && this.#identityFields.has(colorField)) {
-			select[colorChannel] = castReal(sqlColumn(this.#queryEngine.identityColumn(colorField)));
-		}
-
-		// Series. A separate `z` channel takes its dim's id column like colour
-		// does; the renderer only compares neighbouring rows for equality, and
-		// ids compare exactly as values did.
-		const seriesChannel = this.#config._orderConfig?.seriesChannel ?? null;
-		const seriesField =
-			seriesChannel && seriesChannel !== colorChannel
-				? identityKeyFor(this.#config.select[seriesChannel])?.key
-				: null;
-		if (seriesChannel && seriesField && this.#identityFields.has(seriesField)) {
-			select[seriesChannel] = castReal(sqlColumn(this.#queryEngine.identityColumn(seriesField)));
-		}
-
-		// Facet. The renderers compile a faceted pipeline whenever chartContext.fx
-		// is set and discard instances whose __facet differs from the cell's
-		// value, so the column has to be in the select or the facet vertex buffer
-		// is never written.
-		//
-		// Carries the dim ID, not the cell index — the same move the positional
-		// channels made. The comparison still works because GPUCoordinator now
-		// resolves the frame uniform through idAtSlot, so both sides are ids.
-		// That is what takes display order out of the query text: a facet reorder
-		// changes which id sits in which cell and rewrites nothing.
-		const facetKey = this.#chartContext.fx ? identityKeyFor(this.#chartContext.fx)?.key : null;
-		if (facetKey && this.#identityFields.has(facetKey)) {
-			select.__facet = castReal(sqlColumn(this.#queryEngine.identityColumn(facetKey)));
+			select[channel] = castReal(sqlColumn(this.#queryEngine.identityColumn(key)));
 		}
 	}
 
@@ -2212,9 +2194,9 @@ export class MarkLifecycleV2 {
 	 * yet. Its channels are rewritten, and its time buckets padded, only with one.
 	 */
 	#timeOrigin(axis: 'x' | 'y'): number | null {
-		const scaleType = axis === 'x' ? this.actualXScaleType : this.actualYScaleType;
+		const scaleType = this.#scaleTypeOf(axis);
 		if (scaleType !== 'time') return null;
-		const scaleState = this.#chartContext[`${axis}ScaleState`] as TimeScaleState | null;
+		const scaleState = this.#scaleOf(axis) as TimeScaleState | null;
 		return scaleState?.originSeconds ?? null;
 	}
 
@@ -2377,8 +2359,7 @@ export class MarkLifecycleV2 {
 				const fitDomain = this.#reactiveConfig.fitDomain;
 				fitted = !!fitDomain && !this.#fitDomainSuppressed && fitDomain.axis === valueAxis;
 				if (fitted) {
-					const binnedState =
-						binnedAxis === 'x' ? this.#chartContext.xScaleState : this.#chartContext.yScaleState;
+					const binnedState = this.#scaleOf(binnedAxis);
 					const target = (binnedState as ContinuousScaleState | null)?.domain?.target;
 					drivingTarget = target ? [target[0], target[1]] : null;
 					fit = this.#fitFromResult(valueAxis, drivingTarget);
@@ -2478,8 +2459,7 @@ export class MarkLifecycleV2 {
 	 * window expressions, which are not a row-level value to group by.
 	 */
 	#identityKey(axis: 'x' | 'y'): { key: string; sql: string } | null {
-		const scaleType = axis === 'x' ? this.actualXScaleType : this.actualYScaleType;
-		if (scaleType !== 'band' && scaleType !== 'point') return null;
+		if (!isCategoricalType(this.#scaleTypeOf(axis))) return null;
 		return identityKeyFor(this.#config.select[axis]);
 	}
 
@@ -2512,8 +2492,7 @@ export class MarkLifecycleV2 {
 	async #ensureIdentityColumns(): Promise<void> {
 		const axes: { axis: 'x' | 'y'; key: string; sql: string }[] = [];
 		for (const axis of ['x', 'y'] as const) {
-			const scaleType = axis === 'x' ? this.actualXScaleType : this.actualYScaleType;
-			if (scaleType !== 'band' && scaleType !== 'point') continue;
+			if (!isCategoricalType(this.#scaleTypeOf(axis))) continue;
 
 			const resolved = this.#identityKey(axis);
 			if (resolved) {
@@ -2537,7 +2516,7 @@ export class MarkLifecycleV2 {
 
 		// Ordinal colour. Continuous colour has no categories and wants no dim,
 		// so this gates on isOrdinal rather than on the channel existing.
-		const colorChannel = this.#config.colorChannel || 'fill';
+		const colorChannel = this.#roles.color;
 		const colorKey = this.#colorScaleState?.isOrdinal
 			? identityKeyFor(this.#config.select[colorChannel])
 			: null;
@@ -2545,11 +2524,8 @@ export class MarkLifecycleV2 {
 		// Series — a line's `z`. When no `z` is given the series channel IS the
 		// colour channel and is covered above; only a separate channel takes a
 		// dim of its own. Always ordinal: grouping is by category.
-		const seriesChannel = this.#config._orderConfig?.seriesChannel ?? null;
-		const seriesKey =
-			seriesChannel && seriesChannel !== colorChannel
-				? identityKeyFor(this.#config.select[seriesChannel])
-				: null;
+		const seriesChannel = this.#roles.ownSeries;
+		const seriesKey = seriesChannel ? identityKeyFor(this.#config.select[seriesChannel]) : null;
 
 		// Facet. `fx` is a column name or a fixed expression, so it goes through
 		// the same derivation as everything else.
@@ -2570,7 +2546,7 @@ export class MarkLifecycleV2 {
 			);
 		}
 
-		if (seriesChannel && seriesChannel !== colorChannel && !seriesKey) {
+		if (seriesChannel && !seriesKey) {
 			console.error(
 				`[${this.#markId}] The series channel cannot be given a stable identity: group by ` +
 					`a column or a fixed expression, not an aggregate, a window or bin(). This mark ` +
@@ -2629,7 +2605,7 @@ export class MarkLifecycleV2 {
 		};
 		for (const { axis, key } of axes) describe(axis, key, true);
 		if (colorKey && this.#identityFields.has(colorKey.key)) {
-			describe(this.#config.colorChannel || 'fill', colorKey.key, false);
+			describe(this.#roles.color, colorKey.key, false);
 		}
 		if (seriesChannel && seriesKey && this.#identityFields.has(seriesKey.key)) {
 			describe(seriesChannel, seriesKey.key, false);
@@ -2659,9 +2635,7 @@ export class MarkLifecycleV2 {
 				);
 			}
 
-			const scale = (
-				axis === 'x' ? this.#chartContext.xScaleState : this.#chartContext.yScaleState
-			) as BandScaleState | null;
+			const scale = this.#scaleOf(axis) as BandScaleState | null;
 			scale?.setIdentity(identity);
 		}
 
@@ -2709,9 +2683,7 @@ export class MarkLifecycleV2 {
 		if (this.#transformCompiler.hasSyntheticOtherBucket()) {
 			const otherIds: Partial<Record<'x' | 'y', number>> = {};
 			for (const { axis, key } of axes) {
-				const scale = (
-					axis === 'x' ? this.#chartContext.xScaleState : this.#chartContext.yScaleState
-				) as BandScaleState | null;
+				const scale = this.#scaleOf(axis) as BandScaleState | null;
 				// Always there by now: `axes` holds only axes whose resolved type is
 				// band or point, and ChartScales resolves the scale instance eagerly
 				// from registerScaleType, in this mark's constructor, so the scale
@@ -2799,13 +2771,10 @@ export class MarkLifecycleV2 {
 	 * of categories it shows.
 	 */
 	#bandScaleForDomain(axis: 'x' | 'y'): BandScaleState | null {
-		const scale = (
-			axis === 'x' ? this.#chartContext.xScaleState : this.#chartContext.yScaleState
-		) as BandScaleState | null;
+		const scale = this.#scaleOf(axis) as BandScaleState | null;
 		// Only a band or point axis has categories to follow; a value axis is
 		// the mark's own.
-		const type = axis === 'x' ? this.actualXScaleType : this.actualYScaleType;
-		if ((type !== 'band' && type !== 'point') || !this.#followsDomain) return scale;
+		if (!isCategoricalType(this.#scaleTypeOf(axis)) || !this.#followsDomain) return scale;
 		scale?.removeMark(this.#markId);
 		return null;
 	}
@@ -3035,6 +3004,16 @@ export class MarkLifecycleV2 {
 		);
 	}
 
+	/** The chart's scale on an axis: read through, never a copy (it may not be resolved yet). */
+	#scaleOf(axis: 'x' | 'y'): ScaleStateInstance | null | undefined {
+		return axis === 'x' ? this.#chartContext.xScaleState : this.#chartContext.yScaleState;
+	}
+
+	/** The chart's resolved scale type on an axis. */
+	#scaleTypeOf(axis: 'x' | 'y'): string {
+		return axis === 'x' ? this.actualXScaleType : this.actualYScaleType;
+	}
+
 	get actualXScaleType(): string {
 		return this.#chartContext.scaleTypes?.x || 'linear';
 	}
@@ -3137,15 +3116,13 @@ export class MarkLifecycleV2 {
 		if (!renderer) return NO_READS;
 		const color = this.#colorScaleState;
 		const bandKey = (axis: 'x' | 'y'): string | null => {
-			const type = axis === 'x' ? this.actualXScaleType : this.actualYScaleType;
-			if (type !== 'band' && type !== 'point') return null;
-			const band = this.#chartContext[`${axis}ScaleState`] as BandScaleState | null;
+			if (!isCategoricalType(this.#scaleTypeOf(axis))) return null;
+			const band = this.#scaleOf(axis) as BandScaleState | null;
 			return band?.identityKey ?? null;
 		};
 		// The series is a field of its own only on a separate channel (`z`);
 		// without one, the series channel is the colour channel, read above.
-		const seriesChannel = this.#config._orderConfig?.seriesChannel ?? null;
-		const ownSeries = !!seriesChannel && seriesChannel !== (this.#config.colorChannel || 'fill');
+		const ownSeries = this.#roles.ownSeries !== null;
 		return readsForResponse(
 			this.#reactiveConfig.selectionResponse,
 			readsFor(activityReads(renderer, this.#config.ruleExtent ?? false), {
@@ -3319,10 +3296,9 @@ export class MarkLifecycleV2 {
 		if (!this.setupComplete) return false;
 
 		const xSS = this.#chartContext.xScaleState;
-		const xReady =
-			this.actualXScaleType === 'band' || this.actualXScaleType === 'point'
-				? (xSS as BandScaleState | null | undefined)?.isReadyForGPU
-				: xSS?.ready;
+		const xReady = isCategoricalType(this.actualXScaleType)
+			? (xSS as BandScaleState | null | undefined)?.isReadyForGPU
+			: xSS?.ready;
 
 		if (this.#config.parallelMode) {
 			if (!xReady) return false;
@@ -3336,10 +3312,9 @@ export class MarkLifecycleV2 {
 		if (!this.#chartContext.scalesReady) return false;
 
 		const ySS = this.#chartContext.yScaleState;
-		const yReady =
-			this.actualYScaleType === 'band' || this.actualYScaleType === 'point'
-				? (ySS as BandScaleState | null | undefined)?.isReadyForGPU
-				: ySS?.ready;
+		const yReady = isCategoricalType(this.actualYScaleType)
+			? (ySS as BandScaleState | null | undefined)?.isReadyForGPU
+			: ySS?.ready;
 
 		return !!(xReady && yReady);
 	});
@@ -3649,8 +3624,7 @@ export class MarkLifecycleV2 {
 	): Promise<void> {
 		// An axis whose ends the chart fixes (xDomain): no fit would move it, so
 		// none is asked for. One end fixed, the other is still fitted.
-		const fittedState =
-			fittedAxis === 'x' ? this.#chartContext.xScaleState : this.#chartContext.yScaleState;
+		const fittedState = this.#scaleOf(fittedAxis);
 		if (fittedState && 'fullyPinned' in fittedState && fittedState.fullyPinned) return;
 
 		if (!force && drivingDomain) {
@@ -3706,8 +3680,7 @@ export class MarkLifecycleV2 {
 	 */
 	#fitInstant(fittedAxis: 'x' | 'y', snap: boolean): boolean {
 		if (!snap) return false;
-		const scaleState =
-			fittedAxis === 'x' ? this.#chartContext.xScaleState : this.#chartContext.yScaleState;
+		const scaleState = this.#scaleOf(fittedAxis);
 		return !!scaleState && !this.#chartContext.shownElsewhere(scaleState);
 	}
 
@@ -3725,8 +3698,7 @@ export class MarkLifecycleV2 {
 		// axis (a query or timeout in flight) is not this mark's any more.
 		if (this.#reactiveConfig.fitDomain?.axis !== fittedAxis) return;
 		const [lo, hi] = withBaseline(extent, !!this.#config.zeroBaseline?.[fittedAxis]);
-		const scaleState =
-			fittedAxis === 'x' ? this.#chartContext.xScaleState : this.#chartContext.yScaleState;
+		const scaleState = this.#scaleOf(fittedAxis);
 		if (
 			scaleState &&
 			scaleState.scaleType !== 'band' &&
@@ -4260,8 +4232,7 @@ export class MarkLifecycleV2 {
 		const fittedAxis = fitDomain.axis;
 
 		const drivingAxis = fittedAxis === 'y' ? 'x' : 'y';
-		const drivingSS =
-			drivingAxis === 'x' ? this.#chartContext.xScaleState : this.#chartContext.yScaleState;
+		const drivingSS = this.#scaleOf(drivingAxis);
 		if (!drivingSS) return;
 
 		if (drivingSS.scaleType === 'band') {
