@@ -316,9 +316,9 @@
 		return {
 			rungs: [dots, smooth],
 			densityHost,
-			adjustResolution(deltaY: number) {
-				if (smooth?.active || deltaY > 0) return smooth?.adjustResolution(deltaY) ?? false;
-				return dots?.adjustResolution(deltaY) ?? false;
+			adjustResolution(wheel: number) {
+				if (smooth?.active || wheel > 0) return smooth?.adjustResolution(wheel) ?? false;
+				return dots?.adjustResolution(wheel) ?? false;
 			}
 		};
 	}

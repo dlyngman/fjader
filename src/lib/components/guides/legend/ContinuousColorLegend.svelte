@@ -3,6 +3,7 @@
 	import { format } from 'd3-format';
 	import { isBetween, column } from '@uwdata/mosaic-sql';
 	import { scaleBrushExtent1D, WHEEL_SENSITIVITY } from '$lib/interactors/brush-utils';
+	import { shiftWheelDelta } from '$lib/interactors/wheel';
 	import { getContext, onDestroy } from 'svelte';
 	import type { SourceHandle } from '$lib/query-engine/FilterGroup.svelte';
 	import type { FilterGroupRegistry } from '$lib/query-engine/FilterGroupRegistry.svelte';
@@ -328,7 +329,7 @@
 		e.preventDefault();
 		e.stopPropagation();
 
-		const scaleFactor = 1 + e.deltaY * WHEEL_SENSITIVITY;
+		const scaleFactor = 1 + shiftWheelDelta(e) * WHEEL_SENSITIVITY;
 		const [newMin, newMax] = scaleBrushExtent1D(brushMin!, brushMax!, scaleFactor);
 
 		const range = max - min;

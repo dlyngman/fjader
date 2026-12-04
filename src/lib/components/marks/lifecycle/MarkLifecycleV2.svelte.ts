@@ -1071,11 +1071,11 @@ export class MarkLifecycleV2 {
 			const surface: MarkLODSurface = {
 				// A binned axis takes the gesture, whichever mark draws it; then the
 				// mark's own rungs; then the chart's bins, as with no mark under it.
-				adjustResolution: (deltaY) => {
-					if (binRung && !binRung.destroyed) return binRung.adjustResolution(deltaY);
+				adjustResolution: (wheel) => {
+					if (binRung && !binRung.destroyed) return binRung.adjustResolution(wheel);
 					const own = ownLOD?.();
-					if (own?.adjustResolution) return own.adjustResolution(deltaY);
-					return chartContext.adjustBinMultiplier?.(deltaY < 0 ? 0.035 : -0.035) ?? false;
+					if (own?.adjustResolution) return own.adjustResolution(wheel);
+					return chartContext.adjustBinMultiplier?.(wheel < 0 ? 0.035 : -0.035) ?? false;
 				},
 				getRungs: () => {
 					const rungs: LODRung[] = [];

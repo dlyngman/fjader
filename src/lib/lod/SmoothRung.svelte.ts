@@ -83,8 +83,8 @@ export class SmoothRung implements LODRung {
 	// Shift+scroll — adjust window size
 	// =========================================================================
 
-	adjustResolution(deltaY: number): boolean {
-		this.#scrollAccum += deltaY;
+	adjustResolution(wheel: number): boolean {
+		this.#scrollAccum += wheel;
 		const threshold = 60; // px of scroll per window step
 		if (Math.abs(this.#scrollAccum) < threshold) return false;
 		const steps = Math.trunc(this.#scrollAccum / threshold);

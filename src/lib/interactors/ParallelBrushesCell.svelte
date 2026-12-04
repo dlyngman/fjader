@@ -11,6 +11,7 @@
 	import BrushOverlay from './BrushOverlay.svelte';
 	import type { ParallelAxis } from './ParallelAxisSource.svelte';
 	import { createPanModeHandlers, brushHandleAt, WHEEL_SENSITIVITY } from './brush-utils';
+	import { shiftWheelDelta } from './wheel';
 	import type { CellPixels, DragScale } from './interval-drag.svelte';
 	import type { LinearScaleState } from '$lib/scales/LinearScaleState.svelte';
 	import type { ChartContext, Point } from '$lib/types';
@@ -224,7 +225,7 @@
 		if (!event.shiftKey) return;
 		event.preventDefault();
 		event.stopPropagation();
-		axes.get(col)?.drag.zoom(1 + event.deltaY * WHEEL_SENSITIVITY);
+		axes.get(col)?.drag.zoom(1 + shiftWheelDelta(event) * WHEEL_SENSITIVITY);
 	}
 
 	// Brush screen extents, one per active brush, at its axis's x-position —

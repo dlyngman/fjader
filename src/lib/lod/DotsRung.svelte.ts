@@ -112,8 +112,9 @@ export class DotsRung implements LODRung {
 	// Shift+scroll — adjust threshold
 	// =========================================================================
 
-	adjustResolution(deltaY: number): boolean {
-		const step = deltaY < 0 ? -1 : 1;
+	adjustResolution(wheel: number): boolean {
+		if (wheel === 0) return false;
+		const step = wheel < 0 ? -1 : 1;
 		const current = this.#getThreshold();
 		const next = Math.max(10, Math.min(100, current + step));
 		if (next === current) return false;
