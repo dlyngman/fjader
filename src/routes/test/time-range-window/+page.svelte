@@ -35,8 +35,12 @@
 	import { Grid } from '$lib/components/guides';
 	import { IntervalX } from '$lib/interactors';
 	import { bin } from '$lib/sql/bin';
+	import { attachQueryLog } from '$lib/query-engine/debug/query-log';
 
 	const { queryEngine } = initFjader();
+	// Every statement sent, with each preagg build: Save log writes
+	// qlog-time-range-window.json to the downloads folder.
+	const qlog = attachQueryLog(queryEngine);
 	let isLoaded = $state(false);
 	let loadError = $state(null);
 
@@ -91,6 +95,7 @@
 {:else}
 	<div class="container">
 		<h1>Time-range windows</h1>
+		<button onclick={() => qlog.download('qlog-time-range-window.json')}>Save log</button>
 		<p class="lede">
 			Zoom any of charts 1–4 on its time axis (in the x margin) past a rebin, out to days and weeks
 			and back to hours. Brush chart 1 to filter 2–4. The console should show no Binder Error and no

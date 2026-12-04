@@ -214,6 +214,40 @@ describe('a window over a span of time, read from a preagg table', () => {
 		await dragAndCompare(parts, 100, 500);
 	});
 
+	it('a window-only line, given dense() as binned lines are: padded on neither read', async () => {
+		// Its only aggregate is its window, so it has no group keys, and dense()
+		// leaves its base read as it is. The preagg read must too: padded, it
+		// holds a row for every bucket of the extent, zeros outside the brush,
+		// and ordered bucket by bucket, where it has series, they alternate row
+		// by row, which a line draws as dots.
+		compiler = new TransformCompiler([dense()], {
+			markType: 'line',
+			table: 'ev',
+			x: 'x1',
+			y: 'y'
+		} as MarkConfig);
+		const parts = buildQueryParts(
+			{
+				x1: sql([offset(BUCKET)] as never),
+				x2: sql([offset(`${BUCKET} + (${EVERY}) * 1`)] as never),
+				y: sum('v').orderby('t').frame(week())
+			},
+			{ seriesChannel: null, dimensionChannel: 'x1' },
+			true
+		);
+		parts.bins = { x1: bin(0), x2: bin(1) };
+		parts.binColumns = new Map([['t', 'x1']]);
+		parts.timeChannels = new Map([['x1', sql([BUCKET] as never)]]);
+		expect(parts.groupKeys).toBeNull();
+		await register(parts);
+		await activate();
+		await dragAndCompare(parts, 100, 500);
+		// The brushed hours fall on days 4..20, less the gap on days 10..14: no
+		// other day is padded in.
+		expect((handle.arrowTable as unknown as unknown[]).length).toBe(12);
+		await dragAndCompare(parts, 0, HOURS);
+	});
+
 	it('binned on one edge channel: the bucket is a column of the table', async () => {
 		const parts = buildQueryParts(
 			{

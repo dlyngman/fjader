@@ -696,7 +696,11 @@ export function preaggQuerySQL(
 		selectDef: castSelect,
 		nonAggregateGroupBy: preaggGroupBy,
 		hasAggregates: true,
-		groupKeys: preaggGroupKeys,
+		// The mark's own say: a mark whose only aggregate is a window has none
+		// (buildQueryParts), so what pads by them (dense()) leaves its base read
+		// as it is, and must leave this one too. Padded here, it would hold every
+		// bucket of the extent, in another order than the base read's.
+		groupKeys: parts.groupKeys ? preaggGroupKeys : null,
 		groupByChannels: preaggGroupChannels,
 		// The table holds each key as a column.
 		binKeys: preagg.creation.binKeys.map((key) => ({
