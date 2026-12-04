@@ -122,8 +122,8 @@
 		<section>
 			<h2>3. A column the table does not have</h2>
 			<p class="desc">
-				<code>y=sum('nope')</code>. Expected: an empty chart and one error naming the column, from
-				DuckDB.
+				<code>y=sum('nope')</code>. Expected: an empty chart and one error, "draws nothing: its
+				query failed", naming the column, from DuckDB.
 			</p>
 			<div class="panel">
 				<ChartContainer xLabel="feature" yLabel="sum of nope">

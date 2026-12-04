@@ -1451,6 +1451,10 @@ export class MarkLifecycleV2 {
 				if (this.#config._rowLayouts && this.rowLayout.kind !== 'refused') {
 					this.#resolve('layout');
 				}
+				if (this.#domainFailure !== null) {
+					this.#report('domain', 'warning', this.#domainFailure);
+					this.#domainFailure = null;
+				}
 				this.otherRows.register();
 				// After the domains: the last release opens the gate, and the
 				// scales snap to every mark's extent only until then.
@@ -1559,6 +1563,8 @@ export class MarkLifecycleV2 {
 
 	/** The querying part of #runSetup; `superseded` says a later run has started. */
 	async #runSetupQueries(superseded: () => boolean): Promise<void> {
+		// This run's to find again.
+		this.#domainFailure = null;
 		try {
 			// Passive scales: skip domain fetching but still need schema for CAST decisions
 			if (this.#config.passiveScales) {
@@ -1624,8 +1630,12 @@ export class MarkLifecycleV2 {
 					this.#markId,
 					this.#placeExtent,
 					superseded,
-					(kind, severity, message) => this.#report(kind, severity, message),
-					(kind) => this.#resolve(kind)
+					// Kept, not said: see #domainFailure.
+					(_kind, _severity, message) => (this.#domainFailure = message),
+					(kind) => {
+						this.#domainFailure = null;
+						this.#resolve(kind);
+					}
 				),
 				this.#fetchFieldStats(),
 				ensureIdentityColumns({
@@ -1723,6 +1733,15 @@ export class MarkLifecycleV2 {
 	// ===========================================================================
 	// PROBLEMS
 	// ===========================================================================
+
+	/**
+	 * The extent query of the mark's aggregates failed in setup: said when the
+	 * mark's first data arrives, as a warning that its domain may be too
+	 * narrow. Not before: what fails that query nearly always fails the mark's
+	 * own (a missing table, a column it does not have), and a mark that draws
+	 * nothing has said so already, as a fatal problem.
+	 */
+	#domainFailure: string | null = null;
 
 	/** What was last said of each kind, so a thing is logged once and again after it resolved. */
 	#said = new Map<string, string>();

@@ -85,14 +85,8 @@ export async function fetchCategoricalDomains(
 		// The general fix — validating channel expressions against mandated scale
 		// types at requirement-resolution time — is issue #197.
 		if (isBinExpression(field)) {
-			// In the console only: identity setup says the same of this axis on
-			// the chart (`identity:<axis>`).
-			console.error(
-				`fjader: ${markId} Unsupported: bin() on the "${axis}" axis, which this mark ` +
-					`mandates as a band scale. bin() produces continuous values — use a ` +
-					`rect mark (RectXMark / RectYMark) for binned axes. This mark will ` +
-					`render without a "${axis}" domain.`
-			);
+			// Said by identity setup, of the same axis and in the same setup
+			// (`identity:<axis>`, on the chart and in the console): not twice.
 			return;
 		}
 
