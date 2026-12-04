@@ -27,6 +27,7 @@ import {
 	type WindowNode
 } from '@uwdata/mosaic-sql';
 import { BITMAP_MIN_IDS, idBitmapPredicate, togglePredicate } from '../toggle-predicate';
+import { isWindowTimeColumn } from '$lib/sql/window-time';
 import {
 	rewriteForPreagg,
 	buildBinExpr,
@@ -232,7 +233,8 @@ export function planPreagg(
 		parts.selectDef,
 		parts.passthroughChannels,
 		binKeys,
-		parts.binColumns
+		parts.binColumns,
+		{ channels: parts.timeChannels, bins: parts.bins }
 	);
 	if (!analysis) return null; // unsupported (window/distinct)
 	const { preaggCols, outputSelect, preaggGroupBy } = analysis;
@@ -308,6 +310,8 @@ export function planPreagg(
 		if (ch.startsWith('__ps') || ch.startsWith('__active') || ch.startsWith('__raw')) continue;
 		// A bin key keeps its own type: the edges are computed from it.
 		if (ch.startsWith(BIN_KEY_PREFIX)) continue;
+		// A window's exact order value is a date or a timestamp, never a number.
+		if (isWindowTimeColumn(ch)) continue;
 		if (isAggregateExpression(expr)) continue;
 		preaggCols[ch] = castNumeric(expr, schema) as ExprNode;
 	}
@@ -651,11 +655,26 @@ export function preaggQuerySQL(
 	const castSelect: Record<string, unknown> = {};
 	const preaggGroupBy: ExprNode[] = [];
 	const preaggGroupKeys: string[] = [];
+	// The channel of each `preaggGroupBy` entry: the group keys, and a window's
+	// exact order value where it is a column of the table. That one is grouped
+	// by and is no key of the mark's: the base read has it the same way, so
+	// what pads by the group keys (dense()) plans the same on either path.
+	const preaggGroupChannels: string[] = [];
 	for (const [ch, expr] of Object.entries(outputSelect)) {
+		if (isWindowTimeColumn(ch)) {
+			// A date or a timestamp, as it is: never cast to REAL.
+			castSelect[ch] = expr;
+			if (!isAggregateExpression(expr)) {
+				preaggGroupBy.push(column(ch));
+				preaggGroupChannels.push(ch);
+			}
+			continue;
+		}
 		if (!isAggregateExpression(expr)) {
 			castSelect[ch] = expr;
 			preaggGroupBy.push(column(ch));
 			preaggGroupKeys.push(ch);
+			preaggGroupChannels.push(ch);
 		} else if (windowChannels && ch in windowChannels) {
 			castSelect[ch] = expr;
 		} else {
@@ -678,7 +697,7 @@ export function preaggQuerySQL(
 		nonAggregateGroupBy: preaggGroupBy,
 		hasAggregates: true,
 		groupKeys: preaggGroupKeys,
-		groupByChannels: preaggGroupKeys,
+		groupByChannels: preaggGroupChannels,
 		// The table holds each key as a column.
 		binKeys: preagg.creation.binKeys.map((key) => ({
 			...key,

@@ -23,6 +23,7 @@ import type {
 } from '$lib/types';
 import type { DataAccessor } from '$lib/data/DataAccessor';
 import { binEdgeSQL, binKeySQL, numericBinEdgeSQL } from '$lib/sql/bin';
+import { isWindowTimeColumn, windowTimeChannel } from '$lib/sql/window-time';
 import { valueAxisOf } from './value-axis';
 
 // =============================================================================
@@ -312,6 +313,8 @@ function measureAliases(aliases: string[], plan: DensePlan): string[] {
 			!crossed.has(alias) &&
 			alias !== RANK_COLUMN &&
 			!alias.startsWith(OTHER_MEMBER_PREFIX) &&
+			// A window's exact order value: a date, not a measure.
+			!isWindowTimeColumn(alias) &&
 			!plan.identity[alias]
 	);
 }
@@ -433,6 +436,20 @@ function densify(
 		if (alias === keyAlias) {
 			// The bin's key itself: what a table keyed by its bin is grouped by.
 			select[alias] = rawSql('d.k') as ExprNode;
+		} else if (isWindowTimeColumn(alias)) {
+			// A window's exact order value (sql/window-time.ts): a date or a
+			// timestamp, so never a measure coalesced to 0, which is a type error
+			// on one. Beside a channel of the padded time bins it is the bucket's
+			// start, `d.k`, for a real row and a padded one alike: a padded bucket
+			// stands in the window where its bucket is. Beside any other channel
+			// no row is padded along it: as the row has it.
+			const of = binOf.get(windowTimeChannel(alias));
+			const padded = binOf.get(band);
+			select[alias] = (
+				of?.kind === 'time' && padded?.kind === 'time' && binKeySQL(of) === binKeySQL(padded)
+					? rawSql('d.k')
+					: rawSql(`a.${column(alias)}`)
+			) as ExprNode;
 		} else if (bin) {
 			// Every row's edge from its bin index, real and padded alike, so the
 			// edges are the same bits on every update: they are what tells the
