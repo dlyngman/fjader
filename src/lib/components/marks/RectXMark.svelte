@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { reportPropProblem } from './utils/prop-problem';
 	import type { FitDomainProp } from './utils/fit-domain';
 	import { histogramFit } from './utils/histogram-fit';
 	import { getContext, onDestroy, untrack } from 'svelte';
@@ -291,10 +292,8 @@
 			setup?.destroy();
 			setup = null;
 			// A plain y has no extent: said once per config, nothing drawn.
-			if (extentY.error) {
-				console.error(extentY.error);
-				return;
-			}
+			reportPropProblem(chartContext, markId, extentY.error);
+			if (extentY.error) return;
 			// Gate on effectiveYScaleType (blocks while schema loads)
 			if (entry.table && effectiveYScaleType && queryEngine) {
 				setup = new MarkLifecycleV2(
@@ -447,9 +446,7 @@
 	});
 </script>
 
-{#if rects?.error}
-	<div class="rects-error">{rects.error}</div>
-{:else if !canDraw}
+{#if !rects?.error && !canDraw}
 	<text x={chartContext.margin.left} y={chartContext.margin.top} fill="currentColor" font-size="12"
 		>Initializing rects...</text
 	>

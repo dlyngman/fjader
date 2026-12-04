@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { reportPropProblem } from './utils/prop-problem';
 	import { resolveFitDomain } from './utils/fit-domain';
 	import type { FitDomainProp } from './utils/fit-domain';
 	import { getContext, onDestroy, untrack } from 'svelte';
@@ -304,10 +305,8 @@
 			setup?.destroy();
 			setup = null;
 			// A plain channel on an extent axis: said once per config, nothing drawn.
-			if (extentError) {
-				console.error(extentError);
-				return;
-			}
+			reportPropProblem(chartContext, markId, extentError);
+			if (extentError) return;
 			// Gate on BOTH scale types being resolved
 			if (entry.table && effectiveXScaleType && effectiveYScaleType && queryEngine) {
 				setup = new MarkLifecycleV2(
@@ -442,7 +441,3 @@
 		gpuCoordinator?.releaseRetained(markId);
 	});
 </script>
-
-{#if rects?.error}
-	<div class="rects-error">{rects.error}</div>
-{/if}

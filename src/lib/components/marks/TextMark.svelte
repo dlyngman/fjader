@@ -423,7 +423,3 @@
 		gpuCoordinator?.releaseRetained(markId);
 	});
 </script>
-
-{#if texts?.error}
-	<div class="texts-error">{texts.error}</div>
-{/if}

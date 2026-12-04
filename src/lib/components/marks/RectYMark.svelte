@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { reportPropProblem } from './utils/prop-problem';
 	import type { FitDomainProp } from './utils/fit-domain';
 	import { histogramFit } from './utils/histogram-fit';
 	import { getContext, onDestroy, untrack } from 'svelte';
@@ -297,10 +298,8 @@
 			setup?.destroy();
 			setup = null;
 			// A plain x has no extent: said once per config, nothing drawn.
-			if (extentX.error) {
-				console.error(extentX.error);
-				return;
-			}
+			reportPropProblem(chartContext, markId, extentX.error);
+			if (extentX.error) return;
 			// Gate on effectiveXScaleType (blocks while schema loads)
 			if (entry.table && effectiveXScaleType && queryEngine) {
 				setup = new MarkLifecycleV2(
@@ -453,7 +452,3 @@
 		gpuCoordinator?.releaseRetained(markId);
 	});
 </script>
-
-{#if rects?.error}
-	<div class="rects-error">{rects.error}</div>
-{/if}

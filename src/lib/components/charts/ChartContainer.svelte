@@ -17,6 +17,7 @@
 	import type { DimValue } from '$lib/query-engine/categorical-identity';
 	import { identityKeyFor } from '$lib/query-engine/identity-key';
 	import { checkFacetCells } from './facet-limits';
+	import { problemView } from './problem-view';
 	import { FACET_LABEL_HEIGHT, hasTopYTitle } from './facet-margin';
 	import ChartCell from './ChartCell.svelte';
 	import {
@@ -508,6 +509,21 @@
 
 	// --- ChartConfig (reactive configuration store) ---
 	const chartConfig = new ChartConfig();
+	// What the chart says of its problems, or null: none. The marks are read
+	// only when there is one.
+	const problems = $derived.by(() => {
+		const current = chartConfig.problems;
+		return current.length === 0 ? null : problemView(current, [...chartConfig.entries.values()]);
+	});
+	// What its reader dismissed (a strip, or the panel) stays away while it
+	// would say the same thing; anything else to say brings it back, a strip
+	// that became a panel included (the mark that still drew has left).
+	const problemsKey = $derived(
+		problems
+			? `${problems.panel}\n${problems.severity}\n${problems.lines.join('\n')}\n${problems.more}`
+			: ''
+	);
+	let dismissedProblems = $state<string | null>(null);
 	onDestroy(() => chartConfig.entrance.destroy());
 	onDestroy(() => chartHover.destroy());
 
@@ -755,6 +771,43 @@
 	<WebGPUCanvas components={children} />
 {/snippet}
 
+<!-- What is wrong with the chart's marks, said on the chart: a blank plot and
+     a console line is no way to learn that a table is missing. Nothing is
+     mounted for a chart with no problem. -->
+<!-- Over the plot area, inside the axes: no mark of the chart that draws data
+     can. Over it, not in its place: the marks stay mounted, and say when
+     they can draw again. Placed by the cell, which knows where its plot is. -->
+{#snippet plotPanel()}
+	{#if problems}
+		<div class="chart-problem fatal over" role="alert">
+			{@render problemLines(problems)}
+			{@render dismissProblems('corner')}
+		</div>
+	{/if}
+{/snippet}
+
+<!-- Puts away what the chart says of its problems: its reader has read it.
+     It comes back when what it says changes. -->
+{#snippet dismissProblems(place)}
+	<button
+		type="button"
+		class="chart-problem-dismiss"
+		class:corner={place === 'corner'}
+		aria-label="Dismiss"
+		title="Dismiss"
+		onclick={() => (dismissedProblems = problemsKey)}>×</button
+	>
+{/snippet}
+
+{#snippet problemLines(view)}
+	{#each view.lines as line, i (i)}
+		<p>{line}</p>
+	{/each}
+	{#if view.more > 0}
+		<p>And {view.more} more: see the console.</p>
+	{/if}
+{/snippet}
+
 <div
 	class="figure-container"
 	data-fjader-chart
@@ -781,6 +834,21 @@
 		</div>
 	{/if}
 
+	{#if problems && !problems.panel && problemsKey !== dismissedProblems}
+		<!-- A strip, in the layout: some mark still draws, and the plot stays.
+		     Its reader can put it away; it comes back when what it says changes. -->
+		<div
+			class="chart-problem strip"
+			class:fatal={problems.severity === 'fatal'}
+			role={problems.severity === 'fatal' ? 'alert' : 'status'}
+		>
+			<div class="chart-problem-lines">
+				{@render problemLines(problems)}
+			</div>
+			{@render dismissProblems('strip')}
+		</div>
+	{/if}
+
 	{#if fx}
 		<!-- Faceted mode -->
 		<div class="facet-marks-container">
@@ -790,12 +858,19 @@
 		{#if facetRefusal}
 			<!-- Shown, not logged. A blank area plus a console line is the failure
 			     mode the dim's refusals were written to avoid. -->
-			<div class="facet-refusal" role="alert">{facetRefusal}</div>
+			<div class="chart-problem fatal fills" role="alert">{facetRefusal}</div>
 		{:else if facetCategories}
 			{#if facetCheck?.message}
-				<div class="facet-warning">{facetCheck.message}</div>
+				<div class="chart-problem">{facetCheck.message}</div>
 			{/if}
 			<div class="facet-grid" style:grid-template-columns="repeat({effectiveColumns}, 1fr)">
+				{#if problems?.panel && problemsKey !== dismissedProblems}
+					<!-- Over the grid of cells: no mark of the chart that draws data can. -->
+					<div class="chart-problem fatal over grid" role="alert">
+						{@render problemLines(problems)}
+						{@render dismissProblems('corner')}
+					</div>
+				{/if}
 				{#each facetCategories as cat, i (cat)}
 					<ChartCell
 						cellChartId={facetChartIds[i]}
@@ -820,6 +895,14 @@
 						canvas={null}
 					/>
 				{/each}
+			</div>
+		{:else if problems?.panel && problemsKey !== dismissedProblems}
+			<!-- No categories yet, and none coming: the chart's marks failed before
+			     its facet was known (a table that is not there, a facet with no
+			     identity, props a mark refuses). In the grid's place. -->
+			<div class="chart-problem fatal over" role="alert">
+				{@render problemLines(problems)}
+				{@render dismissProblems('corner')}
 			</div>
 		{:else}
 			<div class="facet-loading">Discovering facet categories...</div>
@@ -849,6 +932,7 @@
 			{gpuCoordinator}
 			{wheelInteraction}
 			canvas={chartCanvas}
+			plotProblem={problems?.panel && problemsKey !== dismissedProblems ? plotPanel : null}
 		/>
 	{/if}
 
@@ -925,29 +1009,106 @@
 		flex: 1;
 		min-height: 0;
 		gap: 4px;
+		/* For the problem panel laid over it. */
+		position: relative;
 	}
 
-	.facet-refusal,
-	.facet-warning {
+	/* What is wrong with the chart, said on it: a strip in the layout above the
+	   plot (muted for a warning), or filling or covering the plot when nothing
+	   of it can draw. Text a reader can select and copy. */
+	.chart-problem {
 		flex: 0 0 auto;
 		padding: 10px 12px;
 		border-radius: 4px;
 		font-size: 12px;
 		line-height: 1.45;
+		color: var(--fjader-text-muted, #6b7280);
+		overflow-wrap: anywhere;
+		user-select: text;
 	}
 
-	.facet-refusal {
-		flex: 1;
-		display: flex;
-		align-items: center;
-		justify-content: center;
-		text-align: center;
+	.chart-problem :global(p) {
+		margin: 0;
+	}
+
+	.chart-problem :global(p + p) {
+		margin-top: 4px;
+	}
+
+	.chart-problem.fatal {
 		color: var(--fjader-error-text, #b00020);
 		background: var(--fjader-error-bg, rgba(176, 0, 32, 0.06));
 	}
 
-	.facet-warning {
-		color: var(--fjader-text-muted, #6b7280);
+	/* In place of the plot (a refused facet grid), or over it. */
+	.chart-problem.fills,
+	.chart-problem.over {
+		display: flex;
+		flex-direction: column;
+		align-items: center;
+		justify-content: center;
+		text-align: center;
+	}
+
+	.chart-problem.fills {
+		flex: 1;
+	}
+
+	/* Fills the plot area the cell lays it over; or the whole grid of a
+	   faceted chart, which has a plot area a cell. */
+	.chart-problem.over {
+		position: relative;
+		flex: 1;
+		min-width: 0;
+		overflow: auto;
+		/* Room for the dismiss button in its corner. */
+		padding-right: 28px;
+		padding-left: 28px;
+	}
+
+	.chart-problem-dismiss.corner {
+		position: absolute;
+		top: 6px;
+		right: 6px;
+		margin: 0;
+	}
+
+	.chart-problem.strip {
+		display: flex;
+		align-items: flex-start;
+		gap: 8px;
+	}
+
+	.chart-problem-lines {
+		flex: 1;
+		min-width: 0;
+	}
+
+	.chart-problem-dismiss {
+		flex: 0 0 auto;
+		margin: -4px -4px 0 0;
+		padding: 2px 6px;
+		border: none;
+		border-radius: 4px;
+		background: none;
+		color: inherit;
+		font: inherit;
+		font-size: 14px;
+		line-height: 1;
+		cursor: pointer;
+		opacity: 0.7;
+	}
+
+	.chart-problem-dismiss:hover,
+	.chart-problem-dismiss:focus-visible {
+		opacity: 1;
+		background: color-mix(in srgb, currentColor 12%, transparent);
+	}
+
+	.chart-problem.over.grid {
+		position: absolute;
+		inset: 0;
+		z-index: 2;
 	}
 
 	.facet-loading {

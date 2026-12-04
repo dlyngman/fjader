@@ -75,6 +75,12 @@
 		wheelInteraction?: WheelInteractionConfig;
 		/** The chart's canvas, with its components (unfaceted); a facet cell makes its own. */
 		canvas?: Snippet | null;
+		/**
+		 * What the chart says over its plot area when nothing of it can draw
+		 * (ChartContainer's problem panel). Laid over the plot by this cell,
+		 * which is what knows where its plot is.
+		 */
+		plotProblem?: Snippet | null;
 	}
 
 	let {
@@ -105,7 +111,8 @@
 		},
 		gpuCoordinator,
 		wheelInteraction = { dwellTimeMs: 250, momentumThreshold: 150, enabled: true },
-		canvas = undefined
+		canvas = undefined,
+		plotProblem = undefined
 	}: Props = $props();
 
 	const queryEngine = getContext<QueryEngine>('query-engine');
@@ -1231,6 +1238,18 @@
 				</g>
 			</svg>
 
+			{#if plotProblem}
+				<div
+					class="plot-problem"
+					style:top="{layout.margin.top}px"
+					style:left="{layout.margin.left}px"
+					style:width="{layout.innerWidth}px"
+					style:height="{layout.innerHeight}px"
+				>
+					{@render plotProblem()}
+				</div>
+			{/if}
+
 			{#if tooltipManager}
 				<Tooltip />
 			{/if}
@@ -1312,6 +1331,13 @@
 
 	.svg-foreground {
 		z-index: 3;
+	}
+
+	/* Over the plot area, and what it shows of the plot: nothing can draw. */
+	.plot-problem {
+		position: absolute;
+		z-index: 4;
+		display: flex;
 	}
 
 	/* Prevent host CSS (marimo, Jupyter) from adding rectangular outlines to SVG elements */

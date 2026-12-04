@@ -392,6 +392,4 @@
 {#if isConstant && constantPositions}
 	<!-- Constant-only path: render via GridLine -->
 	<GridLine axis="x" positions={constantPositions} color={constantColor} lineWidth={strokeWidth} />
-{:else if rules?.error}
-	<div class="rule-error">{rules.error}</div>
 {/if}

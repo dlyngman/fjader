@@ -680,9 +680,6 @@
 </script>
 
 {#if (setup?.gpuReady || !table) && markColor.ready && markSeries.ready && xData && yData}
-	{#if lines?.error}
-		<div class="lines-error">{lines.error}</div>
-	{/if}
 	{#if smoothRung?.active && smoothRung.node}
 		{#if rung_smooth}
 			{@render rung_smooth({

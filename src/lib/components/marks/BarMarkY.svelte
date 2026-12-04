@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { reportPropProblem } from './utils/prop-problem';
 	import { withFacetKeys } from '$lib/gpu/text/TextSlots';
 	import { getContext, setContext, onDestroy, untrack, type Snippet } from 'svelte';
 	import { LABEL_MARK_HOST, LABEL_RENDERER_HOST, type LabelMarkHost } from '../labels/label-host';
@@ -306,10 +307,8 @@
 			setup = null;
 			// A date length: said once per config, nothing drawn. A type not known
 			// yet (explicit ends while the schema loads): wait for it.
-			if (valueError) {
-				console.error(valueError);
-				return;
-			}
+			reportPropProblem(chartContext, markId, valueError);
+			if (valueError) return;
 			if (entry.table && valueType && queryEngine) {
 				setup = new MarkLifecycleV2(
 					config,
@@ -492,9 +491,6 @@
 	});
 </script>
 
-{#if rects?.error}
-	<div class="rects-error">{rects.error}</div>
-{/if}
 <!-- Outside the data gate: a label's own column changes the query, which
      remounts the renderer above; labels must not unmount with it. -->
 {@render children?.()}
