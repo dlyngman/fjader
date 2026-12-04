@@ -147,3 +147,59 @@ describe('AdaptiveBinRung', () => {
 		rung.destroy();
 	});
 });
+
+describe('Shift+scroll at a held bound', () => {
+	/** A rung over a chart whose multiplier moves by what it is asked, and bins held as told. */
+	function rungHeld() {
+		const chart = {
+			xScaleState: { domain: { target: [0, 1000] } },
+			binStepMultiplier: 1,
+			adjustBinMultiplier(delta: number) {
+				this.binStepMultiplier += delta;
+				return true;
+			}
+		};
+		const state = { held: null as 'finest' | 'coarsest' | null };
+		const rung = new AdaptiveBinRung(
+			{ addFrameCallback: () => {}, removeFrameCallback: () => {} } as never,
+			chart as never,
+			{
+				binAxes: ['x'],
+				setParam: () => {},
+				getData: () => null,
+				levelOf: () => 0,
+				binsDiffer: () => true,
+				triggerReBin: () => {},
+				held: () => state.held
+			}
+		);
+		return { rung, chart, state };
+	}
+
+	it('leaves the multiplier where it is past the bound it is held at', () => {
+		const { rung, chart, state } = rungHeld();
+		state.held = 'finest';
+		for (let i = 0; i < 20; i++) expect(rung.adjustResolution(-40)).toBe(false);
+		expect(chart.binStepMultiplier).toBe(1);
+		state.held = 'coarsest';
+		for (let i = 0; i < 20; i++) expect(rung.adjustResolution(40)).toBe(false);
+		expect(chart.binStepMultiplier).toBe(1);
+		rung.destroy();
+	});
+
+	it('moves at once the other way: no steps to unwind first', () => {
+		const { rung, chart, state } = rungHeld();
+		state.held = 'finest';
+		for (let i = 0; i < 20; i++) rung.adjustResolution(-40);
+		expect(rung.adjustResolution(40)).toBe(true);
+		expect(chart.binStepMultiplier).toBeCloseTo(1 - 0.035);
+		rung.destroy();
+	});
+
+	it('takes no step for a gesture of no delta', () => {
+		const { rung, chart } = rungHeld();
+		expect(rung.adjustResolution(0)).toBe(false);
+		expect(chart.binStepMultiplier).toBe(1);
+		rung.destroy();
+	});
+});

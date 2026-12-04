@@ -3,6 +3,7 @@
 	import { format } from 'd3-format';
 	import { isBetween, column } from '@uwdata/mosaic-sql';
 	import { scaleBrushExtent1D, WHEEL_SENSITIVITY } from '$lib/interactors/brush-utils';
+	import { shiftWheelDelta } from '$lib/interactors/wheel';
 	import { getContext, onDestroy } from 'svelte';
 	import type { SourceHandle } from '$lib/query-engine/FilterGroup.svelte';
 	import type { FilterGroupRegistry } from '$lib/query-engine/FilterGroupRegistry.svelte';
@@ -300,7 +301,7 @@
 		emitBrush();
 	}
 
-	function onPointerUp(e: PointerEvent) {
+	function onPointerUp(_e: PointerEvent) {
 		if (!isDragging) return;
 		isDragging = false;
 
@@ -328,7 +329,7 @@
 		e.preventDefault();
 		e.stopPropagation();
 
-		const scaleFactor = 1 + e.deltaY * WHEEL_SENSITIVITY;
+		const scaleFactor = 1 + shiftWheelDelta(e) * WHEEL_SENSITIVITY;
 		const [newMin, newMax] = scaleBrushExtent1D(brushMin!, brushMax!, scaleFactor);
 
 		const range = max - min;
@@ -369,9 +370,6 @@
 	{@const tx = isVertical ? barThick + 6 : mainPos}
 	{@const ty = isVertical ? mainPos : barThick + 6}
 	{@const dy = isVertical ? '0.35em' : '0.71em'}
-	<text x={tx} y={ty} {dy} text-anchor={anchor} class="legend-hover-label legend-hover-halo"
-		>{formatHover(value)}</text
-	>
 	<text x={tx} y={ty} {dy} text-anchor={anchor} class="legend-hover-label"
 		>{formatHover(value)}</text
 	>
@@ -448,10 +446,13 @@
 {/if}
 
 <style>
+	/* A control, not text: a brush dragged over it selected its tick labels. */
 	.legend-continuous {
 		font-family: var(--fjader-font, inherit);
 		font-size: 10px;
 		pointer-events: auto;
+		user-select: none;
+		-webkit-user-select: none;
 	}
 
 	.legend-title {
@@ -474,17 +475,16 @@
 		pointer-events: none;
 	}
 
-	.legend-hover-halo {
-		stroke: var(--fjader-bg, white);
-		stroke-width: 3px;
-		stroke-linejoin: round;
-		pointer-events: none;
-	}
-
+	/* The value under the pointer, as the chart's margin readout draws its
+	   own (MarginLabelCell): the tick labels' type, over a halo that clears
+	   the ticks it lands on. */
 	.legend-hover-label {
 		font-size: 10px;
-		font-weight: 600;
 		fill: var(--fjader-text-secondary, #6b7280);
+		paint-order: stroke;
+		stroke: var(--fjader-bg, #ffffff);
+		stroke-width: 3px;
+		stroke-linejoin: round;
 		pointer-events: none;
 	}
 

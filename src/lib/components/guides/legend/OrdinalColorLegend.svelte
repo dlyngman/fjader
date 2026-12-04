@@ -286,6 +286,9 @@
 		font-size: 10px;
 		max-width: 100%;
 		min-width: 0;
+		/* A control, not text: clicks and double-clicks select nothing. */
+		user-select: none;
+		-webkit-user-select: none;
 	}
 
 	.legend-interactive {

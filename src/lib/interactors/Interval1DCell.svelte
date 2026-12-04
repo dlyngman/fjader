@@ -8,6 +8,7 @@
 	import { getContext, onDestroy, onMount } from 'svelte';
 	import BrushOverlay from './BrushOverlay.svelte';
 	import { createPanModeHandlers, brushHandleAt, WHEEL_SENSITIVITY } from './brush-utils';
+	import { shiftWheelDelta } from './wheel';
 	import type { ChartContext, Point } from '$lib/types';
 	import type { IntervalDrag1D, IntervalShared } from './interval-drag.svelte';
 
@@ -113,7 +114,7 @@
 		if (!event.shiftKey) return;
 		event.preventDefault();
 		event.stopPropagation();
-		drag.zoom(1 + event.deltaY * WHEEL_SENSITIVITY);
+		drag.zoom(1 + shiftWheelDelta(event) * WHEEL_SENSITIVITY);
 	}
 
 	// Register pointer callbacks; the keys are on <svelte:window> below.

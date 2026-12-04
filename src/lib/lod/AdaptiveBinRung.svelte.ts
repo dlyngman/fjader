@@ -282,17 +282,23 @@ export class AdaptiveBinRung implements LODRung {
 	 * Whether it changed the bins: not when the multiplier is at its bound, nor
 	 * when the bins are already held at the bound it asks past (the finest for
 	 * a finer step, the coarsest for a coarser one), where a changed multiplier
-	 * gives the same bins.
+	 * gives the same bins. There the multiplier is left as it is: moved on, it
+	 * ran up a debt of steps that changed nothing on screen, and turning back
+	 * first paid it off, gesture after gesture, before the bins moved at all.
+	 *
+	 * `wheel`: the gesture's signed step (shiftWheelDelta), negative for finer.
 	 */
-	adjustResolution(deltaY: number): boolean {
-		const delta = deltaY < 0 ? 0.035 : -0.035;
+	adjustResolution(wheel: number): boolean {
+		if (wheel === 0) return false;
+		const delta = wheel < 0 ? 0.035 : -0.035;
 		const held = this.#held?.() ?? null;
+		if (held === (delta > 0 ? 'finest' : 'coarsest')) return false;
 		// Apply to chartContext — frame callback detects the change and triggers re-bin
 		const changed = this.#chartContext.adjustBinMultiplier?.(delta) ?? false;
 		// Persist to entry for spec export / undo
 		const newMultiplier = this.#chartContext.binStepMultiplier ?? 1.0;
 		this.#setParam('multiplier', newMultiplier);
-		return changed && held !== (delta > 0 ? 'finest' : 'coarsest');
+		return changed;
 	}
 
 	// =========================================================================

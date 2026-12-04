@@ -10,6 +10,7 @@
 	import type { Margin } from '$lib/types';
 	import { WheelInteractionControl } from '$lib/interactors/wheelInteractionControl';
 	import { isContextPress } from '$lib/interactors/modifiers';
+	import { shiftWheelDelta } from '$lib/interactors/wheel';
 	import { TooltipManager } from '$lib/interactors/TooltipManager.svelte';
 	import type { ChartContext, FieldRef } from '$lib/types';
 	import type { QueryEngine } from '$lib/query-engine/QueryEngine';
@@ -695,14 +696,17 @@
 		event.preventDefault();
 
 		if (event.shiftKey) {
+			// A mouse wheel under Shift scrolls sideways (shiftWheelDelta).
+			const delta = shiftWheelDelta(event);
+			if (delta === 0) return;
 			// Per-mark routing via rung-based API
 			const lodSurface = tooltipManager?.currentMarkLOD;
 			// Re-binning changes the data as a zoom does: a gesture too, when it
 			// changed anything (not at a bound), as a zoom counts when it zoomed.
 			const changed = lodSurface
-				? lodSurface.adjustResolution(event.deltaY)
+				? lodSurface.adjustResolution(delta)
 				: // Fallback: chart-level bin multiplier
-					scales.adjustBinMultiplier(event.deltaY < 0 ? 0.035 : -0.035);
+					scales.adjustBinMultiplier(delta < 0 ? 0.035 : -0.035);
 			if (changed) wheelGesture();
 			return;
 		}
