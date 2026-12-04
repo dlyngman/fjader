@@ -85,7 +85,9 @@
 			return Array.from(ids, (id, i) => ({
 				id,
 				value: values[i],
-				color: scaleState.getColor(values[i] as string | number | null),
+				// By id: an Other bucket's label is no value, and only its id
+				// reaches its colour.
+				color: scaleState.getColorById(id),
 				bucket: identity?.synthetic.has(id) ?? false
 			}));
 		}

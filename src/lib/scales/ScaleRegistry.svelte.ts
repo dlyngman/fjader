@@ -185,6 +185,11 @@ export class ScaleRegistry {
 	 * the palettes changed, every colour scale does).
 	 */
 	#refreshThemeColors(changed: ReadonlySet<string> | null): void {
+		// The null and Other colours are in every chart's frame uniform.
+		const theme = this.themeColors;
+		if (!changed || changed.has(theme.nullColor) || changed.has(theme.otherColor)) {
+			this.#gpuCoordinator?.refreshFrameUniforms();
+		}
 		untrack(() => {
 			for (const scale of this.scales.color?.values() ?? []) {
 				if (!(scale instanceof ColorScaleState) || scale.isDestroyed) continue;

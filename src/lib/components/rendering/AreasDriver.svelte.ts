@@ -577,7 +577,8 @@ export function areasDriver(context: AreasContext, inputs: AreasInputs): AreasDr
 	      baseColor = getColorFromScale(
 	        markConstants.colorScaleIndex,
 	        input.colorValue,
-	        frameUniforms.nullColor
+	        frameUniforms.nullColor,
+	        frameUniforms.otherColor
 	      );
 	    }
 

@@ -2,8 +2,9 @@
 
 A theme sets the colour of marks given none, the palette of categorical fields
 and the ramps of numeric ones given no scheme, named schemes usable wherever a
-scheme is (``scheme="brand"``), and the font of chart text. A mark's own colour,
-scheme or range wins over it.
+scheme is (``scheme="brand"``), the colours of the NULL category and of the
+Other buckets (``null_color``, ``other_color``), and the font of chart text. A
+mark's own colour, scheme or range wins over it.
 
 Any colour may be a CSS colour string, ``light-dark()`` and ``var()`` included,
 or a ``{"light": ..., "dark": ...}`` pair. Pairs follow the notebook's light or
@@ -62,6 +63,13 @@ class Theme(TypedDict, total=False):
         schemes: Named palettes, usable as ``scheme="name"``: a categorical
             field takes their colours in turn, a numeric one a ramp through them.
         font: CSS font-family of chart text. Defaults to the page's font.
+        nullColor: Colour of the NULL category (missing data). Defaults to the
+            page's ``--fjader-null-color``, else fjader's grey. Given as
+            ``null_color`` too.
+        otherColor: Colour of the Other buckets (a topN's rest) and of
+            categories a pinned colour domain leaves out. Defaults to the page's
+            ``--fjader-other-color``, else fjader's grey. Given as
+            ``other_color`` too.
     """
 
     color: ThemeColor
@@ -70,9 +78,15 @@ class Theme(TypedDict, total=False):
     diverging: Union[str, list[ThemeColor]]
     schemes: dict[str, Union[list[ThemeColor], LightDarkLists]]
     font: str
+    nullColor: ThemeColor
+    otherColor: ThemeColor
 
 
-_KEYS = ("color", "ordinal", "sequential", "diverging", "schemes", "font")
+_KEYS = (
+    "color", "ordinal", "sequential", "diverging", "schemes", "font", "nullColor", "otherColor",
+)
+# Python-style names for keys the spec spells in camelCase: read as those.
+_ALIASES = {"null_color": "nullColor", "other_color": "otherColor"}
 
 _default: Theme | None = None
 
@@ -134,17 +148,18 @@ def validate_theme(theme: Any, where: str = "theme") -> Theme:
     """`theme` checked and normalized (tuples as lists), or a TypeError naming what is wrong."""
     if not isinstance(theme, dict):
         raise TypeError(f"{where}: expected a dict, got {type(theme).__name__}")
-    unknown = set(theme) - set(_KEYS)
+    unknown = set(theme) - set(_KEYS) - set(_ALIASES)
     if unknown:
         raise TypeError(
             f"{where}: unknown key(s) {', '.join(sorted(unknown))}; expected {', '.join(_KEYS)}"
         )
     out: dict[str, Any] = {}
-    for key, value in theme.items():
+    for given, value in theme.items():
         if value is None:
             continue
-        at = f"{where}['{key}']"
-        if key == "color":
+        at = f"{where}['{given}']"
+        key = _ALIASES.get(given, given)
+        if key in ("color", "nullColor", "otherColor"):
             out[key] = _check_color(value, at)
         elif key == "ordinal":
             out[key] = _check_palette(value, at, named=True)

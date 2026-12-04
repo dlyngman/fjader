@@ -535,7 +535,8 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 	      baseColor = getColorFromScale(
 	        markConstants.colorScaleIndex,
 	        input.colorValue,
-	        frameUniforms.nullColor
+	        frameUniforms.nullColor,
+	        frameUniforms.otherColor
 	      );
 	    }
 

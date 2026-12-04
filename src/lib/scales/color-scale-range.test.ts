@@ -3,7 +3,7 @@ import { ColorScaleState } from './ColorScaleState.svelte';
 import type { ScaleRegistry } from './ScaleRegistry.svelte';
 import { FieldIdentity } from '$lib/query-engine/categorical-identity';
 import type { DimValue } from '$lib/query-engine/categorical-identity';
-import { NULL_COLOR_RANK } from '$lib/gpu/ColorScaleShaderLib';
+import { OTHER_COLOR_RANK } from '$lib/gpu/ColorScaleShaderLib';
 import type { ColorDomainValue } from '$lib/types';
 
 /**
@@ -65,10 +65,11 @@ describe('ColorScaleState explicit range and pinned domain', () => {
 		expect(ranks(s)).toEqual([1, 0]);
 	});
 
-	it('draws values outside the pinned domain in the null colour', () => {
+	it('draws values outside the pinned domain in the Other colour', () => {
+		// Drawn, but not one of the named ones: "the rest", as an Other bucket.
 		const s = scale(['a', 'b', 'c'], [RED, GREEN], ['a', 'b']);
 		s.setIdentity(new FieldIdentity(['a', 'b', 'c']));
-		expect(ranks(s)).toEqual([0, 1, NULL_COLOR_RANK]);
+		expect(ranks(s)).toEqual([0, 1, OTHER_COLOR_RANK]);
 		expect(s.getColor('c')).toBe(ColorScaleState.NULL_COLOR);
 	});
 

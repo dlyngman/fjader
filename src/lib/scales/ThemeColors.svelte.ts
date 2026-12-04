@@ -8,7 +8,13 @@ import {
 	rgbaToCss,
 	type RGBA
 } from './color-utils';
-import { THEME_SCHEME, paletteCss, themeColorCss, type FjaderTheme } from './theme';
+import {
+	DEFAULT_MISSING_COLOR,
+	THEME_SCHEME,
+	paletteCss,
+	themeColorCss,
+	type FjaderTheme
+} from './theme';
 
 /** What a scheme name stands for: a built-in scheme, or a theme's colours (CSS strings). */
 export type SchemeSource =
@@ -49,6 +55,9 @@ export class ThemeColors {
 	#cssPalette = $state.raw<SchemeSource | null>(null);
 	/** var(--fjader-color), if the page defines it. */
 	#cssColor = $state<string | null>(null);
+	/** var(--fjader-null-color) and var(--fjader-other-color), if the page defines them. */
+	#cssNull = $state<string | null>(null);
+	#cssOther = $state<string | null>(null);
 
 	/** Probes of mounted charts, the first resolving: one that unmounts hands over to the next. */
 	#probes: HTMLElement[] = [];
@@ -121,6 +130,26 @@ export class ThemeColors {
 	}
 
 	/**
+	 * The colour of the NULL category, as CSS: the theme's, the page's
+	 * --fjader-null-color, else fjader's grey. The GPU's frame uniform and the
+	 * legend both read it, so they agree. Reactive.
+	 */
+	get nullColor(): string {
+		if (this.#theme.nullColor != null) return themeColorCss(this.#theme.nullColor);
+		return this.#cssNull ?? DEFAULT_MISSING_COLOR;
+	}
+
+	/**
+	 * The colour of the Other buckets and of categories a pinned domain leaves
+	 * out, as CSS: the theme's, the page's --fjader-other-color, else fjader's
+	 * grey. Reactive.
+	 */
+	get otherColor(): string {
+		if (this.#theme.otherColor != null) return themeColorCss(this.#theme.otherColor);
+		return this.#cssOther ?? DEFAULT_MISSING_COLOR;
+	}
+
+	/**
 	 * Resolve page colours through `probe` (a hidden element in a chart) while
 	 * it is the first attached, and read the page's palette from it. Returns the
 	 * detach, for when its chart unmounts.
@@ -158,14 +187,29 @@ export class ThemeColors {
 			slots.push(`var(--fjader-color-${k})`);
 		}
 		const color = style.getPropertyValue('--fjader-color').trim() ? 'var(--fjader-color)' : null;
+		const nullColor = style.getPropertyValue('--fjader-null-color').trim()
+			? 'var(--fjader-null-color)'
+			: null;
+		const otherColor = style.getPropertyValue('--fjader-other-color').trim()
+			? 'var(--fjader-other-color)'
+			: null;
 		const current = this.#cssPalette;
 		const samePalette =
 			current !== null && 'colors' in current
 				? current.colors.length === slots.length
 				: slots.length === 0;
-		if (samePalette && color === this.#cssColor) return;
+		if (
+			samePalette &&
+			color === this.#cssColor &&
+			nullColor === this.#cssNull &&
+			otherColor === this.#cssOther
+		) {
+			return;
+		}
 		this.#cssPalette = slots.length > 0 ? { type: 'ordinal', colors: slots } : null;
 		this.#cssColor = color;
+		this.#cssNull = nullColor;
+		this.#cssOther = otherColor;
 		// Only the default palette changed, but which scales read it is cheap to
 		// find again: hand on everything.
 		this.#changed.clear();

@@ -79,7 +79,12 @@ interface TooltipMarkRegistration {
 	 */
 	bandDomains?: Record<string, DimValue[]>;
 	colorDomain?: string[];
-	colorScaleState?: { getColor: (value: unknown) => string | null };
+	colorScaleState?: {
+		getColor: (value: unknown) => string | null;
+		/** The colour by identity id, where the scale has identity: an Other bucket's, a NULL's. */
+		getColorById?: (id: number) => string;
+		readonly identity?: unknown;
+	};
 	/** A `z` channel separate from colour, decoded through its own scale. */
 	seriesColumn?: string;
 	seriesScaleState?: { categoryAt?(id: number): unknown } | null;
@@ -397,10 +402,20 @@ export class TooltipManager {
 					const screenY = this.#resolveScreenPos('y', row, config, yScale, cols);
 
 					const colorValue = colorFieldName ? resolved[colorFieldName] : undefined;
+					// By the row's id where the colour column carries one: the only
+					// way to an Other bucket's colour. A NULL row's id is -1 (the
+					// join to its dim matches no NULL), which the shader draws in
+					// the null colour, and so does this.
+					const colorId = colorCol ? row[colorCol] : undefined;
+					const colorScale = config.colorScaleState;
 					const color =
-						colorValue != null
-							? (config.colorScaleState?.getColor(colorValue) ?? null)
-							: (config.constantColor ?? null);
+						colorScale?.identity && colorScale.getColorById && typeof colorId === 'number'
+							? colorId < 0
+								? colorScale.getColor(null)
+								: colorScale.getColorById(colorId)
+							: colorValue != null
+								? (colorScale?.getColor(colorValue) ?? null)
+								: (config.constantColor ?? null);
 
 					matched.push({ screenX, screenY, color });
 				}

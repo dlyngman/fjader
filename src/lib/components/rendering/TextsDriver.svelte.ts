@@ -267,7 +267,7 @@ export function textsDriver(context: TextsContext, inputs: TextsInputs): TextsDr
       if (markConstants.colorMode == 0u) {
         color = markConstants.constantColor;
       } else {
-        color = getColorFromScale(markConstants.colorScaleIndex, input.colorValue, frameUniforms.nullColor);
+        color = getColorFromScale(markConstants.colorScaleIndex, input.colorValue, frameUniforms.nullColor, frameUniforms.otherColor);
       }
       let a = color.a * coverage * input.alpha;
       return vec4<f32>(color.rgb * a, a);

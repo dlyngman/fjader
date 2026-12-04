@@ -305,7 +305,8 @@
       baseColor = getColorFromScale(
         config.colorScaleIndex,
         input.colorValue,
-        frameUniforms.nullColor
+        frameUniforms.nullColor,
+        frameUniforms.otherColor
       );
     }
 

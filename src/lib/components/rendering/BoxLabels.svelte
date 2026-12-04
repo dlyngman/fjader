@@ -221,7 +221,7 @@
 
     fn hostColorOf(value: f32) -> vec4<f32> {
       if (labelConstants.hostColorMode == 0u) { return labelConstants.hostColor; }
-      return getColorFromScale(labelConstants.hostColorScaleIndex, value, frameUniforms.nullColor);
+      return getColorFromScale(labelConstants.hostColorScaleIndex, value, frameUniforms.nullColor, frameUniforms.otherColor);
     }
 
     @fragment

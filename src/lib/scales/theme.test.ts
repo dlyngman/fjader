@@ -323,3 +323,58 @@ describe('a theme in the colour scales', () => {
 		expect(scale.dynamicColors).toEqual(['var(--a, #abcdef)']);
 	});
 });
+
+describe('the null and Other colours', () => {
+	it('are fjader’s grey with no theme, and the theme’s when it sets them', () => {
+		const plain = new ThemeColors();
+		expect(plain.nullColor).toBe('#808080');
+		expect(plain.otherColor).toBe('#808080');
+		const themed = new ThemeColors({
+			nullColor: '#aaaaaa',
+			otherColor: { light: '#111111', dark: '#eeeeee' }
+		});
+		expect(themed.nullColor).toBe('#aaaaaa');
+		expect(themed.otherColor).toBe('light-dark(#111111, #eeeeee)');
+	});
+
+	it('colour the legend as the GPU draws them: NULL, an Other bucket, a pinned-out value', () => {
+		const reg = new ScaleRegistry({ nullColor: '#ff0000', otherColor: '#0000ff' });
+		reg.setGPUCoordinator(recordingCoordinator() as never);
+		const scale = reg.getOrCreateScale(
+			'f',
+			'color',
+			{ type: 'ordinal' },
+			'chart-1'
+		) as ColorScaleState;
+		const identity = new FieldIdentity();
+		identity.reset(['a', null, 'b', 'Other'], [3]);
+		scale.setDomain(['a', null as unknown as string, 'b', 'Other']);
+		scale.setIdentity(identity);
+		expect(scale.getColor(null)).toBe('#ff0000');
+		// An Other bucket's label is no value: its id is how a legend or a
+		// tooltip reaches its colour.
+		expect(scale.getColor('Other')).toBe('#ff0000');
+		expect(scale.getColorById(3)).toBe('#0000ff');
+		expect(scale.getColorById(1)).toBe('#ff0000');
+		expect(scale.getColor('a')).not.toMatch(/#ff0000|#0000ff/);
+		expect(scale.getColorById(0)).toBe(scale.getColor('a'));
+
+		const pinned = reg.getOrCreateScale(
+			'g',
+			'color',
+			{ type: 'ordinal', range: ['#00ff00'], pinnedDomain: ['a'] },
+			'chart-1'
+		) as ColorScaleState;
+		pinned.setDomain(['a', 'c']);
+		pinned.setIdentity(new FieldIdentity(['a', 'c']));
+		expect(pinned.getColor('c')).toBe('#0000ff');
+	});
+
+	it('are followed through theme switches when they depend on the page', () => {
+		const reg = new ScaleRegistry({ otherColor: 'light-dark(#111111, #eeeeee)' });
+		reg.setGPUCoordinator(recordingCoordinator() as never);
+		const scale = ordinalField(reg, 'f', ['x', 'y']);
+		expect(scale.dynamicColors).toContain('light-dark(#111111, #eeeeee)');
+		expect(new ScaleRegistry().themeColors.nullColor).toBe('#808080');
+	});
+});
