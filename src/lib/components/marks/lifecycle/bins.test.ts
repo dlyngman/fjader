@@ -1,0 +1,152 @@
+import { describe, expect, it, vi } from 'vitest';
+import { count } from '@uwdata/mosaic-sql';
+import { bin } from '$lib/sql/bin';
+import { RUNS } from './row-layout';
+import { Bins, type BinsHost } from './bins.svelte';
+
+const HISTOGRAM = { x1: bin('v'), x2: bin('v', { offset: 1 }), y: count() };
+const HEATMAP = {
+	x1: bin('v'),
+	x2: bin('v', { offset: 1 }),
+	y1: bin('w'),
+	y2: bin('w', { offset: 1 }),
+	fill: count()
+};
+const STATS = {
+	v: { column: 'v', min: 0, max: 1000 },
+	w: { column: 'w', min: 0, max: 10 }
+};
+
+/** A result, as far as the bins read one: the bin spec its parts were built from. */
+const result = (binKey: string | null) => ({ params: {}, resultParts: { binKey } });
+
+function bins(select: Record<string, unknown>, over: Partial<BinsHost> = {}) {
+	const host: BinsHost = {
+		select,
+		path: false,
+		passiveScales: false,
+		fieldStats: () => STATS,
+		scaleTypeOf: () => 'linear',
+		timeOrigin: () => null,
+		stepMultiplier: () => 1,
+		identity: () => null,
+		handle: () => null,
+		parts: () => null,
+		data: () => null,
+		dataVersion: () => 0,
+		rowLayout: () => RUNS,
+		transformCompiler: { hasJSTransforms: () => false } as never,
+		fit: () => null,
+		domainsSet: () => true,
+		resetDomains: () => {},
+		...over
+	};
+	return new Bins(host);
+}
+
+describe('the bin channels of a mark', () => {
+	it('are found in its select, with their axes', () => {
+		expect(bins({ x: 'v', y: count() }).size).toBe(0);
+		expect(bins(HISTOGRAM).size).toBe(2);
+		expect(bins(HISTOGRAM).axes).toEqual(['x', 'x']);
+		expect(bins(HEATMAP).axes).toEqual(['x', 'x', 'y', 'y']);
+	});
+
+	it('name one binned axis when exactly one is binned', () => {
+		expect(bins(HISTOGRAM).binnedAxis()).toBe('x');
+		expect(bins({ x: count(), y1: bin('v'), y2: bin('v', { offset: 1 }) }).binnedAxis()).toBe('y');
+		expect(bins(HEATMAP).binnedAxis()).toBeNull();
+		expect(bins({ x: 'v', y: count() }).binnedAxis()).toBeNull();
+	});
+});
+
+describe('the plan, before the field is known', () => {
+	it('has no padding, no level and nothing held without statistics', () => {
+		const unknown = bins(HISTOGRAM, { fieldStats: () => null });
+		expect(unknown.padding()).toBeNull();
+		expect(unknown.viewLevel('x', 0, 100)).toBe(0);
+		expect(unknown.held).toBeNull();
+	});
+
+	it('has none without a bin channel', () => {
+		expect(bins({ x: 'v', y: count() }).padding()).toBeNull();
+		expect(bins({ x: 'v', y: count() }).nominalSteps()).toBeNull();
+	});
+});
+
+describe('the plan of a histogram', () => {
+	it('pads its lower edge channel from the field’s extent', () => {
+		const padding = bins(HISTOGRAM).padding();
+		expect(padding).not.toBeNull();
+		expect(Object.keys(padding!)).toContain('x1');
+	});
+
+	it('resolves other bins once re-binned at a much narrower view', () => {
+		const plan = bins(HISTOGRAM);
+		const whole = JSON.stringify(plan.padding());
+		expect(plan.binsDifferAt('x', 0, 10)).toBe(true);
+		plan.rebinTo('x', [0, 10]);
+		expect(JSON.stringify(plan.padding())).not.toBe(whole);
+	});
+
+	it('counts a view’s level from the binned field’s extent, and none on the other axis', () => {
+		const plan = bins(HISTOGRAM);
+		expect(plan.viewLevel('x', 0, 1000)).not.toBe(plan.viewLevel('x', 0, 10));
+		expect(plan.viewLevel('y', 0, 10)).toBe(plan.viewLevel('y', 0, 1000));
+	});
+});
+
+describe('a rebin of the mark’s domains', () => {
+	it('resets them for 2D bins, whose colour registers from the next result', () => {
+		const resetDomains = vi.fn();
+		bins(HEATMAP, { resetDomains }).rebinTo('x', [0, 10]);
+		expect(resetDomains).toHaveBeenCalledWith('x');
+	});
+
+	it('does not for a mark binned on one axis: its result says it is a rebin', () => {
+		const resetDomains = vi.fn();
+		bins(HISTOGRAM, { resetDomains }).rebinTo('x', [0, 10]);
+		expect(resetDomains).not.toHaveBeenCalled();
+	});
+});
+
+describe('whether a result is a rebin result', () => {
+	it('is never the first, then any result computed from other bins', () => {
+		let handle = result('a');
+		const plan = bins(HISTOGRAM, { handle: () => handle as never });
+		expect(plan.takeBinStep()).toBe(false);
+		// A filter result: the same bins.
+		expect(plan.takeBinStep()).toBe(false);
+		handle = result('b');
+		expect(plan.takeBinStep()).toBe(true);
+		expect(plan.takeBinStep()).toBe(false);
+	});
+
+	it('is never for a path mark, which replaces a rebin’s rows', () => {
+		let handle = result('a');
+		const plan = bins(HISTOGRAM, { path: true, handle: () => handle as never });
+		plan.takeBinStep();
+		handle = result('b');
+		expect(plan.takeBinStep()).toBe(false);
+	});
+
+	it('is never for 2D bins or a mark without bins', () => {
+		let handle = result('a');
+		for (const select of [HEATMAP, { x: 'v', y: count() }]) {
+			const plan = bins(select, { handle: () => handle as never });
+			plan.takeBinStep();
+			handle = result('b');
+			expect(plan.takeBinStep()).toBe(false);
+			handle = result('a');
+		}
+	});
+});
+
+describe('the rebin source of a renderer', () => {
+	it('decides nothing before a first result is committed', () => {
+		const plan = bins(HISTOGRAM);
+		expect(plan.rebinSource.takeRebin(true)).toBeNull();
+		expect(plan.rebinSource.aggregated()).toBe(false);
+		expect(plan.rebinSource.layout()).toBe(RUNS);
+	});
+});
