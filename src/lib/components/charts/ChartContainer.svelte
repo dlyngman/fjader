@@ -515,8 +515,8 @@
 		const current = chartConfig.problems;
 		return current.length === 0 ? null : problemView(current, [...chartConfig.entries.values()]);
 	});
-	// A strip its reader dismissed stays away while it would say the same
-	// thing; anything else to say brings it back.
+	// What its reader dismissed (a strip, or the panel) stays away while it
+	// would say the same thing; anything else to say brings it back.
 	const problemsKey = $derived(
 		problems ? `${problems.severity}\n${problems.lines.join('\n')}\n${problems.more}` : ''
 	);
@@ -778,8 +778,22 @@
 	{#if problems}
 		<div class="chart-problem fatal over" role="alert">
 			{@render problemLines(problems)}
+			{@render dismissProblems('corner')}
 		</div>
 	{/if}
+{/snippet}
+
+<!-- Puts away what the chart says of its problems: its reader has read it.
+     It comes back when what it says changes. -->
+{#snippet dismissProblems(place)}
+	<button
+		type="button"
+		class="chart-problem-dismiss"
+		class:corner={place === 'corner'}
+		aria-label="Dismiss"
+		title="Dismiss"
+		onclick={() => (dismissedProblems = problemsKey)}>×</button
+	>
 {/snippet}
 
 {#snippet problemLines(view)}
@@ -828,13 +842,7 @@
 			<div class="chart-problem-lines">
 				{@render problemLines(problems)}
 			</div>
-			<button
-				type="button"
-				class="chart-problem-dismiss"
-				aria-label="Dismiss"
-				title="Dismiss"
-				onclick={() => (dismissedProblems = problemsKey)}>×</button
-			>
+			{@render dismissProblems('strip')}
 		</div>
 	{/if}
 
@@ -853,10 +861,11 @@
 				<div class="chart-problem">{facetCheck.message}</div>
 			{/if}
 			<div class="facet-grid" style:grid-template-columns="repeat({effectiveColumns}, 1fr)">
-				{#if problems?.panel}
+				{#if problems?.panel && problemsKey !== dismissedProblems}
 					<!-- Over the grid of cells: no mark of the chart that draws data can. -->
 					<div class="chart-problem fatal over grid" role="alert">
 						{@render problemLines(problems)}
+						{@render dismissProblems('corner')}
 					</div>
 				{/if}
 				{#each facetCategories as cat, i (cat)}
@@ -912,7 +921,7 @@
 			{gpuCoordinator}
 			{wheelInteraction}
 			canvas={chartCanvas}
-			plotProblem={problems?.panel ? plotPanel : null}
+			plotProblem={problems?.panel && problemsKey !== dismissedProblems ? plotPanel : null}
 		/>
 	{/if}
 
@@ -1037,9 +1046,20 @@
 	/* Fills the plot area the cell lays it over; or the whole grid of a
 	   faceted chart, which has a plot area a cell. */
 	.chart-problem.over {
+		position: relative;
 		flex: 1;
 		min-width: 0;
 		overflow: auto;
+		/* Room for the dismiss button in its corner. */
+		padding-right: 28px;
+		padding-left: 28px;
+	}
+
+	.chart-problem-dismiss.corner {
+		position: absolute;
+		top: 6px;
+		right: 6px;
+		margin: 0;
 	}
 
 	.chart-problem.strip {
