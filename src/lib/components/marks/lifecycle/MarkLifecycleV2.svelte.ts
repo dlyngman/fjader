@@ -644,7 +644,7 @@ export class MarkLifecycleV2 {
 
 		// Inline CASE expressions — reads scale states reactively
 		this.#inlineIdentityColumns(resolvedSelect);
-		this.#inlineTimeOffsets(resolvedSelect);
+		const timeChannels = this.#inlineTimeOffsets(resolvedSelect);
 
 		const parts = buildQueryParts(
 			resolvedSelect,
@@ -656,6 +656,7 @@ export class MarkLifecycleV2 {
 		// the select as it was given, where a bin is still a bin() node.
 		const binColumns = binColumnsOf(this.#config.select);
 		if (binColumns.size > 0) parts.binColumns = binColumns;
+		if (timeChannels.size > 0) parts.timeChannels = timeChannels;
 		const nullDrops = this.#nullDrops(semanticSelect, resolvedSelect);
 		if (nullDrops.length > 0) parts.nullDrops = nullDrops;
 		parts.bins = this.#bins.padding();
@@ -1886,7 +1887,10 @@ export class MarkLifecycleV2 {
 	 * the GPU draws in float32. Handles base channel + extent variants (x1/x2,
 	 * y1/y2: a range, or bin expansion).
 	 */
-	#inlineTimeOffsets(select: Record<string, unknown>): void {
+	#inlineTimeOffsets(select: Record<string, unknown>): Map<string, ExprNode> {
+		// Each rewritten channel's value as it was: the exact date or timestamp
+		// (QueryParts.timeChannels), for a window over a span of time.
+		const exact = new Map<string, ExprNode>();
 		for (const [axis, channels] of [
 			['x', ['x', 'x1', 'x2']],
 			['y', ['y', 'y1', 'y2']]
@@ -1901,9 +1905,12 @@ export class MarkLifecycleV2 {
 				if (!(ch in select)) continue;
 				const val = select[ch];
 				const expr = typeof val === 'string' ? sqlColumn(val) : isNode(val) ? val : null;
-				if (expr) select[ch] = sql`CAST((epoch(${expr}) - ${t0Epoch}) AS REAL)`;
+				if (!expr) continue;
+				exact.set(ch, expr as ExprNode);
+				select[ch] = sql`CAST((epoch(${expr}) - ${t0Epoch}) AS REAL)`;
 			}
 		}
+		return exact;
 	}
 
 	/**

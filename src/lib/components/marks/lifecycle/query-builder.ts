@@ -27,6 +27,7 @@ import { isWindowExpression, isVerbatimWindowExpression } from '$lib/sql/express
 import type { TransformCompiler } from '$lib/transforms/TransformCompiler';
 import type { ColumnSchema } from '$lib/query-engine/QueryEngine';
 import { binEdgeSQL, binKeySQL, isBinExpression } from '$lib/sql/bin';
+import { WINDOW_TIME_PREFIX, isWindowTimeColumn } from '$lib/sql/window-time';
 import type { BinPadding, BinWindow } from '$lib/types';
 import { binWindowSourceFilter } from '$lib/transforms';
 
@@ -93,6 +94,13 @@ export interface QueryParts {
 	 * runs over. Absent or empty for a mark with no bin of a plain column.
 	 */
 	binColumns?: Map<string, string>;
+	/**
+	 * The channels drawn on a time axis, each with its value as the table has
+	 * it (a column, an expression): the exact date or timestamp, before it is
+	 * made seconds from the scale's origin in f32, which is what the channel
+	 * holds. Read only for a window that needs the exact value (`exactOrder`).
+	 */
+	timeChannels?: Map<string, ExprNode>;
 	/**
 	 * `nulls="drop"`: the categorical channels whose NULL the mark leaves out.
 	 * Stated by CHANNEL, not by source column, so every path filters in the
@@ -328,6 +336,80 @@ export function unselectedWindowColumn(
 	);
 }
 
+/**
+ * Whether a window's frame is a RANGE with an INTERVAL bound
+ * (`RANGE BETWEEN INTERVAL 7 day PRECEDING AND CURRENT ROW`): a span of
+ * time. Not a ROWS frame, an unbounded RANGE, or a RANGE of plain numbers,
+ * which all work over a time channel as it is drawn.
+ */
+export function hasIntervalRange(windowNode: WindowNode): boolean {
+	const frame = (windowNode.def as unknown as { framedef?: unknown }).framedef as
+		| { frameType?: string; extent?: unknown }
+		| null
+		| undefined;
+	if (!frame || frame.frameType !== 'RANGE' || !Array.isArray(frame.extent)) return false;
+	return frame.extent.some(
+		(bound) => (bound as { expr?: { type?: string } } | null)?.expr?.type === 'INTERVAL'
+	);
+}
+
+/** What a window with an interval range orders by, in place of its time channel. */
+export interface ExactOrder {
+	/** The time channel that carries the window's order column. */
+	channel: string;
+	/** The helper column: `WINDOW_TIME_PREFIX` + channel. */
+	alias: string;
+	/**
+	 * `bucket`: the channel is a time bin's, and the helper is its bucket's
+	 * start, `time_bucket(interval, source)`: a function of the group, so a
+	 * group key that changes no group (the bin's own key, where the query has
+	 * one). `min`: the channel is the column itself, and the helper is the
+	 * earliest value of each group, an aggregate, so the groups are as they
+	 * were.
+	 */
+	kind: 'bucket' | 'min';
+	/** The helper over the source rows (SQL). */
+	sql: string;
+}
+
+/**
+ * The exact value a window must order by when its frame is a span of time
+ * and its order column is drawn on a time axis: that channel holds seconds
+ * in f32, which an INTERVAL cannot be subtracted from, and which is too
+ * coarse to say which side of a bucket's edge a row falls on.
+ *
+ * Null when the window needs none: any other frame, or an order column no
+ * time channel carries (it then orders by its channel as before).
+ */
+export function exactOrder(
+	windowNode: WindowNode,
+	column: string,
+	fieldToChannel: Map<string, string>,
+	timeChannels: Map<string, ExprNode> | undefined,
+	bins: Record<string, BinPadding> | null | undefined
+): ExactOrder | null {
+	if (!timeChannels || !hasIntervalRange(windowNode)) return null;
+	const channel = fieldToChannel.get(column);
+	const exact = channel === undefined ? undefined : timeChannels.get(channel);
+	if (channel === undefined || exact === undefined) return null;
+	const alias = `${WINDOW_TIME_PREFIX}${channel}`;
+	const bin = bins?.[channel];
+	if (bin?.kind === 'time') return { channel, alias, kind: 'bucket', sql: binKeySQL(bin) };
+	// Not for a numeric bin on a time axis, which has no bucket to name.
+	if (bin) return null;
+	return { channel, alias, kind: 'min', sql: `min(${String(exact)})` };
+}
+
+/** The columns a window ORDERs BY, as the nodes its definition holds. */
+export function orderColumns(windowNode: WindowNode): Set<unknown> {
+	const order = (windowNode.def as unknown as { order?: unknown[] }).order ?? [];
+	const nodes = new Set<unknown>();
+	for (const entry of order) {
+		for (const col of collectColumns(entry as ExprNode)) nodes.add(col);
+	}
+	return nodes;
+}
+
 export interface WindowSplit {
 	/** Inner CTE select: dims (CAST if numeric) + raw aggregates (CAST). */
 	innerSelect: Record<string, unknown>;
@@ -354,12 +436,17 @@ export function splitWindowSelect(
 	selectDef: Record<string, unknown>,
 	passthroughChannels: Map<string, string>,
 	schema: Map<string, ColumnSchema> | null,
-	binColumns?: Map<string, string>
+	binColumns?: Map<string, string>,
+	/** For a window over a span of time (`exactOrder`): the mark's time channels and its bins. */
+	time?: { channels?: Map<string, ExprNode>; bins?: Record<string, BinPadding> | null }
 ): WindowSplit {
 	const innerSelect: Record<string, unknown> = {};
 	const innerGroupBy: ExprNode[] = [];
 	const innerGroupChannels: string[] = [];
 	const windowChannels: Record<string, WindowNode> = {};
+	// The exact order values the windows need, each once: added after the
+	// channels, so the select's own order is as it was.
+	const exactOrders = new Map<string, ExactOrder>();
 
 	const fieldToChannel = windowColumnChannels(passthroughChannels, binColumns);
 
@@ -374,7 +461,18 @@ export function splitWindowSelect(
 			// A column no channel carries, the first of them: refused below. One
 			// named as a channel of the mark reads that channel, as it is.
 			let unselected: string | null = null;
+			const ordered = orderColumns(windowNode);
 			for (const col of collectColumns(windowNode.def as unknown as ExprNode)) {
+				// A span of time, ordered by a time channel's column: by its exact
+				// value, carried beside the channel, not by the channel's f32.
+				const exact = ordered.has(col)
+					? exactOrder(windowNode, col.column, fieldToChannel, time?.channels, time?.bins)
+					: null;
+				if (exact) {
+					exactOrders.set(exact.alias, exact);
+					rewriteMap.set(col, sqlColumn(exact.alias) as ExprNode);
+					continue;
+				}
 				const alias = fieldToChannel.get(col.column);
 				if (alias) rewriteMap.set(col, sqlColumn(alias) as ExprNode);
 				else if (!(col.column in selectDef)) unselected ??= col.column;
@@ -396,6 +494,15 @@ export function splitWindowSelect(
 			innerSelect[ch] = castNumeric(expr, schema);
 			innerGroupBy.push(sqlColumn(ch));
 			innerGroupChannels.push(ch);
+		}
+	}
+
+	for (const exact of exactOrders.values()) {
+		// As it is: a date or a timestamp, never cast to REAL.
+		innerSelect[exact.alias] = sql([exact.sql] as unknown as TemplateStringsArray);
+		if (exact.kind === 'bucket') {
+			innerGroupBy.push(sqlColumn(exact.alias));
+			innerGroupChannels.push(exact.alias);
 		}
 	}
 
@@ -533,7 +640,9 @@ export interface BinKey {
  */
 export function sharedBinKeys(parts: QueryParts): BinKey[] {
 	const { bins, groupByChannels } = parts;
-	if (!bins || !groupByChannels || !parts.hasAggregates) return [];
+	if (!bins || !groupByChannels) return [];
+	// A window-only mark is grouped too: its inner query (splitWindowSelect).
+	if (!parts.hasAggregates && !parts.hasWindowAggregates) return [];
 	const idOf = (bin: BinPadding) =>
 		bin.kind === 'number'
 			? `n|${bin.source}|${bin.min}|${bin.alpha}`
@@ -585,19 +694,32 @@ function groupedByBinKeys(
 	const edgeOf = new Map<string, string>();
 	const inner: Record<string, ExprNode> = {};
 	const groupBy: ExprNode[] = [];
+	// A key's column, by the key's own SQL: a select entry that IS a key (a
+	// window's exact order value, the bucket its bins are grouped by) reads the
+	// key's column, and is neither computed nor grouped by a second time.
+	const keyColumn = new Map<string, string>();
 	for (const key of binKeys) {
 		const keyExpr = sql([key.sql] as unknown as TemplateStringsArray) as ExprNode;
 		inner[key.alias] = keyExpr;
 		groupBy.push(keyExpr);
 		const k = sqlColumn(key.alias).toString();
+		keyColumn.set(key.sql, k);
 		for (const [channel, bin] of key.channels) edgeOf.set(channel, binEdgeSQL(bin, k));
 	}
+	const isKey = (channel: string) =>
+		isWindowTimeColumn(channel) && keyColumn.has(String(selectDef[channel]));
 	nonAggregateGroupBy.forEach((expr, i) => {
-		if (!edgeOf.has(groupByChannels[i])) groupBy.push(expr as ExprNode);
+		if (!edgeOf.has(groupByChannels[i]) && !isKey(groupByChannels[i])) {
+			groupBy.push(expr as ExprNode);
+		}
 	});
 	const outer: Record<string, ExprNode> = {};
 	for (const [channel, expr] of Object.entries(selectDef)) {
 		if (expr == null) continue;
+		if (isKey(channel)) {
+			outer[channel] = sql([keyColumn.get(String(expr))!] as unknown as TemplateStringsArray);
+			continue;
+		}
 		const edge = edgeOf.get(channel);
 		if (edge === undefined) {
 			inner[channel] = expr as ExprNode;
@@ -830,6 +952,9 @@ export function assembleQuery(opts: AssembleOptions): Query {
 			// A declared-but-null channel stays dropped; a transform-added one has
 			// no selectDef entry at all and must not be caught by the same test.
 			if (ch in selectDef && selectDef[ch] == null) continue;
+			// A window's exact order value is the CTE's own: the window reads it
+			// there, and no result holds it.
+			if (isWindowTimeColumn(ch)) continue;
 			outerSelect[ch] = ch in window.channels ? castReal(window.channels[ch]) : sqlColumn(ch);
 		}
 		result = Query.from(window.cteName)
@@ -984,7 +1109,8 @@ export function assembleMarkSQL(opts: MarkSQLOptions): string | null {
 			parts.selectDef,
 			parts.passthroughChannels,
 			schema,
-			parts.binColumns
+			parts.binColumns,
+			{ channels: parts.timeChannels, bins: parts.bins }
 		);
 		return assembleQuery({
 			table,

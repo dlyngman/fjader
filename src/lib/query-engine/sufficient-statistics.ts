@@ -43,9 +43,12 @@ import {
 import { isWindowExpression, isVerbatimWindowExpression } from '$lib/sql/expression-utils';
 import {
 	buildOuterWindow,
+	exactOrder,
+	orderColumns,
 	windowColumnChannels,
 	type BinKey
 } from '$lib/components/marks/lifecycle/query-builder';
+import type { BinPadding } from '$lib/types';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -100,7 +103,9 @@ export function rewriteForPreagg(
 	selectDef: Record<string, unknown>,
 	passthroughChannels?: Map<string, string>,
 	binKeys: BinKey[] = [],
-	binColumns?: Map<string, string>
+	binColumns?: Map<string, string>,
+	/** For a window over a span of time (query-builder's `exactOrder`): the mark's time channels and its bins. */
+	time?: { channels?: Map<string, ExprNode>; bins?: Record<string, BinPadding> | null }
 ): PreaggAnalysis | null {
 	const preaggCols: Record<string, ExprNode> = {};
 	const outputSelect: Record<string, ExprNode> = {};
@@ -163,8 +168,41 @@ export function rewriteForPreagg(
 			// base read cannot: that read refuses the window, saying why, and so
 			// does this mark now, on either path.
 			const windowRewriteMap = new Map<ExprNode, ExprNode>();
+			const ordered = orderColumns(windowNode);
 			for (const col of collectColumns(windowNode.def as unknown as ExprNode)) {
 				const fieldName = col.column;
+
+				// A span of time, ordered by a time channel's column: by its exact
+				// value, as the base read orders it (`exactOrder`), and kept in the
+				// table for that. The table holds it already where its bins are
+				// keyed (the key is the bucket); a bucket not keyed is one more
+				// group column, a function of the groups it has; the column itself
+				// is its earliest value a group, a minimum of minimums on a read.
+				const exact = ordered.has(col)
+					? exactOrder(windowNode, fieldName, fieldToChannel, time?.channels, time?.bins)
+					: null;
+				if (exact) {
+					if (!(exact.alias in outputSelect)) {
+						const key = keyOf.get(exact.channel);
+						if (key) {
+							outputSelect[exact.alias] = column(key.alias);
+						} else if (exact.kind === 'bucket') {
+							const bucket = sql([exact.sql] as unknown as TemplateStringsArray) as ExprNode;
+							preaggCols[exact.alias] = bucket;
+							outputSelect[exact.alias] = column(exact.alias);
+							preaggGroupBy.push(bucket);
+						} else {
+							const earliest = min(time!.channels!.get(exact.channel)!) as AggregateNode;
+							const stat = sufficientStats(earliest, preaggCols, statCounter);
+							if (!stat) return null;
+							statCounter = stat.nextCounter;
+							outputSelect[exact.alias] = stat.outputExpr;
+						}
+					}
+					windowRewriteMap.set(col, column(exact.alias) as ExprNode);
+					continue;
+				}
+
 				if (fieldName in preaggCols) continue;
 
 				const channelAlias = fieldToChannel.get(fieldName);
