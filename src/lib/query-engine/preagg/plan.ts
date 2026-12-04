@@ -228,7 +228,12 @@ export function planPreagg(
 
 	// Analyze selectDef for preagg compatibility
 	const binKeys = sharedBinKeys(parts);
-	const analysis = rewriteForPreagg(parts.selectDef, parts.passthroughChannels, binKeys);
+	const analysis = rewriteForPreagg(
+		parts.selectDef,
+		parts.passthroughChannels,
+		binKeys,
+		parts.binColumns
+	);
 	if (!analysis) return null; // unsupported (window/distinct)
 	const { preaggCols, outputSelect, preaggGroupBy } = analysis;
 
@@ -689,6 +694,7 @@ export function preaggQuerySQL(
 		orderChannels: parts.orderChannels,
 		aliasMap: parts.aliasMap,
 		passthroughChannels: parts.passthroughChannels,
+		binColumns: parts.binColumns,
 		// nulls="drop", read through this select: each dropped channel is a group
 		// key, so the table keeps NULL as its own group, and dropping that group
 		// here removes exactly what the base scan would have left out.

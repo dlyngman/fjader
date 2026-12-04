@@ -41,7 +41,11 @@ import {
 	type ExprNode
 } from '@uwdata/mosaic-sql';
 import { isWindowExpression, isVerbatimWindowExpression } from '$lib/sql/expression-utils';
-import { buildOuterWindow, type BinKey } from '$lib/components/marks/lifecycle/query-builder';
+import {
+	buildOuterWindow,
+	windowColumnChannels,
+	type BinKey
+} from '$lib/components/marks/lifecycle/query-builder';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -95,22 +99,18 @@ export const BIN_WINDOW_MARGIN = 1;
 export function rewriteForPreagg(
 	selectDef: Record<string, unknown>,
 	passthroughChannels?: Map<string, string>,
-	binKeys: BinKey[] = []
+	binKeys: BinKey[] = [],
+	binColumns?: Map<string, string>
 ): PreaggAnalysis | null {
 	const preaggCols: Record<string, ExprNode> = {};
 	const outputSelect: Record<string, ExprNode> = {};
 	const preaggGroupBy: ExprNode[] = [];
 	const windowChannels: Record<string, WindowNode> = {};
 
-	// Inverse map: source field → channel alias. Built from passthroughChannels
-	// (which only includes provably 1:1 channel→field mappings). Used to
-	// rewrite window def col refs to channel aliases when applicable.
-	const fieldToChannel = new Map<string, string>();
-	if (passthroughChannels) {
-		for (const [ch, field] of passthroughChannels) {
-			fieldToChannel.set(field, ch);
-		}
-	}
+	// Source field → channel alias, for a window's column refs: the lookup the
+	// base read's split uses (windowColumnChannels), so the two name a column
+	// the same way. A channel that is the column, or that bins it.
+	const fieldToChannel = windowColumnChannels(passthroughChannels, binColumns);
 
 	let statCounter = 0;
 
@@ -150,21 +150,18 @@ export function rewriteForPreagg(
 			outputSelect[channel] = result.outputExpr;
 
 			// Window defs reference raw field names (e.g. PARTITION BY "region",
-			// ORDER BY "date"). For each ref, we either:
+			// ORDER BY "date"), and the window runs over the table's groups, which
+			// hold channels. Each ref is rewritten to the channel that carries its
+			// column: one that IS the column (its CAST/EPOCH/CASE wrapping is 1:1
+			// with the source value: monotonic for ORDER BY, distinct-preserving
+			// for PARTITION BY), or one that BINS it (monotonic too, and the grain
+			// of the mark's rows).
 			//
-			//   (a) Rewrite to a channel alias, when another non-window channel
-			//       passes through the same source column. The channel's CAST/
-			//       EPOCH/CASE wrapping is provably 1:1 with the source value
-			//       under Fjader's automatic transforms — monotonic for ORDER
-			//       BY, distinct-preserving for PARTITION BY. This avoids
-			//       carrying redundant raw columns through the preagg table.
-			//
-			//   (b) Add the raw column as an extra preagg dimension. Used for
-			//       window-referenced columns that no channel covers, including
-			//       any selectDef channel that's already wrapped in an opaque
-			//       expression we can't analyze (CASE, FRAGMENT, etc.). Extra
-			//       output columns are harmless — marks only read channels they
-			//       declared.
+			// A column no channel carries: not pre-aggregated. It used to be kept
+			// as a raw extra dimension, which made the table as fine as the column
+			// (every timestamp of a binned time axis), and answered a query the
+			// base read cannot: that read refuses the window, saying why, and so
+			// does this mark now, on either path.
 			const windowRewriteMap = new Map<ExprNode, ExprNode>();
 			for (const col of collectColumns(windowNode.def as unknown as ExprNode)) {
 				const fieldName = col.column;
@@ -172,16 +169,12 @@ export function rewriteForPreagg(
 
 				const channelAlias = fieldToChannel.get(fieldName);
 				if (channelAlias) {
-					// (a) — rewrite to channel alias
 					windowRewriteMap.set(col, column(channelAlias) as ExprNode);
 					continue;
 				}
-
-				// (b) — add as raw extra dimension
-				const colRef = column(fieldName) as ExprNode;
-				preaggCols[fieldName] = colRef;
-				outputSelect[fieldName] = colRef;
-				preaggGroupBy.push(colRef);
+				// A column named as one of the mark's channels reads that channel.
+				if (fieldName in selectDef) continue;
+				return null;
 			}
 
 			// Outer CTE window: outerAgg(column(channel)) OVER (rewritten def).

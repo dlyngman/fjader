@@ -26,7 +26,7 @@ import {
 import { isWindowExpression, isVerbatimWindowExpression } from '$lib/sql/expression-utils';
 import type { TransformCompiler } from '$lib/transforms/TransformCompiler';
 import type { ColumnSchema } from '$lib/query-engine/QueryEngine';
-import { binEdgeSQL, binKeySQL } from '$lib/sql/bin';
+import { binEdgeSQL, binKeySQL, isBinExpression } from '$lib/sql/bin';
 import type { BinPadding, BinWindow } from '$lib/types';
 import { binWindowSourceFilter } from '$lib/transforms';
 
@@ -85,6 +85,14 @@ export interface QueryParts {
 	 *  CAST for ORDER BY, ordinal CASE for PARTITION BY). Used by preagg to
 	 *  fold redundant window col refs into channel aliases. */
 	passthroughChannels: Map<string, string>;
+	/**
+	 * The columns the mark BINS, each with the channel that carries its bins
+	 * (source column → channel; `binColumnsOf`). A window that orders or
+	 * partitions by such a column reads the channel instead
+	 * (`windowColumnChannels`): the column itself is not in what a window
+	 * runs over. Absent or empty for a mark with no bin of a plain column.
+	 */
+	binColumns?: Map<string, string>;
 	/**
 	 * `nulls="drop"`: the categorical channels whose NULL the mark leaves out.
 	 * Stated by CHANNEL, not by source column, so every path filters in the
@@ -256,6 +264,70 @@ export function buildOuterWindow(
 	return new WindowNode(outerFunc, rewrittenDef);
 }
 
+/**
+ * Which channel carries each source column a window may order or partition
+ * by (source column → channel). A window is written over the table's columns
+ * (`ORDER BY "ts"`), but runs over the mark's grouped rows, which hold only
+ * its channels: each column it names is read as the channel that carries it.
+ *
+ * - A channel that IS the column (`passthroughChannels`): 1:1 with it under
+ *   the automatic wrappings, so it orders and partitions as the column does.
+ * - A channel that BINS the column (`binColumns`): a bin's edge is monotonic
+ *   in the column, so it orders as the column does, and partitions by the
+ *   bin, which is the grain of the mark's rows.
+ *
+ * The plain channel wins where a column is both. One lookup, for the base
+ * read's split and the preagg's rewrite, so the two cannot name a column
+ * differently.
+ */
+export function windowColumnChannels(
+	passthroughChannels: Map<string, string> | undefined,
+	binColumns: Map<string, string> | undefined
+): Map<string, string> {
+	const fieldToChannel = new Map<string, string>(binColumns ?? []);
+	if (passthroughChannels) {
+		for (const [channel, field] of passthroughChannels) fieldToChannel.set(field, channel);
+	}
+	return fieldToChannel;
+}
+
+/**
+ * The columns a mark bins, each with the channel that carries its bins, from
+ * the mark's select as it was given (its `bin()` nodes). The lower edge or
+ * the position where a column has both edges (`x`, `x1` before `x2`): the
+ * edge a row is ordered by. Only a bin of a plain column: an expression's
+ * has no column for a window to name.
+ */
+export function binColumnsOf(select: Record<string, unknown>): Map<string, string> {
+	const columns = new Map<string, string>();
+	const channels = Object.keys(select).sort(
+		(a, b) => Number(a.endsWith('2')) - Number(b.endsWith('2'))
+	);
+	for (const channel of channels) {
+		const value = select[channel];
+		if (!isBinExpression(value) || typeof value.field !== 'string') continue;
+		if (!columns.has(value.field)) columns.set(value.field, channel);
+	}
+	return columns;
+}
+
+/**
+ * Said when a window names a column the mark's rows do not hold: it would
+ * reach the database as a column missing from the mark's own subquery, which
+ * says nothing of what to do about it.
+ */
+export function unselectedWindowColumn(
+	channel: string,
+	column: string,
+	channels: readonly string[]
+): string {
+	return (
+		`The window on its ${channel} channel orders or partitions by "${column}", which is not ` +
+		`one of its channels (${channels.join(', ')}). A window runs over the mark's own rows: ` +
+		`give "${column}" a channel, as it is or binned.`
+	);
+}
+
 export interface WindowSplit {
 	/** Inner CTE select: dims (CAST if numeric) + raw aggregates (CAST). */
 	innerSelect: Record<string, unknown>;
@@ -281,15 +353,15 @@ export interface WindowSplit {
 export function splitWindowSelect(
 	selectDef: Record<string, unknown>,
 	passthroughChannels: Map<string, string>,
-	schema: Map<string, ColumnSchema> | null
+	schema: Map<string, ColumnSchema> | null,
+	binColumns?: Map<string, string>
 ): WindowSplit {
 	const innerSelect: Record<string, unknown> = {};
 	const innerGroupBy: ExprNode[] = [];
 	const innerGroupChannels: string[] = [];
 	const windowChannels: Record<string, WindowNode> = {};
 
-	const fieldToChannel = new Map<string, string>();
-	for (const [ch, field] of passthroughChannels) fieldToChannel.set(field, ch);
+	const fieldToChannel = windowColumnChannels(passthroughChannels, binColumns);
 
 	for (const [ch, expr] of Object.entries(selectDef)) {
 		if (expr == null) continue;
@@ -299,9 +371,13 @@ export function splitWindowSelect(
 			innerSelect[ch] = castReal(windowNode.func);
 
 			const rewriteMap = new Map<ExprNode, ExprNode>();
+			// A column no channel carries, the first of them: refused below. One
+			// named as a channel of the mark reads that channel, as it is.
+			let unselected: string | null = null;
 			for (const col of collectColumns(windowNode.def as unknown as ExprNode)) {
 				const alias = fieldToChannel.get(col.column);
 				if (alias) rewriteMap.set(col, sqlColumn(alias) as ExprNode);
+				else if (!(col.column in selectDef)) unselected ??= col.column;
 			}
 			const outer = buildOuterWindow(ch, windowNode, rewriteMap);
 			if (!outer) {
@@ -309,6 +385,9 @@ export function splitWindowSelect(
 					`splitWindowSelect: no outer aggregate for window on channel "${ch}" ` +
 						`(inner ${(windowNode.func as AggregateNode).name})`
 				);
+			}
+			if (unselected !== null) {
+				throw new Error(unselectedWindowColumn(ch, unselected, Object.keys(selectDef)));
 			}
 			windowChannels[ch] = outer;
 		} else if (isAggregateExpression(expr as ExprNode)) {
@@ -901,7 +980,12 @@ export function assembleMarkSQL(opts: MarkSQLOptions): string | null {
 	const filter = (range ? [...opts.filter, range] : opts.filter) as unknown[];
 
 	if (parts.hasWindowAggregates) {
-		const split = splitWindowSelect(parts.selectDef, parts.passthroughChannels, schema);
+		const split = splitWindowSelect(
+			parts.selectDef,
+			parts.passthroughChannels,
+			schema,
+			parts.binColumns
+		);
 		return assembleQuery({
 			table,
 			parts: {

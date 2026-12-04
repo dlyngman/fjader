@@ -156,3 +156,41 @@ describe('QueryEngine.markSQL', () => {
 		expect(held).toContain('"a" AS "x"');
 	});
 });
+
+describe('a mark whose query cannot be assembled', () => {
+	/** A window ordered by a column the mark neither selects nor bins. */
+	const unassemblable = () => ({
+		x1: sql`date_trunc('hour', ${column('ts')})`,
+		y: (count() as never as { orderby: (c: unknown) => unknown }).orderby(column('ts'))
+	});
+
+	it('is the mark’s error, on its handle, and nothing is sent for it', async () => {
+		const h = mark(unassemblable() as never);
+		expect(() => h.updateParams({})).not.toThrow();
+		await settle();
+		expect(pending).toHaveLength(0);
+		expect(h.error?.message).toMatch(/orders or partitions by "ts"/);
+	});
+
+	it('does not keep the marks beside it from being asked', async () => {
+		const broken = mark(unassemblable() as never);
+		const good = engine.registerMark(
+			'good',
+			{
+				table: 't',
+				baseTable: 't',
+				parts: parts(),
+				schema,
+				transformCompiler: new TransformCompiler([]),
+				route: { reads: [], chart: {} }
+			},
+			group
+		);
+		broken.updateParams({});
+		good.updateParams({});
+		await settle();
+		expect(pending).toHaveLength(1);
+		expect(broken.error).not.toBeNull();
+		expect(good.error).toBeNull();
+	});
+});

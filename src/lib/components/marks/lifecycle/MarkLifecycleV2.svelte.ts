@@ -129,6 +129,7 @@ import {
 	buildQueryParts,
 	assembleQuery,
 	assembleMarkSQL,
+	binColumnsOf,
 	pathGapChannels,
 	tipExtrasStatement,
 	castReal,
@@ -651,6 +652,10 @@ export class MarkLifecycleV2 {
 			this.#transformCompiler.hasSQLTransforms(),
 			passthroughChannels
 		);
+		// The columns the mark bins, for a window that orders by one: read off
+		// the select as it was given, where a bin is still a bin() node.
+		const binColumns = binColumnsOf(this.#config.select);
+		if (binColumns.size > 0) parts.binColumns = binColumns;
 		const nullDrops = this.#nullDrops(semanticSelect, resolvedSelect);
 		if (nullDrops.length > 0) parts.nullDrops = nullDrops;
 		parts.bins = this.#bins.padding();
@@ -2369,22 +2374,28 @@ export class MarkLifecycleV2 {
 	 */
 	buildQuery(opts: { current?: boolean } = {}): string | null {
 		if (!this.setupComplete) return null;
-		if (this.#handle) {
-			const sql = this.#queryEngine.markSQL(this.#markId, opts);
-			if (sql !== undefined) return sql;
+		// A query that cannot be assembled has no SQL to wrap: null, as before
+		// setup. The mark's own read has said why, on its chart.
+		try {
+			if (this.#handle) {
+				const sql = this.#queryEngine.markSQL(this.#markId, opts);
+				if (sql !== undefined) return sql;
+			}
+			const parts = this.#resolvedQueryParts;
+			if (!parts) return null;
+			return assembleMarkSQL({
+				table: this.#sourceTable,
+				parts,
+				schema: this.#schema,
+				transformCompiler: this.#transformCompiler,
+				filter: (this.#filterGroup.selection.predicate(this.#route) ?? []) as unknown[],
+				binWindow: null,
+				limit: this.#reactiveConfig.limit,
+				cast: false
+			});
+		} catch {
+			return null;
 		}
-		const parts = this.#resolvedQueryParts;
-		if (!parts) return null;
-		return assembleMarkSQL({
-			table: this.#sourceTable,
-			parts,
-			schema: this.#schema,
-			transformCompiler: this.#transformCompiler,
-			filter: (this.#filterGroup.selection.predicate(this.#route) ?? []) as unknown[],
-			binWindow: null,
-			limit: this.#reactiveConfig.limit,
-			cast: false
-		});
 	}
 
 	/**

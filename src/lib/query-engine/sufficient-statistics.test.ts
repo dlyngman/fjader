@@ -194,7 +194,8 @@ describe('rewriteForPreagg — window expressions', () => {
 			selectDef({
 				x: column('date'),
 				y: windowExpr(avg(column('revenue')), 'date')
-			})
+			}),
+			new Map([['x', 'date']])
 		);
 		expect(result).not.toBeNull();
 		expect(result!.windowChannels).not.toBeNull();
@@ -208,10 +209,10 @@ describe('rewriteForPreagg — window expressions', () => {
 		const outputY = result!.outputSelect.y.toString();
 		expect(outputY).toMatch(/\//); // division for AVG decomposition
 
-		// WindowNode keeps original field names (extra dims added to preagg table)
+		// The window orders by the channel that carries its column
 		const windowSQL = result!.windowChannels!.y.toString();
 		expect(windowSQL).toMatch(/OVER/i);
-		expect(windowSQL).toMatch(/"date"/); // ORDER BY uses original field name
+		expect(windowSQL).toMatch(/ORDER BY "x"/i);
 	});
 
 	it('handles window expression wrapping COUNT', () => {
@@ -219,7 +220,8 @@ describe('rewriteForPreagg — window expressions', () => {
 			selectDef({
 				x: column('category'),
 				y: windowExpr(count() as unknown as ExprNode, 'category')
-			})
+			}),
+			new Map([['x', 'category']])
 		);
 		expect(result).not.toBeNull();
 		expect(result!.windowChannels).not.toBeNull();
@@ -239,7 +241,8 @@ describe('rewriteForPreagg — window expressions', () => {
 			selectDef({
 				x: column('date'),
 				y: windowExpr(sum(column('amount')) as unknown as ExprNode, 'date')
-			})
+			}),
+			new Map([['x', 'date']])
 		);
 		expect(result).not.toBeNull();
 		expect(result!.windowChannels).not.toBeNull();
@@ -281,7 +284,8 @@ describe('rewriteForPreagg — window expressions', () => {
 				x: column('date'),
 				y: count() as unknown as ExprNode,
 				z: windowExpr(avg(column('revenue')), 'date')
-			})
+			}),
+			new Map([['x', 'date']])
 		);
 		expect(result).not.toBeNull();
 		// y is a regular aggregate, z is a window aggregate
@@ -294,9 +298,10 @@ describe('rewriteForPreagg — window expressions', () => {
 		expect(partials).toHaveLength(3);
 	});
 
-	it('adds window-referenced columns as extra dimensions', () => {
-		// Window orders by 'unknown_col' which is not in selectDef —
-		// it gets added as an extra dimension in the preagg table
+	it('does not pre-aggregate a window over a column no channel carries', () => {
+		// Kept as a raw extra dimension it made the table as fine as the column,
+		// and answered a query the base read refuses: the mark is refused on
+		// either path (splitWindowSelect says why).
 		const windowNode = (avg(column('revenue')) as any)
 			.orderby(column('unknown_col'))
 			.frame(frameRows([preceding(3), following(3)]));
@@ -306,10 +311,61 @@ describe('rewriteForPreagg — window expressions', () => {
 				y: windowNode
 			})
 		);
+		expect(result).toBeNull();
+	});
+
+	it('orders by the channel that BINS the column, and keeps the table at the bins’ grain', () => {
+		// A rolling sum over time, on a line whose x is binned time: the window
+		// names "ts", which the mark's rows do not hold. Its bins' lower edge
+		// orders as "ts" does.
+		const result = rewriteForPreagg(
+			selectDef({
+				x1: sql`time_bucket(INTERVAL 1 hour, ${column('ts')})` as unknown as ExprNode,
+				x2: sql`time_bucket(INTERVAL 1 hour, ${column('ts')}) + INTERVAL 1 hour` as unknown as ExprNode,
+				stroke: column('grp'),
+				y: (sum(column('value')) as any)
+					.partitionby(column('grp'))
+					.orderby(column('ts'))
+					.frame(frameRows([preceding(3), following(3)]))
+			}),
+			new Map([['stroke', 'grp']]),
+			[],
+			new Map([['ts', 'x1']])
+		);
 		expect(result).not.toBeNull();
-		// 'unknown_col' added as extra dimension
-		expect(result!.preaggCols.unknown_col).toBeDefined();
-		expect(result!.outputSelect.unknown_col).toBeDefined();
+		// No raw "ts" dimension: the table is grouped by the bins, not by every timestamp.
+		expect(result!.preaggCols.ts).toBeUndefined();
+		expect(result!.outputSelect.ts).toBeUndefined();
+		const windowSQL = result!.windowChannels!.y.toString();
+		expect(windowSQL).toMatch(/PARTITION BY "stroke"/i);
+		expect(windowSQL).toMatch(/ORDER BY "x1"/i);
+		expect(windowSQL).not.toMatch(/"ts"/);
+	});
+
+	it('prefers the channel that IS the column to one that bins it', () => {
+		const result = rewriteForPreagg(
+			selectDef({
+				x: column('ts'),
+				x1: sql`time_bucket(INTERVAL 1 hour, ${column('ts')})` as unknown as ExprNode,
+				y: windowExpr(avg(column('value')), 'ts')
+			}),
+			new Map([['x', 'ts']]),
+			[],
+			new Map([['ts', 'x1']])
+		);
+		expect(result!.windowChannels!.y.toString()).toMatch(/ORDER BY "x"/i);
+	});
+
+	it('reads a column named as one of the mark’s channels as that channel', () => {
+		const result = rewriteForPreagg(
+			selectDef({
+				x: column('date'),
+				y: windowExpr(avg(column('value')), 'x')
+			}),
+			new Map([['x', 'date']])
+		);
+		expect(result).not.toBeNull();
+		expect(result!.windowChannels!.y.toString()).toMatch(/ORDER BY "x"/i);
 	});
 
 	it('returns null windowChannels when no window expressions', () => {
@@ -358,26 +414,19 @@ describe('rewriteForPreagg — window expressions', () => {
 		expect(windowSQL).not.toMatch(/ORDER BY "date"/i);
 	});
 
-	it('falls back to extra dims when passthroughChannels is missing', () => {
-		// No passthroughChannels passed → current behavior (raw col extra dims)
+	it('does not pre-aggregate without knowing which channel carries the column', () => {
+		// No passthrough map: "date" is not known to be the x channel's column.
 		const result = rewriteForPreagg(
 			selectDef({
 				x: column('date'),
 				y: windowExpr(avg(column('revenue')), 'date')
 			})
 		);
-		expect(result).not.toBeNull();
-		// 'date' added as extra dim (no fold-in possible without the map)
-		expect(result!.preaggCols.date).toBeDefined();
-		// Window def still references the raw column name
-		const windowSQL = result!.windowChannels!.y.toString();
-		expect(windowSQL).toMatch(/ORDER BY "date"/i);
+		expect(result).toBeNull();
 	});
 
-	it('mixes folded and unfolded window col refs', () => {
-		// Window references 'date' (covered by x channel) and 'unknown_col'
-		// (NOT covered). Expect 'date' folded to 'x' alias, 'unknown_col' added
-		// as extra dim.
+	it('does not pre-aggregate when one of a window’s columns has no channel', () => {
+		// 'date' is the x channel's; 'unknown_col' is nobody's.
 		const windowNode = (avg(column('value')) as any)
 			.partitionby(column('unknown_col'))
 			.orderby(column('date'))
@@ -389,14 +438,7 @@ describe('rewriteForPreagg — window expressions', () => {
 			}),
 			new Map([['x', 'date']])
 		);
-		expect(result).not.toBeNull();
-		// 'date' folded — not in preaggCols
-		expect(result!.preaggCols.date).toBeUndefined();
-		// 'unknown_col' added as raw extra dim
-		expect(result!.preaggCols.unknown_col).toBeDefined();
-		const windowSQL = result!.windowChannels!.y.toString();
-		expect(windowSQL).toMatch(/ORDER BY "x"/i);
-		expect(windowSQL).toMatch(/PARTITION BY "unknown_col"/i);
+		expect(result).toBeNull();
 	});
 });
 
@@ -453,7 +495,8 @@ describe('rewriteForPreagg — verbatim window fragments', () => {
 			selectDef({
 				x: column('date'),
 				y: windowExpr(avg(column('revenue')), 'date')
-			})
+			}),
+			new Map([['x', 'date']])
 		);
 		expect(result).not.toBeNull();
 		expect(result!.windowChannels).not.toBeNull();
