@@ -324,8 +324,8 @@ export async function fetchGlobalAggregates(
 	select: Record<string, unknown>,
 	channelsNeedingDataDomain: Set<string>,
 	autoBinNodeCount: number,
-	buildQueryFn: (table: string, config: unknown, filter: unknown[], forMosaic: boolean) => Query,
-	config: unknown,
+	/** The mark's unfiltered query over its raw select, channel-named. */
+	buildQueryFn: () => Query | null,
 	xScaleState: ContinuousScaleState | null,
 	yScaleState: ContinuousScaleState | null,
 	colorScaleState: ColorScaleState | null,
@@ -348,8 +348,8 @@ export async function fetchGlobalAggregates(
 	}
 
 	try {
-		// Step 1: Build the inner query with channel-named aliases (forMosaic=false)
-		const innerQuery = buildQueryFn(table, config, [], false);
+		// Step 1: Build the inner query with channel-named aliases
+		const innerQuery = buildQueryFn();
 
 		// Step 2: Build outer aggregation to get min/max of each channel
 		const outerSelect: Record<string, ExprValue> = {};
