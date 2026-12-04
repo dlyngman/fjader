@@ -435,7 +435,9 @@ export class TooltipManager {
 				this.visible = true;
 
 				const firstColorValue = colorFieldName ? resolvedPoints[0]?.[colorFieldName] : undefined;
-				this.currentColorField = firstColorValue != null ? colorFieldName : null;
+				// A NULL is a category with a colour of its own (the theme's null
+				// colour): only a row with no colour value at all has no swatch.
+				this.currentColorField = firstColorValue !== undefined ? colorFieldName : null;
 
 				// Restore focused index to sticky category, or default to 0
 				if (this.#stickyCategory != null && colorFieldName) {
