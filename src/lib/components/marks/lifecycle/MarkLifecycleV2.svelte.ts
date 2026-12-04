@@ -43,7 +43,6 @@ import type { ExprNode, ExprValue, FilterExpr, GroupByExpr } from '@uwdata/mosai
 import type { ScaleRequirement } from '$lib/scales/ScalePriorities';
 import { TransformCompiler } from '$lib/transforms/TransformCompiler';
 import {
-	binLimit,
 	FIT_HI_COLUMN,
 	FIT_LO_COLUMN,
 	withDenseCategories,
@@ -58,8 +57,6 @@ import type {
 	FieldRef,
 	NormalizedSortConfig,
 	Transform,
-	BinPadding,
-	BinWindow,
 	ChannelIdentity,
 	MarkConfig,
 	ChartContext,
@@ -76,7 +73,7 @@ import { MarkHandle } from '$lib/query-engine/MarkHandle.svelte';
 import type { FilterGroup } from '$lib/query-engine/FilterGroup.svelte';
 import { isContinuousScale, isTemporalScale } from '$lib/scales/scale-categories';
 import { buildSchemaMap, type ColumnSchema } from '$lib/query-engine/QueryEngine';
-import { type AutoBinNode, isBinExpression, rebinLevel } from '$lib/sql/bin';
+import { isBinExpression } from '$lib/sql/bin';
 import { isRollingAvgExpression } from '$lib/sql/rolling-avg';
 import { isWindowExpression } from '$lib/sql/expression-utils';
 import { identityKeyFor } from '$lib/query-engine/identity-key';
@@ -84,6 +81,7 @@ import type { TableColumnSpec, TableRows } from '$lib/query-engine/table-columns
 import type { TableColumn } from '$lib/gpu/TableColumns.svelte';
 import { ResidentColumns, type HeldColumns } from './resident-columns.svelte';
 import { residentSpecs, type ResidentChannel } from './resident-channels';
+import { Bins } from './bins.svelte';
 import { SelectionMask } from './selection-mask.svelte';
 import {
 	categoricalChannels,
@@ -128,29 +126,9 @@ import {
 } from './fit-domain';
 import { binLayout } from './bin-layout';
 import { layoutFor, rowLayoutOf, RUNS, type ReadableLayout, type RowLayout } from './row-layout';
-import {
-	oncePerVersion,
-	REBIN_MOVED,
-	buildBinCut,
-	buildBinRemap,
-	isNested,
-	type BinCut,
-	NEST_EPSILON,
-	type BinRemapSide,
-	type ForwardWhy,
-	type RebinDecision,
-	type RebinSource
-} from '$lib/gpu/bin-remap';
-import {
-	binExtent,
-	binWindowFor,
-	binWindowNeedsMove,
-	insideBinWindow,
-	viewInBinUnits,
-	windowCoversRange,
-	windowPaddedBins
-} from './bin-window';
-import { binRowsMoved, binSpecKey, heldCoversView, isRebin, rebinTweens } from './rebin';
+import type { RebinSource } from '$lib/gpu/bin-remap';
+import { insideBinWindow, viewInBinUnits } from './bin-window';
+import { binSpecKey, rebinTweens } from './rebin';
 import { SETTLE_MS } from '$lib/components/charts/ChartHover.svelte';
 import {
 	buildQueryParts,
@@ -177,38 +155,9 @@ import { transformScaleKey } from './transform-scale-key';
 import { OtherRows, type SplitPlan } from './other-rows.svelte';
 import type { PlaceExtent, PlaceColumnExtent } from '$lib/components/charts/MarkContributions';
 
-/** One result's rows as a remap reads them, with the bins and window they were computed over. */
-type TakenSide = BinRemapSide & { binKey: string | null; window: BinWindow | null };
-
-/** A side's span: its first facet's first and last bins, at the series stride. */
-function sideSpan(side: TakenSide): [number, number] | null {
-	const { bins, series } = side.layout;
-	if (bins === 0) return null;
-	return [Number(side.lower[0]), Number(side.upper[(bins - 1) * series])];
-}
-
-/**
- * A side's bin width, read at its middle bin: the end bins can be clipped to
- * the extent, and months differ by a few days, which is still far from a
- * rebin's factor.
- */
-function middleBinWidth(side: TakenSide): number {
-	const { bins, series } = side.layout;
-	const at = Math.floor(bins / 2) * series;
-	return Number(side.upper[at]) - Number(side.lower[at]);
-}
-
 // ---------------------------------------------------------------------------
 // Config
 // ---------------------------------------------------------------------------
-
-/**
- * The fewest steps across the view a path mark's view-scaled bins may have
- * (AutoBinNode's `minSteps`). The chart's step multiplier goes down to a tenth,
- * and a view far wider than the data coarsens the bins further: a histogram of
- * two bars is still a histogram, a line of two points is a segment.
- */
-const PATH_MIN_STEPS = 8;
 
 export interface MarkLifecycleV2Config {
 	markType: string;
@@ -325,7 +274,8 @@ export class MarkLifecycleV2 {
 	// --- Transforms ---
 	#transformCompiler: TransformCompiler;
 	#transformConfig: MarkConfig;
-	#autoBinNodes: Map<string, AutoBinNode> = new Map();
+	/** The mark's bins: their plan, their window and their rebins. */
+	readonly #bins: Bins;
 	/**
 	 * Categorical fields with an id column in this table's view. Only these may
 	 * be selected as identity ids; a positional axis that is not here has no
@@ -384,7 +334,6 @@ export class MarkLifecycleV2 {
 	// --- Query State (reactive — feed #resolvedQueryParts $derived) ---
 	#fieldStats = $state<Record<string, { column: string; min: number; max: number }> | null>(null);
 	#schema = $state<Map<string, ColumnSchema> | null>(null);
-	#lastBinDomain = $state<Record<string, [number, number]>>({});
 	#adaptiveBinRung: AdaptiveBinRung | null = null;
 	/** Whether this lifecycle registered the mark's MarkLODSurface, to undo it on destroy. */
 	#lodRegistered = false;
@@ -633,31 +582,11 @@ export class MarkLifecycleV2 {
 
 		const resolvedSelect = { ...this.#config.select };
 
-		// Resolve AutoBinNodes — reads #fieldStats ($state), #lastBinDomain ($state),
+		// Resolve AutoBinNodes — reads #fieldStats ($state), the bins' last re-bin view ($state),
 		// binStepMultiplier (reactive on chartContext)
-		if (this.#autoBinNodes.size > 0 && this.#fieldStats) {
+		if (this.#bins.size > 0 && this.#fieldStats) {
 			for (const [ch, value] of Object.entries(resolvedSelect)) {
-				if (isBinExpression(value)) {
-					const {
-						fieldInfo,
-						scaleType,
-						currentDomain,
-						multiplier,
-						maxBins,
-						minSteps,
-						paddedCount
-					} = this.#binArgs(ch);
-					resolvedSelect[ch] = value.resolve(
-						fieldInfo,
-						scaleType,
-						null,
-						currentDomain,
-						multiplier,
-						maxBins,
-						minSteps,
-						paddedCount
-					);
-				}
+				if (isBinExpression(value)) resolvedSelect[ch] = this.#bins.resolve(ch, value);
 			}
 		}
 
@@ -732,203 +661,12 @@ export class MarkLifecycleV2 {
 		);
 		const nullDrops = this.#nullDrops(semanticSelect, resolvedSelect);
 		if (nullDrops.length > 0) parts.nullDrops = nullDrops;
-		parts.bins = this.#binPadding();
-		// Once per parts, not per result: each result compares it (#takeBinStep).
+		parts.bins = this.#bins.padding();
+		// Once per parts, not per result: each result compares it (Bins.takeBinStep).
 		parts.binKey = binSpecKey(parts.bins);
 
 		return parts;
 	});
-
-	/**
-	 * What a bin channel resolves with: the field's stats, the axis's scale
-	 * type and last re-bin domain, and the chart's step multiplier. One place,
-	 * so the bin expression and its padding cannot be resolved differently.
-	 * Reactive reads, from the deriveds that call it.
-	 *
-	 * A path mark's bins are capped by what its padding holds (#maxBins): the
-	 * window's bins while it pads one (`paddedCount`), else the whole extent's.
-	 * `padsWindow` asks for a window about to be set (#windowBand).
-	 */
-	#binArgs(channel: string, padsWindow?: boolean) {
-		const axis = channel.startsWith('x') ? 'x' : 'y';
-		return {
-			axis,
-			fieldInfo: this.#fieldStats as Record<string, { min?: number; max?: number; type?: string }>,
-			scaleType: this.#scaleTypeOf(axis),
-			currentDomain: this.#lastBinDomain[axis] ?? null,
-			multiplier: this.#chartContext.binStepMultiplier || 1.0,
-			maxBins: this.#maxBins(),
-			// A path of two points is not a line of anything: see PATH_MIN_STEPS.
-			minSteps: this.#config._rowLayouts ? PATH_MIN_STEPS : 1,
-			// #padsWindow read for a path only: any other mark's bins must not depend
-			// on its window, or setting or clearing one would re-register it.
-			paddedCount:
-				this.#config._rowLayouts && axis === this.#binnedAxis() && (padsWindow ?? this.#padsWindow)
-					? windowPaddedBins
-					: undefined
-		} as const;
-	}
-
-	/**
-	 * Whether the mark pads a window now (a window is set on its handle). A
-	 * boolean of its own, so a window that moves does not recompute the bins.
-	 */
-	#padsWindow: boolean = $derived(this.#handle?.params.binWindow != null);
-
-	/**
-	 * The most bins this mark's binned axis may have: a bound for a PATH mark,
-	 * which is only right when padded. An unpadded stacked area skips the series
-	 * with no row in a bin and its bands overlap; an unpadded line of means draws
-	 * across the gap its empty bin was. Padding refuses past its row limit, and
-	 * bins that follow the view pass it under zoom, so they are held where bins
-	 * × series × facets still fits (transforms' binLimit, the limit's own
-	 * arithmetic). Applied always, not only under zoom: a path with so many
-	 * series that its default bins pass the limit gets fewer bins, and is padded.
-	 *
-	 * Infinity for a mark that draws each row on its own (bars survive missing
-	 * rows, and a windowed histogram pads only its view), before identity setup,
-	 * and where the series alone pass the limit. Read from the deriveds that
-	 * resolve the bins, so it follows identity setup.
-	 */
-	#maxBins(): number {
-		if (!this.#config._rowLayouts) return Infinity;
-		const identity = this.#identity;
-		if (!identity) return Infinity;
-		const keys: string[] = [];
-		const binned = new Set<string>();
-		for (const [channel, value] of Object.entries(this.#config.select)) {
-			if (value == null) continue;
-			if (isBinExpression(value)) {
-				binned.add(channel);
-			} else if (
-				!isRollingAvgExpression(value) &&
-				!(isNode(value) && (isAggregateExpression(value as ExprNode) || isWindowExpression(value)))
-			) {
-				keys.push(channel);
-			}
-		}
-		if (binned.size === 0) return Infinity;
-		// The chart's facet is a group key the select does not hold.
-		if ('__facet' in identity) keys.push('__facet');
-		return binLimit(keys, identity, binned);
-	}
-
-	/**
-	 * Whether a binned axis's bins are held at a bound: `finest` at #maxBins (the
-	 * view or the step multiplier asks for more than can be padded), `coarsest`
-	 * at a path's fewest steps. For the palette's readout, and for
-	 * the count a line's dots are judged by (countInView).
-	 */
-	get #binsHeld(): 'finest' | 'coarsest' | null {
-		if (!this.#fieldStats) return null;
-		for (const [channel, node] of this.#autoBinNodes) {
-			const {
-				axis,
-				fieldInfo,
-				scaleType,
-				currentDomain,
-				multiplier,
-				maxBins,
-				minSteps,
-				paddedCount
-			} = this.#binArgs(channel);
-			// At the view as it is, not at the last re-bin's: a held mark does not
-			// re-bin (the bins at the next level are the same bins), so the domain
-			// of its last re-bin stays one from before the bound, and asked there
-			// the bins are never held.
-			const view = axis === this.#binnedAxis() && this.#lastView ? this.#lastView : currentDomain;
-			return node.held(fieldInfo, scaleType, view, multiplier, maxBins, minSteps, paddedCount);
-		}
-		return null;
-	}
-
-	/**
-	 * The bins of each numeric bin channel, for dense() to pad from; null without
-	 * any. With `at`, the bins they would have with that axis's view at `domain`
-	 * (and, given, with or without a window: #binArgs).
-	 */
-	#binPadding(at?: {
-		axis: 'x' | 'y';
-		domain: [number, number];
-		padsWindow?: boolean;
-	}): Record<string, BinPadding> | null {
-		if (this.#autoBinNodes.size === 0 || !this.#fieldStats) return null;
-		let out: Record<string, BinPadding> | null = null;
-		for (const [ch, value] of Object.entries(this.#config.select)) {
-			if (!isBinExpression(value)) continue;
-			const {
-				axis,
-				fieldInfo,
-				scaleType,
-				currentDomain,
-				multiplier,
-				maxBins,
-				minSteps,
-				paddedCount
-			} = this.#binArgs(ch, at?.padsWindow);
-			const padding = value.padding(
-				fieldInfo,
-				scaleType,
-				at?.axis === axis ? at.domain : currentDomain,
-				multiplier,
-				this.#timeOrigin(axis),
-				maxBins,
-				minSteps,
-				paddedCount
-			);
-			if (padding) (out ??= {})[ch] = padding;
-		}
-		return out;
-	}
-
-	/** The binned field's extent per axis, for #viewLevel: recomputed when the stats change. */
-	#levelExtent: { stats: unknown; xType: string; yType: string; x: number; y: number } = {
-		stats: null,
-		xType: '',
-		yType: '',
-		x: NaN,
-		y: NaN
-	};
-
-	/**
-	 * The rebin level of a view [lo, hi] on a binned axis (sql/bin.ts,
-	 * rebinLevel): what the bins are resolved from, and what the rung compares to
-	 * decide a re-bin. 0 where the axis's bins do not follow the view, or before
-	 * the field's statistics. Called every frame by the rung: allocates nothing
-	 * once the extents are cached.
-	 */
-	#viewLevel(axis: 'x' | 'y', lo: number, hi: number): number {
-		const stats = this.#fieldStats;
-		if (!stats) return 0;
-		const cache = this.#levelExtent;
-		const xType = this.actualXScaleType;
-		const yType = this.actualYScaleType;
-		if (cache.stats !== stats || cache.xType !== xType || cache.yType !== yType) {
-			cache.stats = stats;
-			cache.xType = xType;
-			cache.yType = yType;
-			cache.x = NaN;
-			cache.y = NaN;
-			for (const [channel, node] of this.#autoBinNodes) {
-				const of = channel.startsWith('x') ? 'x' : 'y';
-				if (!node.followsView || !Number.isNaN(cache[of])) continue;
-				cache[of] = node.extentWidth(stats, of === 'x' ? xType : yType);
-			}
-		}
-		return rebinLevel(hi - lo, cache[axis]);
-	}
-
-	/**
-	 * Whether the bins resolved with `axis`'s view at [lo, hi] are other bins
-	 * than the current parts'. Neighbouring levels often round to the same nice
-	 * step, and those need no query. True when either cannot be told (no padding:
-	 * a time axis without an origin yet, a field with one value).
-	 */
-	#binsDifferAt(axis: 'x' | 'y', lo: number, hi: number): boolean {
-		const current = this.#resolvedQueryParts?.binKey ?? null;
-		const next = binSpecKey(this.#binPadding({ axis, domain: [lo, hi] }));
-		return current === null || next === null || current !== next;
-	}
 
 	/**
 	 * The mark's categorical channels, each with the source expression it draws:
@@ -1077,23 +815,8 @@ export class MarkLifecycleV2 {
 	#reportedError: string | null = null;
 	/** The data version fitted as it landed (a rebin result): its debounced refit is skipped. */
 	#fittedVersion = 0;
-
-	// --- Rebin results ---
-	/** The bin spec the last result was computed from (#takeBinStep). */
-	#lastBinSpec: string | null = null;
-	/** A view in the bins' units, reused: #onViewport runs every frame (no allocation). */
-	#viewScratch: [number, number] = [0, 0];
-	/** The last viewport on the binned axis, in the scale's units (a hold's coverage). */
-	#lastView: [number, number] | null = null;
-	/**
-	 * The rows the renderer last committed (`rebinSource`), as a remap reads
-	 * them. Holds references to that result's columns, so the previous table
-	 * stays in memory until the next commit: binned data, bounded by the dense
-	 * row limit.
-	 */
-	#takenSide: TakenSide | null = null;
-	/** The side the last `takeRebin` read: what `commitLayout` commits. */
-	#pendingSide: TakenSide | null = null;
+	/** A driving view in the bins' units, reused (#fitFromResult). */
+	#fitViewScratch: [number, number] = [0, 0];
 
 	// --- Cleanup ---
 	#destroyed = false;
@@ -1237,7 +960,32 @@ export class MarkLifecycleV2 {
 			),
 			this.#transformConfig
 		);
-		this.#detectAutoBins();
+
+		this.#bins = new Bins({
+			select: config.select,
+			path: !!config._rowLayouts,
+			passiveScales: !!config.passiveScales,
+			fieldStats: () => this.#fieldStats,
+			scaleTypeOf: (axis) => this.#scaleTypeOf(axis),
+			timeOrigin: (axis) => this.#timeOrigin(axis),
+			stepMultiplier: () => chartContext.binStepMultiplier,
+			identity: () => this.#identity,
+			handle: () => this.#handle,
+			parts: () => this.#resolvedQueryParts,
+			data: () => this.data,
+			dataVersion: () => this.dataVersion,
+			rowLayout: () => this.rowLayout,
+			transformCompiler: this.#transformCompiler,
+			fit: () => this.#reactiveConfig.fitDomain,
+			domainsSet: () => this.#dataDerivedDomainsSet,
+			// 2D bins keep the reset: a heatmap's continuous colour domain
+			// re-registers through it.
+			resetDomains: (axis) => {
+				this.#skipDomainUpdateForAxis = axis;
+				this.#dataDerivedDomainsSet = false;
+			}
+		});
+		this.rebinSource = this.#bins.rebinSource;
 
 		this.otherRows = new OtherRows({
 			queryEngine,
@@ -1263,17 +1011,14 @@ export class MarkLifecycleV2 {
 		// AdaptiveBinRung for binned marks (watches viewport domain, triggers rebin).
 		// For any mark with a bin() channel: the chart gives the coordinator, so no
 		// mark has to ask for it. A path mark's bins are bounded so that it stays
-		// padded (#maxBins).
+		// padded (Bins).
 		const gpuCoordinator = chartContext.gpuCoordinator ?? null;
-		if (this.#autoBinNodes.size > 0 && gpuCoordinator) {
-			const binAxes = [...this.#autoBinNodes.keys()].map(
-				(ch) => (ch.startsWith('x') ? 'x' : 'y') as 'x' | 'y'
-			);
+		if (this.#bins.size > 0 && gpuCoordinator) {
 			this.#adaptiveBinRung = new AdaptiveBinRung(gpuCoordinator, chartContext, {
-				binAxes,
-				held: () => this.#binsHeld,
-				levelOf: (axis, lo, hi) => this.#viewLevel(axis, lo, hi),
-				binsDiffer: (axis, lo, hi) => this.#binsDifferAt(axis, lo, hi),
+				binAxes: this.#bins.axes,
+				held: () => this.#bins.held,
+				levelOf: (axis, lo, hi) => this.#bins.viewLevel(axis, lo, hi),
+				binsDiffer: (axis, lo, hi) => this.#bins.binsDifferAt(axis, lo, hi),
 				setParam: (_key, value) => {
 					const e = chartContext.config.entries.get(markId);
 					if (!e) return;
@@ -1282,8 +1027,8 @@ export class MarkLifecycleV2 {
 					chartContext.config.setMarkProp(markId, 'lod', { ...cfg, multiplier: value });
 				},
 				getData: () => this.data,
-				onViewport: (axis, domain) => this.#onViewport(axis, domain),
-				triggerReBin: (axis, domain) => this.#rebinTo(axis, domain)
+				onViewport: (axis, domain) => this.#bins.onViewport(axis, domain),
+				triggerReBin: (axis, domain) => this.#bins.rebinTo(axis, domain)
 			});
 		}
 
@@ -1410,14 +1155,6 @@ export class MarkLifecycleV2 {
 	// ===========================================================================
 	// CONSTRUCTOR HELPERS
 	// ===========================================================================
-
-	#detectAutoBins(): void {
-		for (const [channel, value] of Object.entries(this.#config.select)) {
-			if (isBinExpression(value)) {
-				this.#autoBinNodes.set(channel, value);
-			}
-		}
-	}
 
 	#registerScaleRequirements(): void {
 		const { scaleRequirements, inferredScaleColumns, table } = this.#config;
@@ -2032,7 +1769,7 @@ export class MarkLifecycleV2 {
 					this.#config.table,
 					this.#config.select,
 					this.#channelsNeedingDataDomain,
-					this.#autoBinNodes.size,
+					this.#bins.size,
 					() => this.#buildQueryForAggregates(),
 					this.#chartContext.xScaleState as ContinuousScaleState | null,
 					this.#chartContext.yScaleState as ContinuousScaleState | null,
@@ -2305,7 +2042,7 @@ export class MarkLifecycleV2 {
 
 		const data = this.data;
 		// Taken from every result, so the step compared with is the last drawn.
-		const rebin = !!data && this.#takeBinStep();
+		const rebin = !!data && this.#bins.takeBinStep();
 
 		// Once domains are derived from the first query result, skip
 		// re-registration on subsequent results (e.g., crossfilter updates).
@@ -2347,7 +2084,7 @@ export class MarkLifecycleV2 {
 			// A rebin result: the value axis (count per bucket) changed unit, so
 			// it registers once, at once where nothing else would jump. Never the
 			// binned axis: the user's zoom set it, whichever result reset the skip.
-			const binnedAxis = rebin ? this.#binnedAxis() : null;
+			const binnedAxis = rebin ? this.#bins.binnedAxis() : null;
 			const valueAxis = binnedAxis === 'x' ? 'y' : binnedAxis === 'y' ? 'x' : null;
 			const valueState = valueAxis === 'x' ? xState : valueAxis === 'y' ? yState : null;
 			let fitted = false;
@@ -2895,7 +2632,7 @@ export class MarkLifecycleV2 {
 	 * (windowSourceFilter). What the tooltip table is written from, the
 	 * viewport count wraps and the SQL fit reads: each describes the data
 	 * drawn, so not a window set since, whose bins may be others. Without a
-	 * window, a mark whose bins are sized for one (a path, #maxBins) would pad
+	 * window, a mark whose bins are sized for one (a path, Bins) would pad
 	 * the whole extent past the row limit, and get unpadded rows.
 	 *
 	 * Not the engine's assembly in every respect: it does not split window
@@ -2943,7 +2680,7 @@ export class MarkLifecycleV2 {
 	 * query again to count them.
 	 */
 	countInView(xLo: number, xHi: number, yLo: number, yHi: number): HeldCount {
-		if (this.#autoBinNodes.size > 0 && this.dataVersion === 0) return 'wait';
+		if (this.#bins.size > 0 && this.dataVersion === 0) return 'wait';
 		const layout = this.rowLayout;
 		if (layout.kind !== 'grid') return 'ask';
 		// Bins that follow the view, and can still refine: the points the view's
@@ -2952,22 +2689,13 @@ export class MarkLifecycleV2 {
 		// closes them up, so a count of the moment made the dots come and go with
 		// every level. Held at their finest, the bins stop following, and the
 		// points are counted as they are: dots then mean the finest bins.
-		const nominal = this.#nominalSteps();
-		if (nominal !== null && this.#binsHeld !== 'finest') return nominal * layout.series;
+		const nominal = this.#bins.nominalSteps();
+		if (nominal !== null && this.#bins.held !== 'finest') return nominal * layout.series;
 		const data = this.data;
 		const x = data?.getColumn('x') as ArrayLike<number> | null | undefined;
 		if (!data || !x) return 'ask';
 		const y = (data.getColumn('y') as ArrayLike<number> | null) ?? null;
 		return countRowsInView(x, y, xLo, xHi, yLo, yHi);
-	}
-
-	/** The steps across the view of the binned axis's bins while they follow it; null when they do not. */
-	#nominalSteps(): number | null {
-		for (const [channel, node] of this.#autoBinNodes) {
-			const { multiplier, minSteps } = this.#binArgs(channel);
-			return node.viewSteps(multiplier, minSteps);
-		}
-		return null;
 	}
 
 	/**
@@ -3591,7 +3319,7 @@ export class MarkLifecycleV2 {
 		const fit = this.#reactiveConfig.fitDomain;
 		const compiler = this.#transformCompiler;
 		if (!fit || !compiler || compiler.hasJSTransforms()) return null;
-		if (this.#autoBinNodes.size > 0) return null;
+		if (this.#bins.size > 0) return null;
 		const drivingAxis = fit.axis === 'y' ? 'x' : 'y';
 		const driving = this.#config.scaleRequirements?.[drivingAxis]?.type;
 		if (driving !== 'band' && driving !== 'point') return null;
@@ -3753,7 +3481,7 @@ export class MarkLifecycleV2 {
 		if (this.#transformCompiler.hasJSTransforms()) return undefined;
 		const data = this.data;
 		if (!data) return undefined;
-		const binned = this.#binnedAxis();
+		const binned = this.#bins.binnedAxis();
 		if (!drivingDomain && binned === null) {
 			// The extent the query computed (`fitExtent`), on every row: one value
 			// read. Absent where the step passed the query through (an ungrouped
@@ -3775,7 +3503,7 @@ export class MarkLifecycleV2 {
 			drivingDomain &&
 			!insideBinWindow(
 				this.#handle?.resultWindow,
-				viewInBinUnits(drivingDomain, this.#timeOrigin(drivingAxis), this.#viewScratch)
+				viewInBinUnits(drivingDomain, this.#timeOrigin(drivingAxis), this.#fitViewScratch)
 			)
 		) {
 			return undefined;
@@ -3800,30 +3528,16 @@ export class MarkLifecycleV2 {
 	}
 
 	/**
-	 * This mark's side of a rebin, for its renderer (`RebinSource`). The
-	 * renderer asks once per data version, on that version's first write, and
-	 * commits when it has written the layout: so a map is always from what is
-	 * on the GPU, even when versions in between were never written.
+	 * This mark's side of a rebin, for its renderer (`RebinSource`): its
+	 * bins' (Bins.rebinSource).
 	 */
-	readonly rebinSource: RebinSource = {
-		dataVersion: () => this.dataVersion,
-		// One decision per data version for every renderer of the mark.
-		takeRebin: oncePerVersion(
-			() => this.dataVersion,
-			(canHold) => this.#takeRebin(canHold)
-		),
-		commitLayout: () => {
-			this.#takenSide = this.#pendingSide;
-		},
-		aggregated: () => this.#handle?.resultParts?.hasAggregates ?? false,
-		layout: () => this.rowLayout
-	};
+	readonly rebinSource: RebinSource;
 
 	/**
 	 * How the current result's rows are laid out, for a renderer that joins
 	 * them into a path (row-layout.ts). Declared by the query: the order its
 	 * transforms promised for the parts this result was computed from, as
-	 * `#remapSide` reads it; the rows are checked against it at stride.
+	 * a rebin's remap reads it; the rows are checked against it at stride.
 	 *
 	 * A padded result that is not a whole grid is refused: read as runs it
 	 * would draw nothing and say nothing. Reported by the constructor's effect.
@@ -3850,314 +3564,6 @@ export class MarkLifecycleV2 {
 	});
 	/** The reason `rowLayout` last refused, so each is reported once. Plain: not state. */
 	#refusedLayout: string | null = null;
-
-	/**
-	 * The current result against the rows last committed: a hold when it
-	 * merges them into bins that nest them (`#holdMap`), a forward map when it
-	 * is any other rebin of them (`buildBinRemap`), else null. Null when the
-	 * bins did not change, or the rows on either side are not the dense layout,
-	 * or do not correspond (the rebin then snaps).
-	 *
-	 * While the renderer holds, nothing new is committed, so every result is
-	 * taken against the held rows: a filter result or a further nested merge
-	 * holds again (a new gather), anything else ends the hold.
-	 *
-	 * Reads the result's columns at stride (O(B + F·S)) and builds the map in
-	 * one pass over both sides' bins: binned data, bounded by the dense row
-	 * limit.
-	 */
-	#takeRebin(canHold: boolean): RebinDecision {
-		const side = this.#remapSide();
-		const last = this.#takenSide;
-		this.#pendingSide = side;
-		if (!side || !last) return null;
-		// Other bins, or the same bins over a moved window: both stamped on the
-		// results, so a pan's window moving while a query flies cannot mislead.
-		if (!binRowsMoved(last.binKey, last.window, side.binKey, side.window)) return null;
-		// A path: that its rows moved is all there is to say. Its store resamples
-		// the shape drawn; no row is mapped onto another, and nothing holds.
-		if (this.#config._rowLayouts) return REBIN_MOVED;
-		const held = this.#holdMap(last, side, canHold);
-		if (held instanceof Uint32Array) return { kind: 'hold', map: held };
-		if (typeof held === 'object') {
-			// The GPU will hold the pieces: they are what the next result maps from.
-			this.#pendingSide = {
-				...held.side,
-				binKey: `cut:${last.binKey}>${side.binKey}`,
-				window: last.window
-			};
-			return { kind: 'cut', cut: held };
-		}
-		// Forward: each new bar starts where the old bars it covers were drawn.
-		const map = buildBinRemap(last, side, 0);
-		return map ? { kind: 'forward', map, why: held } : null;
-	}
-
-	/**
-	 * The gather for holding `held` through a merge into `next`, or null when
-	 * it should not hold:
-	 * - not a rebin (the same bins over a moved window: the forward map is
-	 *   already exact);
-	 * - a catch-up result, which lands at once;
-	 * - the bins do not nest (weeks into months straddle): then the held bars
-	 *   are cut at the new edges (`buildBinCut`) and the pieces hold;
-	 * - the held rows do not cover the view: a zoom out past the window's
-	 *   margin would show blank strips until the swap.
-	 * Why not, as a string, for the transition log.
-	 */
-	#holdMap(held: TakenSide, next: TakenSide, canHold: boolean): Uint32Array | BinCut | ForwardWhy {
-		if (held.binKey === next.binKey) return 'window';
-		// Finer bins: a split, which goes forward by design.
-		if (middleBinWidth(next) < middleBinWidth(held)) return 'split';
-		if (!canHold) return 'renderer cannot hold';
-		if (this.#handle?.resultCause === 'catchUp') return 'catch-up';
-		if (!this.#heldCoversView(held, next)) return 'not covered';
-		const map = buildBinRemap(next, held, NEST_EPSILON);
-		if (map && isNested(map)) return map;
-		return buildBinCut(held, next) ?? 'not nested';
-	}
-
-	/**
-	 * Whether the held rows cover what the new rows draw in the last viewport
-	 * on the binned axis (`heldCoversView`). In the scale's units: the bin
-	 * edges are what the bars are drawn with. Each side's span is its first
-	 * facet's first and last bins, at the series stride.
-	 */
-	#heldCoversView(held: TakenSide, next: TakenSide): boolean {
-		const view = this.#lastView;
-		if (!view) return false;
-		const h = sideSpan(held);
-		const n = sideSpan(next);
-		if (!h || !n) return false;
-		return heldCoversView(h, n, view, middleBinWidth(next));
-	}
-
-	/** The current result as one side of a remap, or null when it is not the dense layout. */
-	#remapSide(): TakenSide | null {
-		const axis = this.#binnedAxis();
-		const data = this.data;
-		const parts = this.#handle?.resultParts;
-		if (!axis || !data || data.length === 0 || !parts) return null;
-		const lower = data.getColumn(`${axis}1`) as ArrayLike<number> | null;
-		const upper = data.getColumn(`${axis}2`) as ArrayLike<number> | null;
-		if (!lower || !upper) return null;
-		const layout = binLayout(lower, data.length);
-		if (!layout) return null;
-		// The crossed keys, as dense() ordered the rows by them: the series and,
-		// faceted, the facet. Their ids are what must match slot for slot.
-		const aligned = this.#transformCompiler.alignment(Object.keys(parts.selectDef), {
-			groupKeys: parts.groupKeys,
-			bins: parts.bins ?? null,
-			// The window this result was computed over, as with its parts.
-			binWindow: this.#handle?.resultWindow ?? null
-		});
-		const ids: ArrayLike<number>[] = [];
-		for (const channel of aligned?.slice(1) ?? []) {
-			const column = data.getColumn(channel) as ArrayLike<number> | null;
-			if (!column) return null;
-			ids.push(column);
-		}
-		return {
-			lower,
-			upper,
-			layout,
-			ids,
-			binKey: parts.binKey ?? null,
-			window: this.#handle?.resultWindow ?? null
-		};
-	}
-
-	/**
-	 * Whether the current result is a rebin result: computed from other bins
-	 * than the last one (see rebin.ts). A fact of the result rather than a flag
-	 * set when the rebin was asked for, which a filter result landing in
-	 * between could take. Read from the parts the result was computed from (the
-	 * handle's `resultParts`, stamped by the query that produced it), whose
-	 * `binKey` was built with them: a string compare per result.
-	 */
-	#takeBinStep(): boolean {
-		if (!this.#binnedAxis()) return false;
-		// Not for a path mark yet: its renderers replace a rebin's rows, they do
-		// not ride it. The value axis tweening to the new unit under a line
-		// already at its new values would show it at the wrong height for the
-		// tween's length. The axis re-registers as for any other result.
-		if (this.#config._rowLayouts) return false;
-		const key = this.#handle?.resultParts?.binKey ?? null;
-		const last = this.#lastBinSpec;
-		this.#lastBinSpec = key;
-		return isRebin(last, key);
-	}
-
-	/**
-	 * The binned axis, when this mark pads and queries a window around the
-	 * viewport there (bin-window.ts). JS transforms are not padded at all.
-	 *
-	 * - A path mark (a line or an area): always, once its domains are
-	 *   registered. Padding its whole extent grows with zoom depth, and a path is
-	 *   only right padded. Its value axis is registered from its first result
-	 *   and never again (#takeBinStep), so a window cannot change it; the first
-	 *   result must cover the whole extent, so no window before it has landed.
-	 *   Its curve reads one point past each end of what it draws: the window's
-	 *   cut ends are at least half a view off screen, four bins at its fewest
-	 *   steps (PATH_MIN_STEPS).
-	 * - Any other mark: when it fits its value axis from the visible bins
-	 *   (`fitDomain`), so the whole extent is not needed for y. Without one it
-	 *   pads its whole extent: its y is re-registered from each rebin's result.
-	 */
-	#windowedAxis(): 'x' | 'y' | null {
-		const axis = this.#binnedAxis();
-		if (!axis || this.#transformCompiler.hasJSTransforms()) return null;
-		if (this.#config._rowLayouts) {
-			return this.#dataDerivedDomainsSet || this.#config.passiveScales ? axis : null;
-		}
-		const fit = this.#reactiveConfig.fitDomain;
-		return fit?.axis === (axis === 'x' ? 'y' : 'x') ? axis : null;
-	}
-
-	/**
-	 * Re-bin `axis` at the view `domain`: the window around it first, for a
-	 * mark that pads one, then the bins (#lastBinDomain), so the parts change
-	 * once and their first query carries the window. The rebin watch's
-	 * (AdaptiveBinRung.triggerReBin), and a path's first window (#onViewport).
-	 */
-	#rebinTo(axis: string, domain: readonly number[]): void {
-		if (axis === 'x' || axis === 'y') this.#noteView(axis, [domain[0], domain[1]]);
-		// The window around the new view, set before the parts change: the
-		// re-registration's first query reads it as it is sent.
-		if (this.#windowedAxis() === axis) {
-			const scratch = this.#viewScratch;
-			scratch[0] = domain[0];
-			scratch[1] = domain[1];
-			const view = viewInBinUnits(scratch, this.#timeOrigin(axis), scratch);
-			const band = this.#windowBand(axis, [domain[0], domain[1]]);
-			// A path whose window would hold the whole extent pads it without one:
-			// the same bins, and the SQL its first query at these bins had. The
-			// same check as #onViewport's, so the two cannot disagree on one view
-			// (a first window re-binning on every frame).
-			const whole = !!this.#config._rowLayouts && this.#windowCoversField(axis, view);
-			this.#handle?.setBinWindow(whole ? null : binWindowFor(view, band), false);
-		}
-		this.#lastBinDomain[axis] = [domain[0], domain[1]];
-		// #lastBinDomain is $state — #resolvedQueryParts recomputes automatically.
-		// A mark binned on one axis takes the rebin from the result itself
-		// (#takeBinStep), which re-registers its value axis. Clearing the
-		// flag here as well armed it for whichever result came next: a
-		// filter result re-registered y from the whole extent over the
-		// fit, and a rebin that kept its nice step sends no result at all
-		// (the same SQL, the same cached table), which left the
-		// driving-axis fit gated off until one came. 2D bins keep the
-		// reset: a heatmap's continuous colour domain re-registers through it.
-		if (this.#binnedAxis() === null) {
-			this.#skipDomainUpdateForAxis = axis;
-			this.#dataDerivedDomainsSet = false;
-		}
-	}
-
-	/**
-	 * Whether a window around `view` (in the bins' units) would hold the binned
-	 * field's whole extent, from its statistics: the bins are planned from the
-	 * same min and max. One answer per view, whatever bins are asked about.
-	 * Allocates nothing once the field's name is known.
-	 */
-	#windowCoversField(axis: 'x' | 'y', view: readonly [number, number]): boolean {
-		let name = this.#binFieldNames.get(axis);
-		if (name === undefined) {
-			const node =
-				this.#autoBinNodes.get(`${axis}1`) ??
-				this.#autoBinNodes.get(`${axis}2`) ??
-				this.#autoBinNodes.get(axis);
-			if (!node) return false;
-			name = typeof node.field === 'string' ? node.field : node.field.toString();
-			this.#binFieldNames.set(axis, name);
-		}
-		const stats = this.#fieldStats?.[name];
-		if (!stats) return false;
-		return windowCoversRange(view, Number(stats.min), Number(stats.max));
-	}
-	/** The binned field's name per axis, for #windowCoversField. Plain: fixed per mark. */
-	#binFieldNames = new Map<string, string>();
-
-	/**
-	 * The bin grid a window set for a view at `domain` is snapped to. A path
-	 * mark: the bins it will have there with the window, which its cap counts
-	 * (windowPaddedBins assumes the window is snapped to its own bins). Any
-	 * other mark: the bins on screen, as the new step's is not resolved yet;
-	 * still outward, so the view is covered, and the SQL snaps exactly.
-	 */
-	#windowBand(axis: 'x' | 'y', domain: [number, number]): BinPadding | undefined {
-		const bins = this.#config._rowLayouts
-			? this.#binPadding({ axis, domain, padsWindow: true })
-			: this.#resolvedQueryParts?.bins;
-		return bins?.[`${axis}1`];
-	}
-
-	/**
-	 * Each frame's viewport on a binned axis (AdaptiveBinRung): moves the
-	 * window when it no longer serves the view, and re-queries. A mark that
-	 * stops windowing (fitDomain off) goes back to the whole extent.
-	 */
-	#onViewport(axis: 'x' | 'y', domain: [number, number]): void {
-		this.#noteView(axis, domain);
-		const handle = this.#handle;
-		if (!handle) return;
-		const current = handle.params.binWindow ?? null;
-		if (this.#windowedAxis() !== axis) {
-			if (current) handle.setBinWindow(null, true);
-			return;
-		}
-		// A window set that no query went out with (set quietly for a query that
-		// then never came): send it, so the rows on screen are not left behind.
-		// First: a window cleared quietly is one too.
-		if (current !== handle.sentWindow) {
-			handle.setBinWindow(current, true);
-			return;
-		}
-		// A path's first window, once its first result has registered its value
-		// axis, and only once the window would leave part of the extent out: one
-		// that covers it pads the same bins as none, and its other SQL would miss
-		// the cache for the same rows (a second query for every path at load).
-		// Checked each frame without allocating.
-		//
-		// Set as a rebin to the view it is placed around (#rebinTo): the bins may
-		// still be planned at an older view, several levels off (the watch moves
-		// level without a rebin when the bins come out the same), and the cap the
-		// window lifts must be counted at the view the window is around. The
-		// parts change once, and their re-registration's query carries it.
-		if (!current && this.#config._rowLayouts) {
-			if (!this.#resolvedQueryParts?.bins?.[`${axis}1`]) return;
-			const view = viewInBinUnits(domain, this.#timeOrigin(axis), this.#viewScratch);
-			if (this.#windowCoversField(axis, view)) return;
-			this.#rebinTo(axis, domain);
-			return;
-		}
-		const band = this.#resolvedQueryParts?.bins?.[`${axis}1`];
-		const view = viewInBinUnits(domain, this.#timeOrigin(axis), this.#viewScratch);
-		if (!binWindowNeedsMove(current, view, band ? binExtent(band) : null)) return;
-		// A path zoomed out until its window would hold the whole extent drops it,
-		// as a rebin there would (#rebinTo): its query meets the whole extent's in
-		// the cache, and its bins are capped for the extent again. Not by clearing
-		// the window alone, which would send the window's bins unwindowed.
-		if (this.#config._rowLayouts && this.#windowCoversField(axis, view)) {
-			this.#rebinTo(axis, domain);
-			return;
-		}
-		handle.setBinWindow(binWindowFor(view, band), true);
-	}
-
-	/** The viewport on the binned axis, as the rung reads it each frame (no allocation). */
-	#noteView(axis: 'x' | 'y', domain: readonly [number, number]): void {
-		if (axis !== this.#binnedAxis()) return;
-		const view = (this.#lastView ??= [0, 0]);
-		view[0] = Math.min(domain[0], domain[1]);
-		view[1] = Math.max(domain[0], domain[1]);
-	}
-
-	/** The axis a bin() channel is on, when exactly one is; null without bins or with both. */
-	#binnedAxis(): 'x' | 'y' | null {
-		const x = this.#autoBinNodes.has('x1') || this.#autoBinNodes.has('x2');
-		const y = this.#autoBinNodes.has('y1') || this.#autoBinNodes.has('y2');
-		return x === y ? null : x ? 'x' : 'y';
-	}
 
 	#buildFitDomainQuery(
 		fittedAxis: 'x' | 'y',
