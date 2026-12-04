@@ -17,6 +17,7 @@
 	import type { DimValue } from '$lib/query-engine/categorical-identity';
 	import { identityKeyFor } from '$lib/query-engine/identity-key';
 	import { checkFacetCells } from './facet-limits';
+	import { problemView } from './problem-view';
 	import { FACET_LABEL_HEIGHT, hasTopYTitle } from './facet-margin';
 	import ChartCell from './ChartCell.svelte';
 	import {
@@ -508,6 +509,12 @@
 
 	// --- ChartConfig (reactive configuration store) ---
 	const chartConfig = new ChartConfig();
+	// What the chart says of its problems, or null: none. The marks are read
+	// only when there is one.
+	const problems = $derived.by(() => {
+		const current = chartConfig.problems;
+		return current.length === 0 ? null : problemView(current, [...chartConfig.entries.values()]);
+	});
 	onDestroy(() => chartConfig.entrance.destroy());
 	onDestroy(() => chartHover.destroy());
 
@@ -755,6 +762,18 @@
 	<WebGPUCanvas components={children} />
 {/snippet}
 
+<!-- What is wrong with the chart's marks, said on the chart: a blank plot and
+     a console line is no way to learn that a table is missing. Nothing is
+     mounted for a chart with no problem. -->
+{#snippet problemLines(view)}
+	{#each view.lines as line, i (i)}
+		<p>{line}</p>
+	{/each}
+	{#if view.more > 0}
+		<p>And {view.more} more: see the console.</p>
+	{/if}
+{/snippet}
+
 <div
 	class="figure-container"
 	data-fjader-chart
@@ -781,6 +800,17 @@
 		</div>
 	{/if}
 
+	{#if problems && !problems.panel}
+		<!-- A strip, in the layout: some mark still draws, and the plot stays. -->
+		<div
+			class="chart-problem"
+			class:fatal={problems.severity === 'fatal'}
+			role={problems.severity === 'fatal' ? 'alert' : 'status'}
+		>
+			{@render problemLines(problems)}
+		</div>
+	{/if}
+
 	{#if fx}
 		<!-- Faceted mode -->
 		<div class="facet-marks-container">
@@ -790,10 +820,10 @@
 		{#if facetRefusal}
 			<!-- Shown, not logged. A blank area plus a console line is the failure
 			     mode the dim's refusals were written to avoid. -->
-			<div class="facet-refusal" role="alert">{facetRefusal}</div>
+			<div class="chart-problem fatal fills" role="alert">{facetRefusal}</div>
 		{:else if facetCategories}
 			{#if facetCheck?.message}
-				<div class="facet-warning">{facetCheck.message}</div>
+				<div class="chart-problem">{facetCheck.message}</div>
 			{/if}
 			<div class="facet-grid" style:grid-template-columns="repeat({effectiveColumns}, 1fr)">
 				{#each facetCategories as cat, i (cat)}
@@ -863,6 +893,15 @@
 			{/each}
 		</div>
 	{/if}
+
+	{#if problems?.panel}
+		<!-- A panel over the plot: no mark of the chart that draws data can. Over
+		     it, not in its place: the marks stay mounted, and say when they can
+		     draw again. -->
+		<div class="chart-problem fatal over" role="alert">
+			{@render problemLines(problems)}
+		</div>
+	{/if}
 </div>
 
 <style>
@@ -927,27 +966,52 @@
 		gap: 4px;
 	}
 
-	.facet-refusal,
-	.facet-warning {
+	/* What is wrong with the chart, said on it: a strip in the layout above the
+	   plot (muted for a warning), or filling or covering the plot when nothing
+	   of it can draw. Text a reader can select and copy. */
+	.chart-problem {
 		flex: 0 0 auto;
 		padding: 10px 12px;
 		border-radius: 4px;
 		font-size: 12px;
 		line-height: 1.45;
+		color: var(--fjader-text-muted, #6b7280);
+		overflow-wrap: anywhere;
+		user-select: text;
 	}
 
-	.facet-refusal {
-		flex: 1;
-		display: flex;
-		align-items: center;
-		justify-content: center;
-		text-align: center;
+	.chart-problem :global(p) {
+		margin: 0;
+	}
+
+	.chart-problem :global(p + p) {
+		margin-top: 4px;
+	}
+
+	.chart-problem.fatal {
 		color: var(--fjader-error-text, #b00020);
 		background: var(--fjader-error-bg, rgba(176, 0, 32, 0.06));
 	}
 
-	.facet-warning {
-		color: var(--fjader-text-muted, #6b7280);
+	/* In place of the plot (a refused facet grid), or over it. */
+	.chart-problem.fills,
+	.chart-problem.over {
+		display: flex;
+		flex-direction: column;
+		align-items: center;
+		justify-content: center;
+		text-align: center;
+	}
+
+	.chart-problem.fills {
+		flex: 1;
+	}
+
+	.chart-problem.over {
+		position: absolute;
+		inset: 0;
+		z-index: 2;
+		overflow: auto;
 	}
 
 	.facet-loading {

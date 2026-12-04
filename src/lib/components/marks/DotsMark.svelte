@@ -454,7 +454,3 @@
 		gpuCoordinator?.releaseRetained(markId);
 	});
 </script>
-
-{#if dots?.error}
-	<div class="dots-error">{dots.error}</div>
-{/if}

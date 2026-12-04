@@ -3,15 +3,24 @@
 	 * Marks that cannot draw, or draw without something asked for: one case
 	 * each, beside a mark that is right where that matters.
 	 *
-	 * What to check now is in the CONSOLE: each case says one line, once, in
-	 * one form (`fjader: <mark type> <mark id> on "<table>" <what>`), an error
-	 * for a mark that draws nothing and a warning for one that draws without
-	 * something. And on the page: a chart with a broken mark still ENTERS, its
-	 * good mark drawn, without waiting on the broken one.
+	 * What to check, on the page:
+	 * - A chart none of whose data marks can draw says why in a PANEL over its
+	 *   plot (cases 1 right, 3, 4).
+	 * - A chart with a broken mark beside one that draws says it in a STRIP
+	 *   above the plot, which stays, and ENTERS without waiting on the broken
+	 *   mark (case 2).
+	 * - A mark that draws without something asked for says it in a muted
+	 *   strip (case 5).
+	 * - A healthy chart has neither (case 1 left).
+	 * - The text can be selected and copied, and names the mark by what it
+	 *   is, never by its id.
+	 *
+	 * And in the console: each case says one line, once, in one form
+	 * (`fjader: <mark type> <mark id> on "<table>" <what>`).
 	 *
 	 * "Load the missing table" creates `late` and tells the engine the data
 	 * was reloaded (`clearQueryCache`), which is what reruns a setup that
-	 * failed: the marks on `late` then draw, and say nothing more.
+	 * failed: the marks on `late` then draw, and their panel and strip go.
 	 */
 	import { count, sum } from '@uwdata/mosaic-sql';
 	import { onMount } from 'svelte';
@@ -78,8 +87,9 @@
 			<h2>1. A mark on a table that is not there, beside one that is right</h2>
 			<p class="desc">
 				Bars of <code>good</code>, and bars of <code>late</code>, which does not exist yet.
-				Expected: the bars of <code>good</code> enter at once; one error, "draws nothing: its setup failed".
-				After "Load the missing table": the second bars draw.
+				Expected: the left chart draws and says nothing; the right one has a panel, "The bar mark
+				draws nothing: its setup failed". After "Load the missing table": the panel goes and the
+				bars draw.
 			</p>
 			<div class="row">
 				<div class="panel">
@@ -105,8 +115,8 @@
 			<h2>2. Two marks in one chart, one on the missing table</h2>
 			<p class="desc">
 				Bars of <code>good</code> and a line of <code>late</code> in the same chart. Expected: the bars
-				enter without waiting a second for the line; one error for the line. After "Load the missing
-				table": the line draws over the bars.
+				enter without waiting a second for the line, under a strip, "The line mark draws nothing: its
+				setup failed". After "Load the missing table": the strip goes and the line draws over the bars.
 			</p>
 			<div class="panel">
 				<ChartContainer xLabel="feature" yLabel="count">
@@ -122,8 +132,8 @@
 		<section>
 			<h2>3. A column the table does not have</h2>
 			<p class="desc">
-				<code>y=sum('nope')</code>. Expected: an empty chart and one error, "draws nothing: its
-				query failed", naming the column, from DuckDB.
+				<code>y=sum('nope')</code>. Expected: a panel, "The bar mark draws nothing: its query
+				failed", naming the column, from DuckDB.
 			</p>
 			<div class="panel">
 				<ChartContainer xLabel="feature" yLabel="sum of nope">
@@ -138,8 +148,8 @@
 		<section>
 			<h2>4. bin() on a band axis</h2>
 			<p class="desc">
-				A bar mark's x is a band; <code>bin('v')</code> has no stable categories. Expected: nothing drawn,
-				one error "draws nothing on x", with the advice to use a rect mark.
+				A bar mark's x is a band; <code>bin('v')</code> has no stable categories. Expected: a panel,
+				"The bar mark draws nothing on x", with the advice to use a rect mark.
 			</p>
 			<div class="panel">
 				<ChartContainer xLabel="v, binned" yLabel="count">
@@ -154,8 +164,8 @@
 		<section>
 			<h2>5. A sort that names nothing</h2>
 			<p class="desc">
-				<code>sort={'{{ y: "importanse" }}'}</code>. Expected: the bars drawn, unsorted, and one
-				WARNING "its y axis is not sorted".
+				<code>sort={'{{ y: "importanse" }}'}</code>. Expected: the bars drawn, unsorted, under a
+				muted strip, "The bar mark is not sorted on y".
 			</p>
 			<div class="panel">
 				<ChartContainer xLabel="sum of w" yLabel="feature">

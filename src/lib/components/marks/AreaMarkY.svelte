@@ -701,10 +701,3 @@
 		gpuCoordinator?.releaseRetained(markId);
 	});
 </script>
-
-{#if fillDriver?.error}
-	<div class="areas-error">{fillDriver.error}</div>
-{/if}
-{#if topOutline?.error || bottomOutline?.error}
-	<div class="lines-error">{topOutline?.error ?? bottomOutline?.error}</div>
-{/if}

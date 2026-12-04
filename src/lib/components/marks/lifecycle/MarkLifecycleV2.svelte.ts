@@ -767,7 +767,7 @@ export class MarkLifecycleV2 {
 					? 'is read only by a categorical channel, which has no values to sort by'
 					: 'is neither a channel nor a column of this mark';
 			const message =
-				`its ${given.axis} axis is not sorted: sort "${given.channel}" ${why} ` +
+				`is not sorted on ${given.axis}: sort "${given.channel}" ${why} ` +
 				`(channels: ${Object.keys(fieldMap).join(', ')}).`;
 			// Later, not now: this getter is read inside deriveds, which may not
 			// write state.
@@ -1780,8 +1780,13 @@ export class MarkLifecycleV2 {
 	#ownProblems(setUp: boolean): void {
 		this.#chartContext.config?.resolveExcept?.(this.#markId, {
 			// A set-up mark's query and layout are judged by its first result,
-			// which has not come yet: they stand until it does.
-			has: (kind) => this.#said.has(kind) || (setUp && (kind === 'query' || kind === 'layout'))
+			// which has not come yet: they stand until it does. What its
+			// component and its renderers said is theirs to take back.
+			has: (kind) =>
+				this.#said.has(kind) ||
+				kind === 'props' ||
+				kind.startsWith('renderer:') ||
+				(setUp && (kind === 'query' || kind === 'layout'))
 		});
 	}
 

@@ -199,6 +199,7 @@ export class RendererHost {
 				onError: (error) => {
 					console.error(`${this.#options.label ?? markType} renderer recompile failed:`, error);
 					this.error = (error as Error).message;
+					this.#report(this.error);
 				}
 			});
 			// Published before `initialize` is awaited, as the copies did by
@@ -211,10 +212,39 @@ export class RendererHost {
 			// layer for it now would draw a destroyed renderer.
 			if (this.#destroyed) return;
 			await m.ready?.(renderer);
+			this.#resolve();
 		} catch (error) {
 			const what = this.#options.label ?? markType;
 			console.error(`${what} renderer init failed:`, error);
 			this.error = (error as Error).message;
+			this.#report(this.error);
 		}
+	}
+
+	/** The kind of this renderer's problem: one a renderer, a mark can have several. */
+	get #kind(): string {
+		return `renderer:${this.#options.label ?? this.#options.markType}`;
+	}
+
+	/**
+	 * A mark's renderer could not be set up: said on its chart, as a mark that
+	 * draws nothing, which also releases the mark's hold on the chart's
+	 * entrance. Only for a mark: an axis or a grid line that fails is not one.
+	 */
+	#report(message: string): void {
+		const { markId, chartContext } = this.#options;
+		if (!markId || this.#destroyed) return;
+		chartContext.config?.report?.({
+			markId,
+			kind: this.#kind,
+			severity: 'fatal',
+			message: `draws nothing: its renderer could not be set up. ${message}`
+		});
+	}
+
+	#resolve(): void {
+		const { markId, chartContext } = this.#options;
+		if (!markId || this.#destroyed) return;
+		chartContext.config?.resolve?.(markId, this.#kind);
 	}
 }
