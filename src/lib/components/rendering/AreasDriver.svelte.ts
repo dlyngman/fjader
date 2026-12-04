@@ -764,23 +764,30 @@ export function areasDriver(context: AreasContext, inputs: AreasInputs): AreasDr
 				rowsMoved: rebinSource ? untrack(() => rebinSource.takeRebin(false)) !== null : false,
 				lands: landing
 			};
-		} else if (rowLayout.kind === 'runs' && !faceted && drawable) {
-			// Runs in one facet: an unbinned aggregate (a sum a date), or bins
-			// finer than padding holds. Their series are the scale's, with the
-			// NULL series: no row is read for them. Only AGGREGATES are a shape
-			// that moved; the data's own rows stay where they are under a
-			// filter, and nothing travels (LinesDriver says the same).
-			if (!seriesData || seriesCount > 0) {
+		} else if (rowLayout.kind === 'runs' && drawable) {
+			// Runs: an unbinned aggregate (a sum a date), or bins finer than
+			// padding holds. Their series are the scale's, with the NULL series:
+			// no row is read for them. Faceted, their facets are the facet
+			// scale's ids, the same for every result; none said until the facet
+			// column and scale are there. Only AGGREGATES are a shape that
+			// moved; the data's own rows stay where they are under a filter, and
+			// nothing travels (LinesDriver says the same).
+			// Untracked: read for this result, not followed (the facet scale is not
+			// this effect's to re-run on).
+			const facets = faceted ? untrack(() => chartContext.facetBandScale?.idSpan ?? 0) : 1;
+			const facetsReady = !faceted || (!!facetData && facets > 0);
+			if ((!seriesData || seriesCount > 0) && facetsReady) {
 				const moved = rebinSource ? untrack(() => rebinSource.aggregated?.() ?? false) : false;
 				said = {
 					count: dimData.length,
 					layout: rowLayout,
 					seriesIds: seriesData ? seriesIdsOf(seriesCount) : ONE_SERIES,
+					facets,
 					rowsMoved: moved,
 					lands: landing,
-					// The longest series, read from aggregated rows only and
-					// only when one travels.
-					points: runPoints(seriesData, dimData.length, moved)
+					// The longest series in one facet, read from aggregated rows
+					// only and only when one travels.
+					points: runPoints(seriesData, dimData.length, moved, faceted ? facetData : null)
 				};
 			}
 		}

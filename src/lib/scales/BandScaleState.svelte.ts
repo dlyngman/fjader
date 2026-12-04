@@ -822,6 +822,17 @@ export class BandScaleState {
 	}
 
 	/**
+	 * How many ids the channel's values may be: ids 0 to this, less one. A
+	 * band's identity's id count, or its domain's length without identity.
+	 * What a faceted path's transition lays its facets out by: the same for
+	 * every result, whatever facets a result has rows in. Reactive.
+	 */
+	get idSpan(): number {
+		void this._version;
+		return this.hasIdentity ? this.#resolver.idCount : this.effectiveDomain.length;
+	}
+
+	/**
 	 * Channel values for grid lines — what this axis's channel carries, so the
 	 * shader's scaleBand resolves each one through the slot table exactly as it
 	 * resolves a bar.

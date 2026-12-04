@@ -66,7 +66,7 @@ export interface DrawnRows {
 /** What the driver says of the rows a commit carries. */
 export interface CommitRows {
 	count: number;
-	/** A grid, or runs in one facet. */
+	/** A grid, or runs: in one facet, or in `facets` read from the rows' facet column. */
 	layout: RowLayout;
 	/**
 	 * The series the rows may have: a grid's `series` ids in row order; for
@@ -95,6 +95,12 @@ export interface CommitRows {
 	 * renderer's own buffers are what is drawn.
 	 */
 	drawn?(): DrawnRows | null;
+	/**
+	 * Runs in a faceted chart: how many facet ids the rows' facet column may
+	 * hold (the facet scale's id span), the same for every result. Left out:
+	 * one facet. A grid's is its layout's.
+	 */
+	facets?: number;
 	/** The rows are not the rows of the result before (the rebin source's word). */
 	rowsMoved: boolean;
 	/** The result lands at once (a catch-up): nothing travels. */
@@ -183,7 +189,7 @@ function rowsOf(said: CommitRows | null, commit: RendererCommit): Rows | null {
 	return {
 		count: said.count,
 		layout: RUNS_LAYOUT,
-		facets: 1,
+		facets: said.facets ?? 1,
 		seriesIds: said.seriesIds,
 		points: said.points,
 		drawn: said.drawn,
@@ -318,7 +324,8 @@ export class MarkColumns {
 
 	/**
 	 * A commit from the driver, with what it says of its rows; null for a
-	 * commit that cannot be resampled (faceted runs, a refused layout).
+	 * commit that cannot be resampled (a refused layout, runs a decimator
+	 * draws faceted).
 	 */
 	commit(commit: RendererCommit, said: CommitRows | null): void {
 		if (this.#destroyed) return;
@@ -500,6 +507,9 @@ export class MarkColumns {
 		const colour = renderer.bufferFor(b.colour);
 		const facet = this.#options.faceted ? renderer.bufferFor(b.facet) : undefined;
 		if (!dim || !a || !series || !colour || (area && !bottom)) return null;
+		// Faceted runs are told apart by their facet column: without it, no side
+		// (the kernel would be bound without it), and the rows land.
+		if (this.#options.faceted && rows.layout.kind === 'runs' && !facet) return null;
 		return {
 			count: rows.count,
 			layout: rows.layout,

@@ -398,7 +398,14 @@ export class Bins {
 		commitLayout: () => {
 			this.#takenSide = this.#pendingSide;
 		},
-		aggregated: () => this.#host.handle()?.resultParts?.hasAggregates ?? false,
+		// A window's values are aggregates too (a rolling sum over the rows
+		// before each): a filter or a rebin gives other values, and the path
+		// travels to them. Its parts say hasAggregates false, since nothing
+		// groups its rows by that alone.
+		aggregated: () => {
+			const parts = this.#host.handle()?.resultParts;
+			return !!(parts?.hasAggregates || parts?.hasWindowAggregates);
+		},
 		layout: () => this.#host.rowLayout()
 	};
 
