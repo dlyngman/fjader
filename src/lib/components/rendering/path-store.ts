@@ -127,8 +127,10 @@ export function runSeriesIds(): (series: number) => readonly number[] {
 
 /**
  * The most rows a series has among `count` rows of runs: the longest stretch
- * of one series id. Runs are contiguous by series (row-layout.ts), so that is
- * the longest series.
+ * of one series id, in one facet when `facet` is given. Runs are contiguous
+ * by facet, then series (row-layout.ts), so that is the longest series a
+ * transition lays out in one slot: a series that ends one facet and starts
+ * the next is two. Without `series`, the longest facet.
  *
  * FOR AGGREGATED ROWS ONLY: one pass over the series column, which the
  * data's own rows never get. `runPoints` is how a driver asks.
@@ -138,18 +140,25 @@ export function runSeriesIds(): (series: number) => readonly number[] {
  * (`slots · stride ≥ rows`, and a transition holds `2 · slots · stride`
  * samples), so the walk would only cost.
  */
-export function maxSeriesRun(series: ArrayLike<number>, count: number): number {
+export function maxSeriesRun(
+	series: ArrayLike<number> | null,
+	count: number,
+	facet: ArrayLike<number> | null = null
+): number {
 	if (count > TRANSITION_TOTAL_MAX / 2) return count;
 	let longest = 0;
 	let run = 0;
 	let id = NaN;
+	let cell = NaN;
 	for (let r = 0; r < count; r++) {
-		const s = series[r];
-		if (s === id) {
+		const s = series ? series[r] : 0;
+		const f = facet ? facet[r] : 0;
+		if (s === id && f === cell) {
 			run++;
 		} else {
 			if (run > longest) longest = run;
 			id = s;
+			cell = f;
 			run = 1;
 		}
 	}
@@ -165,12 +174,13 @@ export function maxSeriesRun(series: ArrayLike<number>, count: number): number {
 export function runPoints(
 	series: ArrayLike<number> | null | undefined,
 	count: number,
-	aggregated: boolean
+	aggregated: boolean,
+	facet: ArrayLike<number> | null = null
 ): () => number {
-	if (!series || !aggregated) return () => count;
+	if (!aggregated || (!series && !facet)) return () => count;
 	let longest = -1;
 	return () => {
-		if (longest < 0) longest = maxSeriesRun(series, count);
+		if (longest < 0) longest = maxSeriesRun(series ?? null, count, facet);
 		return longest;
 	};
 }

@@ -183,6 +183,28 @@
 			</ChartContainer>
 		</div>
 
+		<h3>4b. The line of chart 3, one facet a group</h3>
+		<p class="expect">
+			Its only aggregate is its window, so its rows are not padded: runs, in two facets. Brushing
+			chart 1 or a rebin should make each facet's line travel, as chart 3's does, not jump.
+		</p>
+		<div class="panel">
+			<ChartContainer xLabel="ts" yLabel="sum, 7 days" fx="grp">
+				<Frame />
+				<AxisLeft />
+				<AxisBottom />
+				<MarginLabel />
+				<Grid />
+				<LineMark
+					table="hourly"
+					x={bin('ts')}
+					y={rangeHourly()}
+					strokeWidth={1.5}
+					selection="brush"
+				/>
+			</ChartContainer>
+		</div>
+
 		<h3>5. Unbinned daily (every third day missing): RANGE 7 days preceding</h3>
 		<p class="expect">
 			The days with a row among the eight ending on each: 5 or 6, never 8. Right after the March gap

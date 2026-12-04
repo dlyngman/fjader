@@ -124,3 +124,24 @@ describe('runs, as a driver says them', () => {
 		});
 	});
 });
+
+describe('faceted runs, as a driver says them', () => {
+	// Facet first, then series: facet 0 ends with series 1 and facet 1 starts
+	// with it. One series of five rows in facet 1.
+	const facet = Float32Array.of(0, 0, 0, 0, 1, 1, 1, 1, 1);
+	const series = Float32Array.of(0, 0, 1, 1, 1, 1, 1, 1, 1);
+
+	it('a series that ends one facet and starts the next is two runs', () => {
+		expect(maxSeriesRun(series, series.length)).toBe(7);
+		expect(maxSeriesRun(series, series.length, facet)).toBe(5);
+	});
+
+	it('without series, the longest facet: not every row, which would overflow the budget', () => {
+		expect(maxSeriesRun(null, facet.length, facet)).toBe(5);
+		expect(runPoints(null, facet.length, true, facet)()).toBe(5);
+	});
+
+	it('the data’s own rows are not read: the count bounds them', () => {
+		expect(runPoints(series, series.length, false, facet)()).toBe(series.length);
+	});
+});

@@ -745,13 +745,19 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 				lands: landing
 			};
 			saidRuns = false;
-		} else if (rowLayout.kind === 'runs' && !faceted && rawCount > 1) {
-			// Runs in one facet. Their series are the scale's, with the NULL
-			// series (a decimator drops it; raw rows may have it): no row is
-			// read for them. A decimator bins along x only.
+		} else if (rowLayout.kind === 'runs' && rawCount > 1 && !(faceted && decimator)) {
+			// Runs. Their series are the scale's, with the NULL series (a
+			// decimator drops it; raw rows may have it): no row is read for
+			// them. A decimator bins along x only, and in one facet. Faceted,
+			// their facets are the facet scale's ids, the same for every result;
+			// none said until the facet column and scale are there.
 			const m4 = decimator;
 			const series = !seriesData ? 0 : m4 ? m4.series : seriesCount;
-			if ((!seriesData || series > 0) && (!m4 || alongX)) {
+			// Untracked: read for this result, not followed (the facet scale is not
+			// this effect's to re-run on).
+			const facets = faceted ? untrack(() => chartContext.facetBandScale?.idSpan ?? 0) : 1;
+			const facetsReady = !faceted || (!!facetData && facets > 0);
+			if ((!seriesData || series > 0) && (!m4 || alongX) && facetsReady) {
 				const seriesIds = seriesData ? seriesIdsOf(series) : ONE_SERIES;
 				// Only AGGREGATES are a shape that moved: a count a bin, a mean
 				// a date, other values under a filter or other bins. The data's
@@ -762,11 +768,15 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 					count: rawCount,
 					layout: rowLayout,
 					seriesIds,
+					facets,
 					rowsMoved: moved,
 					lands: landing,
-					// What a decimator says a series has; else the longest series,
-					// read from aggregated rows only and only when one travels.
-					points: m4 ? () => m4.pointsFor(rawCount) : runPoints(seriesData, rawCount, moved),
+					// What a decimator says a series has; else the longest series
+					// in one facet, read from aggregated rows only and only when one
+					// travels.
+					points: m4
+						? () => m4.pointsFor(rawCount)
+						: runPoints(seriesData, rawCount, moved, faceted ? facetData : null),
 					drawn: m4
 						? () => {
 								const out = m4.outputFor(rawCount);
