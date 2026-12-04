@@ -47,7 +47,6 @@ import {
 	FIT_LO_COLUMN,
 	withDenseCategories,
 	withFitExtent,
-	withoutOtherMembers,
 	withRanking
 } from '$lib/transforms';
 import { markValueAxis } from '$lib/transforms/value-axis';
@@ -68,7 +67,7 @@ import type { BandScaleState } from '$lib/scales/BandScaleState.svelte';
 import type { TimeScaleState } from '$lib/scales/TimeScaleState.svelte';
 import type { ColorScaleState } from '$lib/scales/ColorScaleState.svelte';
 import type { SizeScaleState } from '$lib/scales/SizeScaleState.svelte';
-import type { QueryEngine, StatementClass } from '$lib/query-engine/QueryEngine';
+import type { QueryEngine } from '$lib/query-engine/QueryEngine';
 import { MarkHandle } from '$lib/query-engine/MarkHandle.svelte';
 import type { FilterGroup } from '$lib/query-engine/FilterGroup.svelte';
 import { isContinuousScale, isTemporalScale } from '$lib/scales/scale-categories';
@@ -82,6 +81,8 @@ import type { TableColumn } from '$lib/gpu/TableColumns.svelte';
 import { ResidentColumns, type HeldColumns } from './resident-columns.svelte';
 import { residentSpecs, type ResidentChannel } from './resident-channels';
 import { Bins } from './bins.svelte';
+import { TooltipTable } from './tooltip-table.svelte';
+import { copyFromQuery, copyFromRows } from './tooltip-copy';
 import { SelectionMask } from './selection-mask.svelte';
 import {
 	categoricalChannels,
@@ -129,16 +130,12 @@ import { layoutFor, rowLayoutOf, RUNS, type ReadableLayout, type RowLayout } fro
 import type { RebinSource } from '$lib/gpu/bin-remap';
 import { insideBinWindow, viewInBinUnits } from './bin-window';
 import { binSpecKey, rebinTweens } from './rebin';
-import { SETTLE_MS } from '$lib/components/charts/ChartHover.svelte';
 import {
 	buildQueryParts,
 	assembleQuery,
 	windowSourceFilter,
-	isPositionalChannel,
-	measureChannels,
 	pathGapChannels,
 	tipExtrasStatement,
-	ident,
 	castReal,
 	type NullDrop,
 	type QueryParts
@@ -781,19 +778,8 @@ export class MarkLifecycleV2 {
 	#unresolvedSortWarned: string | null = null;
 
 	// --- Tooltip ---
-	#tooltipTableName: string;
-	#tooltipTableReady = $state(false);
-	/** Whether the chart was gesturing at the tooltip effect's last run. Plain. */
-	#tooltipGesturing = false;
-	/**
-	 * True once a tooltip table write has started, so there may be a table to
-	 * drop. Without it every lifecycle torn down before its first data (a mark
-	 * that unmounts early, a rebuild) sent DuckDB a DROP for a table that never
-	 * existed, one more statement in the single worker's queue during load.
-	 */
-	#tooltipTableWritten = false;
-
-	#tooltipWriteTimeout: ReturnType<typeof setTimeout> | null = null;
+	/** The copy of the mark's rows a hover looks up: when it is written, ready and dropped. */
+	readonly #tooltipTable: TooltipTable;
 
 	// --- fitDomain ---
 	#fitDomainTimeout: ReturnType<typeof setTimeout> | null = null;
@@ -906,9 +892,6 @@ export class MarkLifecycleV2 {
 			this.#entranceGate?.hold(markId);
 		}
 
-		// Tooltip table name
-		this.#tooltipTableName = `_tt_${this.#markId.replace(/-/g, '_')}`;
-
 		// Transform compiler
 		// Shared by SQL transforms (query assembly) and JS transforms (data stage).
 		// Built once: markType/select/constants are all structural config.
@@ -986,6 +969,31 @@ export class MarkLifecycleV2 {
 			}
 		});
 		this.rebinSource = this.#bins.rebinSource;
+
+		this.#tooltipTable = new TooltipTable({
+			markId,
+			queryEngine,
+			wanted: () => this.#reactiveConfig.tooltip !== false || !!this.#reactiveConfig.fitDomain,
+			// fitDomain on a mark with JS transforms reads the table to fit
+			// (#buildFitDomainQuery), so that mark writes eagerly.
+			eager: () => !!this.#reactiveConfig.fitDomain && this.#transformCompiler.hasJSTransforms(),
+			readsTable: () => this.#readsTable,
+			dataVersion: () => this.dataVersion,
+			hasRows: () => !!(this.data?.length || this.resident?.rows),
+			hovered: () => chartContext.hovered ?? true,
+			gesturing: () => chartContext.gesturing ?? false,
+			catchUp: () => this.#handle?.resultCause === 'catchUp',
+			queriesInFlight: () => this.#handle?.queriesInFlight ?? 0,
+			copy: (table) => this.#tooltipCopy(table),
+			tipExtras: () => this.#getTipExtras(),
+			extrasStatement: (table, tipExtras) => this.#tipExtrasStatement(table, tipExtras),
+			written: () => {
+				// The row under a still pointer was read from the old table: read it
+				// again, so the tooltip and a click show the new data without a move.
+				chartContext.tooltipManager?.refresh();
+				this.#onTooltipTableWritten();
+			}
+		});
 
 		this.otherRows = new OtherRows({
 			queryEngine,
@@ -1459,116 +1467,9 @@ export class MarkLifecycleV2 {
 			this.#refusedLayout = why;
 		});
 
-		// Tooltip: two effects, so a data update does not take the table away.
-		//
-		// This one owns the table's lifetime: it drops it when tooltips go from
-		// wanted to not. It used to be one effect with the write below, and its
-		// cleanup then ran on every data update too: the table was dropped and
-		// marked not ready, the mark's tooltip unregistered, and the hovered row
-		// went with it. A click right after a data update found no row under the
-		// pointer, read as a click on empty space and cleared the selection, and
-		// the next click did nothing until the pointer moved.
-		$effect(() => {
-			const tooltipConfig = this.#reactiveConfig.tooltip;
-			const fitDomain = this.#reactiveConfig.fitDomain;
-			if (tooltipConfig === false && !fitDomain) return;
-			return () => {
-				clearTimeout(this.#tooltipWriteTimeout!);
-				this.#tooltipTableReady = false;
-				this.#dropTooltipTable();
-			};
-		});
-
-		// And this one rewrites it when data updates, but only when someone may
-		// hover it. The table is a second scan of the mark's data, often with a
-		// sort, and nobody hovers most charts after most changes (at load, or
-		// while another chart is brushed), so a write per data change was the
-		// largest cost after a table load.
-		//
-		// - The chart hovered: written after the data settles (debounced), as
-		//   before. The old table stays readable until the rewrite replaces it,
-		//   so a click right after a data update still finds its row.
-		// - Not hovered: the table is marked stale (not ready), which takes the
-		//   mark out of the tooltip manager, so no lookup reads old rows. It is
-		//   written when the pointer enters the chart, at once, as interaction:
-		//   it is what the first hover waits for.
-		// - A pan or zoom under way on the chart (ChartHover.gesturing): not
-		//   written. No tooltip shows and no click lands while it lasts, and each
-		//   rebin or moved window would rewrite it. The old table stays readable,
-		//   as during the debounce; it is written at once when the gesture ends.
-		// - fitDomain on a mark with JS transforms reads the table to fit
-		//   (#buildFitDomainQuery), so that mark writes eagerly, in background,
-		//   gesture or not.
-		$effect(() => {
-			const tooltipConfig = this.#reactiveConfig.tooltip;
-			const fitDomain = this.#reactiveConfig.fitDomain;
-			if (tooltipConfig === false && !fitDomain) return;
-
-			const dataVersion = this.dataVersion;
-			if (dataVersion === 0) return;
-			const hovered = this.#chartContext.hovered ?? true;
-			const gesturing = this.#chartContext.gesturing ?? false;
-			const eager = !!fitDomain && this.#transformCompiler.hasJSTransforms();
-			// A hover reads the table itself (tooltipSource): no copy is written,
-			// and one written while the mark drew a result goes.
-			const readsTable = this.#readsTable;
-
-			untrack(() => {
-				// The run where a gesture ends, before anything returns early.
-				const gestureEnded = this.#tooltipGesturing && !gesturing;
-				this.#tooltipGesturing = gesturing;
-				if (readsTable) {
-					clearTimeout(this.#tooltipWriteTimeout!);
-					this.#tooltipTableReady = false;
-					this.#tooltipWrittenFor = -1;
-					this.#dropTooltipTable();
-					return;
-				}
-				if (dataVersion === this.#tooltipWrittenFor) return;
-				clearTimeout(this.#tooltipWriteTimeout!);
-				// A data change waits for the data to settle; hover arriving at a
-				// stale table writes at once.
-				const dataChanged = dataVersion !== this.#tooltipSeenVersion;
-				this.#tooltipSeenVersion = dataVersion;
-				if (!hovered && !eager) {
-					this.#tooltipTableReady = false;
-					return;
-				}
-				// Waits for the gesture's end, which re-runs this effect: the version
-				// is seen by then, so it writes at once. Meanwhile the mark is out of
-				// the tooltip manager, as when not hovered: its table holds the rows
-				// from before the gesture, and a tooltip must not read them over the
-				// new ones. Back in when the write lands (#writeTooltipTable), however
-				// long it waits for a query in flight.
-				if (gesturing && !eager) {
-					this.#tooltipTableReady = false;
-					return;
-				}
-				const cls = eager && !hovered ? 'background' : 'interaction';
-				const write = () => {
-					const data = this.data;
-					// Resident rows have no result: the table is the mark's
-					// query, run in the database.
-					if (!(data?.length || this.resident?.rows)) return;
-					this.#tooltipWrittenFor = dataVersion;
-					this.#writeTooltipTable(data, cls);
-				};
-				// Sent from this effect, not a timer, so it goes out before a preagg
-				// build the same pointer enter queues (see Preagg.activate).
-				// A catch-up result is one result, with nothing to settle. At a
-				// gesture's end, a query still in flight (its last rebin or window
-				// move) is about to replace these rows: debounced too, so its result
-				// restarts the wait and one write follows; a superseded one lets the
-				// timer write. Only then: a hover arriving while another chart is
-				// brushed (a query in flight here too) writes at once, as before.
-				const catchUp = this.#handle?.resultCause === 'catchUp';
-				const settling = gestureEnded && (this.#handle?.queriesInFlight ?? 0) > 0;
-				if ((dataChanged || settling) && !catchUp) {
-					this.#tooltipWriteTimeout = setTimeout(write, SETTLE_MS);
-				} else write();
-			});
-			return () => clearTimeout(this.#tooltipWriteTimeout!);
-		});
+		// The tooltip table's: its lifetime, and its rewrite when data updates
+		// and someone may hover it.
+		this.#tooltipTable.effects();
 
 		// fitDomain after a data change (a brush on another chart, the first
 		// result): refit, once the data settles ('settle', 300 ms after the last
@@ -2755,11 +2656,11 @@ export class MarkLifecycleV2 {
 	}
 
 	get tooltipTableName(): string {
-		return this.#tooltipTableName;
+		return this.#tooltipTable.name;
 	}
 
 	get tooltipEnabled(): boolean {
-		return this.#reactiveConfig.tooltip !== false && (this.#tooltipTableReady || this.#readsTable);
+		return this.#reactiveConfig.tooltip !== false && (this.#tooltipTable.ready || this.#readsTable);
 	}
 
 	/**
@@ -3087,168 +2988,33 @@ export class MarkLifecycleV2 {
 	}
 
 	// ===========================================================================
-	// TOOLTIP WRITE-BACK
+	// TOOLTIP
 	// ===========================================================================
 
-	/** The data version the tooltip table was last written for. */
-	#tooltipWrittenFor = -1;
-	/** The data version the write effect last saw, to tell a data change from a hover. */
-	#tooltipSeenVersion = -1;
-
-	async #writeTooltipTable(data: DataAccessor | null, cls: StatementClass): Promise<void> {
-		const tableName = this.#tooltipTableName;
-		// Before any statement: a write that fails part way can leave a table.
-		this.#tooltipTableWritten = true;
-		try {
-			if (!this.#transformCompiler.hasJSTransforms()) {
-				// Path A: Build a query with original field names (not CAST-wrapped).
-				// Uses channel-named aliases so tooltip columns match expectations.
-				const tooltipQuery = this.buildQuery();
-				if (!tooltipQuery) return;
-
-				// Pre-cast numeric axis columns to DOUBLE (avoids DECIMAL overflow
-				// in distance math).
-				//
-				// Band/point axes: an axis WITH identity already selects the view's
-				// id column, which is a cast node rather than a raw column ref, so
-				// it falls through to the plain CAST below and the tooltip table
-				// carries ids — matching TooltipManager, which translates slot <->
-				// id through the live scale (see its BAND IDENTITY section).
-				//
-				// There is no longer a band axis that arrives here as raw category
-				// strings: #inlineIdentityColumns always selects the id column, and
-				// an axis it cannot dim is reported at setup. The CASE re-inlining
-				// that used to live here — rebuilding a domain-ordered index for
-				// the tooltip because skipBandIndex had left strings in the main
-				// query — is deleted with it.
-				const selectConfig = this.#config.select;
-				const resolvedSelect = this.#resolvedQueryParts?.selectDef ?? {};
-				const schema = this.#schema;
-				const replaceExprs: string[] = [];
-				for (const c of ['x', 'x1', 'x2', 'y', 'y1', 'y2'] as const) {
-					if (!(c in selectConfig)) continue;
-					const expr = resolvedSelect[c];
-					const isRawColumnRef =
-						expr != null && isColumnRef(expr as ExprNode) && !isColumnParam(expr as ExprNode);
-					const jsType = isRawColumnRef
-						? schema?.get((expr as { column: string }).column)?.jsType
-						: undefined;
-
-					if (isRawColumnRef && jsType && jsType !== 'number') {
-						// A non-numeric raw column reaching a positional channel is not
-						// something the tooltip can measure distance on. Left as-is.
-						continue;
-					}
-					replaceExprs.push(`CAST(${c} AS DOUBLE) AS ${c}`);
-				}
-				const replaceClause =
-					replaceExprs.length > 0 ? ` REPLACE (${replaceExprs.join(', ')})` : '';
-
-				// ORDER BY x, so a hover lookup's bounding box could skip row groups
-				// (zone maps): only when asked (`tooltip: { sortTable: true }`). Since
-				// lazy writes the sort is hover latency, and the lookups did not get
-				// faster for it. Measured on a scatter, sorted against unsorted:
-				// 200k rows, write 41 against 12 ms, lookup median 2.2 against 2.9 ms;
-				// 2M rows (17 row groups), write 273 against 70 ms, lookup median 11.3
-				// against 11.4 ms, p90 35 against 30 ms. The lookup's box is wide and
-				// holds most of the cost on dense data, sorted or not.
-				let orderClause = '';
-				const tooltipSortTable =
-					typeof this.#reactiveConfig.tooltip === 'object' &&
-					this.#reactiveConfig.tooltip.sortTable === true;
-				if (tooltipSortTable) {
-					const orderCol = ['x', 'x1', 'x2'].find((c) => c in selectConfig);
-					if (orderCol) orderClause = ` ORDER BY ${orderCol}`;
-				}
-
-				// Without Other's member lists: every hover query is `SELECT *` from
-				// this table, so lists of up to the field's cardinality would ship on
-				// each one. Only those, not every `__dplot_` column as Path B drops:
-				// the rest are scalars (the rank, id columns), cheap to keep, and the
-				// lists are the only ones whose size grows with the field.
-				const withoutMembers = withoutOtherMembers(tooltipQuery);
-				// A path's gaps are rows with a NaN positional measure (a mean with no
-				// data, the absent series when it is empty): nothing is drawn there,
-				// so nothing is there to hover. Left in, a lookup by x alone would find
-				// one and show NaN. Only the positional measures: they decide whether
-				// a point is drawn, and a drawn point must stay hoverable.
-				const measures = this.#transformConfig.gaps
-					? measureChannels(selectConfig).filter(isPositionalChannel)
-					: [];
-				const gapWhere =
-					measures.length > 0
-						? ` WHERE NOT (${measures.map((c) => `isnan(${ident(c)})`).join(' OR ')})`
-						: '';
-				// One statement: a hover query never finds the table missing.
-				await this.#queryEngine.exec(
-					`CREATE OR REPLACE TEMP TABLE "${tableName}" AS SELECT *${replaceClause} FROM (${withoutMembers})${gapWhere}${orderClause}`,
-					{ class: cls, connectionLocal: true }
-				);
-			} else {
-				// Path B: Serialize transformed data via SQL VALUES.
-				// JS transforms produce small datasets (tens of rows).
-				if (!data) return;
-				const columns = data.columnNames.filter((c) => !c.startsWith('__dplot_'));
-				if (columns.length === 0) return;
-
-				const columnArrays: Record<string, ArrayLike<unknown>> = {};
-				for (const col of columns) {
-					const colData = data.getColumn(col);
-					if (colData) columnArrays[col] = colData;
-				}
-
-				// Band axis columns arrive as numeric identity ids on every path now,
-				// so the string -> index conversion this used to do is gone with the
-				// rest of the string path.
-				// Infer schema from first row
-				const schemaDef = columns
-					.map((col) => {
-						const sample = columnArrays[col]?.[0];
-						const sqlType = typeof sample === 'number' ? 'DOUBLE' : 'VARCHAR';
-						return `${ident(col)} ${sqlType}`;
-					})
-					.join(', ');
-
-				// Build VALUES rows
-				const valueRows: string[] = [];
-				for (let i = 0; i < data.length; i++) {
-					const vals = columns.map((col) => {
-						const v = columnArrays[col]?.[i];
-						if (v == null || (typeof v === 'number' && isNaN(v))) return 'NULL';
-						if (typeof v === 'number') return v.toString();
-						return `'${String(v).replace(/'/g, "''")}'`;
-					});
-					valueRows.push(`(${vals.join(', ')})`);
-				}
-
-				await this.#queryEngine.exec(
-					[
-						`DROP TABLE IF EXISTS "${tableName}"`,
-						`CREATE TEMP TABLE "${tableName}" (${schemaDef})`,
-						`INSERT INTO "${tableName}" VALUES ${valueRows.join(', ')}`
-					],
-					{ class: cls, connectionLocal: true }
-				);
-			}
-
-			// Merge tip expression extras (aggregates/windows) via sidecar query.
-			const tipExtras = this.#getTipExtras();
-			if (Object.keys(tipExtras).length > 0) {
-				try {
-					await this.#mergeTipExtras(tableName, tipExtras, cls);
-				} catch (err) {
-					console.warn('Failed to merge tip extras into tooltip table:', err);
-				}
-			}
-
-			this.#tooltipTableReady = true;
-			// The row under a still pointer was read from the old table: read it
-			// again, so the tooltip and a click show the new data without a move.
-			this.#chartContext.tooltipManager?.refresh();
-			this.#onTooltipTableWritten();
-		} catch (error) {
-			console.error(`Failed to write tooltip table "${tableName}":`, error);
+	/**
+	 * The statements that write the tooltip table's copy of the rows this mark
+	 * draws (tooltip-copy.ts), or null: nothing to write yet. From its own
+	 * query; from its rows when JS transforms follow the query, whose rows are
+	 * then not the query's.
+	 */
+	#tooltipCopy(table: string): string | string[] | null {
+		if (this.#transformCompiler.hasJSTransforms()) {
+			const data = this.data;
+			return data ? copyFromRows(table, data) : null;
 		}
+		const query = this.buildQuery();
+		if (!query) return null;
+		return copyFromQuery({
+			table,
+			query,
+			select: this.#config.select,
+			resolved: this.#resolvedQueryParts?.selectDef ?? {},
+			schema: this.#schema,
+			sorted:
+				typeof this.#reactiveConfig.tooltip === 'object' &&
+				this.#reactiveConfig.tooltip.sortTable === true,
+			gaps: !!this.#transformConfig.gaps
+		});
 	}
 
 	/** Extract expression nodes from the tip prop as { label: exprNode } pairs. */
@@ -3272,32 +3038,22 @@ export class MarkLifecycleV2 {
 	}
 
 	/**
-	 * Merge tip expression extras into the tooltip temp table via a sidecar
-	 * DB query. Computes aggregates against the source table using the same
-	 * GROUP BY as the main query, then rebuilds the temp table with them
-	 * (tipExtrasStatement).
+	 * The statement that merges tip expression extras into the tooltip table:
+	 * aggregates computed against the source table under the same GROUP BY as
+	 * the main query, and the table rebuilt with them (tipExtrasStatement).
 	 */
-	async #mergeTipExtras(
-		tableName: string,
-		tipExtras: Record<string, unknown>,
-		cls: StatementClass
-	): Promise<void> {
-		if (!this.#resolvedQueryParts) return;
-
-		const statement = tipExtrasStatement({
-			tooltipTable: tableName,
-			table: this.#sourceTable,
-			parts: this.#resolvedQueryParts,
-			tipExtras,
-			filter: this.#filterGroup.selection.predicate(this.#route) ?? [],
-			transformCompiler: this.#transformCompiler
-		});
-		if (!statement) return;
-
-		await this.#queryEngine.exec(statement, {
-			class: cls,
-			connectionLocal: true
-		});
+	#tipExtrasStatement(table: string, tipExtras: Record<string, unknown>): string | null {
+		if (!this.#resolvedQueryParts) return null;
+		return (
+			tipExtrasStatement({
+				tooltipTable: table,
+				table: this.#sourceTable,
+				parts: this.#resolvedQueryParts,
+				tipExtras,
+				filter: this.#filterGroup.selection.predicate(this.#route) ?? [],
+				transformCompiler: this.#transformCompiler
+			}) ?? null
+		);
 	}
 
 	// ===========================================================================
@@ -3569,7 +3325,7 @@ export class MarkLifecycleV2 {
 		fittedAxis: 'x' | 'y',
 		drivingDomain: [number, number] | null
 	): Query | null {
-		const useTooltipTable = this.#transformCompiler.hasJSTransforms() && this.#tooltipTableReady;
+		const useTooltipTable = this.#transformCompiler.hasJSTransforms() && this.#tooltipTable.ready;
 		const includeTransformChannels = this.#fitIncludesTransformChannels();
 
 		const fittedChannels = this.#getFitDomainChannels(fittedAxis, includeTransformChannels);
@@ -3584,7 +3340,7 @@ export class MarkLifecycleV2 {
 		}
 
 		if (useTooltipTable) {
-			const q = Query.from(this.#tooltipTableName).select(outerSelect);
+			const q = Query.from(this.#tooltipTable.name).select(outerSelect);
 			if (whereClause) q.where(whereClause);
 			return q;
 		}
@@ -3661,7 +3417,7 @@ export class MarkLifecycleV2 {
 	#refitOnReturn(): void {
 		if (!this.#reactiveConfig.fitDomain || this.dataVersion === 0) return;
 		this.#snapFitVersion = this.dataVersion;
-		if (this.#transformCompiler.hasJSTransforms() && !this.#tooltipTableReady) return;
+		if (this.#transformCompiler.hasJSTransforms() && !this.#tooltipTable.ready) return;
 		clearTimeout(this.#refitTimeout!);
 		this.#refitFromData();
 	}
@@ -3686,7 +3442,6 @@ export class MarkLifecycleV2 {
 		this.#handle?.destroy();
 		clearTimeout(this.#fitDomainTimeout!);
 		clearTimeout(this.#refitTimeout!);
-		clearTimeout(this.#tooltipWriteTimeout!);
 
 		if (this.#lodRegistered) {
 			this.#chartContext.config.unregisterMarkLOD(this.#markId);
@@ -3699,25 +3454,7 @@ export class MarkLifecycleV2 {
 			this.#adaptiveBinRung = null;
 		}
 
-		// Defensive tooltip table cleanup. The tooltip $effect cleanup
-		// also drops the table on unmount. This explicit DROP covers the case
-		// where destroy() is called synchronously before Svelte processes
-		// effect teardown.
-		this.#tooltipTableReady = false;
-		this.#dropTooltipTable();
-	}
-
-	#dropTooltipTable(): void {
-		if (!this.#tooltipTableWritten) return;
-		this.#tooltipTableWritten = false;
-		this.#queryEngine
-			.exec(`DROP TABLE IF EXISTS "${this.#tooltipTableName}"`, {
-				class: 'background',
-				// A TEMP table on the main connection, written and dropped only
-				// there, so a drop cannot overtake the next lifecycle's write.
-				connectionLocal: true
-			})
-			.catch(() => {});
+		this.#tooltipTable.destroy();
 	}
 }
 
