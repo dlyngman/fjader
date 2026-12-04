@@ -1,0 +1,156 @@
+import { describe, expect, it, vi } from 'vitest';
+import { count } from '@uwdata/mosaic-sql';
+import { bin } from '$lib/sql/bin';
+import { channelRoles } from './channel-roles';
+import { ensureIdentityColumns, OtherClaims, type IdentitySetup } from './identity-setup';
+
+/** An engine, as far as identity setup asks one. */
+function engine() {
+	return {
+		ensureColumns: vi.fn(
+			async (_table: string, _columns: { categorical: { key: string; sql: string }[] }) => {}
+		),
+		identityFor: vi.fn((key: string) => ({ key, values: ['a', 'b', 'c'], nullId: 7 })),
+		dimTableFor: (key: string) => `dim_${key}`,
+		presentTableFor: () => null,
+		acquireSyntheticIdentity: vi.fn(async () => ({ id: 99 })),
+		releaseSyntheticIdentity: vi.fn()
+	};
+}
+
+/** A band scale, as far as identity setup touches one. */
+function band() {
+	return {
+		setIdentity: vi.fn(),
+		addMark: vi.fn(),
+		retainOther: vi.fn(async (_id: string, acquire: () => Promise<{ id: number }>) => acquire()),
+		releaseOther: vi.fn((_id: string, release: (other: unknown) => void) => release({ id: 99 }))
+	};
+}
+
+function setup(over: Partial<IdentitySetup> = {}) {
+	const queryEngine = engine();
+	const x = band();
+	const identityFields = new Set<string>();
+	let identity: Record<string, unknown> | null = null;
+	const setIdentity = vi.fn((next: Record<string, unknown>) => (identity = next));
+	const input = {
+		markId: 'bar-1',
+		table: 'penguins',
+		select: { x: 'species', y: count() },
+		roles: channelRoles({}),
+		queryEngine: queryEngine as never,
+		scaleTypeOf: (axis: 'x' | 'y') => (axis === 'x' ? 'band' : 'linear'),
+		scaleOf: (axis: 'x' | 'y') => (axis === 'x' ? x : null) as never,
+		colorScale: () => null,
+		seriesScale: () => null,
+		fx: () => null,
+		facetScale: () => null,
+		fxDomain: () => null,
+		nulls: () => undefined,
+		hasOtherBucket: () => false,
+		destroyed: () => false,
+		identityFields,
+		identity: () => identity as never,
+		setIdentity: setIdentity as never,
+		others: new OtherClaims('bar-1', queryEngine as never),
+		...over
+	} as IdentitySetup;
+	return { input, queryEngine, x, identityFields, setIdentity, identity: () => identity };
+}
+
+describe('ensureIdentityColumns', () => {
+	it('asks for nothing when the mark has no categorical channel', async () => {
+		const s = setup({ scaleTypeOf: () => 'linear' });
+		await ensureIdentityColumns(s.input);
+		expect(s.queryEngine.ensureColumns).not.toHaveBeenCalled();
+		expect(s.setIdentity).not.toHaveBeenCalled();
+		expect(s.identityFields.size).toBe(0);
+	});
+
+	it('asks for a band axis’s id column, and records the field once it is there', async () => {
+		const s = setup();
+		await ensureIdentityColumns(s.input);
+		expect(s.queryEngine.ensureColumns).toHaveBeenCalledWith('penguins', {
+			categorical: [{ key: 'species', sql: '"species"' }]
+		});
+		expect([...s.identityFields]).toEqual(['species']);
+	});
+
+	it('tells the transforms the axis’s dim and size, as a positional channel', async () => {
+		const s = setup();
+		await ensureIdentityColumns(s.input);
+		expect(s.identity()).toEqual({ x: { dim: 'dim_species', size: 3, positional: true } });
+	});
+
+	it('hands the band scale its identity', async () => {
+		const s = setup();
+		await ensureIdentityColumns(s.input);
+		expect(s.x.setIdentity).toHaveBeenCalledWith(expect.objectContaining({ key: 'species' }));
+	});
+
+	it('asks for one view rebuild for an axis and a facet on one field', async () => {
+		const facet = band();
+		const s = setup({ fx: () => 'species', facetScale: () => facet as never });
+		await ensureIdentityColumns(s.input);
+		expect(s.queryEngine.ensureColumns).toHaveBeenCalledTimes(1);
+		expect(s.queryEngine.ensureColumns.mock.calls[0][1].categorical).toHaveLength(1);
+		expect(facet.setIdentity).toHaveBeenCalled();
+		expect(s.identity()).toMatchObject({ __facet: { dim: 'dim_species', positional: false } });
+	});
+
+	it('marks the NULL category to be left out under nulls="drop"', async () => {
+		const s = setup({ nulls: () => 'drop' });
+		await ensureIdentityColumns(s.input);
+		expect(s.identity()).toMatchObject({ x: { dropNullId: 7 } });
+	});
+
+	it('gives a binned band axis no identity, and says so', async () => {
+		const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+		const s = setup({ select: { x: bin('mass'), y: count() } });
+		await ensureIdentityColumns(s.input);
+		expect(s.queryEngine.ensureColumns).not.toHaveBeenCalled();
+		expect(error).toHaveBeenCalledTimes(1);
+		error.mockRestore();
+	});
+
+	it('hands nothing over when the mark was torn down while the dims were built', async () => {
+		const s = setup({ destroyed: () => true });
+		await ensureIdentityColumns(s.input);
+		expect(s.identityFields.size).toBe(0);
+		expect(s.setIdentity).not.toHaveBeenCalled();
+		expect(s.x.setIdentity).not.toHaveBeenCalled();
+	});
+
+	it('reserves an Other id on each band axis for a mark whose topN writes one', async () => {
+		const s = setup({ hasOtherBucket: () => true });
+		await ensureIdentityColumns(s.input);
+		expect(s.queryEngine.acquireSyntheticIdentity).toHaveBeenCalledWith('species', 'Other');
+		expect(s.identity()).toMatchObject({ x: { otherId: 99 } });
+		expect(s.input.others.scales.has(s.x as never)).toBe(true);
+	});
+
+	it('gives a claim back when the mark no longer draws an Other there', async () => {
+		const s = setup({ hasOtherBucket: () => true });
+		await ensureIdentityColumns(s.input);
+		await ensureIdentityColumns({ ...s.input, hasOtherBucket: () => false });
+		expect(s.x.releaseOther).toHaveBeenCalledTimes(1);
+		expect(s.input.others.scales.size).toBe(0);
+	});
+});
+
+describe('OtherClaims', () => {
+	it('gives every claim back, and the synthetic id with it', () => {
+		const queryEngine = engine();
+		const claims = new OtherClaims('bar-1', queryEngine as never);
+		const a = band();
+		const b = band();
+		claims.scales.add(a as never);
+		claims.scales.add(b as never);
+		claims.releaseAll();
+		expect(a.releaseOther).toHaveBeenCalledWith('bar-1', expect.any(Function));
+		expect(b.releaseOther).toHaveBeenCalledTimes(1);
+		expect(queryEngine.releaseSyntheticIdentity).toHaveBeenCalledTimes(2);
+		expect(claims.scales.size).toBe(0);
+	});
+});

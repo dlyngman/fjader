@@ -81,6 +81,7 @@ import type { TableColumn } from '$lib/gpu/TableColumns.svelte';
 import { ResidentColumns, type HeldColumns } from './resident-columns.svelte';
 import { residentSpecs, type ResidentChannel } from './resident-channels';
 import { Bins } from './bins.svelte';
+import { ensureIdentityColumns, OtherClaims } from './identity-setup';
 import { FitDomain } from './fit-domain.svelte';
 import { TooltipTable } from './tooltip-table.svelte';
 import { copyFromQuery, copyFromRows } from './tooltip-copy';
@@ -269,7 +270,7 @@ export class MarkLifecycleV2 {
 	/**
 	 * Categorical fields with an id column in this table's view. Only these may
 	 * be selected as identity ids; a positional axis that is not here has no
-	 * fallback and does not render (see #ensureIdentityColumns).
+	 * fallback and does not render (see ensureIdentityColumns).
 	 *
 	 * Cleared by #onIdentityReset, because after a reload the columns it names
 	 * no longer exist — and #sourceTable and #inlineIdentityColumns both gate on
@@ -808,6 +809,7 @@ export class MarkLifecycleV2 {
 		this.#residentAllowed = options?.residentRows ?? null;
 		this.#config = config;
 		this.#roles = channelRoles(config);
+		this.#others = new OtherClaims(markId, queryEngine);
 		this.#reactiveConfig = reactiveConfig;
 		this.#queryEngine = queryEngine;
 		this.#chartContext = chartContext;
@@ -1132,7 +1134,7 @@ export class MarkLifecycleV2 {
 	 * columns its query selects are gone with the view, and any id already in a
 	 * vertex buffer belongs to a numbering that no longer exists. Rather than
 	 * patch that up, hand the whole thing back to Phase 1 — clearing
-	 * setupComplete re-arms the setup effect, which re-runs #ensureIdentityColumns
+	 * setupComplete re-arms the setup effect, which re-runs ensureIdentityColumns
 	 * and rebuilds the dims against the reloaded data.
 	 *
 	 * Clearing setupComplete also stops the bleeding immediately: #resolvedSelect
@@ -1150,7 +1152,7 @@ export class MarkLifecycleV2 {
 		// The Other ids name rows of the dropped dims. Every holder lets go, so
 		// the scale acquires afresh when setup re-runs; so do the registered rows.
 		this.otherRows.unregister();
-		for (const scale of [...this.#otherScales]) this.#releaseOther(scale);
+		this.#others.releaseAll();
 		// Every dim it names just went away — topN must not bucket into one.
 		this.#setIdentity(null);
 		// The columns are of the old rows and the old ids: asked again in setup.
@@ -1246,7 +1248,7 @@ export class MarkLifecycleV2 {
 			// #runSetup returns without completing while this is false, which is
 			// the only reason the re-entry has anything to do. See there.
 			//
-			// Series too, since it takes a dim like colour: #ensureIdentityColumns
+			// Series too, since it takes a dim like colour: ensureIdentityColumns
 			// hands the series scale its identity, and a scale that is not there
 			// yet would be handed nothing.
 			const scalesReady =
@@ -1504,7 +1506,7 @@ export class MarkLifecycleV2 {
 		// with no colour scale — after which `if (this.setupComplete) return;`
 		// blocks the re-entry the comment there promises.
 		//
-		// The consequence was silent and specific: #ensureIdentityColumns saw no
+		// The consequence was silent and specific: ensureIdentityColumns saw no
 		// colour key, so the field was never dimmed and #identityFields never
 		// got it, and #inlineIdentityColumns — which gates on that Set — could
 		// never swap the id column in, however many times it re-derived. On a
@@ -1601,7 +1603,27 @@ export class MarkLifecycleV2 {
 					superseded
 				),
 				this.#fetchFieldStats(),
-				this.#ensureIdentityColumns()
+				ensureIdentityColumns({
+					markId: this.#markId,
+					table: this.#config.table,
+					select: this.#config.select,
+					roles: this.#roles,
+					queryEngine: this.#queryEngine,
+					scaleTypeOf: (axis) => this.#scaleTypeOf(axis),
+					scaleOf: (axis) => this.#scaleOf(axis),
+					colorScale: () => this.#colorScaleState,
+					seriesScale: () => this.#seriesScaleState,
+					fx: () => this.#chartContext.fx,
+					facetScale: () => this.#chartContext.facetBandScale,
+					fxDomain: () => this.#chartContext.fxDomain,
+					nulls: () => this.#reactiveConfig.nulls,
+					hasOtherBucket: () => this.#transformCompiler.hasSyntheticOtherBucket(),
+					destroyed: () => this.#destroyed,
+					identityFields: this.#identityFields,
+					identity: () => this.#identity,
+					setIdentity: (identity) => this.#setIdentity(identity),
+					others: this.#others
+				})
 			]);
 			// The rowid check, for a mark that may draw resident rows: one
 			// statement a table version, shared by every mark on the table.
@@ -1686,7 +1708,7 @@ export class MarkLifecycleV2 {
 		//
 		// By channel:
 		// - A band or point axis. One with no identity is one identityKeyFor
-		//   refused: bin(), or an aggregate. #ensureIdentityColumns reports it;
+		//   refused: bin(), or an aggregate. ensureIdentityColumns reports it;
 		//   there is no fallback to fall into, which is the point.
 		// - Ordinal colour. The fragment shader resolves the id to this scale's
 		//   palette rank through the shared slot table, so display order never
@@ -1706,7 +1728,7 @@ export class MarkLifecycleV2 {
 		//   id sits in which cell and rewrites nothing.
 		for (const channel of this.#categoricalChannelNames()) {
 			// The field as the mark was given it: the same derivation
-			// #ensureIdentityColumns registered under, so a dimmed expression
+			// ensureIdentityColumns registered under, so a dimmed expression
 			// selects its id column like a dimmed column.
 			const source =
 				channel === FACET_CHANNEL ? this.#chartContext.fx : this.#config.select[channel];
@@ -2026,277 +2048,6 @@ export class MarkLifecycleV2 {
 		return identityKeyFor(this.#config.select[axis]);
 	}
 
-	/**
-	 * Request identity id columns for this mark's categorical axes.
-	 *
-	 * Runs inside the setup Promise.all, so every mark on a chart calls it in the
-	 * same tick — which is what CategoricalIdentity's coalescer is built for: they
-	 * union into one CREATE OR REPLACE VIEW rather than one per mark. Also re-run
-	 * after an identity reset, which is a reload rebuilding the dims from scratch.
-	 *
-	 * Plain columns and fixed SQL expressions both get a dim (#197). They
-	 * are not two paths: #identityKey hands over a key and the SQL producing the
-	 * value, and CategoricalIdentity substitutes the latter into the same
-	 * templates either way. What #identityKey refuses is bin(), aggregates and
-	 * window expressions — see there for why — and a refusal is reported below
-	 * rather than falling back, because since `b7292b2` there is nothing to fall
-	 * back to: the CASE path for positional band channels is deleted.
-	 *
-	 * Reads every categorical channel, not only the positional axes: the two
-	 * band/point axes, then the facet key and the ordinal colour key below. They
-	 * are registered in ONE call so they share a single coalesced CREATE OR
-	 * REPLACE VIEW rather than triggering one rebuild each.
-	 *
-	 * These columns ARE consumed: #inlineIdentityColumns selects the id column for
-	 * any axis in #identityFields, and the scale keeps ids as its internal
-	 * representation. Failing here is therefore fatal, not additive — which is
-	 * why the await below is unguarded.
-	 */
-	async #ensureIdentityColumns(): Promise<void> {
-		const axes: { axis: 'x' | 'y'; key: string; sql: string }[] = [];
-		for (const axis of ['x', 'y'] as const) {
-			if (!isCategoricalType(this.#scaleTypeOf(axis))) continue;
-
-			const resolved = this.#identityKey(axis);
-			if (resolved) {
-				axes.push({ axis, ...resolved });
-				continue;
-			}
-			// A categorical axis this cannot dim. There is no CASE fallback any
-			// more, so it draws nothing — say why rather than
-			// leaving an empty chart to be diagnosed.
-			console.error(
-				`[${this.#markId}] The ${axis} axis is categorical but cannot be given a stable ` +
-					`identity: bin() produces values that move with the viewport, and an aggregate ` +
-					`or window expression is not a row-level value to group by. Use a rect mark for ` +
-					`binned axes. This mark will render nothing on ${axis}.`
-			);
-		}
-		// The two non-axis categorical channels. Neither has a scale type on x or
-		// y, but both are categorical over the same table and want the same dim,
-		// and both are registered HERE rather than in their own pass so they join
-		// the coalesced CREATE OR REPLACE VIEW the axes already trigger.
-
-		// Ordinal colour. Continuous colour has no categories and wants no dim,
-		// so this gates on isOrdinal rather than on the channel existing.
-		const colorChannel = this.#roles.color;
-		const colorKey = this.#colorScaleState?.isOrdinal
-			? identityKeyFor(this.#config.select[colorChannel])
-			: null;
-
-		// Series — a line's `z`. When no `z` is given the series channel IS the
-		// colour channel and is covered above; only a separate channel takes a
-		// dim of its own. Always ordinal: grouping is by category.
-		const seriesChannel = this.#roles.ownSeries;
-		const seriesKey = seriesChannel ? identityKeyFor(this.#config.select[seriesChannel]) : null;
-
-		// Facet. `fx` is a column name or a fixed expression, so it goes through
-		// the same derivation as everything else.
-		const facetKey = this.#chartContext.fx ? identityKeyFor(this.#chartContext.fx) : null;
-		if (this.#colorScaleState?.isOrdinal && this.#config.select[colorChannel] && !colorKey) {
-			console.error(
-				`[${this.#markId}] The colour channel is categorical but cannot be given a stable ` +
-					`identity. Colouring by an aggregate, a window expression or bin() has no ` +
-					`categories to colour BY — use a continuous scheme for a computed value. This ` +
-					`mark will render without colour.`
-			);
-		}
-
-		if (this.#chartContext.fx && !facetKey) {
-			console.error(
-				`[${this.#markId}] fx is set but cannot be given a stable identity, so this mark ` +
-					`will render nothing. Facet by a column or a fixed expression.`
-			);
-		}
-
-		if (seriesChannel && !seriesKey) {
-			console.error(
-				`[${this.#markId}] The series channel cannot be given a stable identity: group by ` +
-					`a column or a fixed expression, not an aggregate, a window or bin(). This mark ` +
-					`will render as one series.`
-			);
-		}
-
-		if (axes.length === 0 && !facetKey && !colorKey && !seriesKey) return;
-
-		const categorical = [...axes.map(({ key, sql }) => ({ key, sql }))];
-		for (const extra of [facetKey, colorKey, seriesKey]) {
-			if (extra && !categorical.some((c) => c.key === extra.key)) categorical.push(extra);
-		}
-
-		// Fatal, unlike at C0: the query now selects these columns and reads FROM
-		// the view. Failing here gives a message naming the mark and the fields;
-		// continuing would fail at the binder with neither.
-		await this.#queryEngine.ensureColumns(this.#config.table, { categorical });
-		// Torn down while the dims were built: the scales below may have been
-		// dropped with a ChartScales the chart has since replaced. Only a
-		// destroyed lifecycle, not a superseded setup run: identity goes to the
-		// scales read live from the chart context, so a live run handing it
-		// over is harmless.
-		if (this.#destroyed) return;
-		for (const { key } of categorical) this.#identityFields.add(key);
-
-		// Tell the transforms which dim each categorical channel is identified by.
-		//
-		// This is what turns on the dense join: with a dim to join against, a
-		// category that drops out of the top N keeps a row at zero instead of
-		// vanishing, so its bar can shrink out rather than disappear on the frame
-		// the reorder lands. Positional axes are what can be the band. Colour and
-		// facet are there too, because densifying needs to know a channel carries
-		// ids: one sharing the band's dim is filled from the dim, one from another
-		// field takes the absent sentinel.
-		//
-		// Handed over rather than derived in the transform: the dim name is
-		// session-suffixed and owned by the identity coordinator, and a transform
-		// rebuilding it from a field name is two derivations that must agree and
-		// eventually will not. Sizes are read now; a later Other reservation adds
-		// one id, which does not move a row limit that coarse.
-		const identity: Record<string, ChannelIdentity> = {};
-		const describe = (channel: string, key: string, positional: boolean) => {
-			const present = this.#queryEngine.presentTableFor(key, this.#config.table);
-			// nulls="drop": its rows are filtered out, and dense() must not pad a
-			// zero row for it either, or a sorted axis keeps a "(null)" slot.
-			const nullId =
-				this.#reactiveConfig.nulls === 'drop' ? this.#queryEngine.identityFor(key).nullId : null;
-			identity[channel] = {
-				dim: this.#queryEngine.dimTableFor(key),
-				size: this.#queryEngine.identityFor(key).values.length,
-				positional,
-				...(present ? { present } : {}),
-				...(nullId !== null ? { dropNullId: nullId } : {})
-			};
-		};
-		for (const { axis, key } of axes) describe(axis, key, true);
-		if (colorKey && this.#identityFields.has(colorKey.key)) {
-			describe(this.#roles.color, colorKey.key, false);
-		}
-		if (seriesChannel && seriesKey && this.#identityFields.has(seriesKey.key)) {
-			describe(seriesChannel, seriesKey.key, false);
-		}
-		if (facetKey && this.#identityFields.has(facetKey.key)) {
-			describe('__facet', facetKey.key, false);
-		}
-		this.#setIdentity(identity);
-
-		// Hand each band scale the engine's live id -> value array, so it can build
-		// its slot table. This must happen for EVERY band axis, not only the ones
-		// whose domain came from the dim: a sorted axis takes the ranking-query
-		// path and an explicit domain skips the domain fetch altogether, and if
-		// either were left without identity values its slot table would be empty
-		// and the shader would read another scale's slots at offset 0.
-		for (const { axis, key } of axes) {
-			const identity = this.#queryEngine.identityFor(key);
-
-			// An all-NULL column builds an empty dim, which reads as "no identity"
-			// because hasIdentity is length > 0. The chart is then correctly empty
-			// but silently so, and once the string fallback is gone there is
-			// nothing else for it to fall back to. Say it out loud.
-			if (identity.values.length === 0) {
-				console.warn(
-					`[${this.#markId}] "${key}" has no non-NULL values, so the ${axis} axis has no ` +
-						`categories and this mark will render nothing.`
-				);
-			}
-
-			const scale = this.#scaleOf(axis) as BandScaleState | null;
-			scale?.setIdentity(identity);
-		}
-
-		// The facet scale adopts too: its displayOrder is what turns a cell index
-		// into the id that cell renders, which the frame uniform reads.
-		if (facetKey) {
-			const facetScale = this.#chartContext.facetBandScale as BandScaleState | null;
-			facetScale?.setIdentity(this.#queryEngine.identityFor(facetKey.key));
-
-			// An explicit cell order, applied HERE rather than where the prop is
-			// declared. ScaleRegistry ref-counts scales by chart id and calls
-			// destroy() — which clears #explicitDomain and #extents — the moment
-			// usage hits zero, leaving the same instance in the registry to be
-			// handed back empty. A faceted container hits that every time: it
-			// registers the scale under its own chart id, becomes a grid, and its
-			// own usage drops to zero before the cells' marks mount. Anything
-			// registered before that point is wiped by design.
-			//
-			// Mark setup runs after the wipe, and re-runs after any later one, so
-			// this is the first moment the ordering can survive. Keyed by a
-			// constant so several marks on one facet scale overwrite rather than
-			// accumulate.
-			const fxDomain = this.#chartContext.fxDomain;
-			if (facetScale && fxDomain?.length) {
-				facetScale.addMark(fxDomain, '__fx-explicit', { explicit: true });
-			}
-		}
-
-		// The colour scale adopts too, and turns ids into stable palette ranks.
-		if (colorKey) {
-			this.#colorScaleState?.setIdentity(this.#queryEngine.identityFor(colorKey.key));
-		}
-		// And the series scale, whose channel now carries ids as well. Sharing a
-		// field with colour is the registry's business: the two are then one
-		// instance, and the adoption above already covered it.
-		if (seriesKey) {
-			this.#seriesScaleState?.setIdentity(this.#queryEngine.identityFor(seriesKey.key));
-		}
-
-		// The synthetic "Other" bucket has no row in any table, so its id has to
-		// be reserved before a transform can write it. Reserved for every
-		// categorical field of this mark rather than guessing which axis topN
-		// will pick — at most two, and the transform looks its own field up.
-		const otherScales = new Set<BandScaleState>();
-		if (this.#transformCompiler.hasSyntheticOtherBucket()) {
-			const otherIds: Partial<Record<'x' | 'y', number>> = {};
-			for (const { axis, key } of axes) {
-				const scale = this.#scaleOf(axis) as BandScaleState | null;
-				// Always there by now: `axes` holds only axes whose resolved type is
-				// band or point, and ChartScales resolves the scale instance eagerly
-				// from registerScaleType, in this mark's constructor, so the scale
-				// exists before setup runs. The guard is for the type, not a case.
-				if (!scale) continue;
-				// One Other per band scale, shared by every mark on it (see
-				// retainOther). The scale also takes it as its Other id, so an
-				// entrance can come out of Other and an exit go into it rather than
-				// past the end of the axis.
-				//
-				// Held on EVERY categorical axis rather than re-deriving which axis
-				// topN picked — that derivation living in two places is what silently
-				// dropped the Other row once already. The axes topN did not pick are
-				// unaffected: their id is on no row, so it is never displayed.
-				otherScales.add(scale);
-				this.#otherScales.add(scale);
-				const other = await scale.retainOther(this.#markId, () =>
-					this.#queryEngine.acquireSyntheticIdentity(key, 'Other')
-				);
-				otherIds[axis] = other.id;
-
-				// Re-adopt: acquiring may have appended to the value array, and a
-				// scale that adopted before it must see the new entry.
-				scale.setIdentity(this.#queryEngine.identityFor(key));
-			}
-			// topN buckets past its cutoff into these ids. The query parts rebuild:
-			// anything assembled before the reservation had no id and left Other
-			// out.
-			// On the same entry as the axis's dim, keyed by the channel topN
-			// resolves its band to. Kept as a separate map keyed by the source
-			// field, every lookup once missed and the Other row was silently
-			// dropped; one entry per channel cannot disagree with itself.
-			//
-			// Read after the awaits: a reset in between leaves nothing to add to.
-			const current = this.#identity;
-			if (current) {
-				const withOther = { ...current };
-				for (const [axis, otherId] of Object.entries(otherIds)) {
-					if (withOther[axis]) withOther[axis] = { ...withOther[axis], otherId };
-				}
-				this.#setIdentity(withOther);
-			}
-		}
-		// Scales this mark no longer draws an Other on (its axis or transform
-		// changed) get their claim back.
-		for (const scale of this.#otherScales) {
-			if (!otherScales.has(scale)) this.#releaseOther(scale);
-		}
-	}
-
 	#warnedFollow = false;
 
 	/**
@@ -2361,12 +2112,7 @@ export class MarkLifecycleV2 {
 	}
 
 	/** The band scales whose Other bucket this mark holds a claim on. */
-	#otherScales = new Set<BandScaleState>();
-
-	#releaseOther(scale: BandScaleState): void {
-		this.#otherScales.delete(scale);
-		scale.releaseOther(this.#markId, (other) => this.#queryEngine.releaseSyntheticIdentity(other));
-	}
+	readonly #others: OtherClaims;
 
 	/**
 	 * The one writer of identity: the reactive copy the query parts read, and
@@ -3186,7 +2932,7 @@ export class MarkLifecycleV2 {
 		this.#identityResetOff?.();
 		this.#identityResetOff = null;
 		this.otherRows.unregister();
-		for (const scale of [...this.#otherScales]) this.#releaseOther(scale);
+		this.#others.releaseAll();
 		this.#handle?.destroy();
 
 		if (this.#lodRegistered) {
