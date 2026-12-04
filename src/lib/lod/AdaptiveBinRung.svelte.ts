@@ -17,6 +17,7 @@
 import type { GPUCoordinator } from '$lib/gpu/GPUCoordinator.svelte';
 import type { ChartContext } from '$lib/types';
 import type { LODRung } from './rung-types';
+import { multiplierBound } from './bin-multiplier';
 
 export interface AdaptiveBinRungConfig {
 	/** Which axes have bin channels. */
@@ -51,6 +52,11 @@ export interface AdaptiveBinRungConfig {
 	 * The domain is the rung's own buffer: read it, do not keep it.
 	 */
 	onViewport?: (axis: 'x' | 'y', domain: [number, number]) => void;
+	/**
+	 * The bins as they are planned for the view `lo..hi` now (at the current
+	 * multiplier), in words: `1 h bins`, `bins of 2.5`. For the readout.
+	 */
+	binLabel?: (axis: 'x' | 'y', lo: number, hi: number) => string | null;
 }
 
 export class AdaptiveBinRung implements LODRung {
@@ -71,6 +77,7 @@ export class AdaptiveBinRung implements LODRung {
 	#binsDiffer: (axis: 'x' | 'y', lo: number, hi: number) => boolean;
 	#triggerReBin: (axis: string, domain: number[]) => void;
 	#held: (() => 'finest' | 'coarsest' | null) | null;
+	#binLabel: ((axis: 'x' | 'y', lo: number, hi: number) => string | null) | null;
 	#onViewport: ((axis: 'x' | 'y', domain: [number, number]) => void) | null;
 
 	// --- Internal state ---
@@ -162,6 +169,7 @@ export class AdaptiveBinRung implements LODRung {
 		this.#binsDiffer = config.binsDiffer;
 		this.#triggerReBin = config.triggerReBin;
 		this.#held = config.held ?? null;
+		this.#binLabel = config.binLabel ?? null;
 		this.#onViewport = config.onViewport ?? null;
 		this.#prevMultiplier = chartContext.binStepMultiplier ?? 1.0;
 
@@ -299,6 +307,22 @@ export class AdaptiveBinRung implements LODRung {
 		const newMultiplier = this.#chartContext.binStepMultiplier ?? 1.0;
 		this.#setParam('multiplier', newMultiplier);
 		return changed;
+	}
+
+	/**
+	 * The bins Shift+scroll just set, as planned at the view now: the readout
+	 * changes on the wheel tick, not a query later. With the bound they are
+	 * at, where a step further changes nothing: `1 h bins · finest`. A path
+	 * mark's own (held), else the multiplier's range.
+	 */
+	readout(): string | null {
+		const axis = this.#binAxes[0];
+		if (!axis || !this.#readView(axis)) return null;
+		const view = this.#view[axis];
+		const label = this.#binLabel?.(axis, view[0], view[1]) ?? null;
+		if (!label) return null;
+		const bound = this.#held?.() ?? multiplierBound(this.#chartContext.binStepMultiplier ?? 1.0);
+		return bound ? `${label} · ${bound}` : label;
 	}
 
 	// =========================================================================

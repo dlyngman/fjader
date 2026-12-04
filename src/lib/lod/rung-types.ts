@@ -12,6 +12,8 @@ export interface LODRung {
 	 * `wheel`: the gesture's signed step (interactors/wheel.ts shiftWheelDelta).
 	 */
 	adjustResolution?(wheel: number): boolean;
+	/** What Shift+scroll set it to, in a few words for the chart's readout; null for none. */
+	readout?(): string | null;
 	destroy(): void;
 }
 
@@ -26,6 +28,8 @@ export interface MarkLODParts {
 	densityHost: DensityHost | null;
 	/** Shift+scroll over the mark, where its lifecycle has no bins to adjust; whether it changed anything. */
 	adjustResolution?(wheel: number): boolean;
+	/** What the last Shift+scroll set, for the chart's readout (LODRung.readout). */
+	readout?(): string | null;
 }
 
 /**
@@ -35,6 +39,8 @@ export interface MarkLODParts {
 export interface MarkLODSurface {
 	/** Shift+scroll over the mark: whether it changed anything (ChartHover counts a gesture then). */
 	adjustResolution(wheel: number): boolean;
+	/** What the gesture just set, in a few words for the chart's readout; null for none. */
+	readout?(): string | null;
 	/** Live rung instances filtered to non-destroyed. Palette should still check rung.destroyed defensively. */
 	getRungs(): LODRung[];
 	/** Density context for diagnostics display (null if no DensityHost). */

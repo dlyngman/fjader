@@ -1,7 +1,10 @@
 <script lang="ts">
 	import type { ScaleGeneration } from '$lib/scales/ScaleGeneration.svelte';
 	import type { ChartVisibility } from './ChartVisibility.svelte';
-	import type { ChartHover } from './ChartHover.svelte';
+	import { SETTLE_MS, type ChartHover } from './ChartHover.svelte';
+	import type { MarkLODSurface } from '$lib/lod/rung-types';
+	import type { ChartReadout } from './ChartReadout.svelte';
+	import ReadoutCell from './ReadoutCell.svelte';
 	import { setContext, getContext, onMount } from 'svelte';
 	import { DECLARATION_REGISTRY, type DeclarationRegistry } from './declarations.svelte';
 	import InCell from './InCell.svelte';
@@ -70,6 +73,8 @@
 		chartVisibility: ChartVisibility;
 		/** Whether the pointer is over any of the chart's cells; this cell reports into it. */
 		chartHover: ChartHover;
+		/** What a gesture just did, said for a moment in the margins; this cell draws its own. */
+		chartReadout?: ChartReadout | null;
 		chartConfig: ChartConfig;
 		facetingProps?: FacetingProps;
 		gpuCoordinator: GPUCoordinator;
@@ -102,6 +107,7 @@
 		scaleGeneration,
 		chartVisibility,
 		chartHover,
+		chartReadout = null,
 		chartConfig,
 		facetingProps = {
 			fx: null,
@@ -398,6 +404,10 @@
 			return scales?.yColumnName ?? null;
 		},
 
+		get readout() {
+			return chartReadout;
+		},
+
 		// Data points — from shared scale state
 		get currentXDataPoint() {
 			return scales?.xScaleState?.currentDataPoint;
@@ -691,6 +701,25 @@
 		tooltipManager?.suppress(100);
 	}
 
+	/**
+	 * The mark a Shift+scroll gesture adjusts, kept until the gesture settles
+	 * (SETTLE_MS after its last event). Its data changes under the pointer at
+	 * the first rebin, and a mark whose data changes leaves the tooltip manager
+	 * until its table is rewritten: read afresh, the rest of the gesture went to
+	 * the chart's bins instead, past the mark's bounds and with no readout.
+	 * Plain: read and written by the wheel handler only.
+	 */
+	let gestureLOD: MarkLODSurface | null = null;
+	let gestureLODAt = 0;
+
+	function lodForGesture(now: number): MarkLODSurface | null {
+		const hovered = tooltipManager?.currentMarkLOD ?? null;
+		if (hovered) gestureLOD = hovered;
+		else if (now - gestureLODAt > SETTLE_MS) gestureLOD = null;
+		gestureLODAt = now;
+		return gestureLOD ?? chartConfig.binnedMarkLOD();
+	}
+
 	function handleWheel(event: WheelEvent) {
 		if (!wheelControl.shouldCaptureWheel(event)) return;
 		event.preventDefault();
@@ -699,8 +728,8 @@
 			// A mouse wheel under Shift scrolls sideways (shiftWheelDelta).
 			const delta = shiftWheelDelta(event);
 			if (delta === 0) return;
-			// Per-mark routing via rung-based API
-			const lodSurface = tooltipManager?.currentMarkLOD;
+			// Per-mark routing via rung-based API: the gesture's mark, held through it.
+			const lodSurface = lodForGesture(performance.now());
 			// Re-binning changes the data as a zoom does: a gesture too, when it
 			// changed anything (not at a bound), as a zoom counts when it zoomed.
 			const changed = lodSurface
@@ -708,6 +737,10 @@
 				: // Fallback: chart-level bin multiplier
 					scales.adjustBinMultiplier(delta < 0 ? 0.035 : -0.035);
 			if (changed) wheelGesture();
+			// Said whether or not it changed: at a bound, the readout is why not.
+			// In the x spot for either axis, where a longer readout has room.
+			const said = lodSurface?.readout?.() ?? null;
+			if (said) chartReadout?.show(chartContext.chartId, 'x', said);
 			return;
 		}
 
@@ -1238,6 +1271,7 @@
 						{#each declarationRegistry.overlays('margins') as declared (declared)}
 							{@render declared.snippet(chartContext)}
 						{/each}
+						<ReadoutCell />
 					</InCell>
 				</g>
 			</svg>

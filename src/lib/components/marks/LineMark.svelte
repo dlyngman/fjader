@@ -304,6 +304,9 @@
 	// MarkColor and MarkSeries connect to setup internally via their lifecycle effects
 
 	// --- LOD CONFIG RESOLUTION ---
+	/** The rung the last Shift+scroll went to, for its readout. Plain: read on the gesture. */
+	let adjusted: DotsRung | SmoothRung | null = null;
+
 	/**
 	 * The line's own rungs for its lifecycle's LOD surface (MarkLODParts), or null
 	 * with `lod={false}`. Shift+scroll on an unbinned line: smoothing when it is
@@ -317,8 +320,17 @@
 			rungs: [dots, smooth],
 			densityHost,
 			adjustResolution(wheel: number) {
-				if (smooth?.active || wheel > 0) return smooth?.adjustResolution(wheel) ?? false;
+				if (smooth?.active || wheel > 0) {
+					adjusted = smooth;
+					return smooth?.adjustResolution(wheel) ?? false;
+				}
+				adjusted = dots;
 				return dots?.adjustResolution(wheel) ?? false;
+			},
+			// The rung the last gesture went to: smoothing turned down to 0 is
+			// still what it changed.
+			readout() {
+				return adjusted?.readout() ?? null;
 			}
 		};
 	}

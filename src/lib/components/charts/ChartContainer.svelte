@@ -2,6 +2,7 @@
 	import { ScaleGeneration } from '$lib/scales/ScaleGeneration.svelte';
 	import { ChartVisibility } from './ChartVisibility.svelte';
 	import { ChartHover } from './ChartHover.svelte';
+	import { ChartReadout } from './ChartReadout.svelte';
 	import { setContext, getContext, onDestroy, untrack } from 'svelte';
 	import type { Snippet } from 'svelte';
 	import { ChartLayout } from '$lib/layout/ChartLayout.svelte';
@@ -361,6 +362,8 @@
 	);
 	// Whether the pointer is over any cell; the cells report into it.
 	const chartHover = new ChartHover();
+	// What a gesture just did, said for a moment in the margins (ReadoutCell).
+	const chartReadout = new ChartReadout();
 
 	// Queue for scale registrations that arrive before ChartScales is created.
 	// Marks mount synchronously during render, but ChartScales is created in an
@@ -582,6 +585,7 @@
 	let dismissedProblems = $state<string | null>(null);
 	onDestroy(() => chartConfig.entrance.destroy());
 	onDestroy(() => chartHover.destroy());
+	onDestroy(() => chartReadout.destroy());
 
 	// Register chart-level props for palette overrides
 	chartConfig.registerChart({
@@ -672,6 +676,9 @@
 			return scales?.yColumnName ?? null;
 		},
 
+		get readout() {
+			return chartReadout;
+		},
 		get currentXDataPoint() {
 			return scales?.currentXDataPoint;
 		},
@@ -947,6 +954,7 @@
 						{scaleGeneration}
 						{chartVisibility}
 						{chartHover}
+						{chartReadout}
 						{chartConfig}
 						{facetingProps}
 						{gpuCoordinator}
@@ -987,6 +995,7 @@
 			{scaleGeneration}
 			{chartVisibility}
 			{chartHover}
+			{chartReadout}
 			{chartConfig}
 			{facetingProps}
 			{gpuCoordinator}

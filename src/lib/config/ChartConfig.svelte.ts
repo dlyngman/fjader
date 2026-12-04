@@ -452,6 +452,20 @@ export class ChartConfig {
 		return this.#markLODSurfaces.get(markId);
 	}
 
+	/**
+	 * A mark with bins, for a Shift+scroll over no mark the chart knows: any
+	 * such mark, the step multiplier being the chart's. Through its bin rung
+	 * the gesture keeps the bounds it is held at, and says what it set. A mark
+	 * whose data just changed is out of the tooltip manager until its table is
+	 * rewritten, so this is most of a gesture's second half, after a pause.
+	 */
+	binnedMarkLOD(): MarkLODSurface | null {
+		for (const surface of this.#markLODSurfaces.values()) {
+			if (surface.getRungs().some((rung) => rung.name === 'bins')) return surface;
+		}
+		return null;
+	}
+
 	// ---- Mutation (palette / programmatic) ----
 
 	setMarkProp(id: string, key: string, value: unknown): void {

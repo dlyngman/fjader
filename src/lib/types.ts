@@ -735,6 +735,9 @@ export interface ChartContext {
 	readonly xTitle: string | null;
 	readonly yTitle: string | null;
 
+	/** A gesture's readout in the margins (ChartReadout); null outside a chart container. */
+	readonly readout?: import('$lib/components/charts/ChartReadout.svelte').ChartReadout | null;
+
 	// Data points
 	readonly currentXDataPoint: number | null | undefined;
 	readonly currentYDataPoint: number | null | undefined;
