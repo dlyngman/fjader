@@ -125,19 +125,6 @@ interface Lookup {
 	raw: boolean;
 }
 
-/**
- * TooltipManager - DB-first tooltip query service.
- *
- * Queries DuckDB temp tables (written by MarkLifecycle) to find the nearest
- * data point(s) to the cursor. Returns multiple co-located points when they
- * share the same (or nearly same) position — e.g., multi-series lines at the
- * same x, or overlapping dots in a dense scatter plot.
- *
- * Driven by GPUCoordinator's animation loop via tick() — no separate RAF.
- * Skips tooltip queries when scales are animating (pan/zoom).
- *
- * Created per-chart and made available via Svelte context.
- */
 /** What a tooltip's swatch is coloured by: a colour scale, as TooltipMarkRegistration holds one. */
 type TooltipColorScale = NonNullable<TooltipMarkRegistration['colorScaleState']>;
 
@@ -168,6 +155,19 @@ export function tooltipRowColor(row: {
 	return constantColor;
 }
 
+/**
+ * TooltipManager - DB-first tooltip query service.
+ *
+ * Queries DuckDB temp tables (written by MarkLifecycle) to find the nearest
+ * data point(s) to the cursor. Returns multiple co-located points when they
+ * share the same (or nearly same) position — e.g., multi-series lines at the
+ * same x, or overlapping dots in a dense scatter plot.
+ *
+ * Driven by GPUCoordinator's animation loop via tick() — no separate RAF.
+ * Skips tooltip queries when scales are animating (pan/zoom).
+ *
+ * Created per-chart and made available via Svelte context.
+ */
 export class TooltipManager {
 	#queryEngine: QueryEngine;
 	#scaleProvider: ScaleProvider;
