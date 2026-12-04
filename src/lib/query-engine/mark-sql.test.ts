@@ -130,7 +130,9 @@ describe('QueryEngine.markSQL', () => {
 		expect(engine.markSQL('m')).toBe(held);
 	});
 
-	it('is of the result held, not of a limit changed while the next query flies', async () => {
+	// The limit is the mark's, not a result's: it is not stamped, and is read
+	// as it is now.
+	it('applies the mark’s limit', async () => {
 		const h = mark();
 		h.updateParams({ limit: 5 });
 		await settle();
