@@ -447,11 +447,9 @@
 		{#each declarations?.parallel ?? [] as spec (spec.id)}
 			<GpuParallelAxes {spec} />
 		{/each}
-	{:else}
-		<div class="webgpu-loading">
-			<p>Initializing WebGPU context for chart {chartId}...</p>
-		</div>
 	{/if}
+	<!-- Nothing while the context is set up: the library draws no loading
+	     indicator (ChartContainer's `status` says the chart is loading). -->
 {/if}
 <!--
 	The chart's components, at once: not behind the context, so their queries,
@@ -509,8 +507,7 @@
 		height: 1px;
 	}
 
-	.webgpu-error,
-	.webgpu-loading {
+	.webgpu-error {
 		position: absolute;
 		top: 0;
 		left: 0;
@@ -545,11 +542,5 @@
 	.error-help {
 		font-style: italic;
 		margin-top: 8px;
-	}
-
-	.webgpu-loading {
-		background-color: rgba(240, 248, 255, 0.9);
-		border-color: #bbdefb;
-		color: #1976d2;
 	}
 </style>

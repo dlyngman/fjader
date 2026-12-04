@@ -554,13 +554,16 @@
 	});
 	chartConfig.describe({
 		// A faceted chart is loading until its categories are known: its cells,
-		// and their marks, mount only then. Not when it is refused, nor when its
-		// marks failed before the facet was known: neither will ever load. An
-		// unfaceted chart, and a faceted one with its grid: the entrance gate's.
+		// and their marks, mount only then. Not when it is refused, nor when no
+		// data mark of it can draw (the panel's own condition): neither will
+		// ever load. One broken mark beside a healthy one is still loading: the
+		// healthy one's categories are on their way, and saying "loaded" now
+		// would be taken back when they land. An unfaceted chart, and a faceted
+		// one with its grid: the entrance gate's.
 		loading: () => {
 			if (!fx) return null;
 			if (facetRefusal) return false;
-			if (!facetCategories) return !chartConfig.problems.some((p) => p.severity === 'fatal');
+			if (!facetCategories) return !problems?.panel;
 			return null;
 		},
 		problems: () => facetProblems
