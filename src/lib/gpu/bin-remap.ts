@@ -100,7 +100,8 @@ export interface RebinSource {
 	commitLayout(): void;
 	/**
 	 * Whether the current result's rows are aggregates: each a value computed
-	 * over rows of the data (a count a bin, a mean a date), so another result
+	 * over rows of the data (a count a bin, a mean a date, a window's sum over
+	 * the rows before each), so another result
 	 * is the same shape with other values, and a path of runs can travel to
 	 * it. False for the data's own rows, where another result (a filter) only
 	 * changes which of them there are and nothing moves. As stamped on the

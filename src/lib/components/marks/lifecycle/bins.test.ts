@@ -151,3 +151,22 @@ describe('the rebin source of a renderer', () => {
 		expect(plan.rebinSource.layout()).toBe(RUNS);
 	});
 });
+
+describe('whether a result is aggregates', () => {
+	const of = (resultParts: Record<string, unknown>) =>
+		bins(HISTOGRAM, {
+			handle: () => ({ params: {}, resultParts }) as never
+		}).rebinSource.aggregated();
+
+	it('a grouped aggregate is', () => {
+		expect(of({ hasAggregates: true, hasWindowAggregates: false })).toBe(true);
+	});
+
+	it('a window alone is: its values are computed over the rows before each', () => {
+		expect(of({ hasAggregates: false, hasWindowAggregates: true })).toBe(true);
+	});
+
+	it('the data’s own rows are not', () => {
+		expect(of({ hasAggregates: false, hasWindowAggregates: false })).toBe(false);
+	});
+});
