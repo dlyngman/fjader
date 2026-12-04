@@ -66,7 +66,7 @@ export interface DrawnRows {
 /** What the driver says of the rows a commit carries. */
 export interface CommitRows {
 	count: number;
-	/** A grid, or runs in one facet. */
+	/** A grid, or runs: in one facet, or in `facets` read from the rows' facet column. */
 	layout: RowLayout;
 	/**
 	 * The series the rows may have: a grid's `series` ids in row order; for
@@ -507,6 +507,9 @@ export class MarkColumns {
 		const colour = renderer.bufferFor(b.colour);
 		const facet = this.#options.faceted ? renderer.bufferFor(b.facet) : undefined;
 		if (!dim || !a || !series || !colour || (area && !bottom)) return null;
+		// Faceted runs are told apart by their facet column: without it, no side
+		// (the kernel would be bound without it), and the rows land.
+		if (this.#options.faceted && rows.layout.kind === 'runs' && !facet) return null;
 		return {
 			count: rows.count,
 			layout: rows.layout,
