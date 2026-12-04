@@ -138,6 +138,36 @@ interface Lookup {
  *
  * Created per-chart and made available via Svelte context.
  */
+/** What a tooltip's swatch is coloured by: a colour scale, as TooltipMarkRegistration holds one. */
+type TooltipColorScale = NonNullable<TooltipMarkRegistration['colorScaleState']>;
+
+/**
+ * The colour of a hovered row's swatch, as its mark draws it.
+ *
+ * By the row's id where its colour column carries one (a scale with
+ * identity, a query that is not raw): the only way to an Other bucket's
+ * colour, whose label is no value. A NULL row's id is -1 (the join to its
+ * dim matches no NULL), which the shader draws in the null colour, and so
+ * does this. A raw query's colour column holds the data's own value, which
+ * is no id: by value then, as for a scale without identity, a NULL (or a
+ * continuous scale's NaN) included. With no colour value, the mark's
+ * constant colour.
+ */
+export function tooltipRowColor(row: {
+	scale: TooltipColorScale | null;
+	colorId: unknown;
+	colorValue: unknown;
+	raw: boolean;
+	constantColor: string | null;
+}): string | null {
+	const { scale, colorId, colorValue, raw, constantColor } = row;
+	if (scale?.identity && scale.getColorById && !raw && typeof colorId === 'number') {
+		return colorId < 0 ? scale.getColor(null) : scale.getColorById(colorId);
+	}
+	if (colorValue !== undefined && scale) return scale.getColor(colorValue) ?? null;
+	return constantColor;
+}
+
 export class TooltipManager {
 	#queryEngine: QueryEngine;
 	#scaleProvider: ScaleProvider;
@@ -401,21 +431,13 @@ export class TooltipManager {
 					const screenX = this.#resolveScreenPos('x', row, config, xScale, cols);
 					const screenY = this.#resolveScreenPos('y', row, config, yScale, cols);
 
-					const colorValue = colorFieldName ? resolved[colorFieldName] : undefined;
-					// By the row's id where the colour column carries one: the only
-					// way to an Other bucket's colour. A NULL row's id is -1 (the
-					// join to its dim matches no NULL), which the shader draws in
-					// the null colour, and so does this.
-					const colorId = colorCol ? row[colorCol] : undefined;
-					const colorScale = config.colorScaleState;
-					const color =
-						colorScale?.identity && colorScale.getColorById && typeof colorId === 'number'
-							? colorId < 0
-								? colorScale.getColor(null)
-								: colorScale.getColorById(colorId)
-							: colorValue != null
-								? (colorScale?.getColor(colorValue) ?? null)
-								: (config.constantColor ?? null);
+					const color = tooltipRowColor({
+						scale: config.colorScaleState ?? null,
+						colorId: colorCol ? row[colorCol] : undefined,
+						colorValue: colorFieldName ? resolved[colorFieldName] : undefined,
+						raw: !!raw,
+						constantColor: config.constantColor ?? null
+					});
 
 					matched.push({ screenX, screenY, color });
 				}

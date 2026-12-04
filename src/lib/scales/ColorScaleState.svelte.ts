@@ -1246,6 +1246,11 @@ export class ColorScaleState {
 		// palette colour.
 		void this.#ranksRevision;
 		if (this.#hasRanks()) return this.#rankedColor(value);
+		// No value to colour: the null colour, as the shader draws a NaN. d3
+		// would read null as 0 and hand it the ramp's colour there.
+		if (value === null || (typeof value === 'number' && Number.isNaN(value))) {
+			return this.#nullCss();
+		}
 		if (!this.#d3Scale) return '#000000';
 		if (this.#transformType === 'log' && typeof value === 'number' && value <= 0) {
 			return this.#nullCss();

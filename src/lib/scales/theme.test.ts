@@ -378,3 +378,19 @@ describe('the null and Other colours', () => {
 		expect(new ScaleRegistry().themeColors.nullColor).toBe('#808080');
 	});
 });
+
+describe('no value on a continuous colour scale', () => {
+	it('draws the null colour for null and NaN, as the shader does, not the ramp at 0', () => {
+		const reg = new ScaleRegistry({ nullColor: '#ff0000' });
+		reg.setGPUCoordinator(recordingCoordinator() as never);
+		const scale = reg.getOrCreateScale(
+			'n',
+			'color',
+			{ type: 'sequential', domain: [0, 10] },
+			'chart-1'
+		) as ColorScaleState;
+		expect(scale.getColor(null)).toBe('#ff0000');
+		expect(scale.getColor(NaN)).toBe('#ff0000');
+		expect(scale.getColor(0)).not.toBe('#ff0000');
+	});
+});

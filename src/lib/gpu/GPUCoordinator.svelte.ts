@@ -2902,7 +2902,10 @@ export class GPUCoordinator {
 	 * resolves to another colour (a theme switch). One write a chart.
 	 */
 	refreshFrameUniforms(): void {
-		for (const chartId of this.#registeredCharts.keys()) this.updateChartFrameUniforms(chartId);
+		for (const chartId of this.#registeredCharts.keys()) {
+			this.updateChartFrameUniforms(chartId);
+			this.invalidateChart(chartId);
+		}
 	}
 
 	#processPendingFrameUpdates(chartId: string): void {
