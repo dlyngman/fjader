@@ -165,25 +165,35 @@ describe('a path’s bin cap over a window (windowPaddedBins)', () => {
 		width: number,
 		t0: number | null
 	) {
+		// A quarter of a million windows a call. An `expect` for each was nearly
+		// all of the test's three seconds, and under a full run it passed the
+		// five-second timeout: the matcher is called only for a window that
+		// fails (which then says which), and the sweep is counted, so a loop
+		// that stopped short would not pass for having checked nothing.
+		let windows = 0;
 		for (const cap of caps) {
 			for (const level of levels) {
 				for (const w of levelWidths(width, level)) {
 					// The bins are planned at one view of the level (the rebin's)...
 					const at: [number, number] = [lo + (width - w) / 2, lo + (width + w) / 2];
 					const bins = node.padding(fieldInfo, scaleType, at, 1, t0, cap, 8, windowPaddedBins);
-					expect(bins).not.toBeNull();
+					if (bins === null) expect(bins, `cap ${cap}, level ${level}`).not.toBeNull();
 					// ...and padded over a window placed at any view of the level.
 					for (const other of levelWidths(width, level)) {
 						for (const f of across) {
 							const start = lo + f * (width - other);
 							const view = viewInBinUnits([start, start + other], t0);
 							const count = windowBinCount(bins!, binWindowFor(view, bins!));
-							expect(count, `cap ${cap}, level ${level}`).toBeLessThanOrEqual(cap);
+							if (count > cap) expect(count, `cap ${cap}, level ${level}`).toBeLessThanOrEqual(cap);
+							windows++;
 						}
 					}
 				}
 			}
 		}
+		expect(windows).toBe(
+			caps.length * levels.length * within.length * within.length * across.length
+		);
 	}
 
 	it('numeric bins: a window at the cap never passes the row limit', () => {
