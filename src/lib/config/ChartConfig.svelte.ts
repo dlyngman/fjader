@@ -105,6 +105,31 @@ interface UndoEntry {
 	chartSnapshot?: ChartPropsSnapshot;
 }
 
+// ---- Problems ----
+
+/**
+ * `fatal`: the mark draws nothing. `warning`: it draws, but something its
+ * author asked for was left out.
+ */
+export type ProblemSeverity = 'fatal' | 'warning';
+
+/** Something wrong with a chart that its reader should know of. */
+export interface ChartProblem {
+	/** The mark, or null for a problem of the chart itself (its facet). */
+	readonly markId: string | null;
+	/**
+	 * What kind. One a mark at a time: a report replaces its predecessor of
+	 * the same kind. A kind of one channel names it (`identity:x`), so two
+	 * broken channels of one mark stand side by side.
+	 */
+	readonly kind: string;
+	readonly severity: ProblemSeverity;
+	/** For the chart's reader: what, and where it can be said, what to do about it. */
+	readonly message: string;
+}
+
+const NO_PROBLEMS: readonly ChartProblem[] = Object.freeze([]);
+
 // ---- ChartConfig ----
 
 export class ChartConfig {
@@ -113,6 +138,65 @@ export class ChartConfig {
 	 * container, shared by its facet cells, as this config is.
 	 */
 	readonly entrance = new EntranceGate();
+
+	/**
+	 * What is wrong with the chart now, in the order first reported: the SAME
+	 * empty array while nothing is. A new array on every change, so a reader
+	 * of the list is told; nothing is written, and nothing allocated, for a
+	 * chart with no problem.
+	 */
+	#problems = $state.raw<readonly ChartProblem[]>(NO_PROBLEMS);
+
+	get problems(): readonly ChartProblem[] {
+		return this.#problems;
+	}
+
+	/**
+	 * Say that something is wrong. The same problem again (mark, kind,
+	 * severity and message) changes nothing; another of the same mark and
+	 * kind takes its predecessor's place in the list.
+	 *
+	 * A fatal problem of a mark releases its hold on the chart's entrance: it
+	 * has nothing to enter with, and must not keep the marks beside it behind
+	 * a closed gate.
+	 */
+	report(problem: ChartProblem): void {
+		if (problem.severity === 'fatal' && problem.markId !== null) {
+			this.entrance.release(problem.markId);
+		}
+		const problems = this.#problems;
+		const at = problems.findIndex((p) => p.markId === problem.markId && p.kind === problem.kind);
+		if (at < 0) {
+			this.#problems = [...problems, problem];
+			return;
+		}
+		const was = problems[at];
+		if (was.severity === problem.severity && was.message === problem.message) return;
+		const next = problems.slice();
+		next[at] = problem;
+		this.#problems = next;
+	}
+
+	/**
+	 * Of a mark's problems, keep only those of `kinds`: the rest were said by
+	 * a lifecycle the mark no longer has, and its current one has not said
+	 * them. Nothing changes when there is none.
+	 */
+	resolveExcept(markId: string, kinds: { has(kind: string): boolean }): void {
+		const problems = this.#problems;
+		if (!problems.some((p) => p.markId === markId && !kinds.has(p.kind))) return;
+		const rest = problems.filter((p) => p.markId !== markId || kinds.has(p.kind));
+		this.#problems = rest.length === 0 ? NO_PROBLEMS : rest;
+	}
+
+	/** What was wrong is not any more. Nothing changes when it was not reported. */
+	resolve(markId: string | null, kind: string): void {
+		const problems = this.#problems;
+		const at = problems.findIndex((p) => p.markId === markId && p.kind === kind);
+		if (at < 0) return;
+		this.#problems =
+			problems.length === 1 ? NO_PROBLEMS : problems.filter((_, index) => index !== at);
+	}
 
 	/** Overridable channels per mark, for reset support. */
 	#channels = new Map<string, Map<string, Overridable<unknown>>>();
@@ -206,6 +290,11 @@ export class ChartConfig {
 	unregisterMark(id: string): void {
 		// A mark that leaves before its first data must not hold the chart.
 		this.entrance.release(id);
+		// Nor does what was wrong with it outlive it.
+		if (this.#problems.some((p) => p.markId === id)) {
+			const rest = this.#problems.filter((p) => p.markId !== id);
+			this.#problems = rest.length === 0 ? NO_PROBLEMS : rest;
+		}
 		this.#orders.delete(id);
 		this.#entries.delete(id);
 		this.#channels.delete(id);

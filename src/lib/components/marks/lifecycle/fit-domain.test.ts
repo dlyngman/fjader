@@ -74,6 +74,8 @@ function fit(over: Partial<FitDomainHost> = {}) {
 		buildQuery: () => null,
 		place: () => true,
 		zeroBaseline: undefined,
+		failed: vi.fn(),
+		fitted: vi.fn(),
 		...over
 	};
 	return { controller: new FitDomain(host), host, x, y };
@@ -195,14 +197,56 @@ describe('a fit by query', () => {
 		expect(y.setFit).not.toHaveBeenCalled();
 	});
 
-	it('is swallowed when it fails: a table recreated, a mark torn down', async () => {
-		const { controller, y } = fit({
-			fromResult: () => undefined,
-			buildQuery: () => ({ toString: () => 'SELECT 1' }) as never,
-			queryEngine: { query: vi.fn(async () => Promise.reject(new Error('gone'))) } as never
-		});
+	const failing = () => ({
+		fromResult: () => undefined,
+		buildQuery: () => ({ toString: () => 'SELECT 1' }) as never,
+		queryEngine: { query: vi.fn(async () => Promise.reject(new Error('gone'))) } as never
+	});
+
+	it('says so when it fails, and moves nothing', async () => {
+		const { controller, host, y } = fit(failing());
 		await expect(controller.request('y', [0, 100])).resolves.toBeUndefined();
 		expect(y.setFit).not.toHaveBeenCalled();
+		expect(host.failed).toHaveBeenCalledTimes(1);
+		expect(vi.mocked(host.failed).mock.calls[0][0]).toContain('gone');
+	});
+
+	it('says nothing when it fails after a later fit took its place, or its owner went', async () => {
+		for (const then of ['supersede', 'destroy'] as const) {
+			let reject!: (error: Error) => void;
+			const query = vi.fn(() => new Promise((_, no) => (reject = no)));
+			const { controller, host } = fit({ ...failing(), queryEngine: { query } as never });
+			const pending = controller.request('y', [0, 100]);
+			if (then === 'supersede') controller.supersede([0, 50]);
+			else controller.destroy();
+			reject(new Error('gone'));
+			await pending;
+			expect(host.failed).not.toHaveBeenCalled();
+		}
+	});
+
+	it('says nothing of a query that was aborted', async () => {
+		const abort = Object.assign(new Error('aborted'), { name: 'AbortError' });
+		const { controller, host } = fit({
+			...failing(),
+			queryEngine: { query: vi.fn(async () => Promise.reject(abort)) } as never
+		});
+		await controller.request('y', [0, 100]);
+		expect(host.failed).not.toHaveBeenCalled();
+	});
+
+	it('says a fit was answered, by the result or by a query: what failed before is over', async () => {
+		const held = fit();
+		await held.controller.request('y', [0, 100]);
+		expect(held.host.fitted).toHaveBeenCalledTimes(1);
+
+		const asked = fit({
+			fromResult: () => undefined,
+			buildQuery: () => ({ toString: () => 'SELECT 1' }) as never,
+			queryEngine: { query: vi.fn(async () => row) } as never
+		});
+		await asked.controller.request('y', [0, 100]);
+		expect(asked.host.fitted).toHaveBeenCalledTimes(1);
 	});
 });
 

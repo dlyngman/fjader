@@ -54,6 +54,8 @@ function setup(over: Partial<IdentitySetup> = {}) {
 		identity: () => identity as never,
 		setIdentity: setIdentity as never,
 		others: new OtherClaims('bar-1', queryEngine as never),
+		report: vi.fn(),
+		resolve: vi.fn(),
 		...over
 	} as IdentitySetup;
 	return { input, queryEngine, x, identityFields, setIdentity, identity: () => identity };
@@ -105,13 +107,71 @@ describe('ensureIdentityColumns', () => {
 		expect(s.identity()).toMatchObject({ x: { dropNullId: 7 } });
 	});
 
-	it('gives a binned band axis no identity, and says so', async () => {
-		const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+	it('gives a binned band axis no identity, and says the mark draws nothing there', async () => {
 		const s = setup({ select: { x: bin('mass'), y: count() } });
 		await ensureIdentityColumns(s.input);
 		expect(s.queryEngine.ensureColumns).not.toHaveBeenCalled();
-		expect(error).toHaveBeenCalledTimes(1);
-		error.mockRestore();
+		expect(s.input.report).toHaveBeenCalledWith(
+			'identity:x',
+			'fatal',
+			expect.stringContaining('draws nothing on x')
+		);
+	});
+
+	it('says a refused colour and a refused series are drawn without, each under its own kind', async () => {
+		const s = setup({
+			select: { x: 'species', y: count(), fill: count(), z: count() },
+			roles: channelRoles({ _orderConfig: { seriesChannel: 'z' } }),
+			colorScale: () => ({ isOrdinal: true, setIdentity: vi.fn() }) as never
+		});
+		await ensureIdentityColumns(s.input);
+		const said = vi.mocked(s.input.report).mock.calls.map(([kind, severity]) => [kind, severity]);
+		expect(said).toEqual([
+			['channel:color', 'warning'],
+			['channel:series', 'warning']
+		]);
+	});
+
+	it('says a facet without identity draws nothing', async () => {
+		const s = setup({ fx: () => bin('mass') as never });
+		await ensureIdentityColumns(s.input);
+		expect(s.input.report).toHaveBeenCalledWith('identity:fx', 'fatal', expect.any(String));
+	});
+
+	it('resolves every channel it does not refuse: a run before may have said it', async () => {
+		const s = setup();
+		await ensureIdentityColumns(s.input);
+		expect(s.input.report).not.toHaveBeenCalled();
+		const resolved = vi.mocked(s.input.resolve).mock.calls.map(([kind]) => kind);
+		expect(resolved).toEqual(
+			expect.arrayContaining([
+				'identity:x',
+				'identity:y',
+				'identity:fx',
+				'channel:color',
+				'channel:series',
+				'empty-axis:x'
+			])
+		);
+	});
+
+	it('does not resolve the channel it has just refused', async () => {
+		const s = setup({ select: { x: bin('mass'), y: count() } });
+		await ensureIdentityColumns(s.input);
+		const resolved = vi.mocked(s.input.resolve).mock.calls.map(([kind]) => kind);
+		expect(resolved).not.toContain('identity:x');
+		expect(resolved).toContain('identity:y');
+	});
+
+	it('warns of an axis whose field has no value at all', async () => {
+		const s = setup();
+		s.queryEngine.identityFor.mockImplementation((key: string) => ({ key, values: [], nullId: 7 }));
+		await ensureIdentityColumns(s.input);
+		expect(s.input.report).toHaveBeenCalledWith(
+			'empty-axis:x',
+			'warning',
+			expect.stringContaining('no non-NULL values')
+		);
 	});
 
 	it('hands nothing over when the mark was torn down while the dims were built', async () => {

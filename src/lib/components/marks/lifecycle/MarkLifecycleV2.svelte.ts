@@ -67,6 +67,7 @@ import type { BandScaleState } from '$lib/scales/BandScaleState.svelte';
 import type { TimeScaleState } from '$lib/scales/TimeScaleState.svelte';
 import type { ColorScaleState } from '$lib/scales/ColorScaleState.svelte';
 import type { SizeScaleState } from '$lib/scales/SizeScaleState.svelte';
+import type { ProblemSeverity } from '$lib/config';
 import type { QueryEngine } from '$lib/query-engine/QueryEngine';
 import { MarkHandle } from '$lib/query-engine/MarkHandle.svelte';
 import type { FilterGroup } from '$lib/query-engine/FilterGroup.svelte';
@@ -747,8 +748,13 @@ export class MarkLifecycleV2 {
 	 */
 	get #rankingSort(): NormalizedSortConfig {
 		const given = this.#reactiveConfig.sort ?? null;
-		if (!given) return null;
-		if (this.#reactiveConfig.domain?.[given.axis]?.length) return null;
+		if (!given || this.#reactiveConfig.domain?.[given.axis]?.length) {
+			if (this.#unresolvedSortWarned !== null) {
+				this.#unresolvedSortWarned = null;
+				queueMicrotask(() => this.#resolve('sort'));
+			}
+			return null;
+		}
 		// A column name becomes the channel that reads it: the rank transform
 		// reads the query's channel aliases.
 		const fieldMap = this.channelFieldMap;
@@ -760,15 +766,20 @@ export class MarkLifecycleV2 {
 				problem === 'categorical'
 					? 'is read only by a categorical channel, which has no values to sort by'
 					: 'is neither a channel nor a column of this mark';
-			console.warn(
-				`sort: "${given.channel}" ${why} (channels: ${Object.keys(fieldMap).join(', ')}), ` +
-					`so the ${given.axis} axis is not sorted.`
-			);
+			const message =
+				`its ${given.axis} axis is not sorted: sort "${given.channel}" ${why} ` +
+				`(channels: ${Object.keys(fieldMap).join(', ')}).`;
+			// Later, not now: this getter is read inside deriveds, which may not
+			// write state.
+			queueMicrotask(() => this.#report('sort', 'warning', message));
+		} else if (!problem && this.#unresolvedSortWarned !== null) {
+			this.#unresolvedSortWarned = null;
+			queueMicrotask(() => this.#resolve('sort'));
 		}
 		return sort;
 	}
 
-	/** The unresolved sort name last warned about, so a getter read often warns once. */
+	/** The unresolved sort name last reported, so a getter read often reports once. */
 	#unresolvedSortWarned: string | null = null;
 
 	// --- Tooltip ---
@@ -780,9 +791,6 @@ export class MarkLifecycleV2 {
 	readonly #fit: FitDomain;
 	/** A driving view in the bins' units, reused (#fitFromResult). */
 	#fitViewScratch: [number, number] = [0, 0];
-
-	/** The last query error reported (#handle.error): each message once. */
-	#reportedError: string | null = null;
 
 	// --- Cleanup ---
 	#destroyed = false;
@@ -969,7 +977,9 @@ export class MarkLifecycleV2 {
 			buildQuery: (fittedAxis, drivingDomain) =>
 				this.#buildFitDomainQuery(fittedAxis, drivingDomain),
 			place: this.#placeExtent,
-			zeroBaseline: config.zeroBaseline
+			zeroBaseline: config.zeroBaseline,
+			failed: (message) => this.#report('fit', 'warning', message),
+			fitted: () => this.#resolve('fit')
 		});
 
 		this.#tooltipTable = new TooltipTable({
@@ -988,6 +998,9 @@ export class MarkLifecycleV2 {
 			queriesInFlight: () => this.#handle?.queriesInFlight ?? 0,
 			copy: (table) => this.#tooltipCopy(table),
 			tipExtras: () => this.#getTipExtras(),
+			// In the console only: see #log.
+			log: (kind, message) => this.#log(kind, 'warning', message),
+			logged: (kind) => void this.#said.delete(kind),
 			extrasStatement: (table, tipExtras) => this.#tipExtrasStatement(table, tipExtras),
 			written: () => {
 				// The row under a still pointer was read from the old table: read it
@@ -1160,6 +1173,7 @@ export class MarkLifecycleV2 {
 		this.#tableRows = null;
 		this.#columns.clearFailure();
 		this.setupComplete = false;
+		this.#setupEpoch++;
 	}
 
 	// ===========================================================================
@@ -1235,6 +1249,8 @@ export class MarkLifecycleV2 {
 		// Phase 1: Setup (one-shot async)
 		// Fetches all domains in parallel, registers them, marks scales ready.
 		$effect(() => {
+			// A data reload reruns a setup that failed (see the field).
+			void this.#setupEpoch;
 			if (this.setupComplete) return;
 
 			// Wait for scale states to be available
@@ -1427,6 +1443,14 @@ export class MarkLifecycleV2 {
 
 			untrack(() => {
 				this.#handleDataDomains(dv);
+				// What the mark draws has arrived: a query that failed before
+				// (this lifecycle's, or its predecessor's under the same mark id)
+				// has not this time; nor a path's layout, unless this one is
+				// refused too. Nothing is written when neither was reported.
+				this.#resolve('query');
+				if (this.#config._rowLayouts && this.rowLayout.kind !== 'refused') {
+					this.#resolve('layout');
+				}
 				this.otherRows.register();
 				// After the domains: the last release opens the gate, and the
 				// scales snap to every mark's extent only until then.
@@ -1436,20 +1460,15 @@ export class MarkLifecycleV2 {
 
 		// A failed query has nothing to enter with; it must not hold the chart.
 		// And it is said: the mark draws nothing, and DuckDB's message names why
-		// (a column its table does not have, say). It used to be kept on the
-		// handle only, and the chart was just empty. Once per message, not per
-		// retry: a brush re-queries on every frame.
+		// (a column its table does not have, say). Once per message, not per
+		// retry: a brush re-queries on every frame. The next result resolves
+		// it (the data effect above), so the same failure after a recovery is
+		// said again.
 		$effect(() => {
 			const error = this.#handle?.error;
 			if (!error) return;
 			untrack(() => {
-				this.#releaseEntrance();
-				if (error.message === this.#reportedError) return;
-				this.#reportedError = error.message;
-				console.error(
-					`fjader: ${this.#markId} on table "${String(this.#config.table)}" draws nothing: ` +
-						`its query failed. ${error.message}`
-				);
+				this.#report('query', 'fatal', `draws nothing: its query failed. ${error.message}`);
 			});
 		});
 
@@ -1459,14 +1478,15 @@ export class MarkLifecycleV2 {
 		$effect(() => {
 			if (!this.#config._rowLayouts) return;
 			const layout = this.rowLayout;
-			const why = layout.kind === 'refused' ? layout.why : null;
-			if (why !== null && why !== this.#refusedLayout) {
-				console.error(
-					`fjader: ${this.#markId} draws nothing: ${why}. Its rows cannot be joined into ` +
-						'lines or areas as they are.'
+			if (layout.kind !== 'refused') return;
+			const why = layout.why;
+			untrack(() => {
+				this.#report(
+					'layout',
+					'fatal',
+					`draws nothing: ${why}. Its rows cannot be joined into lines or areas as they are.`
 				);
-			}
-			this.#refusedLayout = why;
+			});
 		});
 
 		// The tooltip table's: its lifetime, and its rewrite when data updates
@@ -1539,24 +1559,26 @@ export class MarkLifecycleV2 {
 
 	/** The querying part of #runSetup; `superseded` says a later run has started. */
 	async #runSetupQueries(superseded: () => boolean): Promise<void> {
-		// Passive scales: skip domain fetching but still need schema for CAST decisions
-		if (this.#config.passiveScales) {
-			const columns = await this.#queryEngine.describe(this.#config.table);
-			if (superseded()) return;
-			this.#schema = buildSchemaMap(columns);
-			setScalesReady(
-				this.#scaleMap,
-				this.#channelsNeedingDataDomain,
-				this.actualXScaleType,
-				this.actualYScaleType,
-				false,
-				false
-			);
-			this.setupComplete = true;
-			return;
-		}
-
 		try {
+			// Passive scales: skip domain fetching but still need schema for CAST decisions
+			if (this.#config.passiveScales) {
+				const columns = await this.#queryEngine.describe(this.#config.table);
+				if (superseded()) return;
+				this.#schema = buildSchemaMap(columns);
+				setScalesReady(
+					this.#scaleMap,
+					this.#channelsNeedingDataDomain,
+					this.actualXScaleType,
+					this.actualYScaleType,
+					false,
+					false
+				);
+				this.#resolve('setup');
+				this.#ownProblems(true);
+				this.setupComplete = true;
+				return;
+			}
+
 			const seriesKey = this.#roles.series;
 			if (this.#transformCompiler.hasCategoryReducingTransforms() || this.#rankingSort) {
 				this.#bandDomainFromData = true;
@@ -1601,7 +1623,9 @@ export class MarkLifecycleV2 {
 					this.#colorScaleState,
 					this.#markId,
 					this.#placeExtent,
-					superseded
+					superseded,
+					(kind, severity, message) => this.#report(kind, severity, message),
+					(kind) => this.#resolve(kind)
 				),
 				this.#fetchFieldStats(),
 				ensureIdentityColumns({
@@ -1623,7 +1647,9 @@ export class MarkLifecycleV2 {
 					identityFields: this.#identityFields,
 					identity: () => this.#identity,
 					setIdentity: (identity) => this.#setIdentity(identity),
-					others: this.#others
+					others: this.#others,
+					report: (kind, severity, message) => this.#report(kind, severity, message),
+					resolve: (kind) => this.#resolve(kind)
 				})
 			]);
 			// The rowid check, for a mark that may draw resident rows: one
@@ -1667,12 +1693,93 @@ export class MarkLifecycleV2 {
 
 			// Setting #fieldStats and #schema via $state triggers #resolvedQueryParts
 			// recomputation, which then triggers the registration effect.
+			this.#resolve('setup');
+			this.#ownProblems(true);
 			this.setupComplete = true;
 		} catch (error) {
 			if ((error as Error)?.name === 'AbortError') return;
-			console.error(`[MarkLifecycleV2] Setup failed for ${this.#markId}:`, error);
-			this.#releaseEntrance();
+			// A later run has started, or the mark has gone: this failure is of
+			// neither.
+			if (superseded()) return;
+			// Said, and its hold on the chart's entrance released. Setup runs
+			// again when the data is loaded again (#setupEpoch): a missing table
+			// is the usual reason, and loading it the usual fix.
+			this.#report(
+				'setup',
+				'fatal',
+				`draws nothing: its setup failed. ${(error as Error)?.message ?? String(error)}`
+			);
+			this.#ownProblems(false);
 		}
+	}
+
+	/**
+	 * Moved by an identity reset (a data reload), and read by the setup
+	 * effect: a setup that failed leaves `setupComplete` false, which the reset
+	 * then writes again without changing it, so nothing else would rerun it.
+	 */
+	#setupEpoch = $state(0);
+
+	// ===========================================================================
+	// PROBLEMS
+	// ===========================================================================
+
+	/** What was last said of each kind, so a thing is logged once and again after it resolved. */
+	#said = new Map<string, string>();
+
+	/**
+	 * Say that something is wrong with this mark: on its chart
+	 * (ChartConfig.report), and once per message in the console. A fatal
+	 * problem releases the mark's hold on the chart's entrance: it has nothing
+	 * to enter with.
+	 *
+	 * Not from inside a derived: this writes state.
+	 */
+	#report(kind: string, severity: ProblemSeverity, message: string): void {
+		if (this.#destroyed) return;
+		if (severity === 'fatal') this.#releaseEntrance();
+		this.#log(kind, severity, message);
+		this.#chartContext.config?.report?.({ markId: this.#markId, kind, severity, message });
+	}
+
+	/** What was wrong is not any more: the same thing again is a new report. */
+	#resolve(kind: string): void {
+		if (this.#destroyed) return;
+		this.#said.delete(kind);
+		// Whoever reported it: a lifecycle rebuilt under the same mark id takes
+		// over what its predecessor said.
+		this.#chartContext.config?.resolve?.(this.#markId, kind);
+	}
+
+	/**
+	 * Setup has run, to its end (`setUp`) or to a failure: what is wrong with
+	 * the mark now is what THIS lifecycle has said. What a predecessor under
+	 * the same id said, and this one has not, is not wrong any more. Until
+	 * here its problems stood, so a rebuild does not take a message away and
+	 * put it back.
+	 */
+	#ownProblems(setUp: boolean): void {
+		this.#chartContext.config?.resolveExcept?.(this.#markId, {
+			// A set-up mark's query and layout are judged by its first result,
+			// which has not come yet: they stand until it does.
+			has: (kind) => this.#said.has(kind) || (setUp && (kind === 'query' || kind === 'layout'))
+		});
+	}
+
+	/**
+	 * One console line for a problem, in one form, once per message of a
+	 * kind. Alone for what is said in the console only: a tooltip table is
+	 * written lazily, on a hover, and a failure there must not move a chart
+	 * that draws.
+	 */
+	#log(kind: string, severity: ProblemSeverity, message: string): void {
+		if (this.#said.get(kind) === message) return;
+		this.#said.set(kind, message);
+		const line =
+			`fjader: ${this.#config.markType} ${this.#markId} on "${String(this.#config.table)}" ` +
+			message;
+		if (severity === 'fatal') console.error(line);
+		else console.warn(line);
 	}
 
 	/** The chart's entrance gate, or null outside a chart (tests). */
@@ -2067,13 +2174,21 @@ export class MarkLifecycleV2 {
 				: this.#reactiveConfig.domain
 					? 'an explicit domain'
 					: null;
-		if (!reason) return true;
+		if (!reason) {
+			if (this.#warnedFollow) {
+				this.#warnedFollow = false;
+				this.#resolve('follow');
+			}
+			return true;
+		}
 		if (!this.#warnedFollow) {
 			this.#warnedFollow = true;
-			console.error(
-				`[${this.#markId}] Unsupported: contributeDomain={false} with ${reason}. A mark that ` +
-					`follows its band axis cannot choose its own categories or their order. It will ` +
-					`contribute to the domain as usual.`
+			this.#report(
+				'follow',
+				'warning',
+				`contributes to its band axis as usual: contributeDomain={false} is not supported ` +
+					`with ${reason}. A mark that follows its band axis cannot choose its own ` +
+					`categories or their order.`
 			);
 		}
 		return false;
@@ -2883,8 +2998,6 @@ export class MarkLifecycleV2 {
 		const readable = this.#config._rowLayouts;
 		return readable ? layoutFor(declared, readable, this.#config.markType) : declared;
 	});
-	/** The reason `rowLayout` last refused, so each is reported once. Plain: not state. */
-	#refusedLayout: string | null = null;
 
 	#buildFitDomainQuery(
 		fittedAxis: 'x' | 'y',
