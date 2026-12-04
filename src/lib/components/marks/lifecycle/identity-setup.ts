@@ -13,9 +13,19 @@
 import type { ColorScaleState } from '$lib/scales/ColorScaleState.svelte';
 import type { BandScaleState } from '$lib/scales/BandScaleState.svelte';
 import { identityKeyFor } from '$lib/query-engine/identity-key';
+import type { ProblemSeverity } from '$lib/config';
 import type { QueryEngine } from '$lib/query-engine/QueryEngine';
 import type { ChannelIdentity, ChartContext, NullsResponse, ScaleStateInstance } from '$lib/types';
 import { isCategoricalType, type ChannelRoles } from './channel-roles';
+
+/** The kinds reported before the dims are asked for, one a channel. */
+const CHANNEL_KINDS = [
+	'identity:x',
+	'identity:y',
+	'identity:fx',
+	'channel:color',
+	'channel:series'
+] as const;
 
 /**
  * The band scales whose Other bucket a mark holds a claim on: one Other per
@@ -72,6 +82,15 @@ export interface IdentitySetup {
 	readonly identity: () => Record<string, ChannelIdentity> | null;
 	readonly setIdentity: (identity: Record<string, ChannelIdentity>) => void;
 	readonly others: OtherClaims;
+	/**
+	 * Say what is wrong with the mark, for its chart and the console, and
+	 * that it is not any more. The kinds reported here name their channel:
+	 * `identity:x`, `identity:y`, `identity:fx` (the mark draws nothing
+	 * there), `channel:color`, `channel:series` (it draws without),
+	 * `empty-axis:x`, `empty-axis:y`.
+	 */
+	readonly report: (kind: string, severity: ProblemSeverity, message: string) => void;
+	readonly resolve: (kind: string) => void;
 }
 
 /**
@@ -101,6 +120,8 @@ export interface IdentitySetup {
  * why the await below is unguarded.
  */
 export async function ensureIdentityColumns(setup: IdentitySetup): Promise<void> {
+	/** The channel kinds this run refuses: the rest are resolved. */
+	const refused = new Set<string>();
 	const axes: { axis: 'x' | 'y'; key: string; sql: string }[] = [];
 	for (const axis of ['x', 'y'] as const) {
 		if (!isCategoricalType(setup.scaleTypeOf(axis))) continue;
@@ -113,11 +134,14 @@ export async function ensureIdentityColumns(setup: IdentitySetup): Promise<void>
 		// A categorical axis this cannot dim. There is no CASE fallback any
 		// more, so it draws nothing — say why rather than
 		// leaving an empty chart to be diagnosed.
-		console.error(
-			`[${setup.markId}] The ${axis} axis is categorical but cannot be given a stable ` +
-				`identity: bin() produces values that move with the viewport, and an aggregate ` +
+		refused.add(`identity:${axis}`);
+		setup.report(
+			`identity:${axis}`,
+			'fatal',
+			`draws nothing on ${axis}: the axis is categorical but cannot be given a stable ` +
+				`identity. bin() produces values that move with the viewport, and an aggregate ` +
 				`or window expression is not a row-level value to group by. Use a rect mark for ` +
-				`binned axes. This mark will render nothing on ${axis}.`
+				`binned axes.`
 		);
 	}
 	// The two non-axis categorical channels. Neither has a scale type on x or
@@ -142,28 +166,37 @@ export async function ensureIdentityColumns(setup: IdentitySetup): Promise<void>
 	// the same derivation as everything else.
 	const facetKey = setup.fx() ? identityKeyFor(setup.fx()) : null;
 	if (setup.colorScale()?.isOrdinal && setup.select[colorChannel] && !colorKey) {
-		console.error(
-			`[${setup.markId}] The colour channel is categorical but cannot be given a stable ` +
-				`identity. Colouring by an aggregate, a window expression or bin() has no ` +
-				`categories to colour BY — use a continuous scheme for a computed value. This ` +
-				`mark will render without colour.`
+		refused.add('channel:color');
+		setup.report(
+			'channel:color',
+			'warning',
+			`draws without colour: the colour channel is categorical but cannot be given a ` +
+				`stable identity. Colouring by an aggregate, a window expression or bin() has no ` +
+				`categories to colour BY: use a continuous scheme for a computed value.`
 		);
 	}
 
 	if (setup.fx() && !facetKey) {
-		console.error(
-			`[${setup.markId}] fx is set but cannot be given a stable identity, so this mark ` +
-				`will render nothing. Facet by a column or a fixed expression.`
+		refused.add('identity:fx');
+		setup.report(
+			'identity:fx',
+			'fatal',
+			`draws nothing: fx is set but cannot be given a stable identity. Facet by a column ` +
+				`or a fixed expression.`
 		);
 	}
 
 	if (seriesChannel && !seriesKey) {
-		console.error(
-			`[${setup.markId}] The series channel cannot be given a stable identity: group by ` +
-				`a column or a fixed expression, not an aggregate, a window or bin(). This mark ` +
-				`will render as one series.`
+		refused.add('channel:series');
+		setup.report(
+			'channel:series',
+			'warning',
+			`draws as one series: the series channel cannot be given a stable identity. Group ` +
+				`by a column or a fixed expression, not an aggregate, a window or bin().`
 		);
 	}
+	// What a run before this one said of a channel that is right now.
+	for (const kind of CHANNEL_KINDS) if (!refused.has(kind)) setup.resolve(kind);
 
 	if (axes.length === 0 && !facetKey && !colorKey && !seriesKey) return;
 
@@ -239,11 +272,13 @@ export async function ensureIdentityColumns(setup: IdentitySetup): Promise<void>
 		// but silently so, and once the string fallback is gone there is
 		// nothing else for it to fall back to. Say it out loud.
 		if (identity.values.length === 0) {
-			console.warn(
-				`[${setup.markId}] "${key}" has no non-NULL values, so the ${axis} axis has no ` +
-					`categories and this mark will render nothing.`
+			setup.report(
+				`empty-axis:${axis}`,
+				'warning',
+				`draws nothing: "${key}" has no non-NULL values, so the ${axis} axis has no ` +
+					`categories.`
 			);
-		}
+		} else setup.resolve(`empty-axis:${axis}`);
 
 		const scale = setup.scaleOf(axis) as BandScaleState | null;
 		scale?.setIdentity(identity);

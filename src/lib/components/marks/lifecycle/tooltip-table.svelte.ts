@@ -43,6 +43,13 @@ export interface TooltipTableHost {
 	readonly tipExtras: () => Record<string, unknown>;
 	/** The statement that merges them into the copy, or null. */
 	readonly extrasStatement: (table: string, tipExtras: Record<string, unknown>) => string | null;
+	/**
+	 * Say in the console, once a message, that the copy or its extras could
+	 * not be written (`tooltip`, `tooltip-extras`), and that the next write
+	 * did. Never on the chart: a copy is written lazily, on a hover.
+	 */
+	readonly log: (kind: string, message: string) => void;
+	readonly logged: (kind: string) => void;
 	/** The copy was written and can be looked up. */
 	readonly written: () => void;
 }
@@ -204,15 +211,25 @@ export class TooltipTable {
 				try {
 					const statement = this.#host.extrasStatement(table, tipExtras);
 					if (statement) await engine.exec(statement, { class: cls, connectionLocal: true });
+					this.#host.logged('tooltip-extras');
 				} catch (err) {
-					console.warn('Failed to merge tip extras into tooltip table:', err);
+					this.#host.log(
+						'tooltip-extras',
+						`shows its tooltip without its tip expressions: they could not be merged ` +
+							`into its tooltip table. ${(err as Error)?.message ?? String(err)}`
+					);
 				}
 			}
 
 			this.#ready = true;
+			this.#host.logged('tooltip');
 			this.#host.written();
 		} catch (error) {
-			console.error(`Failed to write tooltip table "${table}":`, error);
+			this.#host.log(
+				'tooltip',
+				`has no tooltip: its tooltip table "${table}" could not be written. ` +
+					`${(error as Error)?.message ?? String(error)}`
+			);
 		}
 	}
 

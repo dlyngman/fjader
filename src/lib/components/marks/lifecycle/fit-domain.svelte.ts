@@ -63,6 +63,10 @@ export interface FitDomainHost {
 	/** Asked before each extent write (ChartContext.placeExtent). */
 	readonly place: PlaceExtent;
 	readonly zeroBaseline: { x?: boolean; y?: boolean } | undefined;
+	/** A fit's query failed, on a mark still there and for a fit not superseded. */
+	readonly failed: (message: string) => void;
+	/** A fit was answered: what failed before does not any more. */
+	readonly fitted: () => void;
 }
 
 export class FitDomain {
@@ -229,6 +233,7 @@ export class FitDomain {
 		// the fit cannot describe another bin step, and no query is sent.
 		const fromResult = this.#host.fromResult(fittedAxis, drivingDomain);
 		if (fromResult !== undefined) {
+			this.#host.fitted();
 			if (fromResult) {
 				this.apply(fittedAxis, fromResult, drivingDomain, this.#instant(fittedAxis, snap));
 			}
@@ -249,12 +254,20 @@ export class FitDomain {
 			});
 			if (seq !== this.#sequence) return;
 
+			this.#host.fitted();
 			const row = result.get(0) as Record<string, unknown> | undefined;
 			const extent = row ? extentFromFitRow(row) : null;
 			if (!extent) return;
 			this.apply(fittedAxis, extent, drivingDomain, this.#instant(fittedAxis, snap));
-		} catch {
-			// Silently ignore — query may fail during teardown or table recreation
+		} catch (error) {
+			// A fit in flight fails when its mark is torn down or a later fit took
+			// its place (`destroy` and each request move the sequence): neither is
+			// worth saying. One that fails while it is still the mark's fit is.
+			if (seq !== this.#sequence || (error as Error)?.name === 'AbortError') return;
+			this.#host.failed(
+				`is not fitted on ${fittedAxis}: its fit's query failed. ` +
+					`${(error as Error)?.message ?? String(error)}`
+			);
 		}
 	}
 

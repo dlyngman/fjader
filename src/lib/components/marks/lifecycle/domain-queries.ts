@@ -8,6 +8,7 @@ import {
 	max
 } from '@uwdata/mosaic-sql';
 import type { ExprValue } from '@uwdata/mosaic-sql';
+import type { ProblemSeverity } from '$lib/config';
 import type { QueryEngine } from '$lib/query-engine/QueryEngine';
 import type { DimValue } from '$lib/query-engine/categorical-identity';
 import type { BandScaleState } from '$lib/scales/BandScaleState.svelte';
@@ -84,12 +85,8 @@ export async function fetchCategoricalDomains(
 		// The general fix — validating channel expressions against mandated scale
 		// types at requirement-resolution time — is issue #197.
 		if (isBinExpression(field)) {
-			console.error(
-				`[${markId}] Unsupported: bin() on the "${axis}" axis, which this mark ` +
-					`mandates as a band scale. bin() produces continuous values — use a ` +
-					`rect mark (RectXMark / RectYMark) for binned axes. This mark will ` +
-					`render without a "${axis}" domain.`
-			);
+			// Said by identity setup, of the same axis and in the same setup
+			// (`identity:<axis>`, on the chart and in the console): not twice.
 			return;
 		}
 
@@ -333,7 +330,10 @@ export async function fetchGlobalAggregates(
 	/** As for fetchCategoricalDomains. */
 	place: PlaceExtent,
 	/** As for fetchCategoricalDomains: checked before writing the extents. */
-	stale: () => boolean = () => false
+	stale: () => boolean = () => false,
+	/** Say that the extent query failed (`domain`, a warning), and that it did not. */
+	report?: (kind: string, severity: ProblemSeverity, message: string) => void,
+	resolve?: (kind: string) => void
 ): Promise<{ globalAggregatesSet: boolean }> {
 	// Only proceed if we have channels needing data-derived domains
 	if (channelsNeedingDataDomain.size === 0) {
@@ -419,9 +419,16 @@ export async function fetchGlobalAggregates(
 			colorScaleState?.setDomain(colorExtent as (string | number)[]);
 		}
 
+		resolve?.('domain');
 		return { globalAggregatesSet: true };
 	} catch (error) {
-		console.error(`[${markId}] Sidecar query failed:`, error);
+		// Not said for a run that was superseded, or whose mark has gone.
+		if (stale()) return { globalAggregatesSet: false };
+		const message =
+			`draws on a domain that may be too narrow: the query for the extent of its ` +
+			`aggregates failed. ${(error as Error)?.message ?? String(error)}`;
+		if (report) report('domain', 'warning', message);
+		else console.error(`[${markId}] ${message}`);
 		return { globalAggregatesSet: false };
 	}
 }
