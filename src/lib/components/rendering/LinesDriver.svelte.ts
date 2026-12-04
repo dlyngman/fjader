@@ -682,7 +682,10 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 		view.setFloat32(UNIFORM_OFFSETS.CONSTANT_COLOR + 4, constantColor[1], LE);
 		view.setFloat32(UNIFORM_OFFSETS.CONSTANT_COLOR + 8, constantColor[2], LE);
 		view.setFloat32(UNIFORM_OFFSETS.CONSTANT_COLOR + 12, constantColor[3], LE);
-		view.setFloat32(UNIFORM_OFFSETS.DOT_RADIUS, dotRadius, LE);
+		// The dots rung's radius where it has one: the last it wrote. It writes
+		// only while its spring runs, so a new result under a view whose count
+		// stays (a brush) would otherwise put the mark's 0 here for good.
+		view.setFloat32(UNIFORM_OFFSETS.DOT_RADIUS, dotsRung ? dotsRung.dotRadius : dotRadius, LE);
 		view.setFloat32(UNIFORM_OFFSETS.GLOBAL_ALPHA, globalAlpha, LE);
 		const grid = rowLayout.kind === 'grid' ? rowLayout : null;
 		view.setUint32(UNIFORM_OFFSETS.GRID_BINS, grid?.bins ?? 0, LE);
