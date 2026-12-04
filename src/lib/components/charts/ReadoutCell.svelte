@@ -17,34 +17,36 @@
 	/** Within this much of an edge, the text runs inward from it rather than centred where it is placed. */
 	const EDGE = 0.15;
 
-	const x = $derived(c.readout?.holds(c.chartId, 'x') ? c.readout.x : null);
-	const y = $derived(c.readout?.holds(c.chartId, 'y') ? c.readout.y : null);
+	// Drawn while held, and gone at once if placed and its axis has moved since
+	// (a pan, a zoom, a linked chart's): it stays where it was put, never
+	// travelling with the axis. The domain is read only while one is placed.
+	const x = $derived(
+		c.readout?.shows(c.chartId, 'x', () => c.xScale?.domain()) ? c.readout.x : null
+	);
+	const y = $derived(
+		c.readout?.shows(c.chartId, 'y', () => c.yScale?.domain()) ? c.readout.y : null
+	);
 
-	/**
-	 * On its axis: midway between its span's ends on screen (a brush's), the
-	 * middle on any scale; else at the pointer; else midway along the axis.
-	 */
+	/** On its axis: where it was placed (a brush's middle), else at the pointer, else midway. */
 	const place = (
-		slot: { from: number; to: number } | null,
-		scale: ((v: number) => number) | null | undefined,
+		slot: { px: number } | null,
 		pointer: number | null | undefined,
 		size: number
 	): number => {
-		const middle = slot && scale ? (scale(slot.from) + scale(slot.to)) / 2 : NaN;
-		if (isValid(middle)) return middle;
+		if (slot && isValid(slot.px)) return slot.px;
 		return isValid(pointer) ? pointer : size / 2;
 	};
 
 	const xPos = $derived.by(() => {
 		const w = c.innerWidth;
-		const px = place(x, c.xScale, c.currentXScreenPoint, w);
+		const px = place(x, c.currentXScreenPoint, w);
 		const at = Math.max(0, Math.min(w, px));
 		const anchor = at < w * EDGE ? 'start' : at > w * (1 - EDGE) ? 'end' : 'middle';
 		return { at, anchor };
 	});
 	const yPos = $derived.by(() => {
 		const h = c.innerHeight;
-		const py = place(y, c.yScale, c.currentYScreenPoint, h);
+		const py = place(y, c.currentYScreenPoint, h);
 		return Math.max(0, Math.min(h, py));
 	});
 </script>

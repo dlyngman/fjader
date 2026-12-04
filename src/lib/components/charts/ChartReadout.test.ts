@@ -85,3 +85,36 @@ describe('a brush moved', () => {
 		r.destroy();
 	});
 });
+
+describe('a readout placed on its axis', () => {
+	it('is drawn where it was put while the axis stays, and not once it moves', () => {
+		const r = new ChartReadout();
+		r.show('a', 'x', '7 d', { px: 120, domain: [0, 1000] });
+		expect(r.x.px).toBe(120);
+		expect(r.shows('a', 'x', () => [0, 1000])).toBe(true);
+		// A pan, a zoom, a linked chart's domain: gone at once.
+		expect(r.shows('a', 'x', () => [10, 1010])).toBe(false);
+		expect(r.shows('a', 'x', () => [0, 900])).toBe(false);
+		r.destroy();
+	});
+
+	it('one at the pointer is drawn whatever the axis does', () => {
+		const r = new ChartReadout();
+		r.show('a', 'x', '1 h bins');
+		expect(r.shows('a', 'x', () => [10, 1010])).toBe(true);
+		r.destroy();
+	});
+
+	it('does not read the domain while nothing is held', () => {
+		const r = new ChartReadout();
+		let reads = 0;
+		expect(
+			r.shows('a', 'x', () => {
+				reads++;
+				return [0, 1];
+			})
+		).toBe(false);
+		expect(reads).toBe(0);
+		r.destroy();
+	});
+});

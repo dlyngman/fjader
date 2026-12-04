@@ -109,9 +109,14 @@
 			brush.y.dataMin as number,
 			brush.y.dataMax as number
 		);
-		const { x: bx, y: by } = brush;
-		if (x) chart.readout?.show(chart.chartId, 'x', x, bx.dataMin as number, bx.dataMax as number);
-		if (y) chart.readout?.show(chart.chartId, 'y', y, by.dataMin as number, by.dataMax as number);
+		// Midway between each side's ends on screen; fixed there until its axis moves.
+		const place = (
+			s: ((v: number) => number) & { domain(): ArrayLike<unknown> },
+			b: { dataMin: unknown; dataMax: unknown }
+		) => ({ px: (s(b.dataMin as number) + s(b.dataMax as number)) / 2, domain: s.domain() });
+		const { xScale, yScale } = chart;
+		if (x && xScale) chart.readout?.show(chart.chartId, 'x', x, place(xScale, brush.x));
+		if (y && yScale) chart.readout?.show(chart.chartId, 'y', y, place(yScale, brush.y));
 	}
 
 	function handlePointerUp(event: PointerEvent) {

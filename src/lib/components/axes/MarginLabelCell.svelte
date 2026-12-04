@@ -39,13 +39,13 @@
 	const showX = $derived(
 		(show === 'both' || show === 'x') &&
 			(bands || c.xScaleState?.scaleType !== 'band') &&
-			!c.readout?.holds(c.chartId, 'x') &&
+			!c.readout?.shows(c.chartId, 'x', () => c.xScale?.domain()) &&
 			!c.readout?.hushed(c.chartId, 'x')
 	);
 	const showY = $derived(
 		(show === 'both' || show === 'y') &&
 			(bands || c.yScaleState?.scaleType !== 'band') &&
-			!c.readout?.holds(c.chartId, 'y') &&
+			!c.readout?.shows(c.chartId, 'y', () => c.yScale?.domain()) &&
 			!c.readout?.hushed(c.chartId, 'y')
 	);
 </script>

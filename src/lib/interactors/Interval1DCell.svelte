@@ -113,15 +113,12 @@
 			brush.dataMin as number,
 			brush.dataMax as number
 		);
-		if (text) {
-			chart.readout?.show(
-				chart.chartId,
-				axis,
-				text,
-				brush.dataMin as number,
-				brush.dataMax as number
-			);
-		}
+		const s = scale();
+		if (!text || !s) return;
+		// Midway between the ends on screen, the middle on any scale; fixed there
+		// until the axis moves.
+		const px = (s(brush.dataMin as number) + s(brush.dataMax as number)) / 2;
+		chart.readout?.show(chart.chartId, axis, text, { px, domain: s.domain() });
 	}
 
 	function handlePointerUp(event: PointerEvent) {
