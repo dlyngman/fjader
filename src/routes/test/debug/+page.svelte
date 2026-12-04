@@ -2,8 +2,13 @@
 	import { initFjader } from '$lib';
 	import { onMount } from 'svelte';
 	import MainView from './MainView.svelte';
+	import { attachQueryLog } from '$lib/query-engine/debug/query-log';
 
 	const { queryEngine } = initFjader();
+	// Every statement sent, and each preagg build: Save log writes
+	// qlog-debug.json to the downloads folder.
+	const qlog = attachQueryLog(queryEngine);
+	const save = () => qlog.download('qlog-debug.json');
 	let isLoaded = $state(false);
 	let loadError = $state(null);
 
@@ -90,6 +95,7 @@
 	{:else if !isLoaded}
 		<div class="status">Generating test data...</div>
 	{:else}
+		<button class="save" onclick={save}>Save log</button>
 		<MainView />
 	{/if}
 </div>

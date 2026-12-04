@@ -1782,7 +1782,8 @@ export class QueryEngine {
 			preagg = this.#preagg.sqlFor(markId, reg);
 			sqlStr = preagg?.sql || this.#baseSQL(markId, reg);
 		} catch (e) {
-			handle._setError(e as Error);
+			// The latest outcome: no read still in flight replaces it.
+			handle._setError(e as Error, handle._nextQuery());
 			return;
 		}
 		if (!sqlStr) return;
@@ -1801,6 +1802,8 @@ export class QueryEngine {
 		// And the selection filter: a brush moves it while this flies.
 		const filter = reg.filterGroup.selection.predicate(reg.descriptor.route ?? NO_ROUTE) ?? [];
 		handle.sentWindow = window;
+		// Its number: a result landing after a later query's is dropped.
+		const query = handle._nextQuery();
 		handle.queriesInFlight++;
 		// Down once, before a result is delivered: the effects its delivery
 		// flushes must not count it as still in flight.
@@ -1825,11 +1828,11 @@ export class QueryEngine {
 			// flight land after the mark has new parts.
 			.then((table) => {
 				settled();
-				handle._setResult(table, cause, parts, window, filter as unknown[]);
+				handle._setResult(table, cause, parts, window, filter as unknown[], query);
 			})
 			.catch((e) => {
 				if ((e as Error)?.name === 'AbortError') return;
-				handle._setError(e as Error);
+				handle._setError(e as Error, query);
 			})
 			.finally(settled);
 	}
