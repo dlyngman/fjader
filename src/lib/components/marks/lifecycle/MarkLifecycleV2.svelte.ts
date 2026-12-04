@@ -1,12 +1,10 @@
 /**
  * MarkLifecycleV2 — Svelte-native mark lifecycle with reactive registration.
  *
- * Replaces the 10-effect state machine in MarkLifecycle.svelte.ts by
- * eliminating DataClient, ViewManager, and the Mosaic callback protocol.
  * Uses QueryEngine registration for filter-driven batch re-queries and
  * MarkHandle as the reactive result channel.
  *
- * Phase 1: Setup (one-shot async, one $effect)
+ * Phase 1: Setup (async, one $effect; run again after an identity reset)
  *   Batch all domain queries → register domains → mark scales ready
  *   → setupComplete = true
  *
@@ -16,6 +14,11 @@
  *
  * Params: watches sort/limit on ReactiveConfig.
  *   Changes trigger re-query for this mark only, no teardown.
+ *
+ * Beside those: resident columns and their mask (a mark that draws its
+ * table's rows sends no row query), the tooltip table, fitDomain, and the
+ * rebin of a binned axis. All effects are created in #setupReactiveEffects,
+ * in an order that matters (see there).
  */
 
 import type { ResolvedFit } from '../utils/fit-domain';
@@ -202,7 +205,7 @@ function middleBinWidth(side: TakenSide): number {
 }
 
 // ---------------------------------------------------------------------------
-// Config (same shape as MarkLifecycleConfig — shared during transition)
+// Config
 // ---------------------------------------------------------------------------
 
 /**
@@ -765,7 +768,7 @@ export class MarkLifecycleV2 {
 	 * mark that is a result on purpose (an aggregate, a band axis) has a
 	 * reason too; nothing prints it.
 	 */
-	get residentRefusal(): string | null {
+	get #residentRefusal(): string | null {
 		const path = this.#rawRowsStatic;
 		if (!path) return null;
 		if (path.ok === false) return path.why;
@@ -1040,7 +1043,7 @@ export class MarkLifecycleV2 {
 	 * at a path's fewest steps. For the palette's readout, and for
 	 * the count a line's dots are judged by (countInView).
 	 */
-	get binsHeld(): 'finest' | 'coarsest' | null {
+	get #binsHeld(): 'finest' | 'coarsest' | null {
 		if (!this.#fieldStats) return null;
 		for (const [channel, node] of this.#autoBinNodes) {
 			const {
@@ -1438,7 +1441,7 @@ export class MarkLifecycleV2 {
 			);
 			this.#adaptiveBinRung = new AdaptiveBinRung(gpuCoordinator, chartContext, {
 				binAxes,
-				held: () => this.binsHeld,
+				held: () => this.#binsHeld,
 				levelOf: (axis, lo, hi) => this.#viewLevel(axis, lo, hi),
 				binsDiffer: (axis, lo, hi) => this.#binsDifferAt(axis, lo, hi),
 				setParam: (_key, value) => {
@@ -1603,9 +1606,17 @@ export class MarkLifecycleV2 {
 			derived: this.#transformCompiler.derivesAxis(axis, valueAxis)
 		});
 
-		if (scaleRequirements?.x) {
-			let config = scaleRequirements.x.config || {};
-			if (scaleRequirements.x.type === 'band' && hasCatReducing) {
+		for (const axis of ['x', 'y'] as const) {
+			const requirement = scaleRequirements?.[axis];
+			if (!requirement) {
+				// The chart keeps one requirement per mark per dimension, replaced by
+				// the next registration: a dimension this config no longer declares
+				// would otherwise keep its predecessor's.
+				this.#chartContext.unregisterScaleType(axis, this.#markId);
+				continue;
+			}
+			let config = requirement.config || {};
+			if (requirement.type === 'band' && hasCatReducing) {
 				const key = this.#transformCompiler.getCategoryTransformKey();
 				if (key) {
 					config = {
@@ -1615,43 +1626,14 @@ export class MarkLifecycleV2 {
 				}
 			}
 			this.#chartContext.registerScaleType(
-				'x',
-				scaleRequirements.x.type,
-				scaleRequirements.x.priority,
+				axis,
+				requirement.type,
+				requirement.priority,
 				this.#markId,
 				config,
-				inferredScaleColumns?.x,
-				facts('x')
+				inferredScaleColumns?.[axis],
+				facts(axis)
 			);
-		} else {
-			// The chart keeps one requirement per mark per dimension, replaced by
-			// the next registration: a dimension this config no longer declares
-			// would otherwise keep its predecessor's.
-			this.#chartContext.unregisterScaleType('x', this.#markId);
-		}
-
-		if (scaleRequirements?.y) {
-			let config = scaleRequirements.y.config || {};
-			if (scaleRequirements.y.type === 'band' && hasCatReducing) {
-				const key = this.#transformCompiler.getCategoryTransformKey();
-				if (key) {
-					config = {
-						...config,
-						transformKey: transformScaleKey(table, key, this.#chartContext.config)
-					};
-				}
-			}
-			this.#chartContext.registerScaleType(
-				'y',
-				scaleRequirements.y.type,
-				scaleRequirements.y.priority,
-				this.#markId,
-				config,
-				inferredScaleColumns?.y,
-				facts('y')
-			);
-		} else {
-			this.#chartContext.unregisterScaleType('y', this.#markId);
 		}
 
 		if (this.#config.parallelMode && this.#config.parallelColumns) {
@@ -1665,7 +1647,11 @@ export class MarkLifecycleV2 {
 	}
 
 	// ===========================================================================
-	// REACTIVE EFFECTS (2 main + side concerns)
+	// REACTIVE EFFECTS
+	//
+	// Created in this order, and flushed in it: setup; resident columns and
+	// their mask; registration, then params (which sends the first query);
+	// data domains and reports; the tooltip table; fitDomain.
 	// ===========================================================================
 
 	#setupReactiveEffects(): void {
@@ -1755,7 +1741,7 @@ export class MarkLifecycleV2 {
 		// once a reason: a view, a file scan or a table deleted from is not
 		// something its author chose. Every other refusal is the mark as
 		// written (an aggregate, a band axis) and is only kept
-		// (`residentRefusal`): rawRowPath checks the table last, so its reason
+		// (`#residentRefusal`): rawRowPath checks the table last, so its reason
 		// surfaces only when nothing else refused.
 		$effect(() => {
 			const path = this.#rawRowsStatic;
@@ -1774,7 +1760,7 @@ export class MarkLifecycleV2 {
 		// measuring what is resident, and for a scatter that should have been.
 		$effect(() => {
 			if (!this.#residentAllowed?.()) return;
-			const why = this.residentRefusal;
+			const why = this.#residentRefusal;
 			if (why === null || why === this.#residentRefusalDebugged) return;
 			this.#residentRefusalDebugged = why;
 			console.debug(`fjader: ${this.#markId} draws from a query result: ${why}`);
@@ -2090,15 +2076,6 @@ export class MarkLifecycleV2 {
 			});
 		});
 
-		// Tooltip: two effects, so a data update does not take the table away.
-		//
-		// This one owns the table's lifetime: it drops it when tooltips go from
-		// wanted to not. It used to be one effect with the write below, and its
-		// cleanup then ran on every data update too: the table was dropped and
-		// marked not ready, the mark's tooltip unregistered, and the hovered row
-		// went with it. A click right after a data update found no row under the
-		// pointer, read as a click on empty space and cleared the selection, and
-		// the next click did nothing until the pointer moved.
 		// A path mark's layout is checked on every result, whether or not its
 		// renderer reads it, and a refusal reported: once per reason, not per
 		// result, which a brush would repeat every frame.
@@ -2115,6 +2092,15 @@ export class MarkLifecycleV2 {
 			this.#refusedLayout = why;
 		});
 
+		// Tooltip: two effects, so a data update does not take the table away.
+		//
+		// This one owns the table's lifetime: it drops it when tooltips go from
+		// wanted to not. It used to be one effect with the write below, and its
+		// cleanup then ran on every data update too: the table was dropped and
+		// marked not ready, the mark's tooltip unregistered, and the hovered row
+		// went with it. A click right after a data update found no row under the
+		// pointer, read as a click on empty space and cleared the selection, and
+		// the next click did nothing until the pointer moved.
 		$effect(() => {
 			const tooltipConfig = this.#reactiveConfig.tooltip;
 			const fitDomain = this.#reactiveConfig.fitDomain;
@@ -2323,7 +2309,7 @@ export class MarkLifecycleV2 {
 		// The ordering is not a race that usually goes the right way; it CANNOT
 		// go the right way on the first pass. MarkColor attaches the scale from
 		// an $effect that requires `setup` to already exist
-		// (MarkColor.svelte.ts:123), so `#colorScaleState` is necessarily null
+		// (MarkColor.svelte.ts), so `#colorScaleState` is necessarily null
 		// when this runs for the first time. What saved most marks is the
 		// `scalesAvailable` gate above: they wait for BOTH x and y scale states,
 		// and MarkColor's effect lands in the gap. A parallel mark waits for x
@@ -2419,8 +2405,7 @@ export class MarkLifecycleV2 {
 					this.#config.select,
 					this.#channelsNeedingDataDomain,
 					this.#autoBinNodes.size,
-					this.#buildQueryForAggregates.bind(this),
-					this.#config,
+					() => this.#buildQueryForAggregates(),
 					this.#chartContext.xScaleState as ContinuousScaleState | null,
 					this.#chartContext.yScaleState as ContinuousScaleState | null,
 					this.#colorScaleState,
@@ -2443,7 +2428,7 @@ export class MarkLifecycleV2 {
 			this.#schema = buildSchemaMap(schemaColumns);
 			if (aggResult.globalAggregatesSet) this.#globalAggregatesSet = true;
 
-			// Store field stats for autobin resolution in #buildQueryString
+			// Store field stats for autobin resolution (#resolvedSelect)
 			this.#fieldStats = fieldStats;
 
 			// Set continuous domains from field stats (replaces old Effect 5 fieldInfo path)
@@ -2496,9 +2481,9 @@ export class MarkLifecycleV2 {
 	 * Encode the categorical channels into the SELECT, replacing ViewManager's
 	 * view columns with direct SQL.
 	 *
-	 * One encoding now, and the name is the older one: every categorical channel
-	 * — band and point x and y, the facet grid, ordinal colour — takes the
-	 * view's identity id column. The CASE this is named after is deleted.
+	 * One encoding: every categorical channel — band and point x and y, the
+	 * facet grid, ordinal colour, a separate series — takes the view's identity
+	 * id column.
 	 */
 	#inlineIdentityColumns(select: Record<string, unknown>): void {
 		// Band/point x and y: always the view's identity id column, never a CASE.
@@ -3293,7 +3278,7 @@ export class MarkLifecycleV2 {
 	 * Standalone assembly — doesn't depend on #resolvedQueryParts
 	 * (which isn't available yet during Phase 1 setup).
 	 */
-	#buildQueryForAggregates(_table: string, _config: unknown, filter: unknown[]): Query | null {
+	#buildQueryForAggregates(): Query | null {
 		// Build raw query parts directly from config.select (no identity columns,
 		// no bin resolution — scale states aren't ready yet during Phase 1).
 		const parts = buildQueryParts(
@@ -3306,7 +3291,7 @@ export class MarkLifecycleV2 {
 		const q = assembleQuery({
 			table: this.#config.table,
 			parts,
-			filter: [...filter, ...this.#rawNullFilters(this.#config.select)],
+			filter: this.#rawNullFilters(this.#config.select),
 			transformCompiler: this.#transformCompiler
 		});
 		if (!q) return null;
@@ -3382,7 +3367,7 @@ export class MarkLifecycleV2 {
 		// every level. Held at their finest, the bins stop following, and the
 		// points are counted as they are: dots then mean the finest bins.
 		const nominal = this.#nominalSteps();
-		if (nominal !== null && this.binsHeld !== 'finest') return nominal * layout.series;
+		if (nominal !== null && this.#binsHeld !== 'finest') return nominal * layout.series;
 		const data = this.data;
 		const x = data?.getColumn('x') as ArrayLike<number> | null | undefined;
 		if (!data || !x) return 'ask';
@@ -3611,10 +3596,6 @@ export class MarkLifecycleV2 {
 		return this.#versionBase + (this.#handle?.dataVersion ?? 0) + this.#residentVersion;
 	}
 
-	get hasCategoryReducingTransforms(): boolean {
-		return this.#transformCompiler.hasCategoryReducingTransforms();
-	}
-
 	// Processed data with JS transforms applied — reads from MarkHandle
 	data: DataAccessor | null = $derived.by(() => {
 		const arrow = this.#handle?.arrowTable;
@@ -3682,8 +3663,8 @@ export class MarkLifecycleV2 {
 	});
 
 	/**
-	 * For debugging: the scales this mark readies and extends (its scale map),
-	 * by id and readiness.
+	 * For tests: the scales this mark readies and extends (its scale map), by
+	 * id and readiness.
 	 */
 	debugScales(): Record<string, { id: string | null; ready: boolean | null }> {
 		const out: Record<string, { id: string | null; ready: boolean | null }> = {};
@@ -4101,7 +4082,7 @@ export class MarkLifecycleV2 {
 			const extent = row ? extentFromFitRow(row) : null;
 			if (!extent) return;
 			this.#applyFit(fittedAxis, extent, drivingDomain, this.#fitInstant(fittedAxis, snap));
-		} catch (e) {
+		} catch {
 			// Silently ignore — query may fail during teardown or table recreation
 		}
 	}
@@ -4624,7 +4605,7 @@ export class MarkLifecycleV2 {
 
 	/**
 	 * Build a sidecar query by wrapping this mark's base query as a derived table.
-	 * Used by fitDomain (MIN/MAX) and potentially DensityHost (COUNT).
+	 * Used by fitDomain (MIN/MAX).
 	 */
 	#buildSidecarQuery(outerSelect: Record<string, unknown>, where?: unknown): Query | null {
 		// The view as it is, not the rows on screen: see buildQuery.
