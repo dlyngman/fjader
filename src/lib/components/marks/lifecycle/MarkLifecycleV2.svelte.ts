@@ -2185,7 +2185,14 @@ export class MarkLifecycleV2 {
 	 * and contributes as usual.
 	 */
 	get #followsDomain(): boolean {
-		if (this.#reactiveConfig.contributeDomain !== false) return false;
+		if (this.#reactiveConfig.contributeDomain !== false) {
+			// The prop went back: what was refused is not asked for any more.
+			if (this.#warnedFollow) {
+				this.#warnedFollow = false;
+				this.#resolve('follow');
+			}
+			return false;
+		}
 		const reason = this.#transformCompiler.hasCategoryReducingTransforms()
 			? 'a category-reducing transform (topN)'
 			: this.#rankingSort

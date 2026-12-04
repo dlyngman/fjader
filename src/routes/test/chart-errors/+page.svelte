@@ -109,7 +109,7 @@
 				table": the line draws over the bars.
 			</p>
 			<div class="panel">
-				<ChartContainer xLabel="v" yLabel="count">
+				<ChartContainer xLabel="feature" yLabel="count">
 					<Grid />
 					<AxisLeft />
 					<AxisBottom />
