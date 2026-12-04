@@ -101,6 +101,9 @@ export class RendererHost {
 	 * the component's destroy; by its driver for a `detached` one.
 	 */
 	destroy(): void {
+		// What it said of itself goes with it: a renderer torn down while its
+		// mark stays (an area's outline) must not leave its problem behind.
+		this.#resolve();
 		this.#destroyed = true;
 	}
 

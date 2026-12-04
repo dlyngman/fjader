@@ -16,14 +16,10 @@ export function reportPropProblem(
 		config?.resolve?.(markId, 'props');
 		return;
 	}
+	const message = `draws nothing: ${error}`;
 	const known = config?.problems?.some(
-		(p) => p.markId === markId && p.kind === 'props' && p.message.endsWith(error)
+		(p) => p.markId === markId && p.kind === 'props' && p.message === message
 	);
-	if (!known) console.error(`fjader: ${markId} draws nothing: ${error}`);
-	config?.report?.({
-		markId,
-		kind: 'props',
-		severity: 'fatal',
-		message: `draws nothing: ${error}`
-	});
+	if (!known) console.error(`fjader: ${markId} ${message}`);
+	config?.report?.({ markId, kind: 'props', severity: 'fatal', message });
 }

@@ -12,6 +12,8 @@
 	 * - A mark that draws without something asked for says it in a muted
 	 *   strip (case 5).
 	 * - A healthy chart has neither (case 1 left).
+	 * - A faceted chart whose mark fails before its facet is known says so in
+	 *   the place of its grid of cells (case 6).
 	 * - The text can be selected and copied, and names the mark by what it
 	 *   is, never by its id.
 	 *
@@ -173,6 +175,24 @@
 					<AxisLeft />
 					<AxisBottom />
 					<BarMarkX table="good" x={sum('w')} y="feature" sort={{ y: 'importanse' }} />
+				</ChartContainer>
+			</div>
+		</section>
+
+		<section>
+			<h2>6. A faceted chart whose mark fails before its facet is known</h2>
+			<p class="desc">
+				Faceted by <code>feature</code>, its bars on <code>late</code>. The facet's categories come
+				from the mark's setup, which fails, so there are none and no grid of cells. Expected: a
+				panel in the grid's place, "The bar mark draws nothing: its setup failed", not "Discovering
+				facet categories..." for good. After "Load the missing table": a grid of four cells.
+			</p>
+			<div class="panel">
+				<ChartContainer fx="feature" xLabel="v" yLabel="count">
+					<Grid />
+					<AxisLeft />
+					<AxisBottom />
+					<BarMarkY table="late" x="feature" y={count()} />
 				</ChartContainer>
 			</div>
 		</section>

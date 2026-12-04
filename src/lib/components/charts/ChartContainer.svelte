@@ -516,9 +516,12 @@
 		return current.length === 0 ? null : problemView(current, [...chartConfig.entries.values()]);
 	});
 	// What its reader dismissed (a strip, or the panel) stays away while it
-	// would say the same thing; anything else to say brings it back.
+	// would say the same thing; anything else to say brings it back, a strip
+	// that became a panel included (the mark that still drew has left).
 	const problemsKey = $derived(
-		problems ? `${problems.severity}\n${problems.lines.join('\n')}\n${problems.more}` : ''
+		problems
+			? `${problems.panel}\n${problems.severity}\n${problems.lines.join('\n')}\n${problems.more}`
+			: ''
 	);
 	let dismissedProblems = $state<string | null>(null);
 	onDestroy(() => chartConfig.entrance.destroy());
@@ -892,6 +895,14 @@
 						canvas={null}
 					/>
 				{/each}
+			</div>
+		{:else if problems?.panel && problemsKey !== dismissedProblems}
+			<!-- No categories yet, and none coming: the chart's marks failed before
+			     its facet was known (a table that is not there, a facet with no
+			     identity, props a mark refuses). In the grid's place. -->
+			<div class="chart-problem fatal over" role="alert">
+				{@render problemLines(problems)}
+				{@render dismissProblems('corner')}
 			</div>
 		{:else}
 			<div class="facet-loading">Discovering facet categories...</div>

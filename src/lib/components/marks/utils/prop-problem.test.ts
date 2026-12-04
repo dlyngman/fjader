@@ -56,3 +56,16 @@ describe('reportPropProblem', () => {
 		expect(error).toHaveBeenCalledTimes(1);
 	});
 });
+
+describe('a refusal whose words end another’s', () => {
+	afterEach(() => vi.restoreAllMocks());
+
+	it('is said: it is another message, not the one already known', () => {
+		const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+		const context = chart();
+		reportPropProblem(context, 'bary-1', 'y1 and y2 need both ends.');
+		reportPropProblem(context, 'bary-1', 'need both ends.');
+		expect(error).toHaveBeenCalledTimes(2);
+		expect(context.config.problems[0].message).toBe('draws nothing: need both ends.');
+	});
+});
