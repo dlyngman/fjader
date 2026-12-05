@@ -105,6 +105,36 @@ class TestFromSpecWithData:
         assert table_name.startswith("_df_")
         assert table_name != "mydata"
 
+    def test_nested_layout_table_rewriting(self):
+        """A plot inside a nested layout has its table refs rewritten too."""
+        pytest.importorskip("pyarrow")
+
+        df = _frame({"x": [1, 2, 3], "y": [4, 5, 6]})
+        dot = {"marks": [{"mark": "dot", "table": "mydata", "x": "x", "y": "y"}]}
+        chart = fj.from_spec(
+            {"vconcat": [dict(dot), {"hconcat": [dict(dot), dict(dot)]}]},
+            data={"mydata": df},
+        )
+        spec = chart.to_dict()
+        tables = [spec["vconcat"][0]["marks"][0]["table"]] + [
+            plot["marks"][0]["table"] for plot in spec["vconcat"][1]["hconcat"]
+        ]
+        assert all(name.startswith("_df_") for name in tables)
+
+    def test_caller_spec_is_not_mutated(self):
+        """The dict passed in keeps its table names: it can be rendered again."""
+        pytest.importorskip("pyarrow")
+
+        df = _frame({"x": [1, 2, 3], "y": [4, 5, 6]})
+        source = {"marks": [{"mark": "dot", "table": "mydata", "x": "x", "y": "y"}]}
+        first = fj.from_spec(source, data={"mydata": df})
+        assert source["marks"][0]["table"] == "mydata"
+        second = fj.from_spec(source, data={"mydata": df})
+        assert (
+            second.to_dict()["plot"]["marks"][0]["table"]
+            == first.to_dict()["plot"]["marks"][0]["table"]
+        )
+
     def test_to_full_spec_returns_snapshots(self):
         """_to_full_spec returns each table's snapshot, keyed by its hashed name."""
         pytest.importorskip("pyarrow")
@@ -151,3 +181,32 @@ class TestFromSpecDisplayProtocol:
 
         chart = fj.from_spec({"marks": [{"mark": "dot", "table": "t", "x": "a", "y": "b"}]})
         assert isinstance(chart, Displayable)
+
+
+class TestDefaultHeights:
+    """The heights a widget gives its plots, and its own (``_inject_default_height``)."""
+
+    def _inject(self, spec):
+        from fjader._display import _LAYOUT_GAP, _inject_default_height
+
+        _inject_default_height(spec, 400)
+        return spec, _LAYOUT_GAP
+
+    def test_plot(self):
+        spec, _ = self._inject({"plot": {"marks": []}})
+        assert spec["plot"]["height"] == 400
+        assert spec["_containerHeight"] == 400
+
+    def test_vconcat_sums_with_gaps(self):
+        spec, gap = self._inject({"vconcat": [{"marks": []}, {"marks": [], "height": 200}]})
+        assert spec["_containerHeight"] == 600 + gap
+
+    def test_nested_layout(self):
+        """A row of two under a plot: each plot gets a height, the row is its tallest."""
+        spec, gap = self._inject(
+            {"vconcat": [{"marks": []}, {"hconcat": [{"marks": []}, {"marks": [], "height": 250}]}]}
+        )
+        row = spec["vconcat"][1]
+        assert "height" not in row
+        assert [plot["height"] for plot in row["hconcat"]] == [400, 250]
+        assert spec["_containerHeight"] == 400 + 400 + gap

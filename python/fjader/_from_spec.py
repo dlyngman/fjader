@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 from typing import Any
 
@@ -97,6 +98,10 @@ def from_spec(
     """
     if isinstance(spec, str):
         spec = json.loads(spec)
+    else:
+        # The caller's dict stays as it was: the table names below are
+        # rewritten in a copy, so the same dict can be rendered again.
+        spec = copy.deepcopy(spec)
 
     spec = _normalize_spec(spec)
 
@@ -124,10 +129,12 @@ def _rewrite_table_refs(spec: dict[str, Any], old: str, new: str) -> None:
 
 
 def _iter_plot_specs(spec: dict[str, Any]):
-    """Yield all PlotSpec dicts from a FjaderSpec."""
+    """Yield all PlotSpec dicts from a FjaderSpec, those of nested layouts included."""
     if "plot" in spec:
         yield spec["plot"]
-    for item in spec.get("hconcat", []):
-        yield item
-    for item in spec.get("vconcat", []):
-        yield item
+    for key in ("hconcat", "vconcat"):
+        for item in spec.get(key, []):
+            if "hconcat" in item or "vconcat" in item:
+                yield from _iter_plot_specs(item)
+            else:
+                yield item
