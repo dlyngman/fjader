@@ -1907,6 +1907,47 @@ describe('ids joined after grouping', () => {
 		expect(ordered(byJoin)).toEqual(ordered(byView));
 	});
 
+	it('a faceted bar coloured by its band: two channels of one field and a facet', async () => {
+		// As BarMarkY x="g" fill="g" in fx="kind": x and fill are one field (grouped
+		// by once), the facet another.
+		await engine.ensureDims('t', { categorical: ['g', 'kind'] });
+		const transforms = {
+			transforms: [dense()],
+			config: {
+				markType: 'bar',
+				table: 't',
+				x: 'x',
+				y: 'n',
+				fill: 'fill',
+				identity: {
+					x: { dim: engine.dimTableFor('g'), size: 4, positional: true },
+					fill: { dim: engine.dimTableFor('g'), size: 4, positional: false },
+					__facet: { dim: engine.dimTableFor('kind'), size: 4, positional: false }
+				}
+			} as MarkConfig
+		};
+		const [byView, byJoin] = await pair(
+			'facet',
+			{ x: 'g', fill: 'g', __facet: 'kind' },
+			{ transforms }
+		);
+		const ordered = (handle: MarkHandle) =>
+			(handle.arrowTable as unknown as Record<string, unknown>[]).map((r) => r);
+		expect(ordered(byJoin)).toEqual(ordered(byView));
+		// Each row's facet is its kind's id: checked against the table.
+		const truth = await expected(
+			`SELECT COALESCE(dg.id, -1), COALESCE(dk.id, -1), count(*) FROM t ` +
+				`LEFT JOIN "${engine.dimTableFor('g')}" dg ON t.g = dg.value ` +
+				`LEFT JOIN "${engine.dimTableFor('kind')}" dk ON t.kind IS NOT DISTINCT FROM dk.value AND dk.label IS NULL ` +
+				`GROUP BY 1, 2`
+		);
+		const got = (byJoin.arrowTable as unknown as Record<string, number>[])
+			.filter((r) => r.n > 0)
+			.map((r) => [r.x, r.__facet, r.n].map(Number))
+			.sort(byValues);
+		expect(got).toEqual(truth);
+	});
+
 	it('ranks, buckets and pads the joined ids as it does an id column: top N with Other, dense', async () => {
 		await engine.ensureDims('t', { categorical: ['kind', 'cat'] });
 		const { id: otherId } = await engine.acquireSyntheticIdentity('kind', 'Other');
