@@ -651,7 +651,7 @@ export class MarkLifecycleV2 {
 		}
 
 		// Inline CASE expressions — reads scale states reactively
-		this.#inlineIdentityColumns(resolvedSelect);
+		const categoricalKeys = this.#inlineIdentityColumns(resolvedSelect);
 		const timeChannels = this.#inlineTimeOffsets(resolvedSelect);
 
 		const parts = buildQueryParts(
@@ -665,6 +665,7 @@ export class MarkLifecycleV2 {
 		const binColumns = binColumnsOf(this.#config.select);
 		if (binColumns.size > 0) parts.binColumns = binColumns;
 		if (timeChannels.size > 0) parts.timeChannels = timeChannels;
+		if (categoricalKeys.size > 0) parts.categoricalKeys = categoricalKeys;
 		const nullDrops = this.#nullDrops(semanticSelect, resolvedSelect);
 		if (nullDrops.length > 0) parts.nullDrops = nullDrops;
 		parts.bins = this.#bins.padding();
@@ -1858,9 +1859,11 @@ export class MarkLifecycleV2 {
 	 *
 	 * One encoding: every categorical channel — band and point x and y, the
 	 * facet grid, ordinal colour, a separate series — takes the view's identity
-	 * id column.
+	 * id column. Returns which channels did, each with its field's key.
 	 */
-	#inlineIdentityColumns(select: Record<string, unknown>): void {
+	#inlineIdentityColumns(select: Record<string, unknown>): Map<string, string> {
+		/** channel → identity key, for each channel given its id column (QueryParts.categoricalKeys). */
+		const keys = new Map<string, string>();
 		// Always the view's identity id column, never a CASE.
 		//
 		// The CASE this replaced was built from the scale's DOMAIN, so the query
@@ -1907,7 +1910,9 @@ export class MarkLifecycleV2 {
 			// DESCRIBE of the BASE table, which has no __dplot_*_idx columns. An INT
 			// column would arrive as an Int32Array and miss the fast path.
 			select[channel] = castReal(sqlColumn(this.#queryEngine.identityColumn(key)));
+			keys.set(channel, key);
 		}
+		return keys;
 	}
 
 	/**

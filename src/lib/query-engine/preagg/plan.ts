@@ -57,7 +57,7 @@ import type { QueryDescriptor } from '../QueryEngine';
 /** What planning needs from the categorical identity. */
 export type PreaggIdentity = Pick<
 	CategoricalIdentity,
-	'idColumn' | 'fieldOfIdColumn' | 'values' | 'dimCovers' | 'sqlFor' | 'dimTable' | 'identity'
+	'values' | 'dimCovers' | 'sqlFor' | 'dimTable' | 'identity'
 >;
 
 /**
@@ -263,7 +263,7 @@ export function planPreagg(
 		}
 
 		const { field } = dim;
-		const channel = idChannelFor(parts.selectDef, field, identity);
+		const channel = idChannelFor(parts, field);
 		if (channel) {
 			// Case 1: already a group key of the mark.
 			activeMeta.push({ kind: 'value', field, column: channel, byId: true });
@@ -385,33 +385,17 @@ function zonedSource(key: BinKey, schema: QueryDescriptor['schema']): boolean {
 	return type.includes('TIME ZONE') || type.includes('TIMESTAMPTZ');
 }
 
-/** The mark's channel that is `field`'s id channel (see idFieldOf), or null. */
-function idChannelFor(
-	selectDef: Record<string, unknown>,
-	field: string,
-	identity: PreaggIdentity
-): string | null {
-	for (const [channel, expr] of Object.entries(selectDef)) {
-		if (idFieldOf(expr, identity) === field) return channel;
+/**
+ * The mark's channel that holds `field`'s ids, or null: as the mark stated it
+ * (QueryParts.categoricalKeys), never read off the SQL. An expression over an
+ * id column (say idx % 2) is not one: filtering it by ids would filter
+ * transformed values.
+ */
+function idChannelFor(parts: QueryDescriptor['parts'], field: string): string | null {
+	for (const [channel, key] of parts.categoricalKeys ?? []) {
+		if (key === field && channel in parts.selectDef) return channel;
 	}
 	return null;
-}
-
-/**
- * The field whose ids a channel holds, or null. Only the id column itself or
- * castReal of it, the forms marks produce: an id filter on any other
- * expression over the column (say idx % 2) would filter transformed values.
- * Compared as SQL text; runs when a table is planned, not per query.
- */
-function idFieldOf(expr: unknown, identity: PreaggIdentity): string | null {
-	if (!isNode(expr) || isAggregateExpression(expr as ExprNode)) return null;
-	const read = collectColumns(expr as ExprNode);
-	if (read.length !== 1) return null;
-	const field = identity.fieldOfIdColumn(read[0].column);
-	if (field == null) return null;
-	const text = String(expr);
-	const idColumn = column(read[0].column);
-	return text === String(idColumn) || text === String(castReal(idColumn)) ? field : null;
 }
 
 /**
@@ -431,10 +415,10 @@ export function markKeys(
 	const fields = new Set<string>();
 	const columns = new Set<string>();
 	let allIds = true;
-	for (const expr of Object.values(parts.selectDef)) {
+	for (const [channel, expr] of Object.entries(parts.selectDef)) {
 		if (!isNode(expr) || isAggregateExpression(expr as ExprNode)) continue;
 		for (const { column: name } of collectColumns(expr as ExprNode)) columns.add(name);
-		const field = idFieldOf(expr, identity);
+		const field = parts.categoricalKeys?.get(channel);
 		if (field == null) allIds = false;
 		else fields.add(field);
 	}

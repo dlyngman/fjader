@@ -448,12 +448,6 @@ export class CategoricalIdentity {
 		return !!dim && !dim.refusal && dim.tables.has(table);
 	}
 
-	/** The field whose id column is `column`, or null if no dim has that column. */
-	fieldOfIdColumn(column: string): string | null {
-		for (const field of this.#dims.keys()) if (this.idColumn(field) === column) return field;
-		return null;
-	}
-
 	/** Name of the dim table for `field`. */
 	dimTable(field: string): string {
 		return `__dplot_dim_${identityToken(field)}_s${this.#session}`;

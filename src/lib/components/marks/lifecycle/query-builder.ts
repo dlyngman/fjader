@@ -110,6 +110,15 @@ export interface QueryParts {
 	 * into the base scan, before any transform.
 	 */
 	nullDrops?: readonly NullDrop[];
+	/**
+	 * The channels that hold a categorical field's dim ids, each with that
+	 * field's identity key (channel → key): set by the mark where it selects
+	 * the id column, which is where the pairing is known. Preagg planning reads
+	 * it to tell a field's id channel (a selection on the field filters it by
+	 * id, and it is a group key sized by the dim) from any other expression,
+	 * one over an id column included. Absent for a mark with none.
+	 */
+	categoricalKeys?: ReadonlyMap<string, string>;
 }
 
 /**
