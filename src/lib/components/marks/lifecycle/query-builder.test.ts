@@ -272,7 +272,8 @@ describe('assembleQuery', () => {
 		const s = String(assembleQuery({ table: 't', parts, transformCompiler: compiler }));
 		// On the base table's own scan, which topN wraps and ranks: once, inside.
 		expect(s).toMatch(/FROM "t" WHERE \("c" IS NOT NULL\)/);
-		expect(s.split('IS NOT NULL').length - 1).toBe(1);
+		// The drop's own predicate: topN's ranking tests its value for NULL too.
+		expect(s.split('"c" IS NOT NULL').length - 1).toBe(1);
 		expect(s.indexOf('ROW_NUMBER')).toBeLessThan(s.indexOf('FROM "t"'));
 	});
 
