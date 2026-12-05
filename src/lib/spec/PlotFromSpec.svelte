@@ -11,7 +11,8 @@
 	import Toggle from '$lib/interactors/Toggle.svelte';
 	import DerivedIntervalX from '$lib/interactors/DerivedIntervalX.svelte';
 	import { resolveMarkEntry } from './MarkRegistry';
-	import type { LegendSpec, PlotSpec } from './types';
+	import { resolveLegendSpec } from './legend-spec';
+	import type { PlotSpec } from './types';
 
 	interface Props {
 		spec: PlotSpec;
@@ -30,22 +31,7 @@
 
 	const resolvedMarks = $derived((spec.marks ?? []).map((markSpec) => resolveMarkEntry(markSpec)));
 
-	const legendConfig = $derived.by((): LegendSpec | null => {
-		if (!spec.legend) return null;
-		if (spec.legend === true) {
-			// Auto-detect: find first mark with a fill or stroke color field
-			for (const m of spec.marks ?? []) {
-				if ('fill' in m && m.fill && typeof m.fill === 'string') {
-					return { color: m.fill };
-				}
-				if ('stroke' in m && m.stroke && typeof m.stroke === 'string') {
-					return { color: m.stroke };
-				}
-			}
-			return null;
-		}
-		return spec.legend;
-	});
+	const legendConfig = $derived(resolveLegendSpec(spec));
 
 	const legendPosition = $derived(
 		(typeof spec.legend === 'object' && spec.legend?.position) || 'top'
