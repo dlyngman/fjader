@@ -17,6 +17,10 @@
 	 *           the load is quiet a probe reads c1's id 5 times in turn through
 	 *           a view of 1 join, the view a mark on c1 reads, and a view of
 	 *           all N (see runJoinProbe), saves the log itself and says Done.
+	 *           From N = 3 also two bar charts with more than one categorical
+	 *           channel (c1 coloured by c2; the same faceted by c3), a scripted
+	 *           drag before the probe so their preagg tables are built, and
+	 *           the probe's reads of two and three ids at once.
 	 *
 	 * The difference in when the top charts enter is the most query
 	 * prioritization could win at load. Every chart shares the "brush"
@@ -202,7 +206,28 @@
 					kind: 'bars',
 					x: field,
 					table: 'flights_many'
-				}))
+				})),
+				// More than one categorical channel on one mark: its view joins
+				// each of their dims, on every row.
+				...(joins >= 3
+					? [
+							{
+								name: 'K2 c1 coloured by c2 (2 ids)',
+								kind: 'bars',
+								x: 'c1',
+								fill: 'c2',
+								table: 'flights_many'
+							},
+							{
+								name: 'K3 c1 coloured by c2, per c3 (3 ids)',
+								kind: 'bars',
+								x: 'c1',
+								fill: 'c2',
+								fx: 'c3',
+								table: 'flights_many'
+							}
+						]
+					: [])
 			]
 		: [];
 	// ?dots=0: without the raw-row scatters, which read every row on every update
@@ -265,15 +290,73 @@
 		// own statements.
 		do await wait(250);
 		while (!quiet());
+		// With the multi-id charts: a drag first, whose hover builds every
+		// aggregate mark's preagg table for the brush, theirs through their
+		// views. In the log as `builds` and the CREATE statements.
+		if (joins >= 3) {
+			probeStatus = "join probe: scripted drag, don't move the mouse";
+			await scriptedDrag();
+			do await wait(250);
+			while (!quiet());
+		}
 		// The views, by the call a mark makes: the same name for the same fields.
 		// The bars built the first two; the view of all N is made here.
 		const one = `"${await queryEngine.ensureColumns('flights_one', { categorical: ['c1'] })}"`;
 		const mark = `"${await queryEngine.ensureColumns('flights_many', { categorical: ['c1'] })}"`;
 		const many = `"${await queryEngine.ensureColumns('flights_many', { categorical: joinFields })}"`;
+		// The views of the first two and the first three fields: the ones the
+		// multi-id charts read.
+		const views = {};
+		for (const k of [2, 3]) {
+			if (joins < k) continue;
+			const name = await queryEngine.ensureColumns('flights_many', {
+				categorical: joinFields.slice(0, k)
+			});
+			views[k] = `"${name}"`;
+		}
 
 		const id = `"${queryEngine.identityColumn('c1')}"`;
 		const dim = `"${queryEngine.dimTableFor('c1')}"`;
 		const some = 'WHERE distance % 20 = 0';
+		/**
+		 * The first `k` fields' ids at once, as a mark with k categorical
+		 * channels reads them: `view` through its view of k joins, `late`
+		 * grouped by the raw values with the k dims joined to the groups, `raw`
+		 * the raw values and no id. `group<k>`: a count per combination (the
+		 * mark's load). `build<k>`: the same with a bin of delay as one more
+		 * key, the shape of the table a brush on delay builds for the mark.
+		 */
+		const multi = (k) => {
+			if (joins < k) return {};
+			const fields = joinFields.slice(0, k);
+			const ids = fields.map((f) => `"${queryEngine.identityColumn(f)}"`);
+			const view = views[k];
+			const lateJoin = (inner) =>
+				`SELECT ${fields.map((_, i) => `COALESCE(d${i}.id, -1) AS k${i}`).join(', ')}, ` +
+				`p.* EXCLUDE (${fields.join(', ')}) FROM (${inner}) AS p ` +
+				fields
+					.map(
+						(f, i) =>
+							`LEFT JOIN "${queryEngine.dimTableFor(f)}" AS d${i} ` +
+							`ON p.${f} IS NOT DISTINCT FROM d${i}.value AND d${i}.label IS NULL`
+					)
+					.join(' ');
+			const bin = 'floor(delay / 5)';
+			const rawGroup = `SELECT ${fields.join(', ')}, count(*) AS y FROM flights_many GROUP BY ALL`;
+			const rawBuild = `SELECT ${fields.join(', ')}, ${bin} AS b, count(*) AS y FROM flights_many GROUP BY ALL`;
+			return {
+				[`group${k}`]: {
+					view: `SELECT ${ids.join(', ')}, count(*) AS y FROM ${view} GROUP BY ALL`,
+					late: lateJoin(rawGroup),
+					raw: rawGroup
+				},
+				[`build${k}`]: {
+					view: `SELECT ${ids.join(', ')}, ${bin} AS b, count(*) AS y FROM ${view} GROUP BY ALL`,
+					late: lateJoin(rawBuild),
+					raw: rawBuild
+				}
+			};
+		};
 		const statements = {
 			group: {
 				one: `SELECT ${id} AS x, count(*) AS y FROM ${one} GROUP BY ${id}`,
@@ -291,6 +374,8 @@
 				many: `SELECT ${id} AS x, count(*) AS y FROM ${many} ${some} GROUP BY ${id}`,
 				raw: `SELECT c1 AS x, count(*) AS y FROM flights_many ${some} GROUP BY c1`
 			},
+			...multi(2),
+			...multi(3),
 			rows: {
 				one: `SELECT max(delay) AS a, max(distance) AS b, max(${id}) AS c FROM ${one}`,
 				mark: `SELECT max(delay) AS a, max(distance) AS b, max(${id}) AS c FROM ${mark}`,
@@ -411,13 +496,14 @@
 				>
 					<h2>{chart.name}</h2>
 					<div class="chart">
-						<ChartContainer xLabel={chart.x} yLabel={chart.y ?? 'count'}>
+						<ChartContainer xLabel={chart.x} yLabel={chart.y ?? 'count'} fx={chart.fx}>
 							<Frame /><AxisLeft /><AxisBottom />
 							{#if chart.kind === 'bars'}
 								<BarMarkY
 									table={chart.table ?? 'flights'}
 									x={chart.x}
 									y={count()}
+									fill={chart.fill}
 									selection="brush"
 									transforms={chart.top ? [topN(chart.top, { includeOthers: true })] : []}
 								/>

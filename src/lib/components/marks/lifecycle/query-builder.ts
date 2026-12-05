@@ -119,12 +119,38 @@ export interface QueryParts {
 	 * one over an id column included. Absent for a mark with none.
 	 */
 	categoricalKeys?: ReadonlyMap<string, string>;
+	/**
+	 * The categorical channels whose ids are joined AFTER grouping: in
+	 * `selectDef` such a channel is the field's VALUE (what the mark groups
+	 * by), and the query's result holds the field's id, from the dim joined to
+	 * the groups (`groupedBase`). A join over the groups costs nothing beside
+	 * one over every source row, which is what reading an id column through
+	 * the identity view is. Measured on DuckDB-WASM, 2.31M rows, a count per
+	 * combination of 1, 2 and 3 fields: 46, 87 and 132 ms through the view,
+	 * 31, 51 and 71 ms this way, within 1 ms of selecting no id at all.
+	 *
+	 * Set by a mark that aggregates and whose dims hold every value of its
+	 * table (so no value is left without an id; several would each come back
+	 * as a row of -1, where the view gives one group). Every such channel is in
+	 * `categoricalKeys` too. Absent: the channels read id columns, from a view.
+	 */
+	idJoins?: readonly IdJoin[];
+}
+
+/** A channel whose id is joined to the grouped rows: the dim it is joined from. */
+export interface IdJoin {
+	channel: string;
+	/** The field's dim table (value, label, id). */
+	dim: string;
 }
 
 /**
  * One channel whose NULL a mark drops. With `nullId`, the channel carries dim
  * ids and the NULL category is that id: `<channel> <> nullId`. Without (a raw
- * value, or a dim with no NULL row): `<channel> IS NOT NULL`.
+ * value, or a dim with no NULL row): `<channel> IS NOT NULL`. A channel whose
+ * id is joined after grouping (QueryParts.idJoins) is a raw value where the
+ * filter applies, on the base scan, whatever its `nullId`: IS NOT NULL there,
+ * and `<> nullId` in a read of a table that holds its ids (a preagg table).
  */
 export interface NullDrop {
 	channel: string;
@@ -138,7 +164,8 @@ export interface NullDrop {
  */
 export function nullDropPredicates(
 	drops: readonly NullDrop[],
-	selectDef: Record<string, unknown>
+	selectDef: Record<string, unknown>,
+	idJoins: readonly IdJoin[] = []
 ): ExprNode[] {
 	const out: ExprNode[] = [];
 	for (const { channel, nullId } of drops) {
@@ -149,7 +176,8 @@ export function nullDropPredicates(
 			);
 		}
 		const expr = (typeof value === 'string' ? sqlColumn(value) : value) as ExprNode;
-		out.push(nullId === null ? isNotNull(expr) : neq(expr, literal(nullId)));
+		const raw = nullId === null || idJoins.some((join) => join.channel === channel);
+		out.push(raw ? isNotNull(expr) : neq(expr, literal(nullId)));
 	}
 	return out;
 }
@@ -683,23 +711,34 @@ export function sharedBinKeys(parts: QueryParts): BinKey[] {
 export const BIN_KEY_PREFIX = '__bin';
 
 /**
- * The grouped base of a query whose bins are grouped by key, in two levels:
+ * The grouped base of a query in two levels, for what is cheaper computed once
+ * per group than once per source row:
  *
- *   SELECT edge(k) AS x1, edge(k) AS x2, y            -- over the groups
- *   FROM (SELECT <key> AS k, <aggregates> AS y FROM t WHERE ... GROUP BY <key>)
+ *   SELECT edge(k) AS x1, edge(k) AS x2, id AS fill, y       -- over the groups
+ *   FROM (SELECT <key> AS k, <value> AS fill, <aggregates> AS y
+ *         FROM t WHERE ... GROUP BY <key>, <value>) AS __binned
+ *   LEFT JOIN <dim> AS __d0 ON __binned.fill IS NOT DISTINCT FROM __d0.value ...
  *
- * The edges are `binEdgeSQL` of the key, the formula `dense()` writes a padded
- * row's with, so a row's edges are the same bits as before and as its padding.
+ * - Bins grouped by key (`binKeys`): the edges are `binEdgeSQL` of the key,
+ *   the formula `dense()` writes a padded row's with, so a row's edges are
+ *   the same bits as before and as its padding.
+ * - Ids joined after grouping (`parts.idJoins`): the inner level groups by the
+ *   field's value and the outer maps it to its id, exactly as the identity
+ *   view does per row (IS NOT DISTINCT FROM, so NULL gets its id; real rows
+ *   only, so an Other bucket's row, whose value is NULL too, does not match;
+ *   -1 for a value the dim does not hold), as REAL like every id channel.
+ *
  * The outer level has exactly the select's aliases, in its order, so the
- * transforms that wrap it see what they saw.
+ * transforms that wrap it see what they saw. A query that does not aggregate
+ * is not grouped: its ids are then joined per row, with the same result.
  */
-function groupedByBinKeys(
+function groupedBase(
 	table: string,
 	parts: QueryParts,
 	binKeys: BinKey[],
 	filters: ExprNode[]
 ): SelectQuery {
-	const { selectDef, nonAggregateGroupBy, groupByChannels = [] } = parts;
+	const { selectDef, nonAggregateGroupBy, groupByChannels = [], idJoins = [] } = parts;
 	const edgeOf = new Map<string, string>();
 	const inner: Record<string, ExprNode> = {};
 	const groupBy: ExprNode[] = [];
@@ -722,6 +761,14 @@ function groupedByBinKeys(
 			groupBy.push(expr as ExprNode);
 		}
 	});
+	// With a dim joined, a channel is named through the grouped rows' alias: a
+	// dim has columns of its own (value, label, id), and a channel may be
+	// called the same.
+	const joined = new Map(idJoins.map((join, i) => [join.channel, i]));
+	const fromGroups = (channel: string): ExprNode =>
+		joined.size === 0
+			? (sqlColumn(channel) as ExprNode)
+			: (sql([`${GROUPED}.${ident(channel)}`] as unknown as TemplateStringsArray) as ExprNode);
 	const outer: Record<string, ExprNode> = {};
 	for (const [channel, expr] of Object.entries(selectDef)) {
 		if (expr == null) continue;
@@ -730,20 +777,42 @@ function groupedByBinKeys(
 			continue;
 		}
 		const edge = edgeOf.get(channel);
-		if (edge === undefined) {
-			inner[channel] = expr as ExprNode;
-			outer[channel] = sqlColumn(channel) as ExprNode;
-		} else {
+		if (edge !== undefined) {
 			// NULL (a NULL source) to NaN, as castReal gives every channel.
 			outer[channel] = sql([
 				`coalesce(${edge}, 'NaN'::REAL)`
 			] as unknown as TemplateStringsArray) as ExprNode;
+			continue;
 		}
+		inner[channel] = (typeof expr === 'string' ? sqlColumn(expr) : expr) as ExprNode;
+		const join = joined.get(channel);
+		outer[channel] =
+			join === undefined
+				? fromGroups(channel)
+				: (sql([
+						`CAST(COALESCE(${ID_JOIN}${join}.id, -1) AS REAL)`
+					] as unknown as TemplateStringsArray) as ExprNode);
 	}
-	const grouped = Query.from(table).select(inner).groupby(groupBy);
+	const grouped = Query.from(table).select(inner);
+	if (parts.hasAggregates || binKeys.length > 0) grouped.groupby(groupBy);
 	if (filters.length > 0) grouped.where(and(filters));
-	return Query.from({ __binned: grouped }).select(outer);
+	if (idJoins.length === 0) return Query.from({ [GROUPED]: grouped }).select(outer);
+	const joins = idJoins
+		.map(
+			(join, i) =>
+				`LEFT JOIN ${ident(join.dim)} AS ${ID_JOIN}${i} ` +
+				`ON ${GROUPED}.${ident(join.channel)} IS NOT DISTINCT FROM ${ID_JOIN}${i}.value ` +
+				`AND ${ID_JOIN}${i}.label IS NULL`
+		)
+		.join(' ');
+	return Query.from(
+		sql([`(${grouped}) AS ${GROUPED} ${joins}`] as unknown as TemplateStringsArray)
+	).select(outer);
 }
+
+/** The grouped rows' alias in `groupedBase`, and the prefix of a joined dim's. */
+const GROUPED = '__binned';
+const ID_JOIN = '__d';
 
 // ---------------------------------------------------------------------------
 // Measures — what a row with no data holds
@@ -905,9 +974,10 @@ export function assembleQuery(opts: AssembleOptions): Query {
 	} = opts;
 	const { selectDef, nonAggregateGroupBy, hasAggregates, hasSQLTransforms, orderChannels } = parts;
 
+	const idJoins = parts.idJoins ?? [];
 	const allFilters = [
 		...(filter as ExprNode[]),
-		...nullDropPredicates(parts.nullDrops ?? [], selectDef)
+		...nullDropPredicates(parts.nullDrops ?? [], selectDef, idJoins)
 	];
 
 	// A having() names aggregates over the source rows and is added to the query
@@ -916,10 +986,15 @@ export function assembleQuery(opts: AssembleOptions): Query {
 	let q: SelectQuery;
 	// The row filters are in the query already: inside, with the other filters.
 	let rowFiltersApplied = skipRowFilters;
-	if (binKeys.length > 0) {
+	if (idJoins.length > 0 && transformCompiler.hasHaving()) {
+		// The condition would land on the joined level, over the groups.
+		throw new Error('A query with having() cannot join its ids after grouping.');
+	}
+	if (binKeys.length > 0 || idJoins.length > 0) {
+		// Inside, with the other filters: the outer level has no source columns.
 		if (!skipRowFilters) allFilters.push(...transformCompiler.rowFilters());
 		rowFiltersApplied = true;
-		q = groupedByBinKeys(table, parts, binKeys, allFilters);
+		q = groupedBase(table, parts, binKeys, allFilters);
 	} else {
 		q = Query.from(table).select(selectDef as Record<string, ExprNode>);
 		if (hasAggregates && nonAggregateGroupBy.length > 0) {
@@ -1047,12 +1122,16 @@ export function tipExtrasStatement(opts: TipExtrasOptions): string | null {
 	// The same rows as the mark: it leaves out what the mark leaves out. Its
 	// select holds every non-aggregate channel, so each dropped one is there.
 	sidecarParts.nullDrops = parts.nullDrops;
+	// And the same keys: a channel the mark's rows hold as an id is one here.
+	if (parts.idJoins) sidecarParts.idJoins = parts.idJoins;
 
 	const sidecar = assembleQuery({
 		table,
 		parts: sidecarParts,
 		filter: [...filter, ...transformCompiler.rowFilters()],
-		transformCompiler
+		transformCompiler,
+		// They are in `filter`: a grouped base would add them a second time.
+		skipRowFilters: true
 	});
 	if (!sidecar) return null;
 
@@ -1075,7 +1154,7 @@ export function tipExtrasStatement(opts: TipExtrasOptions): string | null {
 
 /** What a mark's query is assembled from, and for whom. */
 export interface MarkSQLOptions {
-	/** The relation the mark reads: its table, or its identity view. */
+	/** The relation the mark reads: its table, or its identity view (one with id columns it selects). */
 	table: string;
 	parts: QueryParts;
 	/** For the window split's and the casts' type decisions; null: none are known. */
@@ -1114,6 +1193,12 @@ export function assembleMarkSQL(opts: MarkSQLOptions): string | null {
 	const filter = (range ? [...opts.filter, range] : opts.filter) as unknown[];
 
 	if (parts.hasWindowAggregates) {
+		// The split casts the group channels and names them in its windows: a
+		// value still to be joined to its id is neither. A mark with a window
+		// reads id columns (MarkLifecycleV2 #joinsIdsAfterGrouping).
+		if (parts.idJoins?.length) {
+			throw new Error('A query with a window aggregate cannot join its ids after grouping.');
+		}
 		const split = splitWindowSelect(
 			parts.selectDef,
 			parts.passthroughChannels,
@@ -1143,7 +1228,10 @@ export function assembleMarkSQL(opts: MarkSQLOptions): string | null {
 		// So DuckDB returns each numeric channel as a Float32Array.
 		const castSelectDef: Record<string, unknown> = {};
 		for (const [ch, expr] of Object.entries(parts.selectDef)) {
-			castSelectDef[ch] = castNumeric(expr, schema);
+			// A value its id is joined from stays as it is: the join compares it
+			// with the dim's, which has the column's own type. The id comes REAL.
+			const joined = parts.idJoins?.some((join) => join.channel === ch);
+			castSelectDef[ch] = joined ? expr : castNumeric(expr, schema);
 		}
 		selected = { ...parts, selectDef: castSelectDef };
 	}

@@ -83,7 +83,7 @@ import { ResidentColumns, type HeldColumns } from './resident-columns.svelte';
 import { residentSpecs, type ResidentChannel } from './resident-channels';
 import { Bins } from './bins.svelte';
 import { ResultGrid } from './result-grid';
-import { ensureIdentityColumns, OtherClaims } from './identity-setup';
+import { ensureIdentityColumns, joinsIdsAfterGrouping, OtherClaims } from './identity-setup';
 import { FitDomain } from './fit-domain.svelte';
 import { TooltipTable } from './tooltip-table.svelte';
 import { copyFromQuery, copyFromRows } from './tooltip-copy';
@@ -134,6 +134,7 @@ import {
 	pathGapChannels,
 	tipExtrasStatement,
 	castReal,
+	type IdJoin,
 	type NullDrop,
 	type QueryParts
 } from './query-builder';
@@ -282,9 +283,11 @@ export class MarkLifecycleV2 {
 	 */
 	#identityFields: Set<string> = new Set();
 	/**
-	 * The view with an id column for exactly #identityFields, or null when the
-	 * mark has none: the name its own ensureColumns call resolved to, so it is
-	 * built, and no other mark's fields are joined in it.
+	 * The view with an id column for exactly #identityFields: the name its own
+	 * ensureColumns call resolved to, so it is built, and no other mark's
+	 * fields are joined in it. Null when the mark has no such field, and when
+	 * it has them and joins their ids after grouping (#joinsIdsAfterGrouping):
+	 * it then reads its table, and the dims in its query.
 	 */
 	#identityView: string | null = null;
 	/** Unsubscribe from the engine's identity resets. */
@@ -297,7 +300,8 @@ export class MarkLifecycleV2 {
 	 * this mark's, with an id column for each of #identityFields and for no
 	 * other field, so a scan joins the dims this mark reads and not those of
 	 * every mark on the table. The bare table when the mark has no such field,
-	 * so a chart with no categorical axis is untouched. Safe for every query
+	 * so a chart with no categorical axis is untouched, and when it joins its
+	 * ids after grouping, which selects no id column. Safe for every query
 	 * shape because the view is `SELECT t.*` plus the id columns — anything
 	 * valid against the table is valid against the view.
 	 *
@@ -651,7 +655,7 @@ export class MarkLifecycleV2 {
 		}
 
 		// Inline CASE expressions — reads scale states reactively
-		const categoricalKeys = this.#inlineIdentityColumns(resolvedSelect);
+		const { keys: categoricalKeys, joins: idJoins } = this.#inlineIdentityColumns(resolvedSelect);
 		const timeChannels = this.#inlineTimeOffsets(resolvedSelect);
 
 		const parts = buildQueryParts(
@@ -666,7 +670,8 @@ export class MarkLifecycleV2 {
 		if (binColumns.size > 0) parts.binColumns = binColumns;
 		if (timeChannels.size > 0) parts.timeChannels = timeChannels;
 		if (categoricalKeys.size > 0) parts.categoricalKeys = categoricalKeys;
-		const nullDrops = this.#nullDrops(semanticSelect, resolvedSelect);
+		if (idJoins.length > 0) parts.idJoins = idJoins;
+		const nullDrops = this.#nullDrops(semanticSelect, categoricalKeys);
 		if (nullDrops.length > 0) parts.nullDrops = nullDrops;
 		parts.bins = this.#bins.padding();
 		// Once per parts, not per result: each result compares it (Bins.takeBinStep).
@@ -709,20 +714,21 @@ export class MarkLifecycleV2 {
 	}
 
 	/**
-	 * `nulls="drop"`, by channel (see QueryParts.nullDrops). A channel the query
-	 * selects as its dim's id column drops the NULL category's id; one still
-	 * carrying its raw value (identity not landed yet) drops SQL NULL. Read off
-	 * the select itself, so the two cannot disagree: inlining an id column is
-	 * what changes the channel's expression.
+	 * `nulls="drop"`, by channel (see QueryParts.nullDrops). A channel whose
+	 * rows hold its dim's ids drops the NULL category's id; one still carrying
+	 * its raw value (identity not landed yet) drops SQL NULL. By `ids`, what
+	 * #inlineIdentityColumns says of this same select, so the two cannot
+	 * disagree. (A channel whose id is joined after grouping is filtered as a
+	 * raw value on the base scan, which nullDropPredicates knows.)
 	 */
-	#nullDrops(semantic: Record<string, unknown>, resolved: Record<string, unknown>): NullDrop[] {
+	#nullDrops(semantic: Record<string, unknown>, ids: ReadonlyMap<string, string>): NullDrop[] {
 		if (this.#reactiveConfig.nulls !== 'drop') return [];
 		const drops: NullDrop[] = [];
-		for (const [channel, source] of this.#categoricalChannels(semantic)) {
-			const encoded = channel === '__facet' ? '__facet' in resolved : resolved[channel] !== source;
-			if (channel === '__facet' && !encoded) continue;
-			const key = encoded ? identityKeyFor(source as FieldRef)?.key : null;
-			const nullId = key ? this.#queryEngine.identityFor(key).nullId : null;
+		for (const [channel] of this.#categoricalChannels(semantic)) {
+			const key = ids.get(channel);
+			// The facet is in the select only once it has an identity.
+			if (channel === '__facet' && key === undefined) continue;
+			const nullId = key !== undefined ? this.#queryEngine.identityFor(key).nullId : null;
 			drops.push({ channel, nullId });
 		}
 		return drops;
@@ -1690,6 +1696,7 @@ export class MarkLifecycleV2 {
 					destroyed: () => this.#destroyed,
 					superseded,
 					setIdentitySource: (fields, view) => this.#setIdentitySource(fields, view),
+					joinsIdsAfterGrouping: () => this.#joinsIdsAfterGrouping(),
 					identity: () => this.#identity,
 					setIdentity: (identity) => this.#setIdentity(identity),
 					others: this.#others,
@@ -1861,9 +1868,17 @@ export class MarkLifecycleV2 {
 	 * facet grid, ordinal colour, a separate series — takes the view's identity
 	 * id column. Returns which channels did, each with its field's key.
 	 */
-	#inlineIdentityColumns(select: Record<string, unknown>): Map<string, string> {
-		/** channel → identity key, for each channel given its id column (QueryParts.categoricalKeys). */
+	#inlineIdentityColumns(select: Record<string, unknown>): {
+		keys: Map<string, string>;
+		joins: IdJoin[];
+	} {
+		/** channel → identity key, for each channel holding ids (QueryParts.categoricalKeys). */
 		const keys = new Map<string, string>();
+		/** The channels whose ids are joined after grouping (QueryParts.idJoins). */
+		const joins: IdJoin[] = [];
+		// Identity fields and no view: setup built the dims alone, because this
+		// mark joins its ids to its groups (#joinsIdsAfterGrouping).
+		const afterGrouping = this.#identityView === null;
 		// Always the view's identity id column, never a CASE.
 		//
 		// The CASE this replaced was built from the scale's DOMAIN, so the query
@@ -1909,10 +1924,27 @@ export class MarkLifecycleV2 {
 			// when the schema says the column is numeric, and the schema comes from
 			// DESCRIBE of the BASE table, which has no __dplot_*_idx columns. An INT
 			// column would arrive as an Int32Array and miss the fast path.
-			select[channel] = castReal(sqlColumn(this.#queryEngine.identityColumn(key)));
+			if (afterGrouping) {
+				// The field's own value, as the dim was built from it: what the
+				// query groups by, and what the dim is joined on.
+				select[channel] = source;
+				joins.push({ channel, dim: this.#queryEngine.dimTableFor(key) });
+			} else {
+				select[channel] = castReal(sqlColumn(this.#queryEngine.identityColumn(key)));
+			}
 			keys.set(channel, key);
 		}
-		return keys;
+		return { keys, joins };
+	}
+
+	/**
+	 * Whether this mark joins its ids after grouping (see joinsIdsAfterGrouping)
+	 * and so reads its table, with no identity view. By the mark's select as
+	 * it was given, so setup (which builds a view or does not) and the query
+	 * parts cannot disagree.
+	 */
+	#joinsIdsAfterGrouping(): boolean {
+		return joinsIdsAfterGrouping(this.#config.select, this.#transformCompiler.hasHaving());
 	}
 
 	/**
@@ -2898,6 +2930,7 @@ export class MarkLifecycleV2 {
 			select: this.#config.select,
 			// The select the copied query was built from: the held result's.
 			resolved: this.#heldQuery()?.parts.selectDef ?? {},
+			idChannels: this.#heldQuery()?.parts.categoricalKeys,
 			schema: this.#schema,
 			sorted:
 				typeof this.#reactiveConfig.tooltip === 'object' &&

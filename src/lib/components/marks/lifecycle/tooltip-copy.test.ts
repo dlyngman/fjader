@@ -54,6 +54,14 @@ describe('copyFromQuery', () => {
 		expect(sql).toContain('CAST(x AS DOUBLE) AS x');
 	});
 
+	it('casts a channel whose id is joined after grouping: a raw column in the select, ids in the rows', () => {
+		const over = { select: { x: 'name' }, resolved: { x: column('name') } };
+		expect(copy(over)).not.toContain(' REPLACE (');
+		expect(copy({ ...over, idChannels: new Map([['x', 'name']]) })).toContain(
+			' REPLACE (CAST(x AS DOUBLE) AS x)'
+		);
+	});
+
 	it('has no REPLACE without a positional channel', () => {
 		expect(copy({ select: { fill: 'name' }, resolved: {} })).not.toContain('REPLACE (');
 	});
