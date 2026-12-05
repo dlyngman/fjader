@@ -183,6 +183,8 @@ async function mark(
 		nullDrops?: NullDrop[];
 		bins?: Record<string, BinPadding>;
 		schema?: QueryDescriptor['schema'];
+		/** channel → field, for channels whose ids are joined after grouping (QueryParts.idJoins). */
+		joinIds?: Record<string, string>;
 	} = {}
 ): Promise<MarkHandle> {
 	const baseTable = opts.baseTable ?? 't';
@@ -191,7 +193,18 @@ async function mark(
 		baseTable,
 		parts: {
 			...buildQueryParts(select, null, !!opts.transforms),
-			categoricalKeys: categoricalKeysOf(select),
+			categoricalKeys: new Map([
+				...categoricalKeysOf(select),
+				...Object.entries(opts.joinIds ?? {})
+			]),
+			...(opts.joinIds
+				? {
+						idJoins: Object.entries(opts.joinIds).map(([channel, field]) => ({
+							channel,
+							dim: engine.dimTableFor(field)
+						}))
+					}
+				: {}),
 			...(opts.nullDrops ? { nullDrops: opts.nullDrops } : {}),
 			...(opts.bins ? { bins: opts.bins } : {})
 		},
@@ -1686,5 +1699,239 @@ describe('observeBuilds', () => {
 		off();
 		await activateToggle(['cat']);
 		expect(events).toHaveLength(0);
+	});
+});
+
+describe('ids joined after grouping', () => {
+	// A mark that aggregates groups by its fields' VALUES and joins their dims
+	// to the groups (QueryParts.idJoins), reading its table. Each test runs the
+	// same mark twice, reading id columns through a view and joining after
+	// grouping, and asks for the same rows from both: on the base table and
+	// through a preagg table.
+	type Fields = Record<string, string>;
+	const selectOf = (fields: Fields, joined: boolean) => ({
+		...Object.fromEntries(
+			Object.entries(fields).map(([channel, field]) => [
+				channel,
+				joined ? column(field) : idChannel(field)
+			])
+		),
+		n: count()
+	});
+	/** The mark by view and by join, in `into` (default: the shared group). */
+	async function pair(
+		name: string,
+		fields: Fields,
+		opts: Parameters<typeof mark>[2] = {}
+	): Promise<[byView: MarkHandle, byJoin: MarkHandle]> {
+		const view = await engine.ensureColumns('t', { categorical: Object.values(fields) });
+		const byView = await mark(`${name}-view`, selectOf(fields, false), { ...opts, table: view });
+		const byJoin = await mark(`${name}-join`, selectOf(fields, true), { ...opts, joinIds: fields });
+		return [byView, byJoin];
+	}
+	it('reads the table, groups by the value and joins the dim to the groups', async () => {
+		const [byView, byJoin] = await pair('bars', { x: 'kind', fill: 'cat' });
+
+		const sqlText = engine.markSQL('bars-join')!;
+		expect(sqlText).toContain('FROM "t"');
+		expect(sqlText).not.toContain('_idx');
+		expect(sqlText).toContain('GROUP BY "kind", "cat"');
+		expect(sqlText.match(/LEFT JOIN/g)).toHaveLength(2);
+		expect(engine.markSQL('bars-view')).not.toContain('LEFT JOIN');
+
+		// kind has NULLs: its group has the NULL category's id, not -1.
+		const nullId = engine.identityFor('kind').nullId;
+		expect(rowsOf(byJoin).some(([x]) => x === nullId)).toBe(true);
+		expect(rowsOf(byJoin).some(([x]) => x === -1)).toBe(false);
+		expect(rowsOf(byJoin)).toEqual(rowsOf(byView));
+		expect(rowsOf(byJoin)).toHaveLength(8);
+		// REAL, like an id column: the GPU takes a Float32Array as it is.
+		const types = await conn.all(`DESCRIBE ${sqlText}`);
+		expect(types.find((c) => c.column_name === 'x')?.column_type).toBe('FLOAT');
+		expect(types.find((c) => c.column_name === 'fill')?.column_type).toBe('FLOAT');
+	});
+
+	it('gives a numeric field and an Other bucket the same ids as the view', async () => {
+		// g is an INTEGER column; an Other row in its dim holds value NULL and a
+		// label, and must match no group.
+		await engine.ensureDims('t', { categorical: ['g'] });
+		await engine.acquireSyntheticIdentity('g', 'Other');
+		const [byView, byJoin] = await pair('ints', { x: 'g' });
+		expect(rowsOf(byJoin)).toEqual(rowsOf(byView));
+		expect(rowsOf(byJoin)).toHaveLength(4);
+	});
+
+	it('applies a filter() and a selection to the source rows, inside the grouping', async () => {
+		const transforms = {
+			transforms: [filter(gt('x', 499))],
+			config: { markType: 'bar', table: 't', x: 'x', y: 'n' } as MarkConfig
+		};
+		const reference = new FilterGroup();
+		reference.setEngine(engine);
+		const [byView, byJoin] = await pair('filtered', { x: 'kind' }, { transforms, into: reference });
+		expect(engine.markSQL('filtered-join')).toMatch(/FROM "t" WHERE .*"x" > 499.* GROUP BY "kind"/);
+		expect(rowsOf(byJoin)).toEqual(rowsOf(byView));
+
+		// Never activated: a toggle reads the base table, with its predicate
+		// beside the mark's own.
+		const legend = reference.registerToggle('cat');
+		await settle([byView, byJoin], () => legend.toggle(['a'], false));
+		expect(nonDDL().at(-1)).not.toContain('__dplot_preagg_');
+		expect(rowsOf(byJoin)).toEqual(rowsOf(byView));
+		expect(rowsOf(byJoin)).toEqual(
+			await expected(
+				`SELECT COALESCE(d.id, -1), n FROM (SELECT kind, count(*) AS n FROM t ` +
+					`WHERE x > 499 AND cat = 'a' GROUP BY kind) p LEFT JOIN "${engine.dimTableFor('kind')}" d ` +
+					`ON p.kind IS NOT DISTINCT FROM d.value AND d.label IS NULL`
+			)
+		);
+	});
+
+	it('drops the NULL category as a NULL value on the table and as its id in a preagg table', async () => {
+		await engine.ensureDims('t', { categorical: ['kind'] });
+		const nullId = engine.identityFor('kind').nullId;
+		expect(nullId).not.toBeNull();
+		const nullDrops = [{ channel: 'x', nullId }];
+		const [byView, byJoin] = await pair('drop', { x: 'kind' }, { nullDrops });
+		expect(engine.markSQL('drop-join')).toContain('"kind" IS NOT NULL');
+		expect(rowsOf(byJoin)).toEqual(rowsOf(byView));
+		expect(rowsOf(byJoin).some(([x]) => x === nullId)).toBe(false);
+		expect(rowsOf(byJoin)).toHaveLength(3);
+
+		await activateToggle(['cat']);
+		const legend = group.registerToggle('cat');
+		const from = nonDDL().length;
+		await settle([byView, byJoin], () => legend.toggle(['a'], false));
+		expect(lastQueriesSince(from).every((q) => q.includes('__dplot_preagg_'))).toBe(true);
+		expect(lastQueriesSince(from).some((q) => q.includes(`<> ${nullId}`))).toBe(true);
+		expect(rowsOf(byJoin)).toEqual(rowsOf(byView));
+		expect(rowsOf(byJoin).some(([x]) => x === nullId)).toBe(false);
+		expect(rowsOf(byJoin)).toHaveLength(3);
+	});
+
+	it('builds its preagg table from the table, by value, and reads the same rows from it', async () => {
+		const [byView, byJoin] = await pair('bars', { x: 'kind', fill: 'cat' });
+
+		// A toggle on a field the mark groups by (case 1), and a brush.
+		await activateToggle(['cat']);
+		const built = creates();
+		expect(built).toHaveLength(2);
+		const joinBuild = built.find((c) => !c.includes('_idx'))!;
+		expect(joinBuild).toContain('FROM "t"');
+		expect(joinBuild.match(/LEFT JOIN/g)).toHaveLength(2);
+		expect(joinBuild).toContain('CAST(COALESCE(d0.id, -1) AS REAL) AS "x"');
+		// The two tables hold the same rows, column for column.
+		const tables = built.map((c) => /"(__dplot_preagg_\w+)"/.exec(c)![1]);
+		const cols = 'x, fill, ' + '* EXCLUDE (x, fill)';
+		const [a, b] = await Promise.all(tables.map((t) => expected(`SELECT ${cols} FROM "${t}"`)));
+		expect(a).toEqual(b);
+		const types = await Promise.all(tables.map((t) => conn.all(`DESCRIBE "${t}"`)));
+		const typeOf = (i: number, col: string) =>
+			types[i].find((c) => c.column_name === col)?.column_type;
+		expect(typeOf(0, 'x')).toBe(typeOf(1, 'x'));
+		expect(typeOf(0, 'fill')).toBe(typeOf(1, 'fill'));
+
+		const legend = group.registerToggle('cat');
+		const from = nonDDL().length;
+		await settle([byView, byJoin], () => legend.toggle(['a'], false));
+		expect(lastQueriesSince(from).every((q) => q.includes('__dplot_preagg_'))).toBe(true);
+		expect(rowsOf(byJoin)).toEqual(rowsOf(byView));
+		expect(rowsOf(byJoin)).toHaveLength(4);
+	});
+
+	it('takes a toggle on a field it does not group by, NULL included, through preagg', async () => {
+		await engine.ensureDims('t', { categorical: ['kind'] });
+		const [byView, byJoin] = await pair('bars', { x: 'cat' });
+		await activateToggle(['kind']);
+		expect(creates()).toHaveLength(2);
+
+		const legend = group.registerToggle('kind');
+		const from = nonDDL().length;
+		await settle([byView, byJoin], () => legend.toggle([null], false));
+		expect(lastQueriesSince(from).every((q) => q.includes('__dplot_preagg_'))).toBe(true);
+		expect(rowsOf(byJoin)).toEqual(rowsOf(byView));
+		expect(rowsOf(byJoin)).toHaveLength(2);
+	});
+
+	it('joins ids beside bins grouped by key: a histogram coloured by a field, padded', async () => {
+		// x1 and x2 are edges of one bin, grouped once by its key; fill is joined
+		// on the same grouped rows. Through a preagg table too.
+		const stats = { x: { min: 0, max: 999 } };
+		const lower = bin('x', { steps: 20 });
+		const upper = lower.withOffset(1);
+		const bins = { x1: lower.padding(stats, 'linear')!, x2: upper.padding(stats, 'linear')! };
+		const edges = {
+			x1: castReal(lower.resolve(stats, 'linear')),
+			x2: castReal(upper.resolve(stats, 'linear'))
+		};
+		const transforms = {
+			transforms: [dense()],
+			config: {
+				markType: 'recty',
+				table: 'big',
+				identity: { fill: { dim: engine.dimTableFor('cat'), size: 2, positional: false } }
+			} as MarkConfig
+		};
+		// On `big`: a table of bins × series × selected values has to stay under
+		// a quarter of its source's rows to be built at all.
+		const view = await engine.ensureColumns('big', { categorical: ['cat'] });
+		await engine.ensureDims('big', { categorical: ['g'] });
+		const opts = { bins, transforms, baseTable: 'big' };
+		const byView = await mark(
+			'hist-view',
+			{ ...edges, fill: idChannel('cat'), y: count() },
+			{ ...opts, table: view }
+		);
+		const byJoin = await mark(
+			'hist-join',
+			{ ...edges, fill: column('cat'), y: count() },
+			{ ...opts, joinIds: { fill: 'cat' } }
+		);
+		const ordered = (handle: MarkHandle) =>
+			(handle.arrowTable as unknown as Record<string, unknown>[]).map((r) =>
+				Object.values(r).map(Number)
+			);
+		const sqlText = engine.markSQL('hist-join')!;
+		expect(sqlText).toContain('__bin0');
+		expect(sqlText).toContain('LEFT JOIN');
+		expect(sqlText).not.toContain('_idx');
+		expect(ordered(byJoin)).toEqual(ordered(byView));
+		expect(rowsOf(byJoin).length).toBeGreaterThan(20);
+
+		await activateToggle(['g']);
+		expect(creates()).toHaveLength(2);
+		const legend = group.registerToggle('g');
+		const from = nonDDL().length;
+		await settle([byView, byJoin], () => legend.toggle([0], false));
+		expect(lastQueriesSince(from).every((q) => q.includes('__dplot_preagg_'))).toBe(true);
+		expect(ordered(byJoin)).toEqual(ordered(byView));
+	});
+
+	it('ranks, buckets and pads the joined ids as it does an id column: top N with Other, dense', async () => {
+		await engine.ensureDims('t', { categorical: ['kind', 'cat'] });
+		const { id: otherId } = await engine.acquireSyntheticIdentity('kind', 'Other');
+		const transforms = {
+			transforms: [topN(1, { includeOthers: true }), dense()],
+			config: {
+				markType: 'bar',
+				table: 't',
+				x: 'x',
+				y: 'n',
+				fill: 'fill',
+				groupKeys: ['x', 'fill'],
+				identity: {
+					x: { dim: engine.dimTableFor('kind'), size: otherId + 1, positional: true, otherId },
+					fill: { dim: engine.dimTableFor('cat'), size: 2, positional: false }
+				}
+			} as MarkConfig
+		};
+		const [byView, byJoin] = await pair('top', { x: 'kind', fill: 'cat' }, { transforms });
+		const ordered = (handle: MarkHandle) =>
+			(handle.arrowTable as unknown as Record<string, unknown>[]).map((r) =>
+				Object.values(r).map(Number)
+			);
+		// In result order too: it is what the GPU gets.
+		expect(ordered(byJoin)).toEqual(ordered(byView));
+		expect(rowsOf(byJoin).some(([x]) => x === otherId)).toBe(true);
 	});
 });

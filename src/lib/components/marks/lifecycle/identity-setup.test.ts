@@ -11,6 +11,9 @@ function engine() {
 			async (table: string, _columns: { categorical: { key: string; sql: string }[] }) =>
 				`${table}_view`
 		),
+		ensureDims: vi.fn(
+			async (_table: string, _columns: { categorical: { key: string; sql: string }[] }) => {}
+		),
 		identityFor: vi.fn((key: string) => ({ key, values: ['a', 'b', 'c'], nullId: 7 })),
 		dimTableFor: (key: string) => `dim_${key}`,
 		presentTableFor: () => null,
@@ -53,6 +56,7 @@ function setup(over: Partial<IdentitySetup> = {}) {
 		hasOtherBucket: () => false,
 		destroyed: () => false,
 		superseded: () => false,
+		joinsIdsAfterGrouping: () => false,
 		setIdentitySource: (fields: string[], view: string | null) => {
 			identityFields = new Set(fields);
 			identityView = view;
@@ -92,6 +96,20 @@ describe('ensureIdentityColumns', () => {
 		});
 		expect([...s.identityFields()]).toEqual(['species']);
 		expect(s.identityView()).toBe('penguins_view');
+	});
+
+	it('asks for the dims alone, and no view, for a mark that joins its ids after grouping', async () => {
+		const s = setup({ joinsIdsAfterGrouping: () => true });
+		await ensureIdentityColumns(s.input);
+		expect(s.queryEngine.ensureColumns).not.toHaveBeenCalled();
+		expect(s.queryEngine.ensureDims).toHaveBeenCalledWith('penguins', {
+			categorical: [{ key: 'species', sql: '"species"' }]
+		});
+		// The fields, so the mark's channels are known to hold ids; no view, so
+		// it reads its table.
+		expect([...s.identityFields()]).toEqual(['species']);
+		expect(s.identityView()).toBeNull();
+		expect(s.identity()?.x).toBeDefined();
 	});
 
 	it('a superseded run leaves what the mark reads to the run after it', async () => {

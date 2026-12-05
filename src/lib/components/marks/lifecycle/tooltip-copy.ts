@@ -26,6 +26,12 @@ export interface CopyFromQuery {
 	select: Record<string, unknown>;
 	/** The select the query was built from: its channels resolved and encoded. */
 	resolved: Record<string, unknown>;
+	/**
+	 * The channels the query's RESULT holds as category ids
+	 * (QueryParts.categoricalKeys), whatever `resolved` has for them: one whose
+	 * id is joined after grouping is the field's own value there.
+	 */
+	idChannels?: ReadonlyMap<string, string>;
 	schema: { get(column: string): { jsType?: string } | undefined } | null;
 	/** `tooltip: { sortTable: true }`. */
 	sorted: boolean;
@@ -41,11 +47,11 @@ export function copyFromQuery(copy: CopyFromQuery): string {
 	// Pre-cast numeric axis columns to DOUBLE (avoids DECIMAL overflow
 	// in distance math).
 	//
-	// Band/point axes: an axis WITH identity already selects the view's
-	// id column, which is a cast node rather than a raw column ref, so
-	// it falls through to the plain CAST below and the tooltip table
-	// carries ids — matching TooltipManager, which translates slot <->
-	// id through the live scale (see its BAND IDENTITY section).
+	// Band/point axes: an axis WITH identity holds ids in the query's
+	// result (`idChannels`), whether it selects an id column or its ids are
+	// joined after grouping, so it takes the plain CAST below and the
+	// tooltip table carries ids — matching TooltipManager, which translates
+	// slot <-> id through the live scale (see its BAND IDENTITY section).
 	//
 	// There is no band axis that arrives here as raw category strings: the
 	// query always selects the id column, and an axis that cannot be dimmed
@@ -55,7 +61,10 @@ export function copyFromQuery(copy: CopyFromQuery): string {
 		if (!(c in copy.select)) continue;
 		const expr = copy.resolved[c];
 		const isRawColumnRef =
-			expr != null && isColumnRef(expr as ExprNode) && !isColumnParam(expr as ExprNode);
+			!copy.idChannels?.has(c) &&
+			expr != null &&
+			isColumnRef(expr as ExprNode) &&
+			!isColumnParam(expr as ExprNode);
 		const jsType = isRawColumnRef
 			? copy.schema?.get((expr as { column: string }).column)?.jsType
 			: undefined;

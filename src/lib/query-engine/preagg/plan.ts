@@ -117,9 +117,12 @@ export interface PreaggCreation {
 	/**
 	 * Fields grouped by value inside and mapped to their ids on the grouped
 	 * result: `raw` is the inner column, `alias` the id column, `dim` the dim
-	 * table joined on value. Empty for every other table.
+	 * table joined on value. An active dim the mark does not group by, and the
+	 * mark's own channels whose ids it joins after grouping (QueryParts.idJoins):
+	 * those are `real`, the type an id channel has in every table and result.
+	 * Empty for every other table.
 	 */
-	joins: Array<{ raw: string; alias: string; dim: string }>;
+	joins: Array<{ raw: string; alias: string; dim: string; real?: boolean }>;
 	/**
 	 * The mark's padding rows, held in the table so its reads need no padding
 	 * (see TransformCompiler.padRows), or null. `rows` is their SELECT over
@@ -190,8 +193,10 @@ export interface PreaggState {
  * does not decompose).
  *
  * A `value` dim's column is resolved per mark:
- * 1. The mark already groups by the field's id (a channel reading only its
- *    id column): nothing is added; the filter goes on that channel.
+ * 1. The mark already groups by the field (a channel it states as the field's
+ *    id channel, QueryParts.categoricalKeys): nothing is added; the filter
+ *    goes on that channel, which the table holds as ids whether the mark
+ *    reads an id column or joins its ids after grouping.
  * 2. The field's dim covers the mark's base table, so every non-NULL value
  *    has an id: the field is grouped by value inside and mapped to its ids
  *    on the grouped result, a join over thousands of rows rather than a
@@ -296,8 +301,11 @@ export function planPreagg(
 
 	// CAST-wrap dimension preaggCols (bake CAST into the preagg table).
 	// Partial-aggregate and active columns stay raw for recombination.
+	const idJoins = parts.idJoins ?? [];
 	for (const [ch, expr] of Object.entries(preaggCols)) {
 		if (ch.startsWith('__ps') || ch.startsWith('__active') || ch.startsWith('__raw')) continue;
+		// A value its id is joined from keeps its type, which is the dim's.
+		if (idJoins.some((join) => join.channel === ch)) continue;
 		// A bin key keeps its own type: the edges are computed from it.
 		if (ch.startsWith(BIN_KEY_PREFIX)) continue;
 		// A window's exact order value is a date or a timestamp, never a number.
@@ -305,6 +313,20 @@ export function planPreagg(
 		if (isAggregateExpression(expr)) continue;
 		preaggCols[ch] = castNumeric(expr, schema) as ExprNode;
 	}
+
+	// The mark's own channels whose ids are joined after grouping: the table is
+	// grouped by the value and holds the id, as the mark's base read is and
+	// does, so a read of the table finds the column a read through an identity
+	// view would have built. After the padding plan, which lists the channel
+	// among the table's dims by its own name.
+	idJoins.forEach(({ channel, dim }, k) => {
+		const value = preaggCols[channel];
+		if (!value) return;
+		const raw = `__rawc${k}`;
+		delete preaggCols[channel];
+		preaggCols[raw] = value;
+		joins.push({ raw, alias: channel, dim, real: true });
+	});
 
 	return {
 		creation: {
@@ -745,7 +767,10 @@ function realRowsSQL(creation: PreaggCreation, filters: FilterExpr[], ordered: b
 	const quote = (name: string) => `"${name.replaceAll('"', '""')}"`;
 	const raws = creation.joins.map((j) => quote(j.raw)).join(', ');
 	const ids = creation.joins
-		.map((j, k) => `COALESCE(d${k}.id, -1) AS ${quote(j.alias)}`)
+		.map((j, k) => {
+			const id = `COALESCE(d${k}.id, -1)`;
+			return `${j.real ? `CAST(${id} AS REAL)` : id} AS ${quote(j.alias)}`;
+		})
 		.join(', ');
 	// As the identity view joins: IS NOT DISTINCT FROM, so the NULL category
 	// gets its id and not -1 (a toggle on it filters by that id); the label

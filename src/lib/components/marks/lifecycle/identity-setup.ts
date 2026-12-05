@@ -89,6 +89,11 @@ export interface IdentitySetup {
 	 * No fields and null when the mark has no categorical channel.
 	 */
 	readonly setIdentitySource: (fields: string[], view: string | null) => void;
+	/**
+	 * Whether the mark joins its ids after grouping (QueryParts.idJoins): it
+	 * then needs its fields' dims and no view, and reads its table.
+	 */
+	readonly joinsIdsAfterGrouping: () => boolean;
 	/** The mark's channels that carry ids, as last set. */
 	readonly identity: () => Record<string, ChannelIdentity> | null;
 	readonly setIdentity: (identity: Record<string, ChannelIdentity> | null) => void;
@@ -227,7 +232,14 @@ export async function ensureIdentityColumns(setup: IdentitySetup): Promise<void>
 	// Fatal, unlike at C0: the query now selects these columns and reads FROM
 	// the view. Failing here gives a message naming the mark and the fields;
 	// continuing would fail at the binder with neither.
-	const view = await setup.queryEngine.ensureColumns(setup.table, { categorical });
+	// A mark that joins its ids to its groups reads its table and the dims; any
+	// other selects id columns, from the view with exactly these fields.
+	let view: string | null = null;
+	if (setup.joinsIdsAfterGrouping()) {
+		await setup.queryEngine.ensureDims(setup.table, { categorical });
+	} else {
+		view = await setup.queryEngine.ensureColumns(setup.table, { categorical });
+	}
 	// Torn down while the dims were built: the scales below may have been
 	// dropped with a ChartScales the chart has since replaced. Only a
 	// destroyed lifecycle, not a superseded setup run: identity goes to the
