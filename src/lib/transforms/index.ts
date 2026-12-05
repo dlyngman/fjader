@@ -1650,7 +1650,10 @@ function collapseIntoOther(
 			memberKeys.push(col);
 		} else if (alias === by) {
 			// Not cast yet: members are summed again below, at full precision.
-			member[alias] = sqlTag`SUM(${col}) FILTER (WHERE ${hasValue(col)})` as ExprNode;
+			// A member with no value keeps what its rows hold (the MAX), as
+			// valuedSum does, for the step below to pass on.
+			member[alias] =
+				sqlTag`COALESCE(SUM(${col}) FILTER (WHERE ${hasValue(col)}), MAX(${col}))` as ExprNode;
 		} else {
 			member[alias] = sqlTag`MAX(${col})` as ExprNode;
 		}

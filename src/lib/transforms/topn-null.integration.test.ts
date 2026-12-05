@@ -264,6 +264,43 @@ describe('NULL measures with identity', () => {
 		});
 	});
 
+	describe('a bar where nothing has a value', () => {
+		// NaN, as the mark's own cast gives any measure with no value: the column
+		// reaches the GPU as a Float32Array read without its validity bitmap, so
+		// a NULL there would draw as 0.
+		const nan = (v: unknown) => v !== null && Number.isNaN(Number(v));
+
+		it('Other holding only a category with no value is NaN, not NULL', async () => {
+			const rows = await db.all(others(4).apply(perCategory(), config()).toString());
+			expect(order(rows)).toEqual(['Big', 'Mid', 'Gap', 'Small', 'Other']);
+			const other = rows.find((r) => Number(r.x) === otherId)!;
+			expect(nan(other.y2)).toBe(true);
+		});
+
+		it('a kept category with no value is NaN, not NULL', async () => {
+			const rows = await db.all(others(10).apply(perCategory(), config()).toString());
+			const empty = rows.find((r) => nameOf.get(Number(r.x)) === 'Empty')!;
+			expect(nan(empty.y2)).toBe(true);
+		});
+
+		it('grouped: a series of Other with no valued member is NaN, not NULL', async () => {
+			// Top 3 keeps Big, Mid and Gap: Other is Small and Empty, both regions
+			// valued through Small. Top 4 leaves Empty alone in it.
+			const rows = await db.all(others(4).apply(perCell(), cells()).toString());
+			const inOther = rows.filter((r) => Number(r.x) === otherId);
+			expect(inOther.length).toBe(2);
+			for (const r of inOther) expect(nan(r.y2)).toBe(true);
+		});
+
+		it('without the casts (a tooltip table, a fit) it stays NULL', async () => {
+			const uncast = Query.from('sales_v')
+				.select({ x: column('category_idx'), y2: sum(column('revenue')) })
+				.groupby(column('category_idx')) as SelectQuery;
+			const rows = await db.all(others(4).apply(uncast, config()).toString());
+			expect(rows.find((r) => Number(r.x) === otherId)!.y2).toBeNull();
+		});
+	});
+
 	describe('the sort prop', () => {
 		it('descending: a category with no value is last, not first', async () => {
 			const rows = await db.all(rank(sortX('desc')).apply(perCategory(), config()).toString());
