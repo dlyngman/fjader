@@ -270,8 +270,9 @@ describe('Transforms', () => {
 				.groupby(column('category'));
 			const sql = compiler.applyToQuery(q).toString();
 
-			// Ties broken on the band, so the top n is deterministic.
-			expect(sql).toMatch(/ROW_NUMBER\(\) OVER \(ORDER BY "y2" DESC, "x"\)/);
+			// Rows with no value last, then by value; ties broken on the band, so
+			// the top n is deterministic.
+			expect(sql).toMatch(/ROW_NUMBER\(\) OVER \(ORDER BY \(NOT .+\) ASC, "y2" DESC, "x"\)/);
 			expect(sql).toMatch(/"__dplot_rank" <= 3/);
 			// Published rather than consumed and dropped: the band axis reads this
 			// column to order itself, because row order does not survive the stack
@@ -292,7 +293,7 @@ describe('Transforms', () => {
 				.groupby(column('category'));
 			const sql = compiler.applyToQuery(q).toString();
 
-			expect(sql).toMatch(/ORDER BY "x2" DESC/);
+			expect(sql).toMatch(/ASC, "x2" DESC, "y"\)/);
 		});
 
 		it('SQL topN throws a clear error when the value alias is missing', () => {

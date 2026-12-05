@@ -1267,11 +1267,14 @@ export function rank(sort: NormalizedSortConfig | (() => NormalizedSortConfig)):
 
 			const bandCol = column(band);
 			const grouped = !!config.groupKeys;
+			// Over the rows that have a value (hasValue): NULL for a category
+			// with none, which ranks last in either direction, below.
+			const valued = sqlTag`FILTER (WHERE ${hasValue(column(by))}) OVER (PARTITION BY ${bandCol})`;
 			const perCategory = grouped
-				? sqlTag`SUM(${column(by)}) OVER (PARTITION BY ${bandCol})`
+				? sqlTag`SUM(${column(by)}) ${valued}`
 				: s.direction === 'desc'
-					? sqlTag`MAX(${column(by)}) OVER (PARTITION BY ${bandCol})`
-					: sqlTag`MIN(${column(by)}) OVER (PARTITION BY ${bandCol})`;
+					? sqlTag`MAX(${column(by)}) ${valued}`
+					: sqlTag`MIN(${column(by)}) ${valued}`;
 			const totals = Query.from({ __rank_base: query }).select({
 				...passthroughSelect(aliases),
 				__dplot_rank_measure: perCategory as ExprNode
@@ -1282,6 +1285,7 @@ export function rank(sort: NormalizedSortConfig | (() => NormalizedSortConfig)):
 			const order = [
 				// Other last, whatever it sums to.
 				...(otherId != null ? [sqlTag`(${bandCol} = ${otherId}) ASC`] : []),
+				noValueLast(measure),
 				s.direction === 'desc' ? sqlTag`${measure} DESC` : sqlTag`${measure} ASC`,
 				sqlTag`${bandCol} ASC`
 			];
@@ -1416,6 +1420,31 @@ function rawSql(text: string) {
 	return sqlTag([text] as unknown as TemplateStringsArray);
 }
 
+/**
+ * Whether a value is NaN, for a value of any type. A mark's own read casts a
+ * NULL measure to NaN (castReal), which DuckDB orders above every number and
+ * which turns any sum it is part of into NaN. TRY_CAST, because the value a
+ * mark ranks by need not be a number (a MAX of a date, a string): what does
+ * not convert is NULL here, so not NaN, where a plain cast or a bare isnan()
+ * fails the query.
+ */
+function isNaNValue(expr: ExprNode) {
+	return sqlTag`(isnan(TRY_CAST(${expr} AS DOUBLE)) IS TRUE)`;
+}
+
+/**
+ * Whether a measure has a value: neither NULL (a read without the casts, as a
+ * tooltip table's or a fit's) nor NaN. Never NULL itself, so it filters.
+ */
+function hasValue(expr: ExprNode) {
+	return sqlTag`(${expr} IS NOT NULL AND NOT ${isNaNValue(expr)})`;
+}
+
+/** An ORDER BY key that puts rows with no value (NULL or NaN) last. */
+function noValueLast(expr: ExprNode) {
+	return sqlTag`(NOT ${hasValue(expr)}) ASC`;
+}
+
 function topNSQL(count: number | (() => number), options: TopNOptions): SqlTransform {
 	const current = typeof count === 'number' ? () => count : count;
 	return {
@@ -1465,13 +1494,18 @@ function topNSQL(count: number | (() => number), options: TopNOptions): SqlTrans
 				//
 				// DENSE_RANK over (total, band) so a tie still yields exactly n
 				// categories, deterministically.
+				//
+				// A cell with no value is left out of its category's total, and a
+				// category with no value at all ranks last (hasValue): it has
+				// nothing to be in the top n by, and is on the axis, or in Other,
+				// only where n reaches it.
 				const totals = Query.from({ __topn_base: query }).select({
 					...passthroughSelect(aliases),
-					__dplot_topn_total: sqlTag`SUM(${column(by)}) OVER (PARTITION BY ${column(band)})`
+					__dplot_topn_total: sqlTag`SUM(${column(by)}) FILTER (WHERE ${hasValue(column(by))}) OVER (PARTITION BY ${column(band)})`
 				});
 				rankedRows = Query.from({ __topn_totals: totals }).select({
 					...passthroughSelect(aliases),
-					[RANK_COLUMN]: sqlTag`DENSE_RANK() OVER (ORDER BY "__dplot_topn_total" DESC, ${column(band)})`
+					[RANK_COLUMN]: sqlTag`DENSE_RANK() OVER (ORDER BY ${noValueLast(column('__dplot_topn_total'))}, "__dplot_topn_total" DESC, ${column(band)})`
 				});
 			} else {
 				// Simple: rank rows by value, ties broken on the band, as the grouped
@@ -1479,9 +1513,10 @@ function topNSQL(count: number | (() => number), options: TopNOptions): SqlTrans
 				// whichever rows the window sees first, so two reads of the same data
 				// (base and preagg, before and after a window move) could disagree and
 				// a category swap in and out of the top and Other on an update.
+				// A row with no value ranks last, as a category does above.
 				rankedRows = Query.from({ __topn_base: query }).select({
 					...passthroughSelect(aliases),
-					[RANK_COLUMN]: sqlTag`ROW_NUMBER() OVER (ORDER BY ${column(by)} DESC, ${column(band)})`
+					[RANK_COLUMN]: sqlTag`ROW_NUMBER() OVER (ORDER BY ${noValueLast(column(by))}, ${column(by)} DESC, ${column(band)})`
 				});
 			}
 
@@ -1598,6 +1633,13 @@ function collapseIntoOther(
 	// RAW ROW past the cutoff — ids repeated, and a list that grows with the table
 	// rather than the field. Every aggregate below (SUM, MAX, MIN) gives the same
 	// answer over these rows as over the raw ones, so Other's values are unchanged.
+	//
+	// The value sums what has a value: a member with none (it ranks last, so it
+	// is in Other whenever anything is) would turn Other's bar into NaN. Where
+	// nothing summed has a value the result is what the rows hold, by MAX: the
+	// NaN of the mark's own read, the NULL of a read without the casts.
+	const valuedSum = (col: ExprNode) =>
+		sqlTag`CAST(COALESCE(SUM(${col}) FILTER (WHERE ${hasValue(col)}), MAX(${col})) AS REAL)` as ExprNode;
 	const src = column(BAND_SOURCE_COLUMN);
 	const member: Record<string, ExprNode> = {};
 	const memberKeys: ExprNode[] = [src];
@@ -1607,7 +1649,8 @@ function collapseIntoOther(
 			member[alias] = col;
 			memberKeys.push(col);
 		} else if (alias === by) {
-			member[alias] = sqlTag`SUM(${col})` as ExprNode;
+			// Not cast yet: members are summed again below, at full precision.
+			member[alias] = sqlTag`SUM(${col}) FILTER (WHERE ${hasValue(col)})` as ExprNode;
 		} else {
 			member[alias] = sqlTag`MAX(${col})` as ExprNode;
 		}
@@ -1626,7 +1669,7 @@ function collapseIntoOther(
 			collapse[alias] = col;
 			keys.push(col);
 		} else if (alias === by) {
-			collapse[alias] = sqlTag`CAST(SUM(${col}) AS REAL)` as ExprNode;
+			collapse[alias] = valuedSum(col);
 		} else {
 			collapse[alias] = sqlTag`COALESCE(MAX(${col}), 0)` as ExprNode;
 		}
@@ -1640,8 +1683,10 @@ function collapseIntoOther(
 	const past = sqlTag`${rank} > ${n}`;
 	collapse[OTHER_IDS_COLUMN] =
 		sqlTag`list(CAST(${src} AS INTEGER) ORDER BY ${src}) FILTER (WHERE ${past})` as ExprNode;
+	// A member with no value adds nothing to the bucket: 0 in its list, which
+	// is added up to split Other's bar.
 	collapse[OTHER_VALUES_COLUMN] =
-		sqlTag`list(CAST(${column(by)} AS DOUBLE) ORDER BY ${src}) FILTER (WHERE ${past})` as ExprNode;
+		sqlTag`list(CASE WHEN ${hasValue(column(by))} THEN CAST(${column(by)} AS DOUBLE) ELSE 0 END ORDER BY ${src}) FILTER (WHERE ${past})` as ExprNode;
 	return Query.from({ __topn_members: members })
 		.select(collapse)
 		.groupby(...keys);
