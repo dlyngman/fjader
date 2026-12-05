@@ -115,8 +115,9 @@ export async function fetchCategoricalDomains(
 		if (!identityField) return;
 		fetches.push(
 			(async () => {
-				// Idempotent and coalesced — the mark's own setup calls this too.
-				await coordinator.ensureColumns(table, { categorical: [identityField] });
+				// The dim alone: this reads its categories and no id column. The
+				// mark's own setup asks for its view.
+				await coordinator.ensureDims(table, { categorical: [identityField] });
 				if (stale()) return;
 				// This table's categories: the dim spans every table on the field.
 				const categories = categoriesOf(identityField.key);
@@ -175,8 +176,8 @@ export async function fetchCategoricalDomains(
 	if (facetBandScale && facetKey) {
 		fetches.push(
 			(async () => {
-				// Idempotent and coalesced — the mark's own setup calls this too.
-				await coordinator.ensureColumns(table, { categorical: [facetKey] });
+				// The dim alone, as above.
+				await coordinator.ensureDims(table, { categorical: [facetKey] });
 				if (stale()) return;
 				const categories = categoriesOf(facetKey.key);
 				if (categories.length > 0 && place('fx', facetBandScale))
@@ -218,8 +219,8 @@ export async function fetchCategoricalDomains(
 				if (colorIdentity) {
 					fetches.push(
 						(async () => {
-							// Idempotent and coalesced — the mark's own setup calls this too.
-							await coordinator.ensureColumns(table, { categorical: [colorIdentity] });
+							// The dim alone, as above.
+							await coordinator.ensureDims(table, { categorical: [colorIdentity] });
 							if (stale()) return;
 							const categories = coordinator.categoryValues(colorIdentity.key);
 							if (categories.length > 0) {
@@ -276,7 +277,7 @@ export async function fetchCategoricalDomains(
 		if (seriesIdentity) {
 			fetches.push(
 				(async () => {
-					await coordinator.ensureColumns(table, { categorical: [seriesIdentity] });
+					await coordinator.ensureDims(table, { categorical: [seriesIdentity] });
 					if (stale()) return;
 					const categories = coordinator.categoryValues(seriesIdentity.key);
 					if (categories.length > 0) {

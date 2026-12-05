@@ -76,8 +76,16 @@ export interface IdentitySetup {
 	readonly hasOtherBucket: () => boolean;
 	/** The mark was torn down: nothing more is handed to a scale. */
 	readonly destroyed: () => boolean;
-	/** The fields this mark has an id column for: added to here. */
-	readonly identityFields: Set<string>;
+	/**
+	 * A later setup run has started. This run still hands identity to the
+	 * scales, but what the mark READS is the latest run's alone.
+	 */
+	readonly superseded: () => boolean;
+	/**
+	 * The fields this mark selects an id column for, and the view carrying
+	 * exactly those columns: set together, replacing what a run before set.
+	 */
+	readonly setIdentitySource: (fields: string[], view: string) => void;
 	/** The mark's channels that carry ids, as last set. */
 	readonly identity: () => Record<string, ChannelIdentity> | null;
 	readonly setIdentity: (identity: Record<string, ChannelIdentity>) => void;
@@ -96,10 +104,8 @@ export interface IdentitySetup {
 /**
  * Request identity id columns for this mark's categorical axes.
  *
- * Runs inside the setup Promise.all, so every mark on a chart calls it in the
- * same tick — which is what CategoricalIdentity's coalescer is built for: they
- * union into one CREATE OR REPLACE VIEW rather than one per mark. Also re-run
- * after an identity reset, which is a reload rebuilding the dims from scratch.
+ * Runs inside the setup Promise.all. Also re-run after an identity reset,
+ * which is a reload rebuilding the dims from scratch.
  *
  * Plain columns and fixed SQL expressions both get a dim (#197). They
  * are not two paths: identityKeyFor hands over a key and the SQL producing the
@@ -111,11 +117,12 @@ export interface IdentitySetup {
  *
  * Reads every categorical channel, not only the positional axes: the two
  * band/point axes, then the facet key and the ordinal colour key below. They
- * are registered in ONE call so they share a single coalesced CREATE OR
- * REPLACE VIEW rather than triggering one rebuild each.
+ * are registered in ONE call, because the call names the mark's view: the one
+ * with an id column for each of these fields and no other, so the mark's
+ * scans pay for its own joins only.
  *
  * These columns ARE consumed: the mark's query selects the id column for
- * any axis in `identityFields`, and the scale keeps ids as its internal
+ * each of these fields, and the scale keeps ids as its internal
  * representation. Failing here is therefore fatal, not additive — which is
  * why the await below is unguarded.
  */
@@ -146,8 +153,8 @@ export async function ensureIdentityColumns(setup: IdentitySetup): Promise<void>
 	}
 	// The two non-axis categorical channels. Neither has a scale type on x or
 	// y, but both are categorical over the same table and want the same dim,
-	// and both are registered HERE rather than in their own pass so they join
-	// the coalesced CREATE OR REPLACE VIEW the axes already trigger.
+	// and both are registered HERE rather than in their own pass: the mark
+	// reads ONE view, with every id column it selects.
 
 	// Ordinal colour. Continuous colour has no categories and wants no dim,
 	// so this gates on isOrdinal rather than on the channel existing.
@@ -208,14 +215,24 @@ export async function ensureIdentityColumns(setup: IdentitySetup): Promise<void>
 	// Fatal, unlike at C0: the query now selects these columns and reads FROM
 	// the view. Failing here gives a message naming the mark and the fields;
 	// continuing would fail at the binder with neither.
-	await setup.queryEngine.ensureColumns(setup.table, { categorical });
+	const view = await setup.queryEngine.ensureColumns(setup.table, { categorical });
 	// Torn down while the dims were built: the scales below may have been
 	// dropped with a ChartScales the chart has since replaced. Only a
 	// destroyed lifecycle, not a superseded setup run: identity goes to the
 	// scales read live from the chart context, so a live run handing it
 	// over is harmless.
 	if (setup.destroyed()) return;
-	for (const { key } of categorical) setup.identityFields.add(key);
+	// The fields and the view this call awaited, together and replacing: the
+	// mark then selects only id columns the relation it reads has. Not from a
+	// superseded run: a later one may ask for other fields (a scale type that
+	// settled, a colour scale that attached), and whichever finished last
+	// would otherwise leave fields of one run reading the view of another.
+	if (!setup.superseded()) {
+		setup.setIdentitySource(
+			categorical.map(({ key }) => key),
+			view
+		);
+	}
 
 	// Tell the transforms which dim each categorical channel is identified by.
 	//
@@ -247,15 +264,10 @@ export async function ensureIdentityColumns(setup: IdentitySetup): Promise<void>
 		};
 	};
 	for (const { axis, key } of axes) describe(axis, key, true);
-	if (colorKey && setup.identityFields.has(colorKey.key)) {
-		describe(setup.roles.color, colorKey.key, false);
-	}
-	if (seriesChannel && seriesKey && setup.identityFields.has(seriesKey.key)) {
-		describe(seriesChannel, seriesKey.key, false);
-	}
-	if (facetKey && setup.identityFields.has(facetKey.key)) {
-		describe('__facet', facetKey.key, false);
-	}
+	// Each of these keys is in `categorical`, so its dim is built.
+	if (colorKey) describe(setup.roles.color, colorKey.key, false);
+	if (seriesChannel && seriesKey) describe(seriesChannel, seriesKey.key, false);
+	if (facetKey) describe('__facet', facetKey.key, false);
 	setup.setIdentity(identity);
 
 	// Hand each band scale the engine's live id -> value array, so it can build

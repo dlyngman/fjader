@@ -75,7 +75,7 @@ describe('identity ids through topN', () => {
 	 */
 	async function topTwoWithOther(field: string, otherId: number, dropNull = false) {
 		const idCol = identity.idColumn(field);
-		let query = Query.from(identity.sourceFor('sales'))
+		let query = Query.from(identity.sourceFor('sales', ['category']))
 			.select({
 				x: sql`CAST(${column(idCol)} AS REAL)`,
 				total: sql`SUM(amount)::REAL`
@@ -219,7 +219,7 @@ describe('identity ids through topN', () => {
 				expect(dim.values.slice(0, 3).every((v) => typeof v !== 'string')).toBe(true);
 
 				// And the synthetic row still cannot join to a source row.
-				const rows = await db.all(`SELECT COUNT(*) AS n FROM "${identity.sourceFor('t')}"`);
+				const rows = await db.all(`SELECT COUNT(*) AS n FROM "${identity.sourceFor('t', ['k'])}"`);
 				expect(Number(rows[0].n)).toBe(3);
 			});
 		}
@@ -244,10 +244,14 @@ describe('identity ids through topN', () => {
 		// The reserved row has no match in the source, so the LEFT JOIN must not
 		// see it — a duplicate value here would fan out every matching row.
 		await identity.ensureColumns('sales', { categorical: ['category'] });
-		const before = await db.all(`SELECT COUNT(*) AS n FROM "${identity.sourceFor('sales')}"`);
+		const before = await db.all(
+			`SELECT COUNT(*) AS n FROM "${identity.sourceFor('sales', ['category'])}"`
+		);
 
 		await identity.acquireSynthetic('category', 'Other');
-		const after = await db.all(`SELECT COUNT(*) AS n FROM "${identity.sourceFor('sales')}"`);
+		const after = await db.all(
+			`SELECT COUNT(*) AS n FROM "${identity.sourceFor('sales', ['category'])}"`
+		);
 
 		expect(Number(after[0].n)).toBe(Number(before[0].n));
 	});

@@ -8,7 +8,8 @@ import { ensureIdentityColumns, OtherClaims, type IdentitySetup } from './identi
 function engine() {
 	return {
 		ensureColumns: vi.fn(
-			async (_table: string, _columns: { categorical: { key: string; sql: string }[] }) => {}
+			async (table: string, _columns: { categorical: { key: string; sql: string }[] }) =>
+				`${table}_view`
 		),
 		identityFor: vi.fn((key: string) => ({ key, values: ['a', 'b', 'c'], nullId: 7 })),
 		dimTableFor: (key: string) => `dim_${key}`,
@@ -31,7 +32,8 @@ function band() {
 function setup(over: Partial<IdentitySetup> = {}) {
 	const queryEngine = engine();
 	const x = band();
-	const identityFields = new Set<string>();
+	let identityFields = new Set<string>();
+	let identityView: string | null = null;
 	let identity: Record<string, unknown> | null = null;
 	const setIdentity = vi.fn((next: Record<string, unknown>) => (identity = next));
 	const input = {
@@ -50,7 +52,11 @@ function setup(over: Partial<IdentitySetup> = {}) {
 		nulls: () => undefined,
 		hasOtherBucket: () => false,
 		destroyed: () => false,
-		identityFields,
+		superseded: () => false,
+		setIdentitySource: (fields: string[], view: string) => {
+			identityFields = new Set(fields);
+			identityView = view;
+		},
 		identity: () => identity as never,
 		setIdentity: setIdentity as never,
 		others: new OtherClaims('bar-1', queryEngine as never),
@@ -58,7 +64,15 @@ function setup(over: Partial<IdentitySetup> = {}) {
 		resolve: vi.fn(),
 		...over
 	} as IdentitySetup;
-	return { input, queryEngine, x, identityFields, setIdentity, identity: () => identity };
+	return {
+		input,
+		queryEngine,
+		x,
+		identityFields: () => identityFields,
+		identityView: () => identityView,
+		setIdentity,
+		identity: () => identity
+	};
 }
 
 describe('ensureIdentityColumns', () => {
@@ -67,7 +81,7 @@ describe('ensureIdentityColumns', () => {
 		await ensureIdentityColumns(s.input);
 		expect(s.queryEngine.ensureColumns).not.toHaveBeenCalled();
 		expect(s.setIdentity).not.toHaveBeenCalled();
-		expect(s.identityFields.size).toBe(0);
+		expect(s.identityFields().size).toBe(0);
 	});
 
 	it('asks for a band axis’s id column, and records the field once it is there', async () => {
@@ -76,7 +90,20 @@ describe('ensureIdentityColumns', () => {
 		expect(s.queryEngine.ensureColumns).toHaveBeenCalledWith('penguins', {
 			categorical: [{ key: 'species', sql: '"species"' }]
 		});
-		expect([...s.identityFields]).toEqual(['species']);
+		expect([...s.identityFields()]).toEqual(['species']);
+		expect(s.identityView()).toBe('penguins_view');
+	});
+
+	it('a superseded run leaves what the mark reads to the run after it', async () => {
+		// A later run may ask for other fields (a scale type that settled): the
+		// fields of one run must never be read through the view of another.
+		const s = setup({ superseded: () => true });
+		await ensureIdentityColumns(s.input);
+		expect(s.queryEngine.ensureColumns).toHaveBeenCalledTimes(1);
+		expect(s.identityFields().size).toBe(0);
+		expect(s.identityView()).toBeNull();
+		// Identity still goes to the scale, read live from the chart.
+		expect(s.x.setIdentity).toHaveBeenCalled();
 	});
 
 	it('tells the transforms the axis’s dim and size, as a positional channel', async () => {
@@ -177,7 +204,7 @@ describe('ensureIdentityColumns', () => {
 	it('hands nothing over when the mark was torn down while the dims were built', async () => {
 		const s = setup({ destroyed: () => true });
 		await ensureIdentityColumns(s.input);
-		expect(s.identityFields.size).toBe(0);
+		expect(s.identityFields().size).toBe(0);
 		expect(s.setIdentity).not.toHaveBeenCalled();
 		expect(s.x.setIdentity).not.toHaveBeenCalled();
 	});

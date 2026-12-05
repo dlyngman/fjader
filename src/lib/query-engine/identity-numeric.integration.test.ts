@@ -100,7 +100,7 @@ describe('band axis over a non-VARCHAR column', () => {
 		it('emits the same id for every row of a value through the view', async () => {
 			await identity.ensureColumns('t', { categorical: ['yr'] });
 			const rows = await db.all(
-				`SELECT yr, "${identity.idColumn('yr')}" AS idx FROM "${identity.sourceFor('t')}" ORDER BY yr, n`
+				`SELECT yr, "${identity.idColumn('yr')}" AS idx FROM "${identity.sourceFor('t', ['yr'])}" ORDER BY yr, n`
 			);
 			expect(rows.map((r) => [Number(r.yr), Number(r.idx)])).toEqual([
 				[2021, 0],

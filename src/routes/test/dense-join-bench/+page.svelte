@@ -238,9 +238,7 @@
 				);
 
 				status = `dimming ${field}…`;
-				await queryEngine.ensureColumns(table, { categorical: [field] });
-
-				const view = `"${queryEngine.identitySourceFor(table)}"`;
+				const view = `"${await queryEngine.ensureColumns(table, { categorical: [field] })}"`;
 				const idCol = `"${queryEngine.identityColumn(field)}"`;
 				const dim = queryEngine.dimTableFor(field);
 

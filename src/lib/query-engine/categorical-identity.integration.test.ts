@@ -123,7 +123,7 @@ describe('CategoricalIdentity', () => {
 		// Both tables' NULL rows carry the one NULL id.
 		const nullId = identity.identity('species').nullId;
 		const ids = await db.all(
-			`SELECT DISTINCT "${identity.idColumn('species')}" AS idx FROM "${identity.sourceFor('more_penguins')}" WHERE species IS NULL`
+			`SELECT DISTINCT "${identity.idColumn('species')}" AS idx FROM "${identity.sourceFor('more_penguins', ['species'])}" WHERE species IS NULL`
 		);
 		expect(ids.map((r) => Number(r.idx))).toEqual([nullId]);
 	});
@@ -144,7 +144,7 @@ describe('CategoricalIdentity', () => {
 		await identity.ensureColumns('penguins', { categorical: ['species'] });
 		const other = await identity.acquireSynthetic('species', 'Other');
 		const rows = await db.all(
-			`SELECT "${identity.idColumn('species')}" AS idx, COUNT(*) AS n FROM "${identity.sourceFor('penguins')}" WHERE species IS NULL GROUP BY 1`
+			`SELECT "${identity.idColumn('species')}" AS idx, COUNT(*) AS n FROM "${identity.sourceFor('penguins', ['species'])}" WHERE species IS NULL GROUP BY 1`
 		);
 		// One row per source NULL, at the NULL id: not fanned out, not the bucket.
 		expect(rows.map((r) => [Number(r.idx), Number(r.n)])).toEqual([
@@ -213,20 +213,39 @@ describe('CategoricalIdentity', () => {
 		expect(Number(left[0].n)).toBe(0);
 	});
 
-	it('reports which tables a dim covers and which fields a view exposes', async () => {
+	it('reports which tables a dim covers, and reads a view only once it is built', async () => {
 		expect(identity.dimCovers('species', 'penguins')).toBe(false);
-		expect(identity.viewHas('penguins', 'species')).toBe(false);
+		expect(identity.sourceFor('penguins', ['species'])).toBe('penguins');
 
-		await identity.ensureColumns('penguins', { categorical: ['species'] });
+		const view = await identity.ensureColumns('penguins', { categorical: ['species'] });
 		expect(identity.dimCovers('species', 'penguins')).toBe(true);
-		expect(identity.viewHas('penguins', 'species')).toBe(true);
-		expect(identity.viewHas('penguins', 'island')).toBe(false);
+		expect(view).toBe(identity.viewTable('penguins', ['species']));
+		expect(identity.sourceFor('penguins', ['species'])).toBe(view);
+		// A view is of its own fields: asking for one says nothing of another.
+		expect(identity.sourceFor('penguins', ['island'])).toBe('penguins');
+		expect(identity.sourceFor('penguins', ['island', 'species'])).toBe('penguins');
 
 		// Another table with the field is not covered until it registers it.
 		await db.run(`CREATE TABLE zoo AS SELECT 'Emperor' AS species`);
 		expect(identity.dimCovers('species', 'zoo')).toBe(false);
 		await identity.ensureColumns('zoo', { categorical: ['species'] });
 		expect(identity.dimCovers('species', 'zoo')).toBe(true);
+	});
+
+	it('ensureDims builds the dim and its categories, and no view', async () => {
+		await identity.ensureDims('penguins', { categorical: ['species'] });
+
+		expect(identity.dimCovers('species', 'penguins')).toBe(true);
+		expect(identity.values('species')).toEqual(['Adelie', 'Chinstrap', 'Gentoo', null]);
+		expect(exec.statements.filter((stmt) => stmt.includes(' VIEW '))).toEqual([]);
+		expect(identity.sourceFor('penguins', ['species'])).toBe('penguins');
+
+		// The view a mark asks for afterwards costs the CREATE VIEW alone.
+		const before = exec.statements.length;
+		await identity.ensureColumns('penguins', { categorical: ['species'] });
+		expect(exec.statements.slice(before)).toEqual([
+			expect.stringContaining('CREATE OR REPLACE VIEW')
+		]);
 	});
 
 	it('is idempotent — a repeat request runs no further statements', async () => {
@@ -250,7 +269,6 @@ describe('CategoricalIdentity', () => {
 		);
 
 		expect(after).toEqual(before);
-		expect(identity.columnsFor('penguins').sort()).toEqual(['island', 'species']);
 	});
 
 	// -----------------------------------------------------------------------
@@ -262,7 +280,7 @@ describe('CategoricalIdentity', () => {
 
 		const col = identity.idColumn('species');
 		const rows = await db.all(
-			`SELECT species, mass, "${col}" AS idx FROM "${identity.sourceFor('penguins')}" ORDER BY mass`
+			`SELECT species, mass, "${col}" AS idx FROM "${identity.sourceFor('penguins', ['species'])}" ORDER BY mass`
 		);
 
 		expect(rows).toEqual([
@@ -278,42 +296,77 @@ describe('CategoricalIdentity', () => {
 		await identity.ensureColumns('penguins', { categorical: ['species'] });
 
 		const source = await db.all(`SELECT COUNT(*) AS n FROM penguins`);
-		const view = await db.all(`SELECT COUNT(*) AS n FROM "${identity.sourceFor('penguins')}"`);
+		const view = await db.all(
+			`SELECT COUNT(*) AS n FROM "${identity.sourceFor('penguins', ['species'])}"`
+		);
 
 		// The NULL-species row must survive: LEFT JOIN, not INNER.
 		// COUNT(*) comes back as BigInt from native duckdb.
 		expect(Number(view[0].n)).toBe(Number(source[0].n));
 	});
 
-	it('returns the table itself when no columns were requested', () => {
-		expect(identity.sourceFor('penguins')).toBe('penguins');
+	it('returns the table itself when no columns were requested', async () => {
+		expect(identity.sourceFor('penguins', [])).toBe('penguins');
+		expect(identity.sourceFor('penguins', ['species'])).toBe('penguins');
+		expect(await identity.ensureColumns('penguins', { categorical: [] })).toBe('penguins');
+		expect(exec.statements).toEqual([]);
 	});
 
 	it('returns the table itself while the view is still being built', async () => {
-		// ensureColumns registers the view entry synchronously, long before the
-		// CREATE runs. A sibling mark with no categorical channel never awaits
-		// that promise, so anything it asks for in the meantime must name a
-		// relation that exists — otherwise its very first query dies with
-		// "Catalog Error: Table with name penguins_v_s... does not exist".
-		// Two marks on one table, only one with a band axis: /examples/brush-demo.
+		// The view's entry exists before its CREATE has run. A caller that did
+		// not await the call must be handed a relation that exists, or its first
+		// query dies with "Catalog Error: Table with name penguins_v1_… does not
+		// exist".
 		const pending = identity.ensureColumns('penguins', { categorical: ['species'] });
 
-		expect(identity.sourceFor('penguins')).toBe('penguins');
+		expect(identity.sourceFor('penguins', ['species'])).toBe('penguins');
 
-		await pending;
-		expect(identity.sourceFor('penguins')).toBe(identity.viewTable('penguins'));
+		const view = await pending;
+		expect(view).toBe(identity.viewTable('penguins', ['species']));
+		expect(identity.sourceFor('penguins', ['species'])).toBe(view);
 	});
 
-	it('keeps naming the base table when a rebuild adds a second field', async () => {
-		// A rebuild must not retract the view: the columns already there stay
-		// there, so callers mid-flight are still correct to use it.
-		await identity.ensureColumns('penguins', { categorical: ['species'] });
-		const pending = identity.ensureColumns('penguins', { categorical: ['island'] });
+	it('a view exposes its own fields and joins no other', async () => {
+		const species = await identity.ensureColumns('penguins', { categorical: ['species'] });
+		const island = await identity.ensureColumns('penguins', { categorical: ['island'] });
+		const both = await identity.ensureColumns('penguins', { categorical: ['island', 'species'] });
+		expect(new Set([species, island, both]).size).toBe(3);
 
-		expect(identity.sourceFor('penguins')).toBe(identity.viewTable('penguins'));
+		const idColumns = async (view: string) =>
+			Object.keys((await db.all(`SELECT * FROM "${view}" LIMIT 1`))[0])
+				.filter((c) => c.endsWith('_idx'))
+				.sort();
+		expect(await idColumns(species)).toEqual([identity.idColumn('species')]);
+		expect(await idColumns(island)).toEqual([identity.idColumn('island')]);
+		expect(await idColumns(both)).toEqual(
+			[identity.idColumn('island'), identity.idColumn('species')].sort()
+		);
 
-		await pending;
-		expect(identity.sourceFor('penguins')).toBe(identity.viewTable('penguins'));
+		// What this is for: a scan through a mark's view joins that mark's dims.
+		const creates = exec.statements.filter((stmt) => stmt.includes('CREATE OR REPLACE VIEW'));
+		expect(creates.map((stmt) => stmt.split('LEFT JOIN').length - 1)).toEqual([1, 1, 2]);
+		// And the same ids, whichever view they are read through.
+		const through = async (view: string) =>
+			(
+				await db.all(`SELECT "${identity.idColumn('species')}" AS id FROM "${view}" ORDER BY mass`)
+			).map((r) => r.id);
+		expect(await through(both)).toEqual(await through(species));
+	});
+
+	it('names a view by its field set: order and repeats do not matter, the text does', () => {
+		const name = (fields: string[]) => identity.viewTable('penguins', fields);
+		// One plain column reads as itself.
+		expect(name(['species'])).toBe(`penguins_v1_species_s${SESSION}`);
+		expect(name(['species', 'island'])).toBe(name(['island', 'species']));
+		expect(name(['species', 'species'])).toBe(name(['species']));
+		expect(name(['species', 'island'])).toMatch(/^penguins_vn_[a-z0-9]+_stest01$/);
+		// An expression holding a comma is one field, not the two around it.
+		expect(name(['coalesce(a, b)'])).not.toBe(name(['coalesce(a', ' b)']));
+		expect(name(['a,b'])).not.toBe(name(['a', 'b']));
+		// A column named like a set's token cannot take a set's name.
+		const set = name(['species', 'island']);
+		const token = set.slice('penguins_'.length, -`_s${SESSION}`.length);
+		expect(name([token])).not.toBe(set);
 	});
 
 	// -----------------------------------------------------------------------
@@ -329,7 +382,7 @@ describe('CategoricalIdentity', () => {
 
 		const rows = await db.all(
 			`SELECT mass, "${identity.idColumn(expr)}" AS idx ` +
-				`FROM "${identity.sourceFor('penguins')}" ORDER BY mass`
+				`FROM "${identity.sourceFor('penguins', [expr])}" ORDER BY mass`
 		);
 		// masses 3600, 3700, 3750, 3800, 5000 -> only 3600 is under the threshold.
 		// The NULL-species row is one of them: the expression classifies it, since
@@ -359,7 +412,7 @@ describe('CategoricalIdentity', () => {
 		await identity.ensureColumns('shadowed', { categorical: [{ key: expr, sql: expr }] });
 
 		const rows = await db.all(
-			`SELECT id, "${identity.idColumn(expr)}" AS idx FROM "${identity.sourceFor('shadowed')}" ORDER BY id`
+			`SELECT id, "${identity.idColumn(expr)}" AS idx FROM "${identity.sourceFor('shadowed', [expr])}" ORDER BY id`
 		);
 		expect(identity.identity(expr).values).toEqual(['big', 'small']);
 		expect(rows.map((r) => r.idx)).toEqual([1, 0, 0]);
@@ -371,7 +424,9 @@ describe('CategoricalIdentity', () => {
 			categorical: ['species', { key: expr, sql: expr }]
 		});
 
-		const rows = await db.all(`SELECT * FROM "${identity.sourceFor('penguins')}" LIMIT 1`);
+		const rows = await db.all(
+			`SELECT * FROM "${identity.sourceFor('penguins', ['species', expr])}" LIMIT 1`
+		);
 		const cols = Object.keys(rows[0]);
 		expect(cols).toEqual(
 			expect.arrayContaining(['species', 'island', 'mass', identity.idColumn('species')])
@@ -505,7 +560,7 @@ describe('CategoricalIdentity', () => {
 		expect(exec.reads.some((q) => q.includes('stats('))).toBe(false);
 	});
 
-	it('builds the other fields of a drain when one is refused, and reports the refusal', async () => {
+	it('builds the other fields of a call when one is refused, and reports the refusal', async () => {
 		await db.run(
 			`CREATE TABLE mixed AS SELECT i::VARCHAR AS k, ['a', 'b', 'c'][(i % 3) + 1] AS small FROM range(20000) t(i)`
 		);
@@ -513,50 +568,41 @@ describe('CategoricalIdentity', () => {
 		await expect(identity.ensureColumns('mixed', { categorical: ['k', 'small'] })).rejects.toThrow(
 			/distinct values/
 		);
-		expect(identity.viewHas('mixed', 'small')).toBe(true);
-		expect(identity.viewHas('mixed', 'k')).toBe(false);
+		// The dim that could be built is, for a mark that asks for it alone; the
+		// view of both is not: its caller cannot render.
+		expect(identity.dimCovers('small', 'mixed')).toBe(true);
+		expect(identity.dimCovers('k', 'mixed')).toBe(false);
+		expect(identity.sourceFor('mixed', ['k', 'small'])).toBe('mixed');
+		expect(exec.statements.filter((stmt) => stmt.includes(' VIEW '))).toEqual([]);
 		expect(identity.identity('small').values).toEqual(['a', 'b', 'c']);
 	});
 
-	it('reports every request before deduplication, and each drain with its fields', async () => {
-		const events: { kind: string; table: string; fields: string[] }[] = [];
+	it('reports every request before deduplication', async () => {
+		const events: { table: string; fields: string[] }[] = [];
 		const observed = new CategoricalIdentity(
 			{
 				...exec,
 				observing: () => true,
-				onRequest: (table, fields) => events.push({ kind: 'request', table, fields }),
-				onDrain: (table, fields) => events.push({ kind: 'drain', table, fields })
+				onRequest: (table, fields) => events.push({ table, fields })
 			},
 			SESSION
 		);
 		await Promise.all([
 			observed.ensureColumns('penguins', { categorical: ['species'] }),
-			observed.ensureColumns('penguins', { categorical: ['species', 'island'] })
+			observed.ensureColumns('penguins', { categorical: ['species', 'island'] }),
+			observed.ensureDims('penguins', { categorical: ['species'] })
 		]);
 		expect(events).toEqual([
-			{ kind: 'request', table: 'penguins', fields: ['species'] },
-			{ kind: 'request', table: 'penguins', fields: ['species', 'island'] },
-			{ kind: 'drain', table: 'penguins', fields: ['species', 'island'] }
+			{ table: 'penguins', fields: ['species'] },
+			{ table: 'penguins', fields: ['island', 'species'] },
+			{ table: 'penguins', fields: ['species'] }
 		]);
-	});
-
-	it('records each pass of a drain: a request arriving during a build is a second one', async () => {
-		const drains: string[][] = [];
-		const observed = new CategoricalIdentity(
-			{ ...exec, observing: () => true, onDrain: (_t, fields) => drains.push(fields) },
-			SESSION
-		);
-		const first = observed.ensureColumns('penguins', { categorical: ['species'] });
-		await vi.waitFor(() => expect(exec.statements.length).toBeGreaterThan(0));
-		const second = observed.ensureColumns('penguins', { categorical: ['island'] });
-		await Promise.all([first, second]);
-		expect(drains).toEqual([['species'], ['island']]);
 	});
 
 	it('builds no arguments when nothing observes', async () => {
 		let calls = 0;
 		const quiet = new CategoricalIdentity(
-			{ ...exec, observing: () => false, onRequest: () => calls++, onDrain: () => calls++ },
+			{ ...exec, observing: () => false, onRequest: () => calls++ },
 			SESSION
 		);
 		await quiet.ensureColumns('penguins', { categorical: ['species'] });
@@ -564,20 +610,18 @@ describe('CategoricalIdentity', () => {
 	});
 
 	it('allows an ordinary categorical without complaint', async () => {
-		await expect(
-			identity.ensureColumns('penguins', { categorical: ['species'] })
-		).resolves.toBeUndefined();
+		await expect(identity.ensureColumns('penguins', { categorical: ['species'] })).resolves.toBe(
+			identity.viewTable('penguins', ['species'])
+		);
 		expect(identity.identity('species').values).toHaveLength(4);
 	});
 
 	// -----------------------------------------------------------------------
-	// Failure isolation across the shared batch
+	// Failure isolation between callers
 	// -----------------------------------------------------------------------
 	//
-	// Every mark on a table coalesces into one drain, so a refusal used to
-	// reject the promise all of them were awaiting: a mark whose own fields were
-	// fine failed setup, never retried, and logged an error naming a field it had
-	// not asked for. The work is per-field and the failure has to be too.
+	// A refusal is a field's: it fails the callers that asked for that field,
+	// and no mark whose own fields were fine.
 
 	describe('a refusal belongs to the caller that asked for it', () => {
 		beforeEach(async () => {
@@ -590,24 +634,23 @@ describe('CategoricalIdentity', () => {
 			const offender = identity.ensureColumns('mixed', { categorical: ['wide'] });
 
 			await expect(offender).rejects.toThrow(/distinct values/);
-			await expect(innocent).resolves.toBeUndefined();
+			await expect(innocent).resolves.toBe(identity.viewTable('mixed', ['good']));
 		});
 
-		it('builds the view from the fields that survived the batch', async () => {
+		it('builds the view of the field that was not refused', async () => {
 			await identity.ensureColumns('mixed', { categorical: ['good'] }).catch(() => {});
 			await identity.ensureColumns('mixed', { categorical: ['wide'] }).catch(() => {});
 
-			expect(identity.columnsFor('mixed')).toEqual(['good']);
-			const rows = await db.all(`SELECT * FROM "${identity.sourceFor('mixed')}" LIMIT 1`);
+			const rows = await db.all(`SELECT * FROM "${identity.sourceFor('mixed', ['good'])}" LIMIT 1`);
 			const cols = Object.keys(rows[0]);
 			expect(cols).toContain(identity.idColumn('good'));
 			expect(cols).not.toContain(identity.idColumn('wide'));
+			expect(identity.sourceFor('mixed', ['wide'])).toBe('mixed');
 		});
 
 		it('still refuses the bad field on a later, separate call', async () => {
 			await identity.ensureColumns('mixed', { categorical: ['good', 'wide'] }).catch(() => {});
-			// The sticky dim.refusal, reached through the recorded failure rather
-			// than around it.
+			// The sticky dim.refusal.
 			await expect(identity.ensureColumns('mixed', { categorical: ['wide'] })).rejects.toThrow(
 				/distinct values/
 			);
@@ -618,17 +661,15 @@ describe('CategoricalIdentity', () => {
 				identity.ensureColumns('mixed', { categorical: ['good', 'wide'] })
 			).rejects.toThrow(/distinct values/);
 			// ...but `good` is built, so a sibling mark needing only that one works.
-			await expect(
-				identity.ensureColumns('mixed', { categorical: ['good'] })
-			).resolves.toBeUndefined();
+			await expect(identity.ensureColumns('mixed', { categorical: ['good'] })).resolves.toBe(
+				identity.viewTable('mixed', ['good'])
+			);
 		});
 
-		it('leaves no view at all when every field in the batch is refused', async () => {
-			// The degenerate rebuild: with nothing to expose, #createView would
-			// emit an empty column list.
+		it('leaves no view at all when its field is refused', async () => {
 			await expect(identity.ensureColumns('mixed', { categorical: ['wide'] })).rejects.toThrow();
-			expect(identity.columnsFor('mixed')).toEqual([]);
-			expect(identity.sourceFor('mixed')).toBe('mixed');
+			expect(identity.sourceFor('mixed', ['wide'])).toBe('mixed');
+			expect(exec.statements.filter((stmt) => stmt.includes(' VIEW '))).toEqual([]);
 		});
 	});
 
@@ -788,10 +829,10 @@ describe('CategoricalIdentity', () => {
 
 		const col = identity.idColumn('species');
 		const a = await db.all(
-			`SELECT "${col}" AS idx FROM "${identity.sourceFor('penguins')}" WHERE species = 'Adelie' LIMIT 1`
+			`SELECT "${col}" AS idx FROM "${identity.sourceFor('penguins', ['species'])}" WHERE species = 'Adelie' LIMIT 1`
 		);
 		const b = await db.all(
-			`SELECT "${col}" AS idx FROM "${identity.sourceFor('more_penguins')}" WHERE species = 'Adelie'`
+			`SELECT "${col}" AS idx FROM "${identity.sourceFor('more_penguins', ['species'])}" WHERE species = 'Adelie'`
 		);
 
 		expect(a[0].idx).toBe(b[0].idx);
@@ -810,8 +851,8 @@ describe('CategoricalIdentity', () => {
 	});
 
 	it('appends correctly when two TABLES register one field concurrently', async () => {
-		// The coalescer is per table, so this runs two independent drains against
-		// one dim. Without serializing per field they both see tables.size === 0
+		// Two independent calls against one dim. Without serializing per field
+		// they both see tables.size === 0
 		// and both take the create branch — the second's CREATE TABLE IF NOT
 		// EXISTS is a silent no-op and its categories never reach the dim.
 		// Caught in the browser: a second table's Emperor rows never appeared.
@@ -850,7 +891,7 @@ describe('CategoricalIdentity', () => {
 
 		const col = identity.idColumn('species');
 		const emperor = await db.all(
-			`SELECT "${col}" AS idx FROM "${identity.sourceFor('more_penguins')}"`
+			`SELECT "${col}" AS idx FROM "${identity.sourceFor('more_penguins', ['species'])}"`
 		);
 		// -1 would mean the row exists but has no identity — the sentinel, not a
 		// crash, which is how this would otherwise reach the GPU.
@@ -859,51 +900,72 @@ describe('CategoricalIdentity', () => {
 	});
 
 	// -----------------------------------------------------------------------
-	// The coalescer
+	// One CREATE per view
 	// -----------------------------------------------------------------------
 
-	it('coalesces concurrent callers into one view build', async () => {
-		await Promise.all([
+	it('concurrent callers of one field set share one view build', async () => {
+		const names = await Promise.all([
 			identity.ensureColumns('penguins', { categorical: ['species'] }),
-			identity.ensureColumns('penguins', { categorical: ['island'] }),
-			identity.ensureColumns('penguins', { categorical: ['species', 'island'] })
+			identity.ensureColumns('penguins', { categorical: ['species'] }),
+			identity.ensureColumns('penguins', { categorical: ['species', 'island'] }),
+			identity.ensureColumns('penguins', { categorical: ['island', 'species'] })
 		]);
 
+		expect(names[1]).toBe(names[0]);
+		expect(names[3]).toBe(names[2]);
 		const views = exec.statements.filter((s) => s.includes('CREATE OR REPLACE VIEW'));
-		expect(views.length).toBe(1);
-		expect(identity.columnsFor('penguins').sort()).toEqual(['island', 'species']);
+		expect(views.length).toBe(2);
+		// The dims too: each field's is built once.
+		const dims = exec.statements.filter((s) => s.startsWith('CREATE TABLE IF NOT EXISTS'));
+		expect(dims.length).toBe(2);
 	});
 
 	it('every concurrent caller can use the columns it asked for once it resolves', async () => {
-		await Promise.all([
+		const [species, island] = await Promise.all([
 			identity.ensureColumns('penguins', { categorical: ['species'] }),
 			identity.ensureColumns('penguins', { categorical: ['island'] })
 		]);
 
-		const rows = await db.all(
-			`SELECT "${identity.idColumn('species')}" AS s, "${identity.idColumn('island')}" AS i ` +
-				`FROM "${identity.sourceFor('penguins')}" LIMIT 1`
+		const s = await db.all(
+			`SELECT "${identity.idColumn('species')}" AS s FROM "${species}" LIMIT 1`
 		);
-		expect(rows[0].s).toBeTypeOf('number');
-		expect(rows[0].i).toBeTypeOf('number');
+		const i = await db.all(`SELECT "${identity.idColumn('island')}" AS i FROM "${island}" LIMIT 1`);
+		expect(s[0].s).toBeTypeOf('number');
+		expect(i[0].i).toBeTypeOf('number');
 	});
 
-	it('rebuilds once more for a request arriving mid-flight, as a superset', async () => {
-		// Start the first build and let it get past the microtask deferral into
-		// real I/O, so the second call is genuinely "during a rebuild" rather than
-		// same-tick — that is the case that costs one extra pass by design.
+	it('never replaces a view: a field asked for later is another view', async () => {
+		// A mark reading the first view mid-flight keeps the relation it has.
 		const first = identity.ensureColumns('penguins', { categorical: ['species'] });
 		await new Promise((r) => setTimeout(r, 0));
 		const second = identity.ensureColumns('penguins', { categorical: ['island'] });
-		await Promise.all([first, second]);
+		const [speciesView, islandView] = await Promise.all([first, second]);
 
 		const views = exec.statements.filter((s) => s.includes('CREATE OR REPLACE VIEW'));
 		expect(views.length).toBe(2);
-		// The second must be a SUPERSET, not a replacement that drops the first
-		// field — the view is CREATE OR REPLACE, so a non-superset silently
-		// removes a column other marks are already querying.
-		expect(views[1]).toContain(identity.idColumn('species'));
-		expect(views[1]).toContain(identity.idColumn('island'));
+		expect(views[0]).toContain(`"${speciesView}"`);
+		expect(views[1]).toContain(`"${islandView}"`);
+		expect(views[1]).not.toContain(identity.idColumn('species'));
+	});
+
+	it('creates a view again after its CREATE failed', async () => {
+		const failing = { ...exec, fail: true };
+		const run = exec.exec.bind(exec);
+		failing.exec = async (sql: string | string[]) => {
+			if (failing.fail && String(sql).includes('CREATE OR REPLACE VIEW')) throw new Error('boom');
+			return run(sql);
+		};
+		const flaky = new CategoricalIdentity(failing, SESSION);
+
+		await expect(flaky.ensureColumns('penguins', { categorical: ['species'] })).rejects.toThrow(
+			'boom'
+		);
+		expect(flaky.sourceFor('penguins', ['species'])).toBe('penguins');
+
+		failing.fail = false;
+		const view = await flaky.ensureColumns('penguins', { categorical: ['species'] });
+		const rows = await db.all(`SELECT COUNT(*) AS n FROM "${view}"`);
+		expect(Number(rows[0].n)).toBe(5);
 	});
 
 	it('a caller asking only for present fields still awaits an in-flight rebuild', async () => {
@@ -913,7 +975,9 @@ describe('CategoricalIdentity', () => {
 		await Promise.all([build, piggyback]);
 
 		// The view must exist by the time the second promise resolves.
-		const rows = await db.all(`SELECT COUNT(*) AS n FROM "${identity.sourceFor('penguins')}"`);
+		const rows = await db.all(
+			`SELECT COUNT(*) AS n FROM "${identity.sourceFor('penguins', ['species'])}"`
+		);
 		expect(Number(rows[0].n)).toBe(5);
 	});
 
@@ -978,7 +1042,7 @@ describe('CategoricalIdentity', () => {
 
 		const rows = await db.all(
 			`SELECT species, "${identity.idColumn('species')}" AS idx ` +
-				`FROM "${identity.sourceFor('penguins')}" WHERE species IS NOT NULL`
+				`FROM "${identity.sourceFor('penguins', ['species'])}" WHERE species IS NOT NULL`
 		);
 		for (const row of rows) {
 			expect(labels[row.idx as number]).toBe(row.species);
@@ -995,8 +1059,12 @@ describe('CategoricalIdentity', () => {
 
 		await identity.reset();
 
-		expect(identity.sourceFor('penguins')).toBe('penguins');
-		expect(identity.columnsFor('penguins')).toEqual([]);
+		expect(identity.sourceFor('penguins', ['species'])).toBe('penguins');
+		const views = await db.all(
+			`SELECT table_name FROM information_schema.tables ` +
+				`WHERE table_name = '${identity.viewTable('penguins', ['species'])}'`
+		);
+		expect(views).toEqual([]);
 		const tables = await db.all(
 			`SELECT table_name FROM information_schema.tables WHERE table_name = '${dimName}'`
 		);
@@ -1054,7 +1122,7 @@ describe('CategoricalIdentity', () => {
 		await identity.ensureColumns('odd', { categorical: ['my field'] });
 
 		const rows = await db.all(
-			`SELECT "${identity.idColumn('my field')}" AS idx FROM "${identity.sourceFor('odd')}" ORDER BY idx`
+			`SELECT "${identity.idColumn('my field')}" AS idx FROM "${identity.sourceFor('odd', ['my field'])}" ORDER BY idx`
 		);
 		expect(rows).toEqual([{ idx: 0 }, { idx: 1 }]);
 	});

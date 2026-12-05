@@ -271,46 +271,53 @@ export class MarkLifecycleV2 {
 	/** The mark's bins: their plan, their window and their rebins. */
 	readonly #bins: Bins;
 	/**
-	 * Categorical fields with an id column in this table's view. Only these may
+	 * Categorical fields with an id column in this mark's view. Only these may
 	 * be selected as identity ids; a positional axis that is not here has no
 	 * fallback and does not render (see ensureIdentityColumns).
 	 *
-	 * Cleared by #onIdentityReset, because after a reload the columns it names
-	 * no longer exist — and #sourceTable and #inlineIdentityColumns both gate on
-	 * it being non-empty.
+	 * Set with #identityView and never apart from it (#setIdentitySource), by
+	 * the setup run whose ensureColumns call named that view. Cleared by
+	 * #onIdentityReset, because after a reload the columns it names no longer
+	 * exist; #inlineIdentityColumns gates on it.
 	 */
 	#identityFields: Set<string> = new Set();
+	/**
+	 * The view with an id column for exactly #identityFields, or null when the
+	 * mark has none: the name its own ensureColumns call resolved to, so it is
+	 * built, and no other mark's fields are joined in it.
+	 */
+	#identityView: string | null = null;
 	/** Unsubscribe from the engine's identity resets. */
 	#identityResetOff: (() => void) | null = null;
 
 	/**
 	 * The relation any query built from #resolvedQueryParts must read.
 	 *
-	 * Those parts can carry identity id columns, which exist only on the view.
-	 * Degrades to the bare table when THIS mark requested no identity columns,
+	 * Those parts can carry identity id columns, which exist only on a view:
+	 * this mark's, with an id column for each of #identityFields and for no
+	 * other field, so a scan joins the dims this mark reads and not those of
+	 * every mark on the table. The bare table when the mark has no such field,
 	 * so a chart with no categorical axis is untouched. Safe for every query
 	 * shape because the view is `SELECT t.*` plus the id columns — anything
 	 * valid against the table is valid against the view.
 	 *
-	 * Gated on this mark's own #identityFields, NOT on whether a view exists for
-	 * the table. The engine's registry is per TABLE and is populated
-	 * synchronously when any mark calls ensureColumns, so asking it directly
-	 * hands the view's name to sibling marks that never requested identity and
-	 * therefore never awaited the CREATE — they then query a relation that does
-	 * not exist yet (`Catalog Error: Table with name <table>_v_s<session> does
-	 * not exist`). Two marks on one table where only one has a band axis is an
-	 * ordinary chart, not a corner case: see /examples/brush-demo.
-	 *
-	 * #identityFields is filled only after ensureColumns resolves, so a non-empty
-	 * set also means the view is built — this is the timing guarantee as well as
-	 * the scoping one.
+	 * The name is the one this mark's own ensureColumns call resolved to, held
+	 * here and never asked of the engine by table: a sibling mark that made no
+	 * call, or another call, would be handed a relation it never awaited (it
+	 * does not exist yet) or one without its columns. Two marks on one table
+	 * where only one has a band axis is an ordinary chart, not a corner case:
+	 * see /examples/brush-demo.
 	 *
 	 * Not used by #buildQueryForAggregates, which runs in Phase 1 setup from the
 	 * raw config select before scales are ready, so it never names an id column.
 	 */
 	get #sourceTable(): string {
-		if (this.#identityFields.size === 0) return this.#config.table;
-		return this.#queryEngine.identitySourceFor(this.#config.table);
+		return this.#identityView ?? this.#config.table;
+	}
+
+	#setIdentitySource(fields: string[], view: string): void {
+		this.#identityFields = new Set(fields);
+		this.#identityView = view;
 	}
 	/**
 	 * Every channel of this mark carrying category ids, and its dim — null until
@@ -1187,7 +1194,8 @@ export class MarkLifecycleV2 {
 	 */
 	#onIdentityReset(): void {
 		if (this.#destroyed) return;
-		this.#identityFields.clear();
+		this.#identityFields = new Set();
+		this.#identityView = null;
 		// The Other ids name rows of the dropped dims. Every holder lets go, so
 		// the scale acquires afresh when setup re-runs; so do the registered rows.
 		this.otherRows.unregister();
@@ -1679,7 +1687,8 @@ export class MarkLifecycleV2 {
 					nulls: () => this.#reactiveConfig.nulls,
 					hasOtherBucket: () => this.#transformCompiler.hasSyntheticOtherBucket(),
 					destroyed: () => this.#destroyed,
-					identityFields: this.#identityFields,
+					superseded,
+					setIdentitySource: (fields, view) => this.#setIdentitySource(fields, view),
 					identity: () => this.#identity,
 					setIdentity: (identity) => this.#setIdentity(identity),
 					others: this.#others,

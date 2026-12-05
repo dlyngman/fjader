@@ -146,15 +146,13 @@ export interface StatementPlacement {
 export type StatementClass = 'interaction' | 'background';
 
 /**
- * For `observeIdentityRequests`: a mark asking for categorical identity
- * columns, or a table's drain starting (when its dims actually begin to build,
- * which is what a chart's first read waits on).
+ * For `observeIdentityRequests`: a mark asking for categorical identity, its
+ * dims alone (ensureDims) or its id columns (ensureColumns).
  */
 export interface IdentityRequest {
-	/** 'request': a mark's ensureColumns call; 'drain': one pass of a table's drain started. */
-	kind: 'request' | 'drain';
+	kind: 'request';
 	table: string;
-	/** For a request, the fields asked for; for a drain pass, the fields it took. */
+	/** The fields asked for. */
 	fields: string[];
 	/** performance.now() when asked. */
 	time: number;
@@ -490,9 +488,6 @@ export class QueryEngine {
 			onRequest: (table, fields, time) => {
 				this.#notifyIdentity({ kind: 'request', table, fields, time });
 			},
-			onDrain: (table, fields, time) => {
-				this.#notifyIdentity({ kind: 'drain', table, fields, time });
-			},
 			execBatch: async (statements) => {
 				const table = await this.execBatch(statements);
 				const rows: Array<Record<string, unknown>> = [];
@@ -545,9 +540,10 @@ export class QueryEngine {
 	}
 
 	/**
-	 * Ensure `table` has a view exposing a stable numeric id column for each
-	 * named categorical field, and resolve once it does. Concurrent callers
-	 * coalesce into one rebuild. See `categorical-identity.ts`.
+	 * Ensure the view of `table` exposing a stable numeric id column for each
+	 * named categorical field, and for no other, and resolve to its name: the
+	 * relation the caller reads FROM (the table itself with no fields). Callers
+	 * naming the same fields share one view. See `categorical-identity.ts`.
 	 *
 	 * EVERY categorical channel reads these columns: band and point positional
 	 * axes, the facet grid, ordinal colour and the series scale that shares its
@@ -559,14 +555,29 @@ export class QueryEngine {
 	ensureColumns(
 		table: string,
 		fields: { categorical?: (string | IdentityField)[] }
-	): Promise<void> {
+	): Promise<string> {
 		if (this.#destroyed) return Promise.reject(engineDestroyed());
 		return this.#identity.ensureColumns(table, fields);
 	}
 
-	/** The view carrying id columns for `table`, or `table` if it has none. */
-	identitySourceFor(table: string): string {
-		return this.#identity.sourceFor(table);
+	/**
+	 * Ensure the dims of the named categorical fields hold `table`'s values,
+	 * and no view: for a caller that reads a field's categories
+	 * (`categoryValues`) or joins its dim itself (`dimTableFor`), and selects no
+	 * id column.
+	 */
+	ensureDims(table: string, fields: { categorical?: (string | IdentityField)[] }): Promise<void> {
+		if (this.#destroyed) return Promise.reject(engineDestroyed());
+		return this.#identity.ensureDims(table, fields);
+	}
+
+	/**
+	 * The view carrying `table`'s id columns for exactly `fields` (identity
+	 * keys), or `table` while that view is not built. A mark reads the name its
+	 * own `ensureColumns` resolved to; this is for a caller that made no call.
+	 */
+	identitySourceFor(table: string, fields: readonly string[]): string {
+		return this.#identity.sourceFor(table, fields);
 	}
 
 	/**
@@ -580,11 +591,6 @@ export class QueryEngine {
 	/** Whether `field`'s dim covers every non-NULL value of base table `table`. */
 	identityCovers(field: string, table: string): boolean {
 		return this.#identity.dimCovers(field, table);
-	}
-
-	/** Whether `table`'s identity view already exposes `field`'s id column. */
-	identityViewHas(table: string, field: string): boolean {
-		return this.#identity.viewHas(table, field);
 	}
 
 	/** The id column name a view exposes for `field`. */
@@ -975,10 +981,9 @@ export class QueryEngine {
 	#routing = new SourceRouting(SOURCE_LANES);
 
 	/**
-	 * Debug: every categorical identity request (a mark's ensureColumns call),
-	 * with its table, fields and time, before deduplication, and every drain
-	 * start (a table's dims beginning to build, with the fields it found
-	 * pending). Returns the unsubscribe; costs nothing while no one listens, and
+	 * Debug: every categorical identity request (a mark's ensureDims or
+	 * ensureColumns call), with its table, fields and time, before
+	 * deduplication. Returns the unsubscribe; costs nothing while no one listens, and
 	 * a listener that throws is logged without failing identity work.
 	 */
 	observeIdentityRequests(listener: (request: IdentityRequest) => void): () => void {

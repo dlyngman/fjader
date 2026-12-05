@@ -57,14 +57,7 @@ import type { QueryDescriptor } from '../QueryEngine';
 /** What planning needs from the categorical identity. */
 export type PreaggIdentity = Pick<
 	CategoricalIdentity,
-	| 'idColumn'
-	| 'fieldOfIdColumn'
-	| 'values'
-	| 'dimCovers'
-	| 'viewHas'
-	| 'sqlFor'
-	| 'dimTable'
-	| 'identity'
+	'idColumn' | 'fieldOfIdColumn' | 'values' | 'dimCovers' | 'sqlFor' | 'dimTable' | 'identity'
 >;
 
 /**
@@ -201,9 +194,8 @@ export interface PreaggState {
  *    id column): nothing is added; the filter goes on that channel.
  * 2. The field's dim covers the mark's base table, so every non-NULL value
  *    has an id: the field is grouped by value inside and mapped to its ids
- *    on the grouped result, a join over thousands of rows rather than the
- *    view's join over every row. A view that already exposes the id column
- *    is grouped by it directly.
+ *    on the grouped result, a join over thousands of rows rather than a
+ *    view's join over every row.
  * 3. Otherwise the field's values themselves, filtered with the toggle's own
  *    predicate over that column.
  *
@@ -281,16 +273,14 @@ export function planPreagg(
 		// of its own, counted in the values.
 		const idGroups = identity.values(field).length + 1;
 		if (identity.dimCovers(field, baseTable)) {
-			// Case 2.
-			if (table !== baseTable && identity.viewHas(baseTable, field)) {
-				preaggCols[alias] = column(identity.idColumn(field));
-				activeGroupBy.push(column(alias));
-			} else {
-				const raw = `__raw${i}`;
-				preaggCols[raw] = fieldExpr(identity.sqlFor(field), field);
-				activeGroupBy.push(column(raw));
-				joins.push({ raw, alias, dim: identity.dimTable(field) });
-			}
+			// Case 2: grouped by the raw value, the dim joined to the groups
+			// (realRowsSQL). The mark's own view has no id column for a field the
+			// mark does not use, and a join over the groups costs nothing beside
+			// one over every row.
+			const raw = `__raw${i}`;
+			preaggCols[raw] = fieldExpr(identity.sqlFor(field), field);
+			activeGroupBy.push(column(raw));
+			joins.push({ raw, alias, dim: identity.dimTable(field) });
 			activeMeta.push({ kind: 'value', field, column: alias, byId: true });
 			activeKeys.push({ column: null, groups: idGroups });
 			return;
@@ -773,8 +763,16 @@ function realRowsSQL(creation: PreaggCreation, filters: FilterExpr[], ordered: b
 	const ids = creation.joins
 		.map((j, k) => `COALESCE(d${k}.id, -1) AS ${quote(j.alias)}`)
 		.join(', ');
+	// As the identity view joins: IS NOT DISTINCT FROM, so the NULL category
+	// gets its id and not -1 (a toggle on it filters by that id); the label
+	// test keeps synthetic rows (an Other bucket, value NULL too) out, which
+	// would otherwise each repeat the NULL group.
 	const joins = creation.joins
-		.map((j, k) => `LEFT JOIN ${quote(j.dim)} AS d${k} ON p.${quote(j.raw)} = d${k}.value`)
+		.map(
+			(j, k) =>
+				`LEFT JOIN ${quote(j.dim)} AS d${k} ` +
+				`ON p.${quote(j.raw)} IS NOT DISTINCT FROM d${k}.value AND d${k}.label IS NULL`
+		)
 		.join(' ');
 	const order =
 		ordered && creation.orderby.length ? ` ORDER BY ${creation.orderby.join(', ')}` : '';
