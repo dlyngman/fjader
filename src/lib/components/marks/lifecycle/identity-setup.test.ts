@@ -1,8 +1,14 @@
 import { describe, expect, it, vi } from 'vitest';
-import { count } from '@uwdata/mosaic-sql';
+import { avg, count } from '@uwdata/mosaic-sql';
 import { bin } from '$lib/sql/bin';
 import { channelRoles } from './channel-roles';
-import { ensureIdentityColumns, OtherClaims, type IdentitySetup } from './identity-setup';
+import {
+	ensureIdentityColumns,
+	joinsIdsAfterGrouping,
+	OtherClaims,
+	type IdentitySetup
+} from './identity-setup';
+import { RollingAvgNode } from '$lib/sql/rolling-avg';
 
 /** An engine, as far as identity setup asks one. */
 function engine() {
@@ -78,6 +84,37 @@ function setup(over: Partial<IdentitySetup> = {}) {
 		identity: () => identity
 	};
 }
+
+describe('joinsIdsAfterGrouping', () => {
+	it('is for a mark that aggregates: its categorical channels are group keys', () => {
+		expect(joinsIdsAfterGrouping({ x: 'species', y: count() }, false)).toBe(true);
+		expect(joinsIdsAfterGrouping({ x1: bin('mass'), fill: 'species', y: count() }, false)).toBe(
+			true
+		);
+	});
+
+	it('is not for raw rows: every row needs its id', () => {
+		expect(joinsIdsAfterGrouping({ x: 'bill', y: 'mass', fill: 'species' }, false)).toBe(false);
+	});
+
+	it('is not for a having(), whose condition goes on the query it is handed', () => {
+		expect(joinsIdsAfterGrouping({ x: 'species', y: count() }, true)).toBe(false);
+	});
+
+	it('is not for a window aggregate, a rolling average included', () => {
+		const windowed = avg('mass').orderby('day');
+		expect(joinsIdsAfterGrouping({ x: 'day', z: 'species', y: windowed }, false)).toBe(false);
+		// A recipe, not a node, until the lifecycle resolves it: alone, and beside
+		// an aggregate, where it would otherwise read as one more plain channel.
+		const rolling = new RollingAvgNode('mass', 'day', 'species', 2);
+		expect(joinsIdsAfterGrouping({ x: 'day', z: 'species', y: rolling }, false)).toBe(false);
+		expect(joinsIdsAfterGrouping({ x: 'day', z: 'species', y: rolling, n: count() }, false)).toBe(
+			false
+		);
+		const ofAggregate = new RollingAvgNode(avg('mass'), 'day', 'species', 2);
+		expect(joinsIdsAfterGrouping({ x: 'day', z: 'species', y: ofAggregate }, false)).toBe(false);
+	});
+});
 
 describe('ensureIdentityColumns', () => {
 	it('asks for nothing when the mark has no categorical channel', async () => {

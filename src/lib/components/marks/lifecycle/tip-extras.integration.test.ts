@@ -142,6 +142,33 @@ describe('tipExtrasStatement', () => {
 		]);
 	});
 
+	it('keys the extras by id for a channel whose id is joined after grouping, filters once', async () => {
+		// The mark's rows hold x as an id (NULL has one); the sidecar must too.
+		await db.run(`CREATE OR REPLACE TABLE kdim AS SELECT * FROM (VALUES
+			('a', NULL, 0), (NULL, NULL, 1), (NULL, 'Other', 2)) AS t(value, label, id)`);
+		const compiler = new TransformCompiler([filter(gt(column('v'), literal(1.5)))], BARS);
+		const parts: QueryParts = {
+			...buildQueryParts(BARS_SELECT, undefined, compiler.hasSQLTransforms()),
+			idJoins: [{ channel: 'x', dim: 'kdim' }]
+		};
+		const markQuery = assembleQuery({ table: 'cats', parts, transformCompiler: compiler });
+		await db.run(`CREATE OR REPLACE TEMP TABLE tip AS ${markQuery.toString()}`);
+		const statement = tipExtrasStatement({
+			tooltipTable: 'tip',
+			table: 'cats',
+			parts,
+			tipExtras: { N: count() },
+			filter: [],
+			transformCompiler: compiler
+		})!;
+		expect(statement.match(/"v" > 1\.5/g)).toHaveLength(1);
+		await db.run(statement);
+		expect(await db.all(`SELECT x, "N"::INTEGER AS "N" FROM tip ORDER BY x`)).toEqual([
+			{ x: 0, N: 1 },
+			{ x: 1, N: 2 }
+		]);
+	});
+
 	it('gives each extra its own type: dates, timestamps and text', async () => {
 		const compiler = new TransformCompiler([], { ...BARS, table: 'events' });
 		await writeTooltipTable('events', BARS_SELECT, compiler, {

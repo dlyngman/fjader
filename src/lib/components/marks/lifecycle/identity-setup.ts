@@ -17,6 +17,8 @@ import type { ProblemSeverity } from '$lib/config';
 import type { QueryEngine } from '$lib/query-engine/QueryEngine';
 import type { ChannelIdentity, ChartContext, NullsResponse, ScaleStateInstance } from '$lib/types';
 import { isCategoricalType, type ChannelRoles } from './channel-roles';
+import { buildQueryParts } from './query-builder';
+import { isRollingAvgExpression } from '$lib/sql/rolling-avg';
 
 /** The kinds reported before the dims are asked for, one a channel. */
 const CHANNEL_KINDS = [
@@ -50,6 +52,40 @@ export class OtherClaims {
 	/** Give every claim back: the dims they name are gone, or the mark is. */
 	releaseAll(): void {
 		for (const scale of [...this.scales]) this.release(scale);
+	}
+}
+
+/**
+ * Whether a mark with this select joins its categorical ids after grouping
+ * (QueryParts.idJoins): a mark that aggregates. Its categorical channels are
+ * then group keys, and a join over the groups replaces one over every row.
+ *
+ * Not with a window aggregate (its query is split in two levels of its own,
+ * and the windows name the channels) nor with a having() (its condition is
+ * added to the query it is handed, and names aggregates over the source
+ * rows): those read id columns from a view, as a mark of raw rows does, whose
+ * every row needs its id.
+ *
+ * `select` is the mark's own, as it was given. Its rolling averages are
+ * resolved first, as the lifecycle resolves them for its query: a rolling
+ * average is a recipe until then, not a node, and would read as a plain
+ * channel here while the query it becomes has a window.
+ */
+export function joinsIdsAfterGrouping(
+	select: Record<string, unknown>,
+	hasHaving: boolean
+): boolean {
+	if (hasHaving) return false;
+	try {
+		const resolved: Record<string, unknown> = {};
+		for (const [channel, value] of Object.entries(select)) {
+			resolved[channel] = isRollingAvgExpression(value) ? value.resolve() : value;
+		}
+		const parts = buildQueryParts(resolved, null, false);
+		return parts.hasAggregates && !parts.hasWindowAggregates;
+	} catch {
+		// A select the builder refuses: said where the mark's query is built.
+		return false;
 	}
 }
 

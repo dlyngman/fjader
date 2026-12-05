@@ -1129,7 +1129,9 @@ export function tipExtrasStatement(opts: TipExtrasOptions): string | null {
 		table,
 		parts: sidecarParts,
 		filter: [...filter, ...transformCompiler.rowFilters()],
-		transformCompiler
+		transformCompiler,
+		// They are in `filter`: a grouped base would add them a second time.
+		skipRowFilters: true
 	});
 	if (!sidecar) return null;
 
@@ -1191,6 +1193,12 @@ export function assembleMarkSQL(opts: MarkSQLOptions): string | null {
 	const filter = (range ? [...opts.filter, range] : opts.filter) as unknown[];
 
 	if (parts.hasWindowAggregates) {
+		// The split casts the group channels and names them in its windows: a
+		// value still to be joined to its id is neither. A mark with a window
+		// reads id columns (MarkLifecycleV2 #joinsIdsAfterGrouping).
+		if (parts.idJoins?.length) {
+			throw new Error('A query with a window aggregate cannot join its ids after grouping.');
+		}
 		const split = splitWindowSelect(
 			parts.selectDef,
 			parts.passthroughChannels,

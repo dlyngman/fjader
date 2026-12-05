@@ -83,7 +83,7 @@ import { ResidentColumns, type HeldColumns } from './resident-columns.svelte';
 import { residentSpecs, type ResidentChannel } from './resident-channels';
 import { Bins } from './bins.svelte';
 import { ResultGrid } from './result-grid';
-import { ensureIdentityColumns, OtherClaims } from './identity-setup';
+import { ensureIdentityColumns, joinsIdsAfterGrouping, OtherClaims } from './identity-setup';
 import { FitDomain } from './fit-domain.svelte';
 import { TooltipTable } from './tooltip-table.svelte';
 import { copyFromQuery, copyFromRows } from './tooltip-copy';
@@ -1938,29 +1938,13 @@ export class MarkLifecycleV2 {
 	}
 
 	/**
-	 * Whether this mark joins its ids after grouping (QueryParts.idJoins) and so
-	 * reads its table, with no identity view: a mark that aggregates. Its
-	 * categorical channels are then group keys, and a join over the groups
-	 * replaces one over every row.
-	 *
-	 * Not with a window aggregate (its query is split in two levels of its
-	 * own, and the windows name the channels) nor with a having() (its
-	 * condition is added to the query it is handed, and names aggregates over
-	 * the source rows): those read id columns from a view, as a mark of raw
-	 * rows does, whose every row needs its id.
-	 *
-	 * By the mark's select as it was given, so setup (which builds a view or
-	 * does not) and the query parts cannot disagree.
+	 * Whether this mark joins its ids after grouping (see joinsIdsAfterGrouping)
+	 * and so reads its table, with no identity view. By the mark's select as
+	 * it was given, so setup (which builds a view or does not) and the query
+	 * parts cannot disagree.
 	 */
 	#joinsIdsAfterGrouping(): boolean {
-		if (this.#transformCompiler.hasHaving()) return false;
-		try {
-			const parts = buildQueryParts(this.#config.select, null, false);
-			return parts.hasAggregates && !parts.hasWindowAggregates;
-		} catch {
-			// A select the builder refuses: said where the query is built.
-			return false;
-		}
+		return joinsIdsAfterGrouping(this.#config.select, this.#transformCompiler.hasHaving());
 	}
 
 	/**
