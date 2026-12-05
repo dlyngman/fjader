@@ -1076,9 +1076,15 @@ export class QueryEngine {
 		// Opt out with cache: false for queries against volatile temp tables.
 		const useCache = opts?.cache !== false;
 		if (useCache) {
-			const cached = this.#queryCache.get(this.#cacheKey(sqlStr));
+			const key = this.#cacheKey(sqlStr);
+			const cached = this.#queryCache.get(key);
 			if (cached !== undefined) {
-				return cached instanceof Promise ? cached : Promise.resolve(cached);
+				if (!(cached instanceof Promise)) return Promise.resolve(cached);
+				// Still running, for the caller that sent it: from here it is this
+				// caller's too, and the first one's abort no longer stops it.
+				const run = this.#sharedRuns.get(key);
+				if (run) run.joined = true;
+				return cached;
 			}
 		}
 
@@ -1117,14 +1123,13 @@ export class QueryEngine {
 		if (opts?.cache === true) {
 			if (opts.signal?.aborted) throw new DOMException('Query aborted', 'AbortError');
 			const key = this.#cacheKey(sqlStr);
-			const promise = this.#queryRaw(sqlStr, place, 'query', opts.signal);
-			this.#queryCache.set(key, promise);
+			const promise = this.#runShared(key, sqlStr, place, opts.signal);
 			let result: Table;
 			try {
 				result = await promise;
 				this.#queryCache.set(key, result);
 			} catch (e) {
-				this.#queryCache.delete(key);
+				this.#dropRun(key, promise);
 				throw e;
 			}
 			// Aborted while running: the result stays cached for others (it is
@@ -1146,6 +1151,50 @@ export class QueryEngine {
 		}
 
 		return this.#queryRaw(sqlStr, place);
+	}
+
+	/**
+	 * Queries running with their promise in the cache, by cache key: what a
+	 * second caller asking the same SQL is handed (see query()).
+	 */
+	#sharedRuns = new Map<string, { promise: Promise<Table>; joined: boolean }>();
+
+	/**
+	 * Send a query whose promise goes in the cache while it runs, so a caller
+	 * asking the same SQL meanwhile shares it.
+	 *
+	 * `signal` is the sending caller's. It stops the statement (a sliced lane
+	 * cancels in the worker, and the promise rejects) only while that caller is
+	 * the only one waiting: once another has joined, the statement runs on for
+	 * it, and the sender finds its own signal aborted when the result arrives.
+	 * A caller that joins cannot leave again (it is handed the promise, with no
+	 * signal of its own), so a joined run always completes.
+	 */
+	#runShared(
+		key: string,
+		sql: string,
+		place: StatementPlacement,
+		signal?: AbortSignal
+	): Promise<Table> {
+		const stop = new AbortController();
+		const run = { promise: null as unknown as Promise<Table>, joined: false };
+		const onAbort = () => {
+			if (!run.joined) stop.abort();
+		};
+		if (signal?.aborted) stop.abort();
+		else signal?.addEventListener('abort', onAbort, { once: true });
+		run.promise = this.#queryRaw(sql, place, 'query', stop.signal).finally(() => {
+			signal?.removeEventListener('abort', onAbort);
+			if (this.#sharedRuns.get(key) === run) this.#sharedRuns.delete(key);
+		});
+		this.#sharedRuns.set(key, run);
+		this.#queryCache.set(key, run.promise);
+		return run.promise;
+	}
+
+	/** Take a failed run's promise out of the cache, unless a later run replaced it. */
+	#dropRun(key: string, promise: Promise<Table>): void {
+		if (this.#queryCache.get(key) === promise) this.#queryCache.delete(key);
 	}
 
 	/**
@@ -1180,9 +1229,12 @@ export class QueryEngine {
 			// later, against whatever the dims hold by then.
 			key = this.#cacheKey(sqlStr);
 
-			// Cache the Promise so concurrent identical queries share one inflight
-			const queryPromise = this.#queryRaw(sqlStr, place, 'query', controller.signal);
-			if (cache) this.#queryCache.set(key, queryPromise);
+			// Cached while it runs, so concurrent identical queries share one
+			// statement: this caller's abort then stops it only while no other
+			// caller has joined (#runShared).
+			const queryPromise = cache
+				? this.#runShared(key, sqlStr, place, controller.signal)
+				: this.#queryRaw(sqlStr, place, 'query', controller.signal);
 
 			const result = await queryPromise;
 
