@@ -207,20 +207,23 @@
 		);
 	}
 
-	/** A click on a band axis label: Toggle's margin path, no tooltip hit needed. */
+	/**
+	 * A click in the x axis margin under a band: Toggle's margin path, no
+	 * tooltip hit needed. By the band's slot, not by its label: the axis is
+	 * drawn by the chart's canvas, so there is no label element to find. The
+	 * bands stand in id order, which is the carriers' sorted order.
+	 */
 	function clickAxisLabel(name, value, shift = false) {
-		const label = [...chartEl(name).querySelectorAll('text')].find(
-			(t) => t.textContent.trim() === value
-		);
-		const r = label.getBoundingClientRect();
+		const slot = [...CARRIERS].sort().indexOf(value);
+		const r = chartEl(name).querySelector('rect.interaction-target').getBoundingClientRect();
 		mark('click', `toggle ${value}${shift ? ' (shift)' : ''}`);
 		foreground(name).dispatchEvent(
 			new MouseEvent('click', {
 				bubbles: true,
 				cancelable: true,
 				shiftKey: shift,
-				clientX: r.left + r.width / 2,
-				clientY: r.top + r.height / 2
+				clientX: r.left + (r.width * (slot + 0.5)) / CARRIERS.length,
+				clientY: r.bottom + 10
 			})
 		);
 	}
