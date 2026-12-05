@@ -162,7 +162,7 @@ function topSeries(
 		);
 	}
 	const { by } = resolveValueAndBand(aliases, options, config, 'topN');
-	const total = sqlTag`SUM(${column(by)}) FILTER (WHERE NOT isnan(${column(by)})) OVER (PARTITION BY ${column(series)})`;
+	const total = sqlTag`SUM(${column(by)}) FILTER (WHERE ${hasValue(column(by))}) OVER (PARTITION BY ${column(series)})`;
 	const totals = Query.from({ __topn_base: query }).select({
 		...passthroughSelect(aliases),
 		__dplot_topn_total: total
