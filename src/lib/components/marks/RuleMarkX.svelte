@@ -6,7 +6,7 @@
 	import { GridLine } from '../rendering';
 	import { rulesDriver, type RulesDriver, type RulesInputs } from '../rendering/RulesDriver.svelte';
 	import { getGPUContext } from '$lib/gpu';
-	import { SCALE_PRIORITIES } from '$lib/scales/ScalePriorities';
+	import { rulePositionType, ruleScaleRequirements, RULE_SCALE_TYPES } from './utils/rule-scale';
 	import { isColorConstant, DEFAULT_STROKE_COLOR } from '$lib/scales/color-utils';
 	import {
 		buildSelectFromChannels,
@@ -170,23 +170,22 @@
 
 	const resolvedTip = $derived(resolveTip(entry?.tip, channelSelect));
 
-	const scaleRequirements = $derived.by(() => ({
-		x: { type: 'linear', priority: SCALE_PRIORITIES.PREFER } as const,
-		y: hasExtent ? { type: 'linear' as const, priority: SCALE_PRIORITIES.ACCEPT } : null
-	}));
+	// The position axis takes its column's type (rule-scale.ts); null while
+	// the schema loads, and the lifecycle waits for it.
+	const positionType = $derived(entry ? rulePositionType(entry.x, entry.table) : null);
 
 	// The mark's fit (fitDomain), resolved: y where the prop names no axis.
 	const resolvedFit = $derived(resolveFitDomain(entry?.fitDomain, 'y'));
 
 	const config = $derived.by(() => {
-		if (!entry) return null;
+		if (!entry || !positionType) return null;
 		return {
 			markType: 'rulex',
 			supportedScaleTypes: {
-				x: ['linear', 'time', 'log', 'symlog'],
-				...(hasExtent && { y: ['linear', 'time', 'log', 'symlog'] })
+				x: RULE_SCALE_TYPES,
+				...(hasExtent && { y: RULE_SCALE_TYPES })
 			},
-			scaleRequirements,
+			scaleRequirements: ruleScaleRequirements('x', positionType, hasExtent),
 			inferredScaleColumns: {
 				x: entry.x,
 				...(hasExtent && { y: entry.y2 })

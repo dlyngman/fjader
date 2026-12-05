@@ -1,0 +1,69 @@
+/**
+ * A data-driven rule beside another mark on one axis: what the rule asks for
+ * (ruleScaleRequirements) resolved with what the other mark asks for.
+ *
+ * On the resolver itself: a ChartScales cannot show this under Vitest, whose
+ * server build of Svelte does not recompute its `$derived` configuration
+ * after the first registration. In the app ChartScales catches a conflict,
+ * logs it and falls back to linear on BOTH axes, which is what a rule asking
+ * for `linear` at PREFER did to a time axis.
+ */
+import { describe, it, expect } from 'vitest';
+import {
+	SCALE_PRIORITIES,
+	resolveScaleConfiguration,
+	type ScaleRequirement
+} from '$lib/scales/ScalePriorities';
+import { ruleScaleRequirements } from './rule-scale';
+
+/** What a line registers for x: its column's type, or the one it is given. */
+const line = (type: string): ScaleRequirement => ({
+	type,
+	priority: SCALE_PRIORITIES.PREFER,
+	markId: 'line-1',
+	columnName: 'when',
+	table: 'stocks',
+	config: {}
+});
+
+/** A RuleMarkX whose column has `type`, as registered for x. */
+const ruleX = (type: string): ScaleRequirement => ({
+	...ruleScaleRequirements('x', type, false).x!,
+	markId: 'rulex-1',
+	columnName: 'at',
+	table: 'events',
+	config: {}
+});
+
+describe('a data-driven rule on another mark’s axis', () => {
+	it('a date rule on a time axis: time', () => {
+		expect(resolveScaleConfiguration([line('time'), ruleX('time')])?.type).toBe('time');
+	});
+
+	it('a numeric rule on a log axis: the axis stays log, with no conflict', () => {
+		expect(resolveScaleConfiguration([line('log'), ruleX('linear')])?.type).toBe('log');
+	});
+
+	it('a rule alone: its column’s type', () => {
+		expect(resolveScaleConfiguration([ruleX('time')])?.type).toBe('time');
+		expect(resolveScaleConfiguration([ruleX('linear')])?.type).toBe('linear');
+	});
+
+	it('what the rule asked before, linear at PREFER on a time axis, is a conflict', () => {
+		const before = { ...ruleX('linear'), priority: SCALE_PRIORITIES.PREFER };
+		expect(() => resolveScaleConfiguration([line('time'), before])).toThrow(/Scale type conflict/);
+	});
+});
+
+describe('ruleScaleRequirements', () => {
+	it('the position axis by its type, the extent axis linear, only with an extent', () => {
+		expect(ruleScaleRequirements('x', 'time', false)).toEqual({
+			x: { type: 'time', priority: SCALE_PRIORITIES.ACCEPT },
+			y: null
+		});
+		expect(ruleScaleRequirements('y', 'linear', true)).toEqual({
+			x: { type: 'linear', priority: SCALE_PRIORITIES.ACCEPT },
+			y: { type: 'linear', priority: SCALE_PRIORITIES.ACCEPT }
+		});
+	});
+});
