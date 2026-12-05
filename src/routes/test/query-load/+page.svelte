@@ -261,12 +261,15 @@
 			const last = log.statements.reduce((t, s) => Math.max(t, s.end ?? s.start), 0);
 			return performance.now() - last > 1000;
 		};
+		// After the load, so nothing the probe asks for runs among the charts'
+		// own statements.
+		do await wait(250);
+		while (!quiet());
 		// The views, by the call a mark makes: the same name for the same fields.
+		// The bars built the first two; the view of all N is made here.
 		const one = `"${await queryEngine.ensureColumns('flights_one', { categorical: ['c1'] })}"`;
 		const mark = `"${await queryEngine.ensureColumns('flights_many', { categorical: ['c1'] })}"`;
 		const many = `"${await queryEngine.ensureColumns('flights_many', { categorical: joinFields })}"`;
-		do await wait(250);
-		while (!quiet());
 
 		const id = `"${queryEngine.identityColumn('c1')}"`;
 		const dim = `"${queryEngine.dimTableFor('c1')}"`;
