@@ -107,6 +107,32 @@ describe('a shared in-flight query, cancelled by one of its callers', () => {
 		// The statement ran to its end, once.
 		expect(cancelled).toEqual([]);
 		expect(sent).toEqual([`lane ${SQL}`]);
+		// And its result stays in the cache: a third caller sends nothing.
+		expect((await engine.query(SQL, read('mark-3'))).numRows).toBe(1);
+		expect(sent).toEqual([`lane ${SQL}`]);
+	});
+
+	it('a failing query that is not cached leaves another caller’s cached result alone', async () => {
+		let fail = false;
+		const sent: string[] = [];
+		const conn: DuckDBConnection = {
+			async query(sql: string) {
+				sent.push(sql);
+				if (fail) throw new Error('boom');
+				return { numRows: 1, get: () => ({ a: 1 }) } as never;
+			},
+			async close() {}
+		};
+		const engine = new QueryEngine(conn);
+		await engine.query(SQL, { callerId: 'mark-1' });
+
+		fail = true;
+		await expect(engine.query(SQL, { callerId: 'mark-2', cache: false })).rejects.toThrow('boom');
+		fail = false;
+
+		await engine.query(SQL, { callerId: 'mark-3' });
+		// mark-1's and mark-2's; mark-3 read the cache.
+		expect(sent).toEqual([SQL, SQL]);
 	});
 
 	it('on a sliced lane, with no other caller: cancelling stops the statement', async () => {

@@ -1215,6 +1215,7 @@ export class QueryEngine {
 		const controller = new AbortController();
 		this.#inflight.set(callerId, controller);
 		let key: string | null = null;
+		let shared: Promise<Table> | null = null;
 
 		if (signal) {
 			signal.addEventListener('abort', () => controller.abort(), { once: true });
@@ -1233,7 +1234,7 @@ export class QueryEngine {
 			// statement: this caller's abort then stops it only while no other
 			// caller has joined (#runShared).
 			const queryPromise = cache
-				? this.#runShared(key, sqlStr, place, controller.signal)
+				? (shared = this.#runShared(key, sqlStr, place, controller.signal))
 				: this.#queryRaw(sqlStr, place, 'query', controller.signal);
 
 			const result = await queryPromise;
@@ -1241,16 +1242,19 @@ export class QueryEngine {
 			// Replace Promise with resolved data for future lookups
 			if (cache) this.#queryCache.set(key, result);
 
+			// Aborted while running: the result stays cached for others (it is
+			// correct: a statement a lane cancelled rejects, it does not resolve
+			// short), but this caller asked not to receive it.
 			if (controller.signal.aborted) {
-				// Don't cache results from aborted queries
-				this.#queryCache.delete(key);
 				throw new DOMException('Query superseded', 'AbortError');
 			}
 
 			return result;
 		} catch (e) {
-			// Remove failed query from cache so we don't serve a rejected Promise
-			if (key !== null) this.#queryCache.delete(key);
+			// A failed run's promise leaves the cache, so no rejected promise is
+			// served. Its own only: not a result it has just put there, nor the
+			// entry of another caller when this query was not cached at all.
+			if (key !== null && shared) this.#dropRun(key, shared);
 			throw e;
 		} finally {
 			// Only clean up if we're still the current query for this caller
