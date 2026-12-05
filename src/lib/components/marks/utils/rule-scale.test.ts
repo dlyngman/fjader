@@ -58,12 +58,20 @@ describe('a data-driven rule on another mark’s axis', () => {
 describe('ruleScaleRequirements', () => {
 	it('the position axis by its type, the extent axis linear, only with an extent', () => {
 		expect(ruleScaleRequirements('x', 'time', false)).toEqual({
-			x: { type: 'time', priority: SCALE_PRIORITIES.ACCEPT },
+			x: { type: 'time', priority: SCALE_PRIORITIES.ACCEPT, config: {} },
 			y: null
 		});
 		expect(ruleScaleRequirements('y', 'linear', true)).toEqual({
-			x: { type: 'linear', priority: SCALE_PRIORITIES.ACCEPT },
-			y: { type: 'linear', priority: SCALE_PRIORITIES.ACCEPT }
+			x: { type: 'linear', priority: SCALE_PRIORITIES.ACCEPT, config: {} },
+			y: { type: 'linear', priority: SCALE_PRIORITIES.ACCEPT, config: {} }
 		});
+	});
+
+	it('a fitted axis is marked, so it is the chart’s own', () => {
+		const fit = { axis: 'y', mode: 'settle' } as const;
+		expect(ruleScaleRequirements('x', 'linear', true, fit).y?.config).toEqual({
+			__fitDomain: true
+		});
+		expect(ruleScaleRequirements('x', 'linear', true, fit).x?.config).toEqual({});
 	});
 });

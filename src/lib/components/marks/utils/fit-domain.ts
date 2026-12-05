@@ -28,6 +28,15 @@ export interface ResolvedFit {
 	readonly mode: FitDomainMode;
 }
 
+/**
+ * What a mark adds to its scale requirement on `axis`: the mark of a fitted
+ * axis, which makes it the chart's own (scale-key.ts). A fit moves the domain
+ * with what this chart has in view, and must move no other chart's.
+ */
+export function fitScaleConfig(fit: ResolvedFit | null, axis: 'x' | 'y'): Record<string, unknown> {
+	return fit?.axis === axis ? { __fitDomain: true } : {};
+}
+
 /** The prop resolved, null for no fit. `defaultAxis` where the prop names none. */
 export function resolveFitDomain(
 	fitDomain: FitDomainProp | null | undefined,

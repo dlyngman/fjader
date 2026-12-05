@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { reportPropProblem } from './utils/prop-problem';
-	import type { FitDomainProp } from './utils/fit-domain';
+	import { fitScaleConfig, type FitDomainProp } from './utils/fit-domain';
 	import { histogramFit } from './utils/histogram-fit';
 	import { getContext, onDestroy, untrack } from 'svelte';
 	import { MarkLifecycleV2 } from './lifecycle/MarkLifecycleV2.svelte';
@@ -178,10 +178,17 @@
 			x: {
 				type: 'linear',
 				priority: SCALE_PRIORITIES.PREFER,
-				config: isHistogram ? { disableZoom: true } : {}
+				config: {
+					...(isHistogram && { disableZoom: true }),
+					...fitScaleConfig(resolvedFit, 'x')
+				}
 			},
 			y: effectiveYScaleType
-				? { type: effectiveYScaleType, priority: SCALE_PRIORITIES.PREFER }
+				? {
+						type: effectiveYScaleType,
+						priority: SCALE_PRIORITIES.PREFER,
+						config: fitScaleConfig(resolvedFit, 'y')
+					}
 				: null
 		},
 		inferredScaleColumns: {
