@@ -1074,7 +1074,9 @@ export class QueryEngine {
 		// Cache check: return cached result immediately, bypassing
 		// inflight/pending bookkeeping entirely.
 		// Opt out with cache: false for queries against volatile temp tables.
-		const useCache = opts?.cache !== false;
+		// On by default for a mark's query; an ad-hoc one (no callerId) reads and
+		// writes the cache only when it asks to (the `cache` option).
+		const useCache = opts?.callerId ? opts.cache !== false : opts?.cache === true;
 		if (useCache) {
 			const key = this.#cacheKey(sqlStr);
 			const cached = this.#queryCache.get(key);

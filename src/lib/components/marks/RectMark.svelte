@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { reportPropProblem } from './utils/prop-problem';
-	import { resolveFitDomain } from './utils/fit-domain';
+	import { resolveFitDomain, fitScaleConfig } from './utils/fit-domain';
 	import type { FitDomainProp } from './utils/fit-domain';
 	import { getContext, onDestroy, untrack } from 'svelte';
 	import { MarkLifecycleV2 } from './lifecycle/MarkLifecycleV2.svelte';
@@ -187,14 +187,16 @@
 				? {
 						type: effectiveXScaleType,
 						priority: SCALE_PRIORITIES.PREFER,
-						...(effectiveXScaleType === 'band' && { config: bandScaleConfig })
+						config:
+							effectiveXScaleType === 'band' ? bandScaleConfig : fitScaleConfig(resolvedFit, 'x')
 					}
 				: null,
 			y: effectiveYScaleType
 				? {
 						type: effectiveYScaleType,
 						priority: SCALE_PRIORITIES.PREFER,
-						...(effectiveYScaleType === 'band' && { config: bandScaleConfig })
+						config:
+							effectiveYScaleType === 'band' ? bandScaleConfig : fitScaleConfig(resolvedFit, 'y')
 					}
 				: null
 		},

@@ -10,10 +10,14 @@
 	 * B. A data-driven rule on an axis another mark defines. The rule takes its
 	 *    column's scale type and gives way to the other mark's: a time axis
 	 *    stays a time axis, a log axis a log axis.
+	 *
+	 * C. A fitted axis (fitDomain). A horizontal area fits its value axis, x;
+	 *    and a fitted axis is its chart's own, in a named group as well.
 	 */
-	import { sum } from '@uwdata/mosaic-sql';
+	import { sum, count } from '@uwdata/mosaic-sql';
 	import { onMount } from 'svelte';
 	import { initFjader, topN } from '$lib';
+	import { bin } from '$lib/sql/bin';
 	import {
 		ChartContainer,
 		Frame,
@@ -21,6 +25,8 @@
 		AxisBottom,
 		BarMarkY,
 		LineMark,
+		AreaMarkX,
+		RectYMark,
 		RuleMarkX,
 		Legend
 	} from '$lib/components';
@@ -69,6 +75,23 @@
 				await queryEngine.exec(`
 					CREATE TABLE sizes AS SELECT * FROM (VALUES (10), (100), (1000)) AS t(mark)
 				`);
+				// A profile down 500 steps: values near 10 in the first half, near
+				// 1000 in the second.
+				await queryEngine.exec(`
+					CREATE TABLE profile AS
+					SELECT i AS depth,
+						CASE WHEN i < 250 THEN 10 + 3 * sin(i / 9.0) ELSE 1000 + 200 * sin(i / 9.0) END AS level
+					FROM range(500) r(i)
+				`);
+				// Two samples of one quantity, 20 000 rows and 200.
+				await queryEngine.exec(`
+					CREATE TABLE many AS
+					SELECT 50 + 15 * (random() + random() + random() - 1.5) AS v FROM range(20000)
+				`);
+				await queryEngine.exec(`
+					CREATE TABLE few AS
+					SELECT 50 + 15 * (random() + random() + random() - 1.5) AS v FROM range(200)
+				`);
 				isLoaded = true;
 			} catch (error) {
 				console.error('Initialization error:', error);
@@ -84,7 +107,7 @@
 	<div class="status">Generating data...</div>
 {:else}
 	<div class="container">
-		<h1>Empty measures, and rules on another mark's axis</h1>
+		<h1>Empty measures, rules on another mark's axis, and fitted axes</h1>
 
 		<h2>A. A measure with no value</h2>
 		<p class="lede">
@@ -240,6 +263,52 @@
 				<RuleMarkX table="sizes" x="mark" stroke="#dc2626" />
 			</ChartContainer>
 		</div>
+
+		<h2>C. A fitted axis</h2>
+
+		<h3>10. A horizontal area with fitDomain</h3>
+		<p class="expect">
+			The value axis is x. Zoom the y axis (depth) into 0 to 200: the x axis shrinks to about 0 to
+			13, and the area fills the plot. Zoom out again: x returns to about 1200. The y axis moves
+			only when you move it.
+		</p>
+		<div class="panel">
+			<ChartContainer xScale={false} yScale={false} xLabel="level #10" yLabel="depth #10">
+				<Frame />
+				<AxisLeft />
+				<AxisBottom />
+				<Grid />
+				<AreaMarkX table="profile" y="depth" x="level" fitDomain />
+			</ChartContainer>
+		</div>
+
+		<h3>11. Two histograms in one named count axis group</h3>
+		<p class="expect">
+			20 000 rows on the left, 200 on the right, both with yScale="counts". A histogram fits its
+			count axis, so each is its chart's own: the right one's bars fill its plot (counts in the
+			tens), not a flat line under the left one's thousands. Zoom x on one: only its count axis
+			refits.
+		</p>
+		<div class="pair">
+			<div class="panel">
+				<ChartContainer yScale="counts" xLabel="v #11a" yLabel="rows #11a">
+					<Frame />
+					<AxisLeft />
+					<AxisBottom />
+					<Grid />
+					<RectYMark table="many" x={bin('v')} y={count()} inset={0.5} />
+				</ChartContainer>
+			</div>
+			<div class="panel">
+				<ChartContainer yScale="counts" xLabel="v #11b" yLabel="rows #11b">
+					<Frame />
+					<AxisLeft />
+					<AxisBottom />
+					<Grid />
+					<RectYMark table="few" x={bin('v')} y={count()} inset={0.5} />
+				</ChartContainer>
+			</div>
+		</div>
 	</div>
 {/if}
 
@@ -251,6 +320,11 @@
 	}
 	.panel {
 		height: 280px;
+	}
+	.pair {
+		display: grid;
+		grid-template-columns: 1fr 1fr;
+		gap: 16px;
 	}
 	.lede,
 	.expect {

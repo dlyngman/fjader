@@ -14,6 +14,22 @@ import { Type, type Table } from '@uwdata/flechette';
 type DataRow = Record<string, unknown>;
 
 /**
+ * Pixels per data unit at `value`: the scale's slope there, from the data
+ * values one pixel to either side. On a linear scale it is the scale's own.
+ * On a log or symlog one it is the local slope, which the step to "the value
+ * plus one" misses by orders of magnitude below 1 (from 0.001 that step
+ * spans three decades). 0 where the scale does not move.
+ */
+export function pxPerUnitAt(
+	scale: { (value: number): number; invert?: (px: number) => unknown },
+	value: number
+): number {
+	const at = scale(value);
+	const span = Math.abs(Number(scale.invert!(at + 1)) - Number(scale.invert!(at - 1)));
+	return span > 0 ? 2 / span : 0;
+}
+
+/**
  * A result's DATE and TIMESTAMP columns, which flechette reads as epoch
  * milliseconds. The values stay numbers in the rows (a toggle and the sticky
  * focus compare them by value); the tooltip formats these columns as dates.
@@ -616,7 +632,7 @@ export class TooltipManager {
 					`"${xHighCol}" >= ${Math.min(x0 as number, x1 as number)} AND "${xLowCol}" <= ${Math.max(x0 as number, x1 as number)}`
 				);
 
-				const pxPerUnit = xScale(xData + 1) - xScale(xData);
+				const pxPerUnit = pxPerUnitAt(xScale, xData);
 				const pxSq = pxPerUnit * pxPerUnit;
 				distParts.push(
 					`CASE WHEN "${xLowCol}" <= ${xData} AND "${xHighCol}" >= ${xData} THEN 0` +
@@ -630,7 +646,7 @@ export class TooltipManager {
 					`${xCol} BETWEEN ${Math.min(x0 as number, x1 as number)} AND ${Math.max(x0 as number, x1 as number)}`
 				);
 
-				const pxPerUnit = xScale(xData + 1) - xScale(xData);
+				const pxPerUnit = pxPerUnitAt(xScale, xData);
 				const pxSq = pxPerUnit * pxPerUnit;
 				distParts.push(`(${xCol} - ${xData}) * (${xCol} - ${xData}) * ${pxSq}`);
 			} else {
@@ -657,7 +673,7 @@ export class TooltipManager {
 					`"${yHighCol}" >= ${Math.min(y0 as number, y1 as number)} AND "${yLowCol}" <= ${Math.max(y0 as number, y1 as number)}`
 				);
 
-				const pxPerUnit = yScale(yData + 1) - yScale(yData);
+				const pxPerUnit = pxPerUnitAt(yScale, yData);
 				const pxSq = pxPerUnit * pxPerUnit;
 				distParts.push(
 					`CASE WHEN "${yLowCol}" <= ${yData} AND "${yHighCol}" >= ${yData} THEN 0` +
@@ -671,7 +687,7 @@ export class TooltipManager {
 					`${yCol} BETWEEN ${Math.min(y0 as number, y1 as number)} AND ${Math.max(y0 as number, y1 as number)}`
 				);
 
-				const pxPerUnit = yScale(yData + 1) - yScale(yData);
+				const pxPerUnit = pxPerUnitAt(yScale, yData);
 				const pxSq = pxPerUnit * pxPerUnit;
 				distParts.push(`(${yCol} - ${yData}) * (${yCol} - ${yData}) * ${pxSq}`);
 			} else {

@@ -65,16 +65,25 @@ def _inject_default_height(spec: dict[str, Any], height: int) -> None:
     if "plot" in spec:
         spec["plot"].setdefault("height", height)
         spec["_containerHeight"] = spec["plot"]["height"]
-    elif "vconcat" in spec:
-        for item in spec["vconcat"]:
-            item.setdefault("height", height)
-        heights = [item["height"] for item in spec["vconcat"]]
-        spec["_containerHeight"] = sum(heights) + (len(heights) - 1) * _LAYOUT_GAP
-    elif "hconcat" in spec:
-        for item in spec["hconcat"]:
-            item.setdefault("height", height)
-        heights = [item["height"] for item in spec["hconcat"]]
-        spec["_containerHeight"] = max(heights) if heights else height
+    elif "vconcat" in spec or "hconcat" in spec:
+        spec["_containerHeight"] = _layout_height(spec, height)
+
+
+def _layout_height(item: dict[str, Any], height: int) -> int:
+    """The pixel height of a layout item, giving each plot in it a height.
+
+    A plot's is its own (``height`` by default); a vconcat's the sum of its
+    items' and the gaps between them; an hconcat's its tallest item's. Layouts
+    nest, so an item is measured the same way.
+    """
+    if "vconcat" in item:
+        heights = [_layout_height(child, height) for child in item["vconcat"]]
+        return sum(heights) + max(len(heights) - 1, 0) * _LAYOUT_GAP
+    if "hconcat" in item:
+        heights = [_layout_height(child, height) for child in item["hconcat"]]
+        return max(heights) if heights else height
+    item.setdefault("height", height)
+    return item["height"]
 
 
 def make_widget(obj: Displayable) -> Any:

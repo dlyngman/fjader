@@ -185,7 +185,7 @@
 				x: RULE_SCALE_TYPES,
 				...(hasExtent && { y: RULE_SCALE_TYPES })
 			},
-			scaleRequirements: ruleScaleRequirements('x', positionType, hasExtent),
+			scaleRequirements: ruleScaleRequirements('x', positionType, hasExtent, resolvedFit),
 			inferredScaleColumns: {
 				x: entry.x,
 				...(hasExtent && { y: entry.y2 })

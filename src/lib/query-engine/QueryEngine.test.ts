@@ -289,6 +289,25 @@ describe('QueryEngine', () => {
 		});
 	});
 
+	describe('an ad-hoc query and the cache', () => {
+		it('does not read a result a mark cached, unless it asks to', async () => {
+			let n = 0;
+			const conn = createMockConnection({
+				queryFn: () => ({ numRows: ++n, get: () => ({}) })
+			});
+			const engine = new QueryEngine(conn);
+			const SQL = 'SELECT * FROM written_by_the_app';
+
+			// A mark's read, cached under this SQL.
+			expect((await engine.query(SQL, { callerId: 'mark-1' })).numRows).toBe(1);
+			// The app writes to the table, then reads it: its own read, not the cache.
+			expect((await engine.query(SQL)).numRows).toBe(2);
+			// Asking for the cache reads it.
+			expect((await engine.query(SQL, { cache: true })).numRows).toBe(1);
+			expect(conn.queries).toHaveLength(2);
+		});
+	});
+
 	describe('clearQueryCache()', () => {
 		it('forces cached queries to re-hit the connection', async () => {
 			const conn = createMockConnection();

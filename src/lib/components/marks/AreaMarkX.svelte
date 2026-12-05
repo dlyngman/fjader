@@ -205,8 +205,9 @@
 	);
 	const resolvedTip = $derived(resolveTip(entry.tip, channelSelect));
 
-	// The mark's fit (fitDomain), resolved: y where the prop names no axis.
-	const resolvedFit = $derived(resolveFitDomain(entry.fitDomain, 'y'));
+	// The mark's fit (fitDomain), resolved: x, its value axis, where the prop
+	// names no axis.
+	const resolvedFit = $derived(resolveFitDomain(entry.fitDomain, 'x'));
 	const resolvedFitAxis = $derived(resolvedFit?.axis ?? null);
 
 	const config = $derived({
