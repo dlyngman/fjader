@@ -78,7 +78,10 @@
 			textAtlas.paint(canvas, atlasContainer, atlasSurface);
 	}
 	let context: GPUCanvasContext | null = null;
-	let gpuCoordinator: GPUCoordinator | null | undefined = isFaceted ? getGPUContext() : undefined;
+	// The pass-through has its coordinator at once; a canvas takes it in initWebGPU.
+	const facetCoordinator = isFaceted ? getGPUContext() : undefined;
+	// Raw state, so the template follows the coordinator's `lost` once it is here.
+	let gpuCoordinator = $state.raw<GPUCoordinator | null | undefined>(facetCoordinator);
 	let chartControl: ChartRegistrationResult | null = null;
 	let contextConfigured = $state(isFaceted);
 	let initializationError = $state<string | null>(null);
@@ -97,9 +100,9 @@
 	ready.catch(() => {});
 	// The pass-through draws through its facet cells' canvases: ready when the device is.
 	if (isFaceted) {
-		if (!gpuCoordinator) rejectReady(new Error('GPUCoordinator not found'));
+		if (!facetCoordinator) rejectReady(new Error('GPUCoordinator not found'));
 		else
-			gpuCoordinator.ready.then(
+			facetCoordinator.ready.then(
 				(ok) => (ok ? resolveReady() : rejectReady(new Error('WebGPU unavailable'))),
 				rejectReady
 			);
@@ -435,6 +438,12 @@
 			</div>
 		{/if}
 	</canvas>
+	{#if gpuCoordinator?.lost}
+		<!-- Over the canvas, which stays: its last frame, and its marks mounted. -->
+		<div class="webgpu-error" role="alert">
+			<p class="error-message">{gpuCoordinator.lost}</p>
+		</div>
+	{/if}
 	<!-- Resolves theme colours for getCssColor. -->
 	<span class="fjader-color-probe" hidden bind:this={colorProbe}></span>
 	{#if contextConfigured}

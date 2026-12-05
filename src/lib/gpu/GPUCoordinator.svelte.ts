@@ -488,6 +488,7 @@ export class GPUCoordinator {
 	// Promise-based initialization (eliminates polling in WebGPUCanvas)
 	#readyPromise: Promise<boolean>;
 	#resolveReady!: (value: boolean) => void;
+	#rejectReady!: (reason: unknown) => void;
 
 	// Timestamp query resources (optional, for GPU timing)
 	#canTimestamp = false;
@@ -704,6 +705,30 @@ export class GPUCoordinator {
 	#gpuAverage = new NonNegativeRollingAverage(30);
 	timings = $state({ cpu: '0', fps: '0', gpu: '0' });
 
+	/**
+	 * Why the device was lost, or null while there is one. Every chart shows
+	 * it (WebGPUCanvas): nothing draws again on this coordinator, and without
+	 * it the charts would stand frozen with nothing said. There is no recovery
+	 * here: the page is reloaded.
+	 */
+	lost = $state<string | null>(null);
+
+	#deviceLost(info: GPUDeviceLostInfo): void {
+		if (this.#destroyed || info.reason === 'destroyed') return;
+		this.lost =
+			'The GPU device was lost' +
+			(info.message ? ` (${info.message})` : '') +
+			'. Reload the page to draw the charts again.';
+		console.error(`[fjader] ${this.lost}`);
+		this.#animationLoop?.stop();
+	}
+
+	/** Start the frame loop if it is idle; never on a lost device, which can draw nothing. */
+	#wake(): void {
+		if (this.lost !== null) return;
+		this.#animationLoop?.requestStart();
+	}
+
 	// Promise cache for pipeline creation (prevents "thundering herd")
 	#pipelineCreationPromises = new Map<string, Promise<GPURenderPipeline>>();
 
@@ -715,9 +740,14 @@ export class GPUCoordinator {
 		this.#msaaSampleCount = config.msaaSampleCount ?? 4;
 
 		// Create ready promise (resolved when WebGPU initialization completes)
-		this.#readyPromise = new Promise((resolve) => {
+		// Rejected when it fails, with the reason: a canvas waiting on it then
+		// says why (no WebGPU, a missing feature) instead of timing out.
+		this.#readyPromise = new Promise((resolve, reject) => {
 			this.#resolveReady = resolve;
+			this.#rejectReady = reject;
 		});
+		// A failure with no canvas waiting yet is still reported, by initialize().
+		this.#readyPromise.catch(() => {});
 
 		// Create animation loop with callbacks
 		this.#animationLoop = new AnimationLoop({
@@ -775,6 +805,7 @@ export class GPUCoordinator {
 			// this.#createColorScaleBuffers();
 		} catch (error) {
 			console.error('GPUCoordinator initialization failed:', error);
+			this.#rejectReady(error);
 			throw error;
 		}
 	}
@@ -816,6 +847,13 @@ export class GPUCoordinator {
 		// of /test/dashboard-30); the coordinator itself holds no query set.
 		this.#device = await adapter.requestDevice({
 			requiredFeatures: this.#canTimestamp ? ['timestamp-query'] : []
+		});
+
+		// Lost for a reason other than destroy(): a driver crash, a GPU process
+		// restart, the adapter going away.
+		const device = this.#device;
+		void device.lost.then((info) => {
+			if (this.#device === device) this.#deviceLost(info);
 		});
 
 		this.#presentationFormat = navigator.gpu.getPreferredCanvasFormat();
@@ -2292,7 +2330,7 @@ export class GPUCoordinator {
 			this.#animatedSources.add(source);
 			this.#animatedSourcesArray.push(source);
 		}
-		this.#animationLoop!.requestStart();
+		this.#wake();
 	}
 
 	removeAnimatedSource(source: AnimatedSource): void {
@@ -2334,7 +2372,7 @@ export class GPUCoordinator {
 	 */
 	setChartHovered(chartId: string): void {
 		this.#hoveredCharts.add(chartId);
-		this.#animationLoop!.requestStart();
+		this.#wake();
 	}
 
 	/**
@@ -2597,7 +2635,7 @@ export class GPUCoordinator {
 		if (chart && !chart._isDirty) {
 			chart._isDirty = true;
 			this.#dirtyChartsArray.push(chart);
-			this.#animationLoop!.requestStart();
+			this.#wake();
 		}
 	}
 
@@ -2639,7 +2677,7 @@ export class GPUCoordinator {
 			this.#retainedRenderers.delete(markId);
 			this.#pendingReleases.push(retained);
 			// Ensure a render cycle runs to process the release
-			this.#animationLoop!.requestStart();
+			this.#wake();
 		}
 	}
 
