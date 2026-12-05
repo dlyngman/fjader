@@ -78,17 +78,20 @@ export interface IdentitySetup {
 	readonly destroyed: () => boolean;
 	/**
 	 * A later setup run has started. This run still hands identity to the
-	 * scales, but what the mark READS is the latest run's alone.
+	 * scales, which are read live from the chart; everything it would leave
+	 * with the MARK (what it reads, its channels' identity, its Other claims)
+	 * is the latest run's alone.
 	 */
 	readonly superseded: () => boolean;
 	/**
 	 * The fields this mark selects an id column for, and the view carrying
 	 * exactly those columns: set together, replacing what a run before set.
+	 * No fields and null when the mark has no categorical channel.
 	 */
-	readonly setIdentitySource: (fields: string[], view: string) => void;
+	readonly setIdentitySource: (fields: string[], view: string | null) => void;
 	/** The mark's channels that carry ids, as last set. */
 	readonly identity: () => Record<string, ChannelIdentity> | null;
-	readonly setIdentity: (identity: Record<string, ChannelIdentity>) => void;
+	readonly setIdentity: (identity: Record<string, ChannelIdentity> | null) => void;
 	readonly others: OtherClaims;
 	/**
 	 * Say what is wrong with the mark, for its chart and the console, and
@@ -205,7 +208,16 @@ export async function ensureIdentityColumns(setup: IdentitySetup): Promise<void>
 	// What a run before this one said of a channel that is right now.
 	for (const kind of CHANNEL_KINDS) if (!refused.has(kind)) setup.resolve(kind);
 
-	if (axes.length === 0 && !facetKey && !colorKey && !seriesKey) return;
+	if (axes.length === 0 && !facetKey && !colorKey && !seriesKey) {
+		// No categorical channel now. A run before this one may have found some
+		// (a scale type that has settled since): what it left with the mark goes,
+		// or the mark keeps reading that run's view, and its transforms that
+		// run's dims.
+		setup.setIdentitySource([], null);
+		if (setup.identity()) setup.setIdentity(null);
+		setup.others.releaseAll();
+		return;
+	}
 
 	const categorical = [...axes.map(({ key, sql }) => ({ key, sql }))];
 	for (const extra of [facetKey, colorKey, seriesKey]) {
@@ -268,7 +280,9 @@ export async function ensureIdentityColumns(setup: IdentitySetup): Promise<void>
 	if (colorKey) describe(setup.roles.color, colorKey.key, false);
 	if (seriesChannel && seriesKey) describe(seriesChannel, seriesKey.key, false);
 	if (facetKey) describe('__facet', facetKey.key, false);
-	setup.setIdentity(identity);
+	// Not from a superseded run either: finishing after the run that replaced
+	// it, it would put back its own channels and drop that run's.
+	if (!setup.superseded()) setup.setIdentity(identity);
 
 	// Hand each band scale the engine's live id -> value array, so it can build
 	// its slot table. This must happen for EVERY band axis, not only the ones
@@ -336,6 +350,10 @@ export async function ensureIdentityColumns(setup: IdentitySetup): Promise<void>
 	// be reserved before a transform can write it. Reserved for every
 	// categorical field of this mark rather than guessing which axis topN
 	// will pick — at most two, and the transform looks its own field up.
+	//
+	// The latest run's business only: a superseded one would write its ids over
+	// that run's, and its last loop would release claims that run holds.
+	if (setup.superseded()) return;
 	const otherScales = new Set<BandScaleState>();
 	if (setup.hasOtherBucket()) {
 		const otherIds: Partial<Record<'x' | 'y', number>> = {};
@@ -360,6 +378,9 @@ export async function ensureIdentityColumns(setup: IdentitySetup): Promise<void>
 			const other = await scale.retainOther(setup.markId, () =>
 				setup.queryEngine.acquireSyntheticIdentity(key, 'Other')
 			);
+			// Superseded while it waited. The claim stays with the mark (retained
+			// by mark id, listed in `others`): the run after this one takes it up.
+			if (setup.superseded()) return;
 			otherIds[axis] = other.id;
 
 			// Re-adopt: acquiring may have appended to the value array, and a

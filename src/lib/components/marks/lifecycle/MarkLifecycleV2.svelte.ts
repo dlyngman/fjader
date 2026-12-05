@@ -315,7 +315,7 @@ export class MarkLifecycleV2 {
 		return this.#identityView ?? this.#config.table;
 	}
 
-	#setIdentitySource(fields: string[], view: string): void {
+	#setIdentitySource(fields: string[], view: string | null): void {
 		this.#identityFields = new Set(fields);
 		this.#identityView = view;
 	}

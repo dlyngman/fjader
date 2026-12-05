@@ -165,10 +165,6 @@ interface DimEntry {
 }
 
 interface ViewEntry {
-	/** The base table the view reads. */
-	table: string;
-	/** The fields it exposes an id column for, in the order of its name. */
-	fields: string[];
 	/**
 	 * Its one CREATE: every caller of this field set awaits it. An entry whose
 	 * CREATE failed is removed, so the next caller tries again.
@@ -481,7 +477,7 @@ export class CategoricalIdentity {
 	 * Name of the view that carries `table`'s id columns for exactly `fields`
 	 * (identity keys, in any order).
 	 *
-	 * One identifier-safe key reads as itself (`flights_v_carrier_s…`), the
+	 * One identifier-safe key reads as itself (`flights_v1_carrier_s…`), the
 	 * common case, legible in a plan or a statement log. Anything else, several
 	 * fields or an expression key, is a hash of the sorted keys joined with NUL:
 	 * a comma or a space occurs inside an expression's text, NUL in none. The
@@ -620,8 +616,14 @@ export class CategoricalIdentity {
 	): Promise<string> {
 		const categorical = (fields.categorical ?? []).map(asField);
 		if (categorical.length === 0) return table;
+		if (this.#exec.observing?.()) {
+			this.#exec.onRequest?.(
+				table,
+				categorical.map((f) => f.key),
+				performance.now()
+			);
+		}
 		const keys = [...new Set(categorical.map((f) => f.key))].sort();
-		if (this.#exec.observing?.()) this.#exec.onRequest?.(table, keys, performance.now());
 
 		const generation = this.#generation;
 		await this.#ensureDims(table, categorical, generation);
@@ -632,8 +634,6 @@ export class CategoricalIdentity {
 			// Entered before the CREATE is sent: a reset arriving now lists this
 			// view among those it drops, and its DROP is queued behind the CREATE.
 			const created: ViewEntry = {
-				table,
-				fields: keys,
 				built: false,
 				created: this.#createView(name, table, keys).then(
 					() => {

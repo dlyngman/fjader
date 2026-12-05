@@ -594,7 +594,7 @@ describe('CategoricalIdentity', () => {
 		]);
 		expect(events).toEqual([
 			{ table: 'penguins', fields: ['species'] },
-			{ table: 'penguins', fields: ['island', 'species'] },
+			{ table: 'penguins', fields: ['species', 'island'] },
 			{ table: 'penguins', fields: ['species'] }
 		]);
 	});

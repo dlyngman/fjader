@@ -35,7 +35,7 @@ function setup(over: Partial<IdentitySetup> = {}) {
 	let identityFields = new Set<string>();
 	let identityView: string | null = null;
 	let identity: Record<string, unknown> | null = null;
-	const setIdentity = vi.fn((next: Record<string, unknown>) => (identity = next));
+	const setIdentity = vi.fn((next: Record<string, unknown> | null) => (identity = next));
 	const input = {
 		markId: 'bar-1',
 		table: 'penguins',
@@ -53,7 +53,7 @@ function setup(over: Partial<IdentitySetup> = {}) {
 		hasOtherBucket: () => false,
 		destroyed: () => false,
 		superseded: () => false,
-		setIdentitySource: (fields: string[], view: string) => {
+		setIdentitySource: (fields: string[], view: string | null) => {
 			identityFields = new Set(fields);
 			identityView = view;
 		},
@@ -104,6 +104,41 @@ describe('ensureIdentityColumns', () => {
 		expect(s.identityView()).toBeNull();
 		// Identity still goes to the scale, read live from the chart.
 		expect(s.x.setIdentity).toHaveBeenCalled();
+		// Nothing it would leave with the MARK: finishing after the run that
+		// replaced it, it would drop that run's channels and its Other claim.
+		expect(s.setIdentity).not.toHaveBeenCalled();
+	});
+
+	it('a run superseded while it waits for its Other bucket writes no id and releases no claim', async () => {
+		let superseded = false;
+		const s = setup({ hasOtherBucket: () => true, superseded: () => superseded });
+		const later = band();
+		// A claim the run after this one would hold, on a scale this run does not draw on.
+		s.input.others.scales.add(later as never);
+		s.x.retainOther.mockImplementation(async (_id, acquire) => {
+			const other = await acquire();
+			superseded = true;
+			return other;
+		});
+		await ensureIdentityColumns(s.input);
+		expect(s.setIdentity).toHaveBeenCalledTimes(1);
+		expect(s.identity()?.x).not.toHaveProperty('otherId');
+		expect(later.releaseOther).not.toHaveBeenCalled();
+	});
+
+	it('a run that finds no categorical channel lets go of what a run before left', async () => {
+		const s = setup();
+		await ensureIdentityColumns(s.input);
+		expect(s.identityView()).toBe('penguins_view');
+		const claimed = band();
+		s.input.others.scales.add(claimed as never);
+
+		// The axis has settled as continuous since.
+		await ensureIdentityColumns({ ...s.input, scaleTypeOf: () => 'linear' });
+		expect(s.identityFields().size).toBe(0);
+		expect(s.identityView()).toBeNull();
+		expect(s.identity()).toBeNull();
+		expect(claimed.releaseOther).toHaveBeenCalled();
 	});
 
 	it('tells the transforms the axis’s dim and size, as a positional channel', async () => {
