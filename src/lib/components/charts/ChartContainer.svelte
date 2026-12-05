@@ -937,7 +937,15 @@
 						{@render dismissProblems('corner')}
 					</div>
 				{/if}
-				{#each facetCategories as cat, i (cat)}
+				<!-- Keyed by POSITION (the cell's chart id), not by category. A cell is
+				     a slot of the grid: its chart id and facet index are taken once,
+				     at mount, and the GPU asks the facet scale which id sits at that
+				     slot (idAtSlot), so a reorder changes what a cell draws and
+				     rewrites nothing. Keyed by category, a reorder (an fxDomain
+				     landing after the dim's own order) moved each mounted cell to
+				     its category's new place with the index it was mounted at: its
+				     heading named one category and its bars were another's. -->
+				{#each facetCategories as cat, i (facetChartIds[i])}
 					<ChartCell
 						cellChartId={facetChartIds[i]}
 						facetIndex={i}
