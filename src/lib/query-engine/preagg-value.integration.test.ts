@@ -320,8 +320,7 @@ describe('a histogram padded to every bin', () => {
 		// the grid the preagg read returns, row for row.
 		// On `big`: a table of bins × series × selected values has to stay under
 		// a quarter of its source's rows to be built at all.
-		await engine.ensureColumns('big', { categorical: ['g', 'cat'] });
-		const view = engine.identitySourceFor('big');
+		const view = await engine.ensureColumns('big', { categorical: ['g', 'cat'] });
 		const pathSelect = {
 			x: castReal(lower.resolve(stats, 'linear')),
 			y: count(),
@@ -566,8 +565,7 @@ describe('a histogram padded to every bin', () => {
 	it('stores the padding of bars with a series: every (category, series) pair', async () => {
 		// Bands g (4), series cat (2, plus -1 for NULL). Selecting g = 0 leaves
 		// bands 1..3 with no rows: zeros for every series, as padding gives.
-		await engine.ensureColumns('t', { categorical: ['g'] });
-		const view = engine.identitySourceFor('t');
+		const view = await engine.ensureColumns('t', { categorical: ['g', 'cat'] });
 		const barSelect = {
 			x: castReal(column(idOf('g'))),
 			fill: castReal(column(idOf('cat'))),
@@ -639,7 +637,7 @@ function expectStoredPadding(read: string): void {
 
 describe('preagg for value dims', () => {
 	it('legend hover then click: every case reads a preagg table and matches the base query', async () => {
-		const view = engine.identitySourceFor('t');
+		const view = engine.identitySourceFor('t', ['cat']);
 		// Case 1: bars by cat's id, read from the view.
 		const bars = await mark(
 			'bars',
@@ -648,12 +646,13 @@ describe('preagg for value dims', () => {
 		);
 		// Case 2 (join): a histogram on the bare table.
 		const hist = await mark('hist', { g: column('g'), n: count() });
-		// Case 2 (view shortcut): the same histogram read from the view.
+		// Case 2 again, read from a view: the same join after grouping. A mark's
+		// view has id columns for the mark's own fields, and this mark has none.
 		const histView = await mark('hist-view', { g: column('g'), n: count() }, { table: view });
 
 		await activateToggle(['cat']);
 		expect(creates()).toHaveLength(3);
-		expect(creates().some((c) => c.includes('LEFT JOIN'))).toBe(true);
+		expect(creates().filter((c) => c.includes('LEFT JOIN'))).toHaveLength(2);
 
 		const legend = group.registerToggle('cat');
 		const from = nonDDL().length;
@@ -669,13 +668,35 @@ describe('preagg for value dims', () => {
 		expect(rowsOf(histView)).toEqual(histRows);
 	});
 
+	it('gives the NULL category its id when the dim is joined after grouping', async () => {
+		// kind has NULLs. NULL is a category with an id of its own, and a toggle
+		// on it filters the table by that id: a join that left the NULL group at
+		// -1 would answer with no rows. An Other bucket's row holds value NULL
+		// too, and must not match it (it would repeat the group).
+		await engine.ensureDims('t', { categorical: ['kind'] });
+		await engine.acquireSyntheticIdentity('kind', 'Other');
+		const hist = await mark('hist', { g: column('g'), n: count() });
+
+		await activateToggle(['kind']);
+		expect(creates()).toHaveLength(1);
+		expect(creates()[0]).toContain('LEFT JOIN');
+
+		const legend = group.registerToggle('kind');
+		const from = nonDDL().length;
+		await settle([hist], () => legend.toggle([null], false));
+
+		expect(lastQueriesSince(from).every((q) => q.includes('__dplot_preagg_'))).toBe(true);
+		const rows = await expected(`SELECT g, count(*) FROM t WHERE kind IS NULL GROUP BY g`);
+		expect(rows.length).toBeGreaterThan(0);
+		expect(rowsOf(hist)).toEqual(rows);
+	});
+
 	it('a mark that filters by a field it draws reads the same rows through preagg, top N with Other', async () => {
 		// selectionResponse 'filter': no reads, so a toggle on the field it is
 		// coloured by filters it, though the legend sits in the mark's own
 		// chart. Bars by kind, top 1 plus Other, coloured by cat.
-		await engine.ensureColumns('t', { categorical: ['cat', 'kind'] });
+		const view = await engine.ensureColumns('t', { categorical: ['cat', 'kind'] });
 		const { id: otherId } = await engine.acquireSyntheticIdentity('kind', 'Other');
-		const view = engine.identitySourceFor('t');
 		const select = {
 			x: castReal(column(idOf('kind'))),
 			fill: castReal(column(idOf('cat'))),
@@ -725,8 +746,7 @@ describe('preagg for value dims', () => {
 	it('serves a nulls="drop" mark from preagg: the dropped group goes at read time', async () => {
 		// The preagg table is unfiltered and shared, and keeps NULL as its own
 		// group: kind is a group key. The drop is read through the preagg select.
-		await engine.ensureColumns('t', { categorical: ['cat', 'kind'] });
-		const view = engine.identitySourceFor('t');
+		const view = await engine.ensureColumns('t', { categorical: ['cat', 'kind'] });
 		const nullId = engine.identityFor('kind').nullId;
 		expect(nullId).not.toBeNull();
 		const bars = await mark(
@@ -824,7 +844,7 @@ describe('preagg for value dims', () => {
 	});
 
 	it('a legend hover builds no table for a mark that reads the field, which dims instead', async () => {
-		const view = engine.identitySourceFor('t');
+		const view = engine.identitySourceFor('t', ['cat']);
 		const bars = await mark(
 			'bars',
 			{ x: castReal(column(idOf('cat'))), n: count() },
@@ -933,7 +953,7 @@ describe('preagg for value dims', () => {
 	});
 
 	it('a channel computed from an id column is not taken for the id channel', async () => {
-		const view = engine.identitySourceFor('t');
+		const view = engine.identitySourceFor('t', ['cat']);
 		const id = idOf('cat');
 		// x holds id + 1, not the id: filtering x by ids would select the wrong
 		// category. It is grouped like any other channel, and the toggle gets its
@@ -980,8 +1000,7 @@ describe('the size guard', () => {
 		vi.waitFor(() => expect(conn.queries.some((q) => q.startsWith('SELECT count(*)'))).toBe(true));
 
 	it('estimates a limited mark from its dims, not its few result rows, and skips it', async () => {
-		await engine.ensureColumns('t', { categorical: ['x'] });
-		const view = engine.identitySourceFor('t');
+		const view = await engine.ensureColumns('t', { categorical: ['x'] });
 		// 1000 x ids per row-limited result of 5 rows; cat adds 3 groups: 3003 > 1000 / 4.
 		await mark('top', { x: castReal(column(idOf('x'))), n: count() }, { table: view, limit: 5 });
 		await counted();
@@ -1053,11 +1072,11 @@ describe('the size guard', () => {
 	});
 
 	it('uses the fixed cap before the row count arrives, the relative cap after', async () => {
-		await engine.ensureColumns('t', { categorical: ['x'] });
+		const view = await engine.ensureColumns('t', { categorical: ['x'] });
 		// Group keys all id channels, so the estimate needs no result:
 		// 1001 x ids × 3 cat groups = 3003, under 100,000 but over 1000 / 4.
 		const descriptor: QueryDescriptor = {
-			table: engine.identitySourceFor('t'),
+			table: view,
 			baseTable: 't',
 			parts: buildQueryParts({ x: castReal(column(idOf('x'))), n: count() }, null, false),
 			schema: new Map(),
@@ -1076,8 +1095,7 @@ describe('the size guard', () => {
 	});
 
 	it('counts a field shown on two channels once', async () => {
-		await engine.ensureColumns('big', { categorical: ['x', 'cat'] });
-		const view = engine.identitySourceFor('big');
+		const view = await engine.ensureColumns('big', { categorical: ['x', 'cat'] });
 		const x = castReal(column(idOf('x')));
 		// Bars colored by their own field: 1001 x groups, not 1001², times 3 cat
 		// groups is 3003, well under 100,000 / 4. Squared it would be about 3M.

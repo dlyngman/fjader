@@ -14,17 +14,25 @@
  *    and `label` is NULL, except on a synthetic row (`acquireSynthetic`), where
  *    that is inverted, and on the NULL category's row, where both are NULL.
  *
- * 2. A **per-table view**, `<table>_v_s<session>`, selecting `*` plus one
- *    `__dplot_<field>_idx` column per requested field. Always LEFT JOIN with
- *    COALESCE(-1): an inner join silently drops rows whose value is not in the
- *    dim (a value a later append will add), which is data loss presenting as a
- *    rendering bug. -1 is the unmapped sentinel, unified in `1ac4fd4`. A NULL
- *    value is not unmapped: the dim has a row for it (value NULL, label NULL),
- *    joined with IS NOT DISTINCT FROM, so NULL is a category like any other.
+ * 2. A **view per table and field set**, `<table>_v_<fields>_s<session>`,
+ *    selecting `*` plus one `__dplot_<field>_idx` column for each field of the
+ *    set, and nothing for any other field. A mark reads the view of the fields
+ *    it uses, so its scans pay for its own joins only: DuckDB does not drop a
+ *    join whose columns a query leaves out (measured on DuckDB-WASM, 2.3M
+ *    rows: a grouped count through a view of 8 joins 332 ms, of 1 join 46 ms).
+ *    Marks with the same fields share a view, and so a cached result and a
+ *    preagg table. Always LEFT JOIN with COALESCE(-1): an inner join silently
+ *    drops rows whose value is not in the dim (a value a later append will
+ *    add), which is data loss presenting as a rendering bug. -1 is the
+ *    unmapped sentinel, unified in `1ac4fd4`. A NULL value is not unmapped:
+ *    the dim has a row for it (value NULL, label NULL), joined with IS NOT
+ *    DISTINCT FROM, so NULL is a category like any other.
  *
- * 3. An **additive coalescer**, `ensureColumns()`. Concurrent callers union into
- *    a pending set, one CREATE OR REPLACE VIEW runs with the full union, and a
- *    request arriving mid-rebuild is picked up by exactly one more pass.
+ * 3. Two entry points. `ensureDims()` builds or extends the dims and nothing
+ *    else: for a caller that reads categories, or joins a dim itself.
+ *    `ensureColumns()` does that and creates the view for exactly the fields
+ *    asked for, once: a view is never replaced, and concurrent callers of one
+ *    field set share its one CREATE.
  *
  * The dim is shared by every categorical scale kind reading that field — the
  * band scale, the facet scale, an ordinal colour scale, a series grouping — so
@@ -83,19 +91,16 @@ export interface IdentityExec {
 	 */
 	execBatch?(statements: string[]): Promise<Array<Record<string, unknown>>>;
 	/**
-	 * Debug: told of every ensureColumns call (the table, the fields asked for,
-	 * performance.now()), before anything is deduplicated. For measuring when
-	 * marks ask, e.g. whether one table's fields arrive close enough together
-	 * to share a drain.
+	 * Debug: told of every ensureDims and ensureColumns call (the table, the
+	 * fields asked for, performance.now()), before anything is deduplicated.
+	 * For measuring when marks ask.
 	 */
 	onRequest?(table: string, fields: string[], time: number): void;
-	/** Debug: one pass of a table's drain started, with the fields it took. */
-	onDrain?(table: string, fields: string[], time: number): void;
 	/**
-	 * Whether anything listens to onRequest and onDrain. Checked first, so with
-	 * no listener their arguments (a field list, a timestamp) are never built.
-	 * The callbacks fire ONLY when this returns true: a host that implements
-	 * them must implement this too, or it is never called.
+	 * Whether anything listens to onRequest. Checked first, so with no listener
+	 * its arguments (a field list, a timestamp) are never built. The callback
+	 * fires ONLY when this returns true: a host that implements it must
+	 * implement this too, or it is never called.
 	 */
 	observing?(): boolean;
 }
@@ -143,9 +148,8 @@ interface DimEntry {
 	 */
 	refusal: string | null;
 	/**
-	 * Serializes work on this dim. The coalescer is per TABLE, so two tables
-	 * registering the same field run two independent drains, and without this
-	 * they interleave: both observe `tables.size === 0` — the first adds itself
+	 * Serializes work on this dim. Callers are independent (two marks, two
+	 * tables registering the same field), and without this they interleave: both observe `tables.size === 0` — the first adds itself
 	 * only after its await — so both take the create branch and the second's
 	 * CREATE TABLE IF NOT EXISTS is a silent no-op. Its rows are then never
 	 * appended, and its categories vanish from a shared scale.
@@ -161,28 +165,13 @@ interface DimEntry {
 }
 
 interface ViewEntry {
-	/** Fields the view currently exposes. */
-	current: Set<string>;
-	/** Fields requested but not yet built. */
-	pending: Set<string>;
-	/** The in-progress rebuild, if any. */
-	inflight: Promise<void> | null;
 	/**
-	 * The error from each field whose LAST attempt threw, and nothing else.
-	 *
-	 * The coalescer batches every mark on a table into one drain, so without
-	 * this a single refusal rejected the shared promise and took down every
-	 * concurrent caller — a mark whose own fields were fine would fail setup and
-	 * never retry, blaming a field it had not asked for. Failure has to be as
-	 * per-field as the work is.
-	 *
-	 * Cleared on the field's next success rather than accumulated, so a
-	 * transient failure does not become permanent: a retry re-enters `pending`
-	 * (the field is not in `current`), is re-attempted, and re-records only if
-	 * it throws again. A sticky refusal stays sticky because `#ensureDimNow`
-	 * re-throws `dim.refusal`, not because it is remembered here.
+	 * Its one CREATE: every caller of this field set awaits it. An entry whose
+	 * CREATE failed is removed, so the next caller tries again.
 	 */
-	failures: Map<string, Error>;
+	created: Promise<void>;
+	/** Set once the CREATE has succeeded: the view can be read. */
+	built: boolean;
 }
 
 /**
@@ -343,8 +332,11 @@ function shortHash(s: string): string {
  * The residual 1-in-2^32 collision is left unhandled as adversarial.
  */
 function identityToken(field: string): string {
-	const sanitized = field.replace(/[^A-Za-z0-9_]/g, '_');
-	return sanitized === field ? field : `h${shortHash(field)}`;
+	return isIdentifierSafe(field) ? field : `h${shortHash(field)}`;
+}
+
+function isIdentifierSafe(name: string): boolean {
+	return /^[A-Za-z0-9_]+$/.test(name);
 }
 
 /**
@@ -376,12 +368,13 @@ export class CategoricalIdentity {
 	#exec: IdentityExec;
 	#session: string;
 	#dims = new Map<string, DimEntry>();
+	/** By view name. Entered before its CREATE is sent, so a reset drops it. */
 	#views = new Map<string, ViewEntry>();
 	/**
 	 * Bumped by reset(). Work that started before a reset must not finish into
 	 * the state after it: the maps are cleared synchronously while the DROPs run
-	 * async, so without this a drain already in flight re-creates a dim that the
-	 * reset then drops, or records columns on a view that no longer exists.
+	 * async, so without this a call already in flight re-creates a dim that the
+	 * reset then drops, or hands out a view that no longer exists.
 	 */
 	#generation = 0;
 	/** Serializes resets against each other. */
@@ -427,7 +420,7 @@ export class CategoricalIdentity {
 	 * remounted mark can name the id it held before. Cleared with the dims.
 	 */
 	#freeSynthetic = new Map<string, Map<string, number[]>>();
-	/** key -> SQL producing the value. Set at registration, read by the drain. */
+	/** key -> SQL producing the value. Set at registration, read when the dim is built. */
 	#sqlFor = new Map<string, string>();
 
 	constructor(exec: IdentityExec, session: string) {
@@ -461,11 +454,6 @@ export class CategoricalIdentity {
 		return null;
 	}
 
-	/** Whether `table`'s view already exposes `field`'s id column. */
-	viewHas(table: string, field: string): boolean {
-		return this.#views.get(table)?.current.has(field) ?? false;
-	}
-
 	/** Name of the dim table for `field`. */
 	dimTable(field: string): string {
 		return `__dplot_dim_${identityToken(field)}_s${this.#session}`;
@@ -485,27 +473,36 @@ export class CategoricalIdentity {
 		return this.#dims.get(field)?.present.get(table)?.ids ?? null;
 	}
 
-	/** Name of the view that carries id columns for `table`. */
-	viewTable(table: string): string {
-		return `${identityToken(table)}_v_s${this.#session}`;
+	/**
+	 * Name of the view that carries `table`'s id columns for exactly `fields`
+	 * (identity keys, in any order).
+	 *
+	 * One identifier-safe key reads as itself (`flights_v1_carrier_s…`), the
+	 * common case, legible in a plan or a statement log. Anything else, several
+	 * fields or an expression key, is a hash of the sorted keys joined with NUL:
+	 * a comma or a space occurs inside an expression's text, NUL in none. The
+	 * `1`/`n` after `v` keeps the two forms apart, so a column that happens to
+	 * be named like a hash cannot collide with a set.
+	 */
+	viewTable(table: string, fields: readonly string[]): string {
+		const keys = [...new Set(fields)].sort();
+		const token =
+			keys.length === 1 && isIdentifierSafe(keys[0])
+				? `v1_${keys[0]}`
+				: `vn_${shortHash(keys.join('\0'))}`;
+		return `${identityToken(table)}_${token}_s${this.#session}`;
 	}
 
 	/**
-	 * The view to query for `table`, or the table itself when no identity
-	 * columns are BUILT for it yet. Callers substitute this for the table name;
-	 * a table with no categorical channels is untouched.
-	 *
-	 * Gated on `current` — fields the view actually exposes — not on the entry
-	 * existing. ensureColumns registers the entry synchronously, well before the
-	 * CREATE OR REPLACE VIEW runs, so keying on the entry names a relation that
-	 * may not exist for the whole width of the first drain. Substituting the
-	 * base table meanwhile is always safe: the view is `SELECT t.*` plus id
-	 * columns, so the two differ only in columns a caller that has not awaited
-	 * ensureColumns cannot be selecting.
+	 * The view to query for `table` with `fields`' id columns, or the table
+	 * itself when that view is not BUILT: never asked for, or its CREATE still
+	 * running. A mark does not need this: `ensureColumns` resolves to the name
+	 * of the view it awaited. For a caller that did not make the call.
 	 */
-	sourceFor(table: string): string {
-		const entry = this.#views.get(table);
-		return entry && entry.current.size > 0 ? this.viewTable(table) : table;
+	sourceFor(table: string, fields: readonly string[]): string {
+		if (fields.length === 0) return table;
+		const name = this.viewTable(table, fields);
+		return this.#views.get(name)?.built ? name : table;
 	}
 
 	/**
@@ -541,18 +538,19 @@ export class CategoricalIdentity {
 		return this.#identities.get(field) ?? null;
 	}
 
-	/** Fields the view for `table` currently exposes. Empty when there is no view. */
-	columnsFor(table: string): string[] {
-		return [...(this.#views.get(table)?.current ?? [])];
-	}
-
 	/**
-	 * Ensure `table`'s view exposes an id column for every field in
-	 * `categorical`. Idempotent: fields already present cost nothing. Safe to
-	 * call concurrently from every mark during setup — callers union into one
-	 * rebuild rather than racing to CREATE OR REPLACE the same view.
+	 * Ensure a dim holds `table`'s values for every field in `categorical`,
+	 * and no view. Idempotent: a field the table has folded into costs nothing.
+	 * Safe to call concurrently: a dim's work is serialized on its own chain.
+	 *
+	 * For a caller that reads a field's categories or joins its dim itself. A
+	 * mark that selects id columns calls `ensureColumns`.
+	 *
+	 * Every field is attempted; the first that failed is thrown after. A
+	 * refusal is the dim's own and sticky (`DimEntry.refusal`); any other
+	 * failure is retried by the next call.
 	 */
-	async ensureColumns(
+	async ensureDims(
 		table: string,
 		fields: { categorical?: (string | IdentityField)[] }
 	): Promise<void> {
@@ -565,132 +563,101 @@ export class CategoricalIdentity {
 				performance.now()
 			);
 		}
+		await this.#ensureDims(table, categorical, this.#generation);
+	}
 
-		let entry = this.#views.get(table);
-		if (!entry) {
-			entry = { current: new Set(), pending: new Set(), inflight: null, failures: new Map() };
-			this.#views.set(table, entry);
-		}
-
-		for (const field of categorical) {
-			// Remember the SQL before the drain needs it; the pending set is keys.
+	async #ensureDims(
+		table: string,
+		categorical: IdentityField[],
+		generation: number
+	): Promise<void> {
+		// Remember the SQL before a dim needs it. Synchronously, for every
+		// field, so each is queued on its dim's chain before the first await.
+		const work = categorical.map((field) => {
 			this.#sqlFor.set(field.key, field.sql);
-			if (!entry.current.has(field.key)) entry.pending.add(field.key);
-		}
+			return this.#ensureDim(field.key, table, generation);
+		});
+		const settled = await Promise.allSettled(work);
 
-		// Nothing new. Still await any rebuild in flight, so a caller that asked
-		// only for already-present fields does not race ahead of the CREATE OR
-		// REPLACE that a concurrent caller is running against the same view.
-		//
-		// No failure check on this branch, and it is not an omission: reaching it
-		// means every field this caller asked for is in `current`, and a field
-		// enters `current` only by succeeding, which deletes it from `failures`.
-		if (entry.pending.size === 0) {
-			if (entry.inflight) await entry.inflight;
-			return;
-		}
-
-		const generation = this.#generation;
-
-		if (!entry.inflight) {
-			// Yield one microtask before reading `pending`. Every mark on a chart
-			// calls this from the same Promise.all, so they all run synchronously up
-			// to their first await — starting the drain immediately would let the
-			// first caller claim the batch alone and charge the others a second
-			// rebuild each. Deferring lets one tick's worth of callers accumulate
-			// into a single CREATE OR REPLACE VIEW. Callers arriving later, after
-			// real I/O has begun, are the "during a rebuild" case and still cost
-			// exactly one more pass.
-			entry.inflight = Promise.resolve().then(() => this.#drain(table, entry, generation));
-		}
-		await entry.inflight;
-
-		// A reset landed while this was in flight, so the view this caller was
-		// promised no longer exists. Reject rather than resolve: the caller's
-		// next move is to select id columns FROM that view, and a silent resolve
-		// turns a reload into a binder error with no context, or worse, a query
-		// against a stale view that still resolves.
+		// A reset landed while this was in flight, so the dims this caller was
+		// promised no longer exist. Reject rather than resolve: the caller's
+		// next move is to read them, and a silent resolve turns a reload into a
+		// binder error with no context. Before the failures, because a reset
+		// invalidates the fields too and its message says what to do about it.
 		if (this.#generation !== generation) {
 			throw new Error(
 				`Categorical identity for "${table}" was reset while being built; ` +
 					`the mark must re-run setup.`
 			);
 		}
-
-		// Only THIS caller's fields. The drain builds one batch for every mark on
-		// the table, so a refusal it hit belongs to whichever caller asked for
-		// that field — rejecting the shared promise instead would fail marks that
-		// have their columns and can render, and hand them an error naming a
-		// field they never mentioned.
-		//
-		// After the reset check, because a reset invalidates the fields too and
-		// its message is the one that says what to do about it.
-		for (const field of categorical) {
-			const failure = entry.failures.get(field.key);
-			if (failure) throw failure;
+		for (const result of settled) {
+			if (result.status === 'rejected') {
+				throw result.reason instanceof Error ? result.reason : new Error(String(result.reason));
+			}
 		}
 	}
 
 	/**
-	 * Build every pending field, then rebuild the view. Loops rather than
-	 * returning after one pass: a caller arriving during an await adds to
-	 * `pending`, and the re-check picks it up, so any number of concurrent
-	 * arrivals cost exactly one extra rebuild.
+	 * Ensure the view of `table` with an id column for exactly the fields in
+	 * `categorical` exists, and resolve to its name: what the caller reads
+	 * FROM. With no fields, the table itself.
 	 *
-	 * `inflight` is cleared in a finally *inside* the async function, so it is
-	 * null the instant the loop exits rather than one microtask later — a caller
-	 * landing in that gap starts a fresh drain instead of awaiting a promise
-	 * that is already done with its work.
+	 * The name is the result on purpose. A caller holds the relation its own
+	 * call awaited, so it cannot name a view that is not built yet, and what it
+	 * reads cannot change under it when another mark registers a field.
 	 *
-	 * A field that throws is RECORDED, not propagated. One batch serves every
-	 * mark on the table, so throwing out of here rejects the shared promise and
-	 * fails marks whose own fields built cleanly; `ensureColumns` re-throws each
-	 * failure to the callers that asked for that field. Only a failure of the
-	 * view rebuild itself still rejects everyone, because then nobody got a
-	 * column.
+	 * Idempotent, and safe to call concurrently: callers of one field set share
+	 * its one CREATE. All or nothing for the caller: a field that fails (a
+	 * refused dim) rejects the call, and no view is created.
 	 */
-	async #drain(table: string, entry: ViewEntry, generation: number): Promise<void> {
-		try {
-			while (entry.pending.size > 0) {
-				// Superseded by a reset: stop before issuing more DDL, which would
-				// re-create objects the reset is in the middle of dropping.
-				if (this.#generation !== generation) return;
-
-				const batch = [...entry.pending];
-				entry.pending.clear();
-				// Per pass: a request arriving during the first build is a second
-				// pass (and a second view build) inside this same call.
-				if (this.#exec.observing?.()) this.#exec.onDrain?.(table, batch, performance.now());
-
-				const succeeded: string[] = [];
-				for (const field of batch) {
-					try {
-						await this.#ensureDim(field, table, generation);
-						succeeded.push(field);
-						entry.failures.delete(field);
-					} catch (error) {
-						entry.failures.set(field, error instanceof Error ? error : new Error(String(error)));
-					}
-				}
-
-				if (this.#generation !== generation) return;
-
-				// Nothing new to expose. Skip the rebuild rather than re-running
-				// CREATE OR REPLACE with the columns it already has — and when
-				// `current` is empty too, `#createView` would have no columns to
-				// emit and would build syntactically invalid SQL.
-				if (succeeded.length === 0) continue;
-
-				const all = new Set([...entry.current, ...succeeded]);
-				await this.#createView(table, [...all]);
-
-				// Only after the view exists — a failed rebuild must not leave
-				// `current` claiming columns that are not there.
-				entry.current = all;
-			}
-		} finally {
-			entry.inflight = null;
+	async ensureColumns(
+		table: string,
+		fields: { categorical?: (string | IdentityField)[] }
+	): Promise<string> {
+		const categorical = (fields.categorical ?? []).map(asField);
+		if (categorical.length === 0) return table;
+		if (this.#exec.observing?.()) {
+			this.#exec.onRequest?.(
+				table,
+				categorical.map((f) => f.key),
+				performance.now()
+			);
 		}
+		const keys = [...new Set(categorical.map((f) => f.key))].sort();
+
+		const generation = this.#generation;
+		await this.#ensureDims(table, categorical, generation);
+
+		const name = this.viewTable(table, keys);
+		let entry = this.#views.get(name);
+		if (!entry) {
+			// Entered before the CREATE is sent: a reset arriving now lists this
+			// view among those it drops, and its DROP is queued behind the CREATE.
+			const created: ViewEntry = {
+				built: false,
+				created: this.#createView(name, table, keys).then(
+					() => {
+						created.built = true;
+					},
+					(error) => {
+						if (this.#views.get(name) === created) this.#views.delete(name);
+						throw error;
+					}
+				)
+			};
+			entry = created;
+			this.#views.set(name, entry);
+		}
+		await entry.created;
+
+		// Dropped by a reset while it was being created.
+		if (this.#generation !== generation) {
+			throw new Error(
+				`Categorical identity for "${table}" was reset while being built; ` +
+					`the mark must re-run setup.`
+			);
+		}
+		return name;
 	}
 
 	/**
@@ -1107,8 +1074,8 @@ export class CategoricalIdentity {
 		this.#version++;
 	}
 
-	/** CREATE OR REPLACE the view with an id column for every field in `all`. */
-	async #createView(table: string, all: string[]): Promise<void> {
+	/** Create view `name` over `table`, with an id column for every field in `all`. */
+	async #createView(name: string, table: string, all: string[]): Promise<void> {
 		const src = quote(table);
 		const joins: string[] = [];
 		const columns: string[] = [];
@@ -1141,7 +1108,7 @@ export class CategoricalIdentity {
 		// worse, to the dim's column. EXCLUDE drops the helpers again, so the
 		// view's shape is still `SELECT *` plus one id column per field.
 		await this.#exec.exec(
-			`CREATE OR REPLACE VIEW ${quote(this.viewTable(table))} AS ` +
+			`CREATE OR REPLACE VIEW ${quote(name)} AS ` +
 				`SELECT t.* EXCLUDE (${keyCols.join(', ')}), ${columns.join(', ')} ` +
 				`FROM (SELECT *, ${keyExprs.join(', ')} FROM ${src}) t ${joins.join(' ')}`
 		);
@@ -1170,7 +1137,7 @@ export class CategoricalIdentity {
 		this.#generation++;
 		this.#version++;
 
-		const views = [...this.#views.keys()].map((t) => this.viewTable(t));
+		const views = [...this.#views.keys()];
 		const dims = [...this.#dims.values()].flatMap((d) => [
 			d.name,
 			...[...d.present.values()].map((p) => p.name)

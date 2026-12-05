@@ -100,7 +100,7 @@ describe('a resident id column', () => {
 		expect(got).toHaveLength(ROWS);
 		// The view has no rowid; `id` is the row's place in this table.
 		const view = await conn.all(
-			`SELECT "${engine.identityColumn('cat')}" AS v FROM "${engine.identitySourceFor('t')}" ORDER BY id`
+			`SELECT "${engine.identityColumn('cat')}" AS v FROM "${engine.identitySourceFor('t', ['cat'])}" ORDER BY id`
 		);
 		expect(got).toEqual(view.map((r) => Number(r.v)));
 		// A NULL category has an id of its own, not -1: it joins the NULL row.

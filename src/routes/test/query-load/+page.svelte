@@ -11,6 +11,12 @@
 	 *   ?share=N  the lanes' slice share: one slice per N ms (default 10)
 	 *   ?cat=1  adds two categorical columns (band: 4 values; route: ~300) and
 	 *           bars on them, second and third: the dims chain at scale
+	 *   ?joins=N  what the identity view's joins cost: the same rows as two
+	 *           tables, flights_one with one categorical column (c1) and
+	 *           flights_many with N (c1..cN), a bar chart on each column. Once
+	 *           the load is quiet a probe reads c1's id 5 times in turn through
+	 *           a view of 1 join, the view a mark on c1 reads, and a view of
+	 *           all N (see runJoinProbe), saves the log itself and says Done.
 	 *
 	 * The difference in when the top charts enter is the most query
 	 * prioritization could win at load. Every chart shares the "brush"
@@ -183,6 +189,22 @@
 			table: 'slow_flights'
 		});
 	}
+	// ?joins=N: one categorical column on flights_one, N on flights_many, a bar
+	// chart on each, so the two identity views carry 1 and N joins.
+	const joins = Math.max(0, Math.floor(Number(page.url.searchParams.get('joins')) || 0));
+	const JOIN_CARDINALITIES = [4, 6, 8, 12, 16, 24, 32, 48];
+	const joinFields = Array.from({ length: joins }, (_, i) => `c${i + 1}`);
+	const joinCharts = joins
+		? [
+				{ name: 'J0 c1, a view of 1 join', kind: 'bars', x: 'c1', table: 'flights_one' },
+				...joinFields.map((field, i) => ({
+					name: `J${i + 1} ${field}, a view of ${joins} joins`,
+					kind: 'bars',
+					x: field,
+					table: 'flights_many'
+				}))
+			]
+		: [];
 	// ?dots=0: without the raw-row scatters, which read every row on every update
 	// and at ?scale=10 swamp what the aggregated marks' queries cost.
 	const noDots = page.url.searchParams.get('dots') === '0';
@@ -203,7 +225,118 @@
 	}
 	const mounted =
 		mount === 'top' ? charts.slice(0, 4) : mount === 'visible' ? charts.slice(0, 8) : charts;
-	const shown = noDots ? mounted.filter((chart) => chart.kind !== 'dots') : mounted;
+	const standard = noDots ? mounted.filter((chart) => chart.kind !== 'dots') : mounted;
+	// The join charts mount whatever ?mount says, after chart 1.
+	const shown = [standard[0], ...joinCharts, ...standard.slice(1)];
+
+	/**
+	 * ?joins=N: what a read pays for an identity view's joins, as statements in
+	 * the log (ad hoc, uncached, on the main connection) and as `joinProbe` in
+	 * the saved file. Five sources, three shapes of read:
+	 *
+	 *   one   flights_one's view of c1: 1 join
+	 *   mark  flights_many's view of c1, the one the bar chart on c1 reads: 1
+	 *         join, since a mark's view joins the mark's own fields only
+	 *   many  flights_many's view of c1..cN: N joins, the read using c1's id
+	 *         only. No mark reads it; the probe asks for it. It is what every
+	 *         mark on the table read while a table had ONE view of all fields
+	 *   raw   flights_many itself, the raw c1 value, no join
+	 *   late  (group only) grouped by the raw value, c1's dim joined to the
+	 *         groups: what a mark would send if it joined after grouping
+	 *
+	 *   group     count per c1 over every row (a bar chart's load)
+	 *   filtered  the same over 5 % of the rows (a brushed read, no preagg)
+	 *   rows      max of two columns and c1's id: every row through the joins,
+	 *             no grouping, nothing to transfer (a raw-row mark's colour id)
+	 *
+	 * Starts when no statement has been sent for a second; REPS rounds, each
+	 * source in turn within a round.
+	 */
+	const JOIN_PROBE_REPS = 5;
+	let probeStatus = $state(joins ? 'join probe: waiting for the load' : '');
+	let joinProbe = null;
+	async function runJoinProbe() {
+		const wait = (ms) => new Promise((res) => setTimeout(res, ms));
+		const quiet = () => {
+			const last = log.statements.reduce((t, s) => Math.max(t, s.end ?? s.start), 0);
+			return performance.now() - last > 1000;
+		};
+		// After the load, so nothing the probe asks for runs among the charts'
+		// own statements.
+		do await wait(250);
+		while (!quiet());
+		// The views, by the call a mark makes: the same name for the same fields.
+		// The bars built the first two; the view of all N is made here.
+		const one = `"${await queryEngine.ensureColumns('flights_one', { categorical: ['c1'] })}"`;
+		const mark = `"${await queryEngine.ensureColumns('flights_many', { categorical: ['c1'] })}"`;
+		const many = `"${await queryEngine.ensureColumns('flights_many', { categorical: joinFields })}"`;
+
+		const id = `"${queryEngine.identityColumn('c1')}"`;
+		const dim = `"${queryEngine.dimTableFor('c1')}"`;
+		const some = 'WHERE distance % 20 = 0';
+		const statements = {
+			group: {
+				one: `SELECT ${id} AS x, count(*) AS y FROM ${one} GROUP BY ${id}`,
+				mark: `SELECT ${id} AS x, count(*) AS y FROM ${mark} GROUP BY ${id}`,
+				many: `SELECT ${id} AS x, count(*) AS y FROM ${many} GROUP BY ${id}`,
+				raw: `SELECT c1 AS x, count(*) AS y FROM flights_many GROUP BY c1`,
+				late:
+					`SELECT COALESCE(d.id, -1) AS x, p.y FROM ` +
+					`(SELECT c1, count(*) AS y FROM flights_many GROUP BY c1) AS p ` +
+					`LEFT JOIN ${dim} AS d ON p.c1 IS NOT DISTINCT FROM d.value AND d.label IS NULL`
+			},
+			filtered: {
+				one: `SELECT ${id} AS x, count(*) AS y FROM ${one} ${some} GROUP BY ${id}`,
+				mark: `SELECT ${id} AS x, count(*) AS y FROM ${mark} ${some} GROUP BY ${id}`,
+				many: `SELECT ${id} AS x, count(*) AS y FROM ${many} ${some} GROUP BY ${id}`,
+				raw: `SELECT c1 AS x, count(*) AS y FROM flights_many ${some} GROUP BY c1`
+			},
+			rows: {
+				one: `SELECT max(delay) AS a, max(distance) AS b, max(${id}) AS c FROM ${one}`,
+				mark: `SELECT max(delay) AS a, max(distance) AS b, max(${id}) AS c FROM ${mark}`,
+				many: `SELECT max(delay) AS a, max(distance) AS b, max(${id}) AS c FROM ${many}`,
+				raw: `SELECT max(delay) AS a, max(distance) AS b, max(c1) AS c FROM flights_many`
+			}
+		};
+		const results = [];
+		const start = performance.now();
+		performance.mark('fjader:joins:start');
+		for (let rep = 0; rep < JOIN_PROBE_REPS; rep++) {
+			probeStatus = `join probe: round ${rep + 1} of ${JOIN_PROBE_REPS}`;
+			for (const [shape, sources] of Object.entries(statements)) {
+				for (const [source, sql] of Object.entries(sources)) {
+					const t0 = performance.now();
+					await queryEngine.query(sql);
+					results.push({ shape, source, rep, ms: performance.now() - t0 });
+				}
+			}
+		}
+		performance.mark('fjader:joins:end');
+		joinProbe = {
+			joins,
+			rows: scale * 200000,
+			reps: JOIN_PROBE_REPS,
+			window: { start, end: performance.now() },
+			statements,
+			results
+		};
+		saveLog();
+		probeStatus = 'join probe: Done, log saved';
+	}
+
+	function saveLog() {
+		log.download(
+			`qlog-${mount}${scale > 1 ? `-x${scale}` : ''}${noDots ? '-nodots' : ''}${slow ? '-slow' : ''}${cat ? '-cat' : ''}${joins ? `-joins${joins}` : ''}${sliceShareMs ? `-share${sliceShareMs}` : ''}${tooltipSort ? `-sort-${tooltipSort}` : ''}.json`,
+			{
+				mountedAt,
+				entrances,
+				hovers,
+				drag,
+				rebins: rebinHistory(),
+				...(joinProbe ? { joinProbe } : {})
+			}
+		);
+	}
 
 	onMount(async () => {
 		await queryEngine.exec(
@@ -229,6 +362,22 @@
 				FROM flights
 			`);
 		}
+		if (joins) {
+			// Each column its own spread of the rows (a hash of the row number),
+			// short strings; flights_one is the same rows with c1 only.
+			const columns = joinFields.map((field, i) => {
+				const n = JOIN_CARDINALITIES[i % JOIN_CARDINALITIES.length];
+				return `'v' || (hash(rowid + ${i} * 1000003) % ${n})::VARCHAR AS ${field}`;
+			});
+			await queryEngine.exec(`
+				CREATE OR REPLACE TABLE flights_many AS
+				SELECT delay, distance, time, ${columns.join(', ')} FROM flights
+			`);
+			await queryEngine.exec(`
+				CREATE OR REPLACE TABLE flights_one AS
+				SELECT delay, distance, time, c1 FROM flights_many
+			`);
+		}
 		if (slow) {
 			await queryEngine.exec(`
 				CREATE OR REPLACE VIEW slow_flights AS
@@ -238,6 +387,7 @@
 		}
 		mountedAt = performance.now();
 		isLoaded = true;
+		if (joins) runJoinProbe();
 	});
 </script>
 
@@ -245,25 +395,12 @@
 	<p class="note">
 		mount={mount}: {shown.length} charts, {scale * 200}k rows. Brush chart 1.
 		<button onclick={report}>Report (console)</button>
-		<button
-			onclick={() =>
-				log.download(
-					`qlog-${mount}${scale > 1 ? `-x${scale}` : ''}${noDots ? '-nodots' : ''}${slow ? '-slow' : ''}${cat ? '-cat' : ''}${sliceShareMs ? `-share${sliceShareMs}` : ''}${tooltipSort ? `-sort-${tooltipSort}` : ''}.json`,
-					{
-						mountedAt,
-						entrances,
-						hovers,
-						drag,
-						rebins: rebinHistory()
-					}
-				)}
-		>
-			Save log
-		</button>
+		<button onclick={saveLog}>Save log</button>
 		<button disabled={!isLoaded || dragging} onclick={scriptedDrag}>
 			{dragging ? 'dragging…' : 'Scripted drag'}
 		</button>
 		{#if dragging}<span>don't move the mouse</span>{/if}
+		{#if probeStatus}<strong>{probeStatus}</strong>{/if}
 	</p>
 	{#if isLoaded}
 		<div class="grid">
