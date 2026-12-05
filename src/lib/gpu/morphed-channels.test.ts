@@ -877,6 +877,8 @@ describe('MorphedChannels riding a scale’s tween', () => {
 		});
 	}
 	const write = (m: MorphedChannels, v: number[]) => m.write(ids, [[2, values(...v)]]);
+	// A map's words; its contents are the kernel's business (remap.test.ts).
+	const MAP = new Uint32Array(16);
 	/** The scaled resolves' immediates, as the fake logs them. */
 	const imms = (issued: string[]) => issued.filter((c) => c.startsWith('imm count=3 '));
 	/** The `t` the first scaled resolve was dispatched with. */
@@ -917,6 +919,35 @@ describe('MorphedChannels riding a scale’s tween', () => {
 		expect(t(issued)).toBeCloseTo(0.2, 5);
 		y.at(5, 25, 1);
 		expect(t(f.frame())).toBeCloseTo(1, 6);
+	});
+
+	it('a rebin during a tween: an uncovered bin starts under the TARGET, where its ride ends', () => {
+		// The remap's second params place the part of a new bin no old bin
+		// covers. Under this frame's domain that start is where the value sits
+		// mid-tween (far off the plot when the unit grows many times), while the
+		// ride ends it under the target: it would fall into place from above.
+		// Under the target it starts where it ends, and stands still.
+		const f = fakes();
+		const y = tweening(0, 100);
+		const m = atRest(f, y);
+		y.start(1, 5, 25);
+		y.at(2, 80, 0.1);
+		m.write(new Float32Array([0, 5, 10, 15]), [[2, values(1, 2, 3, 4)]], undefined, MAP);
+		const issued = f.frame();
+		const remap = issued[issued.indexOf('pipeline remap-linear') + 1];
+		// from: what the old rows were drawn under; now: the tween's target.
+		expect(remap).toMatch(/^imm count=4 .* from=0 now=5$/);
+	});
+
+	it('a rebin with no tween: an uncovered bin starts under the domain as drawn', () => {
+		const f = fakes();
+		const y = tweening(0, 100);
+		const m = atRest(f, y);
+		y.at(2, 80);
+		m.write(new Float32Array([0, 5, 10, 15]), [[2, values(1, 2, 3, 4)]], undefined, MAP);
+		const issued = f.frame();
+		const remap = issued[issued.indexOf('pipeline remap-linear') + 1];
+		expect(remap).toMatch(/^imm count=4 .* from=0 now=2$/);
 	});
 
 	it('folds during an overshoot (f0 > 1) and still runs g from 0 to 1', () => {

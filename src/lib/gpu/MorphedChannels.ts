@@ -329,7 +329,7 @@ export class MorphedChannels implements MorphWork {
 	/** The pixel-space resolve's: `count`, `t`, `offset`, a pad, then `fromParams` and `current`. */
 	#scaledImmediates = new ArrayBuffer(SCALED_RESOLVE_IMMEDIATE_SIZE);
 	#scaledImmediatesView = new DataView(this.#scaledImmediates);
-	/** The remap's: `count` padded to 16, then the drawn and current params (RemapShader). */
+	/** The remap's: `count` padded to 16, then the drawn and placed params (RemapShader). */
 	#remapImmediates = new ArrayBuffer(REMAP_IMMEDIATE_SIZE);
 	#remapImmediatesView = new DataView(this.#remapImmediates);
 
@@ -1115,6 +1115,13 @@ export class MorphedChannels implements MorphWork {
 			if (!source) continue;
 			channel.remapSource = null;
 			const drawn = channel.drawnSet ? channel.drawn : channel.current;
+			// Where an uncovered part's own value is placed. Riding a tween, the
+			// channel ends under the tween's target, so it starts there as well
+			// and stands still. Under this frame's domain it would start where
+			// the value sits mid-tween: far off the plot when the unit grows many
+			// times (a fast zoom out through several rebins), to fall into place
+			// as the ride ends.
+			const placed = channel.riding ? channel.target : channel.current;
 			const kind: RemapKind = channel.kind ?? 'none';
 			if (channel.count > 0) {
 				const { pipeline, layout } = remapPipelineFor(this.#device, kind);
@@ -1132,7 +1139,7 @@ export class MorphedChannels implements MorphWork {
 				view.setUint32(0, channel.count, true);
 				for (let k = 0; k < 4; k++) {
 					view.setFloat32(16 + 4 * k, drawn[k], true);
-					view.setFloat32(32 + 4 * k, channel.current[k], true);
+					view.setFloat32(32 + 4 * k, placed[k], true);
 				}
 				pass.setImmediates(0, this.#remapImmediates);
 				pass.setBindGroup(0, bindGroup);

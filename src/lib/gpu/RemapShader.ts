@@ -20,12 +20,15 @@ import {
  * (`drawn`): the channel's pixel-space resolve then carries it from those
  * pixels to `to` under the scale as it moves (ResolveShader). So only the
  * uncovered part, which starts at its own new value, is re-expressed in those
- * units: `T⁻¹(v) = invert(drawn, normalize(current, v))`. A binding on no
- * scale (an Other share) takes no transform: kind 'none'.
+ * units: `T⁻¹(v) = invert(drawn, normalize(placed, v))`. `placed` is the
+ * scale the value ends under: its tween's target while the channel rides one
+ * (it then starts where it ends, and stands still), else the scale as drawn
+ * this frame. A binding on no scale (an Other share) takes no transform: kind
+ * 'none'.
  *
  * Runs once per rebin per channel, in place of the snap's copy, before the
  * resolve dispatches. Immediates: `count` padded to 16, then the drawn and
- * current params (48 B).
+ * placed params (48 B).
  *
  * A NaN among the old values makes the sum NaN, and the resolve then takes
  * `to` for that row: it lands, as any NaN does. An uncovered share of 0 adds

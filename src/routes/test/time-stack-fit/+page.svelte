@@ -15,6 +15,11 @@
 	 *                adds how long the labels lag the bars' rebin
 	 *   ?sparse=1    group c only in the burst week (with windowed padding the rows
 	 *                stay the dense layout at any depth: no SQL fit expected)
+	 *   ?out=fast    a short session of its own: the zoom-ins, then ONE zoom out
+	 *                of 18 notches, a notch a frame, so the view outruns the
+	 *                rows a merge holds (the bin window of the finer level).
+	 *                The log's reads carry their bins' span (`lo`, `hi`) to set
+	 *                against each frame's x domain and the rebin decisions.
 	 *
 	 * Run session, wait for the table, then Save log (rebin-<variant>.json in
 	 * Downloads). One run per page load: reload between runs.
@@ -84,13 +89,14 @@
 				? 'rule'
 				: null;
 	const sparse = page.url.searchParams.get('sparse') === '1';
+	const fastOut = page.url.searchParams.get('out') === 'fast';
 	// ?near=0.9: how far along a merge's bars travel before they swap (tuning).
 	const near = Number(page.url.searchParams.get('near'));
 	if (near > 0 && near <= 1) rebinTuning.swapNear = near;
 	// ?fade=200: the seam fade's length in ms, to 95% (tuning).
 	const fadeMs = Number(page.url.searchParams.get('fade'));
 	if (fadeMs > 0) rebinTuning.seamFadeStiffness = seamFadeStiffnessFor(fadeMs);
-	const TAG = `${fit ? 'fit' : 'plain'}${overlay ? `-${overlay}` : ''}${sparse ? '-sparse' : ''}`;
+	const TAG = `${fit ? 'fit' : 'plain'}${overlay ? `-${overlay}` : ''}${sparse ? '-sparse' : ''}${fastOut ? '-fastout' : ''}`;
 	/** A variant's query string; `o` is null, 'rule' or 'line'. */
 	const variant = (f, o = null, s = false) =>
 		'?' +
@@ -178,7 +184,16 @@
 		const y1 = table.getChild('y1')?.toArray();
 		if (!x1 || !x2 || !y1 || table.numRows === 0) return;
 		const interval = intervalOf(sql);
-		reads.push({ t: now(), interval, width: x2[0] - x1[0], rows: table.numRows });
+		// The span of its bins, in the x scale's units: rows are ordered by bin
+		// within a facet, so the first row's start and the last row's end.
+		reads.push({
+			t: now(),
+			interval,
+			width: x2[0] - x1[0],
+			rows: table.numRows,
+			lo: x1[0],
+			hi: x2[table.numRows - 1]
+		});
 		latest = { x1, x2, y1, n: table.numRows, layout: binLayout(x1, table.numRows) };
 	}
 
@@ -343,6 +358,19 @@
 		try {
 			await settle('start');
 			await enter();
+			if (fastOut) {
+				// To the depth of the full session's zoom-ins, then out in one
+				// gesture: no settle between its notches.
+				for (let i = 1; i <= 6; i++) {
+					await zoom(`zoom in ${i}`, 0.72, 3, -100);
+					await settle(`zoom in ${i}`);
+				}
+				await zoom('zoom out fast', 0.5, 18, 100);
+				await settle('zoom out fast');
+				leave();
+				mark('end', TAG);
+				return;
+			}
 			// Toward the burst week (~72% across the full extent): the zoom keeps
 			// the point under the pointer, so it stays there.
 			for (let i = 1; i <= 3; i++) {
