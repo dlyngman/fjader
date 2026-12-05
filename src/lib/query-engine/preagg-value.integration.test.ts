@@ -147,6 +147,25 @@ afterEach(async () => {
 // ---------------------------------------------------------------------------
 
 const idOf = (field: string) => engine.identityColumn(field);
+/**
+ * A channel holding `field`'s ids, as a mark selects it. `mark` names it in the
+ * parts' categoricalKeys, as the lifecycle does where it writes the channel.
+ */
+const idChannels = new WeakMap<object, string>();
+function idChannel(field: string) {
+	const expr = castReal(column(idOf(field)));
+	idChannels.set(expr, field);
+	return expr;
+}
+/** channel → field for the channels of `select` made by idChannel. */
+function categoricalKeysOf(select: Record<string, unknown>): Map<string, string> {
+	const keys = new Map<string, string>();
+	for (const [channel, expr] of Object.entries(select)) {
+		const field = typeof expr === 'object' && expr ? idChannels.get(expr) : undefined;
+		if (field != null) keys.set(channel, field);
+	}
+	return keys;
+}
 
 /** Register a mark and wait for its first result. */
 async function mark(
@@ -172,6 +191,7 @@ async function mark(
 		baseTable,
 		parts: {
 			...buildQueryParts(select, null, !!opts.transforms),
+			categoricalKeys: categoricalKeysOf(select),
 			...(opts.nullDrops ? { nullDrops: opts.nullDrops } : {}),
 			...(opts.bins ? { bins: opts.bins } : {})
 		},
@@ -324,7 +344,7 @@ describe('a histogram padded to every bin', () => {
 		const pathSelect = {
 			x: castReal(lower.resolve(stats, 'linear')),
 			y: count(),
-			fill: castReal(column(idOf('cat')))
+			fill: idChannel('cat')
 		};
 		const pathBins = { x: lower.padding(stats, 'linear')! };
 		const kinds = engine.identityFor('cat').values.length;
@@ -567,8 +587,8 @@ describe('a histogram padded to every bin', () => {
 		// bands 1..3 with no rows: zeros for every series, as padding gives.
 		const view = await engine.ensureColumns('t', { categorical: ['g', 'cat'] });
 		const barSelect = {
-			x: castReal(column(idOf('g'))),
-			fill: castReal(column(idOf('cat'))),
+			x: idChannel('g'),
+			fill: idChannel('cat'),
 			y: count()
 		};
 		const identity = {
@@ -639,11 +659,7 @@ describe('preagg for value dims', () => {
 	it('legend hover then click: every case reads a preagg table and matches the base query', async () => {
 		const view = engine.identitySourceFor('t', ['cat']);
 		// Case 1: bars by cat's id, read from the view.
-		const bars = await mark(
-			'bars',
-			{ x: castReal(column(idOf('cat'))), n: count() },
-			{ table: view }
-		);
+		const bars = await mark('bars', { x: idChannel('cat'), n: count() }, { table: view });
 		// Case 2 (join): a histogram on the bare table.
 		const hist = await mark('hist', { g: column('g'), n: count() });
 		// Case 2 again, read from a view: the same join after grouping. A mark's
@@ -698,8 +714,8 @@ describe('preagg for value dims', () => {
 		const view = await engine.ensureColumns('t', { categorical: ['cat', 'kind'] });
 		const { id: otherId } = await engine.acquireSyntheticIdentity('kind', 'Other');
 		const select = {
-			x: castReal(column(idOf('kind'))),
-			fill: castReal(column(idOf('cat'))),
+			x: idChannel('kind'),
+			fill: idChannel('cat'),
 			n: count()
 		};
 		const transforms = {
@@ -751,7 +767,7 @@ describe('preagg for value dims', () => {
 		expect(nullId).not.toBeNull();
 		const bars = await mark(
 			'kind-drop',
-			{ x: castReal(column(idOf('kind'))), n: count() },
+			{ x: idChannel('kind'), n: count() },
 			{ table: view, nullDrops: [{ channel: 'x', nullId }] }
 		);
 		const raw = await mark(
@@ -847,7 +863,7 @@ describe('preagg for value dims', () => {
 		const view = engine.identitySourceFor('t', ['cat']);
 		const bars = await mark(
 			'bars',
-			{ x: castReal(column(idOf('cat'))), n: count() },
+			{ x: idChannel('cat'), n: count() },
 			{ table: view, reads: ['cat'] }
 		);
 		const hist = await mark('hist', { g: column('g'), n: count() });
@@ -1002,7 +1018,7 @@ describe('the size guard', () => {
 	it('estimates a limited mark from its dims, not its few result rows, and skips it', async () => {
 		const view = await engine.ensureColumns('t', { categorical: ['x'] });
 		// 1000 x ids per row-limited result of 5 rows; cat adds 3 groups: 3003 > 1000 / 4.
-		await mark('top', { x: castReal(column(idOf('x'))), n: count() }, { table: view, limit: 5 });
+		await mark('top', { x: idChannel('x'), n: count() }, { table: view, limit: 5 });
 		await counted();
 		await new Promise((r) => setTimeout(r, 20));
 
@@ -1078,7 +1094,10 @@ describe('the size guard', () => {
 		const descriptor: QueryDescriptor = {
 			table: view,
 			baseTable: 't',
-			parts: buildQueryParts({ x: castReal(column(idOf('x'))), n: count() }, null, false),
+			parts: {
+				...buildQueryParts({ x: idChannel('x'), n: count() }, null, false),
+				categoricalKeys: new Map([['x', 'x']])
+			},
 			schema: new Map(),
 			transformCompiler: new TransformCompiler([])
 		};
@@ -1096,7 +1115,7 @@ describe('the size guard', () => {
 
 	it('counts a field shown on two channels once', async () => {
 		const view = await engine.ensureColumns('big', { categorical: ['x', 'cat'] });
-		const x = castReal(column(idOf('x')));
+		const x = idChannel('x');
 		// Bars colored by their own field: 1001 x groups, not 1001², times 3 cat
 		// groups is 3003, well under 100,000 / 4. Squared it would be about 3M.
 		await mark('bars', { x, fill: x, n: count() }, { table: view, baseTable: 'big' });
