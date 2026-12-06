@@ -21,6 +21,14 @@
 	 *           channel (c1 coloured by c2; the same faceted by c3), a scripted
 	 *           drag before the probe so their preagg tables are built, and
 	 *           the probe's reads of two and three ids at once.
+	 *   ?bounds=1  what a brush's predicate costs and selects on a REAL column
+	 *           (intervalPredicate, interactors/brush-utils.ts): a table of its
+	 *           own, with a REAL, a DOUBLE and a SMALLINT column and a row
+	 *           planted at each f32 around each bound. Once the load is quiet
+	 *           the page reads a grouped count under the plain BETWEEN, under
+	 *           the brush's predicate and under the comparison in DOUBLE (the
+	 *           exact one), 7 times in turn, with each one's plan and row
+	 *           count; then saves the log itself and says Done.
 	 *
 	 * The difference in when the top charts enter is the most query
 	 * prioritization could win at load. Every chart shares the "brush"
@@ -48,6 +56,8 @@
 	import { topN } from '$lib';
 	import { bin } from '$lib/sql/bin';
 	import { attachQueryLog } from '$lib/query-engine/debug/query-log';
+	import { intervalPredicate } from '$lib/interactors/brush-utils';
+	import { f32AtLeast, f32AtMost, realLiteral } from '$lib/query-engine/mask-clauses';
 
 	// ?share=N: the lanes' slice share, one slice per N ms (QueryEngineOptions
 	// .sliceShareMs), for measuring it.
@@ -409,16 +419,136 @@
 		probeStatus = 'join probe: Done, log saved';
 	}
 
+	/**
+	 * ?bounds=1: a brush's predicate in DuckDB-WASM, where it has to be right
+	 * and free. For two pairs of bounds (narrow, wide) and three column types:
+	 *
+	 *   plain    `col BETWEEN lo AND hi`: what a brush wrote before
+	 *   brush    intervalPredicate: inward f32 bounds for a REAL column, chosen
+	 *            by the database with a CASE on typeof, the plain one otherwise
+	 *   exact    the comparison in DOUBLE, column widened: what the bounds mean,
+	 *            and the cost of saying so the direct way
+	 *
+	 * Each as a grouped count (a mark's read), REPS rounds, each form in turn;
+	 * with its EXPLAIN (is the CASE gone, is the filter on the bare column?)
+	 * and its row count (`brush` must equal `exact`; on `planted`, the rows at
+	 * the f32 values around the bounds, `plain` need not).
+	 */
+	const bounds = page.url.searchParams.get('bounds') === '1';
+	const BOUNDS_REPS = 7;
+	let boundsProbe = null;
+	async function runBoundsProbe() {
+		const wait = (ms) => new Promise((res) => setTimeout(res, ms));
+		const quiet = () => {
+			const last = log.statements.reduce((t, s) => Math.max(t, s.end ?? s.start), 0);
+			return performance.now() - last > 1000;
+		};
+		probeStatus = 'bounds probe: waiting for the load';
+		do await wait(250);
+		while (!quiet());
+
+		const rowsOf = (table) => table.toArray();
+		const text = async (sql) =>
+			rowsOf(await queryEngine.query(sql))
+				.map((row) => Object.values(row).join('\n'))
+				.join('\n');
+		const PAIRS = [
+			['narrow', 12.37, 12.9],
+			['wide', -600.1, 600.1],
+			['thirds', -0.3333333333333333, 333.3333333333333]
+		];
+		const rows = scale * 231083;
+		await queryEngine.exec(`SELECT setseed(0.42)`);
+		await queryEngine.exec(`
+			CREATE OR REPLACE TABLE bounds_t AS
+			SELECT (random() * 2000 - 1000)::REAL AS r, random() * 2000 - 1000 AS d,
+				(i % 3000 - 1500)::SMALLINT AS s, (i % 100)::SMALLINT AS g
+			FROM range(${rows}) x(i)
+		`);
+		// A row at each f32 around each bound: the nearest, the one not below,
+		// the one not above. Read from text, so each is that f32 exactly.
+		const around = [
+			...new Set(
+				PAIRS.flatMap(([, lo, hi]) => [lo, hi]).flatMap((b) => [
+					Math.fround(b),
+					f32AtLeast(b),
+					f32AtMost(b)
+				])
+			)
+		];
+		await queryEngine.exec(
+			`CREATE OR REPLACE TABLE bounds_planted AS SELECT r, r::DOUBLE AS d, 0::SMALLINT AS s, 0::SMALLINT AS g ` +
+				`FROM (VALUES ${around.map((v) => `(${realLiteral(v)})`).join(', ')}) v(r)`
+		);
+
+		const forms = (col, lo, hi) => ({
+			plain: `"${col}" BETWEEN ${lo} AND ${hi}`,
+			brush: String(intervalPredicate(msql.column(col), lo, hi)),
+			exact: `CAST("${col}" AS DOUBLE) BETWEEN CAST(${lo} AS DOUBLE) AND CAST(${hi} AS DOUBLE)`
+		});
+		const facts = {
+			version: await text(`SELECT version()`),
+			// Is a decimal literal cast to REAL the f32 it names? 0.699999988079071 is one.
+			literalToReal: await text(
+				`SELECT CAST(0.699999988079071 AS REAL)::DOUBLE AS literal, ${realLiteral(0.699999988079071)}::DOUBLE AS fromText`
+			)
+		};
+		const cases = [];
+		for (const [name, lo, hi] of PAIRS) {
+			for (const col of ['r', 'd', 's']) {
+				for (const [form, where] of Object.entries(forms(col, lo, hi))) {
+					cases.push({
+						pair: name,
+						column: col,
+						form,
+						where,
+						plan: await text(
+							`EXPLAIN SELECT g, count(*) AS n FROM bounds_t WHERE ${where} GROUP BY g`
+						),
+						count: Number(await text(`SELECT count(*)::DOUBLE FROM bounds_t WHERE ${where}`)),
+						planted: Number(
+							await text(`SELECT count(*)::DOUBLE FROM bounds_planted WHERE ${where}`)
+						),
+						ms: []
+					});
+				}
+			}
+		}
+		const start = performance.now();
+		performance.mark('fjader:bounds:start');
+		for (let rep = 0; rep < BOUNDS_REPS; rep++) {
+			probeStatus = `bounds probe: round ${rep + 1} of ${BOUNDS_REPS}`;
+			for (const c of cases) {
+				const t0 = performance.now();
+				await queryEngine.query(
+					`SELECT g, count(*) AS n FROM bounds_t WHERE ${c.where} GROUP BY g`
+				);
+				c.ms.push(performance.now() - t0);
+			}
+		}
+		performance.mark('fjader:bounds:end');
+		boundsProbe = {
+			rows,
+			reps: BOUNDS_REPS,
+			window: { start, end: performance.now() },
+			facts,
+			cases
+		};
+		saveLog();
+		probeStatus = 'bounds probe: Done, log saved';
+	}
+
 	function saveLog() {
 		log.download(
-			`qlog-${mount}${scale > 1 ? `-x${scale}` : ''}${noDots ? '-nodots' : ''}${slow ? '-slow' : ''}${cat ? '-cat' : ''}${joins ? `-joins${joins}` : ''}${sliceShareMs ? `-share${sliceShareMs}` : ''}${tooltipSort ? `-sort-${tooltipSort}` : ''}.json`,
+			`qlog-${mount}${scale > 1 ? `-x${scale}` : ''}${noDots ? '-nodots' : ''}${slow ? '-slow' : ''}${cat ? '-cat' : ''}${joins ? `-joins${joins}` : ''}${bounds ? '-bounds' : ''}${sliceShareMs ? `-share${sliceShareMs}` : ''}${tooltipSort ? `-sort-${tooltipSort}` : ''}.json`,
 			{
 				mountedAt,
 				entrances,
 				hovers,
 				drag,
 				rebins: rebinHistory(),
-				...(joinProbe ? { joinProbe } : {})
+				...(joinProbe ? { joinProbe } : {}),
+				...(boundsProbe ? { boundsProbe } : {})
 			}
 		);
 	}
@@ -473,6 +603,7 @@
 		mountedAt = performance.now();
 		isLoaded = true;
 		if (joins) runJoinProbe();
+		else if (bounds) runBoundsProbe();
 	});
 </script>
 
