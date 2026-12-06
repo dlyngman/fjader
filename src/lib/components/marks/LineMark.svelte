@@ -70,6 +70,12 @@
 		rung_smooth?: Snippet<[SmoothRungContext]>;
 		/** @internal Prevents recursive overlay spawning. */
 		_isOverlay?: boolean;
+		/**
+		 * @internal Told when the rows this mark draws are at rest AND are its
+		 * query's as it is now: what a smoothing overlay's line waits for to
+		 * move it on from window 0, or to take it down there (SmoothRung).
+		 */
+		_onRest?: () => void;
 	}
 
 	let {
@@ -101,7 +107,8 @@
 		lod = true,
 		onMarkLOD = undefined,
 		rung_smooth = undefined,
-		_isOverlay = false
+		_isOverlay = false,
+		_onRest = undefined
 	}: Props = $props();
 
 	// Map user-facing aliases to axis-specific variants
@@ -483,7 +490,9 @@
 				// itself, an object stroke partitioned by "[object Object]".
 				partition: () => markSeries.selectField
 			},
-			(key, val) => setRungParam('smooth', key, val)
+			(key, val) => setRungParam('smooth', key, val),
+			// The built-in overlay says when it is at rest; a caller's own cannot.
+			() => !rung_smooth
 		);
 		smoothRung = rung;
 		return () => {
@@ -577,7 +586,9 @@
 	});
 
 	// --- SMOOTHING OVERLAY ---
-	const effectiveGlobalAlpha = $derived(opacity * (smoothRung?.active ? 0.3 : 1.0));
+	// The line steps back while an overlay is away from it or travelling back
+	// to it; not before the overlay has first drawn on it (SmoothRung.dimsLine).
+	const effectiveGlobalAlpha = $derived(opacity * (smoothRung?.dimsLine ? 0.3 : 1.0));
 
 	// --- The renderer: a lines driver, made once the mark has what it draws ---
 
@@ -659,8 +670,21 @@
 		},
 		get landsFor() {
 			return setup?.landsFor ?? 0;
+		},
+		get onRest() {
+			return _onRest ? reportRest : null;
 		}
 	};
+
+	/**
+	 * The store says a commit's rows are at rest. That is this mark's news
+	 * only when those rows are its query's as it is now: a result of the
+	 * query before (another smoothing window, still in flight when the window
+	 * changed) comes to rest too, and is not what is waited for.
+	 */
+	function reportRest(): void {
+		if (setup?.resultIsCurrent) _onRest?.();
+	}
 
 	let lines = $state.raw<LinesDriver | null>(null);
 	// The curve is compiled into the shader: another curve is another driver.
@@ -692,7 +716,7 @@
 </script>
 
 {#if (setup?.gpuReady || !table) && markColor.ready && markSeries.ready && xData && yData}
-	{#if smoothRung?.active && smoothRung.node}
+	{#if smoothRung?.mounted && smoothRung.node}
 		{#if rung_smooth}
 			{@render rung_smooth({
 				table: entry.table,
@@ -704,6 +728,9 @@
 				windowSize: smoothRung.props.window as number
 			})}
 		{:else}
+			<!-- The line's own width: at window 0 the overlay IS the line, so
+			     mounting it there and taking it down there change nothing drawn.
+			     It stands out by its strength, over a line stepped back to 30 %. -->
 			<LineMark
 				table={entry.table}
 				selection={entry.selection}
@@ -713,10 +740,11 @@
 				z={entry.z}
 				scheme={entry.scheme}
 				curve={effectiveCurve}
-				strokeWidth={(entry.strokeWidth ?? 2) + 1}
+				strokeWidth={entry.strokeWidth ?? 2}
 				tooltip={false}
 				lod={false}
 				_isOverlay={true}
+				_onRest={() => smoothRung?.overlayAtRest()}
 			/>
 		{/if}
 	{/if}
