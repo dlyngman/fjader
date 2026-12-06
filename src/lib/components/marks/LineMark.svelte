@@ -774,6 +774,8 @@
 			scheme={entry.scheme}
 			curve={effectiveCurve}
 			strokeWidth={entry.strokeWidth ?? 2}
+			preferredXScaleType={entry.preferredXScaleType as Props['preferredXScaleType']}
+			preferredYScaleType={entry.preferredYScaleType as Props['preferredYScaleType']}
 			tooltip={false}
 			lod={false}
 			_isOverlay={true}
