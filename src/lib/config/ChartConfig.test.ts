@@ -4,6 +4,7 @@ import { ChartScales } from '$lib/scales/ChartScales.svelte';
 import { ScaleRegistry } from '$lib/scales/ScaleRegistry.svelte';
 import { clampBinMultiplier } from '$lib/lod/bin-multiplier';
 import { exportSpec } from '$lib/spec/export';
+import { createDynamicLayerResolver } from '$lib/spec/MarkRegistry';
 import { topN } from '$lib/transforms';
 import { RollingAvgNode } from '$lib/sql/rolling-avg';
 import type { MarkParamSurface } from '$lib/lod/param-types';
@@ -730,5 +731,64 @@ describe('dynamic layers and non-destructive hidden', () => {
 			hidden: () => false
 		});
 		expect(config.entrance.canEnter).toBe(false);
+	});
+
+	it('preserves draw order when a dynamic layer unmounts and remounts via undo', () => {
+		const config = new ChartConfig();
+		const firstId = config.addMark({
+			mark: 'line',
+			table: 'penguins',
+			x: 'bill_length',
+			y: 'bill_depth'
+		});
+		config.registerMark(firstId, 'line', { table: () => 'penguins' });
+		config.registerMark('top-dot', 'dot', { table: () => 'penguins' });
+
+		const originalOrder = config.orderFor(firstId);
+		const topOrder = config.orderFor('top-dot');
+		expect(originalOrder).toBeLessThan(topOrder);
+
+		// Remove and unmount the dynamic layer, then undo and remount it.
+		config.checkpoint('remove first');
+		config.removeMark(firstId);
+		config.unregisterMark(firstId);
+
+		expect(config.undo()).toBe(true);
+		config.registerMark(firstId, 'line', { table: () => 'penguins' });
+		expect(config.orderFor(firstId)).toBe(originalOrder);
+		expect(config.orderFor(firstId)).toBeLessThan(topOrder);
+	});
+
+	it('createDynamicLayerResolver preserves resolved prop and transform identities for unchanged layers', () => {
+		const config = new ChartConfig();
+		const resolve = createDynamicLayerResolver();
+
+		config.addMark({
+			mark: 'barY',
+			table: 'sales',
+			x: 'category',
+			y: { aggregate: 'sum', field: 'revenue' },
+			transforms: [{ transform: 'topN', n: 5 }]
+		});
+		const [firstBefore] = config.dynamicLayers.map(resolve);
+
+		// Adding a second layer changes the dynamicLayers array; the first layer's
+		// resolved entry, expression nodes, and transform array must keep identity.
+		const secondId = config.addMark({
+			mark: 'line',
+			table: 'sales',
+			x: 'category',
+			y: 'revenue'
+		});
+		const [firstAfterAdd, secondResolved] = config.dynamicLayers.map(resolve);
+		expect(firstAfterAdd).toBe(firstBefore);
+		expect(firstAfterAdd.props.y).toBe(firstBefore.props.y);
+		expect(firstAfterAdd.props.transforms).toBe(firstBefore.props.transforms);
+		expect(secondResolved.id).toBe(secondId);
+
+		// Removing the second layer still preserves the first layer's identity.
+		config.removeMark(secondId);
+		const [firstAfterRemove] = config.dynamicLayers.map(resolve);
+		expect(firstAfterRemove).toBe(firstBefore);
 	});
 });

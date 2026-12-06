@@ -15,8 +15,9 @@
  * - `release(markId)` when the mark leaves: removes its extents from every
  *   state they are on, and remembers the id, so a write still in flight (a
  *   domain query landing after unmount) is refused rather than put back where
- *   nothing would remove it. Ids are unique per mount: a departed one never
- *   returns.
+ *   nothing would remove it. Static mark ids are unique per mount; a hidden
+ *   mark or a dynamic layer remounted under its stable id clears this via
+ *   `resume(markId)` before writing new extents.
  *
  * Scale-type requirements and parallel columns are keyed by mark id where they
  * are stored (ChartScales); the chart unregisters them on release and refuses

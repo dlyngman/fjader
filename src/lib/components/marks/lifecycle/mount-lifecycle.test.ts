@@ -2,9 +2,13 @@ import { describe, it, expect, vi } from 'vitest';
 import { readdirSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { LifecycleMount } from './mount-lifecycle.svelte';
+import { MarkContributions } from '$lib/components/charts/MarkContributions';
+import { LinearScaleState } from '$lib/scales/LinearScaleState.svelte';
 import type { MarkLifecycleV2 } from './MarkLifecycleV2.svelte';
 
-function makeHarness(opts: { initialHidden?: boolean; retain?: boolean } = {}) {
+function makeHarness(
+	opts: { initialHidden?: boolean; retain?: boolean; shouldCreate?: () => boolean } = {}
+) {
 	const events: string[] = [];
 	let hidden = opts.initialHidden ?? false;
 	let nextInstance = 1;
@@ -20,6 +24,10 @@ function makeHarness(opts: { initialHidden?: boolean; retain?: boolean } = {}) {
 
 	const created: Array<{ id: number; destroy: ReturnType<typeof vi.fn> }> = [];
 	const create = vi.fn(() => {
+		if (opts.shouldCreate && !opts.shouldCreate()) {
+			events.push('create:null');
+			return null;
+		}
 		const id = nextInstance++;
 		events.push(`create:${id}`);
 		const inst = {
@@ -60,7 +68,7 @@ describe('LifecycleMount', () => {
 	it('hiding releases retained renderer (never marks for retain), destroys lifecycle, and suspends; showing resumes before create', () => {
 		const h = makeHarness();
 		expect(h.mount.current).toBe(h.created[0]);
-		expect(h.events).toEqual(['create:1']);
+		expect(h.events).toEqual(['resume:dot-1', 'create:1']);
 
 		h.events.length = 0;
 		h.setHidden(true);
@@ -85,9 +93,10 @@ describe('LifecycleMount', () => {
 		expect(h.mount.current).toBeNull();
 	});
 
-	it('rebuilding while visible retains the previous renderer and never suspends', () => {
+	it('rebuilding while visible retains the previous renderer and never suspends or re-resumes', () => {
 		const h = makeHarness();
 		h.events.length = 0;
+		h.chartContext.resumeMark.mockClear();
 
 		h.mount.sync(false);
 
@@ -97,6 +106,68 @@ describe('LifecycleMount', () => {
 		expect(h.events).toEqual(['markForRetain:dot-1', 'destroy:1', 'create:2']);
 
 		h.mount.destroy();
+	});
+
+	it('releases retain if a visible rebuild returns null from create()', () => {
+		let allowCreate = true;
+		const h = makeHarness({ shouldCreate: () => allowCreate });
+		h.events.length = 0;
+
+		allowCreate = false;
+		h.mount.sync(false);
+
+		expect(h.mount.current).toBeNull();
+		expect(h.events).toEqual([
+			'markForRetain:dot-1',
+			'destroy:1',
+			'create:null',
+			'releaseRetained:dot-1'
+		]);
+
+		h.mount.destroy();
+	});
+
+	it('a dynamic layer remounted under its old id resumes MarkContributions and places extents', () => {
+		const contributions = new MarkContributions();
+		const x = new LinearScaleState('x');
+		const chartContext = {
+			suspendMark: (id: string) => contributions.suspend(id),
+			resumeMark: (id: string) => contributions.resume(id)
+		};
+
+		// First mount places an extent, then unmounts (release adds id to #departed).
+		const first = new LifecycleMount({
+			markId: 'dyn-line-1',
+			chartContext: chartContext as never,
+			gpuCoordinator: null,
+			track: () => {},
+			hidden: () => false,
+			create: () => ({ destroy() {} }) as unknown as MarkLifecycleV2
+		});
+		first.sync(false);
+		expect(contributions.place('dyn-line-1', 'x', x)).toBe(true);
+		x.addMark([0, 10], 'dyn-line-1');
+
+		first.destroy();
+		contributions.release('dyn-line-1');
+		expect(contributions.departed('dyn-line-1')).toBe(true);
+		expect(contributions.place('dyn-line-1', 'x', x)).toBe(false);
+
+		// Remount after undo/redo under the same id must resume before placing extents.
+		const second = new LifecycleMount({
+			markId: 'dyn-line-1',
+			chartContext: chartContext as never,
+			gpuCoordinator: null,
+			track: () => {},
+			hidden: () => false,
+			create: () => {
+				expect(contributions.departed('dyn-line-1')).toBe(false);
+				return { destroy() {} } as unknown as MarkLifecycleV2;
+			}
+		});
+		second.sync(false);
+		expect(contributions.place('dyn-line-1', 'x', x)).toBe(true);
+		second.destroy();
 	});
 
 	it('respects retain: false on visible rebuilds', () => {

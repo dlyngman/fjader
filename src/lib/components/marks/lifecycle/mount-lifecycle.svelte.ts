@@ -29,12 +29,16 @@ export interface LifecycleMountOptions {
  *   and calls `chartContext.suspendMark(markId)` to release extents, scale-type
  *   requirements, parallel columns, and entrance hold while keeping the
  *   `ChartConfig` entry alive.
- * - On show (`hidden()` false after hide): calls `chartContext.resumeMark(markId)`
- *   before constructing the replacement `MarkLifecycleV2`.
+ * - On initial visible mount or show after hide: calls `chartContext.resumeMark(markId)`
+ *   before constructing `MarkLifecycleV2` so both unhidden marks and dynamic
+ *   layers remounted under a previously departed stable ID can place extents.
+ * - On visible rebuild whose `create()` returns `null`: releases the retain so
+ *   no renderer is left stranded without a successor.
  */
 export class LifecycleMount {
 	current = $state.raw<MarkLifecycleV2 | null>(null);
 	#suspended = false;
+	#needsResume = true;
 	#opts: LifecycleMountOptions;
 
 	constructor(opts: LifecycleMountOptions) {
@@ -57,11 +61,13 @@ export class LifecycleMount {
 				chartContext.suspendMark?.(markId);
 				this.#suspended = true;
 			}
+			this.#needsResume = true;
 			return;
 		}
-		if (this.#suspended) {
+		if (this.#needsResume) {
 			chartContext.resumeMark?.(markId);
 			this.#suspended = false;
+			this.#needsResume = false;
 		}
 		if (this.current && retain) {
 			gpuCoordinator?.markForRetain(markId);
@@ -69,6 +75,9 @@ export class LifecycleMount {
 		this.current?.destroy();
 		this.current = null;
 		this.current = create();
+		if (!this.current) {
+			gpuCoordinator?.releaseRetained(markId);
+		}
 	}
 
 	destroy(): void {

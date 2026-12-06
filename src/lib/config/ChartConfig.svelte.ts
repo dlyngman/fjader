@@ -365,7 +365,10 @@ export class ChartConfig {
 	registerMark(id: string, markType: string, propGetters: PropGetters): MarkEntry {
 		const existing = this.#entries.get(id);
 		if (existing) return existing;
-		this.#orders.set(id, this.#nextOrder++);
+		// Preserve prior draw order when a dynamic layer remounts under its stable id.
+		if (!this.#orders.has(id)) {
+			this.#orders.set(id, this.#nextOrder++);
+		}
 
 		const pending = this.#pendingRestores.get(id);
 		const initiallyHidden = pending?.has('hidden')
@@ -445,7 +448,8 @@ export class ChartConfig {
 			const rest = this.#problems.filter((p) => p.markId !== id);
 			this.#problems = rest.length === 0 ? NO_PROBLEMS : rest;
 		}
-		this.#orders.delete(id);
+		// Keep `#orders` entry so a dynamic layer restored by undo/redo retains its
+		// original draw order instead of jumping to the top.
 		this.#entries.delete(id);
 		this.#channels.delete(id);
 	}

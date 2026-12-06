@@ -31,7 +31,7 @@
 	import { CHART_TEXT_ATLAS, TextAtlas } from '$lib/gpu/text/TextAtlas.svelte';
 	import { categoryLabel } from '$lib/query-engine/categorical-identity';
 	import { clampBinMultiplier } from '$lib/lod/bin-multiplier';
-	import { resolveMarkEntry } from '$lib/spec/MarkRegistry';
+	import { createDynamicLayerResolver } from '$lib/spec/MarkRegistry';
 
 	interface Props {
 		xLabel?: string | null;
@@ -856,12 +856,10 @@
 	// Dynamic layers added through ChartConfig.addMark / replaceMark, resolved
 	// into mark components + props and rendered alongside static Svelte children
 	// inside the single chartMarks snippet (works for both unfaceted and faceted).
-	const resolvedDynamicLayers = $derived(
-		chartConfig.dynamicLayers.map((layer) => ({
-			id: layer.id,
-			...resolveMarkEntry(layer.spec)
-		}))
-	);
+	// WeakMap-cached by immutable DynamicLayer object so adding/removing one
+	// layer preserves expression and transform identities on all other layers.
+	const resolveDynamicLayer = createDynamicLayerResolver();
+	const resolvedDynamicLayers = $derived(chartConfig.dynamicLayers.map(resolveDynamicLayer));
 
 	// The chart's canvas, with its children as its components: the unfaceted
 	// cell renders it, or a facet grid renders it once, in the hidden marks
