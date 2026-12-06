@@ -342,6 +342,8 @@ export class MarkLifecycleV2 {
 	#adaptiveBinRung: AdaptiveBinRung | null = null;
 	/** Scrubbable topN param when this mark carries a topN transform (tracked for SQL re-query). */
 	#topNParam: ParamDescriptor | null = null;
+	/** Memoized topN.n value so edits to unrelated params on the same mark never re-query SQL. */
+	#topNN = $derived.by(() => (this.#topNParam ? this.#topNParam.get() : undefined));
 	/** Lazy viewport density signal, allocated only while a consumer asks (ensureDensity). */
 	#densityHost = $state.raw<DensityHost | null>(null);
 	/** Whether this lifecycle registered the mark's MarkParamSurface, to undo it on destroy. */
@@ -1536,9 +1538,10 @@ export class MarkLifecycleV2 {
 			// Read for tracking only: transforms read their parameters when the query
 			// is assembled, so a changed count needs a re-query and not a rebuild.
 			void this.#transformCompiler.specs;
-			// Track scrubbed topN.n only when this mark has a topN transform
-			// (rollingAvg.* already flows through #resolvedSelect; smooth/dots don't change SQL).
-			if (this.#topNParam) void this.#topNParam.get();
+			// Track memoized topN.n only when this mark has a topN transform:
+			// unrelated param edits (smooth.*, dots.*) keep #topNN unchanged so
+			// this effect does not fire, and rollingAvg.* flows through #resolvedSelect.
+			void this.#topNN;
 			// So is the fill's pinned order, which a stack reads (seriesOrder).
 			void this.#pinnedFillKey;
 			untrack(() => {

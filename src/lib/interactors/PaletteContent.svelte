@@ -113,9 +113,10 @@
 	);
 
 	const firstEntry: MarkEntry | null = $derived.by(() => {
-		const entries = chartContext.config.entries;
-		if (entries.size === 0) return null;
-		return [...entries.values()][0];
+		for (const entry of chartContext.config.entries.values()) {
+			if (!entry.derived) return entry;
+		}
+		return null;
 	});
 
 	// ---- Derived: channels ----
@@ -382,6 +383,7 @@
 		if (isChartTab) {
 			chartContext.config.checkpoint('palette reset chart');
 			for (const entry of chartContext.config.entries.values()) {
+				if (entry.derived) continue;
 				for (const def of Object.values(CHART_CHANNEL_DEFS)) {
 					chartContext.config.setMarkProp(entry.id, def.prop, null);
 				}
@@ -593,6 +595,7 @@
 
 		if (isChartTab) {
 			for (const entry of chartContext.config.entries.values()) {
+				if (entry.derived) continue;
 				chartContext.config.beginPreview(entry.id, prop, valueName);
 			}
 		} else if (targetEntry) {
@@ -607,6 +610,7 @@
 			chartContext.config.commitPreview();
 		} else if (prop && isChartTab) {
 			for (const entry of chartContext.config.entries.values()) {
+				if (entry.derived) continue;
 				chartContext.config.setMarkProp(entry.id, prop, valueName);
 			}
 		} else if (prop && targetEntry) {
