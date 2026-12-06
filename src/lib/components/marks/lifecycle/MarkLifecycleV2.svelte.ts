@@ -1406,6 +1406,7 @@ export class MarkLifecycleV2 {
 				// registerMark handles cleanup of previous registration for this
 				// markId and reuses the existing handle (preserves arrowTable
 				// during re-query so the chart doesn't flash empty on rebin).
+				this.#registeredParts = parts;
 				this.#handle = this.#queryEngine.registerMark(
 					this.#markId,
 					{
@@ -2713,6 +2714,25 @@ export class MarkLifecycleV2 {
 	 */
 	get dataVersion(): number {
 		return this.#versionBase + (this.#handle?.dataVersion ?? 0) + this.#residentVersion;
+	}
+
+	/** The query parts last registered with the engine: what its reads are built from. */
+	#registeredParts: QueryParts | null = null;
+
+	/**
+	 * Whether the result this mark holds is its query's as that query is NOW:
+	 * the parts it would build today are the ones registered, and no read of
+	 * them is in flight. Asked, not followed (plain state, and the parts are
+	 * derived on demand): for whoever waits for "what was asked for is what is
+	 * drawn", as a smoothing overlay does before it is taken down.
+	 *
+	 * Errs towards yes where a read was never sent (a mark off screen is not
+	 * re-queried): there is then nothing to wait for.
+	 */
+	get resultIsCurrent(): boolean {
+		const handle = this.#handle;
+		if (!handle || !handle.arrowTable) return false;
+		return this.#registeredParts === this.#resolvedQueryParts && handle.queriesInFlight === 0;
 	}
 
 	// Processed data with JS transforms applied — reads from MarkHandle

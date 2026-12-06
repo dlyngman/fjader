@@ -144,6 +144,18 @@ export interface MarkColumnsOptions {
 	scales(): DrawnScales | null;
 	/** The driver's uniform for `count` samples drawn as runs. A new array. */
 	constantsFor(uniform: Uint8Array, count: number): Uint8Array;
+	/**
+	 * Told once after each commit, when its rows are at rest as far as this
+	 * store goes: nothing kept for a later frame, no old side armed, no samples
+	 * travelling. However the commit got there: its transition landed, it was
+	 * landed at once, or it was handed straight to the renderer.
+	 *
+	 * A commit handed on to FOLD in the renderer (a grid's rows that
+	 * correspond) is at rest here at once, though the renderer still carries
+	 * its values to their new ones: that travel is the renderer's own, and this
+	 * store does not see it land.
+	 */
+	onRest?(): void;
 }
 
 export type ColumnName = keyof MarkColumnsOptions['bindings'];
@@ -272,9 +284,9 @@ export class MarkColumns {
 			clockHost: options.clockHost,
 			affectedCharts: options.charts,
 			valueScale: options.valueScale,
-			// Nothing to do: what is drawn is asked at each draw (`buffer`,
-			// `count`), and at its landing a transition's samples are its rows.
-			onLand: () => {}
+			// What is drawn is asked at each draw (`buffer`, `count`), and at its
+			// landing a transition's samples are its rows: only the rest to say.
+			onLand: () => this.#sayRest()
 		});
 	}
 
@@ -331,6 +343,24 @@ export class MarkColumns {
 		if (this.#destroyed) return;
 		const renderer = this.#options.renderer();
 		if (!renderer) return;
+		this.#restOwed = true;
+		this.#commit(renderer, commit, said);
+		this.#sayRest();
+	}
+
+	/** A commit arrived whose rest has not been said (MarkColumnsOptions.onRest). */
+	#restOwed = false;
+
+	/** Say the rest of the last commit, once, if this store holds nothing of it any more. */
+	#sayRest(): void {
+		if (!this.#restOwed || this.#destroyed) return;
+		const t = this.#transition;
+		if (this.#pending !== null || t.running || t.armed) return;
+		this.#restOwed = false;
+		this.#options.onRest?.();
+	}
+
+	#commit(renderer: BaseGPURenderer, commit: RendererCommit, said: CommitRows | null): void {
 		const rows = rowsOf(said, commit);
 		const last = this.#rows;
 		const eligible = rows !== null && !said!.lands && this.#options.scales() !== null;
@@ -564,6 +594,8 @@ export class MarkColumns {
 		this.#staged = false;
 		if (this.#destroyed) return;
 		this.#flushRows();
+		// A kept commit that was landed here, with no transition to land later.
+		this.#sayRest();
 		// The followers, once the rows they describe are written: not in a frame
 		// that only read the old side.
 		if (this.#pending === null && this.#followers.size > 0) {

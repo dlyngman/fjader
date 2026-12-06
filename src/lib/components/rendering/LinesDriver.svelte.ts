@@ -143,6 +143,11 @@ export interface LinesInputs {
 	 * catch-up result (MarkLifecycleV2.landsFor). 0: none.
 	 */
 	landsFor?: number;
+	/**
+	 * Told when the rows of a commit are at rest (MarkColumnsOptions.onRest):
+	 * once a commit, however it got there. A getter, asked when it happens.
+	 */
+	onRest?: (() => void) | null;
 }
 
 /** Where a line's columns are when it draws from another renderer's buffers. */
@@ -723,6 +728,8 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 		const columnsStore = ensureStore(renderer);
 		if (!columnsStore) {
 			renderer.commit(commit);
+			// No store to carry them anywhere: at rest as they are written.
+			if (!source) inputs.onRest?.();
 			return;
 		}
 		// What the store needs to know of these rows, to resample them.
@@ -936,7 +943,8 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 			faceted,
 			bindings,
 			...pathStoreScales(chartContext, alongDimX),
-			constantsFor: sampleConstants
+			constantsFor: sampleConstants,
+			onRest: () => inputs.onRest?.()
 		});
 		store = columns;
 		// Every binding asks the store at the draw: the samples' buffer

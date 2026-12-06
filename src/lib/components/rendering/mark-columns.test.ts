@@ -101,10 +101,14 @@ function setup() {
 		clockHost: () => null,
 		valueScale: () => null,
 		scales: () => scales,
-		constantsFor: (uniform) => uniform.slice()
+		constantsFor: (uniform) => uniform.slice(),
+		onRest: () => rests++
 	});
+	let rests = 0;
 	return {
 		columns,
+		/** How often the store said its rows are at rest. */
+		rests: () => rests,
 		calls,
 		asked,
 		kernels,
@@ -683,5 +687,64 @@ describe('a store going away', () => {
 		// And takes no more commits.
 		t.columns.commit(...moved(12));
 		expect(t.calls).toEqual([]);
+	});
+});
+
+describe('when a commit’s rows are at rest', () => {
+	// What a mark waits for to take down what it drew only to travel from or
+	// to (a smoothing overlay collapsing onto its line). Said once a commit,
+	// whichever way the rows got there: a commit that never says it would
+	// leave such a mark waiting for good.
+	it('is said at once for a commit handed straight to the renderer', () => {
+		const t = setup();
+		t.columns.commit(...rows(8));
+		expect(t.rests()).toBe(1);
+		// Rows that correspond fold in the renderer: at rest as far as the store goes.
+		t.columns.commit(...rows(8));
+		expect(t.rests()).toBe(2);
+		// And one that cannot be resampled.
+		const [runs] = rows(8);
+		t.columns.commit(runs, null);
+		expect(t.rests()).toBe(3);
+	});
+
+	it('is not said while rows are kept, an old side is armed or the samples travel', () => {
+		const t = atRest(8);
+		const before = t.rests();
+		t.columns.commit(...moved(16));
+		expect(t.rests()).toBe(before);
+		t.frame();
+		expect(t.rests()).toBe(before);
+		t.frame();
+		expect(t.columns.drawing).toBe(true);
+		expect(t.rests()).toBe(before);
+	});
+
+	it('is said once when a running transition is landed by the next commit', () => {
+		const t = running();
+		const before = t.rests();
+		t.columns.commit(...moved(8, { lands: true }));
+		expect(t.columns.drawing).toBe(false);
+		expect(t.rests()).toBe(before + 1);
+	});
+
+	it('is said when a kept commit is landed in the flush, with no transition to land later', () => {
+		const t = atRest(8);
+		const before = t.rests();
+		t.columns.commit(...moved(16));
+		// The scales go (the axis became a band) before the frame.
+		t.noScales();
+		t.frame();
+		expect(t.rests()).toBe(before + 1);
+		// Nothing more is owed.
+		t.frame();
+		expect(t.rests()).toBe(before + 1);
+	});
+
+	it('is said for the latest commit only: one arriving while another travels restarts the wait', () => {
+		const t = running();
+		const before = t.rests();
+		t.columns.commit(...moved(12));
+		expect(t.rests()).toBe(before);
 	});
 });
