@@ -681,9 +681,18 @@
 	 * only when those rows are its query's as it is now: a result of the
 	 * query before (another smoothing window, still in flight when the window
 	 * changed) comes to rest too, and is not what is waited for.
+	 *
+	 * Untracked. The store says a commit's rest from inside the commit when
+	 * nothing travels (a first result, rows handed straight on), which is
+	 * inside the line driver's own effect: read tracked, that effect would
+	 * follow this mark's query parts and the rung's state, and write its rows
+	 * again on every change of the smoothing window, before the new ones
+	 * have arrived.
 	 */
 	function reportRest(): void {
-		if (setup?.resultIsCurrent) _onRest?.();
+		untrack(() => {
+			if (setup?.resultIsCurrent) _onRest?.();
+		});
 	}
 
 	let lines = $state.raw<LinesDriver | null>(null);
