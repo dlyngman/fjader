@@ -1599,14 +1599,52 @@ export class MarkLifecycleV2 {
 		}
 	}
 
+	/** This mark's identity setup (ensureIdentityColumns), for a setup run. */
+	#ensureIdentity(superseded: () => boolean): Promise<void> {
+		return ensureIdentityColumns({
+			markId: this.#markId,
+			table: this.#config.table,
+			select: this.#config.select,
+			roles: this.#roles,
+			queryEngine: this.#queryEngine,
+			scaleTypeOf: (axis) => this.#scaleTypeOf(axis),
+			scaleOf: (axis) => this.#scaleOf(axis),
+			colorScale: () => this.#colorScaleState,
+			seriesScale: () => this.#seriesScaleState,
+			fx: () => this.#chartContext.fx,
+			facetScale: () => this.#chartContext.facetBandScale,
+			fxDomain: () => this.#chartContext.fxDomain,
+			nulls: () => this.#reactiveConfig.nulls,
+			hasOtherBucket: () => this.#transformCompiler.hasSyntheticOtherBucket(),
+			destroyed: () => this.#destroyed,
+			superseded,
+			setIdentitySource: (fields, view) => this.#setIdentitySource(fields, view),
+			joinsIdsAfterGrouping: () => this.#joinsIdsAfterGrouping(),
+			identity: () => this.#identity,
+			setIdentity: (identity) => this.#setIdentity(identity),
+			others: this.#others,
+			report: (kind, severity, message) => this.#report(kind, severity, message),
+			resolve: (kind) => this.#resolve(kind)
+		});
+	}
+
 	/** The querying part of #runSetup; `superseded` says a later run has started. */
 	async #runSetupQueries(superseded: () => boolean): Promise<void> {
 		// This run's to find again.
 		this.#domainFailure = null;
 		try {
-			// Passive scales: skip domain fetching but still need schema for CAST decisions
+			// Passive scales (an overlay drawn on another mark's scales): no domain
+			// is fetched or placed, but the schema is still needed for CAST
+			// decisions, and the IDENTITY of its categorical channels for its
+			// query. That is not a domain: without it the mark selected the raw
+			// column for a field its colour scale holds as ids (a smoothing
+			// overlay of a line coloured by a field got the category names, and
+			// the scale said so on every result).
 			if (this.#config.passiveScales) {
-				const columns = await this.#queryEngine.describe(this.#config.table);
+				const [columns] = await Promise.all([
+					this.#queryEngine.describe(this.#config.table),
+					this.#ensureIdentity(superseded)
+				]);
 				if (superseded()) return;
 				this.#schema = buildSchemaMap(columns);
 				setScalesReady(
@@ -1676,31 +1714,7 @@ export class MarkLifecycleV2 {
 					}
 				),
 				this.#fetchFieldStats(),
-				ensureIdentityColumns({
-					markId: this.#markId,
-					table: this.#config.table,
-					select: this.#config.select,
-					roles: this.#roles,
-					queryEngine: this.#queryEngine,
-					scaleTypeOf: (axis) => this.#scaleTypeOf(axis),
-					scaleOf: (axis) => this.#scaleOf(axis),
-					colorScale: () => this.#colorScaleState,
-					seriesScale: () => this.#seriesScaleState,
-					fx: () => this.#chartContext.fx,
-					facetScale: () => this.#chartContext.facetBandScale,
-					fxDomain: () => this.#chartContext.fxDomain,
-					nulls: () => this.#reactiveConfig.nulls,
-					hasOtherBucket: () => this.#transformCompiler.hasSyntheticOtherBucket(),
-					destroyed: () => this.#destroyed,
-					superseded,
-					setIdentitySource: (fields, view) => this.#setIdentitySource(fields, view),
-					joinsIdsAfterGrouping: () => this.#joinsIdsAfterGrouping(),
-					identity: () => this.#identity,
-					setIdentity: (identity) => this.#setIdentity(identity),
-					others: this.#others,
-					report: (kind, severity, message) => this.#report(kind, severity, message),
-					resolve: (kind) => this.#resolve(kind)
-				})
+				this.#ensureIdentity(superseded)
 			]);
 			// The rowid check, for a mark that may draw resident rows: one
 			// statement a table version, shared by every mark on the table.
