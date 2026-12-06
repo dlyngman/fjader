@@ -114,7 +114,7 @@ import {
 } from '$lib/components/rendering/activity-reads';
 
 import { AdaptiveBinRung } from '$lib/lod/AdaptiveBinRung.svelte';
-import { countRowsInView, type HeldCount } from '$lib/lod/DensityHost.svelte';
+import { DensityHost, countRowsInView, type HeldCount } from '$lib/lod/DensityHost.svelte';
 import type { LODRung, MarkLODParts, MarkLODSurface } from '$lib/lod/rung-types';
 import { binIntervalText } from '$lib/components/charts/readout-format';
 import { generateMarkId, buildChannelFieldMap, resolveSortChannel } from '../utils';
@@ -339,6 +339,8 @@ export class MarkLifecycleV2 {
 	#fieldStats = $state<Record<string, { column: string; min: number; max: number }> | null>(null);
 	#schema = $state<Map<string, ColumnSchema> | null>(null);
 	#adaptiveBinRung: AdaptiveBinRung | null = null;
+	/** Lazy viewport density signal, allocated only while a consumer asks (ensureDensity). */
+	#densityHost = $state.raw<DensityHost | null>(null);
 	/** Whether this lifecycle registered the mark's MarkLODSurface, to undo it on destroy. */
 	#lodRegistered = false;
 	/** The mark's `onMarkLOD`, told of the surface and of its going. */
@@ -1060,13 +1062,6 @@ export class MarkLifecycleV2 {
 				held: () => this.#bins.held,
 				levelOf: (axis, lo, hi) => this.#bins.viewLevel(axis, lo, hi),
 				binsDiffer: (axis, lo, hi) => this.#bins.binsDifferAt(axis, lo, hi),
-				setParam: (_key, value) => {
-					const e = chartContext.config.entries.get(markId);
-					if (!e) return;
-					const current = e.lod;
-					const cfg = typeof current === 'object' && current ? current : {};
-					chartContext.config.setMarkProp(markId, 'lod', { ...cfg, multiplier: value });
-				},
 				getData: () => this.data,
 				// The bins as planned now, at the multiplier just set: not the last
 				// result's, which a wheel tick has not re-queried yet.
@@ -1115,8 +1110,8 @@ export class MarkLifecycleV2 {
 					}
 					return rungs;
 				},
-				getDensityCtx: () => ownLOD?.()?.densityHost?.ctx ?? null,
-				getDensityHost: () => ownLOD?.()?.densityHost ?? null
+				getDensityCtx: () => this.#densityHost?.ctx ?? null,
+				getDensityHost: () => this.#densityHost
 			};
 			chartContext.config.registerMarkLOD(markId, surface);
 			options?.onMarkLOD?.(surface);
@@ -2515,6 +2510,42 @@ export class MarkLifecycleV2 {
 		return countRowsInView(x, y, xLo, xHi, yLo, yHi);
 	}
 
+	/** The mark's lazy density host, or null when no consumer needs density. */
+	get densityHost(): DensityHost | null {
+		return this.#densityHost;
+	}
+
+	/**
+	 * Ensure the lazy density host exists with `decimate` policy. Only marks
+	 * with a live density consumer (auto-dots, M4, onLODChange) call this;
+	 * marks that do not need density pay zero frame callbacks and zero queries.
+	 */
+	ensureDensity(decimate: boolean | 'auto' = 'auto'): DensityHost | null {
+		if (this.#destroyed) return null;
+		const gpu = this.#chartContext.gpuCoordinator;
+		if (!gpu) return null;
+		if (this.#densityHost) {
+			this.#densityHost.setDecimate(decimate);
+			return this.#densityHost;
+		}
+		const host = new DensityHost(gpu, this.#chartContext, this.#queryEngine, {
+			callerId: this.#markId,
+			countQueryBuilder: (xLo, xHi, yLo, yHi) => this.buildViewportCountQuery(xLo, xHi, yLo, yHi),
+			countInView: (xLo, xHi, yLo, yHi) => this.countInView(xLo, xHi, yLo, yHi),
+			version: () => this.dataVersion,
+			decimate
+		});
+		this.#densityHost = host;
+		return host;
+	}
+
+	/** Tear down the density host when no consumer needs it anymore. */
+	releaseDensity(): void {
+		if (!this.#densityHost) return;
+		this.#densityHost.destroy();
+		this.#densityHost = null;
+	}
+
 	/**
 	 * Build a viewport count query for DensityHost LOD measurement.
 	 * Wraps the mark's query as a subquery and counts rows within the given
@@ -3223,6 +3254,7 @@ export class MarkLifecycleV2 {
 			this.#adaptiveBinRung.destroy();
 			this.#adaptiveBinRung = null;
 		}
+		this.releaseDensity();
 
 		this.#tooltipTable.destroy();
 	}

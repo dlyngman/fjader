@@ -57,6 +57,8 @@
 	let valueHighlightRaw = $state(0);
 	let filterText = $state('');
 	let checkpointed = false;
+	/** Whether the current expanded LOD session has already pushed an undo checkpoint. */
+	let lodCheckpointed = false;
 	let originalColumnName: string | null = $state(null);
 	let keyboardNav = $state(false);
 	let filterRevealed = $state(false);
@@ -255,6 +257,14 @@
 		key: 'dotsThreshold' | 'baseRadius' | 'multiplier' | 'smoothWindow' | 'smoothMode',
 		value: number | string
 	): void {
+		if (!lodCheckpointed) {
+			chartContext.config.checkpoint('palette lod');
+			lodCheckpointed = true;
+		}
+		if (key === 'multiplier') {
+			chartContext.setBinStepMultiplier?.(value as number);
+			return;
+		}
 		if (!targetEntry) return;
 		const current = targetEntry.lod;
 		const cfg = typeof current === 'object' && current ? current : {};
@@ -268,13 +278,11 @@
 			const dots = typeof cfg.dots === 'object' && cfg.dots ? { ...cfg.dots } : {};
 			dots.r = value as number;
 			updated = { ...cfg, dots };
-		} else if (key === 'smoothWindow' || key === 'smoothMode') {
+		} else {
 			const smooth = typeof cfg.smooth === 'object' && cfg.smooth ? { ...cfg.smooth } : {};
 			if (key === 'smoothWindow') smooth.window = value as number;
 			else smooth.mode = value as 'centered' | 'trailing' | 'leading';
 			updated = { ...cfg, smooth };
-		} else {
-			updated = { ...cfg, multiplier: value as number };
 		}
 
 		chartContext.config.setMarkProp(targetEntry.id, 'lod', updated);
@@ -502,9 +510,10 @@
 		}
 		expandedChannel = channel;
 
-		// LOD panel — edits apply immediately, no checkpoint/preview needed
+		// LOD panel — edits apply immediately; first edit pushes an undo checkpoint
 		// Uses group navigation (same as margins)
 		if (channel === 'lod') {
+			lodCheckpointed = false;
 			groupFocusIndex = 0;
 			groupEditing = false;
 			focusZone = 'values';
@@ -577,6 +586,7 @@
 			chartContext.config.commitPreview();
 		}
 		checkpointed = false;
+		lodCheckpointed = false;
 		expandedChannel = null;
 		originalColumnName = null;
 		filterText = '';
@@ -597,6 +607,7 @@
 			checkpointed = false;
 		}
 		checkpointed = false;
+		lodCheckpointed = false;
 		expandedChannel = null;
 		originalColumnName = null;
 		filterText = '';
@@ -793,9 +804,16 @@
 			return;
 		}
 
-		if ((event.metaKey || event.ctrlKey) && event.key === 'z') {
+		if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'z') {
 			event.preventDefault();
-			if (focusZone === 'channels' && chartContext.config.canUndo) {
+			if (event.shiftKey) {
+				if (chartContext.config.canRedo) chartContext.config.redo();
+			} else if (chartContext.config.canUndo) {
+				if (checkpointed) {
+					if (chartContext.config.previewing) chartContext.config.cancelPreview();
+					checkpointed = false;
+				}
+				lodCheckpointed = false;
 				chartContext.config.undo();
 			}
 			return;

@@ -27,6 +27,7 @@ function chart(gpuCoordinator: ReturnType<typeof coordinator> | null) {
 		scaleTypes: { x: 'linear', y: 'linear' },
 		config: {
 			entries: new Map(),
+			setChartProp: vi.fn(),
 			registerMarkLOD: (id: string, surface: MarkLODSurface) => surfaces.set(id, surface),
 			unregisterMarkLOD: (id: string) => surfaces.delete(id)
 		},
@@ -104,7 +105,6 @@ describe('the rebin watch of a binned mark', () => {
 describe('a mark’s one LOD surface', () => {
 	const rung = (name: string): LODRung => ({
 		name,
-		kind: 'analytical',
 		destroyed: false,
 		active: true,
 		props: {},
@@ -132,12 +132,12 @@ describe('a mark’s one LOD surface', () => {
 
 	it('lists the bins’ rung and the mark’s own, read when asked', () => {
 		const context = chart(coordinator());
-		let parts: MarkLODParts | null = { rungs: [null, rung('smooth')], densityHost: null };
+		let parts: MarkLODParts | null = { rungs: [null, rung('smooth')] };
 		lifecycle(context.gpuCoordinator, BINNED, {}, { lod: () => parts }, context);
 		const surface = context.surfaces.get('mark-1')!;
 		expect(surface.getRungs().map((r) => r.name)).toEqual(['bins', 'smooth']);
 		// A rung built later is seen without registering again.
-		parts = { rungs: [rung('dots'), rung('smooth')], densityHost: null };
+		parts = { rungs: [rung('dots'), rung('smooth')] };
 		expect(surface.getRungs().map((r) => r.name)).toEqual(['bins', 'dots', 'smooth']);
 		parts = null;
 		expect(surface.getRungs().map((r) => r.name)).toEqual(['bins']);
@@ -146,10 +146,11 @@ describe('a mark’s one LOD surface', () => {
 	it('shift+scroll: the bins take it on a binned mark, the mark’s own rungs without bins', () => {
 		const context = chart(coordinator());
 		const own = vi.fn();
-		const parts = { rungs: [rung('smooth')], densityHost: null, adjustResolution: own };
+		const parts = { rungs: [rung('smooth')], adjustResolution: own };
 		lifecycle(context.gpuCoordinator, BINNED, {}, { lod: () => parts }, context);
 		context.surfaces.get('mark-1')!.adjustResolution(-100);
 		expect(context.adjustBinMultiplier).toHaveBeenCalledTimes(1);
+		expect(context.config.setChartProp).not.toHaveBeenCalled();
 		expect(own).not.toHaveBeenCalled();
 
 		const plain = chart(coordinator());
@@ -163,5 +164,38 @@ describe('a mark’s one LOD surface', () => {
 		const context = chart(coordinator());
 		lifecycle(context.gpuCoordinator, { x: 'v', y: 'n' }, {}, undefined, context);
 		expect(context.surfaces.size).toBe(0);
+	});
+
+	it('allocates DensityHost lazily on ensureDensity and tears it down on release or destroy', () => {
+		const gpu = coordinator();
+		const context = chart(gpu);
+		const parts: MarkLODParts = { rungs: [rung('smooth')] };
+		const mark = lifecycle(gpu, { x: 'v', y: 'n' }, {}, { lod: () => parts }, context);
+		const surface = context.surfaces.get('mark-1')!;
+
+		expect(mark.densityHost).toBeNull();
+		expect(surface.getDensityHost()).toBeNull();
+		expect(gpu.addFrameCallback).not.toHaveBeenCalled();
+
+		const host = mark.ensureDensity('auto');
+		expect(host).not.toBeNull();
+		expect(surface.getDensityHost()).toBe(host);
+		expect(surface.getDensityCtx()).toBe(host!.ctx);
+		expect(gpu.addFrameCallback).toHaveBeenCalledTimes(1);
+
+		// Calling again reuses the existing host without registering another callback.
+		expect(mark.ensureDensity(false)).toBe(host);
+		expect(gpu.addFrameCallback).toHaveBeenCalledTimes(1);
+
+		mark.releaseDensity();
+		expect(mark.densityHost).toBeNull();
+		expect(surface.getDensityHost()).toBeNull();
+		expect(gpu.removeFrameCallback).toHaveBeenCalledTimes(1);
+
+		// Re-acquiring and destroying cleans it up automatically.
+		mark.ensureDensity(true);
+		mark.destroy();
+		expect(mark.densityHost).toBeNull();
+		expect(gpu.removeFrameCallback).toHaveBeenCalledTimes(2);
 	});
 });

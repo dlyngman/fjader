@@ -6,6 +6,7 @@
  */
 
 import type { ChartConfig, MarkEntry } from '$lib/config/ChartConfig.svelte';
+import { clampBinMultiplier } from '$lib/lod/bin-multiplier';
 import type { Transform } from '$lib/types';
 import { fieldRefToSpec } from './ExpressionParser';
 import {
@@ -59,6 +60,10 @@ export function exportSpec(config: ChartConfig): PlotSpec {
 		if (cp.marginBottom !== DEFAULT_MARGIN.bottom) margin.bottom = cp.marginBottom;
 		if (cp.marginLeft !== DEFAULT_MARGIN.left) margin.left = cp.marginLeft;
 		if (Object.keys(margin).length > 0) spec.margin = margin;
+		if (typeof cp.binStepMultiplier === 'number') {
+			const mult = clampBinMultiplier(cp.binStepMultiplier);
+			if (Math.abs(mult - 1.0) > 0.001) spec.binStepMultiplier = mult;
+		}
 	}
 
 	return spec;

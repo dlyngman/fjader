@@ -1,5 +1,9 @@
 import { describe, it, expect } from 'vitest';
 import { ChartConfig } from './ChartConfig.svelte';
+import { ChartScales } from '$lib/scales/ChartScales.svelte';
+import { ScaleRegistry } from '$lib/scales/ScaleRegistry.svelte';
+import { clampBinMultiplier } from '$lib/lod/bin-multiplier';
+import { exportSpec } from '$lib/spec/export';
 import type { MarkLODSurface } from '$lib/lod/rung-types';
 
 function createTestConfig() {
@@ -300,5 +304,100 @@ describe('binnedMarkLOD', () => {
 		const config = new ChartConfig();
 		config.registerMarkLOD('line', surface('dots'));
 		expect(config.binnedMarkLOD()).toBeNull();
+	});
+});
+
+describe('binStepMultiplier chart prop', () => {
+	it('overrides, undoes, redoes, and exports when non-default', () => {
+		const config = new ChartConfig();
+		config.registerChart({
+			marginTop: () => 30,
+			marginRight: () => 50,
+			marginBottom: () => 35,
+			marginLeft: () => 75,
+			binStepMultiplier: () => 1.0
+		});
+
+		expect(exportSpec(config).binStepMultiplier).toBeUndefined();
+
+		config.checkpoint('adjust bins');
+		config.setChartProp('binStepMultiplier', 2.5);
+		expect(config.chartProps?.binStepMultiplier).toBe(2.5);
+		expect(exportSpec(config).binStepMultiplier).toBe(2.5);
+
+		expect(config.undo()).toBe(true);
+		expect(config.chartProps?.binStepMultiplier).toBe(1.0);
+		expect(exportSpec(config).binStepMultiplier).toBeUndefined();
+
+		expect(config.redo()).toBe(true);
+		expect(config.chartProps?.binStepMultiplier).toBe(2.5);
+	});
+
+	it('clamps out-of-range values identically across ChartScales and exportSpec', () => {
+		const config = new ChartConfig();
+		config.registerChart({
+			marginTop: () => 30,
+			marginRight: () => 50,
+			marginBottom: () => 35,
+			marginLeft: () => 75,
+			binStepMultiplier: () => clampBinMultiplier(99)
+		});
+		const scales = new ChartScales({
+			gpuCoordinator: {} as never,
+			scaleRegistry: new ScaleRegistry(),
+			layout: { chartId: 'chart-mult' } as never,
+			getBinStepMultiplier: () => config.chartProps?.binStepMultiplier ?? 1.0,
+			setBinStepMultiplier: (v) => config.setChartProp('binStepMultiplier', v)
+		});
+
+		expect(scales.binStepMultiplier).toBe(20);
+		expect(exportSpec(config).binStepMultiplier).toBe(20);
+		// At upper bound, adjusting finer returns false and changes nothing.
+		expect(scales.adjustBinMultiplier(0.035)).toBe(false);
+		expect(scales.binStepMultiplier).toBe(20);
+
+		// Adjusting coarser writes back through ChartConfig (single home).
+		expect(scales.adjustBinMultiplier(-0.035)).toBe(true);
+		expect(config.chartProps?.binStepMultiplier).toBeCloseTo(20 * (1 - 0.035));
+		expect(scales.binStepMultiplier).toBe(config.chartProps?.binStepMultiplier);
+
+		// Out-of-range direct writes clamp too.
+		scales.setBinStepMultiplier(0.001);
+		expect(config.chartProps?.binStepMultiplier).toBe(0.1);
+		expect(exportSpec(config).binStepMultiplier).toBe(0.1);
+		expect(scales.adjustBinMultiplier(-0.035)).toBe(false);
+	});
+});
+
+describe('checkpointIf', () => {
+	it('pushes pre-change snapshot and clears redo only when fn returns true', () => {
+		const { config, entry } = createTestConfig();
+
+		// Make one real edit, then undo so the redo stack is non-empty.
+		config.checkpoint('first');
+		config.setMarkProp('dot-test', 'fill', 'island');
+		expect(config.undo()).toBe(true);
+		expect(entry.fill).toBe('species');
+		expect(config.canUndo).toBe(false);
+		expect(config.canRedo).toBe(true);
+
+		// A no-op returns false: must not push an empty undo entry or wipe redo.
+		const noop = config.checkpointIf(() => false, 'shift+scroll');
+		expect(noop).toBe(false);
+		expect(config.canUndo).toBe(false);
+		expect(config.canRedo).toBe(true);
+
+		// A real change returns true: captures pre-change state and clears redo.
+		const changed = config.checkpointIf(() => {
+			config.setMarkProp('dot-test', 'fill', 'sex');
+			return true;
+		}, 'shift+scroll');
+		expect(changed).toBe(true);
+		expect(entry.fill).toBe('sex');
+		expect(config.canUndo).toBe(true);
+		expect(config.canRedo).toBe(false);
+
+		expect(config.undo()).toBe(true);
+		expect(entry.fill).toBe('species');
 	});
 });

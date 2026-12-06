@@ -1,17 +1,21 @@
 // =============================================================================
 // DotsRung — adaptive uniform modifier rung for auto-dots
 //
-// Spring-animated dot radius that fades in at sparse density.
-// Spring is stepped by GPUCoordinator's 360Hz physics loop.
-// Frame callback reads spring.current and writes to GPU uniform buffer.
+// Zoom/density-driven only (never Shift+scroll). Spring-animated dot radius
+// fades in at sparse density. Implements AnimatedSource so GPUCoordinator
+// steps the spring at 360Hz only while moving, wakes when idle, drops it at
+// rest, and snaps to the exact resting target (0 or baseR) in _markAtRest.
 //
 // Only created when dots are enabled — the mark gates on lodDotsEnabled.
 // =============================================================================
 
 import { Spring } from '$lib/animation/Spring';
-import type { GPUCoordinator } from '$lib/gpu/GPUCoordinator.svelte';
+import type { AnimatedSource, GPUCoordinator } from '$lib/gpu/GPUCoordinator.svelte';
 import type { DensityHost } from './DensityHost.svelte';
 import type { LODRung } from './rung-types';
+
+/** Sub-pixel rest threshold for dot radius (px). */
+const DOT_PRECISION = 0.005;
 
 // JS implementation of GLSL smoothstep (Hermite interpolation)
 function smoothstep(edge0: number, edge1: number, x: number): number {
@@ -19,9 +23,8 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
 	return t * t * (3 - 2 * t);
 }
 
-export class DotsRung implements LODRung {
+export class DotsRung implements LODRung, AnimatedSource {
 	readonly name = 'dots';
-	readonly kind = 'adaptive' as const;
 	destroyed: boolean = false;
 
 	// --- Dependencies ---
@@ -29,22 +32,29 @@ export class DotsRung implements LODRung {
 	#gpuCoordinator: GPUCoordinator;
 	#getThreshold: () => number;
 	#getBaseR: () => number;
-	#setParam: (key: string, value: number) => void;
 
-	// --- Spring + callbacks ---
+	// --- Spring + GPU write target ---
 	#spring: Spring;
-	#physicsCallback: (() => void) | null;
-	#frameCallback: ((isAnimating: boolean) => void) | null;
 	#writeDotRadius: ((r: number) => void) | null = null;
 	#invalidateLayer: (() => void) | null = null;
 
 	// --- Reactive ---
-	active = $derived.by(() => this.#densityHost.ctx.avgSpacing > 8);
+	get active(): boolean {
+		return this.#densityHost.ctx.measured && this.#densityHost.ctx.avgSpacing > 8;
+	}
 
-	#springTarget = $derived.by(() => {
-		const { avgSpacing } = this.#densityHost.ctx;
+	/** Target dot radius for the current density (0 when unmeasured or dense). */
+	get targetRadius(): number {
+		return this.#computeTarget();
+	}
+
+	#springTarget = $derived.by(() => this.#computeTarget());
+
+	#computeTarget(): number {
+		const { measured, avgSpacing } = this.#densityHost.ctx;
+		if (!measured) return 0;
 		return this.#getBaseR() * smoothstep(8, this.#getThreshold(), avgSpacing);
-	});
+	}
 
 	// --- Diagnostics (non-reactive, polled) ---
 	dotRadius: number = 0;
@@ -57,28 +67,69 @@ export class DotsRung implements LODRung {
 		densityHost: DensityHost,
 		gpuCoordinator: GPUCoordinator,
 		getThreshold: () => number,
-		getBaseR: () => number,
-		setParam: (key: string, value: number) => void
+		getBaseR: () => number
 	) {
 		this.#densityHost = densityHost;
 		this.#gpuCoordinator = gpuCoordinator;
 		this.#getThreshold = getThreshold;
 		this.#getBaseR = getBaseR;
-		this.#setParam = setParam;
 
-		// Spring stepped by GPUCoordinator's 360Hz physics loop
-		this.#spring = new Spring(0, 400);
-		this.#physicsCallback = () => this.#spring.step();
-		gpuCoordinator.addPhysicsCallback(this.#physicsCallback);
+		this.#spring = new Spring(0, 400, DOT_PRECISION);
 
-		// Frame callback for GPU writes (once per RAF)
-		this.#frameCallback = (_isAnimating: boolean) => this.#onFrame();
-		gpuCoordinator.addFrameCallback(this.#frameCallback);
-
-		// Bridge derived target → spring
+		// Bridge derived target → AnimatedSource on GPUCoordinator's loop.
 		$effect(() => {
-			this.#spring.setTarget(this.#springTarget);
+			void this.#springTarget;
+			this.sync();
 		});
+	}
+
+	/**
+	 * Push the current derived target into the spring and join the animation
+	 * loop if moving. Public so unit tests can drive it without a component.
+	 */
+	sync(): void {
+		if (this.destroyed) return;
+		const target = this.#computeTarget();
+		if (target === this.#spring.target && this.#spring.isAtRest()) return;
+		this.#spring.setTarget(target);
+		if (this.#spring.isAtRest()) {
+			this.#snapToTarget();
+		} else {
+			this.#gpuCoordinator.addAnimatedSource(this);
+		}
+	}
+
+	// =========================================================================
+	// AnimatedSource (GPUCoordinator's fixed-timestep loop)
+	// =========================================================================
+
+	step(): void {
+		this.#spring.step();
+	}
+
+	updateRenderState(dt: number): void {
+		if (this.destroyed) return;
+		const r = Math.max(0, this.#spring.getRenderable(dt));
+		this.dotRadius = r;
+		this.#writeDotRadius?.(r);
+		this.#invalidateLayer?.();
+	}
+
+	isAtRest(): boolean {
+		return this.destroyed || this.#spring.isAtRest();
+	}
+
+	_markAtRest(): void {
+		if (this.destroyed) return;
+		this.#snapToTarget();
+	}
+
+	#snapToTarget(): void {
+		const target = Math.max(0, this.#spring.target);
+		this.#spring.set(target);
+		this.dotRadius = target;
+		this.#writeDotRadius?.(target);
+		this.#invalidateLayer?.();
 	}
 
 	// =========================================================================
@@ -96,54 +147,12 @@ export class DotsRung implements LODRung {
 	}
 
 	// =========================================================================
-	// Frame callback — GPU write only
-	// =========================================================================
-
-	#onFrame(): void {
-		if (this.destroyed || !this.#spring || this.#spring.isAtRest()) return;
-
-		const r = this.#spring.current;
-		this.#writeDotRadius?.(r);
-		this.#invalidateLayer?.();
-		this.dotRadius = r;
-	}
-
-	// =========================================================================
-	// Shift+scroll — adjust threshold
-	// =========================================================================
-
-	/** The spacing the dots fade in at, for the readout. */
-	readout(): string {
-		return `dots ${this.#getThreshold()} px`;
-	}
-
-	adjustResolution(wheel: number): boolean {
-		if (wheel === 0) return false;
-		const step = wheel < 0 ? -1 : 1;
-		const current = this.#getThreshold();
-		const next = Math.max(10, Math.min(100, current + step));
-		if (next === current) return false;
-		this.#setParam('threshold', next);
-		return true;
-	}
-
-	// =========================================================================
 	// Lifecycle
 	// =========================================================================
 
 	destroy(): void {
 		this.destroyed = true;
-
-		if (this.#physicsCallback) {
-			this.#gpuCoordinator.removePhysicsCallback(this.#physicsCallback);
-			this.#physicsCallback = null;
-		}
-
-		if (this.#frameCallback) {
-			this.#gpuCoordinator.removeFrameCallback(this.#frameCallback);
-			this.#frameCallback = null;
-		}
-
+		this.#gpuCoordinator.removeAnimatedSource(this);
 		this.#writeDotRadius = null;
 		this.#invalidateLayer = null;
 	}

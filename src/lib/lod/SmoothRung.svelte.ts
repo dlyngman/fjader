@@ -48,7 +48,6 @@ type Phase = 'off' | 'entering' | 'on' | 'leaving';
 
 export class SmoothRung implements LODRung {
 	readonly name = 'smooth';
-	readonly kind = 'analytical' as const;
 	destroyed: boolean = false;
 
 	// --- Dependencies ---
@@ -56,7 +55,6 @@ export class SmoothRung implements LODRung {
 	#getMode: () => SmoothMode;
 	#fields: FieldGetters;
 	#setParam: (key: string, value: number | string) => void;
-	#morphs: () => boolean;
 	#scrollAccum: number = 0;
 	/** Whether `sync` has run: its first run is the mark's own state, no switch. */
 	#synced = false;
@@ -97,30 +95,20 @@ export class SmoothRung implements LODRung {
 		return { window: this.#getWindow(), mode: this.#getMode() };
 	}
 
-	/**
-	 * `morphs`: whether the overlay is one that reports when it is at rest
-	 * (`overlayAtRest`), the built-in one. A caller's own overlay (LineMark's
-	 * `rung_smooth`) cannot, and with it the overlay is mounted while asked
-	 * for and gone at once, as it always was: waiting for a report that never
-	 * comes would leave it mounted for good.
-	 */
 	constructor(
 		getWindow: () => number,
 		getMode: () => SmoothMode,
 		fields: FieldGetters,
-		setParam: (key: string, value: number | string) => void,
-		morphs: () => boolean = () => true
+		setParam: (key: string, value: number | string) => void
 	) {
 		this.#getWindow = getWindow;
 		this.#getMode = getMode;
 		this.#fields = fields;
 		this.#setParam = setParam;
-		this.#morphs = morphs;
 
 		// The window is a prop of the mark as much as a gesture's: followed.
 		$effect(() => {
 			void this.#getWindow();
-			void this.#morphs();
 			untrack(() => this.sync());
 		});
 	}
@@ -134,9 +122,9 @@ export class SmoothRung implements LODRung {
 		const asked = this.#getWindow();
 		const first = !this.#synced;
 		this.#synced = true;
-		if (!this.#morphs() || first) {
-			// A caller's own overlay; or a mark that is smoothed from the start,
-			// whose overlay comes up with its chart, not out of its line.
+		if (first) {
+			// A mark that is smoothed from the start: its overlay comes up with its
+			// chart, not out of its line.
 			this.#phase = asked > 0 ? 'on' : 'off';
 			this.shown = asked;
 		} else if (asked > 0) {

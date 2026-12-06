@@ -23,11 +23,10 @@
 	import { buildReactiveConfig } from './utils/reactive-config';
 	import { getGPUContext } from '$lib/gpu';
 	import { M4Decimator, m4Parity } from '$lib/gpu/decimation/M4Decimator.svelte';
-	import { DensityHost } from '$lib/lod/DensityHost.svelte';
 	import { DotsRung } from '$lib/lod/DotsRung.svelte';
 	import { SmoothRung } from '$lib/lod/SmoothRung.svelte';
 	import type { MarkLODParts, MarkLODSurface } from '$lib/lod/rung-types';
-	import type { SmoothMode, RollingAvgNode } from '$lib/sql/rolling-avg';
+	import type { SmoothMode } from '$lib/sql/rolling-avg';
 	import type {
 		ChannelRef,
 		FieldRef,
@@ -41,20 +40,9 @@
 	import type { ScaleRegistry } from '$lib/scales/ScaleRegistry.svelte';
 	import type { QueryEngine } from '$lib/query-engine/QueryEngine';
 	import type { FilterGroupRegistry } from '$lib/query-engine/FilterGroupRegistry.svelte';
-	import type { Snippet } from 'svelte';
 
 	// Self-import for overlay rendering (Svelte 5 replacement for <svelte:self>)
 	import LineMark from './LineMark.svelte';
-
-	interface SmoothRungContext {
-		table: string;
-		x: FieldRef;
-		y: FieldRef;
-		smoothY: RollingAvgNode;
-		stroke: FieldRef | null;
-		z: FieldRef | null;
-		windowSize: number;
-	}
 
 	interface Props extends BaseMarkProps, ContinuousScaleTypeProps, ConnectedTopologyProps {
 		x: FieldRef;
@@ -66,8 +54,6 @@
 		fitDomain?: FitDomainProp;
 		lod?: boolean | LODConfig;
 		onMarkLOD?: (surface: MarkLODSurface | null) => void;
-		/** Custom rendering for the smoothing overlay rung. */
-		rung_smooth?: Snippet<[SmoothRungContext]>;
 		/** @internal Prevents recursive overlay spawning. */
 		_isOverlay?: boolean;
 		/**
@@ -106,7 +92,6 @@
 		opacity = 1,
 		lod = true,
 		onMarkLOD = undefined,
-		rung_smooth = undefined,
 		_isOverlay = false,
 		_onRest = undefined
 	}: Props = $props();
@@ -311,13 +296,11 @@
 	// MarkColor and MarkSeries connect to setup internally via their lifecycle effects
 
 	// --- LOD CONFIG RESOLUTION ---
-	/** The rung the last Shift+scroll went to, for its readout. Plain: read on the gesture. */
-	let adjusted: DotsRung | SmoothRung | null = null;
 
 	/**
 	 * The line's own rungs for its lifecycle's LOD surface (MarkLODParts), or null
-	 * with `lod={false}`. Shift+scroll on an unbinned line: smoothing when it is
-	 * on or being turned up, else the dots.
+	 * with `lod={false}`. Shift+scroll on an unbinned line controls smoothing
+	 * only; auto-dots is strictly zoom/density-driven.
 	 */
 	function ownLOD(): MarkLODParts | null {
 		if (!lodEnabled) return null;
@@ -325,19 +308,11 @@
 		const smooth = smoothRung;
 		return {
 			rungs: [dots, smooth],
-			densityHost,
 			adjustResolution(wheel: number) {
-				if (smooth?.active || wheel > 0) {
-					adjusted = smooth;
-					return smooth?.adjustResolution(wheel) ?? false;
-				}
-				adjusted = dots;
-				return dots?.adjustResolution(wheel) ?? false;
+				return smooth?.adjustResolution(wheel) ?? false;
 			},
-			// The rung the last gesture went to: smoothing turned down to 0 is
-			// still what it changed.
 			readout() {
-				return adjusted?.readout() ?? null;
+				return smooth?.readout() ?? null;
 			}
 		};
 	}
@@ -415,27 +390,19 @@
 		chartContext.config.setMarkProp(markId, 'lod', { ...cfg, [rungName]: rungCfg });
 	}
 
-	// --- DENSITY HOST ---
-	let densityHost: DensityHost | null = $state(null);
+	// --- DENSITY HOST (lazy on MarkLifecycleV2, only while a consumer needs it) ---
+	const needsDensity = $derived(lodEnabled && (lodDotsEnabled || m4Eligible || !!lodOnChange));
+	const densityHost = $derived(setup?.densityHost ?? null);
 
 	$effect(() => {
-		if (!lodEnabled || !setup || !queryEngine || !gpuCoordinator) return;
+		const s = setup;
+		const needed = needsDensity;
 		const decimate = lodDecimate;
-		const host = new DensityHost(gpuCoordinator, chartContext, queryEngine, {
-			callerId: markId,
-			countQueryBuilder: (xLo: number, xHi: number, yLo: number, yHi: number) =>
-				setup.buildViewportCountQuery(xLo, xHi, yLo, yHi),
-			// A grid holds every point it draws: counted from the result, no query.
-			countInView: (xLo: number, xHi: number, yLo: number, yHi: number) =>
-				setup.countInView(xLo, xHi, yLo, yHi),
-			version: () => setup.dataVersion,
-			decimate
+		untrack(() => {
+			if (!s) return;
+			if (needed) s.ensureDensity(decimate);
+			else s.releaseDensity();
 		});
-		densityHost = host;
-		return () => {
-			host.destroy();
-			densityHost = null;
-		};
 	});
 
 	// --- DOTS RUNG (only when dots enabled) ---
@@ -456,8 +423,7 @@
 				const cfg = typeof entry.lod === 'object' ? entry.lod : {};
 				const dr = entry.dotRadius ?? 0;
 				return (typeof cfg.dots === 'object' ? cfg.dots?.r : undefined) ?? (dr > 0 ? dr : 2.5);
-			},
-			(key, val) => setRungParam('dots', key, val)
+			}
 		);
 		dotsRung = rung;
 		return () => {
@@ -491,9 +457,7 @@
 				partition: () => markSeries.selectField,
 				partitionChannel: () => seriesChannelKey
 			},
-			(key, val) => setRungParam('smooth', key, val),
-			// The built-in overlay says when it is at rest; a caller's own cannot.
-			() => !rung_smooth
+			(key, val) => setRungParam('smooth', key, val)
 		);
 		smoothRung = rung;
 		return () => {
@@ -516,7 +480,7 @@
 		const onChange = lodOnChange;
 		if (!onChange || !densityHost) return;
 		const decimating = densityHost.ctx.shouldDecimate;
-		const dotsVisible = (dotsRung?.dotRadius ?? 0) > 0;
+		const dotsVisible = dotsRung?.active ?? false;
 		if (decimating !== prevDecimating || dotsVisible !== prevDotsVisible) {
 			prevDecimating = decimating;
 			prevDotsVisible = dotsVisible;
@@ -525,7 +489,7 @@
 			const smoothWindow = typeof cfg.smooth === 'object' ? (cfg.smooth?.window ?? 0) : 0;
 			onChange({
 				decimating,
-				dotRadius: dotsRung?.dotRadius ?? 0,
+				dotRadius: dotsRung?.targetRadius ?? 0,
 				visibleCount,
 				density,
 				smoothingWindow: smoothWindow
@@ -716,7 +680,6 @@
 	onDestroy(() => {
 		dotsRung?.destroy();
 		smoothRung?.destroy();
-		densityHost?.destroy();
 		m4Decimator?.destroy();
 		setup?.destroy();
 		// The chart takes back what the mark contributed (extents, requirements).
@@ -727,35 +690,23 @@
 
 {#if (setup?.gpuReady || !table) && markColor.ready && markSeries.ready && xData && yData}
 	{#if smoothRung?.mounted && smoothRung.node}
-		{#if rung_smooth}
-			{@render rung_smooth({
-				table: entry.table,
-				x: entry.x,
-				y: entry.y,
-				smoothY: smoothRung.node,
-				stroke: entry.stroke ?? null,
-				z: entry.z ?? null,
-				windowSize: smoothRung.props.window as number
-			})}
-		{:else}
-			<!-- The line's own width: at window 0 the overlay IS the line, so
-			     mounting it there and taking it down there change nothing drawn.
-			     It stands out by its strength, over a line stepped back to 30 %. -->
-			<LineMark
-				table={entry.table}
-				selection={entry.selection}
-				x={entry.x}
-				y={smoothRung.node}
-				stroke={entry.stroke}
-				z={entry.z}
-				scheme={entry.scheme}
-				curve={effectiveCurve}
-				strokeWidth={entry.strokeWidth ?? 2}
-				tooltip={false}
-				lod={false}
-				_isOverlay={true}
-				_onRest={() => smoothRung?.overlayAtRest()}
-			/>
-		{/if}
+		<!-- The line's own width: at window 0 the overlay IS the line, so
+		     mounting it there and taking it down there change nothing drawn.
+		     It stands out by its strength, over a line stepped back to 30 %. -->
+		<LineMark
+			table={entry.table}
+			selection={entry.selection}
+			x={entry.x}
+			y={smoothRung.node}
+			stroke={entry.stroke}
+			z={entry.z}
+			scheme={entry.scheme}
+			curve={effectiveCurve}
+			strokeWidth={entry.strokeWidth ?? 2}
+			tooltip={false}
+			lod={false}
+			_isOverlay={true}
+			_onRest={() => smoothRung?.overlayAtRest()}
+		/>
 	{/if}
 {/if}

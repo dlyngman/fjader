@@ -28,7 +28,6 @@ function harness() {
 		const state = { domain: null as [number, number] | null, rebins: [] as number[][], asked: 0 };
 		const rung = new AdaptiveBinRung(coordinator as never, chart as never, {
 			binAxes: ['x'],
-			setParam: () => {},
 			getData: () => ({ getColumn: () => null, length: 3 }),
 			levelOf: (_axis, lo, hi) => rebinLevel(hi - lo, 1000),
 			binsDiffer: () => {
@@ -134,7 +133,6 @@ describe('AdaptiveBinRung', () => {
 			{ xScaleState: { domain: { target: [0, 1000] } }, binStepMultiplier: 1 } as never,
 			{
 				binAxes: ['x'],
-				setParam: () => {},
 				getData: () => ({ getColumn: () => null, length: 1 }),
 				levelOf: () => 0,
 				binsDiffer: () => true,
@@ -165,7 +163,6 @@ describe('Shift+scroll at a held bound', () => {
 			chart as never,
 			{
 				binAxes: ['x'],
-				setParam: () => {},
 				getData: () => null,
 				levelOf: () => 0,
 				binsDiffer: () => true,
@@ -212,7 +209,6 @@ describe('the bins readout', () => {
 			{ xScaleState: { domain: { target: [100, 900] } }, binStepMultiplier: 1 } as never,
 			{
 				binAxes: ['x'],
-				setParam: () => {},
 				getData: () => null,
 				levelOf: () => 0,
 				binsDiffer: () => true,
@@ -254,7 +250,6 @@ describe('the bins readout at the multiplier’s bounds', () => {
 			{ xScaleState: { domain: { target: [0, 1000] } }, binStepMultiplier: multiplier } as never,
 			{
 				binAxes: ['x'],
-				setParam: () => {},
 				getData: () => null,
 				levelOf: () => 0,
 				binsDiffer: () => true,

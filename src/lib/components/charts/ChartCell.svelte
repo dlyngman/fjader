@@ -498,7 +498,8 @@
 		get binStepMultiplier() {
 			return scales?.binStepMultiplier;
 		},
-		adjustBinMultiplier: (delta: number) => scales?.adjustBinMultiplier(delta),
+		adjustBinMultiplier: (delta: number) => scales?.adjustBinMultiplier(delta) ?? false,
+		setBinStepMultiplier: (value: number) => scales?.setBinStepMultiplier(value),
 
 		// Tooltip — cell-local
 		get tooltipManager() {
@@ -722,12 +723,15 @@
 
 	/** When the Shift+scroll gesture's last event came, its tail included (wheelPartOf); 0: none. */
 	let detailWheelAt = 0;
+	/** Whether the current Shift+scroll gesture has already pushed its undo checkpoint. */
+	let detailCheckpointed = false;
 
 	function handleWheel(event: WheelEvent) {
 		if (!wheelControl.shouldCaptureWheel(event)) return;
 		event.preventDefault();
 
 		const now = performance.now();
+		const prevDetailAt = detailWheelAt;
 		const part = wheelPartOf(event.shiftKey, now, detailWheelAt, SETTLE_MS);
 		if (part !== 'view') detailWheelAt = now;
 		// What a trackpad still sends after Shift was let go: not a zoom.
@@ -737,14 +741,28 @@
 			// A mouse wheel under Shift scrolls sideways (shiftWheelDelta).
 			const delta = shiftWheelDelta(event);
 			if (delta === 0) return;
+			// Reset lazy checkpoint flag when a new Shift+scroll gesture starts.
+			if (prevDetailAt === 0 || now - prevDetailAt > SETTLE_MS) {
+				detailCheckpointed = false;
+			}
 			// Per-mark routing via rung-based API: the gesture's mark, held through it.
 			const lodSurface = lodForGesture(now);
+			const apply = () =>
+				lodSurface
+					? lodSurface.adjustResolution(delta)
+					: scales.adjustBinMultiplier(delta < 0 ? 0.035 : -0.035);
 			// Re-binning changes the data as a zoom does: a gesture too, when it
 			// changed anything (not at a bound), as a zoom counts when it zoomed.
-			const changed = lodSurface
-				? lodSurface.adjustResolution(delta)
-				: // Fallback: chart-level bin multiplier
-					scales.adjustBinMultiplier(delta < 0 ? 0.035 : -0.035);
+			// Push an undo checkpoint only on the first event that actually changes
+			// state, so no-op scrolls at a bound or under a step threshold neither
+			// record an empty entry nor clear the redo stack.
+			let changed: boolean;
+			if (!detailCheckpointed) {
+				changed = chartConfig.checkpointIf(apply, 'shift+scroll');
+				if (changed) detailCheckpointed = true;
+			} else {
+				changed = apply();
+			}
 			if (changed) wheelGesture();
 			// Said whether or not it changed: at a bound, the readout is why not.
 			// In the x spot for either axis, where a longer readout has room.
@@ -821,6 +839,22 @@
 			event.preventDefault();
 			paletteOpen = !paletteOpen;
 			return;
+		}
+		if (
+			(event.metaKey || event.ctrlKey) &&
+			event.key.toLowerCase() === 'z' &&
+			!isEditable(event.target)
+		) {
+			if (event.shiftKey && chartConfig.canRedo) {
+				event.preventDefault();
+				chartConfig.redo();
+				return;
+			}
+			if (!event.shiftKey && chartConfig.canUndo) {
+				event.preventDefault();
+				chartConfig.undo();
+				return;
+			}
 		}
 		if (!tooltipManager?.visible || tooltipManager.currentPoints.length <= 1) return;
 		if (event.code === 'BracketRight') {

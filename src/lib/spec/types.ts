@@ -106,6 +106,8 @@ export interface PlotSpec {
 	legend?: LegendSpec | boolean;
 	/** How the marks enter when data first draws; see ChartContainer. Default 'auto'. */
 	entrance?: EntranceMode;
+	/** Chart-wide bin step multiplier for binned marks (default 1.0). */
+	binStepMultiplier?: number;
 }
 
 // =============================================================================
@@ -339,7 +341,6 @@ export interface LineMarkSpec extends BaseMarkSpec, ContinuousScaleTypeSpec {
 				dots?: { r?: number; threshold?: number } | false;
 				smooth?: { window?: number; mode?: 'centered' | 'trailing' | 'leading' } | false;
 				decimate?: boolean | 'auto';
-				multiplier?: number;
 		  };
 }
 

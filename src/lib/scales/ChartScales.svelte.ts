@@ -1,6 +1,6 @@
 // src/lib/scales/ChartScales.svelte.ts
 import { PARALLEL_MAX_AXES } from '$lib/components/rendering/uniform-sizes';
-import { BIN_MULTIPLIER_MAX, BIN_MULTIPLIER_MIN } from '$lib/lod/bin-multiplier';
+import { clampBinMultiplier } from '$lib/lod/bin-multiplier';
 import { untrack } from 'svelte';
 import type { EntranceGate } from '$lib/animation/EntranceGate';
 import { resolveScaleConfiguration, SCALE_PRIORITIES } from './ScalePriorities';
@@ -86,6 +86,10 @@ interface ChartScalesConfig {
 	useYSelection?: boolean;
 	/** The chart's entrance gate: its scales snap, and show no ticks, until it opens. */
 	entranceGate?: EntranceGate | null;
+	/** Reactive getter for the chart's bin step multiplier (owned by ChartConfig). */
+	getBinStepMultiplier?: () => number;
+	/** Persist a clamped bin step multiplier back to ChartConfig. */
+	setBinStepMultiplier?: (value: number) => void;
 }
 
 export class ChartScales {
@@ -140,7 +144,13 @@ export class ChartScales {
 		lastScreenPos: 0
 	};
 
-	binStepMultiplier = $state(1.0);
+	// Fallback only when constructed standalone without ChartConfig getters (unit tests).
+	#fallbackBinMultiplier = $state(1.0);
+
+	get binStepMultiplier(): number {
+		const raw = this.config.getBinStepMultiplier?.() ?? this.#fallbackBinMultiplier;
+		return clampBinMultiplier(raw);
+	}
 
 	config: ChartScalesConfig;
 	gpuCoordinator: GPUCoordinator;
@@ -1120,17 +1130,26 @@ export class ChartScales {
 	});
 
 	setBinStepMultiplier(value: number): void {
-		const clamped = Math.max(BIN_MULTIPLIER_MIN, Math.min(BIN_MULTIPLIER_MAX, value));
-		if (Math.abs(clamped - this.binStepMultiplier) > 0.001) {
-			this.binStepMultiplier = clamped;
+		const clamped = clampBinMultiplier(value);
+		if (Math.abs(clamped - this.binStepMultiplier) <= 0.001) return;
+		if (this.config.setBinStepMultiplier) {
+			this.config.setBinStepMultiplier(clamped);
+		} else {
+			this.#fallbackBinMultiplier = clamped;
 		}
 	}
 
 	/** Scale the bin step multiplier by `1 + delta`; whether it changed (not at its bound). */
 	adjustBinMultiplier(delta: number): boolean {
 		const current = this.binStepMultiplier;
-		this.setBinStepMultiplier(current + current * delta);
-		return this.binStepMultiplier !== current;
+		const next = clampBinMultiplier(current + current * delta);
+		if (Math.abs(next - current) <= 0.001) return false;
+		if (this.config.setBinStepMultiplier) {
+			this.config.setBinStepMultiplier(next);
+		} else {
+			this.#fallbackBinMultiplier = next;
+		}
+		return true;
 	}
 
 	getContextData() {

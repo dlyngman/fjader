@@ -64,6 +64,7 @@
 		xDomain={spec.xDomain}
 		yDomain={spec.yDomain}
 		entrance={spec.entrance}
+		binStepMultiplier={spec.binStepMultiplier}
 	>
 		<!-- The chart's components as its children: each draws where it belongs,
 		     in every cell of a facet grid. The interactors register once for the
