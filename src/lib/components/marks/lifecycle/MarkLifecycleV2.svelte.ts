@@ -1063,11 +1063,7 @@ export class MarkLifecycleV2 {
 				levelOf: (axis, lo, hi) => this.#bins.viewLevel(axis, lo, hi),
 				binsDiffer: (axis, lo, hi) => this.#bins.binsDifferAt(axis, lo, hi),
 				setParam: (_key, value) => {
-					const e = chartContext.config.entries.get(markId);
-					if (!e) return;
-					const current = e.lod;
-					const cfg = typeof current === 'object' && current ? current : {};
-					chartContext.config.setMarkProp(markId, 'lod', { ...cfg, multiplier: value });
+					chartContext.config.setChartProp('binStepMultiplier', value);
 				},
 				getData: () => this.data,
 				// The bins as planned now, at the multiplier just set: not the last

@@ -173,6 +173,8 @@
 		 * shows them at once. Reduced motion turns 'auto' into 'fade'.
 		 */
 		entrance?: EntranceMode;
+		/** Chart-wide bin step multiplier for binned marks (default 1.0). */
+		binStepMultiplier?: number;
 	}
 
 	let {
@@ -192,6 +194,7 @@
 		interactors: removedInteractors,
 		overlay: removedOverlay,
 		entrance = 'auto',
+		binStepMultiplier = 1.0,
 		wheelInteraction = {
 			dwellTimeMs: 250,
 			momentumThreshold: 150,
@@ -593,7 +596,14 @@
 		marginTop: () => cellMargin.top,
 		marginRight: () => cellMargin.right,
 		marginBottom: () => cellMargin.bottom,
-		marginLeft: () => cellMargin.left
+		marginLeft: () => cellMargin.left,
+		binStepMultiplier: () => binStepMultiplier
+	});
+
+	// Push chart-level binStepMultiplier (prop, palette edit, undo) into ChartScales.
+	$effect(() => {
+		const m = chartConfig.chartProps?.binStepMultiplier;
+		if (scales && typeof m === 'number') scales.setBinStepMultiplier(m);
 	});
 
 	// --- Marks-only context for hidden container (faceted mode) ---
@@ -754,6 +764,14 @@
 
 		get binStepMultiplier() {
 			return scales?.binStepMultiplier;
+		},
+		adjustBinMultiplier: (delta: number) => {
+			const moved = scales?.adjustBinMultiplier(delta) ?? false;
+			if (moved && scales) chartConfig.setChartProp('binStepMultiplier', scales.binStepMultiplier);
+			return moved;
+		},
+		setBinStepMultiplier: (value: number) => {
+			chartConfig.setChartProp('binStepMultiplier', value);
 		},
 
 		get tooltipManager() {

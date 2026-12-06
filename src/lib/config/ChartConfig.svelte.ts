@@ -88,6 +88,7 @@ export interface ChartProps {
 	marginRight: number;
 	marginBottom: number;
 	marginLeft: number;
+	binStepMultiplier?: number;
 	[key: string]: unknown;
 }
 

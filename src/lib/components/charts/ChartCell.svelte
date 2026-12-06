@@ -498,7 +498,14 @@
 		get binStepMultiplier() {
 			return scales?.binStepMultiplier;
 		},
-		adjustBinMultiplier: (delta: number) => scales?.adjustBinMultiplier(delta),
+		adjustBinMultiplier: (delta: number) => {
+			const moved = scales?.adjustBinMultiplier(delta) ?? false;
+			if (moved && scales) chartConfig.setChartProp('binStepMultiplier', scales.binStepMultiplier);
+			return moved;
+		},
+		setBinStepMultiplier: (value: number) => {
+			chartConfig.setChartProp('binStepMultiplier', value);
+		},
 
 		// Tooltip — cell-local
 		get tooltipManager() {
@@ -728,6 +735,7 @@
 		event.preventDefault();
 
 		const now = performance.now();
+		const prevDetailAt = detailWheelAt;
 		const part = wheelPartOf(event.shiftKey, now, detailWheelAt, SETTLE_MS);
 		if (part !== 'view') detailWheelAt = now;
 		// What a trackpad still sends after Shift was let go: not a zoom.
@@ -737,14 +745,22 @@
 			// A mouse wheel under Shift scrolls sideways (shiftWheelDelta).
 			const delta = shiftWheelDelta(event);
 			if (delta === 0) return;
+			// One undo checkpoint per Shift+scroll gesture, before its first change.
+			if (prevDetailAt === 0 || now - prevDetailAt > SETTLE_MS) {
+				chartConfig.checkpoint('shift+scroll');
+			}
 			// Per-mark routing via rung-based API: the gesture's mark, held through it.
 			const lodSurface = lodForGesture(now);
 			// Re-binning changes the data as a zoom does: a gesture too, when it
 			// changed anything (not at a bound), as a zoom counts when it zoomed.
 			const changed = lodSurface
 				? lodSurface.adjustResolution(delta)
-				: // Fallback: chart-level bin multiplier
-					scales.adjustBinMultiplier(delta < 0 ? 0.035 : -0.035);
+				: // Fallback: chart-level bin multiplier (persist to ChartConfig for undo/export)
+					(() => {
+						const moved = scales.adjustBinMultiplier(delta < 0 ? 0.035 : -0.035);
+						if (moved) chartConfig.setChartProp('binStepMultiplier', scales.binStepMultiplier);
+						return moved;
+					})();
 			if (changed) wheelGesture();
 			// Said whether or not it changed: at a bound, the readout is why not.
 			// In the x spot for either axis, where a longer readout has room.
@@ -821,6 +837,22 @@
 			event.preventDefault();
 			paletteOpen = !paletteOpen;
 			return;
+		}
+		if (
+			(event.metaKey || event.ctrlKey) &&
+			event.key.toLowerCase() === 'z' &&
+			!isEditable(event.target)
+		) {
+			if (event.shiftKey && chartConfig.canRedo) {
+				event.preventDefault();
+				chartConfig.redo();
+				return;
+			}
+			if (!event.shiftKey && chartConfig.canUndo) {
+				event.preventDefault();
+				chartConfig.undo();
+				return;
+			}
 		}
 		if (!tooltipManager?.visible || tooltipManager.currentPoints.length <= 1) return;
 		if (event.code === 'BracketRight') {

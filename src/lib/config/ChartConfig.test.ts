@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { ChartConfig } from './ChartConfig.svelte';
+import { exportSpec } from '$lib/spec/export';
 import type { MarkLODSurface } from '$lib/lod/rung-types';
 
 function createTestConfig() {
@@ -300,5 +301,32 @@ describe('binnedMarkLOD', () => {
 		const config = new ChartConfig();
 		config.registerMarkLOD('line', surface('dots'));
 		expect(config.binnedMarkLOD()).toBeNull();
+	});
+});
+
+describe('binStepMultiplier chart prop', () => {
+	it('overrides, undoes, redoes, and exports when non-default', () => {
+		const config = new ChartConfig();
+		config.registerChart({
+			marginTop: () => 30,
+			marginRight: () => 50,
+			marginBottom: () => 35,
+			marginLeft: () => 75,
+			binStepMultiplier: () => 1.0
+		});
+
+		expect(exportSpec(config).binStepMultiplier).toBeUndefined();
+
+		config.checkpoint('adjust bins');
+		config.setChartProp('binStepMultiplier', 2.5);
+		expect(config.chartProps?.binStepMultiplier).toBe(2.5);
+		expect(exportSpec(config).binStepMultiplier).toBe(2.5);
+
+		expect(config.undo()).toBe(true);
+		expect(config.chartProps?.binStepMultiplier).toBe(1.0);
+		expect(exportSpec(config).binStepMultiplier).toBeUndefined();
+
+		expect(config.redo()).toBe(true);
+		expect(config.chartProps?.binStepMultiplier).toBe(2.5);
 	});
 });

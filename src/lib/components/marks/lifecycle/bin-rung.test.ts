@@ -27,6 +27,7 @@ function chart(gpuCoordinator: ReturnType<typeof coordinator> | null) {
 		scaleTypes: { x: 'linear', y: 'linear' },
 		config: {
 			entries: new Map(),
+			setChartProp: vi.fn(),
 			registerMarkLOD: (id: string, surface: MarkLODSurface) => surfaces.set(id, surface),
 			unregisterMarkLOD: (id: string) => surfaces.delete(id)
 		},
@@ -149,6 +150,7 @@ describe('a mark’s one LOD surface', () => {
 		lifecycle(context.gpuCoordinator, BINNED, {}, { lod: () => parts }, context);
 		context.surfaces.get('mark-1')!.adjustResolution(-100);
 		expect(context.adjustBinMultiplier).toHaveBeenCalledTimes(1);
+		expect(context.config.setChartProp).toHaveBeenCalledWith('binStepMultiplier', 1);
 		expect(own).not.toHaveBeenCalled();
 
 		const plain = chart(coordinator());

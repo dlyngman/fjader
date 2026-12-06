@@ -59,6 +59,9 @@ export function exportSpec(config: ChartConfig): PlotSpec {
 		if (cp.marginBottom !== DEFAULT_MARGIN.bottom) margin.bottom = cp.marginBottom;
 		if (cp.marginLeft !== DEFAULT_MARGIN.left) margin.left = cp.marginLeft;
 		if (Object.keys(margin).length > 0) spec.margin = margin;
+		if (typeof cp.binStepMultiplier === 'number' && Math.abs(cp.binStepMultiplier - 1.0) > 0.001) {
+			spec.binStepMultiplier = cp.binStepMultiplier;
+		}
 	}
 
 	return spec;

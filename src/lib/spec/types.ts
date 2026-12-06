@@ -106,6 +106,8 @@ export interface PlotSpec {
 	legend?: LegendSpec | boolean;
 	/** How the marks enter when data first draws; see ChartContainer. Default 'auto'. */
 	entrance?: EntranceMode;
+	/** Chart-wide bin step multiplier for binned marks (default 1.0). */
+	binStepMultiplier?: number;
 }
 
 // =============================================================================
