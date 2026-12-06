@@ -1,6 +1,7 @@
 import { inferScaleType } from '$lib/scales/scale-inference';
 import { tableSchemaService } from '$lib/data/TableSchemaService.svelte';
-import type { FieldRef } from '$lib/types';
+import type { ChannelRef } from '$lib/types';
+import { isBinExpression } from '$lib/sql/bin';
 
 /**
  * The scale type a mark's channel asks for, from its column's type in the
@@ -11,17 +12,16 @@ import type { FieldRef } from '$lib/types';
  * column to read: linear.
  */
 export function inferMarkScaleType(
-	field: FieldRef | number | boolean | null | undefined,
+	field: ChannelRef | number | boolean | null | undefined,
 	table: string,
 	preferredType: string | null
 ): string | null {
 	if (preferredType != null) return preferredType;
 	if (field == null || typeof field === 'number' || typeof field === 'boolean') return 'linear';
 
-	// AutoBinNode: unwrap to get underlying column for schema lookup
-	if (typeof field !== 'string' && 'isAutoBinNode' in field && field.isAutoBinNode) {
-		const colName = 'field' in field && typeof field.field === 'string' ? field.field : null;
-		return colName ? columnScaleType(table, colName) : 'linear';
+	// A bin(): its column's type, since a bin of dates is on a time axis.
+	if (isBinExpression(field)) {
+		return typeof field.field === 'string' ? columnScaleType(table, field.field) : 'linear';
 	}
 
 	// Non-string, non-bin (expression nodes, arrays, typed arrays)

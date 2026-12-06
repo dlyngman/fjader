@@ -1,8 +1,7 @@
 import type { DataAccessor } from '$lib/data/DataAccessor';
-import { isNode, isAggregateExpression } from '@uwdata/mosaic-sql';
-import { isWindowExpression } from '$lib/sql/expression-utils';
+import { channelExprKind } from '$lib/sql/expression-utils';
 import { isBinExpression } from '$lib/sql/bin';
-import { isContinuousScale } from '$lib/scales/scale-categories';
+import { isContinuousScale, isTemporalScale } from '$lib/scales/scale-categories';
 import type { ScaleRequirement } from '$lib/scales/ScalePriorities';
 import type { TransformCompiler } from '$lib/transforms/TransformCompiler';
 
@@ -162,10 +161,11 @@ export function detectChannelsNeedingDataDomain(
 	for (const [channel, value] of Object.entries(select)) {
 		if (value == null) continue;
 
+		const kind = channelExprKind(value);
 		// AutoBinNodes need data-derived domains: bin boundaries depend on
 		// nice rounding and can't be known until the query results arrive.
 		// The sidecar query can't run before fieldInfo resolves bins to SQL.
-		if (isBinExpression(value)) {
+		if (kind === 'bin') {
 			if (channel === 'x' || channel === 'x1' || channel === 'x2') {
 				result.add('x');
 			} else if (channel === 'y' || channel === 'y1' || channel === 'y2') {
@@ -174,9 +174,9 @@ export function detectChannelsNeedingDataDomain(
 			continue;
 		}
 
-		// Check if it's an aggregate or window expression
-		const exprNode = isNode(value) ? value : null;
-		if (!exprNode || !(isAggregateExpression(exprNode) || isWindowExpression(exprNode))) continue;
+		// An aggregate or a window (a rolling average, which is a recipe for
+		// one, included): its values exist only in the result.
+		if (kind !== 'aggregate' && kind !== 'window') continue;
 
 		// Determine channel type and whether it needs data-derived domain
 		if (channel === 'x' || channel === 'x1' || channel === 'x2') {
@@ -203,4 +203,47 @@ export function detectChannelsNeedingDataDomain(
 	}
 
 	return result;
+}
+
+/** A field whose MIN and MAX a mark asks the table for before its first query. */
+export interface FieldStatsField {
+	/** The channel it was found on. */
+	key: string;
+	/** The column or expression to take the extent of. */
+	expr: unknown;
+	/** On a time axis: read raw, as epoch ms, even where the schema cannot name it. */
+	time?: boolean;
+}
+
+/**
+ * The fields a mark asks MIN and MAX of, for its bins and its initial domains:
+ * per axis with a scale (`scales`: its alias and scale type), the axis's
+ * channel and its extent variants (`x`, `x1`, `x2`).
+ *
+ * - A `bin()`: its field, always, on any scale type: the bin edges need it.
+ * - On a continuous scale: a column or a row-level expression.
+ * - Never an aggregate or a window (a rolling average, a recipe for one,
+ *   included): there is no value per row to take the extent of, and its
+ *   domain comes with the data (detectChannelsNeedingDataDomain).
+ */
+export function fieldStatsFields(
+	select: Record<string, unknown>,
+	scales: readonly [alias: string, scaleType: string][]
+): FieldStatsField[] {
+	const fields: FieldStatsField[] = [];
+	for (const [alias, scaleType] of scales) {
+		for (const key of [alias, `${alias}1`, `${alias}2`]) {
+			const expr = select[key];
+			if (expr == null) continue;
+			if (isBinExpression(expr)) {
+				fields.push({ key, expr: expr.field });
+				continue;
+			}
+			if (!isContinuousScale(scaleType)) continue;
+			const kind = channelExprKind(expr);
+			if (kind === 'aggregate' || kind === 'window') continue;
+			fields.push({ key, expr, time: isTemporalScale(scaleType) });
+		}
+	}
+	return fields;
 }

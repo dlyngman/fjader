@@ -3,6 +3,8 @@
 import { describe, it, expect } from 'vitest';
 import { inferScaleType } from './scale-inference';
 import { count, sum, avg, column } from '@uwdata/mosaic-sql';
+import { bin } from '$lib/sql/bin';
+import { RollingAvgNode } from '$lib/sql/rolling-avg';
 
 describe('inferScaleType', () => {
 	describe('axis context', () => {
@@ -108,6 +110,43 @@ describe('inferScaleType', () => {
 
 		it("SQL column node → null (not aggregate, can't look up)", () => {
 			expect(inferScaleType({ field: column('x'), schemaType: null, context: 'axis' })).toBe(null);
+		});
+	});
+
+	describe('recipes, which are no Mosaic nodes', () => {
+		// A bin() and a rolling average become SQL only when the mark builds its
+		// query. They are classified by what they become, not by `isNode`, which
+		// both fail: the bin branch here was unreachable while it sat behind it.
+		const binned = bin('price');
+		const rolling = new RollingAvgNode('price', 'day', null, 2);
+
+		it('a bin() is continuous on every kind of channel', () => {
+			expect(inferScaleType({ field: binned, schemaType: null, context: 'axis' })).toBe('linear');
+			expect(inferScaleType({ field: binned, schemaType: null, context: 'visual' })).toBe(
+				'sequential'
+			);
+			expect(inferScaleType({ field: binned, schemaType: null, context: 'size' })).toBe(
+				'sequential'
+			);
+		});
+
+		it('a rolling average is a number, as the window it becomes and as an aggregate', () => {
+			for (const field of [rolling, rolling.resolve(), avg('price')]) {
+				expect(inferScaleType({ field, schemaType: null, context: 'axis' })).toBe('linear');
+				expect(inferScaleType({ field, schemaType: null, context: 'visual' })).toBe('sequential');
+				expect(inferScaleType({ field, schemaType: null, context: 'size' })).toBe('sqrt');
+			}
+		});
+
+		it('takes no fallback meant for a node it cannot read', () => {
+			expect(
+				inferScaleType({
+					field: binned,
+					schemaType: null,
+					context: 'visual',
+					nodeFallback: 'ordinal'
+				})
+			).toBe('sequential');
 		});
 	});
 

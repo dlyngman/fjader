@@ -28,7 +28,6 @@ import type { Table } from '@uwdata/flechette';
 import {
 	Query,
 	isNode,
-	isAggregateExpression,
 	isColumnRef,
 	isColumnParam,
 	sql,
@@ -75,7 +74,7 @@ import { isContinuousScale, isTemporalScale } from '$lib/scales/scale-categories
 import { buildSchemaMap, type ColumnSchema } from '$lib/query-engine/QueryEngine';
 import { isBinExpression } from '$lib/sql/bin';
 import { isRollingAvgExpression } from '$lib/sql/rolling-avg';
-import { isWindowExpression } from '$lib/sql/expression-utils';
+import { isComputedChannel } from '$lib/sql/expression-utils';
 import { identityKeyFor } from '$lib/query-engine/identity-key';
 import type { TableColumnSpec, TableRows } from '$lib/query-engine/table-columns';
 import type { TableColumn } from '$lib/gpu/TableColumns.svelte';
@@ -120,7 +119,7 @@ import type { LODRung, MarkLODParts, MarkLODSurface } from '$lib/lod/rung-types'
 import { binIntervalText } from '$lib/components/charts/readout-format';
 import { generateMarkId, buildChannelFieldMap, resolveSortChannel } from '../utils';
 import { buildExpressionLabel, isLabeledTipEntry } from '../utils/channel-field-map';
-import { detectChannelsNeedingDataDomain } from './domain-computation';
+import { detectChannelsNeedingDataDomain, fieldStatsFields } from './domain-computation';
 import { fitChannels, fitSelect, fitWindowWhere, windowEdges, windowedFit } from './fit-domain';
 import { layoutFor, rowLayoutOf, RUNS, type ReadableLayout, type RowLayout } from './row-layout';
 import type { RebinSource } from '$lib/gpu/bin-remap';
@@ -690,12 +689,10 @@ export class MarkLifecycleV2 {
 		for (const channel of this.#categoricalChannelNames()) {
 			out.push([channel, channel === FACET_CHANNEL ? this.#chartContext.fx : select[channel]]);
 		}
-		// Only row-level values: an aggregate has no NULL category to drop.
+		// Only row-level values: an aggregate or a window has no NULL category
+		// to drop.
 		return out.filter(
-			([, source]) =>
-				source != null &&
-				typeof source !== 'number' &&
-				!(isNode(source) && isAggregateExpression(source as ExprNode))
+			([, source]) => source != null && typeof source !== 'number' && !isComputedChannel(source)
 		);
 	}
 
@@ -1999,34 +1996,18 @@ export class MarkLifecycleV2 {
 		string,
 		{ column: string; min: number; max: number }
 	> | null> {
-		const select = this.#config.select;
-		// `time`: on a time axis, so read raw (epoch ms) even when the schema
-		// can't name it, as for an expression.
-		const fields: { key: string; expr: unknown; time?: boolean }[] = [];
-
-		// Iterate scaleMap — it has exactly the channels that need domains:
-		// x/y for normal marks, plus each parallel column for parallel mode.
+		// The scale map has exactly the channels that need domains: x/y for
+		// normal marks, plus each parallel column for parallel mode (always
+		// linear).
+		const scales: [string, string][] = [];
 		for (const alias of Object.keys(this.#scaleMap)) {
 			if (!this.#scaleMap[alias]) continue;
-			const scaleType =
-				alias === 'x' ? this.actualXScaleType : alias === 'y' ? this.actualYScaleType : 'linear'; // parallel columns are always linear
-
-			// Check alias + extent variants (x1/x2, y1/y2)
-			for (const key of [alias, `${alias}1`, `${alias}2`]) {
-				const expr = select[key];
-				if (expr == null) continue;
-				// Bin expressions always need field stats (MIN/MAX for bin boundaries),
-				// regardless of scale type (including time scales).
-				if (isBinExpression(expr)) {
-					fields.push({ key, expr: expr.field });
-					continue;
-				}
-				if (!isContinuousScale(scaleType)) continue;
-				if (isNode(expr) && isAggregateExpression(expr)) continue;
-				if (isNode(expr) && isWindowExpression(expr)) continue;
-				fields.push({ key, expr, time: isTemporalScale(scaleType) });
-			}
+			scales.push([
+				alias,
+				alias === 'x' ? this.actualXScaleType : alias === 'y' ? this.actualYScaleType : 'linear'
+			]);
 		}
+		const fields = fieldStatsFields(this.#config.select, scales);
 
 		if (fields.length === 0) return null;
 

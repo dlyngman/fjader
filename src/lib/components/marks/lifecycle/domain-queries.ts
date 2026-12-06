@@ -1,12 +1,4 @@
-import {
-	Query,
-	isNode,
-	column as sqlColumn,
-	isAggregateExpression,
-	cast,
-	min,
-	max
-} from '@uwdata/mosaic-sql';
+import { Query, isNode, column as sqlColumn, cast, min, max } from '@uwdata/mosaic-sql';
 import type { ExprValue } from '@uwdata/mosaic-sql';
 import type { ProblemSeverity } from '$lib/config';
 import type { QueryEngine } from '$lib/query-engine/QueryEngine';
@@ -17,6 +9,7 @@ import type { SizeScaleState } from '$lib/scales/SizeScaleState.svelte';
 import type { ContinuousScaleState } from '$lib/types';
 import type { PlaceExtent } from '$lib/components/charts/MarkContributions';
 import { isBinExpression } from '$lib/sql/bin';
+import { isComputedChannel } from '$lib/sql/expression-utils';
 import { identityKeyFor } from '$lib/query-engine/identity-key';
 
 // ---------------------------------------------------------------------------
@@ -201,7 +194,9 @@ export async function fetchCategoricalDomains(
 				? (colorValue as { field: string }).field
 				: colorValue;
 
-		const isAggregate = isNode(colorField) && isAggregateExpression(colorField);
+		// Computed from many rows, an aggregate or a window: no column to read
+		// a domain from, it comes with the data.
+		const isAggregate = isComputedChannel(colorField);
 
 		if (!isAggregate) {
 			if (colorScaleState.isOrdinal) {

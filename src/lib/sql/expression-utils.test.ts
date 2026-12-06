@@ -7,10 +7,20 @@ import {
 	frameRows,
 	preceding,
 	following,
+	count,
 	isAggregateExpression,
+	isNode,
 	type ExprNode
 } from '@uwdata/mosaic-sql';
-import { isWindowExpression, isVerbatimWindowExpression } from './expression-utils';
+import {
+	channelExprKind,
+	isChannelRecipe,
+	isComputedChannel,
+	isWindowExpression,
+	isVerbatimWindowExpression
+} from './expression-utils';
+import { bin } from './bin';
+import { RollingAvgNode } from './rolling-avg';
 
 // A structured window node, the shape the query engine can analyze.
 // Matches the helper in sufficient-statistics.test.ts.
@@ -101,5 +111,60 @@ describe('the conflation this guard exists to break', () => {
 		// The new predicate is what separates them.
 		expect(isVerbatimWindowExpression(plain)).toBe(false);
 		expect(isVerbatimWindowExpression(verbatimWindow)).toBe(true);
+	});
+});
+
+describe('channelExprKind', () => {
+	const rolling = new RollingAvgNode('mass', 'day', 'species', 2);
+
+	it('names a column, by name or as a plain reference', () => {
+		expect(channelExprKind('species')).toBe('column');
+		expect(channelExprKind(column('species'))).toBe('column');
+	});
+
+	it('names any other row-level expression', () => {
+		expect(channelExprKind(sql`upper(${column('species')})`)).toBe('expression');
+		expect(channelExprKind(sql`CASE WHEN mass < 3700 THEN 'Light' ELSE 'Heavy' END`)).toBe(
+			'expression'
+		);
+	});
+
+	it('names an aggregate, and an expression over aggregates', () => {
+		expect(channelExprKind(count())).toBe('aggregate');
+		expect(channelExprKind(sql`${sum('a')} / ${sum('b')}`)).toBe('aggregate');
+	});
+
+	it('names a window, over an aggregate too, and a verbatim fragment holding one', () => {
+		expect(channelExprKind(avg('mass').orderby('day'))).toBe('window');
+		expect(channelExprKind(sql`sum(x) OVER (ORDER BY day)`)).toBe('window');
+	});
+
+	it('asks a recipe what it becomes: neither is a Mosaic node', () => {
+		expect(isNode(bin('mass'))).toBe(false);
+		expect(isNode(rolling)).toBe(false);
+		expect(channelExprKind(bin('mass'))).toBe('bin');
+		expect(channelExprKind(rolling)).toBe('window');
+		// What a recipe becomes is what it said.
+		expect(channelExprKind(rolling.resolve())).toBe('window');
+	});
+
+	it('takes any object that says what it becomes for a recipe, and no node', () => {
+		expect(isChannelRecipe({ resolvesTo: 'window' })).toBe(true);
+		expect(isChannelRecipe({ resolvesTo: 'table' })).toBe(false);
+		expect(isChannelRecipe(Object.assign(column('a'), { resolvesTo: 'bin' }))).toBe(false);
+	});
+
+	it('is null for what is no expression', () => {
+		for (const value of [null, undefined, 3, true, [1, 2], { field: 'species', scheme: 'set1' }]) {
+			expect(channelExprKind(value)).toBeNull();
+		}
+	});
+
+	it('says which are computed from many rows', () => {
+		expect(isComputedChannel(count())).toBe(true);
+		expect(isComputedChannel(rolling)).toBe(true);
+		expect(isComputedChannel(bin('mass'))).toBe(false);
+		expect(isComputedChannel('species')).toBe(false);
+		expect(isComputedChannel(3)).toBe(false);
 	});
 });

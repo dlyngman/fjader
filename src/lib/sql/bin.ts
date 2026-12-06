@@ -10,6 +10,7 @@ import {
 } from '@uwdata/mosaic-sql';
 import { isTemporalScale } from '$lib/scales/scale-categories';
 import type { BinPadding } from '$lib/types';
+import type { ChannelRecipe } from './expression-utils';
 
 type BinOptions = BinHistogramOptions & BinDateOptions;
 
@@ -195,10 +196,11 @@ export function bin(field: string | ExprNode, options: BinOptions = {}): AutoBin
 	return new AutoBinNode(field, options);
 }
 
-export class AutoBinNode {
+export class AutoBinNode implements ChannelRecipe {
 	field: string | ExprNode;
 	options: BinOptions;
 	isAutoBinNode = true as const;
+	readonly resolvesTo = 'bin' as const;
 
 	constructor(field: string | ExprNode, options: BinOptions = {}) {
 		this.field = field;
