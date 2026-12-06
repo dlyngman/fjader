@@ -88,15 +88,29 @@ export class RollingAvgNode implements ChannelRecipe {
 					: frameRows([preceding(w), following(w)]);
 		// A column or a row-level expression: wrapped in avg() (smoothing the
 		// rows' own values). An aggregate: as it is (smoothing the groups').
-		const base =
-			typeof this.inner === 'string' || !isAggregateExpression(this.inner)
-				? avg(this.inner)
-				: (this.inner as AggregateNode);
+		const base = isAggregateNode(this.inner) ? this.inner : avg(this.inner as string | ExprNode);
 		const windowed = this.partitionByField
 			? base.partitionby(this.partitionByField).orderby(this.orderByField)
 			: base.orderby(this.orderByField);
 		return windowed.frame(frame);
 	}
+}
+
+/**
+ * Whether `inner` is ONE aggregate, which a window can be put over. An
+ * expression over aggregates (a ratio of sums) is not: it has no `orderby`,
+ * and no outer window to recombine it by. Said here, where it is given,
+ * not as "base.orderby is not a function" where the query is built.
+ */
+function isAggregateNode(inner: RollingAvgInner): inner is AggregateNode {
+	if (typeof inner === 'string' || !isAggregateExpression(inner)) return false;
+	if (typeof (inner as Partial<AggregateNode>).orderby !== 'function') {
+		throw new Error(
+			`A rolling average smooths a column, a row-level expression or one aggregate; ` +
+				`"${inner}" is an expression over aggregates.`
+		);
+	}
+	return true;
 }
 
 export function isRollingAvgExpression(expr: unknown): expr is RollingAvgNode {

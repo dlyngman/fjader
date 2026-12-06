@@ -34,11 +34,21 @@ describe('the fields the overlay smooths', () => {
 	// As the line has them. A line with gaps has a CASE for its y: handed on
 	// as text it was read as a column of that name, and the query failed.
 	const gaps = sql`CASE WHEN EXTRACT(MONTH FROM ${column('Date')}) < 4 THEN NULL ELSE ${column('Close')} END`;
-	const resolved = (fields: { y: unknown; x: unknown; partition?: unknown }) => {
+	const resolved = (fields: {
+		y: unknown;
+		x: unknown;
+		partition?: unknown;
+		partitionChannel?: string;
+	}) => {
 		const rung = new SmoothRung(
 			() => 3,
 			() => 'centered',
-			{ y: () => fields.y, x: () => fields.x, partition: () => fields.partition ?? null },
+			{
+				y: () => fields.y,
+				x: () => fields.x,
+				partition: () => fields.partition ?? null,
+				partitionChannel: () => fields.partitionChannel ?? null
+			},
 			() => {}
 		);
 		rung.sync();
@@ -65,14 +75,30 @@ describe('the fields the overlay smooths', () => {
 		);
 	});
 
-	it('an expression to order or partition by, likewise', () => {
+	it('a plain column to order or partition by: by its name, or as its reference', () => {
+		expect(resolved({ y: 'Close', x: column('Date'), partition: column('region') })).toBe(
+			'avg("Close") OVER (PARTITION BY "region" ORDER BY "Date" ROWS BETWEEN 3 PRECEDING AND 3 FOLLOWING)'
+		);
+	});
+
+	it('an expression to order or partition by: through the channel that carries it', () => {
+		// The window runs over the mark's grouped rows, whose columns are its
+		// channels: "at" and "region" are not among them, "x" and "stroke" are.
 		const text = resolved({
 			y: 'Close',
 			x: sql`date_trunc('day', ${column('at')})`,
-			partition: column('region')
+			partition: sql`lower(${column('region')})`,
+			partitionChannel: 'stroke'
 		});
-		expect(text).toContain(`ORDER BY date_trunc('day', "at")`);
-		expect(text).toContain('PARTITION BY "region"');
+		expect(text).toBe(
+			'avg("Close") OVER (PARTITION BY "stroke" ORDER BY "x" ROWS BETWEEN 3 PRECEDING AND 3 FOLLOWING)'
+		);
+	});
+
+	it('a series that is an expression with no channel named: not partitioned by', () => {
+		expect(resolved({ y: 'Close', x: 'Date', partition: sql`lower(${column('region')})` })).toBe(
+			'avg("Close") OVER (ORDER BY "Date" ROWS BETWEEN 3 PRECEDING AND 3 FOLLOWING)'
+		);
 	});
 });
 

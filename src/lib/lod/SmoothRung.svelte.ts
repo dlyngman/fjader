@@ -17,6 +17,7 @@
 
 import { isNode, type ExprNode } from '@uwdata/mosaic-sql';
 import { untrack } from 'svelte';
+import { channelExprKind } from '$lib/sql/expression-utils';
 import { RollingAvgNode, type RollingAvgField, type RollingAvgInner } from '$lib/sql/rolling-avg';
 import type { SmoothMode } from '$lib/sql/rolling-avg';
 import type { LODRung } from './rung-types';
@@ -25,7 +26,16 @@ export interface FieldGetters {
 	y: () => unknown;
 	x: () => unknown;
 	partition: () => unknown | null;
+	/**
+	 * The channel that carries the partition (the line's series channel:
+	 * `stroke`, or `z`), for a series that is an expression. Without it such a
+	 * series is not partitioned by.
+	 */
+	partitionChannel?: () => string | null;
 }
+
+/** The channel that carries what the window orders by: the line's x. */
+const ORDER_CHANNEL = 'x';
 
 /**
  * Where the overlay is between off and on:
@@ -174,17 +184,22 @@ export class SmoothRung implements LODRung {
 			return;
 		}
 		if (this.node) return;
-		// Each field as the line has it: a column by its name, an expression by
-		// its NODE. An expression's text handed on as a string is taken for a
-		// column of that name, and the query fails (a line with gaps, whose y
-		// is a CASE, could not be smoothed). An aggregate (avg('response_time'))
+		// y, as the line has it: a column by its name, an expression by its
+		// NODE. An expression's text handed on as a string is taken for a column
+		// of that name, and the query fails (a line with gaps, whose y is a
+		// CASE, could not be smoothed). An aggregate (avg('response_time'))
 		// passes as it is: the window then smooths the groups' values.
-		const seriesField = fieldOf(this.#fields.partition());
 		const inner = fieldOf(this.#fields.y()) as RollingAvgInner;
+		// What the window orders and partitions by is read where the window
+		// runs: over the mark's rows grouped by its channels, whose only columns
+		// ARE the channels. A column a channel carries is found there by its
+		// own name; anything else (an expression, a bin) is not a column of
+		// anything, and is named by the channel that carries it.
+		const partition = this.#fields.partition();
 		this.node = new RollingAvgNode(
 			inner,
-			fieldOf(this.#fields.x()) ?? '',
-			seriesField,
+			windowField(this.#fields.x(), ORDER_CHANNEL) ?? ORDER_CHANNEL,
+			partition == null ? null : windowField(partition, this.#fields.partitionChannel?.() ?? null),
 			// Getters, not values: the mark reads them when it builds its
 			// query, so a scroll re-queries rather than rebuilding anything.
 			// The window SHOWN: 0 on the way in and out.
@@ -234,4 +249,16 @@ export class SmoothRung implements LODRung {
 function fieldOf(value: unknown): RollingAvgField | null {
 	if (value == null) return null;
 	return isNode(value) ? (value as ExprNode) : String(value);
+}
+
+/**
+ * What a window orders or partitions by, for a channel's value: the value
+ * itself when it is a plain column (by its name, or as its reference), the
+ * `channel` that carries it otherwise. Null for a value that is no column and
+ * has no channel to be named by.
+ */
+function windowField(value: unknown, channel: string | null): RollingAvgField | null {
+	if (value == null) return null;
+	if (channelExprKind(value) === 'column') return fieldOf(value);
+	return channel;
 }

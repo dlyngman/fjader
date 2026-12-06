@@ -488,7 +488,8 @@
 				// The line's series, as it groups them (MarkSeries): an object
 				// stroke's field, a constant colour none. Read from the stroke
 				// itself, an object stroke partitioned by "[object Object]".
-				partition: () => markSeries.selectField
+				partition: () => markSeries.selectField,
+				partitionChannel: () => seriesChannelKey
 			},
 			(key, val) => setRungParam('smooth', key, val),
 			// The built-in overlay says when it is at rest; a caller's own cannot.

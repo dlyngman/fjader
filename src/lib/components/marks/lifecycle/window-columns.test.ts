@@ -101,4 +101,32 @@ describe('a window over a binned column (splitWindowSelect)', () => {
 		const split = splitWindowSelect(binnedSelect(rolling('x1', 'stroke')), new Map(), null);
 		expect(String(split.windowChannels.y)).toContain('ORDER BY "x1"');
 	});
+
+	it('reads channels that are expressions by their names, the only names they have', () => {
+		// A day of "at" and a folded "region" are columns of nothing: a window
+		// over them names the channels, and none of the table's columns.
+		const split = splitWindowSelect(
+			{
+				x: sql`date_trunc('day', ${column('at')})`,
+				y: rolling('x', 'stroke'),
+				stroke: sql`lower(${column('region')})`
+			},
+			new Map(),
+			null
+		);
+		const outer = String(split.windowChannels.y);
+		expect(outer).toContain('PARTITION BY "stroke"');
+		expect(outer).toContain('ORDER BY "x"');
+		expect(split.innerGroupChannels).toEqual(['x', 'stroke']);
+	});
+
+	it('refuses a window that names what such an expression is over', () => {
+		expect(() =>
+			splitWindowSelect(
+				{ x: sql`date_trunc('day', ${column('at')})`, y: rolling('at', 'x') },
+				new Map(),
+				null
+			)
+		).toThrow(/orders or partitions by "at"/);
+	});
 });
