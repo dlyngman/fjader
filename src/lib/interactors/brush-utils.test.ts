@@ -117,20 +117,58 @@ describe('brushHandleAt', () => {
 
 describe('intervalPredicate', () => {
 	const sql = (min: number, max: number) => String(intervalPredicate(column('v'), min, max));
+	const REAL = (lo: string, hi: string) =>
+		`WHEN typeof("v") = 'FLOAT' THEN "v" BETWEEN CAST('${lo}' AS REAL) AND CAST('${hi}' AS REAL)`;
+	const SIGNED = `'TINYINT', 'SMALLINT', 'INTEGER', 'BIGINT', 'HUGEINT'`;
+	const UNSIGNED = `'UTINYINT', 'USMALLINT', 'UINTEGER', 'UBIGINT', 'UHUGEINT'`;
 
-	it('lets the database choose by the column: inward f32 bounds for a REAL, the plain comparison otherwise', () => {
-		// 0.1 is not an f32: the one at least 0.1 is above it, the one at most 0.7 below.
-		expect(sql(0.1, 0.7)).toBe(
-			`CASE WHEN typeof("v") = 'FLOAT' ` +
-				`THEN "v" BETWEEN CAST('0.10000000149011612' AS REAL) AND CAST('0.699999988079071' AS REAL) ` +
-				`ELSE ("v" BETWEEN 0.1 AND 0.7) END`
+	it('lets the database choose by the column: bounds at its type, rounded inwards', () => {
+		// 12.37 and 40.9 are not f32 values: the f32 at least 12.37 is above it,
+		// the one at most 40.9 below. The integers inside are 13 to 40.
+		expect(sql(12.37, 40.9)).toBe(
+			`CASE ${REAL('12.370000839233398', '40.89999771118164')} ` +
+				`WHEN typeof("v") IN (${SIGNED}, ${UNSIGNED}) THEN "v" BETWEEN 13 AND 40 ` +
+				`ELSE ("v" BETWEEN 12.37 AND 40.9) END`
 		);
-		expect(0.10000000149011612).toBeGreaterThan(0.1);
-		expect(0.699999988079071).toBeLessThan(0.7);
+		expect(12.370000839233398).toBeGreaterThan(12.37);
+		expect(40.89999771118164).toBeLessThan(40.9);
 	});
 
-	it('keeps a bound that is already an f32, as an exact constant', () => {
-		expect(sql(100, 0.25)).toContain(`BETWEEN CAST('100' AS REAL) AND CAST('0.25' AS REAL)`);
+	it('keeps a bound that is already an f32 or an integer', () => {
+		expect(sql(100, 200.25)).toContain(`BETWEEN CAST('100' AS REAL) AND CAST('200.25' AS REAL)`);
+		expect(sql(100, 200.25)).toContain(`THEN "v" BETWEEN 100 AND 200 ELSE`);
+	});
+
+	it('gives an unsigned column a lower bound of 0, where a signed one goes below', () => {
+		// A negative literal makes DuckDB widen an unsigned column per row, and a
+		// UHUGEINT past 2^63 fails to convert.
+		expect(sql(-5.5, 40.9)).toBe(
+			`CASE ${REAL('-5.5', '40.89999771118164')} ` +
+				`WHEN typeof("v") IN (${SIGNED}) THEN "v" BETWEEN -5 AND 40 ` +
+				`WHEN typeof("v") IN (${UNSIGNED}) THEN "v" BETWEEN 0 AND 40 ` +
+				`ELSE ("v" BETWEEN -5.5 AND 40.9) END`
+		);
+		// Wholly below zero: no unsigned value at all.
+		expect(sql(-9.5, -2.5)).toContain(`IN (${UNSIGNED}) THEN "v" BETWEEN 1 AND 0 ELSE`);
+		expect(sql(-9.5, -2.5)).toContain(`IN (${SIGNED}) THEN "v" BETWEEN -9 AND -3 WHEN`);
+	});
+
+	it('rounds a bound just below zero to 0, not to "-0"', () => {
+		expect(sql(-0.5, 3.2)).toContain(`IN (${SIGNED}, ${UNSIGNED}) THEN "v" BETWEEN 0 AND 3 ELSE`);
+	});
+
+	it('holds no integer when none lies between the bounds', () => {
+		expect(sql(0.2, 0.8)).toContain(`THEN "v" BETWEEN 1 AND 0 ELSE`);
+	});
+
+	it('leaves integers to the plain comparison past 1e21, where a number prints with an exponent', () => {
+		const text = sql(-1e30, 2.5e22);
+		expect(text).not.toContain('TINYINT');
+		expect(text).toMatch(
+			/^CASE WHEN typeof\("v"\) = 'FLOAT' THEN .* ELSE \("v" BETWEEN -1e\+?30 AND 2\.5e\+?22\) END$/
+		);
+		// Just under it, an integer literal with every digit.
+		expect(sql(0, 1e20)).toContain('BETWEEN 0 AND 100000000000000000000 ELSE');
 	});
 
 	it("rounds a time axis's bounds inwards with no CASE: its offsets are REAL by construction", () => {

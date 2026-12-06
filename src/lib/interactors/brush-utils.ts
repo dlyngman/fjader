@@ -127,32 +127,45 @@ const raw = (text: string): ExprNode => sql([text] as unknown as TemplateStrings
  * A brush's predicate: the rows whose `ref` is in [min, max], both ends
  * included, whatever the column's type.
  *
- * `ref BETWEEN min AND max` alone is not that for a REAL (FLOAT4) column. The
- * database compares at the column's type, so it converts each bound to an
- * f32, and not to one inside the interval: to the nearest at best (which lies
- * outside half the time), and DuckDB 1.4's conversion of a decimal literal
- * lands a further step off for about one many-digit literal in twelve. A row
- * holding exactly that f32 then passes the query, while the GPU's mask, whose
- * bounds are rounded INWARDS (mask-clauses.ts), leaves it out: filtered in
- * and dimmed out. Seen as a test failing about once in a thousand runs.
+ * ONE RULE: the bounds are brought to the column's type, rounded inwards, and
+ * the column is never cast. `ref BETWEEN min AND max` alone leaves that to the
+ * database, which gets it wrong for a REAL column and slow for an integer one.
  *
- * For a REAL column the bounds are therefore rounded inwards here too, with
- * the mask's own functions, and written as exact f32 constants
- * (`realLiteral`): for a value that is an f32, `value >= min` and `value >=
- * f32AtLeast(min)` say the same. Every other type keeps the comparison it
- * had, text for text (an inward-rounded bound would drop rows of a DOUBLE or
- * an integer column that belong inside). The column's type is the database's
- * to know, since one clause filters every table of its selection, so the
- * database chooses:
+ * - A REAL (FLOAT4) column. The database compares at the column's type, so it
+ *   converts each bound to an f32, and not to one inside the interval: to the
+ *   nearest at best (which lies outside half the time), and DuckDB 1.3 and
+ *   1.4's conversion of a decimal literal lands a further step off for about
+ *   one many-digit literal in twelve. A row holding exactly that f32 then
+ *   passes the query, while the GPU's mask, whose bounds are rounded INWARDS
+ *   (mask-clauses.ts), leaves it out: filtered in and dimmed out. Seen as a
+ *   test failing about once in a thousand runs. So the bounds are rounded
+ *   inwards here too, with the mask's own functions, and written as exact f32
+ *   constants (`realLiteral`): for a value that is an f32, `value >= min` and
+ *   `value >= f32AtLeast(min)` say the same.
+ * - An integer column. The database casts the COLUMN to the literal's DECIMAL
+ *   type on every row, wider and slower the more digits the bound has. For an
+ *   integer, `value >= min` and `value >= ceil(min)` say the same, and against
+ *   integer literals the column is compared as it is: 2 to 6 times faster
+ *   (native DuckDB 1.4.4, 10M rows: 45 to 110 ms against 15 to 25). Exact for
+ *   every width, since nothing is cast, and for integers below 2^24 the rows
+ *   the mask passes. An unsigned column takes a lower bound of at least 0: a
+ *   negative literal makes DuckDB widen it to a signed type per row, and a
+ *   UHUGEINT past 2^63 then fails to convert.
+ * - Every other type (DOUBLE, DECIMAL) keeps the comparison it had, text for
+ *   text: an inward-rounded bound would drop rows that belong inside.
  *
- *   CASE WHEN typeof(ref) = 'FLOAT'
- *        THEN ref BETWEEN <f32 at least min> AND <f32 at most max>
+ * The column's type is the database's to know, since one clause filters every
+ * table of its selection, so the database chooses:
+ *
+ *   CASE WHEN typeof(ref) = 'FLOAT' THEN ref BETWEEN <f32 at least min> AND <f32 at most max>
+ *        WHEN typeof(ref) IN (<signed integers>) THEN ref BETWEEN ceil(min) AND floor(max)
+ *        WHEN typeof(ref) IN (<unsigned integers>) THEN ref BETWEEN max(ceil(min), 0) AND floor(max)
  *        ELSE ref BETWEEN min AND max END
  *
  * `typeof` of a column is known when the query is planned: DuckDB folds the
  * CASE to the branch that applies, and the filter it runs is the plain
- * two-sided comparison on the column, pushed into the scan as before. Checked
- * in DuckDB-WASM by `/test/query-load?bounds=1` (docs/measuring.md).
+ * two-sided comparison on the column, pushed into the scan. Checked in
+ * DuckDB-WASM by `/test/query-load?bounds=1` (docs/measuring.md).
  *
  * A time axis's offsets are REAL by construction (buildColumnRef), and take
  * the inward bounds with no CASE.
@@ -160,10 +173,32 @@ const raw = (text: string): ExprNode => sql([text] as unknown as TemplateStrings
 export function intervalPredicate(ref: ExprNode, min: number, max: number): ExprNode {
 	const plain = isBetween(ref, [min, max]) as ExprNode;
 	if (!Number.isFinite(min) || !Number.isFinite(max)) return plain;
-	const inward = sql`${ref} BETWEEN ${raw(realLiteral(f32AtLeast(min)))} AND ${raw(realLiteral(f32AtMost(max)))}`;
-	if (knownReal.has(ref)) return inward;
-	return sql`CASE WHEN typeof(${ref}) = 'FLOAT' THEN ${inward} ELSE ${plain} END`;
+	const real = sql`${ref} BETWEEN ${raw(realLiteral(f32AtLeast(min)))} AND ${raw(realLiteral(f32AtMost(max)))}`;
+	if (knownReal.has(ref)) return real;
+
+	const lo = Math.ceil(min);
+	const hi = Math.floor(max);
+	// Past this a number prints with an exponent, which is no integer literal;
+	// no integer type but HUGEINT reaches it, and that one keeps the plain form.
+	if (Math.abs(lo) >= INTEGER_LITERAL_LIMIT || Math.abs(hi) >= INTEGER_LITERAL_LIMIT) {
+		return sql`CASE WHEN typeof(${ref}) = 'FLOAT' THEN ${real} ELSE ${plain} END`;
+	}
+	// String(-0) is '0': a bound just below zero rounds to it.
+	const signed = sql`${ref} BETWEEN ${raw(String(lo))} AND ${raw(String(hi))}`;
+	if (lo >= 0) {
+		return sql`CASE WHEN typeof(${ref}) = 'FLOAT' THEN ${real} WHEN typeof(${ref}) IN (${raw(SIGNED)}, ${raw(UNSIGNED)}) THEN ${signed} ELSE ${plain} END`;
+	}
+	// No unsigned value is below zero: the same rows from 0, or none at all.
+	const unsigned =
+		hi < 0 ? sql`${ref} BETWEEN 1 AND 0` : sql`${ref} BETWEEN 0 AND ${raw(String(hi))}`;
+	return sql`CASE WHEN typeof(${ref}) = 'FLOAT' THEN ${real} WHEN typeof(${ref}) IN (${raw(SIGNED)}) THEN ${signed} WHEN typeof(${ref}) IN (${raw(UNSIGNED)}) THEN ${unsigned} ELSE ${plain} END`;
 }
+
+/** DuckDB's integer types, as `typeof` names them. */
+const SIGNED = "'TINYINT', 'SMALLINT', 'INTEGER', 'BIGINT', 'HUGEINT'";
+const UNSIGNED = "'UTINYINT', 'USMALLINT', 'UINTEGER', 'UBIGINT', 'UHUGEINT'";
+/** From here `String(number)` has an exponent. */
+const INTEGER_LITERAL_LIMIT = 1e21;
 
 export function isDragging(
 	startX: number,
