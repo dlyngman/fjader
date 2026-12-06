@@ -7,8 +7,9 @@
 
 import type { ChartConfig, MarkEntry } from '$lib/config/ChartConfig.svelte';
 import { clampBinMultiplier } from '$lib/lod/bin-multiplier';
+import { isRollingAvgExpression, type SmoothMode } from '$lib/sql/rolling-avg';
 import type { Transform } from '$lib/types';
-import { fieldRefToSpec } from './ExpressionParser';
+import { fieldRefToSpec, rollingAvgToSpec } from './ExpressionParser';
 import {
 	SPEC_MARK_TYPES,
 	FIELD_CHANNELS,
@@ -22,6 +23,7 @@ const SKIP_PROPS = new Set([
 	// Internal — not part of the spec
 	'id',
 	'markType',
+	'params',
 	// Handled explicitly
 	'table',
 	'mark',
@@ -45,7 +47,7 @@ const DEFAULT_MARGIN = { top: 30, right: 50, bottom: 35, left: 75 };
 export function exportSpec(config: ChartConfig): PlotSpec {
 	const marks: MarkSpec[] = [];
 	for (const entry of config.entries.values()) {
-		const markSpec = entryToMarkSpec(entry);
+		const markSpec = entryToMarkSpec(entry, config);
 		if (markSpec) marks.push(markSpec);
 	}
 
@@ -69,7 +71,7 @@ export function exportSpec(config: ChartConfig): PlotSpec {
 	return spec;
 }
 
-function entryToMarkSpec(entry: MarkEntry): MarkSpec | null {
+function entryToMarkSpec(entry: MarkEntry, config: ChartConfig): MarkSpec | null {
 	const specMarkType = SPEC_MARK_TYPES[entry.markType];
 	if (!specMarkType) return null;
 
@@ -78,13 +80,19 @@ function entryToMarkSpec(entry: MarkEntry): MarkSpec | null {
 		table: entry.table
 	};
 
-	// Convert field channels (FieldRef → FieldSpec)
+	// Convert field channels (FieldRef → FieldSpec), folding rollingAvg overrides
 	for (const ch of FIELD_CHANNELS) {
 		const val = entry[ch as keyof MarkEntry];
 		if (val == null) continue;
 		// Explicit colours: the colour prop's object form is already spec-shaped
 		if (isColorFieldSpec(val)) {
 			spec[ch] = { ...val };
+			continue;
+		}
+		if (isRollingAvgExpression(val)) {
+			const w = config.getParam(entry.id, 'rollingAvg.window', val.windowSize);
+			const m = config.getParam(entry.id, 'rollingAvg.mode', val.mode) as SmoothMode;
+			spec[ch] = rollingAvgToSpec(val, w, m);
 			continue;
 		}
 		const converted = fieldRefToSpec(val);
@@ -113,15 +121,57 @@ function entryToMarkSpec(entry: MarkEntry): MarkSpec | null {
 		spec[prop] = val;
 	}
 
-	// LOD: strip runtime-only properties (onLODChange callback) from exported spec
-	if (spec.lod && typeof spec.lod === 'object') {
-		const { onLODChange, ...lodSpec } = spec.lod as Record<string, unknown>;
-		spec.lod = Object.keys(lodSpec).length > 0 ? lodSpec : true;
+	// LOD: fold active param overrides back into spec.lod and strip runtime-only callbacks
+	const rawLod = entry.lod;
+	const lodObj = typeof rawLod === 'object' && rawLod ? rawLod : null;
+	const baseSmoothWindow =
+		lodObj && typeof lodObj.smooth === 'object' ? (lodObj.smooth.window ?? 0) : 0;
+	const baseSmoothMode =
+		lodObj && typeof lodObj.smooth === 'object' ? (lodObj.smooth.mode ?? 'centered') : 'centered';
+	const baseDotsThreshold =
+		lodObj && typeof lodObj.dots === 'object' ? (lodObj.dots.threshold ?? 18) : 18;
+	const baseDotsR =
+		(lodObj && typeof lodObj.dots === 'object' ? lodObj.dots.r : undefined) ??
+		((entry.dotRadius ?? 0) > 0 ? entry.dotRadius! : 2.5);
+
+	const effSmoothWindow = config.getParam(entry.id, 'smooth.window', baseSmoothWindow);
+	const effSmoothMode = config.getParam(entry.id, 'smooth.mode', baseSmoothMode);
+	const effDotsThreshold = config.getParam(entry.id, 'dots.threshold', baseDotsThreshold);
+	const effDotsR = config.getParam(entry.id, 'dots.r', baseDotsR);
+	const hasLodOverride =
+		effSmoothWindow !== baseSmoothWindow ||
+		effSmoothMode !== baseSmoothMode ||
+		effDotsThreshold !== baseDotsThreshold ||
+		effDotsR !== baseDotsR;
+
+	if (hasLodOverride || (spec.lod && typeof spec.lod === 'object')) {
+		const baseSpec =
+			spec.lod && typeof spec.lod === 'object' ? { ...(spec.lod as Record<string, unknown>) } : {};
+		delete baseSpec.onLODChange;
+		if (effSmoothWindow !== baseSmoothWindow || effSmoothMode !== baseSmoothMode) {
+			const smooth =
+				typeof baseSpec.smooth === 'object' && baseSpec.smooth
+					? { ...(baseSpec.smooth as Record<string, unknown>) }
+					: {};
+			if (effSmoothWindow !== baseSmoothWindow) smooth.window = effSmoothWindow;
+			if (effSmoothMode !== baseSmoothMode) smooth.mode = effSmoothMode;
+			baseSpec.smooth = smooth;
+		}
+		if (effDotsThreshold !== baseDotsThreshold || effDotsR !== baseDotsR) {
+			const dots =
+				typeof baseSpec.dots === 'object' && baseSpec.dots
+					? { ...(baseSpec.dots as Record<string, unknown>) }
+					: {};
+			if (effDotsThreshold !== baseDotsThreshold) dots.threshold = effDotsThreshold;
+			if (effDotsR !== baseDotsR) dots.r = effDotsR;
+			baseSpec.dots = dots;
+		}
+		spec.lod = Object.keys(baseSpec).length > 0 ? baseSpec : true;
 	}
 
-	// Transforms — use stored spec, skip implicit stacks
+	// Transforms — use stored spec (with topN overrides folded in), skip implicit stacks
 	if (entry.transforms && Array.isArray(entry.transforms)) {
-		const transformSpecs = serializeTransforms(entry.transforms);
+		const transformSpecs = serializeTransforms(entry.transforms, config, entry.id);
 		if (transformSpecs.length > 0) spec.transforms = transformSpecs;
 	}
 
@@ -149,13 +199,21 @@ function entryToMarkSpec(entry: MarkEntry): MarkSpec | null {
 	return spec as unknown as MarkSpec;
 }
 
-function serializeTransforms(transforms: Transform[]): TransformSpec[] {
+function serializeTransforms(
+	transforms: Transform[],
+	config: ChartConfig,
+	markId: string
+): TransformSpec[] {
 	const result: TransformSpec[] = [];
 	for (const t of transforms) {
 		// Skip implicit stack transforms (auto-injected by withImplicitStack)
 		if (t.type === 'stack' && !t.spec) continue;
 		if (t.spec) {
-			result.push(t.spec as unknown as TransformSpec);
+			const out = { ...(t.spec as Record<string, unknown>) };
+			if (t.type === 'topN' && typeof out.n === 'number') {
+				out.n = config.getParam(markId, 'topN.n', out.n);
+			}
+			result.push(out as unknown as TransformSpec);
 		}
 	}
 	return result;

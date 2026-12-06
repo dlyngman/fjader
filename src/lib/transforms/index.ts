@@ -1450,8 +1450,8 @@ function topNSQL(count: number | (() => number), options: TopNOptions): SqlTrans
 	return {
 		stage: 'sql',
 		type: 'topN',
-		// A getter, so it states the count as it is now — and so reading it from a
-		// reactive context tracks whatever the count reads.
+		// A getter, so it states the authored count as it is now — and so reading
+		// it from a reactive context tracks whatever a getter count reads.
 		get spec() {
 			return {
 				transform: 'topN',
@@ -1462,7 +1462,9 @@ function topNSQL(count: number | (() => number), options: TopNOptions): SqlTrans
 		},
 		apply(query: SelectQuery, config?: MarkConfig) {
 			// Read once per query: every use below must agree on it.
-			const n = current();
+			// ChartConfig param override ('topN.n') takes precedence while base matches.
+			const baseN = current();
+			const n = config?.getParam ? config.getParam('topN.n', baseN) : baseN;
 			const aliases = getSelectAliases(query);
 			const ranked = config?.rankedSeries;
 			if (ranked && aliases.includes(ranked)) {

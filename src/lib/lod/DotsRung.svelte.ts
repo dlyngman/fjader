@@ -12,7 +12,6 @@
 import { Spring } from '$lib/animation/Spring';
 import type { AnimatedSource, GPUCoordinator } from '$lib/gpu/GPUCoordinator.svelte';
 import type { DensityHost } from './DensityHost.svelte';
-import type { LODRung } from './rung-types';
 
 /** Sub-pixel rest threshold for dot radius (px). */
 const DOT_PRECISION = 0.005;
@@ -23,8 +22,7 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
 	return t * t * (3 - 2 * t);
 }
 
-export class DotsRung implements LODRung, AnimatedSource {
-	readonly name = 'dots';
+export class DotsRung implements AnimatedSource {
 	destroyed: boolean = false;
 
 	// --- Dependencies ---
@@ -58,10 +56,6 @@ export class DotsRung implements LODRung, AnimatedSource {
 
 	// --- Diagnostics (non-reactive, polled) ---
 	dotRadius: number = 0;
-
-	get props(): Record<string, unknown> {
-		return { threshold: this.#getThreshold(), baseR: this.#getBaseR() };
-	}
 
 	constructor(
 		densityHost: DensityHost,

@@ -23,6 +23,7 @@ import {
 	currentRow
 } from '@uwdata/mosaic-sql';
 import { bin, isBinExpression, type AutoBinNode } from '$lib/sql/bin';
+import { isRollingAvgExpression, type RollingAvgNode, type SmoothMode } from '$lib/sql/rolling-avg';
 import type { FieldRef } from '$lib/types';
 import type {
 	FieldSpec,
@@ -268,10 +269,39 @@ function resolveWindowSpec(spec: WindowFieldSpec): ResolvedField {
 const AGG_NAMES = new Set(Object.keys(AGG_FUNCTIONS));
 
 /**
- * Convert a runtime FieldRef (or AutoBinNode) back to a FieldSpec for JSON export.
+ * Convert a RollingAvgNode to a WindowFieldSpec (or SQL string when fields are
+ * expressions), folding optional window/mode overrides in.
+ */
+export function rollingAvgToSpec(
+	node: RollingAvgNode,
+	windowOverride?: number,
+	modeOverride?: SmoothMode
+): FieldSpec {
+	const w = windowOverride ?? node.windowSize;
+	const m = modeOverride ?? node.mode;
+	if (
+		typeof node.inner === 'string' &&
+		typeof node.orderByField === 'string' &&
+		(node.partitionByField == null || typeof node.partitionByField === 'string')
+	) {
+		const spec: WindowFieldSpec = {
+			window: 'avg',
+			field: node.inner,
+			orderBy: node.orderByField,
+			frame: m === 'trailing' ? [-w, 0] : m === 'leading' ? [0, w] : [-w, w]
+		};
+		if (typeof node.partitionByField === 'string') spec.partitionBy = node.partitionByField;
+		return spec;
+	}
+	return node.resolve(w, m).toString();
+}
+
+/**
+ * Convert a runtime FieldRef (or AutoBinNode / RollingAvgNode) back to a FieldSpec for JSON export.
  *
  * - string → pass through (column name)
  * - number → pass through (constant)
+ * - RollingAvgNode → WindowFieldSpec (or SQL string)
  * - AutoBinNode → { bin, steps? }
  * - AggregateNode → "count()" / "sum(field)" shorthand
  * - Other ExprNode → toString() fallback
@@ -281,6 +311,10 @@ export function fieldRefToSpec(value: unknown): FieldSpec | null {
 	if (typeof value === 'string') return value;
 	if (typeof value === 'number') return value as unknown as FieldSpec;
 	if (typeof value === 'function') return null; // can't serialize functions
+
+	if (isRollingAvgExpression(value)) {
+		return rollingAvgToSpec(value);
+	}
 
 	// AutoBinNode → { bin, steps? }
 	if (isBinExpression(value)) {

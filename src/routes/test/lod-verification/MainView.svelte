@@ -14,7 +14,7 @@
 		queriesIssued: 0
 	});
 
-	// Poll via MarkLODSurface (registered via onMarkLOD callback)
+	// Poll via MarkParamSurface (registered via onMarkLOD callback)
 	let lodSurface = $state(null);
 
 	$effect(() => {
@@ -22,13 +22,12 @@
 			const interval = setInterval(() => {
 				const host = lodSurface.getDensityHost();
 				const ctx = lodSurface.getDensityCtx();
-				const rungs = lodSurface.getRungs();
-				const dotsRung = rungs.find((r) => r.name === 'dots');
+				const diag = lodSurface.getDiagnostics?.();
 				lodState = {
 					visibleCount: ctx?.visibleCount ?? 0,
 					queryLatencyMs: host?.queryLatencyMs ?? 0,
 					timeSinceLastQuery: host?.timeSinceLastQuery ?? 0,
-					dotRadius: dotsRung?.dotRadius ?? 0,
+					dotRadius: diag?.dotRadius ?? 0,
 					shouldDecimate: ctx?.shouldDecimate ?? false,
 					density: ctx?.density ?? 0,
 					frameCallbackCount: host?.frameCallbackCount ?? 0,

@@ -4,7 +4,7 @@
 	import { histogramFit } from './utils/histogram-fit';
 	import { getContext, onDestroy, untrack } from 'svelte';
 	import { MarkLifecycleV2 } from './lifecycle/MarkLifecycleV2.svelte';
-	import type { MarkLODSurface } from '$lib/lod/rung-types';
+	import type { MarkParamSurface } from '$lib/lod/param-types';
 	import { rectsDriver, type RectsDriver, type RectsInputs } from '../rendering/RectsDriver.svelte';
 	import { SCALE_PRIORITIES } from '$lib/scales/ScalePriorities';
 	import { getGPUContext } from '$lib/gpu';
@@ -47,7 +47,7 @@
 		opacity?: number;
 		preferredXScaleType?: ScaleType | null;
 		fitDomain?: FitDomainProp;
-		onMarkLOD?: (surface: MarkLODSurface | null) => void;
+		onMarkLOD?: (surface: MarkParamSurface | null) => void;
 	}
 
 	let {

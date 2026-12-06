@@ -7,7 +7,7 @@ import type { TimeScaleState } from '$lib/scales/TimeScaleState.svelte';
 import type { BandScaleState } from '$lib/scales/BandScaleState.svelte';
 import type { DimValue } from '$lib/query-engine/categorical-identity';
 import { isTemporalScale } from '$lib/scales/scale-categories';
-import type { MarkLODSurface } from '$lib/lod/rung-types';
+import type { MarkParamSurface } from '$lib/lod/param-types';
 import type { ChartConfig } from '$lib/config/ChartConfig.svelte';
 import { Type, type Table } from '@uwdata/flechette';
 
@@ -327,11 +327,11 @@ export class TooltipManager {
 	}
 
 	/**
-	 * Get the MarkLODSurface for the currently active (hovered) mark, if any.
+	 * Get the MarkParamSurface for the currently active (hovered) mark, if any.
 	 */
-	get currentMarkLOD(): MarkLODSurface | null {
+	get currentMarkParams(): MarkParamSurface | null {
 		if (!this.currentMarkId || !this.#chartConfig) return null;
-		return this.#chartConfig.getMarkLOD(this.currentMarkId) ?? null;
+		return this.#chartConfig.getMarkParams(this.currentMarkId) ?? null;
 	}
 
 	/**

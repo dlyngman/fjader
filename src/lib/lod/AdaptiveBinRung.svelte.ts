@@ -16,8 +16,13 @@
 
 import type { GPUCoordinator } from '$lib/gpu/GPUCoordinator.svelte';
 import type { ChartContext } from '$lib/types';
-import type { LODRung } from './rung-types';
-import { multiplierBound } from './bin-multiplier';
+import type {
+	BinRebinEvent,
+	MarkLODDiagnostics,
+	ParamDescriptor,
+	ParamReadout
+} from './param-types';
+import { BIN_MULTIPLIER_MAX, BIN_MULTIPLIER_MIN, multiplierBound } from './bin-multiplier';
 
 export interface AdaptiveBinRungConfig {
 	/** Which axes have bin channels. */
@@ -57,12 +62,8 @@ export interface AdaptiveBinRungConfig {
 	binLabel?: (axis: 'x' | 'y', lo: number, hi: number) => string | null;
 }
 
-export class AdaptiveBinRung implements LODRung {
-	readonly name = 'bins';
+export class AdaptiveBinRung {
 	destroyed: boolean = false;
-
-	// Always active for histogram marks
-	readonly active = true;
 
 	// --- Dependencies ---
 	#gpuCoordinator: GPUCoordinator;
@@ -100,16 +101,7 @@ export class AdaptiveBinRung implements LODRung {
 	 * view reached another level; `multiplier`: shift+scroll). For a test page's
 	 * log: a re-bin nobody asked for shows here with the view that caused it.
 	 */
-	readonly history: Array<{
-		t: number;
-		axis: 'x' | 'y';
-		lo: number;
-		hi: number;
-		level: number;
-		from: number;
-		multiplier: number;
-		why: 'level' | 'multiplier';
-	}> = [];
+	readonly history: BinRebinEvent[] = [];
 
 	/** The first bin's width in data units, from the rows on screen. For the palette. */
 	get binStep(): number {
@@ -141,13 +133,53 @@ export class AdaptiveBinRung implements LODRung {
 		return (extent * dpr) / bins;
 	}
 
-	get props(): Record<string, unknown> {
+	/** Current bound in multiplier space: 'max' at finest, 'min' at coarsest, else null. */
+	bound(): 'min' | 'max' | null {
+		const b = this.#held?.() ?? multiplierBound(this.#chartContext.binStepMultiplier ?? 1.0);
+		return b === 'finest' ? 'max' : b === 'coarsest' ? 'min' : null;
+	}
+
+	/** Expose chart-level `bin.multiplier` as a ParamDescriptor for palette and Shift+scroll. */
+	param(): ParamDescriptor {
+		return {
+			id: 'bin.multiplier',
+			label: 'multiplier',
+			get: () => this.#chartContext.binStepMultiplier ?? 1.0,
+			set: (v) => this.#chartContext.setBinStepMultiplier?.(Number(v)),
+			range: { min: BIN_MULTIPLIER_MIN, max: BIN_MULTIPLIER_MAX, step: 0.1, bigStep: 0.5 },
+			scrub: {
+				step: (wheel) => this.adjustResolution(wheel),
+				readout: () => this.readout(),
+				bound: () => this.bound()
+			},
+			readouts: () => {
+				const rows: ParamReadout[] = [
+					{ label: 'bins', value: String(Math.round(this.numVisibleBins)) },
+					{ label: 'bin width', value: `${this.binWidthPx.toFixed(1)} px` },
+					{ label: 'step', value: this.binStep.toPrecision(3) }
+				];
+				const held = this.#held?.() ?? null;
+				if (held) {
+					rows.push({
+						label: held,
+						value: held === 'finest' ? 'at the padding limit' : 'the fewest a path draws',
+						active: true
+					});
+				}
+				return rows;
+			},
+			summary: () => `${Math.round(this.numVisibleBins)} bins`
+		};
+	}
+
+	/** Diagnostic snapshot for test and benchmark pages. */
+	diagnostics(): NonNullable<MarkLODDiagnostics['bins']> {
 		return {
 			binStep: this.binStep,
 			numVisibleBins: this.numVisibleBins,
 			binWidthPx: this.binWidthPx,
-			held: this.#held?.() ?? null,
-			multiplier: this.#chartContext.binStepMultiplier ?? 1.0
+			frameCallbackCount: this.frameCallbackCount,
+			history: this.history
 		};
 	}
 

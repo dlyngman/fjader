@@ -284,6 +284,11 @@ export interface MarkConfig {
 	 */
 	binWindow?: BinWindow | null;
 	/**
+	 * Read an active param override for this mark (from ChartConfig.getParam),
+	 * falling back to `base` when no override applies or when `base` changed.
+	 */
+	getParam?: <T extends number | string>(paramId: string, base: T) => T;
+	/**
 	 * For the padding rows of a table keyed by its bin (`padRows`): the alias to
 	 * write the binned axis's key under, beside the channels, and the key's SQL,
 	 * which names the bin it is of. Per query.

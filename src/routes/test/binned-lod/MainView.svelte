@@ -16,14 +16,14 @@
 	$effect(() => {
 		if (lodSurface) {
 			const interval = setInterval(() => {
-				const rungs = lodSurface.getRungs();
-				const bins = rungs.find((r) => r.name === 'bins' && !r.destroyed);
+				const bins = lodSurface.getDiagnostics?.().bins;
+				const mult = lodSurface.getParams().find((p) => p.id === 'bin.multiplier');
 				if (bins) {
 					diagnostics = {
 						binStep: bins.binStep,
 						numVisibleBins: bins.numVisibleBins,
 						binWidthPx: bins.binWidthPx,
-						multiplier: bins.props.multiplier ?? 1.0,
+						multiplier: mult ? Number(mult.get()) : 1.0,
 						frameCallbackCount: bins.frameCallbackCount
 					};
 				}
@@ -75,7 +75,7 @@
 					</tbody>
 				</table>
 			{:else}
-				<p class="no-data">No MarkLODSurface registered yet</p>
+				<p class="no-data">No MarkParamSurface registered yet</p>
 			{/if}
 		</div>
 	</div>

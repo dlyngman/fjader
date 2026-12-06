@@ -77,13 +77,14 @@ export class RollingAvgNode implements ChannelRecipe {
 		return this.#mode();
 	}
 
-	/** Resolve to a Mosaic window expression with current parameters. */
-	resolve() {
-		const w = this.windowSize;
+	/** Resolve to a Mosaic window expression with current (or overridden) parameters. */
+	resolve(windowOverride?: number, modeOverride?: SmoothMode) {
+		const w = windowOverride ?? this.windowSize;
+		const m = modeOverride ?? this.mode;
 		const frame =
-			this.mode === 'trailing'
+			m === 'trailing'
 				? frameRows([preceding(w), currentRow()])
-				: this.mode === 'leading'
+				: m === 'leading'
 					? frameRows([currentRow(), following(w)])
 					: frameRows([preceding(w), following(w)]);
 		// A column or a row-level expression: wrapped in avg() (smoothing the

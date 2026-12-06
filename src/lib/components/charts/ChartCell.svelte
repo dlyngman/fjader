@@ -2,7 +2,7 @@
 	import type { ScaleGeneration } from '$lib/scales/ScaleGeneration.svelte';
 	import type { ChartVisibility } from './ChartVisibility.svelte';
 	import { SETTLE_MS, type ChartHover } from './ChartHover.svelte';
-	import type { MarkLODSurface } from '$lib/lod/rung-types';
+	import type { MarkParamSurface } from '$lib/lod/param-types';
 	import type { ChartReadout } from './ChartReadout.svelte';
 	import ReadoutCell from './ReadoutCell.svelte';
 	import { setContext, getContext, onMount } from 'svelte';
@@ -710,15 +710,15 @@
 	 * the chart's bins instead, past the mark's bounds and with no readout.
 	 * Plain: read and written by the wheel handler only.
 	 */
-	let gestureLOD: MarkLODSurface | null = null;
-	let gestureLODAt = 0;
+	let gestureSurface: MarkParamSurface | null = null;
+	let gestureSurfaceAt = 0;
 
-	function lodForGesture(now: number): MarkLODSurface | null {
-		const hovered = tooltipManager?.currentMarkLOD ?? null;
-		if (hovered) gestureLOD = hovered;
-		else if (now - gestureLODAt > SETTLE_MS) gestureLOD = null;
-		gestureLODAt = now;
-		return gestureLOD ?? chartConfig.binnedMarkLOD();
+	function paramsForGesture(now: number): MarkParamSurface | null {
+		const hovered = tooltipManager?.currentMarkParams ?? null;
+		if (hovered?.getScrubParam()) gestureSurface = hovered;
+		else if (now - gestureSurfaceAt > SETTLE_MS) gestureSurface = null;
+		gestureSurfaceAt = now;
+		return gestureSurface ?? chartConfig.binnedMarkParams() ?? chartConfig.singleScrubParams();
 	}
 
 	/** When the Shift+scroll gesture's last event came, its tail included (wheelPartOf); 0: none. */
@@ -745,14 +745,12 @@
 			if (prevDetailAt === 0 || now - prevDetailAt > SETTLE_MS) {
 				detailCheckpointed = false;
 			}
-			// Per-mark routing via rung-based API: the gesture's mark, held through it.
-			const lodSurface = lodForGesture(now);
-			const apply = () =>
-				lodSurface
-					? lodSurface.adjustResolution(delta)
-					: scales.adjustBinMultiplier(delta < 0 ? 0.035 : -0.035);
-			// Re-binning changes the data as a zoom does: a gesture too, when it
-			// changed anything (not at a bound), as a zoom counts when it zoomed.
+			// Single Shift+scroll rule: hovered mark's first scrub param, else chart bins / sole scrub mark.
+			const surface = paramsForGesture(now);
+			if (!surface) return;
+			const apply = () => surface.scrub(delta);
+			// Re-binning / scrubbing changes the data as a zoom does: a gesture too,
+			// when it changed anything (not at a bound), as a zoom counts when it zoomed.
 			// Push an undo checkpoint only on the first event that actually changes
 			// state, so no-op scrolls at a bound or under a step threshold neither
 			// record an empty entry nor clear the redo stack.
@@ -766,7 +764,7 @@
 			if (changed) wheelGesture();
 			// Said whether or not it changed: at a bound, the readout is why not.
 			// In the x spot for either axis, where a longer readout has room.
-			const said = lodSurface?.readout?.() ?? null;
+			const said = surface.readout();
 			if (said) chartReadout?.show(chartContext.chartId, 'x', said);
 			return;
 		}
