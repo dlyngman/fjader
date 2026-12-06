@@ -14,7 +14,8 @@
 <script lang="ts">
 	import { onDestroy } from 'svelte';
 	import type { SvelteMap } from 'svelte/reactivity';
-	import { column as sqlColumn, isBetween } from '@uwdata/mosaic-sql';
+	import { column as sqlColumn } from '@uwdata/mosaic-sql';
+	import { intervalPredicate } from './brush-utils';
 	import type { LinearScaleState } from '$lib/scales/LinearScaleState.svelte';
 	import type { FilterGroup } from '$lib/query-engine/FilterGroup.svelte';
 	import { IntervalDrag1D as Drag, type CellPixels } from './interval-drag.svelte';
@@ -59,7 +60,7 @@
 	const drag = new Drag({
 		range(min, max) {
 			if (!live) return false;
-			handle.update(isBetween(columnRef, [min, max]), [min, max]);
+			handle.update(intervalPredicate(columnRef, min, max), [min, max]);
 			return true;
 		},
 		clear() {

@@ -5,17 +5,34 @@
  * The GPU holds a column as f32 (`COALESCE(CAST(col AS REAL), NaN)`) and
  * passes a row when `lo <= value <= hi` against bounds rounded inwards to f32
  * (mask-clauses.ts); a NaN never passes. That comparison is written here in
- * SQL, in REAL, and counted against the brush's own predicate, `col BETWEEN
- * lo AND hi` at the column's type.
+ * SQL, in REAL, and counted against the brush's own predicate
+ * (`intervalPredicate`, interactors/brush-utils.ts).
  *
  * Exact for REAL and for integers below 2^24. For a DOUBLE and for a larger
  * integer it can differ, and only by rows within one f32 step of a bound:
  * counted here, so the size of it is a number and not a guess.
+ *
+ * Exact for REAL because the brush rounds its bounds inwards for a REAL
+ * column, as the mask does. A plain `col BETWEEN lo AND hi` is not: the
+ * database rounds each bound to the NEAREST f32, and a row holding exactly
+ * that value passes when the f32 lies outside the bound. Worse, DuckDB 1.4
+ * converts a many-digit decimal literal to an f32 a step off the nearest about
+ * one time in twelve, so every REAL constant here is `realLiteral`, read from
+ * text. The data is seeded, and a row is planted at each f32 around each bound
+ * (`edges`), so those cases are in every run and no run fails by chance.
  */
 
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import duckdb from 'duckdb';
-import { f32AtLeast, f32AtMost, f32IntervalSql, maskedClauseSql } from './mask-clauses';
+import { column as columnRef } from '@uwdata/mosaic-sql';
+import {
+	f32AtLeast,
+	f32AtMost,
+	f32IntervalSql,
+	maskedClauseSql,
+	realLiteral
+} from './mask-clauses';
+import { buildColumnRef, intervalPredicate } from '$lib/interactors/brush-utils';
 
 let db: duckdb.Database;
 const all = (sql: string) =>
@@ -28,6 +45,8 @@ const ROWS = 50000;
 
 beforeAll(async () => {
 	db = new duckdb.Database(':memory:');
+	// The same rows every run: `r` and `d` are random().
+	await all(`SELECT setseed(0.42)`);
 	// Every 13th row NULL. `d` and `big` hold values an f32 cannot: decimals
 	// with more digits, integers past 2^24.
 	await all(`
@@ -43,16 +62,18 @@ beforeAll(async () => {
 
 afterAll(() => new Promise<void>((res) => db.close(() => res())));
 
-/** The brush's own predicate, at the column's type. */
-const inSql = (column: string, lo: number, hi: number) =>
-	one(`SELECT count(*)::DOUBLE AS n FROM t WHERE ${column} BETWEEN ${lo} AND ${hi}`);
+/** The brush's own predicate, as an interval control writes it. */
+const brush = (column: string, lo: number, hi: number) =>
+	String(intervalPredicate(columnRef(column), lo, hi));
+const inSql = (column: string, lo: number, hi: number, table = 't') =>
+	one(`SELECT count(*)::DOUBLE AS n FROM ${table} WHERE ${brush(column, lo, hi)}`);
 
 /** What the mask kernel computes, in REAL. */
 const onGpu = (column: string, lo: number, hi: number) => {
 	const v = `COALESCE(CAST(${column} AS REAL), 'NaN'::REAL)`;
 	return one(
 		`SELECT count(*)::DOUBLE AS n FROM t WHERE NOT isnan(${v}) ` +
-			`AND ${v} >= CAST(${f32AtLeast(lo)} AS REAL) AND ${v} <= CAST(${f32AtMost(hi)} AS REAL)`
+			`AND ${v} >= ${realLiteral(f32AtLeast(lo))} AND ${v} <= ${realLiteral(f32AtMost(hi))}`
 	);
 };
 
@@ -90,6 +111,125 @@ describe.each(['small', 'medium', 'r'])('an interval on %s (exact)', (column) =>
 	});
 });
 
+describe("a brush's predicate at the f32 values around its bounds", () => {
+	// For each bound: the f32 nearest it, the nearest not below and the nearest
+	// not above. One of the last two is the nearest, and lies OUTSIDE the bound
+	// whenever the bound is not itself an f32.
+	const around = (b: number) => [Math.fround(b), f32AtLeast(b), f32AtMost(b)];
+	const ORIGIN = 1_600_000_000;
+	/** What the bounds mean: the comparison in DOUBLE, where both sides are exact. */
+	const exact = (expr: string, lo: number, hi: number, table: string) =>
+		one(
+			`SELECT count(*)::DOUBLE AS n FROM ${table} ` +
+				`WHERE CAST(${expr} AS DOUBLE) BETWEEN CAST(${lo} AS DOUBLE) AND CAST(${hi} AS DOUBLE)`
+		);
+
+	beforeAll(async () => {
+		const values = [...new Set(BOUNDS.flat().flatMap(around))];
+		const rows = values.map((v) => `(${realLiteral(v)}, CAST('${v}' AS DOUBLE))`).join(', ');
+		await all(`CREATE TABLE edges AS SELECT * FROM (VALUES ${rows}) AS v(r, d)`);
+		// A time axis's column: timestamps at those offsets from the scale's origin.
+		await all(
+			`CREATE TABLE times AS SELECT to_timestamp(${ORIGIN} + d) AS ts FROM edges ` +
+				`UNION ALL SELECT to_timestamp(${ORIGIN} + r * 1000) FROM t WHERE r IS NOT NULL`
+		);
+	});
+
+	it.each(BOUNDS)('a REAL column: exactly the rows in [%f, %f]', async (lo, hi) => {
+		for (const table of ['edges', 't']) {
+			const n = await inSql('r', lo, hi, table);
+			expect(n).toBe(await exact('r', lo, hi, table));
+			// And so the rows the GPU's mask passes.
+			const v = `COALESCE(CAST(r AS REAL), 'NaN'::REAL)`;
+			expect(n).toBe(
+				await one(
+					`SELECT count(*)::DOUBLE AS n FROM ${table} WHERE NOT isnan(${v}) ` +
+						`AND ${v} >= ${realLiteral(f32AtLeast(lo))} AND ${v} <= ${realLiteral(f32AtMost(hi))}`
+				)
+			);
+		}
+	});
+
+	it('where a plain BETWEEN differs: a row at an f32 next to a bound, on the wrong side', async () => {
+		// What made this a brush's own predicate. Counted over the planted rows
+		// and every pair of bounds: at least one pair passes a row it should not,
+		// or drops one it should pass.
+		let differing = 0;
+		for (const [lo, hi] of BOUNDS) {
+			const plain = await one(
+				`SELECT count(*)::DOUBLE AS n FROM edges WHERE r BETWEEN ${lo} AND ${hi}`
+			);
+			if (plain !== (await exact('r', lo, hi, 'edges'))) differing++;
+		}
+		expect(differing).toBeGreaterThan(0);
+	});
+
+	it('writes an f32 into SQL exactly, where a decimal literal cast to REAL does not', async () => {
+		// 0.699999988079071 is an f32. Kept as a statement of why realLiteral
+		// reads text: if the cast is ever exact, this says so by failing. That
+		// is THIS engine, the `duckdb` package the tests run. The browser runs
+		// DuckDB-WASM's own (v1.3.2 at 1.30.0, with the same inexact cast), and
+		// the two are upgraded apart: before dropping realLiteral, check the
+		// browser's too (`/test/query-load?bounds=1` logs its version and this
+		// very cast as `facts`).
+		const [row] = await all(
+			`SELECT ${realLiteral(0.699999988079071)}::DOUBLE AS text, CAST(0.699999988079071 AS REAL)::DOUBLE AS literal`
+		);
+		expect(row.text).toBe(0.699999988079071);
+		expect(row.literal).not.toBe(0.699999988079071);
+		const exactly = await all(
+			`SELECT count(*)::DOUBLE AS n FROM edges WHERE CAST(r AS DOUBLE) <> d`
+		);
+		expect(Number(exactly[0].n)).toBe(0);
+	});
+
+	it.each(['d', 'small', 'medium', 'big'])(
+		'leaves a %s column its plain comparison: the same rows',
+		async (column) => {
+			for (const [lo, hi] of BOUNDS) {
+				const scale = column === 'medium' ? 5000 : column === 'big' ? 17000 : 1;
+				const [a, b] = [lo * scale, hi * scale];
+				const table = column === 'd' ? 'edges' : 't';
+				const plain = await one(
+					`SELECT count(*)::DOUBLE AS n FROM ${table} WHERE ${column} BETWEEN ${a} AND ${b}`
+				);
+				expect(await inSql(column, a, b, table)).toBe(plain);
+				if (column === 'd') expect(await inSql('d', a, b, 't')).toBe(await exact('d', a, b, 't'));
+			}
+		}
+	);
+
+	it.each(BOUNDS)('a time axis, whose offsets are REAL: [%f, %f]', async (lo, hi) => {
+		const offsets = buildColumnRef('ts', { originSeconds: ORIGIN })!;
+		const predicate = String(intervalPredicate(offsets, lo, hi));
+		// Known to be REAL where it is built: nothing left for the database to choose.
+		expect(predicate).not.toContain('CASE');
+		const n = await one(`SELECT count(*)::DOUBLE AS n FROM times WHERE ${predicate}`);
+		expect(n).toBe(await exact(String(offsets), lo, hi, 'times'));
+	});
+
+	it('is planned as the plain comparison: the choice by type is made once, not per row', async () => {
+		const plan = (await all(`EXPLAIN SELECT count(*) FROM t WHERE ${brush('r', 0.1, 0.7)}`))
+			.map((row) => Object.values(row).join('\n'))
+			.join('\n');
+		expect(brush('r', 0.1, 0.7)).toContain('CASE');
+		expect(plan).not.toContain('CASE');
+		expect(plan).not.toContain('typeof');
+		expect(plan).not.toMatch(/CAST\(r AS/);
+		expect(plan).toMatch(/r\s*>=\s*0\.1/);
+		// And a column of another type runs the comparison it ran before.
+		const plans = async (where: string) =>
+			(await all(`EXPLAIN SELECT count(*) FROM t WHERE ${where}`))
+				.map((row) => Object.values(row).join('\n'))
+				.join('\n');
+		for (const column of ['d', 'small', 'medium', 'big']) {
+			expect(await plans(brush(column, 0.1, 0.7))).toBe(
+				await plans(`${column} BETWEEN 0.1 AND 0.7`)
+			);
+		}
+	});
+});
+
 describe('an interval on a DOUBLE or a large integer (within one f32 step)', () => {
 	it('differs for a row between a bound and the f32 it rounds to', async () => {
 		// 0.1 as a double is below the f32 nearest it; a lower bound just above
@@ -98,7 +238,7 @@ describe('an interval on a DOUBLE or a large integer (within one f32 step)', () 
 		const lo = 0.1 + 1e-12;
 		const sql = await one(`SELECT count(*)::DOUBLE AS n FROM edge WHERE d BETWEEN ${lo} AND 1`);
 		const gpu = await one(
-			`SELECT count(*)::DOUBLE AS n FROM edge WHERE CAST(d AS REAL) >= CAST(${f32AtLeast(lo)} AS REAL)`
+			`SELECT count(*)::DOUBLE AS n FROM edge WHERE CAST(d AS REAL) >= ${realLiteral(f32AtLeast(lo))}`
 		);
 		expect([sql, gpu]).toEqual([0, 1]);
 	});
@@ -110,7 +250,7 @@ describe('an interval on a DOUBLE or a large integer (within one f32 step)', () 
 			const [a, b] =
 				column === 'big' ? [16777216 + Math.abs(lo) * scale, 16777216 + 1e6] : [lo, hi];
 			const v = `COALESCE(CAST(${column} AS REAL), 'NaN'::REAL)`;
-			const gpu = `(NOT isnan(${v}) AND ${v} >= CAST(${f32AtLeast(a)} AS REAL) AND ${v} <= CAST(${f32AtMost(b)} AS REAL))`;
+			const gpu = `(NOT isnan(${v}) AND ${v} >= ${realLiteral(f32AtLeast(a))} AND ${v} <= ${realLiteral(f32AtMost(b))})`;
 			const sql = `(${column} BETWEEN ${a} AND ${b})`;
 			// A step of f32 at these magnitudes is at most 2^-13 for |d| < 1024
 			// and 2 for the integers just past 2^24.
@@ -135,7 +275,7 @@ describe("an interval as a lookup's SQL (f32IntervalSql)", () => {
 	/** The rows the GPU passes against the rows the SQL passes: how many differ, either way. */
 	const disagreeing = (column: string, lo: number, hi: number) => {
 		const v = `COALESCE(CAST(${column} AS REAL), 'NaN'::REAL)`;
-		const gpu = `(NOT isnan(${v}) AND ${v} >= CAST(${f32AtLeast(lo)} AS REAL) AND ${v} <= CAST(${f32AtMost(hi)} AS REAL))`;
+		const gpu = `(NOT isnan(${v}) AND ${v} >= ${realLiteral(f32AtLeast(lo))} AND ${v} <= ${realLiteral(f32AtMost(hi))})`;
 		const lookup = `COALESCE((${f32IntervalSql({ id: '', column, lo: f32AtLeast(lo), hi: f32AtMost(hi) })}), false)`;
 		return one(`SELECT count(*)::DOUBLE AS n FROM t WHERE ${gpu} IS DISTINCT FROM ${lookup}`);
 	};
@@ -164,7 +304,7 @@ describe("an interval as a lookup's SQL (f32IntervalSql)", () => {
 		};
 		const sql = maskedClauseSql(brush as never, () => true);
 		expect(sql).toContain('CAST("d" AS REAL) >= CAST(');
-		expect(sql).toContain('CAST("r" AS REAL) <= CAST(1 AS REAL)');
+		expect(sql).toContain(`CAST("r" AS REAL) <= CAST('1' AS REAL)`);
 		const toggle = {
 			predicate: `"cat" IN ('a')`,
 			value: null,

@@ -1,11 +1,10 @@
 <script lang="ts">
 	import { getContext, onDestroy, untrack } from 'svelte';
-	import { isBetween } from '@uwdata/mosaic-sql';
 	import { declareOverlay, getDeclarationChart } from '$lib/components/charts/declarations.svelte';
 	import { TimeScaleState } from '$lib/scales/TimeScaleState.svelte';
 	import type { FilterGroupRegistry } from '$lib/query-engine/FilterGroupRegistry.svelte';
 	import type { Clause } from '$lib/query-engine/CrossfilterSelection.svelte';
-	import { buildColumnRef } from './brush-utils';
+	import { buildColumnRef, intervalPredicate } from './brush-utils';
 	import { parseOffset, applyOffset, formatOffsetLabel } from './calendar-offset';
 	import { ClauseRelay } from './relay-clauses';
 	import DerivedInterval1DCell from './DerivedInterval1DCell.svelte';
@@ -117,7 +116,7 @@
 		if (!ref) return;
 		lastMin = min;
 		lastMax = max;
-		targetGroup.upsertManual(sourceKey, isBetween(ref, [min, max]), [min, max], {
+		targetGroup.upsertManual(sourceKey, intervalPredicate(ref, min, max), [min, max], {
 			kind: 'range',
 			column: fieldStr,
 			label: fieldStr,

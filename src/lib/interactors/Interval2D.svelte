@@ -1,11 +1,11 @@
 <script lang="ts">
 	import { getContext, onDestroy, untrack } from 'svelte';
-	import { and, isBetween } from '@uwdata/mosaic-sql';
+	import { and } from '@uwdata/mosaic-sql';
 	import { declareOverlay, getDeclarationChart } from '$lib/components/charts/declarations.svelte';
 	import { LinearScaleState } from '$lib/scales/LinearScaleState.svelte';
 	import type { FieldRef } from '$lib/types';
 	import type { FilterGroupRegistry } from '$lib/query-engine/FilterGroupRegistry.svelte';
-	import { buildColumnRef } from './brush-utils';
+	import { buildColumnRef, intervalPredicate } from './brush-utils';
 	import { CellPixels, IntervalDrag2D, type IntervalShared } from './interval-drag.svelte';
 	import Interval2DCell from './Interval2DCell.svelte';
 
@@ -54,7 +54,10 @@
 	const drag = new IntervalDrag2D({
 		range(x0, x1, y0, y1) {
 			if (!live || !xColumnRef || !yColumnRef) return false;
-			const predicate = and([isBetween(xColumnRef, [x0, x1]), isBetween(yColumnRef, [y0, y1])]);
+			const predicate = and([
+				intervalPredicate(xColumnRef, x0, x1),
+				intervalPredicate(yColumnRef, y0, y1)
+			]);
 			handle.update(predicate, [
 				[x0, x1],
 				[y0, y1]
