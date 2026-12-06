@@ -184,7 +184,7 @@ describe("a brush's predicate at the f32 values around its bounds", () => {
 	});
 
 	it.each(['d', 'small', 'medium', 'big'])(
-		'leaves a %s column its plain comparison: the same rows',
+		'selects the rows the plain comparison does on a %s column',
 		async (column) => {
 			for (const [lo, hi] of BOUNDS) {
 				const scale = column === 'medium' ? 5000 : column === 'big' ? 17000 : 1;
@@ -217,16 +217,120 @@ describe("a brush's predicate at the f32 values around its bounds", () => {
 		expect(plan).not.toContain('typeof');
 		expect(plan).not.toMatch(/CAST\(r AS/);
 		expect(plan).toMatch(/r\s*>=\s*0\.1/);
-		// And a column of another type runs the comparison it ran before.
-		const plans = async (where: string) =>
-			(await all(`EXPLAIN SELECT count(*) FROM t WHERE ${where}`))
+		const plans = async (where: string, table = 't') =>
+			(await all(`EXPLAIN SELECT count(*) FROM ${table} WHERE ${where}`))
 				.map((row) => Object.values(row).join('\n'))
 				.join('\n');
-		for (const column of ['d', 'small', 'medium', 'big']) {
-			expect(await plans(brush(column, 0.1, 0.7))).toBe(
-				await plans(`${column} BETWEEN 0.1 AND 0.7`)
-			);
+		// A DOUBLE column runs the comparison it ran before.
+		expect(await plans(brush('d', 12.37, 40.9))).toBe(await plans(`d BETWEEN 12.37 AND 40.9`));
+		// An integer column is compared as it is, against the integers inside
+		// the bounds: the plain comparison casts it to a DECIMAL on every row.
+		expect(await plans(`small BETWEEN 12.37 AND 40.9`)).toContain('CAST(');
+		// Bounds inside each column's values: outside them the planner answers
+		// from the column's statistics, with no filter to look at.
+		for (const [column, lo, hi, first] of [
+			['small', 12.37, 40.9, 13],
+			['medium', 61850.5, 204500.25, 61851]
+		] as const) {
+			const plan = await plans(brush(column, lo, hi));
+			expect(plan).not.toContain('CASE');
+			expect(plan).not.toContain('typeof');
+			expect(plan).not.toContain('CAST(');
+			expect(plan).toMatch(new RegExp(`${column}\\s*>=\\s*${first}`));
 		}
+	});
+});
+
+describe("a brush's predicate on integer columns of every width", () => {
+	const SIGNED = ['ti', 'si', 'ii', 'bi', 'hi'];
+	const UNSIGNED = ['uti', 'usi', 'uii', 'ubi', 'uhi'];
+	// On integers, between them, below zero, wholly below zero, holding none,
+	// and past what a BIGINT holds.
+	const INT_BOUNDS: [number, number][] = [
+		[12.37, 40.9],
+		[13, 40],
+		[-5.5, 40.9],
+		[-0.5, 3.2],
+		[-9.5, -2.5],
+		[0.2, 0.8],
+		// Below zero and holding no integer: its lower bound rounds to -0.
+		[-0.5, -0.2],
+		[5, 1e20]
+	];
+
+	beforeAll(async () => {
+		await all(`
+			CREATE TABLE ints AS SELECT
+				(i % 200 - 100)::TINYINT AS ti, (i % 3000 - 1500)::SMALLINT AS si, (i - 5000)::INTEGER AS ii,
+				(i - 5000)::BIGINT AS bi, (i - 5000)::HUGEINT AS hi,
+				(i % 200)::UTINYINT AS uti, (i % 3000)::USMALLINT AS usi, i::UINTEGER AS uii,
+				i::UBIGINT AS ubi, i::UHUGEINT AS uhi
+			FROM range(10000) r(i)
+		`);
+		// Values past what the next signed type holds: an unsigned column cast to
+		// one, as a negative literal makes DuckDB do, fails on these.
+		await all(
+			`INSERT INTO ints (ubi, uhi) VALUES (18446744073709551615::UBIGINT, 18446744073709551615::UHUGEINT * 4)`
+		);
+	});
+
+	it.each([...SIGNED, ...UNSIGNED])('%s: the rows the plain comparison selects', async (column) => {
+		for (const [lo, hi] of INT_BOUNDS) {
+			const plain = await one(
+				`SELECT count(*)::DOUBLE AS n FROM ints WHERE ${column} BETWEEN ${lo} AND ${hi}`
+			);
+			expect([lo, hi, await inSql(column, lo, hi, 'ints')]).toEqual([lo, hi, plain]);
+		}
+	});
+
+	it.each([...SIGNED, ...UNSIGNED])(
+		'%s: the same rows where the predicate is evaluated per row, not folded',
+		async (column) => {
+			// A bare WHERE lets the planner answer an empty interval without
+			// looking at a row. Beside an OR (a padded preagg table's `__pad OR
+			// (...)`) or as a value (a mask the database computes) every row is
+			// compared, and a literal the column cannot be compared with fails.
+			for (const [lo, hi] of INT_BOUNDS) {
+				const plain = await one(
+					`SELECT count(*)::DOUBLE AS n FROM ints WHERE ${column} BETWEEN ${lo} AND ${hi}`
+				);
+				const predicate = brush(column, lo, hi);
+				const asValue = await one(
+					`SELECT COALESCE(sum(CASE WHEN ${predicate} THEN 1 ELSE 0 END), 0)::DOUBLE AS n FROM ints`
+				);
+				const besideOr = await one(
+					`SELECT count(*)::DOUBLE AS n FROM ints WHERE (${predicate}) OR ${column} IS NULL`
+				);
+				const nulls = await one(`SELECT count(*)::DOUBLE AS n FROM ints WHERE ${column} IS NULL`);
+				expect([lo, hi, asValue, besideOr]).toEqual([lo, hi, plain, plain + nulls]);
+			}
+		}
+	);
+
+	it.each([...SIGNED, ...UNSIGNED])(
+		'%s: compared as it is, no cast of the column',
+		async (column) => {
+			for (const [lo, hi] of [
+				[12.37, 40.9],
+				[-5.5, 40.9]
+			]) {
+				const plan = (await all(`EXPLAIN SELECT count(*) FROM ints WHERE ${brush(column, lo, hi)}`))
+					.map((row) => Object.values(row).join('\n'))
+					.join('\n');
+				expect(plan).not.toContain('CASE');
+				expect(plan).not.toContain('CAST(');
+				expect(plan).toMatch(new RegExp(`${column}\\s*<=\\s*40`));
+			}
+		}
+	);
+
+	it('an unsigned column under a bound below zero: what a negative literal would do to it', async () => {
+		// Why the unsigned branch starts at 0. UHUGEINT past 2^63 does not
+		// convert to the signed type DuckDB picks; if it ever does, this fails.
+		await expect(all(`SELECT count(*) FROM ints WHERE uhi BETWEEN -5 AND 40`)).rejects.toThrow(
+			/Conversion Error/
+		);
+		expect(await inSql('uhi', -5.5, 40.9, 'ints')).toBe(41);
 	});
 });
 

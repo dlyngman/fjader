@@ -421,12 +421,14 @@
 
 	/**
 	 * ?bounds=1: a brush's predicate in DuckDB-WASM, where it has to be right
-	 * and free. For three pairs of bounds (narrow, wide, and one of 16 digits) and three
-	 * column types:
+	 * and free. For four pairs of bounds (narrow, wide, one of 16 digits, one
+	 * holding no integer) and five column types:
 	 *
 	 *   plain    `col BETWEEN lo AND hi`: what a brush wrote before
-	 *   brush    intervalPredicate: inward f32 bounds for a REAL column, chosen
-	 *            by the database with a CASE on typeof, the plain one otherwise
+	 *   brush    intervalPredicate: the bounds at the column's type, rounded
+	 *            inwards (f32 for a REAL column, integers for an integer one,
+	 *            from 0 for an unsigned one), chosen by the database with a
+	 *            CASE on typeof; the plain comparison otherwise
 	 *   exact    the comparison in DOUBLE, column widened: what the bounds mean,
 	 *            and the cost of saying so the direct way
 	 *
@@ -456,14 +458,18 @@
 		const PAIRS = [
 			['narrow', 12.37, 12.9],
 			['wide', -600.1, 600.1],
-			['thirds', -0.3333333333333333, 333.3333333333333]
+			['thirds', -0.3333333333333333, 333.3333333333333],
+			// No integer between them: an integer column's read is empty.
+			['none', 0.2, 0.8]
 		];
 		const rows = scale * 231083;
 		await queryEngine.exec(`SELECT setseed(0.42)`);
 		await queryEngine.exec(`
 			CREATE OR REPLACE TABLE bounds_t AS
 			SELECT (random() * 2000 - 1000)::REAL AS r, random() * 2000 - 1000 AS d,
-				(i % 3000 - 1500)::SMALLINT AS s, (i % 100)::SMALLINT AS g
+				(i % 3000 - 1500)::SMALLINT AS s, (i % 3000)::UINTEGER AS u,
+				(i % 3000)::UHUGEINT + 18446744073709551615::UHUGEINT * (i % 2)::UHUGEINT AS h,
+				(i % 100)::SMALLINT AS g
 			FROM range(${rows}) x(i)
 		`);
 		// A row at each f32 around each bound: the nearest, the one not below,
@@ -478,7 +484,8 @@
 			)
 		];
 		await queryEngine.exec(
-			`CREATE OR REPLACE TABLE bounds_planted AS SELECT r, r::DOUBLE AS d, 0::SMALLINT AS s, 0::SMALLINT AS g ` +
+			`CREATE OR REPLACE TABLE bounds_planted AS SELECT r, r::DOUBLE AS d, 0::SMALLINT AS s, ` +
+				`0::UINTEGER AS u, 0::UHUGEINT AS h, 0::SMALLINT AS g ` +
 				`FROM (VALUES ${around.map((v) => `(${realLiteral(v)})`).join(', ')}) v(r)`
 		);
 
@@ -489,6 +496,10 @@
 		});
 		const facts = {
 			version: await text(`SELECT version()`),
+			// What each column IS: a product with a BIGINT is a DOUBLE, not a UHUGEINT.
+			types: await text(
+				`SELECT typeof(r) || ' ' || typeof(d) || ' ' || typeof(s) || ' ' || typeof(u) || ' ' || typeof(h) FROM bounds_t LIMIT 1`
+			),
 			// Is a decimal literal cast to REAL the f32 it names? 0.699999988079071 is one.
 			literalToReal: await text(
 				`SELECT CAST(0.699999988079071 AS REAL)::DOUBLE AS literal, ${realLiteral(0.699999988079071)}::DOUBLE AS fromText`
@@ -496,22 +507,25 @@
 		};
 		const cases = [];
 		for (const [name, lo, hi] of PAIRS) {
-			for (const col of ['r', 'd', 's']) {
+			// r REAL, d DOUBLE, s SMALLINT, u UINTEGER, h UHUGEINT (half its rows
+			// past 2^64: a column a negative literal cannot be compared with).
+			for (const col of ['r', 'd', 's', 'u', 'h']) {
 				for (const [form, where] of Object.entries(forms(col, lo, hi))) {
-					cases.push({
-						pair: name,
-						column: col,
-						form,
-						where,
-						plan: await text(
+					// A form the engine refuses (a column that cannot be cast as
+					// the form asks) is a finding, not the end of the probe.
+					const c = { pair: name, column: col, form, where, ms: [] };
+					try {
+						c.plan = await text(
 							`EXPLAIN SELECT g, count(*) AS n FROM bounds_t WHERE ${where} GROUP BY g`
-						),
-						count: Number(await text(`SELECT count(*)::DOUBLE FROM bounds_t WHERE ${where}`)),
-						planted: Number(
+						);
+						c.count = Number(await text(`SELECT count(*)::DOUBLE FROM bounds_t WHERE ${where}`));
+						c.planted = Number(
 							await text(`SELECT count(*)::DOUBLE FROM bounds_planted WHERE ${where}`)
-						),
-						ms: []
-					});
+						);
+					} catch (error) {
+						c.error = String(error);
+					}
+					cases.push(c);
 				}
 			}
 		}
@@ -520,6 +534,7 @@
 		for (let rep = 0; rep < BOUNDS_REPS; rep++) {
 			probeStatus = `bounds probe: round ${rep + 1} of ${BOUNDS_REPS}`;
 			for (const c of cases) {
+				if (c.error) continue;
 				const t0 = performance.now();
 				await queryEngine.query(
 					`SELECT g, count(*) AS n FROM bounds_t WHERE ${c.where} GROUP BY g`
