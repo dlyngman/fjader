@@ -1,11 +1,10 @@
 <script lang="ts">
 	import { getContext, onDestroy, untrack } from 'svelte';
-	import { isBetween } from '@uwdata/mosaic-sql';
 	import { declareOverlay, getDeclarationChart } from '$lib/components/charts/declarations.svelte';
 	import { LinearScaleState } from '$lib/scales/LinearScaleState.svelte';
 	import type { FieldRef } from '$lib/types';
 	import type { FilterGroupRegistry } from '$lib/query-engine/FilterGroupRegistry.svelte';
-	import { buildColumnRef } from './brush-utils';
+	import { buildColumnRef, intervalPredicate } from './brush-utils';
 	import { CellPixels, IntervalDrag1D, type IntervalShared } from './interval-drag.svelte';
 	import Interval1DCell from './Interval1DCell.svelte';
 
@@ -130,7 +129,7 @@
 	/** Write the clause; false while the column is unknown. */
 	function write(min: number, max: number): boolean {
 		if (!columnRef) return false;
-		handle.update(isBetween(columnRef, [min, max]), [min, max]);
+		handle.update(intervalPredicate(columnRef, min, max), [min, max]);
 		return true;
 	}
 

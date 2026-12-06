@@ -1,5 +1,6 @@
 import type { ExprNode } from '@uwdata/mosaic-sql';
-import { column, sql } from '@uwdata/mosaic-sql';
+import { column, isBetween, sql } from '@uwdata/mosaic-sql';
+import { f32AtLeast, f32AtMost, realLiteral } from '$lib/query-engine/mask-clauses';
 
 export const EPS_RELATIVE = 1e-10;
 export const EPS_ABSOLUTE = 1e-12;
@@ -110,9 +111,58 @@ export function buildColumnRef(
 	const origin = scaleState?.originSeconds;
 	if (origin != null) {
 		const expr = typeof field === 'string' ? column(field) : field;
-		return sql`CAST((epoch(${expr}) - ${origin}) AS REAL)`;
+		const offset = sql`CAST((epoch(${expr}) - ${origin}) AS REAL)`;
+		knownReal.add(offset);
+		return offset;
 	}
 	return typeof field === 'string' ? column(field) : field;
+}
+
+/** Expressions this module made that are REAL whatever the table: a time axis's offsets. */
+const knownReal = new WeakSet<object>();
+
+const raw = (text: string): ExprNode => sql([text] as unknown as TemplateStringsArray) as ExprNode;
+
+/**
+ * A brush's predicate: the rows whose `ref` is in [min, max], both ends
+ * included, whatever the column's type.
+ *
+ * `ref BETWEEN min AND max` alone is not that for a REAL (FLOAT4) column. The
+ * database compares at the column's type, so it converts each bound to an
+ * f32, and not to one inside the interval: to the nearest at best (which lies
+ * outside half the time), and DuckDB 1.4's conversion of a decimal literal
+ * lands a further step off for about one many-digit literal in twelve. A row
+ * holding exactly that f32 then passes the query, while the GPU's mask, whose
+ * bounds are rounded INWARDS (mask-clauses.ts), leaves it out: filtered in
+ * and dimmed out. Seen as a test failing about once in a thousand runs.
+ *
+ * For a REAL column the bounds are therefore rounded inwards here too, with
+ * the mask's own functions, and written as exact f32 constants
+ * (`realLiteral`): for a value that is an f32, `value >= min` and `value >=
+ * f32AtLeast(min)` say the same. Every other type keeps the comparison it
+ * had, text for text (an inward-rounded bound would drop rows of a DOUBLE or
+ * an integer column that belong inside). The column's type is the database's
+ * to know, since one clause filters every table of its selection, so the
+ * database chooses:
+ *
+ *   CASE WHEN typeof(ref) = 'FLOAT'
+ *        THEN ref BETWEEN <f32 at least min> AND <f32 at most max>
+ *        ELSE ref BETWEEN min AND max END
+ *
+ * `typeof` of a column is known when the query is planned: DuckDB folds the
+ * CASE to the branch that applies, and the filter it runs is the plain
+ * two-sided comparison on the column, pushed into the scan as before. Checked
+ * in DuckDB-WASM by `/test/query-load?bounds=1` (docs/measuring.md).
+ *
+ * A time axis's offsets are REAL by construction (buildColumnRef), and take
+ * the inward bounds with no CASE.
+ */
+export function intervalPredicate(ref: ExprNode, min: number, max: number): ExprNode {
+	const plain = isBetween(ref, [min, max]) as ExprNode;
+	if (!Number.isFinite(min) || !Number.isFinite(max)) return plain;
+	const inward = sql`${ref} BETWEEN ${raw(realLiteral(f32AtLeast(min)))} AND ${raw(realLiteral(f32AtMost(max)))}`;
+	if (knownReal.has(ref)) return inward;
+	return sql`CASE WHEN typeof(${ref}) = 'FLOAT' THEN ${inward} ELSE ${plain} END`;
 }
 
 export function isDragging(

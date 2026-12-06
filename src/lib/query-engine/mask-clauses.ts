@@ -7,13 +7,14 @@ import type { Clause } from './CrossfilterSelection.svelte';
  * SQL's BETWEEN.
  *
  * AGREEMENT WITH THE DATABASE. The GPU holds each value as an f32 and
- * compares it with f32 bounds; SQL compares the column at its own type with
- * the brush's doubles. The bounds are therefore rounded INWARDS (`lo` up,
- * `hi` down, to the nearest f32): for a value that is itself an f32, `value
- * >= lo` then says the same on both sides. So the two agree exactly for a
- * REAL column and for integers below 2^24. A DOUBLE (or a larger integer) is
- * rounded on its way to the GPU, and a row within one f32 step of a brush
- * edge can land on the other side.
+ * compares it with f32 bounds; the bounds are rounded INWARDS (`lo` up, `hi`
+ * down, to the nearest f32), so for a value that is itself an f32 `value >=
+ * lo` says what it says of the brush's doubles. The brush's own SQL
+ * (`intervalPredicate`, interactors/brush-utils.ts) rounds the same way for a
+ * REAL column, with these functions, and compares every other type at its
+ * own. So the two agree exactly for a REAL column and for integers below
+ * 2^24. A DOUBLE (or a larger integer) is rounded on its way to the GPU, and
+ * a row within one f32 step of a brush edge can land on the other side.
  */
 export interface MaskInterval {
 	/** Names the interval within its mask: the clause's source, and its axis for a 2D brush. */
@@ -54,6 +55,17 @@ function stepF32(value: number, up: boolean): number {
 	// Larger bits are a larger magnitude: up for a positive, down for a negative.
 	scratchBits[0] += up === value > 0 ? 1 : -1;
 	return scratch[0];
+}
+
+/**
+ * An f32 as a REAL constant in SQL, exactly: read from text, which DuckDB
+ * parses as a float is parsed. NOT `CAST(<number> AS REAL)`: the number is a
+ * DECIMAL literal there, and DuckDB 1.4's conversion of a DECIMAL to REAL is
+ * a step off the nearest f32 for about one many-digit literal in twelve
+ * (0.699999988079071, which IS an f32, becomes 0.70000005).
+ */
+export function realLiteral(value: number): string {
+	return `CAST('${value}' AS REAL)`;
 }
 
 /** The smallest f32 that is not below `value`. */
@@ -154,8 +166,8 @@ const quoted = (column: string): string => `"${column.replace(/"/g, '""')}"`;
 
 /**
  * An interval as SQL that passes exactly the rows the GPU's mask does: the
- * column as the GPU holds it (REAL), against the interval's f32 bounds cast
- * to REAL too (a decimal literal would widen the comparison to DOUBLE), and
+ * column as the GPU holds it (REAL), against the interval's f32 bounds as
+ * exact REAL constants (`realLiteral`), and
  * no NaN (DuckDB orders NaN above every number; the GPU passes none). A NULL
  * passes neither. For a DOUBLE column the database's own `BETWEEN` can differ
  * from the mask by a row within one f32 step of an edge; this cannot.
@@ -163,8 +175,8 @@ const quoted = (column: string): string => `"${column.replace(/"/g, '""')}"`;
 export function f32IntervalSql(interval: MaskInterval): string {
 	const value = `CAST(${quoted(interval.column)} AS REAL)`;
 	return (
-		`NOT isnan(${value}) AND ${value} >= CAST(${interval.lo} AS REAL)` +
-		` AND ${value} <= CAST(${interval.hi} AS REAL)`
+		`NOT isnan(${value}) AND ${value} >= ${realLiteral(interval.lo)}` +
+		` AND ${value} <= ${realLiteral(interval.hi)}`
 	);
 }
 

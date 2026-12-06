@@ -1,7 +1,8 @@
 <script lang="ts">
 	import type { ColorScaleState } from '$lib/scales/ColorScaleState.svelte';
 	import { format } from 'd3-format';
-	import { isBetween, column } from '@uwdata/mosaic-sql';
+	import { column } from '@uwdata/mosaic-sql';
+	import { intervalPredicate } from '$lib/interactors/brush-utils';
 	import { scaleBrushExtent1D, WHEEL_SENSITIVITY } from '$lib/interactors/brush-utils';
 	import { shiftWheelDelta } from '$lib/interactors/wheel';
 	import { getContext, onDestroy } from 'svelte';
@@ -209,7 +210,7 @@
 
 	function emitBrush() {
 		if (!brushHandle || brushMin == null || brushMax == null) return;
-		brushHandle.update(isBetween(columnRef, [brushMin, brushMax]), [brushMin, brushMax]);
+		brushHandle.update(intervalPredicate(columnRef, brushMin, brushMax), [brushMin, brushMax]);
 	}
 
 	function clearBrush() {
