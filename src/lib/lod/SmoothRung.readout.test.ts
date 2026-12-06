@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import { avg, column, sql } from '@uwdata/mosaic-sql';
 import { SmoothRung } from './SmoothRung.svelte';
 
 describe('the smoothing readout', () => {
@@ -10,9 +11,68 @@ describe('the smoothing readout', () => {
 			{} as never,
 			() => {}
 		);
-		expect(rung.readout()).toBe('smooth 12');
+		expect(rung.readout()).toBe('smooth 12, centered');
 		window = 0;
 		expect(rung.readout()).toBe('smooth off');
+	});
+
+	it('which points the window takes: the same number reads differently in each mode', () => {
+		let mode: 'centered' | 'trailing' | 'leading' = 'trailing';
+		const rung = new SmoothRung(
+			() => 7,
+			() => mode,
+			{} as never,
+			() => {}
+		);
+		expect(rung.readout()).toBe('smooth 7, trailing');
+		mode = 'leading';
+		expect(rung.readout()).toBe('smooth 7, leading');
+	});
+});
+
+describe('the fields the overlay smooths', () => {
+	// As the line has them. A line with gaps has a CASE for its y: handed on
+	// as text it was read as a column of that name, and the query failed.
+	const gaps = sql`CASE WHEN EXTRACT(MONTH FROM ${column('Date')}) < 4 THEN NULL ELSE ${column('Close')} END`;
+	const resolved = (fields: { y: unknown; x: unknown; partition?: unknown }) => {
+		const rung = new SmoothRung(
+			() => 3,
+			() => 'centered',
+			{ y: () => fields.y, x: () => fields.x, partition: () => fields.partition ?? null },
+			() => {}
+		);
+		rung.sync();
+		return String(rung.node!.resolve());
+	};
+
+	it('a column by its name', () => {
+		expect(resolved({ y: 'Close', x: 'Date' })).toBe(
+			'avg("Close") OVER (ORDER BY "Date" ROWS BETWEEN 3 PRECEDING AND 3 FOLLOWING)'
+		);
+	});
+
+	it('an expression by its node, not by its text as a column name', () => {
+		const text = resolved({ y: gaps, x: 'Date' });
+		expect(text).toContain(
+			'avg(CASE WHEN EXTRACT(MONTH FROM "Date") < 4 THEN NULL ELSE "Close" END)'
+		);
+		expect(text).not.toContain('avg("CASE');
+	});
+
+	it('an aggregate as it is: the window smooths the groups', () => {
+		expect(resolved({ y: avg('ms'), x: 'day', partition: 'region' })).toBe(
+			'avg("ms") OVER (PARTITION BY "region" ORDER BY "day" ROWS BETWEEN 3 PRECEDING AND 3 FOLLOWING)'
+		);
+	});
+
+	it('an expression to order or partition by, likewise', () => {
+		const text = resolved({
+			y: 'Close',
+			x: sql`date_trunc('day', ${column('at')})`,
+			partition: column('region')
+		});
+		expect(text).toContain(`ORDER BY date_trunc('day', "at")`);
+		expect(text).toContain('PARTITION BY "region"');
 	});
 });
 

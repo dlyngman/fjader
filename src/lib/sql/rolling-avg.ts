@@ -15,7 +15,8 @@ import {
 	following,
 	currentRow,
 	isAggregateExpression,
-	type AggregateNode
+	type AggregateNode,
+	type ExprNode
 } from '@uwdata/mosaic-sql';
 
 import type { ChannelRecipe } from './expression-utils';
@@ -23,22 +24,29 @@ import type { ChannelRecipe } from './expression-utils';
 export type SmoothMode = 'centered' | 'trailing' | 'leading';
 
 /**
- * Inner expression for the rolling average. Either:
- *   - a column name (string) — wrapped in avg() automatically
- *   - an AggregateNode (e.g. avg(...), sum(...)) — used as-is, the window
+ * Inner expression for the rolling average. One of:
+ *   - a column name (string), or a row-level expression (a node: a column
+ *     reference, a CASE that leaves gaps): wrapped in avg()
+ *   - an AggregateNode (e.g. avg(...), sum(...)): used as-is, the window
  *     smooths the per-group result
+ *
+ * A string is a COLUMN NAME, quoted as one. An expression must come as its
+ * node: its text as a string is looked for as a column of that name.
  */
-export type RollingAvgInner = string | AggregateNode;
+export type RollingAvgInner = string | ExprNode | AggregateNode;
+
+/** What a window orders or partitions by: a column name, or an expression's node. */
+export type RollingAvgField = string | ExprNode;
 
 export class RollingAvgNode implements ChannelRecipe {
 	/** What it resolves to (ChannelRecipe): a window over the mark's groups. */
 	readonly resolvesTo = 'window' as const;
 	/** The column or aggregate expression to roll. */
 	inner: RollingAvgInner;
-	/** The column to ORDER BY in the window frame. */
-	orderByField: string;
-	/** Optional PARTITION BY column (series grouping). */
-	partitionByField: string | null;
+	/** The column or expression to ORDER BY in the window frame. */
+	orderByField: RollingAvgField;
+	/** Optional PARTITION BY column or expression (series grouping). */
+	partitionByField: RollingAvgField | null;
 	/** Type marker for detection. */
 	isRollingAvgNode = true as const;
 
@@ -47,8 +55,8 @@ export class RollingAvgNode implements ChannelRecipe {
 
 	constructor(
 		inner: RollingAvgInner,
-		orderByField: string,
-		partitionByField: string | null,
+		orderByField: RollingAvgField,
+		partitionByField: RollingAvgField | null,
 		windowSize: number | (() => number) = 1,
 		mode: SmoothMode | (() => SmoothMode) = 'centered'
 	) {
@@ -78,12 +86,12 @@ export class RollingAvgNode implements ChannelRecipe {
 				: this.mode === 'leading'
 					? frameRows([currentRow(), following(w)])
 					: frameRows([preceding(w), following(w)]);
-		// String inner → wrap in avg() (raw column smoothing).
-		// AggregateNode inner → use as-is (smooth the aggregated value).
+		// A column or a row-level expression: wrapped in avg() (smoothing the
+		// rows' own values). An aggregate: as it is (smoothing the groups').
 		const base =
 			typeof this.inner === 'string' || !isAggregateExpression(this.inner)
-				? avg(this.inner as string)
-				: this.inner;
+				? avg(this.inner)
+				: (this.inner as AggregateNode);
 		const windowed = this.partitionByField
 			? base.partitionby(this.partitionByField).orderby(this.orderByField)
 			: base.orderby(this.orderByField);

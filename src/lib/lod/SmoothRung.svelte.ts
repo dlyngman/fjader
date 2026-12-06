@@ -15,9 +15,9 @@
 // the line it smooths.
 // =============================================================================
 
-import { isNode, isAggregateExpression, type AggregateNode } from '@uwdata/mosaic-sql';
+import { isNode, type ExprNode } from '@uwdata/mosaic-sql';
 import { untrack } from 'svelte';
-import { RollingAvgNode, type RollingAvgInner } from '$lib/sql/rolling-avg';
+import { RollingAvgNode, type RollingAvgField, type RollingAvgInner } from '$lib/sql/rolling-avg';
 import type { SmoothMode } from '$lib/sql/rolling-avg';
 import type { LODRung } from './rung-types';
 
@@ -174,17 +174,17 @@ export class SmoothRung implements LODRung {
 			return;
 		}
 		if (this.node) return;
-		const seriesField = this.#fields.partition();
-		// y may be a raw column name or an aggregate expression
-		// (e.g. avg('response_time')). Pass aggregates through as-is;
-		// stringify everything else to a column name.
-		const yField = this.#fields.y();
-		const inner: RollingAvgInner =
-			isNode(yField) && isAggregateExpression(yField) ? (yField as AggregateNode) : String(yField);
+		// Each field as the line has it: a column by its name, an expression by
+		// its NODE. An expression's text handed on as a string is taken for a
+		// column of that name, and the query fails (a line with gaps, whose y
+		// is a CASE, could not be smoothed). An aggregate (avg('response_time'))
+		// passes as it is: the window then smooths the groups' values.
+		const seriesField = fieldOf(this.#fields.partition());
+		const inner = fieldOf(this.#fields.y()) as RollingAvgInner;
 		this.node = new RollingAvgNode(
 			inner,
-			String(this.#fields.x()),
-			seriesField ? String(seriesField) : null,
+			fieldOf(this.#fields.x()) ?? '',
+			seriesField,
 			// Getters, not values: the mark reads them when it builds its
 			// query, so a scroll re-queries rather than rebuilding anything.
 			// The window SHOWN: 0 on the way in and out.
@@ -197,10 +197,15 @@ export class SmoothRung implements LODRung {
 	// Shift+scroll — adjust window size
 	// =========================================================================
 
-	/** The smoothing window, in points, for the readout. */
+	/**
+	 * The smoothing window, in points, and which points it takes: around each
+	 * one (centered), before it (trailing) or after it (leading). The mode is
+	 * a setting of the mark (`lod.smooth.mode`, the palette's "mode"), not of
+	 * this gesture; said here because the same window reads differently in each.
+	 */
 	readout(): string {
 		const window = this.#getWindow();
-		return window > 0 ? `smooth ${window}` : 'smooth off';
+		return window > 0 ? `smooth ${window}, ${this.#getMode()}` : 'smooth off';
 	}
 
 	adjustResolution(wheel: number): boolean {
@@ -223,4 +228,10 @@ export class SmoothRung implements LODRung {
 	destroy(): void {
 		this.destroyed = true;
 	}
+}
+
+/** A channel's field for a window: a node as it is, anything else by its name; null for none. */
+function fieldOf(value: unknown): RollingAvgField | null {
+	if (value == null) return null;
+	return isNode(value) ? (value as ExprNode) : String(value);
 }
