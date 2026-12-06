@@ -15,9 +15,10 @@
 // the line it smooths.
 // =============================================================================
 
-import { isNode, isAggregateExpression, type AggregateNode } from '@uwdata/mosaic-sql';
+import { isNode, type ExprNode } from '@uwdata/mosaic-sql';
 import { untrack } from 'svelte';
-import { RollingAvgNode, type RollingAvgInner } from '$lib/sql/rolling-avg';
+import { channelExprKind } from '$lib/sql/expression-utils';
+import { RollingAvgNode, type RollingAvgField, type RollingAvgInner } from '$lib/sql/rolling-avg';
 import type { SmoothMode } from '$lib/sql/rolling-avg';
 import type { LODRung } from './rung-types';
 
@@ -25,7 +26,16 @@ export interface FieldGetters {
 	y: () => unknown;
 	x: () => unknown;
 	partition: () => unknown | null;
+	/**
+	 * The channel that carries the partition (the line's series channel:
+	 * `stroke`, or `z`), for a series that is an expression. Without it such a
+	 * series is not partitioned by.
+	 */
+	partitionChannel?: () => string | null;
 }
+
+/** The channel that carries what the window orders by: the line's x. */
+const ORDER_CHANNEL = 'x';
 
 /**
  * Where the overlay is between off and on:
@@ -174,17 +184,22 @@ export class SmoothRung implements LODRung {
 			return;
 		}
 		if (this.node) return;
-		const seriesField = this.#fields.partition();
-		// y may be a raw column name or an aggregate expression
-		// (e.g. avg('response_time')). Pass aggregates through as-is;
-		// stringify everything else to a column name.
-		const yField = this.#fields.y();
-		const inner: RollingAvgInner =
-			isNode(yField) && isAggregateExpression(yField) ? (yField as AggregateNode) : String(yField);
+		// y, as the line has it: a column by its name, an expression by its
+		// NODE. An expression's text handed on as a string is taken for a column
+		// of that name, and the query fails (a line with gaps, whose y is a
+		// CASE, could not be smoothed). An aggregate (avg('response_time'))
+		// passes as it is: the window then smooths the groups' values.
+		const inner = fieldOf(this.#fields.y()) as RollingAvgInner;
+		// What the window orders and partitions by is read where the window
+		// runs: over the mark's rows grouped by its channels, whose only columns
+		// ARE the channels. A column a channel carries is found there by its
+		// own name; anything else (an expression, a bin) is not a column of
+		// anything, and is named by the channel that carries it.
+		const partition = this.#fields.partition();
 		this.node = new RollingAvgNode(
 			inner,
-			String(this.#fields.x()),
-			seriesField ? String(seriesField) : null,
+			windowField(this.#fields.x(), ORDER_CHANNEL) ?? ORDER_CHANNEL,
+			partition == null ? null : windowField(partition, this.#fields.partitionChannel?.() ?? null),
 			// Getters, not values: the mark reads them when it builds its
 			// query, so a scroll re-queries rather than rebuilding anything.
 			// The window SHOWN: 0 on the way in and out.
@@ -197,10 +212,15 @@ export class SmoothRung implements LODRung {
 	// Shift+scroll — adjust window size
 	// =========================================================================
 
-	/** The smoothing window, in points, for the readout. */
+	/**
+	 * The smoothing window, in points, and which points it takes: around each
+	 * one (centered), before it (trailing) or after it (leading). The mode is
+	 * a setting of the mark (`lod.smooth.mode`, the palette's "mode"), not of
+	 * this gesture; said here because the same window reads differently in each.
+	 */
 	readout(): string {
 		const window = this.#getWindow();
-		return window > 0 ? `smooth ${window}` : 'smooth off';
+		return window > 0 ? `smooth ${window}, ${this.#getMode()}` : 'smooth off';
 	}
 
 	adjustResolution(wheel: number): boolean {
@@ -223,4 +243,22 @@ export class SmoothRung implements LODRung {
 	destroy(): void {
 		this.destroyed = true;
 	}
+}
+
+/** A channel's field for a window: a node as it is, anything else by its name; null for none. */
+function fieldOf(value: unknown): RollingAvgField | null {
+	if (value == null) return null;
+	return isNode(value) ? (value as ExprNode) : String(value);
+}
+
+/**
+ * What a window orders or partitions by, for a channel's value: the value
+ * itself when it is a plain column (by its name, or as its reference), the
+ * `channel` that carries it otherwise. Null for a value that is no column and
+ * has no channel to be named by.
+ */
+function windowField(value: unknown, channel: string | null): RollingAvgField | null {
+	if (value == null) return null;
+	if (channelExprKind(value) === 'column') return fieldOf(value);
+	return channel;
 }

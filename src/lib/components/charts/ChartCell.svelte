@@ -13,7 +13,7 @@
 	import type { Margin } from '$lib/types';
 	import { WheelInteractionControl } from '$lib/interactors/wheelInteractionControl';
 	import { isContextPress } from '$lib/interactors/modifiers';
-	import { shiftWheelDelta } from '$lib/interactors/wheel';
+	import { shiftWheelDelta, wheelPartOf } from '$lib/interactors/wheel';
 	import { TooltipManager } from '$lib/interactors/TooltipManager.svelte';
 	import type { ChartContext, FieldRef } from '$lib/types';
 	import type { QueryEngine } from '$lib/query-engine/QueryEngine';
@@ -720,16 +720,25 @@
 		return gestureLOD ?? chartConfig.binnedMarkLOD();
 	}
 
+	/** When the Shift+scroll gesture's last event came, its tail included (wheelPartOf); 0: none. */
+	let detailWheelAt = 0;
+
 	function handleWheel(event: WheelEvent) {
 		if (!wheelControl.shouldCaptureWheel(event)) return;
 		event.preventDefault();
 
-		if (event.shiftKey) {
+		const now = performance.now();
+		const part = wheelPartOf(event.shiftKey, now, detailWheelAt, SETTLE_MS);
+		if (part !== 'view') detailWheelAt = now;
+		// What a trackpad still sends after Shift was let go: not a zoom.
+		if (part === 'tail') return;
+
+		if (part === 'detail') {
 			// A mouse wheel under Shift scrolls sideways (shiftWheelDelta).
 			const delta = shiftWheelDelta(event);
 			if (delta === 0) return;
 			// Per-mark routing via rung-based API: the gesture's mark, held through it.
-			const lodSurface = lodForGesture(performance.now());
+			const lodSurface = lodForGesture(now);
 			// Re-binning changes the data as a zoom does: a gesture too, when it
 			// changed anything (not at a bound), as a zoom counts when it zoomed.
 			const changed = lodSurface

@@ -14,3 +14,29 @@
 export function shiftWheelDelta(event: Pick<WheelEvent, 'deltaX' | 'deltaY'>): number {
 	return Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY;
 }
+
+/**
+ * What a wheel event on a chart is part of:
+ *
+ * - `detail`: Shift is held: the level of detail (a mark's bins, its
+ *   smoothing) follows it.
+ * - `tail`: Shift is not held, but a `detail` event came less than
+ *   `settleMs` ago: the same gesture still. A trackpad goes on sending wheel
+ *   events after the fingers lift, for a second or so, and Shift is often let
+ *   go before they stop: taken for themselves they zoomed the chart at the
+ *   end of every such swipe. They change nothing, and each one keeps the
+ *   gesture open, so the tail is over when the wheel has paused.
+ * - `view`: anything else: a zoom.
+ *
+ * `lastDetailAt`: when the gesture's last `detail` or `tail` event came
+ * (performance.now()), or 0 for none.
+ */
+export function wheelPartOf(
+	shift: boolean,
+	now: number,
+	lastDetailAt: number,
+	settleMs: number
+): 'detail' | 'tail' | 'view' {
+	if (shift) return 'detail';
+	return lastDetailAt > 0 && now - lastDetailAt <= settleMs ? 'tail' : 'view';
+}
