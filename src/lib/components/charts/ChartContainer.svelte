@@ -31,6 +31,7 @@
 	import { CHART_TEXT_ATLAS, TextAtlas } from '$lib/gpu/text/TextAtlas.svelte';
 	import { categoryLabel } from '$lib/query-engine/categorical-identity';
 	import { clampBinMultiplier } from '$lib/lod/bin-multiplier';
+	import { createDynamicLayerResolver } from '$lib/spec/MarkRegistry';
 
 	interface Props {
 		xLabel?: string | null;
@@ -439,6 +440,22 @@
 	const placeColumnExtent: ChartContext['placeColumnExtent'] = (markId, column, state) =>
 		markContributions.placeColumn(markId, column, state);
 	/**
+	 * Hide a mark non-destructively: take back its extents, scale-type
+	 * requirements, parallel columns and entrance hold while keeping its
+	 * ChartConfig entry alive so it can be shown again or undone.
+	 */
+	const suspendMark: NonNullable<ChartContext['suspendMark']> = (markId) => {
+		markContributions.suspend(markId);
+		unregisterScaleType('x', markId);
+		unregisterScaleType('y', markId);
+		scales?.setParallelColumns(markId, []);
+		chartConfig.entrance.release(markId);
+	};
+	/** Re-allow a hidden mark to register scale requirements and extents on show. */
+	const resumeMark: NonNullable<ChartContext['resumeMark']> = (markId) => {
+		markContributions.resume(markId);
+	};
+	/**
 	 * A mark leaves the chart (its unmount): its extents, scale-type
 	 * requirements, parallel columns and entrance hold go, and its later writes
 	 * are refused. Not on a lifecycle rebuild, whose successor holds the same id
@@ -446,10 +463,7 @@
 	 * keeps its contributions until it unmounts.
 	 */
 	const unregisterMark: ChartContext['unregisterMark'] = (markId) => {
-		markContributions.release(markId);
-		unregisterScaleType('x', markId);
-		unregisterScaleType('y', markId);
-		scales?.setParallelColumns(markId, []);
+		suspendMark(markId);
 		chartConfig.unregisterMark(markId);
 	};
 
@@ -743,6 +757,8 @@
 		placeExtent,
 		placeColumnExtent,
 		unregisterMark,
+		suspendMark,
+		resumeMark,
 
 		// Not queued, unlike registerScaleType: a facet pass-through mark that sets
 		// columns before the scales exist loses them (no page facets parallel coordinates).
@@ -837,13 +853,29 @@
 	// pass-through canvas (<Labels>, TextMark) draw in every cell.
 	setContext(CHART_TEXT_ATLAS, new TextAtlas());
 
+	// Dynamic layers added through ChartConfig.addMark / replaceMark, resolved
+	// into mark components + props and rendered alongside static Svelte children
+	// inside the single chartMarks snippet (works for both unfaceted and faceted).
+	// WeakMap-cached by immutable DynamicLayer object so adding/removing one
+	// layer preserves expression and transform identities on all other layers.
+	const resolveDynamicLayer = createDynamicLayerResolver();
+	const resolvedDynamicLayers = $derived(chartConfig.dynamicLayers.map(resolveDynamicLayer));
+
 	// The chart's canvas, with its children as its components: the unfaceted
 	// cell renders it, or a facet grid renders it once, in the hidden marks
 	// container (the pass-through), whose marks every cell's canvas draws.
 </script>
 
+{#snippet chartMarks()}
+	{@render children?.()}
+	{#each resolvedDynamicLayers as layer (layer.id)}
+		{@const MarkComponent = layer.component}
+		<MarkComponent _markId={layer.id} {...layer.props} />
+	{/each}
+{/snippet}
+
 {#snippet chartCanvas()}
-	<WebGPUCanvas components={children} />
+	<WebGPUCanvas components={chartMarks} />
 {/snippet}
 
 <!-- What is wrong with the chart's marks, said on the chart: a blank plot and
@@ -970,6 +1002,8 @@
 						{placeExtent}
 						{placeColumnExtent}
 						{unregisterMark}
+						{suspendMark}
+						{resumeMark}
 						{setParallelColumns}
 						{scaleGeneration}
 						{chartVisibility}
@@ -1011,6 +1045,8 @@
 			{placeExtent}
 			{placeColumnExtent}
 			{unregisterMark}
+			{suspendMark}
+			{resumeMark}
 			{setParallelColumns}
 			{scaleGeneration}
 			{chartVisibility}

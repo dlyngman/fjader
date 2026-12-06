@@ -8,6 +8,7 @@ export type {
 	ChartStatus,
 	ProblemSeverity,
 	ParamOverride,
-	ParamOverrides
+	ParamOverrides,
+	DynamicLayer
 } from './ChartConfig.svelte';
 export type { Overridable } from './overridable.svelte';

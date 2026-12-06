@@ -15,8 +15,9 @@
  * - `release(markId)` when the mark leaves: removes its extents from every
  *   state they are on, and remembers the id, so a write still in flight (a
  *   domain query landing after unmount) is refused rather than put back where
- *   nothing would remove it. Ids are unique per mount: a departed one never
- *   returns.
+ *   nothing would remove it. Static mark ids are unique per mount; a hidden
+ *   mark or a dynamic layer remounted under its stable id clears this via
+ *   `resume(markId)` before writing new extents.
  *
  * Scale-type requirements and parallel columns are keyed by mark id where they
  * are stored (ChartScales); the chart unregisters them on release and refuses
@@ -108,8 +109,11 @@ export class MarkContributions {
 		return entry;
 	}
 
-	/** The mark left: take its extents off every state they are on, and refuse its later writes. */
-	release(markId: string): void {
+	/**
+	 * Temporarily hide a mark without unmounting it: take its extents off every
+	 * state they are on and refuse in-flight writes until `resume(markId)`.
+	 */
+	suspend(markId: string): void {
 		this.#departed.add(markId);
 		const entry = this.#extents.get(markId);
 		if (!entry) return;
@@ -118,5 +122,15 @@ export class MarkContributions {
 		entry.fx?.removeMark(markId);
 		if (entry.columns) for (const state of entry.columns.values()) state.removeMark(markId);
 		this.#extents.delete(markId);
+	}
+
+	/** Allow a previously suspended mark to place extents again when shown. */
+	resume(markId: string): void {
+		this.#departed.delete(markId);
+	}
+
+	/** The mark left: take its extents off every state they are on, and refuse its later writes. */
+	release(markId: string): void {
+		this.suspend(markId);
 	}
 }

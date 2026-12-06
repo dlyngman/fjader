@@ -6,6 +6,7 @@
 	import { READS_RUNS_AND_GRIDS } from './lifecycle/row-layout';
 	import { getContext, onDestroy, untrack } from 'svelte';
 	import { MarkLifecycleV2 } from './lifecycle/MarkLifecycleV2.svelte';
+	import { LifecycleMount } from './lifecycle/mount-lifecycle.svelte';
 	import { linesDriver, type LinesDriver, type LinesInputs } from '../rendering/LinesDriver.svelte';
 	import { SCALE_PRIORITIES } from '$lib/scales/ScalePriorities';
 	import {
@@ -93,6 +94,8 @@
 		opacity = 1,
 		lod = true,
 		onMarkLOD = undefined,
+		hidden = false,
+		_markId = undefined,
 		_isOverlay = false,
 		_onRest = undefined
 	}: Props = $props();
@@ -103,11 +106,12 @@
 		return c === 'monotone' ? 'monotone-x' : c === 'bump' ? 'bump-x' : c;
 	});
 
-	const markId = generateMarkId('line');
+	const markId = _markId ?? generateMarkId('line');
 	const queryEngine = getContext<QueryEngine>('query-engine');
 	const chartContext = getContext<ChartContext>('chart');
 	const scaleRegistry = getContext<ScaleRegistry>('scale-registry');
 	const filterGroups = getContext<FilterGroupRegistry>('filter-groups');
+	const gpuCoordinator = getGPUContext();
 
 	// --- ChartConfig registration ---
 	const entry = chartContext.config.registerMark(markId, 'line', {
@@ -136,10 +140,9 @@
 		tip: () => tip,
 		fitDomain: () => fitDomain,
 		lod: () => lod,
+		hidden: () => hidden,
 		derived: () => _isOverlay
 	});
-
-	let setup = $state<MarkLifecycleV2 | null>(null);
 
 	// 0. Scale Type Inference — reads from entry
 	const effectiveXScaleType = $derived.by(() =>
@@ -158,7 +161,8 @@
 		() => setup,
 		scaleRegistry,
 		chartContext,
-		() => markColor.scaleState
+		() => markColor.scaleState,
+		() => Boolean(entry.hidden)
 	);
 
 	// Color: stroke determines line color — reads from entry
@@ -169,8 +173,42 @@
 		() => entry.table,
 		() => setup,
 		scaleRegistry,
-		chartContext
+		chartContext,
+		() => Boolean(entry.hidden)
 	);
+
+	// --- SETUP LIFECYCLE ---
+	const lifecycle = new LifecycleMount({
+		markId,
+		chartContext,
+		gpuCoordinator,
+		track: () => {
+			// Depend on fields that warrant lifecycle recreation (table, channels,
+			// scale types) — NOT config as a whole, which recomputes when entry.lod
+			// changes via setRungParam (LOD window size adjustments should re-query,
+			// not recreate the lifecycle).
+			void channelSelect;
+			void scaleGeneration;
+			void effectiveXScaleType;
+			void effectiveYScaleType;
+		},
+		hidden: () => Boolean(entry.hidden),
+		create: () =>
+			entry.table && effectiveXScaleType && effectiveYScaleType && queryEngine
+				? new MarkLifecycleV2(
+						config,
+						reactiveConfig,
+						queryEngine,
+						chartContext,
+						markId,
+						filterGroups.get(entry.selection as string | undefined),
+						// The lifecycle owns the mark's param surface: these are the line's own
+						// params, read when the palette or the wheel asks.
+						{ onMarkLOD, params: ownParams, diagnostics: ownDiagnostics }
+					)
+				: null
+	});
+	const setup = $derived(lifecycle.current);
 
 	// Config with _orderConfig for automatic ORDER BY (series, dimension) — reads from entry
 	const channelSelect = $derived(
@@ -261,39 +299,6 @@
 
 	// Series data comes from MarkSeries (uses scale infrastructure)
 	let seriesData = $derived(markSeries.data);
-
-	// --- SETUP LIFECYCLE ---
-
-	$effect(() => {
-		// Depend on fields that warrant lifecycle recreation (table, channels,
-		// scale types) — NOT config as a whole, which recomputes when entry.lod
-		// changes via setRungParam (LOD window size adjustments should re-query,
-		// not recreate the lifecycle).
-		void channelSelect;
-		void scaleGeneration;
-		void effectiveXScaleType;
-		void effectiveYScaleType;
-		untrack(() => {
-			if (setup) {
-				gpuCoordinator?.markForRetain(markId);
-			}
-			setup?.destroy();
-			setup = null;
-			if (entry.table && effectiveXScaleType && effectiveYScaleType && queryEngine) {
-				setup = new MarkLifecycleV2(
-					config,
-					reactiveConfig,
-					queryEngine,
-					chartContext,
-					markId,
-					filterGroups.get(entry.selection as string | undefined),
-					// The lifecycle owns the mark's param surface: these are the line's own
-					// params, read when the palette or the wheel asks.
-					{ onMarkLOD, params: ownParams, diagnostics: ownDiagnostics }
-				);
-			}
-		});
-	});
 
 	// MarkColor and MarkSeries connect to setup internally via their lifecycle effects
 
@@ -409,7 +414,6 @@
 		return dotsRung && !dotsRung.destroyed ? { dotRadius: dotsRung.dotRadius } : {};
 	}
 
-	const gpuCoordinator = getGPUContext();
 	const faceted = !!chartContext.fx;
 	const entryLod = $derived(entry.lod);
 
@@ -443,7 +447,7 @@
 	// result's, so a mark whose results cross the padding row limit gains or
 	// loses its decimator with them (Lines draws by the layout meanwhile).
 	const m4Eligible = $derived.by(() => {
-		if (!lodEnabled) return false;
+		if (entry.hidden || !lodEnabled) return false;
 		if (lodDecimate === false || faceted) return false;
 		if (setup?.rowLayout.kind === 'grid') return false;
 		// A binned line's result is a grid unless padding refuses it, which only
@@ -477,7 +481,9 @@
 	});
 
 	// --- DENSITY HOST (lazy on MarkLifecycleV2, only while a consumer needs it) ---
-	const needsDensity = $derived(lodEnabled && (lodDotsEnabled || m4Eligible || !!lodOnChange));
+	const needsDensity = $derived(
+		!entry.hidden && lodEnabled && (lodDotsEnabled || m4Eligible || !!lodOnChange)
+	);
 	const densityHost = $derived(setup?.densityHost ?? null);
 
 	$effect(() => {
@@ -636,7 +642,14 @@
 	 * and must reach the driver's effects without remaking the driver.
 	 */
 	const canDraw = $derived(
-		Boolean((setup?.gpuReady || !table) && markColor.ready && markSeries.ready && xData && yData)
+		Boolean(
+			!entry.hidden &&
+				(setup?.gpuReady || !table) &&
+				markColor.ready &&
+				markSeries.ready &&
+				xData &&
+				yData
+		)
 	);
 
 	/** What the driver draws from: getters, so its effects track the mark's state. */
@@ -752,14 +765,14 @@
 		dotsRung?.destroy();
 		smoothRung?.destroy();
 		m4Decimator?.destroy();
-		setup?.destroy();
+		lifecycle.destroy();
 		// The chart takes back what the mark contributed (extents, requirements).
 		chartContext.unregisterMark(markId);
 		gpuCoordinator?.releaseRetained(markId);
 	});
 </script>
 
-{#if (setup?.gpuReady || !table) && markColor.ready && markSeries.ready && xData && yData}
+{#if canDraw}
 	{#if smoothRung?.mounted && smoothRung.node}
 		<!-- The line's own width: at window 0 the overlay IS the line, so
 		     mounting it there and taking it down there change nothing drawn.

@@ -66,6 +66,8 @@
 		placeExtent: ChartContext['placeExtent'];
 		placeColumnExtent: ChartContext['placeColumnExtent'];
 		unregisterMark: ChartContext['unregisterMark'];
+		suspendMark?: ChartContext['suspendMark'];
+		resumeMark?: ChartContext['resumeMark'];
 		setParallelColumns: ChartContext['setParallelColumns'];
 		/** The chart's scale replacements; owned by the container, which outlives its ChartScales. */
 		scaleGeneration: ScaleGeneration;
@@ -103,6 +105,8 @@
 		placeExtent,
 		placeColumnExtent,
 		unregisterMark,
+		suspendMark = undefined,
+		resumeMark = undefined,
 		setParallelColumns,
 		scaleGeneration,
 		chartVisibility,
@@ -484,6 +488,8 @@
 		placeExtent,
 		placeColumnExtent,
 		unregisterMark,
+		suspendMark,
+		resumeMark,
 		setParallelColumns,
 		reorderParallelAxis: (from, to) => scales?.reorderParallelAxis(from, to),
 		get parallelReorderState() {

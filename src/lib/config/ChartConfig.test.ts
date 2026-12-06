@@ -4,6 +4,7 @@ import { ChartScales } from '$lib/scales/ChartScales.svelte';
 import { ScaleRegistry } from '$lib/scales/ScaleRegistry.svelte';
 import { clampBinMultiplier } from '$lib/lod/bin-multiplier';
 import { exportSpec } from '$lib/spec/export';
+import { createDynamicLayerResolver } from '$lib/spec/MarkRegistry';
 import { topN } from '$lib/transforms';
 import { RollingAvgNode } from '$lib/sql/rolling-avg';
 import type { MarkParamSurface } from '$lib/lod/param-types';
@@ -555,5 +556,239 @@ describe('checkpointIf', () => {
 
 		expect(config.undo()).toBe(true);
 		expect(entry.fill).toBe('species');
+	});
+});
+
+describe('dynamic layers and non-destructive hidden', () => {
+	it('addMark, removeMark, and replaceMark manage dynamicLayers and hide static targets', () => {
+		const config = new ChartConfig();
+		const staticEntry = config.registerMark('dot-static', 'dot', {
+			table: () => 'penguins',
+			x: () => 'bill_length',
+			y: () => 'bill_depth'
+		});
+		expect(staticEntry.hidden).toBe(false);
+		expect(config.dynamicLayers).toEqual([]);
+
+		// Add a dynamic layer
+		const dynId = config.addMark({
+			mark: 'line',
+			table: 'penguins',
+			x: 'bill_length',
+			y: 'bill_depth'
+		});
+		expect(config.dynamicLayers).toHaveLength(1);
+		expect(config.dynamicLayers[0].id).toBe(dynId);
+		expect(config.dynamicLayers[0].spec.mark).toBe('line');
+
+		// Replacing a static mark hides it and adds a dynamic replacement
+		const repId = config.replaceMark(
+			'dot-static',
+			{
+				mark: 'rect',
+				table: 'penguins',
+				x: 'bill_length',
+				y: 'bill_depth'
+			},
+			{ parentId: 'dot-static' }
+		);
+		expect(staticEntry.hidden).toBe(true);
+		expect(config.dynamicLayers).toHaveLength(2);
+		expect(config.dynamicLayers[1]).toMatchObject({
+			id: repId,
+			parentId: 'dot-static'
+		});
+
+		// Replacing a dynamic mark removes it and appends the replacement
+		const rep2Id = config.replaceMark(repId, {
+			mark: 'barY',
+			table: 'penguins',
+			x: 'species',
+			y: 'bill_length'
+		});
+		expect(config.dynamicLayers.map((l) => l.id)).toEqual([dynId, rep2Id]);
+
+		// Removing a dynamic mark deletes it from dynamicLayers
+		expect(config.removeMark(dynId)).toBe(true);
+		expect(config.removeMark(dynId)).toBe(false);
+		expect(config.dynamicLayers.map((l) => l.id)).toEqual([rep2Id]);
+	});
+
+	it('undo/redo restores dynamicLayers, hidden flags, and pending overrides across remount', () => {
+		const config = new ChartConfig();
+		const staticEntry = config.registerMark('dot-1', 'dot', {
+			table: () => 'penguins',
+			x: () => 'bill_length',
+			y: () => 'bill_depth',
+			fill: () => 'species'
+		});
+
+		config.checkpoint('hide static and add dynamic');
+		config.setMarkHidden('dot-1', true);
+		const dynId = config.addMark({
+			mark: 'line',
+			table: 'penguins',
+			x: 'bill_length',
+			y: 'bill_depth'
+		});
+		// Simulate the dynamic layer mounting and receiving an override
+		const dynEntry = config.registerMark(dynId, 'line', {
+			table: () => 'penguins',
+			x: () => 'bill_length',
+			y: () => 'bill_depth',
+			stroke: () => 'species'
+		});
+		config.checkpoint('recolor dynamic');
+		config.setMarkProp(dynId, 'stroke', 'island');
+		expect(dynEntry.stroke).toBe('island');
+
+		// Remove the dynamic layer and simulate component unmount
+		config.checkpoint('remove dynamic');
+		config.removeMark(dynId);
+		config.unregisterMark(dynId);
+		expect(config.dynamicLayers).toHaveLength(0);
+		expect(config.entries.has(dynId)).toBe(false);
+
+		// Undo removal: layer returns with same id, and pending override applies on remount
+		expect(config.undo()).toBe(true);
+		expect(config.dynamicLayers.map((l) => l.id)).toEqual([dynId]);
+		const remounted = config.registerMark(dynId, 'line', {
+			table: () => 'penguins',
+			x: () => 'bill_length',
+			y: () => 'bill_depth',
+			stroke: () => 'species'
+		});
+		expect(remounted.stroke).toBe('island');
+
+		// Undo recolor
+		expect(config.undo()).toBe(true);
+		expect(remounted.stroke).toBe('species');
+
+		// Undo hide + add
+		expect(config.undo()).toBe(true);
+		expect(staticEntry.hidden).toBe(false);
+		expect(config.dynamicLayers).toHaveLength(0);
+
+		// Redo brings back hidden static mark and dynamic layer
+		expect(config.redo()).toBe(true);
+		expect(staticEntry.hidden).toBe(true);
+		expect(config.dynamicLayers.map((l) => l.id)).toEqual([dynId]);
+	});
+
+	it('exportSpec skips hidden marks and never leaks hidden; derived dynamic layers are skipped too', () => {
+		const config = new ChartConfig();
+		config.registerMark('dot-1', 'dot', {
+			table: () => 'penguins',
+			x: () => 'bill_length',
+			y: () => 'bill_depth'
+		});
+		config.registerMark('dot-2', 'dot', {
+			table: () => 'penguins',
+			x: () => 'flipper_length',
+			y: () => 'body_mass'
+		});
+		const derivedId = config.addMark(
+			{ mark: 'line', table: 'penguins', x: 'bill_length', y: 'bill_depth' },
+			{ derived: true, parentId: 'dot-1' }
+		);
+		const derivedEntry = config.registerMark(derivedId, 'line', {
+			table: () => 'penguins',
+			x: () => 'bill_length',
+			y: () => 'bill_depth'
+		});
+		expect(derivedEntry.derived).toBe(true);
+
+		expect(exportSpec(config).marks).toHaveLength(2);
+		for (const m of exportSpec(config).marks as unknown as Record<string, unknown>[]) {
+			expect(m.hidden).toBeUndefined();
+		}
+
+		config.checkpoint('hide dot-1');
+		config.setMarkHidden('dot-1', true);
+		const afterHide = exportSpec(config).marks as unknown as Record<string, unknown>[];
+		expect(afterHide).toHaveLength(1);
+		expect(afterHide[0].x).toBe('flipper_length');
+		expect(afterHide[0].hidden).toBeUndefined();
+
+		expect(config.undo()).toBe(true);
+		expect(exportSpec(config).marks).toHaveLength(2);
+	});
+
+	it('initially hidden marks do not hold the chart entrance gate', () => {
+		const config = new ChartConfig();
+		config.registerMark('hidden-dot', 'dot', {
+			table: () => 'penguins',
+			x: () => 'bill_length',
+			y: () => 'bill_depth',
+			hidden: () => true
+		});
+		expect(config.entrance.canEnter).toBe(true);
+
+		config.registerMark('visible-dot', 'dot', {
+			table: () => 'penguins',
+			x: () => 'bill_length',
+			y: () => 'bill_depth',
+			hidden: () => false
+		});
+		expect(config.entrance.canEnter).toBe(false);
+	});
+
+	it('preserves draw order when a dynamic layer unmounts and remounts via undo', () => {
+		const config = new ChartConfig();
+		const firstId = config.addMark({
+			mark: 'line',
+			table: 'penguins',
+			x: 'bill_length',
+			y: 'bill_depth'
+		});
+		config.registerMark(firstId, 'line', { table: () => 'penguins' });
+		config.registerMark('top-dot', 'dot', { table: () => 'penguins' });
+
+		const originalOrder = config.orderFor(firstId);
+		const topOrder = config.orderFor('top-dot');
+		expect(originalOrder).toBeLessThan(topOrder);
+
+		// Remove and unmount the dynamic layer, then undo and remount it.
+		config.checkpoint('remove first');
+		config.removeMark(firstId);
+		config.unregisterMark(firstId);
+
+		expect(config.undo()).toBe(true);
+		config.registerMark(firstId, 'line', { table: () => 'penguins' });
+		expect(config.orderFor(firstId)).toBe(originalOrder);
+		expect(config.orderFor(firstId)).toBeLessThan(topOrder);
+	});
+
+	it('createDynamicLayerResolver preserves resolved prop and transform identities for unchanged layers', () => {
+		const config = new ChartConfig();
+		const resolve = createDynamicLayerResolver();
+
+		config.addMark({
+			mark: 'barY',
+			table: 'sales',
+			x: 'category',
+			y: { aggregate: 'sum', field: 'revenue' },
+			transforms: [{ transform: 'topN', n: 5 }]
+		});
+		const [firstBefore] = config.dynamicLayers.map(resolve);
+
+		// Adding a second layer changes the dynamicLayers array; the first layer's
+		// resolved entry, expression nodes, and transform array must keep identity.
+		const secondId = config.addMark({
+			mark: 'line',
+			table: 'sales',
+			x: 'category',
+			y: 'revenue'
+		});
+		const [firstAfterAdd, secondResolved] = config.dynamicLayers.map(resolve);
+		expect(firstAfterAdd).toBe(firstBefore);
+		expect(firstAfterAdd.props.y).toBe(firstBefore.props.y);
+		expect(firstAfterAdd.props.transforms).toBe(firstBefore.props.transforms);
+		expect(secondResolved.id).toBe(secondId);
+
+		// Removing the second layer still preserves the first layer's identity.
+		config.removeMark(secondId);
+		const [firstAfterRemove] = config.dynamicLayers.map(resolve);
+		expect(firstAfterRemove).toBe(firstBefore);
 	});
 });

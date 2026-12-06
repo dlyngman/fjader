@@ -6,6 +6,7 @@
 	import { LabelRendererHolder } from '../labels/LabelRendererHolder.svelte';
 	import { BOX_RECORD_WGSL } from '$lib/gpu/placement';
 	import { MarkLifecycleV2 } from './lifecycle/MarkLifecycleV2.svelte';
+	import { LifecycleMount } from './lifecycle/mount-lifecycle.svelte';
 	import { rectsDriver, type RectsDriver, type RectsInputs } from '../rendering/RectsDriver.svelte';
 	import { getGPUContext } from '$lib/gpu';
 	import { SCALE_PRIORITIES } from '$lib/scales/ScalePriorities';
@@ -80,10 +81,12 @@
 		domain = null,
 		tooltip = true,
 		tip = undefined,
-		fitDomain = undefined
+		fitDomain = undefined,
+		hidden = false,
+		_markId = undefined
 	}: Props = $props();
 
-	const markId = generateMarkId('bary');
+	const markId = _markId ?? generateMarkId('bary');
 	const queryEngine = getContext<QueryEngine>('query-engine');
 	const chartContext = getContext<ChartContext>('chart');
 	const scaleRegistry = getContext<ScaleRegistry>('scale-registry');
@@ -117,7 +120,8 @@
 		domain: () => domain,
 		tooltip: () => tooltip,
 		tip: () => tip,
-		fitDomain: () => fitDomain
+		fitDomain: () => fitDomain,
+		hidden: () => hidden
 	});
 
 	// Observable Plot pattern: y shorthand → auto-stack, explicit y1/y2 → opt-out
@@ -142,8 +146,6 @@
 		withImplicitStack(entry.transforms ?? [], hasExplicitBounds, 'y')
 	);
 
-	let setup = $state<MarkLifecycleV2 | null>(null);
-
 	// 1. Color Logic — reads from entry
 	const markColor = new MarkColor(
 		() => entry.fill,
@@ -152,8 +154,39 @@
 		() => entry.table,
 		() => setup,
 		scaleRegistry,
-		chartContext
+		chartContext,
+		() => Boolean(entry.hidden)
 	);
+
+	// --- SETUP LIFECYCLE ---
+	const lifecycle = new LifecycleMount({
+		markId,
+		chartContext,
+		gpuCoordinator,
+		track: () => {
+			void config;
+			void scaleGeneration;
+			void valueError;
+		},
+		hidden: () => Boolean(entry.hidden),
+		create: () => {
+			// A date length: said once per config, nothing drawn. A type not known
+			// yet (explicit ends while the schema loads): wait for it.
+			reportPropProblem(chartContext, markId, valueError);
+			if (valueError) return null;
+			return entry.table && valueType && queryEngine
+				? new MarkLifecycleV2(
+						config,
+						reactiveConfig,
+						queryEngine,
+						chartContext,
+						markId,
+						filterGroups.get(entry.selection as string | undefined)
+					)
+				: null;
+		}
+	});
+	const setup = $derived(lifecycle.current);
 
 	const xScaleConfig = $derived.by(() => {
 		const config: Record<string, unknown> = {};
@@ -294,33 +327,6 @@
 			fallback: 0.8
 		})
 	);
-
-	// --- SETUP LIFECYCLE ---
-
-	$effect(() => {
-		(void config, scaleGeneration, valueError);
-		untrack(() => {
-			if (setup) {
-				gpuCoordinator?.markForRetain(markId);
-			}
-			setup?.destroy();
-			setup = null;
-			// A date length: said once per config, nothing drawn. A type not known
-			// yet (explicit ends while the schema loads): wait for it.
-			reportPropProblem(chartContext, markId, valueError);
-			if (valueError) return;
-			if (entry.table && valueType && queryEngine) {
-				setup = new MarkLifecycleV2(
-					config,
-					reactiveConfig,
-					queryEngine,
-					chartContext,
-					markId,
-					filterGroups.get(entry.selection as string | undefined)
-				);
-			}
-		});
-	});
 
 	// Tooltip registration — guard conditions are tracked; registration body
 	// runs in untrack() to avoid reactive deps on scaleTypes/colorScaleState
@@ -464,7 +470,15 @@
 	 * and must reach the driver's effects without remaking the driver.
 	 */
 	const canDraw = $derived(
-		!!((setup?.gpuReady || !table) && markColor.ready && x0Data && x1Data && y0Data && y1Data)
+		!!(
+			!entry.hidden &&
+			(setup?.gpuReady || !table) &&
+			markColor.ready &&
+			x0Data &&
+			x1Data &&
+			y0Data &&
+			y1Data
+		)
 	);
 
 	let rects = $state.raw<RectsDriver | null>(null);
@@ -484,7 +498,7 @@
 	});
 
 	onDestroy(() => {
-		setup?.destroy();
+		lifecycle.destroy();
 		// The chart takes back what the mark contributed (extents, requirements).
 		chartContext.unregisterMark(markId);
 		gpuCoordinator?.releaseRetained(markId);

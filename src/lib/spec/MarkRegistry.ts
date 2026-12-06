@@ -17,6 +17,7 @@ import TextMark from '$lib/components/marks/TextMark.svelte';
 import { resolveFieldSpec } from './ExpressionParser';
 import { parseTransforms } from './TransformParser';
 import type { MarkSpec, FieldSpec, ColorFieldSpec } from './types';
+import type { DynamicLayer } from '$lib/config/ChartConfig.svelte';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export const MARK_REGISTRY: Record<string, Component<any>> = {
@@ -142,4 +143,29 @@ export function resolveMarkEntry(markSpec: MarkSpec): {
 
 	// selection stays as a string — mark components resolve it from SelectionRegistry context
 	return { component, props };
+}
+
+export interface ResolvedDynamicLayer {
+	readonly id: string;
+	readonly component: Component;
+	readonly props: Record<string, unknown>;
+}
+
+/**
+ * Per-chart memoized resolver for `ChartConfig.dynamicLayers`.
+ *
+ * Each `DynamicLayer` object is immutable once created, so caching by layer
+ * identity in a WeakMap preserves resolved expression nodes and transform
+ * arrays for unchanged layers whenever another layer is added or removed.
+ */
+export function createDynamicLayerResolver(): (layer: DynamicLayer) => ResolvedDynamicLayer {
+	const cache = new WeakMap<DynamicLayer, ResolvedDynamicLayer>();
+	return (layer: DynamicLayer): ResolvedDynamicLayer => {
+		let resolved = cache.get(layer);
+		if (!resolved) {
+			resolved = { id: layer.id, ...resolveMarkEntry(layer.spec) };
+			cache.set(layer, resolved);
+		}
+		return resolved;
+	};
 }

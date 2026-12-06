@@ -4,6 +4,7 @@
 	import type { FitDomainProp } from './utils/fit-domain';
 	import { getContext, onDestroy, untrack } from 'svelte';
 	import { MarkLifecycleV2 } from './lifecycle/MarkLifecycleV2.svelte';
+	import { LifecycleMount } from './lifecycle/mount-lifecycle.svelte';
 	import type { MarkParamSurface } from '$lib/lod/param-types';
 	import { rectsDriver, type RectsDriver, type RectsInputs } from '../rendering/RectsDriver.svelte';
 	import { getGPUContext } from '$lib/gpu';
@@ -78,10 +79,12 @@
 		tooltip = true,
 		tip = undefined,
 		fitDomain = undefined,
-		onMarkLOD = undefined
+		onMarkLOD = undefined,
+		hidden = false,
+		_markId = undefined
 	}: Props = $props();
 
-	const markId = generateMarkId('rect');
+	const markId = _markId ?? generateMarkId('rect');
 	const queryEngine = getContext<QueryEngine>('query-engine');
 	const chartContext = getContext<ChartContext>('chart');
 	const scaleRegistry = getContext<ScaleRegistry>('scale-registry');
@@ -118,10 +121,9 @@
 		sort: () => sort,
 		domain: () => domain,
 		tooltip: () => tooltip,
-		tip: () => tip
+		tip: () => tip,
+		hidden: () => hidden
 	});
-
-	let setup = $state<MarkLifecycleV2 | null>(null);
 
 	// --- EXTENTS --- reads from entry: bin() or explicit edges on each axis
 	const extentX = $derived(rectExtent('RectMark', 'x', entry.x, { lo: entry.x1, hi: entry.x2 }));
@@ -149,8 +151,40 @@
 		() => entry.table,
 		() => setup,
 		scaleRegistry,
-		chartContext
+		chartContext,
+		() => Boolean(entry.hidden)
 	);
+
+	// --- SETUP LIFECYCLE ---
+	const lifecycle = new LifecycleMount({
+		markId,
+		chartContext,
+		gpuCoordinator,
+		track: () => {
+			void config;
+			void scaleGeneration;
+			void extentError;
+		},
+		hidden: () => Boolean(entry.hidden),
+		create: () => {
+			// A plain channel on an extent axis: said once per config, nothing drawn.
+			reportPropProblem(chartContext, markId, extentError);
+			if (extentError) return null;
+			// Gate on BOTH scale types being resolved
+			return entry.table && effectiveXScaleType && effectiveYScaleType && queryEngine
+				? new MarkLifecycleV2(
+						config,
+						reactiveConfig,
+						queryEngine,
+						chartContext,
+						markId,
+						filterGroups.get(entry.selection as string | undefined),
+						{ onMarkLOD }
+					)
+				: null;
+		}
+	});
+	const setup = $derived(lifecycle.current);
 
 	// Band scale config (applies only when axis resolves to band) — reads from entry
 	const bandScaleConfig = $derived.by(() => {
@@ -296,34 +330,6 @@
 		})
 	);
 
-	// --- SETUP LIFECYCLE ---
-
-	$effect(() => {
-		(void config, scaleGeneration, extentError);
-		untrack(() => {
-			if (setup) {
-				gpuCoordinator?.markForRetain(markId);
-			}
-			setup?.destroy();
-			setup = null;
-			// A plain channel on an extent axis: said once per config, nothing drawn.
-			reportPropProblem(chartContext, markId, extentError);
-			if (extentError) return;
-			// Gate on BOTH scale types being resolved
-			if (entry.table && effectiveXScaleType && effectiveYScaleType && queryEngine) {
-				setup = new MarkLifecycleV2(
-					config,
-					reactiveConfig,
-					queryEngine,
-					chartContext,
-					markId,
-					filterGroups.get(entry.selection as string | undefined),
-					{ onMarkLOD }
-				);
-			}
-		});
-	});
-
 	// Tooltip registration — guard conditions are tracked; registration body
 	// runs in untrack() to avoid reactive deps on scaleTypes/colorScaleState
 	// that cause spurious unregister/re-register cycles.
@@ -417,7 +423,15 @@
 	 * and must reach the driver's effects without remaking the driver.
 	 */
 	const canDraw = $derived(
-		!!((setup?.gpuReady || !table) && markColor.ready && x0Data && x1Data && y0Data && y1Data)
+		!!(
+			!entry.hidden &&
+			(setup?.gpuReady || !table) &&
+			markColor.ready &&
+			x0Data &&
+			x1Data &&
+			y0Data &&
+			y1Data
+		)
 	);
 
 	let rects = $state.raw<RectsDriver | null>(null);
@@ -437,7 +451,7 @@
 	});
 
 	onDestroy(() => {
-		setup?.destroy();
+		lifecycle.destroy();
 		// The chart takes back what the mark contributed (extents, requirements).
 		chartContext.unregisterMark(markId);
 		gpuCoordinator?.releaseRetained(markId);

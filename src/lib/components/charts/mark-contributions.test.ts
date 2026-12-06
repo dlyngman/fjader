@@ -64,6 +64,41 @@ describe('MarkContributions', () => {
 		expect(contributions.departed('dot-1')).toBe(true);
 		expect(contributions.place('dot-1', 'x', x)).toBe(false);
 	});
+
+	it('suspend drops extents and blocks in-flight writes; resume re-allows placement', () => {
+		const contributions = new MarkContributions();
+		const x = new LinearScaleState('x');
+		const y = new LinearScaleState('y');
+		const col = new LinearScaleState('col');
+
+		expect(contributions.place('dot-1', 'x', x)).toBe(true);
+		x.addMark([0, 10], 'dot-1');
+		x.addMark([100, 200], 'dot-2');
+		expect(contributions.place('dot-1', 'y', y)).toBe(true);
+		y.addMark([0, 1], 'dot-1');
+		expect(contributions.placeColumn('dot-1', 'col', col)).toBe(true);
+		col.addMark([5, 15], 'dot-1');
+
+		contributions.suspend('dot-1');
+
+		expect(x.effectiveExtent[0]).toBeGreaterThanOrEqual(100);
+		expect(y.hasDomain).toBe(false);
+		expect(col.hasDomain).toBe(false);
+		expect(contributions.departed('dot-1')).toBe(true);
+		// In-flight domain result landing while hidden is rejected.
+		expect(contributions.place('dot-1', 'x', x)).toBe(false);
+		expect(contributions.placeColumn('dot-1', 'col', col)).toBe(false);
+
+		// Showing the mark again re-allows placement on both axis and column scales.
+		contributions.resume('dot-1');
+		expect(contributions.departed('dot-1')).toBe(false);
+		expect(contributions.place('dot-1', 'y', y)).toBe(true);
+		y.addMark([0, 50], 'dot-1');
+		expect(y.hasDomain).toBe(true);
+		expect(contributions.placeColumn('dot-1', 'col', col)).toBe(true);
+		col.addMark([1, 9], 'dot-1');
+		expect(col.hasDomain).toBe(true);
+	});
 });
 
 describe('MarkContributions: a parallel mark’s column scales', () => {

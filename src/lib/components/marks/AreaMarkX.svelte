@@ -5,6 +5,7 @@
 	import { outlineColor } from './utils/area-outline';
 	import { getContext, onDestroy, untrack } from 'svelte';
 	import { MarkLifecycleV2 } from './lifecycle/MarkLifecycleV2.svelte';
+	import { LifecycleMount } from './lifecycle/mount-lifecycle.svelte';
 	import {
 		areasDriver,
 		AREA_BINDINGS,
@@ -83,10 +84,12 @@
 		tooltip = true,
 		tooltipProximity,
 		tip = undefined,
-		fitDomain = undefined
+		fitDomain = undefined,
+		hidden = false,
+		_markId = undefined
 	}: Props = $props();
 
-	const markId = generateMarkId('areax');
+	const markId = _markId ?? generateMarkId('areax');
 	const queryEngine = getContext<QueryEngine>('query-engine');
 	const chartContext = getContext<ChartContext>('chart');
 	const scaleRegistry = getContext<ScaleRegistry>('scale-registry');
@@ -123,7 +126,8 @@
 		tooltip: () => tooltip,
 		tooltipProximity: () => tooltipProximity,
 		tip: () => tip,
-		fitDomain: () => fitDomain
+		fitDomain: () => fitDomain,
+		hidden: () => hidden
 	});
 
 	// Observable Plot pattern: x shorthand → auto-stack, explicit x1/x2 → opt-out
@@ -142,8 +146,6 @@
 		return c === 'monotone' ? 'monotone-y' : c === 'bump' ? 'bump-y' : c;
 	});
 
-	let setup = $state<MarkLifecycleV2 | null>(null);
-
 	// 0. Scale Type Inference — reads from entry
 	// x2 is the value column for X scale inference (x1 is baseline)
 	const effectiveXScaleType = $derived.by(() =>
@@ -161,7 +163,8 @@
 		() => setup,
 		scaleRegistry,
 		chartContext,
-		() => markColor.scaleState
+		() => markColor.scaleState,
+		() => Boolean(entry.hidden)
 	);
 
 	// Color: fill determines area color — reads from entry
@@ -172,8 +175,33 @@
 		() => entry.table,
 		() => setup,
 		scaleRegistry,
-		chartContext
+		chartContext,
+		() => Boolean(entry.hidden)
 	);
+
+	// --- SETUP LIFECYCLE ---
+	const lifecycle = new LifecycleMount({
+		markId,
+		chartContext,
+		gpuCoordinator,
+		track: () => {
+			void config;
+			void scaleGeneration;
+		},
+		hidden: () => Boolean(entry.hidden),
+		create: () =>
+			entry.table && effectiveXScaleType && effectiveYScaleType && queryEngine
+				? new MarkLifecycleV2(
+						config,
+						reactiveConfig,
+						queryEngine,
+						chartContext,
+						markId,
+						filterGroups.get(entry.selection as string | undefined)
+					)
+				: null
+	});
+	const setup = $derived(lifecycle.current);
 
 	/** The outline's colour, and the fill's activity it dims by (see area-outline.ts). */
 	const outline = $derived(outlineColor(entry.stroke, markColor));
@@ -319,29 +347,6 @@
 		return max - min;
 	});
 
-	// --- SETUP LIFECYCLE ---
-
-	$effect(() => {
-		(void config, scaleGeneration);
-		untrack(() => {
-			if (setup) {
-				gpuCoordinator?.markForRetain(markId);
-			}
-			setup?.destroy();
-			setup = null;
-			if (entry.table && effectiveXScaleType && effectiveYScaleType && queryEngine) {
-				setup = new MarkLifecycleV2(
-					config,
-					reactiveConfig,
-					queryEngine,
-					chartContext,
-					markId,
-					filterGroups.get(entry.selection as string | undefined)
-				);
-			}
-		});
-	});
-
 	// Tooltip registration — guard conditions are tracked; registration body
 	// runs in untrack() to avoid reactive deps on scaleTypes/colorScaleState
 	// that cause spurious unregister/re-register cycles.
@@ -388,7 +393,8 @@
 	 */
 	const canDraw = $derived(
 		Boolean(
-			(setup?.gpuReady || !table) &&
+			!entry.hidden &&
+				(setup?.gpuReady || !table) &&
 				markColor.ready &&
 				markSeries.ready &&
 				yData &&
@@ -702,7 +708,7 @@
 	// Below the effects that make the drivers: the fill's destroy retains its
 	// renderer by mark id, and this releases it, so this runs after that.
 	onDestroy(() => {
-		setup?.destroy();
+		lifecycle.destroy();
 		// The chart takes back what the mark contributed (extents, requirements).
 		chartContext.unregisterMark(markId);
 		gpuCoordinator?.releaseRetained(markId);

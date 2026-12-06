@@ -13,6 +13,7 @@ export class MarkSize {
 	#scaleRegistry: ScaleRegistry;
 	#hold: ScaleHold;
 	#chartContext: ChartContext;
+	#isHidden: () => boolean;
 
 	// Managed State
 	scaleState: SizeScaleState | null = $state(null);
@@ -22,13 +23,15 @@ export class MarkSize {
 		getRange: () => [number, number],
 		getSetup: () => MarkSetupState,
 		scaleRegistry: ScaleRegistry,
-		chartContext: ChartContext
+		chartContext: ChartContext,
+		isHidden: () => boolean = () => false
 	) {
 		this.#sizeProp = getSize;
 		this.#rangeProp = getRange;
 		this.#setupState = getSetup;
 		this.#scaleRegistry = scaleRegistry;
 		this.#chartContext = chartContext;
+		this.#isHidden = isHidden;
 
 		this.#hold = new ScaleHold(scaleRegistry);
 
@@ -38,6 +41,7 @@ export class MarkSize {
 
 		// 1. Lifecycle: Create/Destroy Scale
 		$effect(() => {
+			const hidden = this.#isHidden();
 			const mode = this.#mode;
 			const field = this.#field;
 			// Again when the chart's scales are replaced: the registry dropped
@@ -45,7 +49,7 @@ export class MarkSize {
 			// someone else's), and holding it would write to a destroyed scale.
 			void this.#chartContext.scaleGeneration;
 
-			if (mode === 'field' && field && this.#scaleRegistry) {
+			if (!hidden && mode === 'field' && field && this.#scaleRegistry) {
 				untrack(() => {
 					this.scaleState = this.#scaleRegistry.getOrCreateScale(
 						field,
