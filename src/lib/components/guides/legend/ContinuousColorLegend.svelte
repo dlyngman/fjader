@@ -2,8 +2,11 @@
 	import type { ColorScaleState } from '$lib/scales/ColorScaleState.svelte';
 	import { format } from 'd3-format';
 	import { column } from '@uwdata/mosaic-sql';
-	import { intervalPredicate } from '$lib/interactors/brush-utils';
-	import { scaleBrushExtent1D, WHEEL_SENSITIVITY } from '$lib/interactors/brush-utils';
+	import {
+		intervalPredicate,
+		scaleBrushExtent1D,
+		WHEEL_SENSITIVITY
+	} from '$lib/interactors/brush-utils';
 	import { shiftWheelDelta } from '$lib/interactors/wheel';
 	import { getContext, onDestroy } from 'svelte';
 	import type { SourceHandle } from '$lib/query-engine/FilterGroup.svelte';

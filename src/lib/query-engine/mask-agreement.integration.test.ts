@@ -166,7 +166,12 @@ describe("a brush's predicate at the f32 values around its bounds", () => {
 
 	it('writes an f32 into SQL exactly, where a decimal literal cast to REAL does not', async () => {
 		// 0.699999988079071 is an f32. Kept as a statement of why realLiteral
-		// reads text: if the cast is ever exact, this says so by failing.
+		// reads text: if the cast is ever exact, this says so by failing. That
+		// is THIS engine, the `duckdb` package the tests run. The browser runs
+		// DuckDB-WASM's own (v1.3.2 at 1.30.0, with the same inexact cast), and
+		// the two are upgraded apart: before dropping realLiteral, check the
+		// browser's too (`/test/query-load?bounds=1` logs its version and this
+		// very cast as `facts`).
 		const [row] = await all(
 			`SELECT ${realLiteral(0.699999988079071)}::DOUBLE AS text, CAST(0.699999988079071 AS REAL)::DOUBLE AS literal`
 		);

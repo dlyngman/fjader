@@ -421,7 +421,8 @@
 
 	/**
 	 * ?bounds=1: a brush's predicate in DuckDB-WASM, where it has to be right
-	 * and free. For two pairs of bounds (narrow, wide) and three column types:
+	 * and free. For three pairs of bounds (narrow, wide, and one of 16 digits) and three
+	 * column types:
 	 *
 	 *   plain    `col BETWEEN lo AND hi`: what a brush wrote before
 	 *   brush    intervalPredicate: inward f32 bounds for a REAL column, chosen
