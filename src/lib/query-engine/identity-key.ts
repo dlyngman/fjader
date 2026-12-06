@@ -14,10 +14,7 @@
  * each internally consistent, agreeing by derivation rather than by identity.
  */
 
-import { isNode, type ExprNode } from '@uwdata/mosaic-sql';
-import { isBinExpression } from '$lib/sql/bin';
-import { isAggregateExpression } from '@uwdata/mosaic-sql';
-import { isWindowExpression } from '$lib/sql/expression-utils';
+import { channelExprKind } from '$lib/sql/expression-utils';
 import type { IdentityField } from './categorical-identity';
 
 /** Double any embedded quote so a name is safe inside "..." . */
@@ -48,18 +45,11 @@ export function identityKeyFor(field: unknown): IdentityField | null {
 	if (field == null) return null;
 	if (typeof field === 'string') return field ? { key: field, sql: quote(field) } : null;
 
-	// bin() first, and on its own line. An AutoBinNode is a plain class rather
-	// than an ExprNode, so it also fails isNode() below — which made this check
-	// unreachable in the form it was extracted from, and meant the rule this
-	// exists for — a binned axis gets no identity, because its values move with
-	// the viewport — was being enforced by accident. Checked first, it is the
-	// clause that actually fires, and it keeps firing if AutoBinNode ever becomes
-	// a real node.
-	if (isBinExpression(field)) return null;
-	if (!isNode(field)) return null;
-	if (isAggregateExpression(field as ExprNode) || isWindowExpression(field as ExprNode)) {
-		return null;
-	}
+	// Only a value of each row can be an identity: not a bin(), an aggregate
+	// or a window, in whatever form (channelExprKind: a recipe such as bin()
+	// is no Mosaic node, and a test on nodes alone passes over it).
+	const kind = channelExprKind(field);
+	if (kind !== 'expression' && kind !== 'column') return null;
 
 	const sql = String(field);
 	return sql ? { key: sql, sql } : null;

@@ -1,5 +1,5 @@
-import { isNode, isAggregateExpression } from '@uwdata/mosaic-sql';
-import { isBinExpression } from '$lib/sql/bin';
+import { isNode } from '@uwdata/mosaic-sql';
+import { channelExprKind } from '$lib/sql/expression-utils';
 
 export type InferenceContext = 'axis' | 'visual' | 'size';
 
@@ -27,23 +27,25 @@ export function inferScaleType({
 	context,
 	nodeFallback = null
 }: InferScaleTypeOptions): string | null {
-	// SQL expression nodes: infer from expression semantics, not schema
-	if (isNode(field)) {
-		if (isAggregateExpression(field)) {
-			if (context === 'axis') return 'linear';
-			if (context === 'visual') return 'sequential';
-			return 'sqrt'; // size context
-		}
-		if (
-			isBinExpression(field) ||
-			('type' in (field as object) && (field as { type: string }).type === 'Bin')
-		) {
-			if (context === 'axis') return 'linear';
-			return 'sequential'; // visual or size
-		}
-		// Other SQL nodes (column refs, functions): can't look up in schema
-		return nodeFallback;
+	// An expression: inferred from what it is, not from the schema. Asked of
+	// the value itself before `isNode`, which a bin() and a rolling average
+	// are not (channelExprKind).
+	const kind = channelExprKind(field);
+	if (kind === 'aggregate' || kind === 'window') {
+		// Computed from many rows: a number.
+		if (context === 'axis') return 'linear';
+		if (context === 'visual') return 'sequential';
+		return 'sqrt'; // size context
 	}
+	if (
+		kind === 'bin' ||
+		(isNode(field) && 'type' in (field as object) && (field as { type: string }).type === 'Bin')
+	) {
+		if (context === 'axis') return 'linear';
+		return 'sequential'; // visual or size
+	}
+	// Other SQL nodes (column refs, functions): can't look up in schema
+	if (isNode(field)) return nodeFallback;
 
 	// Raw column name — needs schema to infer
 	if (typeof field === 'string') {

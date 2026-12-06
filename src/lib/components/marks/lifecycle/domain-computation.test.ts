@@ -6,8 +6,11 @@ import {
 	computeExtentFromData,
 	extractCategoriesFromData,
 	extractIdsRankedFromData,
-	detectChannelsNeedingDataDomain
+	detectChannelsNeedingDataDomain,
+	fieldStatsFields
 } from './domain-computation';
+import { bin } from '$lib/sql/bin';
+import { RollingAvgNode } from '$lib/sql/rolling-avg';
 import { ColumnDataAccessor } from '$lib/data/DataAccessor';
 import { RANK_COLUMN } from '$lib/transforms';
 
@@ -98,6 +101,85 @@ describe('detectChannelsNeedingDataDomain', () => {
 			new TransformCompiler([])
 		);
 		expect(result.has('fill')).toBe(true);
+	});
+
+	it('detects a rolling average, a recipe for a window: its values exist only in the result', () => {
+		const linear = {
+			x: { type: 'linear', priority: 2 },
+			y: { type: 'linear', priority: 2 }
+		};
+		const rolling = new RollingAvgNode('price', 'day', null, 2);
+		for (const y of [rolling, rolling.resolve()]) {
+			const result = detectChannelsNeedingDataDomain(
+				{ x: 'day', y },
+				linear,
+				new TransformCompiler([])
+			);
+			expect([...result]).toEqual(['y']);
+		}
+		expect(
+			detectChannelsNeedingDataDomain(
+				{ x: 'a', y: 'b', stroke: rolling },
+				linear,
+				new TransformCompiler([])
+			).has('stroke')
+		).toBe(true);
+	});
+
+	it('detects a bin() on either axis, by any of its channels', () => {
+		const result = detectChannelsNeedingDataDomain(
+			{ x1: bin('price'), x2: bin('price'), y: count() },
+			{ x: { type: 'linear', priority: 2 }, y: { type: 'linear', priority: 2 } },
+			new TransformCompiler([])
+		);
+		expect([...result].sort()).toEqual(['x', 'y']);
+	});
+});
+
+describe('fieldStatsFields', () => {
+	const scales: [string, string][] = [
+		['x', 'linear'],
+		['y', 'linear']
+	];
+
+	it('asks for a column and a row-level expression on a continuous scale', () => {
+		expect(fieldStatsFields({ x: 'price', y: 'quantity' }, scales)).toEqual([
+			{ key: 'x', expr: 'price', time: false },
+			{ key: 'y', expr: 'quantity', time: false }
+		]);
+	});
+
+	it("asks for a bin()'s field on any scale, and for each of an axis's channels", () => {
+		const binned = bin('price');
+		expect(
+			fieldStatsFields({ x1: binned, x2: binned, y: count() }, [
+				['x', 'band'],
+				['y', 'linear']
+			])
+		).toEqual([
+			{ key: 'x1', expr: 'price' },
+			{ key: 'x2', expr: 'price' }
+		]);
+	});
+
+	it('never asks for an aggregate or a window: there is no value per row', () => {
+		const rolling = new RollingAvgNode('price', 'day', null, 2);
+		expect(fieldStatsFields({ x: 'day', y: count() }, scales).map((f) => f.key)).toEqual(['x']);
+		expect(fieldStatsFields({ x: 'day', y: rolling.resolve() }, scales).map((f) => f.key)).toEqual([
+			'x'
+		]);
+		// A recipe for a window too. As a plain value it was asked for as a
+		// column named by the object's text.
+		expect(fieldStatsFields({ x: 'day', y: rolling }, scales).map((f) => f.key)).toEqual(['x']);
+	});
+
+	it('asks for nothing on a categorical scale, and marks a time axis', () => {
+		expect(
+			fieldStatsFields({ x: 'species', y: 'when' }, [
+				['x', 'band'],
+				['y', 'time']
+			])
+		).toEqual([{ key: 'y', expr: 'when', time: true }]);
 	});
 });
 

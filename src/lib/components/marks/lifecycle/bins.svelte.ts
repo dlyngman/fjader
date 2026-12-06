@@ -14,8 +14,6 @@
  * (windows), rebin.ts and gpu/bin-remap.ts (maps between results).
  */
 
-import { isAggregateExpression, isNode } from '@uwdata/mosaic-sql';
-import type { ExprNode } from '@uwdata/mosaic-sql';
 import type { DataAccessor } from '$lib/data/DataAccessor';
 import {
 	oncePerVersion,
@@ -32,8 +30,7 @@ import {
 } from '$lib/gpu/bin-remap';
 import type { MarkHandle } from '$lib/query-engine/MarkHandle.svelte';
 import { type AutoBinNode, isBinExpression, rebinLevel } from '$lib/sql/bin';
-import { isWindowExpression } from '$lib/sql/expression-utils';
-import { isRollingAvgExpression } from '$lib/sql/rolling-avg';
+import { isComputedChannel } from '$lib/sql/expression-utils';
 import { binLimit } from '$lib/transforms';
 import type { BinPadding, BinWindow, ChannelIdentity } from '$lib/types';
 import type { ResolvedFit } from '../utils/fit-domain';
@@ -226,10 +223,7 @@ export class Bins {
 			if (value == null) continue;
 			if (isBinExpression(value)) {
 				binned.add(channel);
-			} else if (
-				!isRollingAvgExpression(value) &&
-				!(isNode(value) && (isAggregateExpression(value as ExprNode) || isWindowExpression(value)))
-			) {
+			} else if (!isComputedChannel(value)) {
 				keys.push(channel);
 			}
 		}

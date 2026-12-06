@@ -1,6 +1,9 @@
 import { describe, it, expect, beforeAll } from 'vitest';
 import { tableSchemaService } from '$lib/data/TableSchemaService.svelte';
+import { sql } from '@uwdata/mosaic-sql';
 import { inferMarkScaleType } from './inferMarkScaleType';
+import { bin } from '$lib/sql/bin';
+import { RollingAvgNode } from '$lib/sql/rolling-avg';
 
 describe('inferMarkScaleType', () => {
 	beforeAll(() => {
@@ -35,5 +38,19 @@ describe('inferMarkScaleType', () => {
 
 	it('a constant has no column: linear', () => {
 		expect(inferMarkScaleType(1, 'tasks', null)).toBe('linear');
+	});
+
+	it("a bin() takes its column's type: a bin of timestamps is on a time axis", async () => {
+		await tableSchemaService.ensure('tasks');
+		expect(inferMarkScaleType(bin('started'), 'tasks', null)).toBe('time');
+		expect(inferMarkScaleType(bin('n'), 'tasks', null)).toBe('linear');
+		// Of an expression: no column to look up.
+		expect(inferMarkScaleType(bin(sql`n * 2`), 'tasks', null)).toBe('linear');
+	});
+
+	it('a rolling average, a recipe for a window, is a number: linear', () => {
+		expect(inferMarkScaleType(new RollingAvgNode('n', 'started', null, 2), 'tasks', null)).toBe(
+			'linear'
+		);
 	});
 });

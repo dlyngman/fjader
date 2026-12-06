@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { sql, count, sum } from '@uwdata/mosaic-sql';
 import { identityKeyFor } from './identity-key';
 import { bin } from '$lib/sql/bin';
+import { RollingAvgNode } from '$lib/sql/rolling-avg';
 
 describe('identityKeyFor', () => {
 	describe('what it accepts', () => {
@@ -55,6 +56,19 @@ describe('identityKeyFor', () => {
 
 		it('refuses a window expression', () => {
 			expect(identityKeyFor(sum('mass').partitionby('species'))).toBeNull();
+		});
+
+		it('refuses a window in any form: a rolling average, a verbatim fragment', () => {
+			expect(identityKeyFor(new RollingAvgNode('mass', 'day', 'species', 2))).toBeNull();
+			// A fragment reads as a plain expression to a test on nodes; grouped
+			// by, it is invalid SQL.
+			expect(identityKeyFor(sql`sum(mass) OVER (PARTITION BY species)`)).toBeNull();
+		});
+
+		it('refuses what is no expression: a number, an array, an object', () => {
+			for (const value of [3, [1, 2], { field: 'species' }]) {
+				expect(identityKeyFor(value)).toBeNull();
+			}
 		});
 	});
 

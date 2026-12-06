@@ -17,8 +17,7 @@ import type { ProblemSeverity } from '$lib/config';
 import type { QueryEngine } from '$lib/query-engine/QueryEngine';
 import type { ChannelIdentity, ChartContext, NullsResponse, ScaleStateInstance } from '$lib/types';
 import { isCategoricalType, type ChannelRoles } from './channel-roles';
-import { buildQueryParts } from './query-builder';
-import { isRollingAvgExpression } from '$lib/sql/rolling-avg';
+import { channelExprKind } from '$lib/sql/expression-utils';
 
 /** The kinds reported before the dims are asked for, one a channel. */
 const CHANNEL_KINDS = [
@@ -66,27 +65,21 @@ export class OtherClaims {
  * rows): those read id columns from a view, as a mark of raw rows does, whose
  * every row needs its id.
  *
- * `select` is the mark's own, as it was given. Its rolling averages are
- * resolved first, as the lifecycle resolves them for its query: a rolling
- * average is a recipe until then, not a node, and would read as a plain
- * channel here while the query it becomes has a window.
+ * `select` is the mark's own, as it was given: a rolling average is still a
+ * recipe there, and counts as the window it becomes (channelExprKind).
  */
 export function joinsIdsAfterGrouping(
 	select: Record<string, unknown>,
 	hasHaving: boolean
 ): boolean {
 	if (hasHaving) return false;
-	try {
-		const resolved: Record<string, unknown> = {};
-		for (const [channel, value] of Object.entries(select)) {
-			resolved[channel] = isRollingAvgExpression(value) ? value.resolve() : value;
-		}
-		const parts = buildQueryParts(resolved, null, false);
-		return parts.hasAggregates && !parts.hasWindowAggregates;
-	} catch {
-		// A select the builder refuses: said where the mark's query is built.
-		return false;
+	let aggregates = false;
+	for (const value of Object.values(select)) {
+		const kind = channelExprKind(value);
+		if (kind === 'window') return false;
+		if (kind === 'aggregate') aggregates = true;
 	}
+	return aggregates;
 }
 
 /** What identity setup reads of its mark, and what it leaves with it. */

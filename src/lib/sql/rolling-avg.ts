@@ -18,6 +18,8 @@ import {
 	type AggregateNode
 } from '@uwdata/mosaic-sql';
 
+import type { ChannelRecipe } from './expression-utils';
+
 export type SmoothMode = 'centered' | 'trailing' | 'leading';
 
 /**
@@ -28,7 +30,9 @@ export type SmoothMode = 'centered' | 'trailing' | 'leading';
  */
 export type RollingAvgInner = string | AggregateNode;
 
-export class RollingAvgNode {
+export class RollingAvgNode implements ChannelRecipe {
+	/** What it resolves to (ChannelRecipe): a window over the mark's groups. */
+	readonly resolvesTo = 'window' as const;
 	/** The column or aggregate expression to roll. */
 	inner: RollingAvgInner;
 	/** The column to ORDER BY in the window frame. */
