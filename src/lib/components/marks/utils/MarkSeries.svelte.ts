@@ -108,16 +108,23 @@ export class MarkSeries {
 	// Field for MarkLifecycle select
 	selectField: string | object | null = $derived(this.#field);
 
-	// Resolved Data for GPU - Float32Array of series indices
+	/**
+	 * The series column for the GPU: each row's series id. Null for a mark
+	 * with no series, and until a series' scale and data are there.
+	 *
+	 * No column of zeros for a mark with no series. A renderer takes a column
+	 * to mean the mark groups by a series, and then says nothing of its rows
+	 * to its store until the series scale says how many there are (LinesDriver
+	 * and AreasDriver, `seriesCount`). A mark with no series has no such scale,
+	 * so with a column it waited for good, and its path never travelled
+	 * between results: a smoothing overlay snapped from one period to the
+	 * next. Without one, a renderer draws its one series over zeros of its own.
+	 */
 	data: Float32Array | null = $derived.by(() => {
 		const field = this.#field;
 		const setup = this.#setupState();
 
-		// No series field - return zeros (single series)
-		if (!field) {
-			if (!setup?.data?.length) return null;
-			return new Float32Array(setup.data.length);
-		}
+		if (!field) return null;
 
 		// Wait for scale and data
 		if (!this.scaleState?.ready) return null;

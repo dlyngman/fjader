@@ -31,3 +31,27 @@ describe('a mark’s series field', () => {
 		expect(series({ scheme: 'blues' })).toBeNull();
 	});
 });
+
+/**
+ * The series column a mark hands its renderer. A renderer takes a column for
+ * "this mark groups by a series" and then waits for the series scale to say
+ * how many there are; with no series there is no scale, and it waited for
+ * good: a line or an area with no series never travelled between results
+ * (a smoothing overlay snapped from one period to the next).
+ */
+describe('a mark’s series column', () => {
+	const rows = { data: { length: 5 } };
+	const column = (fill: unknown) =>
+		new MarkSeries(
+			() => fill as string | object | null,
+			'fill',
+			() => rows as never,
+			null as never,
+			{} as never
+		).data;
+
+	it('is none for a mark with no series: the renderer draws its one series itself', () => {
+		expect(column('steelblue')).toBeNull();
+		expect(column(null)).toBeNull();
+	});
+});
