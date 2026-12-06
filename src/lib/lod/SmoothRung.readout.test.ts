@@ -106,15 +106,14 @@ describe('the overlay between off and on', () => {
 	// A window of 0 lies on the line: the overlay is mounted there before it
 	// moves out to the window asked for, and moves back there before it is
 	// taken down. `sync` is what the rung's effect runs when the window changes.
-	function rung(morphs = true, start: number | null = 0) {
+	function rung(start: number | null = 0) {
 		const state = { window: 0 };
 		const fields = { y: () => 'low', x: () => 'date', partition: () => null };
 		const r = new SmoothRung(
 			() => state.window,
 			() => 'centered',
 			fields,
-			() => {},
-			() => morphs
+			() => {}
 		);
 		const ask = (window: number) => {
 			state.window = window;
@@ -196,16 +195,8 @@ describe('the overlay between off and on', () => {
 	});
 
 	it('smoothed from the start, comes up at its window: nothing was switched on', () => {
-		const { r } = rung(true, 7);
+		const { r } = rung(7);
 		expect([r.mounted, r.shown, r.dimsLine]).toEqual([true, 7, true]);
 		expect(r.node?.windowSize).toBe(7);
-	});
-
-	it('with an overlay that cannot report its rest, is mounted while asked for and gone at once', () => {
-		const { r, ask } = rung(false);
-		ask(3);
-		expect([r.mounted, r.shown, r.dimsLine]).toEqual([true, 3, true]);
-		ask(0);
-		expect([r.mounted, r.node]).toEqual([false, null]);
 	});
 });

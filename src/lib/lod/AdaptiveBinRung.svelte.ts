@@ -61,7 +61,6 @@ export interface AdaptiveBinRungConfig {
 
 export class AdaptiveBinRung implements LODRung {
 	readonly name = 'bins';
-	readonly kind = 'adaptive' as const;
 	destroyed: boolean = false;
 
 	// Always active for histogram marks

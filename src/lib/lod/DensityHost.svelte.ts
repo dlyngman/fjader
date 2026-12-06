@@ -24,10 +24,12 @@ import type { QueryEngine } from '$lib/query-engine/QueryEngine';
 // ---- Public types ----
 
 export interface DensityContext {
+	/** False until the first count lands: consumers treat unmeasured density as unknown, not sparse. */
+	measured: boolean;
 	visibleCount: number;
 	pixelWidth: number;
 	density: number; // points per pixel
-	avgSpacing: number; // pixels per point
+	avgSpacing: number; // pixels per point (NaN before first count)
 	shouldDecimate: boolean;
 }
 
@@ -96,10 +98,11 @@ export class DensityHost {
 
 	// --- Reactive output ---
 	readonly ctx: DensityContext = $state({
+		measured: false,
 		visibleCount: 0,
 		pixelWidth: 0,
 		density: 0,
-		avgSpacing: Infinity,
+		avgSpacing: NaN,
 		shouldDecimate: false
 	});
 
@@ -280,6 +283,7 @@ export class DensityHost {
 		const density = pw > 0 ? count / pw : 0;
 		const avgSpacing = count > 0 ? pw / count : Infinity;
 
+		this.ctx.measured = true;
 		this.ctx.visibleCount = count;
 		this.ctx.pixelWidth = pw;
 		this.ctx.density = density;
@@ -287,6 +291,13 @@ export class DensityHost {
 
 		// Evaluate decimation with hysteresis
 		this.#evaluateDecimation(density);
+	}
+
+	/** Update decimation policy without recreating the host. */
+	setDecimate(decimate: boolean | 'auto'): void {
+		if (this.#decimate === decimate) return;
+		this.#decimate = decimate;
+		if (this.ctx.measured) this.#evaluateDecimation(this.ctx.density);
 	}
 
 	#shouldQueryCount(lo: number, hi: number): boolean {

@@ -395,8 +395,10 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 	      // JS computes dotRadius via DotsRung. 0 = no dots. >0 = show at this size.
 	      // Never for samples: the join stays, the dots go. In the shader, not
 	      // by the radius: the dots rung writes that while its spring runs.
-	      let circleR = select(halfWidth, markConstants.dotRadius * frameUniforms.devicePixelRatio,
-	        markConstants.dotRadius > 0.0 && !sampled);
+	      // max(halfWidth, ...) keeps round line joins intact while dots fade out
+	      // or sit at 0.
+	      let dotR = select(0.0, markConstants.dotRadius * frameUniforms.devicePixelRatio, !sampled);
+	      let circleR = max(halfWidth, dotR);
 	      let pos = center + quadPosition * circleR * 1.2;
 
 	      var output: VertexOutput;

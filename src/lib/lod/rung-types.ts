@@ -3,7 +3,6 @@ import type { DensityContext, DensityHost } from './DensityHost.svelte';
 /** Shared interface for all LOD rung classes. */
 export interface LODRung {
 	readonly name: string;
-	readonly kind: 'adaptive' | 'analytical';
 	readonly destroyed: boolean;
 	readonly active: boolean;
 	readonly props: Record<string, unknown>;

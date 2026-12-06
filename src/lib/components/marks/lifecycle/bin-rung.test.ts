@@ -104,7 +104,6 @@ describe('the rebin watch of a binned mark', () => {
 describe('a mark’s one LOD surface', () => {
 	const rung = (name: string): LODRung => ({
 		name,
-		kind: 'analytical',
 		destroyed: false,
 		active: true,
 		props: {},
@@ -163,5 +162,38 @@ describe('a mark’s one LOD surface', () => {
 		const context = chart(coordinator());
 		lifecycle(context.gpuCoordinator, { x: 'v', y: 'n' }, {}, undefined, context);
 		expect(context.surfaces.size).toBe(0);
+	});
+
+	it('allocates DensityHost lazily on ensureDensity and tears it down on release or destroy', () => {
+		const gpu = coordinator();
+		const context = chart(gpu);
+		const parts: MarkLODParts = { rungs: [rung('smooth')], densityHost: null };
+		const mark = lifecycle(gpu, { x: 'v', y: 'n' }, {}, { lod: () => parts }, context);
+		const surface = context.surfaces.get('mark-1')!;
+
+		expect(mark.densityHost).toBeNull();
+		expect(surface.getDensityHost()).toBeNull();
+		expect(gpu.addFrameCallback).not.toHaveBeenCalled();
+
+		const host = mark.ensureDensity('auto');
+		expect(host).not.toBeNull();
+		expect(surface.getDensityHost()).toBe(host);
+		expect(surface.getDensityCtx()).toBe(host!.ctx);
+		expect(gpu.addFrameCallback).toHaveBeenCalledTimes(1);
+
+		// Calling again reuses the existing host without registering another callback.
+		expect(mark.ensureDensity(false)).toBe(host);
+		expect(gpu.addFrameCallback).toHaveBeenCalledTimes(1);
+
+		mark.releaseDensity();
+		expect(mark.densityHost).toBeNull();
+		expect(surface.getDensityHost()).toBeNull();
+		expect(gpu.removeFrameCallback).toHaveBeenCalledTimes(1);
+
+		// Re-acquiring and destroying cleans it up automatically.
+		mark.ensureDensity(true);
+		mark.destroy();
+		expect(mark.densityHost).toBeNull();
+		expect(gpu.removeFrameCallback).toHaveBeenCalledTimes(2);
 	});
 });
