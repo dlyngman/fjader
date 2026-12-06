@@ -308,7 +308,6 @@
 		const smooth = smoothRung;
 		return {
 			rungs: [dots, smooth],
-			densityHost,
 			adjustResolution(wheel: number) {
 				return smooth?.adjustResolution(wheel) ?? false;
 			},
@@ -490,7 +489,7 @@
 			const smoothWindow = typeof cfg.smooth === 'object' ? (cfg.smooth?.window ?? 0) : 0;
 			onChange({
 				decimating,
-				dotRadius: dotsRung?.dotRadius ?? 0,
+				dotRadius: dotsRung?.targetRadius ?? 0,
 				visibleCount,
 				density,
 				smoothingWindow: smoothWindow
@@ -681,7 +680,6 @@
 	onDestroy(() => {
 		dotsRung?.destroy();
 		smoothRung?.destroy();
-		densityHost?.destroy();
 		m4Decimator?.destroy();
 		setup?.destroy();
 		// The chart takes back what the mark contributed (extents, requirements).

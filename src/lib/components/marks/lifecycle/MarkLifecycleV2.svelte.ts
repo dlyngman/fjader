@@ -1062,9 +1062,6 @@ export class MarkLifecycleV2 {
 				held: () => this.#bins.held,
 				levelOf: (axis, lo, hi) => this.#bins.viewLevel(axis, lo, hi),
 				binsDiffer: (axis, lo, hi) => this.#bins.binsDifferAt(axis, lo, hi),
-				setParam: (_key, value) => {
-					chartContext.config.setChartProp('binStepMultiplier', value);
-				},
 				getData: () => this.data,
 				// The bins as planned now, at the multiplier just set: not the last
 				// result's, which a wheel tick has not re-queried yet.
@@ -1113,8 +1110,8 @@ export class MarkLifecycleV2 {
 					}
 					return rungs;
 				},
-				getDensityCtx: () => this.#densityHost?.ctx ?? ownLOD?.()?.densityHost?.ctx ?? null,
-				getDensityHost: () => this.#densityHost ?? ownLOD?.()?.densityHost ?? null
+				getDensityCtx: () => this.#densityHost?.ctx ?? null,
+				getDensityHost: () => this.#densityHost
 			};
 			chartContext.config.registerMarkLOD(markId, surface);
 			options?.onMarkLOD?.(surface);

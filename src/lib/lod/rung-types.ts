@@ -24,7 +24,6 @@ export interface LODRung {
 export interface MarkLODParts {
 	/** The mark's rungs, in palette order; null for one not built (yet). */
 	rungs: (LODRung | null)[];
-	densityHost: DensityHost | null;
 	/** Shift+scroll over the mark, where its lifecycle has no bins to adjust; whether it changed anything. */
 	adjustResolution?(wheel: number): boolean;
 	/** What the last Shift+scroll set, for the chart's readout (LODRung.readout). */

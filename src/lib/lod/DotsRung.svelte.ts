@@ -43,6 +43,11 @@ export class DotsRung implements LODRung, AnimatedSource {
 		return this.#densityHost.ctx.measured && this.#densityHost.ctx.avgSpacing > 8;
 	}
 
+	/** Target dot radius for the current density (0 when unmeasured or dense). */
+	get targetRadius(): number {
+		return this.#computeTarget();
+	}
+
 	#springTarget = $derived.by(() => this.#computeTarget());
 
 	#computeTarget(): number {

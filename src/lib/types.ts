@@ -642,8 +642,6 @@ export interface LODConfig {
 	smooth?: LODSmoothConfig | false;
 	/** Decimation behavior: 'auto' (density-based), true (always), false (never). Default: 'auto'. */
 	decimate?: boolean | 'auto';
-	/** Bin step multiplier (binned mode). Default: 1.0. */
-	multiplier?: number;
 	/** Callback fired on LOD state transitions (decimation toggle, dots appear/disappear). */
 	onLODChange?: (state: LODChangeState) => void;
 }

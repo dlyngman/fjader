@@ -132,12 +132,12 @@ describe('a mark’s one LOD surface', () => {
 
 	it('lists the bins’ rung and the mark’s own, read when asked', () => {
 		const context = chart(coordinator());
-		let parts: MarkLODParts | null = { rungs: [null, rung('smooth')], densityHost: null };
+		let parts: MarkLODParts | null = { rungs: [null, rung('smooth')] };
 		lifecycle(context.gpuCoordinator, BINNED, {}, { lod: () => parts }, context);
 		const surface = context.surfaces.get('mark-1')!;
 		expect(surface.getRungs().map((r) => r.name)).toEqual(['bins', 'smooth']);
 		// A rung built later is seen without registering again.
-		parts = { rungs: [rung('dots'), rung('smooth')], densityHost: null };
+		parts = { rungs: [rung('dots'), rung('smooth')] };
 		expect(surface.getRungs().map((r) => r.name)).toEqual(['bins', 'dots', 'smooth']);
 		parts = null;
 		expect(surface.getRungs().map((r) => r.name)).toEqual(['bins']);
@@ -146,11 +146,11 @@ describe('a mark’s one LOD surface', () => {
 	it('shift+scroll: the bins take it on a binned mark, the mark’s own rungs without bins', () => {
 		const context = chart(coordinator());
 		const own = vi.fn();
-		const parts = { rungs: [rung('smooth')], densityHost: null, adjustResolution: own };
+		const parts = { rungs: [rung('smooth')], adjustResolution: own };
 		lifecycle(context.gpuCoordinator, BINNED, {}, { lod: () => parts }, context);
 		context.surfaces.get('mark-1')!.adjustResolution(-100);
 		expect(context.adjustBinMultiplier).toHaveBeenCalledTimes(1);
-		expect(context.config.setChartProp).toHaveBeenCalledWith('binStepMultiplier', 1);
+		expect(context.config.setChartProp).not.toHaveBeenCalled();
 		expect(own).not.toHaveBeenCalled();
 
 		const plain = chart(coordinator());
@@ -169,7 +169,7 @@ describe('a mark’s one LOD surface', () => {
 	it('allocates DensityHost lazily on ensureDensity and tears it down on release or destroy', () => {
 		const gpu = coordinator();
 		const context = chart(gpu);
-		const parts: MarkLODParts = { rungs: [rung('smooth')], densityHost: null };
+		const parts: MarkLODParts = { rungs: [rung('smooth')] };
 		const mark = lifecycle(gpu, { x: 'v', y: 'n' }, {}, { lod: () => parts }, context);
 		const surface = context.surfaces.get('mark-1')!;
 

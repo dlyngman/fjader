@@ -546,6 +546,25 @@ export class ChartConfig {
 		this.#redoStack = [];
 	}
 
+	/**
+	 * Snapshot current state before running `fn`, pushing the checkpoint (and
+	 * clearing redo) only when `fn` returns true. Leaves both stacks untouched
+	 * on a no-op (e.g. Shift+scroll at a bound or under a step threshold).
+	 */
+	checkpointIf(fn: () => boolean, description?: string): boolean {
+		const entry: UndoEntry = {
+			description,
+			snapshot: this.#takeSnapshot(),
+			chartSnapshot: this.#takeChartSnapshot()
+		};
+		const changed = fn();
+		if (changed) {
+			this.#undoStack.push(entry);
+			this.#redoStack = [];
+		}
+		return changed;
+	}
+
 	/** Undo to the last checkpoint. */
 	undo(): boolean {
 		const prev = this.#undoStack.pop();

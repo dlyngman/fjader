@@ -262,7 +262,7 @@
 			lodCheckpointed = true;
 		}
 		if (key === 'multiplier') {
-			chartContext.config.setChartProp('binStepMultiplier', value as number);
+			chartContext.setBinStepMultiplier?.(value as number);
 			return;
 		}
 		if (!targetEntry) return;

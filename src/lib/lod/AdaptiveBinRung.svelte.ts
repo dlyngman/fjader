@@ -22,8 +22,6 @@ import { multiplierBound } from './bin-multiplier';
 export interface AdaptiveBinRungConfig {
 	/** Which axes have bin channels. */
 	binAxes: ('x' | 'y')[];
-	/** Write-back when multiplier changes (persists to entry for spec export). */
-	setParam: (key: string, value: number) => void;
 	/** Getter for mark data (MarkLifecycle.data). */
 	getData: () => { getColumn(ch: string): ArrayLike<unknown> | null; length: number } | null;
 	/**
@@ -70,7 +68,6 @@ export class AdaptiveBinRung implements LODRung {
 	#gpuCoordinator: GPUCoordinator;
 	#chartContext: ChartContext;
 	#binAxes: ('x' | 'y')[];
-	#setParam: (key: string, value: number) => void;
 	#getData: () => { getColumn(ch: string): ArrayLike<unknown> | null; length: number } | null;
 	#levelOf: (axis: 'x' | 'y', lo: number, hi: number) => number;
 	#binsDiffer: (axis: 'x' | 'y', lo: number, hi: number) => boolean;
@@ -162,7 +159,6 @@ export class AdaptiveBinRung implements LODRung {
 		this.#gpuCoordinator = gpuCoordinator;
 		this.#chartContext = chartContext;
 		this.#binAxes = config.binAxes;
-		this.#setParam = config.setParam;
 		this.#getData = config.getData;
 		this.#levelOf = config.levelOf;
 		this.#binsDiffer = config.binsDiffer;
@@ -300,12 +296,8 @@ export class AdaptiveBinRung implements LODRung {
 		const delta = wheel < 0 ? 0.035 : -0.035;
 		const held = this.#held?.() ?? null;
 		if (held === (delta > 0 ? 'finest' : 'coarsest')) return false;
-		// Apply to chartContext — frame callback detects the change and triggers re-bin
-		const changed = this.#chartContext.adjustBinMultiplier?.(delta) ?? false;
-		// Persist to entry for spec export / undo
-		const newMultiplier = this.#chartContext.binStepMultiplier ?? 1.0;
-		this.#setParam('multiplier', newMultiplier);
-		return changed;
+		// Apply to chartContext (which clamps and persists to ChartConfig); frame callback detects the change.
+		return this.#chartContext.adjustBinMultiplier?.(delta) ?? false;
 	}
 
 	/**

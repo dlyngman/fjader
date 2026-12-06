@@ -30,6 +30,7 @@
 	import WebGPUCanvas from '../rendering/WebGPUCanvas.svelte';
 	import { CHART_TEXT_ATLAS, TextAtlas } from '$lib/gpu/text/TextAtlas.svelte';
 	import { categoryLabel } from '$lib/query-engine/categorical-identity';
+	import { clampBinMultiplier } from '$lib/lod/bin-multiplier';
 
 	interface Props {
 		xLabel?: string | null;
@@ -505,7 +506,9 @@
 			// would rebuild the scales from empty.
 			useXSelection: untrack(() => useXSelection),
 			useYSelection: untrack(() => useYSelection),
-			entranceGate: chartConfig.entrance
+			entranceGate: chartConfig.entrance,
+			getBinStepMultiplier: () => chartConfig.chartProps?.binStepMultiplier ?? 1.0,
+			setBinStepMultiplier: (v) => chartConfig.setChartProp('binStepMultiplier', v)
 		});
 
 		// Replay any scale registrations that were queued before scales existed.
@@ -597,13 +600,7 @@
 		marginRight: () => cellMargin.right,
 		marginBottom: () => cellMargin.bottom,
 		marginLeft: () => cellMargin.left,
-		binStepMultiplier: () => binStepMultiplier
-	});
-
-	// Push chart-level binStepMultiplier (prop, palette edit, undo) into ChartScales.
-	$effect(() => {
-		const m = chartConfig.chartProps?.binStepMultiplier;
-		if (scales && typeof m === 'number') scales.setBinStepMultiplier(m);
+		binStepMultiplier: () => clampBinMultiplier(binStepMultiplier)
 	});
 
 	// --- Marks-only context for hidden container (faceted mode) ---
@@ -763,16 +760,13 @@
 		},
 
 		get binStepMultiplier() {
-			return scales?.binStepMultiplier;
+			return (
+				scales?.binStepMultiplier ??
+				clampBinMultiplier(chartConfig.chartProps?.binStepMultiplier ?? 1.0)
+			);
 		},
-		adjustBinMultiplier: (delta: number) => {
-			const moved = scales?.adjustBinMultiplier(delta) ?? false;
-			if (moved && scales) chartConfig.setChartProp('binStepMultiplier', scales.binStepMultiplier);
-			return moved;
-		},
-		setBinStepMultiplier: (value: number) => {
-			chartConfig.setChartProp('binStepMultiplier', value);
-		},
+		adjustBinMultiplier: (delta: number) => scales?.adjustBinMultiplier(delta) ?? false,
+		setBinStepMultiplier: (value: number) => scales?.setBinStepMultiplier(value),
 
 		get tooltipManager() {
 			return null;

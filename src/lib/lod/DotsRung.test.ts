@@ -54,6 +54,7 @@ describe('DotsRung', () => {
 		const { rung, coordinator, written } = setup();
 		rung.sync();
 		expect(rung.active).toBe(false);
+		expect(rung.targetRadius).toBe(0);
 		expect(rung.dotRadius).toBe(0);
 		expect(coordinator.addAnimatedSource).not.toHaveBeenCalled();
 		expect(coordinator.addPhysicsCallback).not.toHaveBeenCalled();
@@ -68,6 +69,7 @@ describe('DotsRung', () => {
 		rung.sync();
 
 		expect(rung.active).toBe(true);
+		expect(rung.targetRadius).toBe(3);
 		expect(coordinator.addAnimatedSource).toHaveBeenCalledWith(rung);
 		expect(active.has(rung)).toBe(true);
 
@@ -89,6 +91,8 @@ describe('DotsRung', () => {
 
 		ctx.avgSpacing = 2;
 		rung.sync();
+		expect(rung.active).toBe(false);
+		expect(rung.targetRadius).toBe(0);
 		expect(active.has(rung)).toBe(true);
 		runToRest();
 
