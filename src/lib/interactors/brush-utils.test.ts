@@ -161,6 +161,13 @@ describe('intervalPredicate', () => {
 		expect(sql(0.2, 0.8)).toContain(`THEN "v" BETWEEN 1 AND 0 ELSE`);
 	});
 
+	it('writes an interval with no integer the same below zero: never a negative literal for an unsigned column', () => {
+		// ceil(-0.5) is -0, which is not below zero; floor(-0.2) is -1.
+		const text = sql(-0.5, -0.2);
+		expect(text).toContain(`IN (${SIGNED}, ${UNSIGNED}) THEN "v" BETWEEN 1 AND 0 ELSE`);
+		expect(text).not.toMatch(/THEN "v" BETWEEN -?\d+ AND -\d/);
+	});
+
 	it('leaves integers to the plain comparison past 1e21, where a number prints with an exponent', () => {
 		const text = sql(-1e30, 2.5e22);
 		expect(text).not.toContain('TINYINT');

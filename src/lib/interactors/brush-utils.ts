@@ -183,6 +183,17 @@ export function intervalPredicate(ref: ExprNode, min: number, max: number): Expr
 	if (Math.abs(lo) >= INTEGER_LITERAL_LIMIT || Math.abs(hi) >= INTEGER_LITERAL_LIMIT) {
 		return sql`CASE WHEN typeof(${ref}) = 'FLOAT' THEN ${real} ELSE ${plain} END`;
 	}
+	if (lo > hi) {
+		// No integer inside. Said the same for every integer type, and before
+		// the split below: [-0.5, -0.2] rounds to [-0, -1], whose lower bound is
+		// not below zero, and `BETWEEN 0 AND -1` would hand an unsigned column a
+		// negative literal. A bare WHERE folds that to no rows; beside an OR (a
+		// padded preagg table's read) or as a value (a mask the database
+		// computes) each row is compared, and a UHUGEINT past 2^63 fails.
+		return sql`CASE WHEN typeof(${ref}) = 'FLOAT' THEN ${real} WHEN typeof(${ref}) IN (${raw(SIGNED)}, ${raw(UNSIGNED)}) THEN ${ref} BETWEEN 1 AND 0 ELSE ${plain} END`;
+	}
+	// From here lo <= hi, so a lower bound of at least 0 means an upper one
+	// too: the shared branch below never holds a negative literal.
 	// String(-0) is '0': a bound just below zero rounds to it.
 	const signed = sql`${ref} BETWEEN ${raw(String(lo))} AND ${raw(String(hi))}`;
 	if (lo >= 0) {

@@ -253,6 +253,8 @@ describe("a brush's predicate on integer columns of every width", () => {
 		[-0.5, 3.2],
 		[-9.5, -2.5],
 		[0.2, 0.8],
+		// Below zero and holding no integer: its lower bound rounds to -0.
+		[-0.5, -0.2],
 		[5, 1e20]
 	];
 
@@ -280,6 +282,30 @@ describe("a brush's predicate on integer columns of every width", () => {
 			expect([lo, hi, await inSql(column, lo, hi, 'ints')]).toEqual([lo, hi, plain]);
 		}
 	});
+
+	it.each([...SIGNED, ...UNSIGNED])(
+		'%s: the same rows where the predicate is evaluated per row, not folded',
+		async (column) => {
+			// A bare WHERE lets the planner answer an empty interval without
+			// looking at a row. Beside an OR (a padded preagg table's `__pad OR
+			// (...)`) or as a value (a mask the database computes) every row is
+			// compared, and a literal the column cannot be compared with fails.
+			for (const [lo, hi] of INT_BOUNDS) {
+				const plain = await one(
+					`SELECT count(*)::DOUBLE AS n FROM ints WHERE ${column} BETWEEN ${lo} AND ${hi}`
+				);
+				const predicate = brush(column, lo, hi);
+				const asValue = await one(
+					`SELECT COALESCE(sum(CASE WHEN ${predicate} THEN 1 ELSE 0 END), 0)::DOUBLE AS n FROM ints`
+				);
+				const besideOr = await one(
+					`SELECT count(*)::DOUBLE AS n FROM ints WHERE (${predicate}) OR ${column} IS NULL`
+				);
+				const nulls = await one(`SELECT count(*)::DOUBLE AS n FROM ints WHERE ${column} IS NULL`);
+				expect([lo, hi, asValue, besideOr]).toEqual([lo, hi, plain, plain + nulls]);
+			}
+		}
+	);
 
 	it.each([...SIGNED, ...UNSIGNED])(
 		'%s: compared as it is, no cast of the column',
