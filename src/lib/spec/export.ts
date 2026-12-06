@@ -7,6 +7,7 @@
 
 import type { ChartConfig, MarkEntry } from '$lib/config/ChartConfig.svelte';
 import { clampBinMultiplier } from '$lib/lod/bin-multiplier';
+import { lodParamBases } from '$lib/lod/recipe-params';
 import { isRollingAvgExpression, type SmoothMode } from '$lib/sql/rolling-avg';
 import type { Transform } from '$lib/types';
 import { fieldRefToSpec, rollingAvgToSpec } from './ExpressionParser';
@@ -24,6 +25,7 @@ const SKIP_PROPS = new Set([
 	'id',
 	'markType',
 	'params',
+	'derived',
 	// Handled explicitly
 	'table',
 	'mark',
@@ -47,6 +49,7 @@ const DEFAULT_MARGIN = { top: 30, right: 50, bottom: 35, left: 75 };
 export function exportSpec(config: ChartConfig): PlotSpec {
 	const marks: MarkSpec[] = [];
 	for (const entry of config.entries.values()) {
+		if (entry.derived) continue;
 		const markSpec = entryToMarkSpec(entry, config);
 		if (markSpec) marks.push(markSpec);
 	}
@@ -122,48 +125,37 @@ function entryToMarkSpec(entry: MarkEntry, config: ChartConfig): MarkSpec | null
 	}
 
 	// LOD: fold active param overrides back into spec.lod and strip runtime-only callbacks
-	const rawLod = entry.lod;
-	const lodObj = typeof rawLod === 'object' && rawLod ? rawLod : null;
-	const baseSmoothWindow =
-		lodObj && typeof lodObj.smooth === 'object' ? (lodObj.smooth.window ?? 0) : 0;
-	const baseSmoothMode =
-		lodObj && typeof lodObj.smooth === 'object' ? (lodObj.smooth.mode ?? 'centered') : 'centered';
-	const baseDotsThreshold =
-		lodObj && typeof lodObj.dots === 'object' ? (lodObj.dots.threshold ?? 18) : 18;
-	const baseDotsR =
-		(lodObj && typeof lodObj.dots === 'object' ? lodObj.dots.r : undefined) ??
-		((entry.dotRadius ?? 0) > 0 ? entry.dotRadius! : 2.5);
-
-	const effSmoothWindow = config.getParam(entry.id, 'smooth.window', baseSmoothWindow);
-	const effSmoothMode = config.getParam(entry.id, 'smooth.mode', baseSmoothMode);
-	const effDotsThreshold = config.getParam(entry.id, 'dots.threshold', baseDotsThreshold);
-	const effDotsR = config.getParam(entry.id, 'dots.r', baseDotsR);
+	const bases = lodParamBases(entry.lod, entry.dotRadius);
+	const effSmoothWindow = config.getParam(entry.id, 'smooth.window', bases.smoothWindow);
+	const effSmoothMode = config.getParam(entry.id, 'smooth.mode', bases.smoothMode);
+	const effDotsThreshold = config.getParam(entry.id, 'dots.threshold', bases.dotsThreshold);
+	const effDotsR = config.getParam(entry.id, 'dots.r', bases.dotsR);
 	const hasLodOverride =
-		effSmoothWindow !== baseSmoothWindow ||
-		effSmoothMode !== baseSmoothMode ||
-		effDotsThreshold !== baseDotsThreshold ||
-		effDotsR !== baseDotsR;
+		effSmoothWindow !== bases.smoothWindow ||
+		effSmoothMode !== bases.smoothMode ||
+		effDotsThreshold !== bases.dotsThreshold ||
+		effDotsR !== bases.dotsR;
 
 	if (hasLodOverride || (spec.lod && typeof spec.lod === 'object')) {
 		const baseSpec =
 			spec.lod && typeof spec.lod === 'object' ? { ...(spec.lod as Record<string, unknown>) } : {};
 		delete baseSpec.onLODChange;
-		if (effSmoothWindow !== baseSmoothWindow || effSmoothMode !== baseSmoothMode) {
+		if (effSmoothWindow !== bases.smoothWindow || effSmoothMode !== bases.smoothMode) {
 			const smooth =
 				typeof baseSpec.smooth === 'object' && baseSpec.smooth
 					? { ...(baseSpec.smooth as Record<string, unknown>) }
 					: {};
-			if (effSmoothWindow !== baseSmoothWindow) smooth.window = effSmoothWindow;
-			if (effSmoothMode !== baseSmoothMode) smooth.mode = effSmoothMode;
+			if (effSmoothWindow !== bases.smoothWindow) smooth.window = effSmoothWindow;
+			if (effSmoothMode !== bases.smoothMode) smooth.mode = effSmoothMode;
 			baseSpec.smooth = smooth;
 		}
-		if (effDotsThreshold !== baseDotsThreshold || effDotsR !== baseDotsR) {
+		if (effDotsThreshold !== bases.dotsThreshold || effDotsR !== bases.dotsR) {
 			const dots =
 				typeof baseSpec.dots === 'object' && baseSpec.dots
 					? { ...(baseSpec.dots as Record<string, unknown>) }
 					: {};
-			if (effDotsThreshold !== baseDotsThreshold) dots.threshold = effDotsThreshold;
-			if (effDotsR !== baseDotsR) dots.r = effDotsR;
+			if (effDotsThreshold !== bases.dotsThreshold) dots.threshold = effDotsThreshold;
+			if (effDotsR !== bases.dotsR) dots.r = effDotsR;
 			baseSpec.dots = dots;
 		}
 		spec.lod = Object.keys(baseSpec).length > 0 ? baseSpec : true;

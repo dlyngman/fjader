@@ -1,5 +1,28 @@
 import type { ParamDescriptor } from './param-types';
 import type { RollingAvgNode, SmoothMode } from '$lib/sql/rolling-avg';
+import type { LODConfig } from '$lib/types';
+
+/** Shared authored base values for LineMark's LOD params (used by LineMark and exportSpec). */
+export function lodParamBases(
+	lod: LODConfig | boolean | undefined,
+	dotRadius: number | undefined
+): {
+	smoothWindow: number;
+	smoothMode: SmoothMode;
+	dotsThreshold: number;
+	dotsR: number;
+} {
+	const cfg = typeof lod === 'object' && lod ? lod : null;
+	const smooth = cfg && typeof cfg.smooth === 'object' ? cfg.smooth : null;
+	const dots = cfg && typeof cfg.dots === 'object' ? cfg.dots : null;
+	const dr = dotRadius ?? 0;
+	return {
+		smoothWindow: smooth?.window ?? 0,
+		smoothMode: (smooth?.mode ?? 'centered') as SmoothMode,
+		dotsThreshold: dots?.threshold ?? 18,
+		dotsR: dots?.r ?? (dr > 0 ? dr : 2.5)
+	};
+}
 
 /** Scroll pixels accumulated per integer step (matches SmoothRung). */
 const STEP_PX = 60;

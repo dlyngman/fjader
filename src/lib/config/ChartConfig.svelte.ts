@@ -88,6 +88,8 @@ export interface MarkEntry {
 	fitDomain?: FitDomainProp;
 	/** Overridden param values (written via ChartConfig.setParam; never exported raw). */
 	params?: ParamOverrides;
+	/** True for internal derived overlay marks (omitted from exportSpec). */
+	derived?: boolean;
 	[key: string]: unknown;
 }
 
@@ -318,8 +320,6 @@ export class ChartConfig {
 
 	/** Mark param surfaces — per-mark registration for palette + Shift+scroll routing. */
 	#markParams = new Map<string, MarkParamSurface>();
-	/** Param overrides invalidated because their authored base changed (prevents resurrection). */
-	#staleOverrides = new WeakSet<ParamOverride>();
 
 	/** Preview stack — records previous values for cancel. */
 	#previewStack: Array<{ id: string; key: string; prev: unknown }> = [];
@@ -423,9 +423,7 @@ export class ChartConfig {
 		if (this.#chartProps) return this.#chartProps;
 
 		const props = {} as ChartProps;
-		const allGetters: PropGetters =
-			'params' in propGetters ? propGetters : { ...propGetters, params: () => EMPTY_PARAMS };
-		for (const [key, getter] of Object.entries(allGetters)) {
+		for (const [key, getter] of Object.entries(propGetters)) {
 			const ch = createOverridable(getter);
 			this.#chartChannels.set(key, ch);
 			Object.defineProperty(props, key, {
@@ -461,21 +459,14 @@ export class ChartConfig {
 	// ---- Param overrides (single source of truth for scrubbable/palette params) ----
 
 	/**
-	 * Read the effective value of `paramId` for `markId`: returns the active
-	 * override when its recorded authored base still matches `base`, otherwise
-	 * clears the override (via `#staleOverrides`) and returns `base`.
+	 * Pure read of the effective value of `paramId` for `markId`: returns the
+	 * active override only while its recorded authored base still matches `base`.
 	 */
 	getParam<T extends number | string>(markId: string, paramId: string, base: T): T {
 		const entry = this.#entries.get(markId);
 		const override = entry?.params?.[paramId];
-		if (override !== undefined) {
-			if (override.base !== base) {
-				this.#staleOverrides.add(override);
-				return base;
-			}
-			if (!this.#staleOverrides.has(override)) {
-				return override.value as T;
-			}
+		if (override !== undefined && override.base === base) {
+			return override.value as T;
 		}
 		return base;
 	}
@@ -496,12 +487,7 @@ export class ChartConfig {
 			return;
 		}
 		const existing = current[paramId];
-		if (
-			existing !== undefined &&
-			existing.value === value &&
-			existing.base === base &&
-			!this.#staleOverrides.has(existing)
-		) {
+		if (existing !== undefined && existing.value === value && existing.base === base) {
 			return;
 		}
 		entry.params = { ...current, [paramId]: { value, base } };
@@ -714,11 +700,6 @@ export class ChartConfig {
 			const entry = this.#entries.get(id);
 			if (!entry) continue;
 			for (const [key, value] of values) {
-				if (key === 'params' && value && typeof value === 'object') {
-					for (const ov of Object.values(value as ParamOverrides)) {
-						this.#staleOverrides.delete(ov);
-					}
-				}
 				(entry as Record<string, unknown>)[key] = value;
 			}
 		}

@@ -104,6 +104,8 @@ export interface SqlTransform {
 	type: string;
 	/** Spec-format representation for export. Set by factory functions. */
 	spec?: Record<string, unknown>;
+	/** Zero-alloc getter for topN's authored count (avoids allocating `spec` per read). */
+	baseN?: () => number;
 	apply(query: SelectQuery, config?: MarkConfig): SelectQuery;
 	/** Channel aliases this transform adds to the result beyond the base select (e.g. stack's y0/y1). */
 	channels?: string[];

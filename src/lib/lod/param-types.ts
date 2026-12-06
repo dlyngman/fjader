@@ -77,8 +77,8 @@ export interface MarkLODDiagnostics {
  * and density/LOD diagnostics.
  */
 export interface MarkParamSurface {
-	/** All live params on this mark, in palette order. */
-	getParams(): ParamDescriptor[];
+	/** All live params on this mark, in palette order (cached; do not mutate). */
+	getParams(): readonly ParamDescriptor[];
 	/** First Shift+scroll-scrubbable param on this mark, or null if none. */
 	getScrubParam(): ParamDescriptor | null;
 	/** Shift+scroll over the mark: routes to its first scrub-enabled param. */

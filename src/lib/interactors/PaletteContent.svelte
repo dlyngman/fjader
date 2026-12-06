@@ -44,6 +44,7 @@
 			if (!hoveredId) return 0;
 			let i = 0;
 			for (const entry of chartContext.config.entries.values()) {
+				if (entry.derived) continue;
 				if (entry.id === hoveredId) return i;
 				i++;
 			}
@@ -94,6 +95,7 @@
 	const tabList: TabItem[] = $derived.by(() => {
 		const tabs: TabItem[] = [];
 		for (const entry of chartContext.config.entries.values()) {
+			if (entry.derived) continue;
 			tabs.push({ kind: 'mark', entry });
 		}
 		tabs.push({ kind: 'chart' });
@@ -171,7 +173,7 @@
 		return chartContext.config.getMarkParams(targetEntry.id) ?? null;
 	});
 	const densityCtx: DensityContext | null = $derived(markParams?.getDensityCtx() ?? null);
-	const markParamsList: ParamDescriptor[] = $derived(markParams?.getParams() ?? []);
+	const markParamsList: readonly ParamDescriptor[] = $derived(markParams?.getParams() ?? []);
 
 	/** Update a param through its descriptor (persists via ChartConfig for undo/redo + export). */
 	function setParamValue(param: ParamDescriptor, value: number | string): void {

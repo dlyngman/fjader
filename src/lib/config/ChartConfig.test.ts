@@ -345,7 +345,7 @@ describe('binnedMarkParams and singleScrubParams', () => {
 });
 
 describe('params override channel', () => {
-	it('overrides, clears on authored base change without resurrecting, and supports undo/redo', () => {
+	it('is a pure read: applies while base matches, ignores when base differs, and supports undo/redo', () => {
 		const { config } = createTestConfig();
 
 		expect(config.getParam('dot-test', 'smooth.window', 0)).toBe(0);
@@ -354,10 +354,10 @@ describe('params override channel', () => {
 		config.setParam('dot-test', 'smooth.window', 12, 0);
 		expect(config.getParam('dot-test', 'smooth.window', 0)).toBe(12);
 
-		// Authored base changes (e.g. code edited from 0 to 3): override clears immediately.
+		// Reading with a different authored base returns the new base without
+		// mutating or corrupting the stored override (pure read).
 		expect(config.getParam('dot-test', 'smooth.window', 3)).toBe(3);
-		// Returning base back to 0 must NOT resurrect the invalidated override.
-		expect(config.getParam('dot-test', 'smooth.window', 0)).toBe(0);
+		expect(config.getParam('dot-test', 'smooth.window', 0)).toBe(12);
 
 		// Explicit undo / redo restores snapshots cleanly.
 		config.setParam('dot-test', 'smooth.window', 7, 0);
@@ -372,7 +372,16 @@ describe('params override channel', () => {
 		expect(config.getParam('dot-test', 'smooth.window', 0)).toBe(0);
 	});
 
-	it('exportSpec folds topN, lod, and RollingAvgNode overrides into authored spots and never exports raw params', () => {
+	it('registerChart does not add a params channel to chartProps', () => {
+		const config = new ChartConfig();
+		const props = config.registerChart({
+			marginTop: () => 30,
+			binStepMultiplier: () => 1.0
+		});
+		expect('params' in props).toBe(false);
+	});
+
+	it('exportSpec folds topN, lod, and RollingAvgNode overrides, skips derived overlays, and never exports raw params', () => {
 		const config = new ChartConfig();
 		const topNTransform = topN(5, { includeOthers: true });
 		config.registerMark('bar-1', 'bary', {
@@ -386,6 +395,13 @@ describe('params override channel', () => {
 			x: () => 'day',
 			y: () => 'value',
 			lod: () => true
+		});
+		// Internal smoothing overlay registered beside line-1 must be omitted from export.
+		config.registerMark('line-overlay', 'line', {
+			table: () => 'ts',
+			x: () => 'day',
+			y: () => new RollingAvgNode('value', 'day', null, 9, 'trailing'),
+			derived: () => true
 		});
 		const rolling = new RollingAvgNode('value', 'day', 'series', 3, 'centered');
 		config.registerMark('line-2', 'line', {
@@ -403,11 +419,13 @@ describe('params override channel', () => {
 		config.setParam('line-2', 'rollingAvg.mode', 'leading', 'centered');
 
 		const spec = exportSpec(config);
+		expect(spec.marks).toHaveLength(3);
 		const [barSpec, lineSpec, rollingSpec] = spec.marks as unknown as Record<string, unknown>[];
 
-		// Raw `params` must never leak into exported mark specs.
+		// Raw `params` and `derived` must never leak into exported mark specs.
 		expect(barSpec.params).toBeUndefined();
 		expect(lineSpec.params).toBeUndefined();
+		expect(lineSpec.derived).toBeUndefined();
 		expect(rollingSpec.params).toBeUndefined();
 
 		// topN folded into transform spec without mutating shared transform.
@@ -432,6 +450,7 @@ describe('params override channel', () => {
 		// Undo reverts all exported specs back to authored defaults.
 		expect(config.undo()).toBe(true);
 		const reverted = exportSpec(config).marks as unknown as Record<string, unknown>[];
+		expect(reverted).toHaveLength(3);
 		expect(reverted[0].transforms).toEqual([{ transform: 'topN', n: 5, includeOthers: true }]);
 		expect(reverted[1].lod).toBe(true);
 		expect(reverted[2].y).toEqual({

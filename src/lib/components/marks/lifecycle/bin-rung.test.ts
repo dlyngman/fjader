@@ -139,19 +139,21 @@ describe('a mark’s one param surface', () => {
 		expect(onMarkLOD).toHaveBeenLastCalledWith(null);
 	});
 
-	it('lists recipe params and the mark’s own, read when asked', () => {
+	it('caches param list and scrub param while ownParams reference is unchanged', () => {
 		const context = chart(coordinator());
 		let own: ParamDescriptor[] = [param('smooth.window')];
 		lifecycle(context.gpuCoordinator, BINNED, {}, { params: () => own }, context);
 		const surface = context.surfaces.get('mark-1')!;
-		expect(surface.getParams().map((p) => p.id)).toEqual(['bin.multiplier', 'smooth.window']);
-		// Params added later are seen without registering again.
+		const first = surface.getParams();
+		expect(first.map((p) => p.id)).toEqual(['bin.multiplier', 'smooth.window']);
+		// Repeated reads return the exact cached array (zero allocations on wheel events).
+		expect(surface.getParams()).toBe(first);
+		// Params replaced later are seen without registering again.
 		own = [param('dots.threshold'), param('smooth.window')];
-		expect(surface.getParams().map((p) => p.id)).toEqual([
-			'bin.multiplier',
-			'dots.threshold',
-			'smooth.window'
-		]);
+		const second = surface.getParams();
+		expect(second).not.toBe(first);
+		expect(second.map((p) => p.id)).toEqual(['bin.multiplier', 'dots.threshold', 'smooth.window']);
+		expect(surface.getParams()).toBe(second);
 		own = [];
 		expect(surface.getParams().map((p) => p.id)).toEqual(['bin.multiplier']);
 	});

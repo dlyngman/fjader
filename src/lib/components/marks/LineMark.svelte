@@ -25,6 +25,7 @@
 	import { M4Decimator, m4Parity } from '$lib/gpu/decimation/M4Decimator.svelte';
 	import { DotsRung } from '$lib/lod/DotsRung.svelte';
 	import { SmoothRung } from '$lib/lod/SmoothRung.svelte';
+	import { lodParamBases } from '$lib/lod/recipe-params';
 	import type { MarkLODDiagnostics, MarkParamSurface, ParamDescriptor } from '$lib/lod/param-types';
 	import { isRollingAvgExpression, type SmoothMode } from '$lib/sql/rolling-avg';
 	import type {
@@ -134,7 +135,8 @@
 		tooltipProximity: () => tooltipProximity,
 		tip: () => tip,
 		fitDomain: () => fitDomain,
-		lod: () => lod
+		lod: () => lod,
+		derived: () => _isOverlay
 	});
 
 	let setup = $state<MarkLifecycleV2 | null>(null);
@@ -299,27 +301,11 @@
 
 	// --- LOD PARAM BASES & OVERRIDES (ChartConfig `params` channel) ---
 
-	function baseDotsThreshold(): number {
-		const cfg = typeof entry.lod === 'object' ? entry.lod : {};
-		return typeof cfg.dots === 'object' ? (cfg.dots?.threshold ?? 18) : 18;
-	}
-
-	function baseDotsR(): number {
-		const cfg = typeof entry.lod === 'object' ? entry.lod : {};
-		const dr = entry.dotRadius ?? 0;
-		return (typeof cfg.dots === 'object' ? cfg.dots?.r : undefined) ?? (dr > 0 ? dr : 2.5);
-	}
-
-	function baseSmoothWindow(): number {
-		const cfg = typeof entry.lod === 'object' ? entry.lod : {};
-		return typeof cfg.smooth === 'object' ? (cfg.smooth?.window ?? 0) : 0;
-	}
-
-	function baseSmoothMode(): SmoothMode {
-		const cfg = typeof entry.lod === 'object' ? entry.lod : {};
-		return ((typeof cfg.smooth === 'object' ? cfg.smooth?.mode : undefined) ??
-			'centered') as SmoothMode;
-	}
+	const lodBases = $derived(lodParamBases(entry.lod, entry.dotRadius));
+	const baseDotsThreshold = () => lodBases.dotsThreshold;
+	const baseDotsR = () => lodBases.dotsR;
+	const baseSmoothWindow = () => lodBases.smoothWindow;
+	const baseSmoothMode = () => lodBases.smoothMode;
 
 	function getDotsThreshold(): number {
 		return chartContext.config.getParam(markId, 'dots.threshold', baseDotsThreshold());
@@ -337,77 +323,86 @@
 		return chartContext.config.getParam(markId, 'smooth.mode', baseSmoothMode());
 	}
 
-	/**
-	 * The line's own params for its lifecycle's MarkParamSurface. Auto-dots
-	 * tunables are palette-only (no `scrub`); latent smoothing is scrubbable
-	 * on Shift+scroll unless `y` is already a standalone RollingAvgNode.
-	 */
-	function ownParams(): ParamDescriptor[] {
-		if (!lodEnabled) return [];
-		const params: ParamDescriptor[] = [];
+	const smoothParams: readonly ParamDescriptor[] = $derived.by(() => {
 		const smooth = smoothRung;
-		if (smooth && !smooth.destroyed) {
-			params.push(
-				{
-					id: 'smooth.window',
-					label: 'smooth',
-					get: getSmoothWindow,
-					set(value: number | string) {
-						const w = Math.max(0, Math.min(100, Math.round(Number(value))));
-						if (!Number.isFinite(w)) return;
-						chartContext.config.setParam(markId, 'smooth.window', w, baseSmoothWindow());
-					},
-					range: { min: 0, max: 100, step: 1, bigStep: 5 },
-					scrub: {
-						step: (wheel) => smooth.adjustResolution(wheel),
-						readout: () => smooth.readout(),
-						bound: () => smooth.bound()
-					},
-					summary() {
-						const w = getSmoothWindow();
-						if (w <= 0) return null;
-						const m = getSmoothMode();
-						return `${m === 'trailing' ? '←' : m === 'leading' ? '→' : '±'}${w}`;
-					}
+		if (!lodEnabled || !smooth || smooth.destroyed) return [];
+		return [
+			{
+				id: 'smooth.window',
+				label: 'smooth',
+				get: getSmoothWindow,
+				set(value: number | string) {
+					const w = Math.max(0, Math.min(100, Math.round(Number(value))));
+					if (!Number.isFinite(w)) return;
+					chartContext.config.setParam(markId, 'smooth.window', w, baseSmoothWindow());
 				},
-				{
-					id: 'smooth.mode',
-					label: 'mode',
-					get: getSmoothMode,
-					set(value: number | string) {
-						chartContext.config.setParam(markId, 'smooth.mode', String(value), baseSmoothMode());
-					},
-					options: ['centered', 'trailing', 'leading']
-				}
-			);
-		}
-		if (dotsRung && !dotsRung.destroyed) {
-			params.push(
-				{
-					id: 'dots.threshold',
-					label: 'dots threshold',
-					get: getDotsThreshold,
-					set(value: number | string) {
-						const t = Math.max(10, Math.min(100, Number(value)));
-						if (!Number.isFinite(t)) return;
-						chartContext.config.setParam(markId, 'dots.threshold', t, baseDotsThreshold());
-					},
-					range: { min: 10, max: 100, step: 1, bigStep: 5 }
+				range: { min: 0, max: 100, step: 1, bigStep: 5 },
+				scrub: {
+					step: (wheel) => smooth.adjustResolution(wheel),
+					readout: () => smooth.readout(),
+					bound: () => smooth.bound()
 				},
-				{
-					id: 'dots.r',
-					label: 'dot radius',
-					get: getDotsR,
-					set(value: number | string) {
-						const r = Math.max(0.5, Math.min(20, Number(value)));
-						if (!Number.isFinite(r)) return;
-						chartContext.config.setParam(markId, 'dots.r', r, baseDotsR());
-					},
-					range: { min: 0.5, max: 20, step: 0.5, bigStep: 2 }
+				summary() {
+					const w = getSmoothWindow();
+					if (w <= 0) return null;
+					const m = getSmoothMode();
+					return `${m === 'trailing' ? '←' : m === 'leading' ? '→' : '±'}${w}`;
 				}
-			);
-		}
-		return params;
+			},
+			{
+				id: 'smooth.mode',
+				label: 'mode',
+				get: getSmoothMode,
+				set(value: number | string) {
+					chartContext.config.setParam(markId, 'smooth.mode', String(value), baseSmoothMode());
+				},
+				options: ['centered', 'trailing', 'leading']
+			}
+		];
+	});
+
+	const dotsParams: readonly ParamDescriptor[] = $derived.by(() => {
+		const dots = dotsRung;
+		if (!lodEnabled || !dots || dots.destroyed) return [];
+		return [
+			{
+				id: 'dots.threshold',
+				label: 'dots threshold',
+				get: getDotsThreshold,
+				set(value: number | string) {
+					const t = Math.max(10, Math.min(100, Number(value)));
+					if (!Number.isFinite(t)) return;
+					chartContext.config.setParam(markId, 'dots.threshold', t, baseDotsThreshold());
+				},
+				range: { min: 10, max: 100, step: 1, bigStep: 5 }
+			},
+			{
+				id: 'dots.r',
+				label: 'dot radius',
+				get: getDotsR,
+				set(value: number | string) {
+					const r = Math.max(0.5, Math.min(20, Number(value)));
+					if (!Number.isFinite(r)) return;
+					chartContext.config.setParam(markId, 'dots.r', r, baseDotsR());
+				},
+				range: { min: 0.5, max: 20, step: 0.5, bigStep: 2 }
+			}
+		];
+	});
+
+	const lineParams: readonly ParamDescriptor[] = $derived.by(() => {
+		if (smoothParams.length === 0) return dotsParams;
+		if (dotsParams.length === 0) return smoothParams;
+		return [...smoothParams, ...dotsParams];
+	});
+
+	/**
+	 * The line's cached params for its lifecycle's MarkParamSurface. Rebuilt only
+	 * when `lodEnabled`, `smoothRung`, or `dotsRung` changes — zero allocations
+	 * per Shift+scroll wheel event.
+	 */
+	function ownParams(): readonly ParamDescriptor[] {
+		return lineParams;
 	}
 
 	function ownDiagnostics(): Partial<MarkLODDiagnostics> {

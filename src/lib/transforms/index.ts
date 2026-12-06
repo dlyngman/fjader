@@ -1450,6 +1450,7 @@ function topNSQL(count: number | (() => number), options: TopNOptions): SqlTrans
 	return {
 		stage: 'sql',
 		type: 'topN',
+		baseN: current,
 		// A getter, so it states the authored count as it is now — and so reading
 		// it from a reactive context tracks whatever a getter count reads.
 		get spec() {

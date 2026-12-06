@@ -340,6 +340,8 @@ export class MarkLifecycleV2 {
 	#fieldStats = $state<Record<string, { column: string; min: number; max: number }> | null>(null);
 	#schema = $state<Map<string, ColumnSchema> | null>(null);
 	#adaptiveBinRung: AdaptiveBinRung | null = null;
+	/** Scrubbable topN param when this mark carries a topN transform (tracked for SQL re-query). */
+	#topNParam: ParamDescriptor | null = null;
 	/** Lazy viewport density signal, allocated only while a consumer asks (ensureDensity). */
 	#densityHost = $state.raw<DensityHost | null>(null);
 	/** Whether this lifecycle registered the mark's MarkParamSurface, to undo it on destroy. */
@@ -840,8 +842,8 @@ export class MarkLifecycleV2 {
 		filterGroup: FilterGroup,
 		options?: {
 			onMarkLOD?: ((surface: MarkParamSurface | null) => void) | null;
-			/** The mark's own params, beside its recipes' (ParamDescriptor[]). */
-			params?: (() => ParamDescriptor[]) | null;
+			/** The mark's own params, beside its recipes' (cached array reference). */
+			params?: (() => readonly ParamDescriptor[]) | null;
 			/** Optional non-reactive diagnostics contributed by the mark (e.g. dotRadius). */
 			diagnostics?: (() => Partial<MarkLODDiagnostics>) | null;
 			/**
@@ -1110,11 +1112,11 @@ export class MarkLifecycleV2 {
 		const ownDiagnostics = options?.diagnostics ?? null;
 		const binParam = this.#adaptiveBinRung ? this.#adaptiveBinRung.param() : null;
 		const topNTransform = !config.passiveScales
-			? ((config.transforms ?? []).find((t) => t.type === 'topN') ?? null)
+			? (this.#transformCompiler.sqlTransforms.find((t) => t.type === 'topN') ?? null)
 			: null;
 		const topNParam = topNTransform
 			? createTopNParam({
-					getBase: () => (topNTransform.spec?.n as number) ?? 10,
+					getBase: () => topNTransform.baseN?.() ?? (topNTransform.spec?.n as number) ?? 10,
 					getMax: () => {
 						const ch = this.#transformConfig.rankedSeries ?? (this.#valueAxis === 'x' ? 'y' : 'x');
 						return this.#identity?.[ch]?.size ?? null;
@@ -1124,6 +1126,7 @@ export class MarkLifecycleV2 {
 					setParam: (id, value, base) => chartContext.config?.setParam?.(markId, id, value, base)
 				})
 			: null;
+		this.#topNParam = topNParam;
 		const rollingNode = !config.passiveScales
 			? ((Object.values(config.select).find((v) => isRollingAvgExpression(v)) as
 					| RollingAvgNode
@@ -1142,16 +1145,39 @@ export class MarkLifecycleV2 {
 			(binParam || topNParam || rollingParams.length > 0 || ownParams || options?.onMarkLOD)
 		) {
 			const binRung = this.#adaptiveBinRung;
-			const getParams = (): ParamDescriptor[] => {
-				const params: ParamDescriptor[] = [];
-				if (binParam && binRung && !binRung.destroyed) params.push(binParam);
-				if (topNParam) params.push(topNParam);
-				if (rollingParams.length > 0) params.push(...rollingParams);
-				if (ownParams) params.push(...ownParams());
-				return params;
+			const recipeParams: ParamDescriptor[] = [];
+			if (binParam) recipeParams.push(binParam);
+			if (topNParam) recipeParams.push(topNParam);
+			if (rollingParams.length > 0) recipeParams.push(...rollingParams);
+
+			// Cache the merged descriptor list and first scrubbable param keyed on
+			// `ownParams()` reference identity so wheel events allocate nothing.
+			let lastOwn: readonly ParamDescriptor[] | null = null;
+			let lastBinDestroyed = false;
+			let cachedParams: readonly ParamDescriptor[] = recipeParams;
+			let cachedScrub: ParamDescriptor | null = recipeParams.find((p) => p.scrub != null) ?? null;
+
+			const getParams = (): readonly ParamDescriptor[] => {
+				const own = ownParams ? ownParams() : null;
+				const binDestroyed = Boolean(binRung?.destroyed);
+				if (own === lastOwn && binDestroyed === lastBinDestroyed) return cachedParams;
+				lastOwn = own;
+				lastBinDestroyed = binDestroyed;
+				const activeRecipes =
+					binDestroyed && binParam ? recipeParams.filter((p) => p !== binParam) : recipeParams;
+				cachedParams =
+					own && own.length > 0
+						? activeRecipes.length > 0
+							? [...activeRecipes, ...own]
+							: own
+						: activeRecipes;
+				cachedScrub = cachedParams.find((p) => p.scrub != null) ?? null;
+				return cachedParams;
 			};
-			const getScrubParam = (): ParamDescriptor | null =>
-				getParams().find((p) => p.scrub != null) ?? null;
+			const getScrubParam = (): ParamDescriptor | null => {
+				getParams();
+				return cachedScrub;
+			};
 			const surface: MarkParamSurface = {
 				getParams,
 				getScrubParam,
@@ -1510,8 +1536,9 @@ export class MarkLifecycleV2 {
 			// Read for tracking only: transforms read their parameters when the query
 			// is assembled, so a changed count needs a re-query and not a rebuild.
 			void this.#transformCompiler.specs;
-			// Track ChartConfig param overrides (e.g. scrubbed topN.n).
-			void this.#chartContext.config?.paramOverrides?.(this.#markId);
+			// Track scrubbed topN.n only when this mark has a topN transform
+			// (rollingAvg.* already flows through #resolvedSelect; smooth/dots don't change SQL).
+			if (this.#topNParam) void this.#topNParam.get();
 			// So is the fill's pinned order, which a stack reads (seriesOrder).
 			void this.#pinnedFillKey;
 			untrack(() => {
