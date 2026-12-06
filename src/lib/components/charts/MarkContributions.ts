@@ -108,8 +108,11 @@ export class MarkContributions {
 		return entry;
 	}
 
-	/** The mark left: take its extents off every state they are on, and refuse its later writes. */
-	release(markId: string): void {
+	/**
+	 * Temporarily hide a mark without unmounting it: take its extents off every
+	 * state they are on and refuse in-flight writes until `resume(markId)`.
+	 */
+	suspend(markId: string): void {
 		this.#departed.add(markId);
 		const entry = this.#extents.get(markId);
 		if (!entry) return;
@@ -118,5 +121,15 @@ export class MarkContributions {
 		entry.fx?.removeMark(markId);
 		if (entry.columns) for (const state of entry.columns.values()) state.removeMark(markId);
 		this.#extents.delete(markId);
+	}
+
+	/** Allow a previously suspended mark to place extents again when shown. */
+	resume(markId: string): void {
+		this.#departed.delete(markId);
+	}
+
+	/** The mark left: take its extents off every state they are on, and refuse its later writes. */
+	release(markId: string): void {
+		this.suspend(markId);
 	}
 }

@@ -113,10 +113,13 @@
 	);
 
 	const firstEntry: MarkEntry | null = $derived.by(() => {
+		let fallback: MarkEntry | null = null;
 		for (const entry of chartContext.config.entries.values()) {
-			if (!entry.derived) return entry;
+			if (entry.derived) continue;
+			if (!entry.hidden) return entry;
+			if (!fallback) fallback = entry;
 		}
-		return null;
+		return fallback;
 	});
 
 	// ---- Derived: channels ----
@@ -185,7 +188,10 @@
 		param.set(value);
 	}
 
-	const channelListSize: number = $derived(currentChannels.length + 1);
+	const hasVisibilityToggle: boolean = $derived(targetEntry != null);
+	const toggleIndex: number = $derived(currentChannels.length);
+	const resetIndex: number = $derived(currentChannels.length + (hasVisibilityToggle ? 1 : 0));
+	const channelListSize: number = $derived(resetIndex + 1);
 
 	// ---- Clamped highlights (derived, not effects) ----
 	const channelHighlight = $derived(
@@ -377,6 +383,16 @@
 			checkpointed = false;
 		}
 		onclose();
+	}
+
+	function toggleHidden() {
+		if (!targetEntry) return;
+		if (expandedChannel != null) {
+			collapseCommit();
+		}
+		const nextHidden = !targetEntry.hidden;
+		chartContext.config.checkpoint(nextHidden ? 'hide layer' : 'show layer');
+		chartContext.config.setMarkHidden(targetEntry.id, nextHidden);
 	}
 
 	function resetAll() {
@@ -773,7 +789,9 @@
 			}
 		} else if (key === 'ArrowRight' || key === 'l' || key === 'Enter') {
 			event.preventDefault();
-			if (channelHighlight === currentChannels.length) {
+			if (hasVisibilityToggle && channelHighlight === toggleIndex) {
+				toggleHidden();
+			} else if (channelHighlight === resetIndex) {
 				resetAll();
 			} else if (currentChannels[channelHighlight]) {
 				expandChannel(currentChannels[channelHighlight]);
@@ -1082,7 +1100,14 @@
 			{#each tabList as tab, i (tab.kind === 'chart' ? 'chart' : tab.entry.id)}
 				{@const isActive = i === Math.min(activeTabIndex, tabList.length - 1)}
 				<button
-					class={['tab', { active: isActive, focused: focusZone === 'tabs' && isActive }]}
+					class={[
+						'tab',
+						{
+							active: isActive,
+							focused: focusZone === 'tabs' && isActive,
+							muted: tab.kind === 'mark' && !!tab.entry.hidden
+						}
+					]}
 					onclick={() => {
 						switchTab(i);
 						focusZone = 'channels';
@@ -1120,21 +1145,38 @@
 						{/if}
 					</button>
 				{/each}
+				{#if hasVisibilityToggle && targetEntry}
+					<button
+						class={[
+							'ch-row',
+							'reset-row',
+							{
+								highlighted:
+									keyboardNav && focusZone === 'channels' && channelHighlight === toggleIndex
+							}
+						]}
+						onclick={toggleHidden}
+						onpointerenter={() => {
+							if (!keyboardNav && focusZone === 'channels') channelHighlightRaw = toggleIndex;
+						}}
+					>
+						<span class="ch-name reset-label"
+							>{targetEntry.hidden ? 'show layer' : 'hide layer'}</span
+						>
+					</button>
+				{/if}
 				<button
 					class={[
 						'ch-row',
 						'reset-row',
 						{
 							highlighted:
-								keyboardNav &&
-								focusZone === 'channels' &&
-								channelHighlight === currentChannels.length
+								keyboardNav && focusZone === 'channels' && channelHighlight === resetIndex
 						}
 					]}
 					onclick={resetAll}
 					onpointerenter={() => {
-						if (!keyboardNav && focusZone === 'channels')
-							channelHighlightRaw = currentChannels.length;
+						if (!keyboardNav && focusZone === 'channels') channelHighlightRaw = resetIndex;
 					}}
 				>
 					<span class="ch-name reset-label">reset all</span>
@@ -1459,6 +1501,15 @@
 		color: var(--fjader-palette-text, #ffffff);
 		opacity: 0.85;
 		border-bottom-color: currentColor;
+	}
+
+	.tab.muted {
+		opacity: 0.4;
+		text-decoration: line-through;
+	}
+
+	.tab.active.muted {
+		opacity: 0.65;
 	}
 
 	.tab.focused {

@@ -40,6 +40,7 @@ export class MarkColor {
 	#scaleRegistry: ScaleRegistry;
 	#hold: ScaleHold;
 	#chartContext: ChartContext;
+	#isHidden: () => boolean;
 
 	// Managed State
 	scaleState: ColorScaleState | null = $state(null);
@@ -59,7 +60,8 @@ export class MarkColor {
 		getTable: () => string | null,
 		getSetup: () => MarkSetupState,
 		scaleRegistry: ScaleRegistry,
-		chartContext: ChartContext
+		chartContext: ChartContext,
+		isHidden: () => boolean = () => false
 	) {
 		this.#colorProp = getColor;
 		this.#schemeProp = getScheme;
@@ -68,6 +70,7 @@ export class MarkColor {
 		this.#setupState = getSetup;
 		this.#scaleRegistry = scaleRegistry;
 		this.#chartContext = chartContext;
+		this.#isHidden = isHidden;
 		this.#atlas = getContext<TextAtlas | undefined>(CHART_TEXT_ATLAS);
 		this.#hold = new ScaleHold(scaleRegistry);
 
@@ -88,7 +91,10 @@ export class MarkColor {
 		// 1. Lifecycle: Create/Destroy Scale (type-based key, NOT scheme)
 		// Blocks scale creation until type is determined (schema ready)
 		$effect(() => {
-			// Track mode, field, and type separately (scheme is NOT part of the key)
+			// Track hidden, mode, field, and type separately (scheme is NOT part of the key).
+			// When hidden becomes true, the previous cleanup releases useAsColor (legend
+			// inference) and the else branch releases the GPU ScaleHold.
+			const hidden = this.#isHidden();
 			const mode = this.#mode;
 			const field = this.#field;
 			const type = this.config.scaleType;
@@ -96,8 +102,8 @@ export class MarkColor {
 			// this one with the old ChartScales (its GPU slots may already be
 			// someone else's), and holding it would write to a destroyed scale.
 			void this.#chartContext.scaleGeneration;
-			// Only create scale when type is known (not null)
-			if (mode === 'field' && field && this.#scaleRegistry && type !== null) {
+			// Only create scale when visible and type is known (not null)
+			if (!hidden && mode === 'field' && field && this.#scaleRegistry && type !== null) {
 				// The chart colors by this scale while this mark does: released when
 				// the effect re-runs (another field or type, replaced scales) or the
 				// mark is destroyed.
@@ -134,7 +140,7 @@ export class MarkColor {
 					);
 				});
 				return release;
-			} else if (type === null && mode === 'field') {
+			} else if (!hidden && type === null && mode === 'field') {
 				// Schema not ready yet - trigger fetch but don't create scale
 				const table = this.#tableProp();
 				if (table) {

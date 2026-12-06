@@ -23,6 +23,7 @@ export class MarkSeries {
 	#hold: ScaleHold;
 	#chartContext: ChartContext;
 	#colorScale: () => ColorScaleState | null;
+	#isHidden: () => boolean;
 
 	scaleState: ColorScaleState | null = $state(null);
 
@@ -32,7 +33,8 @@ export class MarkSeries {
 		getSetup: () => MarkSetupState,
 		scaleRegistry: ScaleRegistry,
 		chartContext: ChartContext,
-		getColorScale: () => ColorScaleState | null = () => null
+		getColorScale: () => ColorScaleState | null = () => null,
+		isHidden: () => boolean = () => false
 	) {
 		this.#seriesProp = getSeries;
 		this.#channelName = channelName;
@@ -40,6 +42,7 @@ export class MarkSeries {
 		this.#scaleRegistry = scaleRegistry;
 		this.#chartContext = chartContext;
 		this.#colorScale = getColorScale;
+		this.#isHidden = isHidden;
 		this.#hold = new ScaleHold(scaleRegistry);
 
 		// The hold on the scale ends with the mark (an effect with no
@@ -49,12 +52,13 @@ export class MarkSeries {
 		// Lifecycle: Create/Destroy Scale
 		// Series grouping is always ordinal
 		$effect(() => {
+			const hidden = this.#isHidden();
 			const field = this.#field;
 			// Again when the chart's scales are replaced: the registry dropped
 			// this one with the old ChartScales (its GPU slots may already be
 			// someone else's), and holding it would write to a destroyed scale.
 			void this.#chartContext.scaleGeneration;
-			if (field && this.#scaleRegistry) {
+			if (!hidden && field && this.#scaleRegistry) {
 				untrack(() => {
 					// Use raw field name - registry deduplicates automatically
 					// when series and color share the same field

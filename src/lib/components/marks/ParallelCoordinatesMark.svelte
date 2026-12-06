@@ -13,8 +13,9 @@
 <script lang="ts">
 	import type { SelectionResponse } from '$lib/components/rendering/activity-reads';
 	import type { NullsResponse } from '$lib/types';
-	import { getContext, onDestroy, untrack } from 'svelte';
+	import { getContext, onDestroy } from 'svelte';
 	import { MarkLifecycleV2 } from './lifecycle/MarkLifecycleV2.svelte';
+	import { LifecycleMount } from './lifecycle/mount-lifecycle.svelte';
 	import { ParallelLines } from '../rendering';
 	import { PARALLEL_MAX_AXES } from '../rendering/uniform-sizes';
 	import { SCALE_PRIORITIES } from '$lib/scales/ScalePriorities';
@@ -40,6 +41,8 @@
 		/** Whether the chart's entrance waits for this mark (see BaseMarkProps). */
 		holdsEntrance?: boolean;
 		transforms?: Transform[];
+		hidden?: boolean;
+		_markId?: string;
 	}
 
 	let {
@@ -54,10 +57,12 @@
 		selectionResponse = undefined,
 		nulls = undefined,
 		holdsEntrance = undefined,
-		transforms = []
+		transforms = [],
+		hidden = false,
+		_markId = undefined
 	}: Props = $props();
 
-	const markId = generateMarkId('parallel');
+	const markId = _markId ?? generateMarkId('parallel');
 	const queryEngine = getContext<QueryEngine>('query-engine');
 	const chartContext = getContext<ChartContext>('chart');
 	const scaleRegistry = getContext<ScaleRegistry>('scale-registry');
@@ -73,10 +78,9 @@
 		selectionResponse: () => selectionResponse,
 		nulls: () => nulls,
 		holdsEntrance: () => holdsEntrance,
-		transforms: () => transforms
+		transforms: () => transforms,
+		hidden: () => hidden
 	});
-
-	let setup = $state<MarkLifecycleV2 | null>(null);
 
 	// Column names as strings (handles both string column names and ExprNode).
 	// At most PARALLEL_MAX_AXES: the lines' and axes' per-axis arrays are sized
@@ -102,8 +106,34 @@
 		() => entry.table,
 		() => setup,
 		scaleRegistry,
-		chartContext
+		chartContext,
+		() => Boolean(entry.hidden)
 	);
+
+	// --- SETUP LIFECYCLE ---
+	const lifecycle = new LifecycleMount({
+		markId,
+		chartContext,
+		gpuCoordinator: null,
+		retain: false,
+		track: () => {
+			void config;
+			void scaleGeneration;
+		},
+		hidden: () => Boolean(entry.hidden),
+		create: () =>
+			entry.table && queryEngine
+				? new MarkLifecycleV2(
+						config,
+						reactiveConfig,
+						queryEngine,
+						chartContext,
+						markId,
+						filterGroups.get(entry.selection as string | undefined)
+					)
+				: null
+	});
+	const setup = $derived(lifecycle.current);
 
 	// Build select: each column name as key+value, plus stroke if present
 	const channelSelect = $derived(
@@ -140,26 +170,6 @@
 
 	// Rebuild only when a scale is replaced, not on its first resolution.
 	let scaleGeneration = $derived(chartContext.scaleGeneration);
-
-	// --- SETUP LIFECYCLE ---
-	$effect(() => {
-		void config;
-		void scaleGeneration;
-		untrack(() => {
-			setup?.destroy();
-			setup = null;
-			if (entry.table && queryEngine) {
-				setup = new MarkLifecycleV2(
-					config,
-					reactiveConfig,
-					queryEngine,
-					chartContext,
-					markId,
-					filterGroups.get(entry.selection as string | undefined)
-				);
-			}
-		});
-	});
 
 	// --- DATA RESOLUTION FOR RENDERER ---
 
@@ -200,13 +210,13 @@
 	});
 
 	onDestroy(() => {
-		setup?.destroy();
+		lifecycle.destroy();
 		// The chart takes back what the mark contributed (extents, requirements).
 		chartContext.unregisterMark(markId);
 	});
 </script>
 
-{#if setup?.gpuReady && setup?.data && parallelColumnData && markColor.ready}
+{#if !entry.hidden && setup?.gpuReady && setup?.data && parallelColumnData && markColor.ready}
 	<ParallelLines
 		{markId}
 		columnData={parallelColumnData}

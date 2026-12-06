@@ -4,6 +4,7 @@
 	import { histogramFit } from './utils/histogram-fit';
 	import { getContext, onDestroy, untrack } from 'svelte';
 	import { MarkLifecycleV2 } from './lifecycle/MarkLifecycleV2.svelte';
+	import { LifecycleMount } from './lifecycle/mount-lifecycle.svelte';
 	import { rectsDriver, type RectsDriver, type RectsInputs } from '../rendering/RectsDriver.svelte';
 	import { getGPUContext } from '$lib/gpu';
 	import { SCALE_PRIORITIES } from '$lib/scales/ScalePriorities';
@@ -74,10 +75,12 @@
 		sort = null,
 		domain = null,
 		tooltip = true,
-		tip = undefined
+		tip = undefined,
+		hidden = false,
+		_markId = undefined
 	}: Props = $props();
 
-	const markId = generateMarkId('rectx');
+	const markId = _markId ?? generateMarkId('rectx');
 	const queryEngine = getContext<QueryEngine>('query-engine');
 	const chartContext = getContext<ChartContext>('chart');
 	const scaleRegistry = getContext<ScaleRegistry>('scale-registry');
@@ -110,7 +113,8 @@
 		sort: () => sort,
 		domain: () => domain,
 		tooltip: () => tooltip,
-		tip: () => tip
+		tip: () => tip,
+		hidden: () => hidden
 	});
 
 	// Observable Plot pattern: x shorthand → auto-stack, explicit x1/x2 → opt-out
@@ -120,8 +124,6 @@
 	let effectiveTransforms = $derived(
 		withImplicitStack(entry.transforms ?? [], hasExplicitBounds, 'x')
 	);
-
-	let setup = $state<MarkLifecycleV2 | null>(null);
 
 	// --- INTERNAL BIN EXPANSION --- reads from entry
 	const extentY = $derived(rectExtent('RectXMark', 'y', entry.y, { lo: entry.y1, hi: entry.y2 }));
@@ -141,8 +143,39 @@
 		() => entry.table,
 		() => setup,
 		scaleRegistry,
-		chartContext
+		chartContext,
+		() => Boolean(entry.hidden)
 	);
+
+	// --- SETUP LIFECYCLE ---
+	const lifecycle = new LifecycleMount({
+		markId,
+		chartContext,
+		gpuCoordinator,
+		track: () => {
+			void config;
+			void scaleGeneration;
+			void extentY.error;
+		},
+		hidden: () => Boolean(entry.hidden),
+		create: () => {
+			// A plain y has no extent: said once per config, nothing drawn.
+			reportPropProblem(chartContext, markId, extentY.error);
+			if (extentY.error) return null;
+			// Gate on effectiveYScaleType (blocks while schema loads)
+			return entry.table && effectiveYScaleType && queryEngine
+				? new MarkLifecycleV2(
+						config,
+						reactiveConfig,
+						queryEngine,
+						chartContext,
+						markId,
+						filterGroups.get(entry.selection as string | undefined)
+					)
+				: null;
+		}
+	});
+	const setup = $derived(lifecycle.current);
 
 	// Detect if this is a histogram: binning on Y + aggregate on X
 	const isHistogram = $derived.by(() => {
@@ -288,33 +321,6 @@
 		})
 	);
 
-	// --- SETUP LIFECYCLE ---
-
-	$effect(() => {
-		(void config, scaleGeneration, extentY.error);
-		untrack(() => {
-			if (setup) {
-				gpuCoordinator?.markForRetain(markId);
-			}
-			setup?.destroy();
-			setup = null;
-			// A plain y has no extent: said once per config, nothing drawn.
-			reportPropProblem(chartContext, markId, extentY.error);
-			if (extentY.error) return;
-			// Gate on effectiveYScaleType (blocks while schema loads)
-			if (entry.table && effectiveYScaleType && queryEngine) {
-				setup = new MarkLifecycleV2(
-					config,
-					reactiveConfig,
-					queryEngine,
-					chartContext,
-					markId,
-					filterGroups.get(entry.selection as string | undefined)
-				);
-			}
-		});
-	});
-
 	// Tooltip registration — guard conditions are tracked; registration body
 	// runs in untrack() to avoid reactive deps on scaleTypes/colorScaleState
 	// that cause spurious unregister/re-register cycles.
@@ -426,7 +432,15 @@
 	 * and must reach the driver's effects without remaking the driver.
 	 */
 	const canDraw = $derived(
-		!!((setup?.gpuReady || !table) && markColor.ready && x0Data && x1Data && y0Data && y1Data)
+		!!(
+			!entry.hidden &&
+			(setup?.gpuReady || !table) &&
+			markColor.ready &&
+			x0Data &&
+			x1Data &&
+			y0Data &&
+			y1Data
+		)
 	);
 
 	let rects = $state.raw<RectsDriver | null>(null);
@@ -446,7 +460,7 @@
 	});
 
 	onDestroy(() => {
-		setup?.destroy();
+		lifecycle.destroy();
 		// The chart takes back what the mark contributed (extents, requirements).
 		chartContext.unregisterMark(markId);
 		gpuCoordinator?.releaseRetained(markId);

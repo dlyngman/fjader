@@ -473,6 +473,10 @@ export interface DomainConfig {
 export interface BaseMarkProps {
 	table: string;
 	selection?: string;
+	/** Hide the mark non-destructively (releases scales, extents, and GPU renderers while keeping its ChartConfig entry). */
+	hidden?: boolean;
+	/** @internal Stable ID assigned by ChartConfig for dynamic layers (static children generate their own). */
+	_markId?: string;
 	/**
 	 * How this mark responds to selections in its filter group.
 	 *
@@ -818,6 +822,13 @@ export interface ChartContext {
 	 * columns, its entrance hold) and refuses its later writes.
 	 */
 	unregisterMark: (markId: string) => void;
+	/**
+	 * Temporarily hide a mark without removing its ChartConfig entry: takes back
+	 * its extents, scale-type requirements, parallel columns, and entrance hold.
+	 */
+	suspendMark?: (markId: string) => void;
+	/** Re-allow a previously suspended mark to register scales and extents when shown. */
+	resumeMark?: (markId: string) => void;
 
 	readonly binStepMultiplier: number | undefined;
 	/** Whether the multiplier changed (not at its bound). */

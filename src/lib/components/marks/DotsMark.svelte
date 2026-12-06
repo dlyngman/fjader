@@ -2,6 +2,7 @@
 	import { resolveFitDomain } from './utils/fit-domain';
 	import { getContext, onDestroy, untrack } from 'svelte';
 	import { MarkLifecycleV2 } from './lifecycle/MarkLifecycleV2.svelte';
+	import { LifecycleMount } from './lifecycle/mount-lifecycle.svelte';
 	import { dotsDriver, type DotsDriver, type DotsInputs } from '../rendering/DotsDriver.svelte';
 	import { cullCell, cullK, cullSaturation } from '../rendering/dots-cull';
 	import { getGPUContext } from '$lib/gpu';
@@ -65,10 +66,12 @@
 		tooltip = true,
 		tooltipProximity,
 		tip = undefined,
-		fitDomain = undefined
+		fitDomain = undefined,
+		hidden = false,
+		_markId = undefined
 	}: Props = $props();
 
-	const markId = generateMarkId('dot');
+	const markId = _markId ?? generateMarkId('dot');
 	const queryEngine = getContext<QueryEngine>('query-engine');
 	const chartContext = getContext<ChartContext>('chart');
 	const scaleRegistry = getContext<ScaleRegistry>('scale-registry');
@@ -98,10 +101,9 @@
 		tooltip: () => tooltip,
 		tooltipProximity: () => tooltipProximity,
 		tip: () => tip,
-		fitDomain: () => fitDomain
+		fitDomain: () => fitDomain,
+		hidden: () => hidden
 	});
-
-	let setup = $state<MarkLifecycleV2 | null>(null);
 
 	// 0. Scale Type Inference — reads from entry
 	const effectiveXScaleType = $derived.by(() =>
@@ -119,7 +121,8 @@
 		() => entry.table,
 		() => setup,
 		scaleRegistry,
-		chartContext
+		chartContext,
+		() => Boolean(entry.hidden)
 	);
 
 	// 1b. Size Logic — reads from entry
@@ -128,8 +131,35 @@
 		() => entry.radiusRange,
 		() => setup,
 		scaleRegistry,
-		chartContext
+		chartContext,
+		() => Boolean(entry.hidden)
 	);
+
+	// --- SETUP LIFECYCLE ---
+	const lifecycle = new LifecycleMount({
+		markId,
+		chartContext,
+		gpuCoordinator,
+		track: () => {
+			void config;
+			void scaleGeneration;
+		},
+		hidden: () => Boolean(entry.hidden),
+		create: () =>
+			entry.table && effectiveXScaleType && effectiveYScaleType && queryEngine
+				? new MarkLifecycleV2(
+						config,
+						reactiveConfig,
+						queryEngine,
+						chartContext,
+						markId,
+						filterGroups.get(entry.selection as string | undefined),
+						// A radius computed by a function needs the rows in JS.
+						{ residentRows: () => typeof entry.r !== 'function' }
+					)
+				: null
+	});
+	const setup = $derived(lifecycle.current);
 
 	// 2. Config — reads from entry
 	const channelSelect = $derived(
@@ -299,31 +329,6 @@
 			})
 	);
 
-	// --- SETUP LIFECYCLE ---
-
-	$effect(() => {
-		(void config, scaleGeneration);
-		untrack(() => {
-			if (setup) {
-				gpuCoordinator?.markForRetain(markId);
-			}
-			setup?.destroy();
-			setup = null;
-			if (entry.table && effectiveXScaleType && effectiveYScaleType && queryEngine) {
-				setup = new MarkLifecycleV2(
-					config,
-					reactiveConfig,
-					queryEngine,
-					chartContext,
-					markId,
-					filterGroups.get(entry.selection as string | undefined),
-					// A radius computed by a function needs the rows in JS.
-					{ residentRows: () => typeof entry.r !== 'function' }
-				);
-			}
-		});
-	});
-
 	// Tooltip registration — guard conditions are tracked; registration body
 	// runs in untrack() to avoid reactive deps on scaleTypes/colorScaleState
 	// that cause spurious unregister/re-register cycles.
@@ -364,7 +369,14 @@
 	 * and must reach the driver's effects without remaking the driver.
 	 */
 	const canDraw = $derived(
-		!!((setup?.gpuReady || !table) && markColor.ready && markSize.ready && xData && yData)
+		!!(
+			!entry.hidden &&
+			(setup?.gpuReady || !table) &&
+			markColor.ready &&
+			markSize.ready &&
+			xData &&
+			yData
+		)
 	);
 
 	/** What the driver draws from: getters, so its effects track the mark's state. */
@@ -448,7 +460,7 @@
 	});
 
 	onDestroy(() => {
-		setup?.destroy();
+		lifecycle.destroy();
 		// The chart takes back what the mark contributed (extents, requirements).
 		chartContext.unregisterMark(markId);
 		gpuCoordinator?.releaseRetained(markId);

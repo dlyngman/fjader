@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { getContext, onDestroy, untrack } from 'svelte';
 	import { MarkLifecycleV2 } from './lifecycle/MarkLifecycleV2.svelte';
+	import { LifecycleMount } from './lifecycle/mount-lifecycle.svelte';
 	import { SCALE_PRIORITIES } from '$lib/scales/ScalePriorities';
 	import {
 		buildSelectFromChannels,
@@ -85,7 +86,9 @@
 		domain = null,
 		tooltip = false,
 		tooltipProximity,
-		tip = undefined
+		tip = undefined,
+		hidden = false,
+		_markId = undefined
 	}: Props = $props();
 
 	const webGPUContext = getContext<WebGPUCanvasContext | undefined>('webgpu-canvas');
@@ -96,10 +99,10 @@
 		);
 	}
 
-	const markId = generateMarkId('text');
+	const markId = _markId ?? generateMarkId('text');
 	// Held from mount, as other marks do in ChartConfig.registerMark: TextMark
 	// has no config entry, and its lifecycle is built later.
-	if (untrack(() => table) && untrack(() => holdsEntrance) !== false) {
+	if (untrack(() => table) && untrack(() => holdsEntrance) !== false && !untrack(() => hidden)) {
 		getContext<ChartContext>('chart').config?.entrance.hold(markId);
 	}
 	const queryEngine = getContext<QueryEngine>('query-engine');
@@ -107,8 +110,6 @@
 	const gpuCoordinator = getContext<GPUCoordinator | undefined>('gpu-coordinator') ?? null;
 	const filterGroups = getContext<FilterGroupRegistry>('filter-groups');
 	const scaleRegistry = getContext<ScaleRegistry>('scale-registry');
-
-	let setup = $state<MarkLifecycleV2 | null>(null);
 
 	// --- Scale Type Inference ---
 	const effectiveXScaleType = $derived.by(() => inferMarkScaleType(x, table, preferredXScaleType));
@@ -123,8 +124,33 @@
 		() => table,
 		() => setup,
 		scaleRegistry,
-		chartContext
+		chartContext,
+		() => Boolean(hidden)
 	);
+
+	// --- Setup Lifecycle ---
+	const lifecycle = new LifecycleMount({
+		markId,
+		chartContext,
+		gpuCoordinator,
+		track: () => {
+			void config;
+			void scaleGeneration;
+		},
+		hidden: () => Boolean(hidden),
+		create: () =>
+			table && effectiveXScaleType && effectiveYScaleType && queryEngine
+				? new MarkLifecycleV2(
+						config,
+						reactiveConfig,
+						queryEngine,
+						chartContext,
+						markId,
+						filterGroups.get(selection as string | undefined)
+					)
+				: null
+	});
+	const setup = $derived(lifecycle.current);
 	/** The page's text colour at the canvas, followed through theme switches (TextAtlas.watchColor). */
 	const pageText = textAtlas.watchColor('currentColor', webGPUContext.getTextColor());
 	/** No fill: the page's text colour at the canvas, as SVG text's currentColor was. */
@@ -279,27 +305,6 @@
 		});
 	});
 
-	// --- Setup Lifecycle ---
-
-	$effect(() => {
-		(void config, scaleGeneration);
-		untrack(() => {
-			if (setup) gpuCoordinator?.markForRetain(markId);
-			setup?.destroy();
-			setup = null;
-			if (table && effectiveXScaleType && effectiveYScaleType && queryEngine) {
-				setup = new MarkLifecycleV2(
-					config,
-					reactiveConfig,
-					queryEngine,
-					chartContext,
-					markId,
-					filterGroups.get(selection as string | undefined)
-				);
-			}
-		});
-	});
-
 	// Tooltip registration — guard conditions are tracked; registration body
 	// runs in untrack() to avoid reactive deps on scaleTypes/colorScaleState
 	// that cause spurious unregister/re-register cycles.
@@ -394,7 +399,7 @@
 	 * and must reach the driver's effects without remaking the driver.
 	 */
 	const canDraw = $derived(
-		!!((setup?.gpuReady || !table) && markColor.ready && xData && yData && slotData)
+		!!(!hidden && (setup?.gpuReady || !table) && markColor.ready && xData && yData && slotData)
 	);
 
 	let texts = $state.raw<TextsDriver | null>(null);
@@ -416,7 +421,7 @@
 	onDestroy(() => {
 		textSlots.destroy();
 		textAtlas.unwatchColor(pageText);
-		setup?.destroy();
+		lifecycle.destroy();
 		// The chart takes back what the mark contributed (extents, requirements)
 		// and releases its entrance hold.
 		chartContext.unregisterMark(markId);

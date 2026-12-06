@@ -3,6 +3,7 @@
 	import { ruleHasExtent } from '$lib/components/rendering/activity-reads';
 	import { getContext, onDestroy, untrack } from 'svelte';
 	import { MarkLifecycleV2 } from './lifecycle/MarkLifecycleV2.svelte';
+	import { LifecycleMount } from './lifecycle/mount-lifecycle.svelte';
 	import { GridLine } from '../rendering';
 	import { rulesDriver, type RulesDriver, type RulesInputs } from '../rendering/RulesDriver.svelte';
 	import { getGPUContext } from '$lib/gpu';
@@ -60,10 +61,12 @@
 		domain = null,
 		tooltip = true,
 		tip = undefined,
-		fitDomain = undefined
+		fitDomain = undefined,
+		hidden = false,
+		_markId = undefined
 	}: Props = $props();
 
-	const markId = generateMarkId('ruley');
+	const markId = _markId ?? generateMarkId('ruley');
 	const queryEngine = getContext<QueryEngine>('query-engine');
 	const chartContext = getContext<ChartContext>('chart');
 	const scaleRegistry = getContext<ScaleRegistry>('scale-registry');
@@ -116,8 +119,6 @@
 
 	const hasExtent = $derived(ruleHasExtent(x1, x2));
 
-	let setup = $state<MarkLifecycleV2 | null>(null);
-
 	// --- ChartConfig registration (data-driven only) ---
 	// Registered once, at mount, like every other mark. Not in a $derived:
 	// registering writes the config's map, and a derived must not write state.
@@ -142,9 +143,12 @@
 				domain: () => domain,
 				tooltip: () => tooltip,
 				tip: () => tip,
-				fitDomain: () => fitDomain
+				fitDomain: () => fitDomain,
+				hidden: () => hidden
 			})
 		: null;
+
+	const isHidden = () => Boolean(entry ? entry.hidden : hidden);
 
 	const markColor = new MarkColor(
 		() => (entry ? entry.stroke : constantStroke),
@@ -153,8 +157,33 @@
 		() => table,
 		() => setup,
 		scaleRegistry,
-		chartContext
+		chartContext,
+		isHidden
 	);
+
+	// --- SETUP LIFECYCLE ---
+	const lifecycle = new LifecycleMount({
+		markId,
+		chartContext,
+		gpuCoordinator,
+		track: () => {
+			void config;
+			void scaleGeneration;
+		},
+		hidden: isHidden,
+		create: () =>
+			config && entry?.table && queryEngine
+				? new MarkLifecycleV2(
+						config,
+						reactiveConfig,
+						queryEngine,
+						chartContext,
+						markId,
+						filterGroups.get(entry?.selection as string | undefined)
+					)
+				: null
+	});
+	const setup = $derived(lifecycle.current);
 
 	const channelSelect = $derived.by(() => {
 		if (!entry) return {};
@@ -253,30 +282,6 @@
 		})
 	);
 
-	// --- SETUP LIFECYCLE ---
-
-	$effect(() => {
-		if (!config) return;
-		(void config, scaleGeneration);
-		untrack(() => {
-			if (setup) {
-				gpuCoordinator?.markForRetain(markId);
-			}
-			setup?.destroy();
-			setup = null;
-			if (entry?.table && queryEngine) {
-				setup = new MarkLifecycleV2(
-					config,
-					reactiveConfig,
-					queryEngine,
-					chartContext,
-					markId,
-					filterGroups.get(entry?.selection as string | undefined)
-				);
-			}
-		});
-	});
-
 	// Tooltip registration — guard conditions are tracked; registration body
 	// runs in untrack() to avoid reactive deps on scaleTypes/colorScaleState
 	// that cause spurious unregister/re-register cycles.
@@ -357,7 +362,13 @@
 	 * and must reach the driver's effects without remaking the driver.
 	 */
 	const canDraw = $derived(
-		!!(!(isConstant && constantPositions) && setup?.gpuReady && markColor.ready && yData)
+		!!(
+			!isHidden() &&
+			!(isConstant && constantPositions) &&
+			setup?.gpuReady &&
+			markColor.ready &&
+			yData
+		)
 	);
 
 	let rules = $state.raw<RulesDriver | null>(null);
@@ -377,14 +388,14 @@
 	});
 
 	onDestroy(() => {
-		setup?.destroy();
+		lifecycle.destroy();
 		// The chart takes back what the mark contributed (extents, requirements).
 		chartContext.unregisterMark(markId);
 		gpuCoordinator?.releaseRetained(markId);
 	});
 </script>
 
-{#if isConstant && constantPositions}
+{#if !isHidden() && isConstant && constantPositions}
 	<!-- Constant-only path: render via GridLine -->
 	<GridLine axis="y" positions={constantPositions} color={constantColor} lineWidth={strokeWidth} />
 {/if}

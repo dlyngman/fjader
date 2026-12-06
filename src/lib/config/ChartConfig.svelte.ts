@@ -29,6 +29,16 @@ import type {
 	Transform
 } from '$lib/types';
 import type { MarkParamSurface } from '$lib/lod/param-types';
+import type { MarkSpec } from '$lib/spec/types';
+
+/** A dynamically mounted layer owned by ChartConfig and rendered by ChartContainer. */
+export interface DynamicLayer {
+	readonly id: string;
+	readonly spec: MarkSpec;
+	/** Optional base mark id for derived layers (e.g. smoothing). */
+	readonly parentId?: string;
+	readonly derived?: boolean;
+}
 
 /** One overridden param value, tagged with the authored base it overrode. */
 export interface ParamOverride {
@@ -86,6 +96,8 @@ export interface MarkEntry {
 	dx?: number;
 	dy?: number;
 	fitDomain?: FitDomainProp;
+	/** Non-destructive hide flag: tears down lifecycle/scales while preserving the entry. */
+	hidden?: boolean;
 	/** Overridden param values (written via ChartConfig.setParam; never exported raw). */
 	params?: ParamOverrides;
 	/** True for internal derived overlay marks (omitted from exportSpec). */
@@ -119,6 +131,7 @@ interface UndoEntry {
 	description?: string;
 	snapshot: ChannelSnapshot;
 	chartSnapshot?: ChartPropsSnapshot;
+	dynamicLayers: readonly DynamicLayer[];
 }
 
 // ---- Problems ----
@@ -321,6 +334,12 @@ export class ChartConfig {
 	/** Mark param surfaces — per-mark registration for palette + Shift+scroll routing. */
 	#markParams = new Map<string, MarkParamSurface>();
 
+	/** Dynamically added layers rendered by ChartContainer alongside static children. */
+	#dynamicLayers = $state.raw<readonly DynamicLayer[]>([]);
+	#nextDynamicId = 0;
+	/** Restored channel overrides awaiting a dynamic layer's remount after undo/redo. */
+	#pendingRestores = new Map<string, Map<string, unknown>>();
+
 	/** Preview stack — records previous values for cancel. */
 	#previewStack: Array<{ id: string; key: string; prev: unknown }> = [];
 
@@ -348,13 +367,19 @@ export class ChartConfig {
 		if (existing) return existing;
 		this.#orders.set(id, this.#nextOrder++);
 
+		const pending = this.#pendingRestores.get(id);
+		const initiallyHidden = pending?.has('hidden')
+			? pending.get('hidden') === true
+			: untrack(() => propGetters.hidden?.()) === true;
+
 		// A data mark holds the chart's entrance from the moment it mounts, which
 		// is now: its lifecycle is built later, in an effect that waits for the
 		// chart's scales, and until something holds the gate the chart looks
 		// like one with no data marks and enters on its first drawable layer.
 		if (
 			untrack(() => propGetters.table?.()) &&
-			untrack(() => propGetters.holdsEntrance?.()) !== false
+			untrack(() => propGetters.holdsEntrance?.()) !== false &&
+			!initiallyHidden
 		) {
 			this.entrance.hold(id);
 		}
@@ -362,8 +387,13 @@ export class ChartConfig {
 		const channels = new Map<string, Overridable<unknown>>();
 		const entry = { id, markType } as MarkEntry;
 
-		const allGetters: PropGetters =
-			'params' in propGetters ? propGetters : { ...propGetters, params: () => EMPTY_PARAMS };
+		const dynamicLayer = this.#dynamicLayers.find((l) => l.id === id);
+		const allGetters: PropGetters = {
+			...('params' in propGetters ? {} : { params: () => EMPTY_PARAMS }),
+			...('hidden' in propGetters ? {} : { hidden: () => false }),
+			...(dynamicLayer?.derived && !('derived' in propGetters) ? { derived: () => true } : {}),
+			...propGetters
+		};
 		for (const [key, getter] of Object.entries(allGetters)) {
 			const ch = createOverridable(getter);
 			channels.set(key, ch);
@@ -381,6 +411,13 @@ export class ChartConfig {
 
 		this.#channels.set(id, channels);
 		this.#entries.set(id, entry);
+
+		if (pending) {
+			this.#pendingRestores.delete(id);
+			for (const [key, value] of pending) {
+				if (channels.has(key)) (entry as Record<string, unknown>)[key] = value;
+			}
+		}
 
 		return entry;
 	}
@@ -551,6 +588,58 @@ export class ChartConfig {
 		return found;
 	}
 
+	// ---- Dynamic layers & visibility ----
+
+	/** Dynamic layers currently mounted on this chart (immutable array replaced on change). */
+	get dynamicLayers(): readonly DynamicLayer[] {
+		return this.#dynamicLayers;
+	}
+
+	/**
+	 * Add a dynamic mark layer with a ChartConfig-assigned stable ID.
+	 * ChartContainer renders each dynamic layer inside its chartCanvas snippet.
+	 */
+	addMark(spec: MarkSpec, options?: { id?: string; parentId?: string; derived?: boolean }): string {
+		const id = options?.id ?? `dyn-${spec.mark}-${++this.#nextDynamicId}`;
+		const layer: DynamicLayer = {
+			id,
+			spec,
+			...(options?.parentId !== undefined ? { parentId: options.parentId } : {}),
+			...(options?.derived !== undefined ? { derived: options.derived } : {})
+		};
+		this.#dynamicLayers = [...this.#dynamicLayers, layer];
+		return id;
+	}
+
+	/** Remove a dynamic layer by id. Returns true if a dynamic layer was removed. */
+	removeMark(id: string): boolean {
+		if (!this.#dynamicLayers.some((l) => l.id === id)) return false;
+		this.#dynamicLayers = this.#dynamicLayers.filter((l) => l.id !== id);
+		this.#pendingRestores.delete(id);
+		return true;
+	}
+
+	/** Non-destructively hide or show any mark (static child or dynamic layer). */
+	setMarkHidden(id: string, hidden: boolean): void {
+		this.setMarkProp(id, 'hidden', hidden);
+	}
+
+	/**
+	 * Replace `targetId` with a new dynamic layer: removes `targetId` if it is a
+	 * dynamic layer, or hides it non-destructively if it is a static mark, then
+	 * mounts `newSpec` as a dynamic layer and returns its assigned ID.
+	 */
+	replaceMark(
+		targetId: string,
+		newSpec: MarkSpec,
+		options?: { id?: string; parentId?: string; derived?: boolean }
+	): string {
+		if (!this.removeMark(targetId)) {
+			this.setMarkHidden(targetId, true);
+		}
+		return this.addMark(newSpec, options);
+	}
+
 	// ---- Mutation (palette / programmatic) ----
 
 	setMarkProp(id: string, key: string, value: unknown): void {
@@ -625,7 +714,8 @@ export class ChartConfig {
 		this.#undoStack.push({
 			description,
 			snapshot: this.#takeSnapshot(),
-			chartSnapshot: this.#takeChartSnapshot()
+			chartSnapshot: this.#takeChartSnapshot(),
+			dynamicLayers: this.#dynamicLayers
 		});
 		this.#redoStack = [];
 	}
@@ -639,7 +729,8 @@ export class ChartConfig {
 		const entry: UndoEntry = {
 			description,
 			snapshot: this.#takeSnapshot(),
-			chartSnapshot: this.#takeChartSnapshot()
+			chartSnapshot: this.#takeChartSnapshot(),
+			dynamicLayers: this.#dynamicLayers
 		};
 		const changed = fn();
 		if (changed) {
@@ -655,8 +746,10 @@ export class ChartConfig {
 		if (!prev) return false;
 		this.#redoStack.push({
 			snapshot: this.#takeSnapshot(),
-			chartSnapshot: this.#takeChartSnapshot()
+			chartSnapshot: this.#takeChartSnapshot(),
+			dynamicLayers: this.#dynamicLayers
 		});
+		this.#dynamicLayers = prev.dynamicLayers;
 		this.#restoreSnapshot(prev.snapshot);
 		if (prev.chartSnapshot) this.#restoreChartSnapshot(prev.chartSnapshot);
 		return true;
@@ -668,8 +761,10 @@ export class ChartConfig {
 		if (!next) return false;
 		this.#undoStack.push({
 			snapshot: this.#takeSnapshot(),
-			chartSnapshot: this.#takeChartSnapshot()
+			chartSnapshot: this.#takeChartSnapshot(),
+			dynamicLayers: this.#dynamicLayers
 		});
+		this.#dynamicLayers = next.dynamicLayers;
 		this.#restoreSnapshot(next.snapshot);
 		if (next.chartSnapshot) this.#restoreChartSnapshot(next.chartSnapshot);
 		return true;
@@ -696,9 +791,16 @@ export class ChartConfig {
 	}
 
 	#restoreSnapshot(snapshot: ChannelSnapshot): void {
+		const liveDynamicIds = new Set(this.#dynamicLayers.map((l) => l.id));
+		for (const id of this.#pendingRestores.keys()) {
+			if (!liveDynamicIds.has(id)) this.#pendingRestores.delete(id);
+		}
 		for (const [id, values] of snapshot) {
 			const entry = this.#entries.get(id);
-			if (!entry) continue;
+			if (!entry) {
+				if (liveDynamicIds.has(id)) this.#pendingRestores.set(id, new Map(values));
+				continue;
+			}
 			for (const [key, value] of values) {
 				(entry as Record<string, unknown>)[key] = value;
 			}
