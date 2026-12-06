@@ -9,16 +9,20 @@ import { MarkLifecycleV2 } from './MarkLifecycleV2.svelte';
 import { LinearScaleState } from '$lib/scales/LinearScaleState.svelte';
 import { SCALE_PRIORITIES } from '$lib/scales/ScalePriorities';
 import { bin } from '$lib/sql/bin';
-import type { LODRung, MarkLODParts, MarkLODSurface } from '$lib/lod/rung-types';
+import { topN } from '$lib/transforms';
+import { RollingAvgNode } from '$lib/sql/rolling-avg';
+import type { MarkParamSurface, ParamDescriptor } from '$lib/lod/param-types';
 
 function coordinator() {
 	return { addFrameCallback: vi.fn(), removeFrameCallback: vi.fn() };
 }
 
 function chart(gpuCoordinator: ReturnType<typeof coordinator> | null) {
-	const surfaces = new Map<string, MarkLODSurface>();
+	const surfaces = new Map<string, MarkParamSurface>();
+	const paramStore = new Map<string, number | string>();
 	return {
 		surfaces,
+		paramStore,
 		adjustBinMultiplier: vi.fn(),
 		chartId: 'chart-1',
 		xScaleState: new LinearScaleState('v'),
@@ -28,8 +32,13 @@ function chart(gpuCoordinator: ReturnType<typeof coordinator> | null) {
 		config: {
 			entries: new Map(),
 			setChartProp: vi.fn(),
-			registerMarkLOD: (id: string, surface: MarkLODSurface) => surfaces.set(id, surface),
-			unregisterMarkLOD: (id: string) => surfaces.delete(id)
+			getParam: <T extends number | string>(_id: string, paramId: string, base: T): T =>
+				(paramStore.has(paramId) ? paramStore.get(paramId) : base) as T,
+			setParam: (_id: string, paramId: string, value: number | string) =>
+				paramStore.set(paramId, value),
+			paramOverrides: () => ({}),
+			registerMarkParams: (id: string, surface: MarkParamSurface) => surfaces.set(id, surface),
+			unregisterMarkParams: (id: string) => surfaces.delete(id)
 		},
 		gpuCoordinator,
 		registerScaleType: () => {},
@@ -102,20 +111,20 @@ describe('the rebin watch of a binned mark', () => {
 	});
 });
 
-describe('a mark’s one LOD surface', () => {
-	const rung = (name: string): LODRung => ({
-		name,
-		destroyed: false,
-		active: true,
-		props: {},
-		destroy: () => {}
+describe('a mark’s one param surface', () => {
+	const param = (id: string, onStep?: (w: number) => boolean): ParamDescriptor => ({
+		id,
+		label: id,
+		get: () => 0,
+		set: () => {},
+		...(onStep ? { scrub: { step: onStep, readout: () => id, bound: () => null } } : {})
 	});
 
 	it('is registered once for a binned mark, with or without onMarkLOD, and removed on destroy', () => {
 		const context = chart(coordinator());
 		const mark = lifecycle(context.gpuCoordinator, BINNED, {}, undefined, context);
 		const surface = context.surfaces.get('mark-1')!;
-		expect(surface.getRungs().map((r) => r.name)).toEqual(['bins']);
+		expect(surface.getParams().map((p) => p.id)).toEqual(['bin.multiplier']);
 		expect(surface.getDensityHost()).toBeNull();
 		mark.destroy();
 		expect(context.surfaces.size).toBe(0);
@@ -130,37 +139,84 @@ describe('a mark’s one LOD surface', () => {
 		expect(onMarkLOD).toHaveBeenLastCalledWith(null);
 	});
 
-	it('lists the bins’ rung and the mark’s own, read when asked', () => {
+	it('caches param list and scrub param while ownParams reference is unchanged', () => {
 		const context = chart(coordinator());
-		let parts: MarkLODParts | null = { rungs: [null, rung('smooth')] };
-		lifecycle(context.gpuCoordinator, BINNED, {}, { lod: () => parts }, context);
+		let own: ParamDescriptor[] = [param('smooth.window')];
+		lifecycle(context.gpuCoordinator, BINNED, {}, { params: () => own }, context);
 		const surface = context.surfaces.get('mark-1')!;
-		expect(surface.getRungs().map((r) => r.name)).toEqual(['bins', 'smooth']);
-		// A rung built later is seen without registering again.
-		parts = { rungs: [rung('dots'), rung('smooth')] };
-		expect(surface.getRungs().map((r) => r.name)).toEqual(['bins', 'dots', 'smooth']);
-		parts = null;
-		expect(surface.getRungs().map((r) => r.name)).toEqual(['bins']);
+		const first = surface.getParams();
+		expect(first.map((p) => p.id)).toEqual(['bin.multiplier', 'smooth.window']);
+		// Repeated reads return the exact cached array (zero allocations on wheel events).
+		expect(surface.getParams()).toBe(first);
+		// Params replaced later are seen without registering again.
+		own = [param('dots.threshold'), param('smooth.window')];
+		const second = surface.getParams();
+		expect(second).not.toBe(first);
+		expect(second.map((p) => p.id)).toEqual(['bin.multiplier', 'dots.threshold', 'smooth.window']);
+		expect(surface.getParams()).toBe(second);
+		own = [];
+		expect(surface.getParams().map((p) => p.id)).toEqual(['bin.multiplier']);
 	});
 
-	it('shift+scroll: the bins take it on a binned mark, the mark’s own rungs without bins', () => {
+	it('shift+scroll: routes to the first scrub-enabled param (bins first, then own)', () => {
 		const context = chart(coordinator());
-		const own = vi.fn();
-		const parts = { rungs: [rung('smooth')], adjustResolution: own };
-		lifecycle(context.gpuCoordinator, BINNED, {}, { lod: () => parts }, context);
-		context.surfaces.get('mark-1')!.adjustResolution(-100);
+		const ownStep = vi.fn(() => true);
+		const own = [param('dots.threshold'), param('smooth.window', ownStep)];
+		lifecycle(context.gpuCoordinator, BINNED, {}, { params: () => own }, context);
+		context.surfaces.get('mark-1')!.scrub(-100);
 		expect(context.adjustBinMultiplier).toHaveBeenCalledTimes(1);
 		expect(context.config.setChartProp).not.toHaveBeenCalled();
-		expect(own).not.toHaveBeenCalled();
+		expect(ownStep).not.toHaveBeenCalled();
 
 		const plain = chart(coordinator());
-		lifecycle(plain.gpuCoordinator, { x: 'v', y: 'n' }, {}, { lod: () => parts }, plain);
-		plain.surfaces.get('mark-1')!.adjustResolution(-100);
-		expect(own).toHaveBeenCalledTimes(1);
+		lifecycle(plain.gpuCoordinator, { x: 'v', y: 'n' }, {}, { params: () => own }, plain);
+		// Skips non-scrubbable dots.threshold and routes to smooth.window.
+		expect(plain.surfaces.get('mark-1')!.scrub(-100)).toBe(true);
+		expect(ownStep).toHaveBeenCalledTimes(1);
 		expect(plain.adjustBinMultiplier).not.toHaveBeenCalled();
 	});
 
-	it('no surface for a mark with neither bins nor rungs of its own', () => {
+	it('discovers topN and standalone RollingAvgNode params automatically, and skips passive overlays', () => {
+		const ctxTop = chart(coordinator());
+		lifecycle(
+			ctxTop.gpuCoordinator,
+			{ x: 'cat', y: count() },
+			{ transforms: [topN(5)] },
+			undefined,
+			ctxTop
+		);
+		const topSurface = ctxTop.surfaces.get('mark-1')!;
+		expect(topSurface.getParams().map((p) => p.id)).toEqual(['topN.n']);
+		expect(topSurface.scrub(-60)).toBe(true);
+		expect(ctxTop.paramStore.get('topN.n')).toBe(6);
+
+		const ctxRoll = chart(coordinator());
+		lifecycle(
+			ctxRoll.gpuCoordinator,
+			{ x: 'day', y: new RollingAvgNode('v', 'day', null, 3, 'centered') },
+			{},
+			undefined,
+			ctxRoll
+		);
+		const rollSurface = ctxRoll.surfaces.get('mark-1')!;
+		expect(rollSurface.getParams().map((p) => p.id)).toEqual([
+			'rollingAvg.window',
+			'rollingAvg.mode'
+		]);
+
+		// Passive overlay exposes no params of its own.
+		const ctxOverlay = chart(coordinator());
+		lifecycle(
+			ctxOverlay.gpuCoordinator,
+			{ x: 'day', y: new RollingAvgNode('v', 'day', null, 3, 'centered') },
+			{ passiveScales: true },
+			undefined,
+			ctxOverlay
+		);
+		expect(ctxOverlay.surfaces.size).toBe(0);
+	});
+
+	it('no surface for a mark with neither recipes nor own params', () => {
 		const context = chart(coordinator());
 		lifecycle(context.gpuCoordinator, { x: 'v', y: 'n' }, {}, undefined, context);
 		expect(context.surfaces.size).toBe(0);
@@ -169,8 +225,13 @@ describe('a mark’s one LOD surface', () => {
 	it('allocates DensityHost lazily on ensureDensity and tears it down on release or destroy', () => {
 		const gpu = coordinator();
 		const context = chart(gpu);
-		const parts: MarkLODParts = { rungs: [rung('smooth')] };
-		const mark = lifecycle(gpu, { x: 'v', y: 'n' }, {}, { lod: () => parts }, context);
+		const mark = lifecycle(
+			gpu,
+			{ x: 'v', y: 'n' },
+			{},
+			{ params: () => [param('smooth.window')] },
+			context
+		);
 		const surface = context.surfaces.get('mark-1')!;
 
 		expect(mark.densityHost).toBeNull();

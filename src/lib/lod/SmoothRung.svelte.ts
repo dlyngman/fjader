@@ -20,7 +20,6 @@ import { untrack } from 'svelte';
 import { channelExprKind } from '$lib/sql/expression-utils';
 import { RollingAvgNode, type RollingAvgField, type RollingAvgInner } from '$lib/sql/rolling-avg';
 import type { SmoothMode } from '$lib/sql/rolling-avg';
-import type { LODRung } from './rung-types';
 
 export interface FieldGetters {
 	y: () => unknown;
@@ -46,8 +45,7 @@ const ORDER_CHANNEL = 'x';
  */
 type Phase = 'off' | 'entering' | 'on' | 'leaving';
 
-export class SmoothRung implements LODRung {
-	readonly name = 'smooth';
+export class SmoothRung {
 	destroyed: boolean = false;
 
 	// --- Dependencies ---
@@ -91,8 +89,12 @@ export class SmoothRung implements LODRung {
 		return this.#phase === 'on' || this.#phase === 'leaving';
 	}
 
-	get props(): Record<string, unknown> {
-		return { window: this.#getWindow(), mode: this.#getMode() };
+	/** Current bound in window space (0 = min/off, 100 = max). */
+	bound(): 'min' | 'max' | null {
+		const w = this.#getWindow();
+		if (w <= 0) return 'min';
+		if (w >= 100) return 'max';
+		return null;
 	}
 
 	constructor(

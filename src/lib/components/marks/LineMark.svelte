@@ -25,8 +25,9 @@
 	import { M4Decimator, m4Parity } from '$lib/gpu/decimation/M4Decimator.svelte';
 	import { DotsRung } from '$lib/lod/DotsRung.svelte';
 	import { SmoothRung } from '$lib/lod/SmoothRung.svelte';
-	import type { MarkLODParts, MarkLODSurface } from '$lib/lod/rung-types';
-	import type { SmoothMode } from '$lib/sql/rolling-avg';
+	import { lodParamBases } from '$lib/lod/recipe-params';
+	import type { MarkLODDiagnostics, MarkParamSurface, ParamDescriptor } from '$lib/lod/param-types';
+	import { isRollingAvgExpression, type SmoothMode } from '$lib/sql/rolling-avg';
 	import type {
 		ChannelRef,
 		FieldRef,
@@ -53,7 +54,7 @@
 		opacity?: number;
 		fitDomain?: FitDomainProp;
 		lod?: boolean | LODConfig;
-		onMarkLOD?: (surface: MarkLODSurface | null) => void;
+		onMarkLOD?: (surface: MarkParamSurface | null) => void;
 		/** @internal Prevents recursive overlay spawning. */
 		_isOverlay?: boolean;
 		/**
@@ -134,7 +135,8 @@
 		tooltipProximity: () => tooltipProximity,
 		tip: () => tip,
 		fitDomain: () => fitDomain,
-		lod: () => lod
+		lod: () => lod,
+		derived: () => _isOverlay
 	});
 
 	let setup = $state<MarkLifecycleV2 | null>(null);
@@ -285,9 +287,9 @@
 					chartContext,
 					markId,
 					filterGroups.get(entry.selection as string | undefined),
-					// The lifecycle owns the mark's LOD surface: these are the line's own
-					// rungs, read when the palette or the wheel asks.
-					{ onMarkLOD, lod: ownLOD }
+					// The lifecycle owns the mark's param surface: these are the line's own
+					// params, read when the palette or the wheel asks.
+					{ onMarkLOD, params: ownParams, diagnostics: ownDiagnostics }
 				);
 			}
 		});
@@ -297,36 +299,132 @@
 
 	// --- LOD CONFIG RESOLUTION ---
 
-	/**
-	 * The line's own rungs for its lifecycle's LOD surface (MarkLODParts), or null
-	 * with `lod={false}`. Shift+scroll on an unbinned line controls smoothing
-	 * only; auto-dots is strictly zoom/density-driven.
-	 */
-	function ownLOD(): MarkLODParts | null {
-		if (!lodEnabled) return null;
-		const dots = dotsRung;
+	// --- LOD PARAM BASES & OVERRIDES (ChartConfig `params` channel) ---
+
+	const lodBases = $derived(lodParamBases(entry.lod, entry.dotRadius));
+	const baseDotsThreshold = () => lodBases.dotsThreshold;
+	const baseDotsR = () => lodBases.dotsR;
+	const baseSmoothWindow = () => lodBases.smoothWindow;
+	const baseSmoothMode = () => lodBases.smoothMode;
+
+	function getDotsThreshold(): number {
+		return chartContext.config.getParam(markId, 'dots.threshold', baseDotsThreshold());
+	}
+
+	function getDotsR(): number {
+		return chartContext.config.getParam(markId, 'dots.r', baseDotsR());
+	}
+
+	function getSmoothWindow(): number {
+		return chartContext.config.getParam(markId, 'smooth.window', baseSmoothWindow());
+	}
+
+	function getSmoothMode(): SmoothMode {
+		return chartContext.config.getParam(markId, 'smooth.mode', baseSmoothMode());
+	}
+
+	const smoothParams: readonly ParamDescriptor[] = $derived.by(() => {
 		const smooth = smoothRung;
-		return {
-			rungs: [dots, smooth],
-			adjustResolution(wheel: number) {
-				return smooth?.adjustResolution(wheel) ?? false;
+		if (!lodEnabled || !smooth || smooth.destroyed) return [];
+		return [
+			{
+				id: 'smooth.window',
+				label: 'smooth',
+				get: getSmoothWindow,
+				set(value: number | string) {
+					const w = Math.max(0, Math.min(100, Math.round(Number(value))));
+					if (!Number.isFinite(w)) return;
+					chartContext.config.setParam(markId, 'smooth.window', w, baseSmoothWindow());
+				},
+				range: { min: 0, max: 100, step: 1, bigStep: 5 },
+				scrub: {
+					step: (wheel) => smooth.adjustResolution(wheel),
+					readout: () => smooth.readout(),
+					bound: () => smooth.bound()
+				},
+				summary() {
+					const w = getSmoothWindow();
+					if (w <= 0) return null;
+					const m = getSmoothMode();
+					return `${m === 'trailing' ? '←' : m === 'leading' ? '→' : '±'}${w}`;
+				}
 			},
-			readout() {
-				return smooth?.readout() ?? null;
+			{
+				id: 'smooth.mode',
+				label: 'mode',
+				get: getSmoothMode,
+				set(value: number | string) {
+					chartContext.config.setParam(markId, 'smooth.mode', String(value), baseSmoothMode());
+				},
+				options: ['centered', 'trailing', 'leading']
 			}
-		};
+		];
+	});
+
+	const dotsParams: readonly ParamDescriptor[] = $derived.by(() => {
+		const dots = dotsRung;
+		if (!lodEnabled || !dots || dots.destroyed) return [];
+		return [
+			{
+				id: 'dots.threshold',
+				label: 'dots threshold',
+				get: getDotsThreshold,
+				set(value: number | string) {
+					const t = Math.max(10, Math.min(100, Number(value)));
+					if (!Number.isFinite(t)) return;
+					chartContext.config.setParam(markId, 'dots.threshold', t, baseDotsThreshold());
+				},
+				range: { min: 10, max: 100, step: 1, bigStep: 5 }
+			},
+			{
+				id: 'dots.r',
+				label: 'dot radius',
+				get: getDotsR,
+				set(value: number | string) {
+					const r = Math.max(0.5, Math.min(20, Number(value)));
+					if (!Number.isFinite(r)) return;
+					chartContext.config.setParam(markId, 'dots.r', r, baseDotsR());
+				},
+				range: { min: 0.5, max: 20, step: 0.5, bigStep: 2 }
+			}
+		];
+	});
+
+	const lineParams: readonly ParamDescriptor[] = $derived.by(() => {
+		if (smoothParams.length === 0) return dotsParams;
+		if (dotsParams.length === 0) return smoothParams;
+		return [...smoothParams, ...dotsParams];
+	});
+
+	/**
+	 * The line's cached params for its lifecycle's MarkParamSurface. Rebuilt only
+	 * when `lodEnabled`, `smoothRung`, or `dotsRung` changes — zero allocations
+	 * per Shift+scroll wheel event.
+	 */
+	function ownParams(): readonly ParamDescriptor[] {
+		return lineParams;
+	}
+
+	function ownDiagnostics(): Partial<MarkLODDiagnostics> {
+		return dotsRung && !dotsRung.destroyed ? { dotRadius: dotsRung.dotRadius } : {};
 	}
 
 	const gpuCoordinator = getGPUContext();
 	const faceted = !!chartContext.fx;
 	const entryLod = $derived(entry.lod);
 
-	// Structural config — gates rung creation
+	// Structural config — gates fidelity/overlay creation
 	const lodEnabled = $derived(entryLod !== false);
 	const lodDotsEnabled = $derived.by(() => {
 		if (entryLod === false) return false;
 		const cfg = typeof entryLod === 'object' ? entryLod : {};
 		return cfg.dots !== false;
+	});
+	const lodSmoothEnabled = $derived.by(() => {
+		if (entryLod === false) return false;
+		if (isRollingAvgExpression(entry.y)) return false;
+		const cfg = typeof entryLod === 'object' ? entryLod : {};
+		return cfg.smooth !== false;
 	});
 	const lodDecimate = $derived.by(() => {
 		if (entryLod === false) return 'auto' as boolean | 'auto';
@@ -378,18 +476,6 @@
 		}
 	});
 
-	// Write-back: when rung tunables change (shift+scroll), persist to entry.lod
-	function setRungParam(rungName: string, key: string, value: number | string): void {
-		const current = entry.lod;
-		const cfg = typeof current === 'object' && current ? current : {};
-		const rungCfg =
-			typeof (cfg as Record<string, unknown>)[rungName] === 'object'
-				? { ...(cfg as Record<string, Record<string, unknown>>)[rungName] }
-				: {};
-		rungCfg[key] = value;
-		chartContext.config.setMarkProp(markId, 'lod', { ...cfg, [rungName]: rungCfg });
-	}
-
 	// --- DENSITY HOST (lazy on MarkLifecycleV2, only while a consumer needs it) ---
 	const needsDensity = $derived(lodEnabled && (lodDotsEnabled || m4Eligible || !!lodOnChange));
 	const densityHost = $derived(setup?.densityHost ?? null);
@@ -412,19 +498,7 @@
 		const enabled = lodDotsEnabled;
 		const host = densityHost;
 		if (!enabled || !host || !gpuCoordinator) return;
-		const rung = new DotsRung(
-			host,
-			gpuCoordinator,
-			() => {
-				const cfg = typeof entry.lod === 'object' ? entry.lod : {};
-				return typeof cfg.dots === 'object' ? (cfg.dots?.threshold ?? 18) : 18;
-			},
-			() => {
-				const cfg = typeof entry.lod === 'object' ? entry.lod : {};
-				const dr = entry.dotRadius ?? 0;
-				return (typeof cfg.dots === 'object' ? cfg.dots?.r : undefined) ?? (dr > 0 ? dr : 2.5);
-			}
-		);
+		const rung = new DotsRung(host, gpuCoordinator, getDotsThreshold, getDotsR);
 		dotsRung = rung;
 		return () => {
 			rung.destroy();
@@ -436,18 +510,11 @@
 	let smoothRung: SmoothRung | null = $state(null);
 
 	$effect(() => {
-		const enabled = lodEnabled;
+		const enabled = lodSmoothEnabled;
 		if (!enabled) return;
 		const rung = new SmoothRung(
-			() => {
-				const cfg = typeof entry.lod === 'object' ? entry.lod : {};
-				return typeof cfg.smooth === 'object' ? (cfg.smooth?.window ?? 0) : 0;
-			},
-			() => {
-				const cfg = typeof entry.lod === 'object' ? entry.lod : {};
-				return ((typeof cfg.smooth === 'object' ? cfg.smooth?.mode : undefined) ??
-					'centered') as SmoothMode;
-			},
+			getSmoothWindow,
+			getSmoothMode,
 			{
 				y: () => entry.y,
 				x: () => entry.x,
@@ -457,7 +524,13 @@
 				partition: () => markSeries.selectField,
 				partitionChannel: () => seriesChannelKey
 			},
-			(key, val) => setRungParam('smooth', key, val)
+			(key, val) => {
+				if (key === 'window') {
+					chartContext.config.setParam(markId, 'smooth.window', val, baseSmoothWindow());
+				} else if (key === 'mode') {
+					chartContext.config.setParam(markId, 'smooth.mode', val, baseSmoothMode());
+				}
+			}
 		);
 		smoothRung = rung;
 		return () => {
@@ -485,14 +558,12 @@
 			prevDecimating = decimating;
 			prevDotsVisible = dotsVisible;
 			const { visibleCount, density } = densityHost.ctx;
-			const cfg = typeof entry.lod === 'object' ? entry.lod : {};
-			const smoothWindow = typeof cfg.smooth === 'object' ? (cfg.smooth?.window ?? 0) : 0;
 			onChange({
 				decimating,
 				dotRadius: dotsRung?.targetRadius ?? 0,
 				visibleCount,
 				density,
-				smoothingWindow: smoothWindow
+				smoothingWindow: getSmoothWindow()
 			});
 		}
 	});
@@ -703,6 +774,8 @@
 			scheme={entry.scheme}
 			curve={effectiveCurve}
 			strokeWidth={entry.strokeWidth ?? 2}
+			preferredXScaleType={entry.preferredXScaleType as Props['preferredXScaleType']}
+			preferredYScaleType={entry.preferredYScaleType as Props['preferredYScaleType']}
 			tooltip={false}
 			lod={false}
 			_isOverlay={true}

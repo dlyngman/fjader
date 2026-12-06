@@ -6,6 +6,8 @@ export type {
 	PropGetters,
 	ChartProblem,
 	ChartStatus,
-	ProblemSeverity
+	ProblemSeverity,
+	ParamOverride,
+	ParamOverrides
 } from './ChartConfig.svelte';
 export type { Overridable } from './overridable.svelte';

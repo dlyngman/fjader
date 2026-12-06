@@ -28,7 +28,18 @@ import type {
 	NullsResponse,
 	Transform
 } from '$lib/types';
-import type { MarkLODSurface } from '$lib/lod/rung-types';
+import type { MarkParamSurface } from '$lib/lod/param-types';
+
+/** One overridden param value, tagged with the authored base it overrode. */
+export interface ParamOverride {
+	readonly value: number | string;
+	readonly base: number | string;
+}
+
+/** Per-mark map of active param overrides (stored on MarkEntry.params). */
+export type ParamOverrides = Readonly<Record<string, ParamOverride>>;
+
+const EMPTY_PARAMS: ParamOverrides = Object.freeze({});
 
 // ---- MarkEntry ----
 
@@ -75,6 +86,10 @@ export interface MarkEntry {
 	dx?: number;
 	dy?: number;
 	fitDomain?: FitDomainProp;
+	/** Overridden param values (written via ChartConfig.setParam; never exported raw). */
+	params?: ParamOverrides;
+	/** True for internal derived overlay marks (omitted from exportSpec). */
+	derived?: boolean;
 	[key: string]: unknown;
 }
 
@@ -303,8 +318,8 @@ export class ChartConfig {
 	#orders = new Map<string, number>();
 	#nextOrder = 0;
 
-	/** Mark LOD surfaces (rung-based) — per-mark LOD registration for palette + routing. */
-	#markLODSurfaces = new Map<string, MarkLODSurface>();
+	/** Mark param surfaces — per-mark registration for palette + Shift+scroll routing. */
+	#markParams = new Map<string, MarkParamSurface>();
 
 	/** Preview stack — records previous values for cancel. */
 	#previewStack: Array<{ id: string; key: string; prev: unknown }> = [];
@@ -347,7 +362,9 @@ export class ChartConfig {
 		const channels = new Map<string, Overridable<unknown>>();
 		const entry = { id, markType } as MarkEntry;
 
-		for (const [key, getter] of Object.entries(propGetters)) {
+		const allGetters: PropGetters =
+			'params' in propGetters ? propGetters : { ...propGetters, params: () => EMPTY_PARAMS };
+		for (const [key, getter] of Object.entries(allGetters)) {
 			const ch = createOverridable(getter);
 			channels.set(key, ch);
 			Object.defineProperty(entry, key, {
@@ -439,32 +456,99 @@ export class ChartConfig {
 		}
 	}
 
-	// ---- MarkLODSurface registration ----
+	// ---- Param overrides (single source of truth for scrubbable/palette params) ----
 
-	registerMarkLOD(markId: string, surface: MarkLODSurface): void {
-		this.#markLODSurfaces.set(markId, surface);
-	}
-
-	unregisterMarkLOD(markId: string): void {
-		this.#markLODSurfaces.delete(markId);
-	}
-
-	getMarkLOD(markId: string): MarkLODSurface | undefined {
-		return this.#markLODSurfaces.get(markId);
+	/**
+	 * Pure read of the effective value of `paramId` for `markId`: returns the
+	 * active override only while its recorded authored base still matches `base`.
+	 */
+	getParam<T extends number | string>(markId: string, paramId: string, base: T): T {
+		const entry = this.#entries.get(markId);
+		const override = entry?.params?.[paramId];
+		if (override !== undefined && override.base === base) {
+			return override.value as T;
+		}
+		return base;
 	}
 
 	/**
-	 * A mark with bins, for a Shift+scroll over no mark the chart knows: any
-	 * such mark, the step multiplier being the chart's. Through its bin rung
-	 * the gesture keeps the bounds it is held at, and says what it set. A mark
-	 * whose data just changed is out of the tooltip manager until its table is
-	 * rewritten, so this is most of a gesture's second half, after a pause.
+	 * Write a param override on `markId`'s `params` channel. Writing a value
+	 * equal to `base` removes the override entry so `params` holds overrides only.
 	 */
-	binnedMarkLOD(): MarkLODSurface | null {
-		for (const surface of this.#markLODSurfaces.values()) {
-			if (surface.getRungs().some((rung) => rung.name === 'bins')) return surface;
+	setParam(markId: string, paramId: string, value: number | string, base: number | string): void {
+		const entry = this.#entries.get(markId);
+		if (!entry) return;
+		const current = entry.params ?? EMPTY_PARAMS;
+		if (value === base) {
+			if (!(paramId in current)) return;
+			const next: Record<string, ParamOverride> = { ...current };
+			delete next[paramId];
+			entry.params = Object.keys(next).length > 0 ? next : EMPTY_PARAMS;
+			return;
+		}
+		const existing = current[paramId];
+		if (existing !== undefined && existing.value === value && existing.base === base) {
+			return;
+		}
+		entry.params = { ...current, [paramId]: { value, base } };
+	}
+
+	/** Clear a single param override on `markId`. */
+	clearParam(markId: string, paramId: string): void {
+		const entry = this.#entries.get(markId);
+		const current = entry?.params;
+		if (!entry || !current || !(paramId in current)) return;
+		const next: Record<string, ParamOverride> = { ...current };
+		delete next[paramId];
+		entry.params = Object.keys(next).length > 0 ? next : EMPTY_PARAMS;
+	}
+
+	/** Reactive view of `markId`'s active param overrides (for tracking in effects). */
+	paramOverrides(markId: string): ParamOverrides {
+		return this.#entries.get(markId)?.params ?? EMPTY_PARAMS;
+	}
+
+	// ---- MarkParamSurface registration ----
+
+	registerMarkParams(markId: string, surface: MarkParamSurface): void {
+		this.#markParams.set(markId, surface);
+	}
+
+	unregisterMarkParams(markId: string): void {
+		this.#markParams.delete(markId);
+	}
+
+	getMarkParams(markId: string): MarkParamSurface | undefined {
+		return this.#markParams.get(markId);
+	}
+
+	/**
+	 * A mark with bins (`bin.multiplier`), for a Shift+scroll over no mark the
+	 * chart knows: any such mark, the step multiplier being the chart's. Through
+	 * its bin param the gesture keeps the bounds it is held at and says what it
+	 * set. A mark whose data just changed is out of the tooltip manager until its
+	 * table is rewritten, so this covers a gesture's second half after a pause.
+	 */
+	binnedMarkParams(): MarkParamSurface | null {
+		for (const surface of this.#markParams.values()) {
+			if (surface.getParams().some((p) => p.id === 'bin.multiplier')) return surface;
 		}
 		return null;
+	}
+
+	/**
+	 * When the chart has no binned mark and exactly one mark exposing a
+	 * Shift+scroll-scrubbable param, return that mark's surface as fallback.
+	 */
+	singleScrubParams(): MarkParamSurface | null {
+		let found: MarkParamSurface | null = null;
+		for (const surface of this.#markParams.values()) {
+			if (surface.getScrubParam()) {
+				if (found) return null;
+				found = surface;
+			}
+		}
+		return found;
 	}
 
 	// ---- Mutation (palette / programmatic) ----

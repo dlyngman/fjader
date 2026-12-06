@@ -23,7 +23,7 @@
 		NumericGroupDef
 	} from './palette-channels';
 	import { exportSpecJSON } from '$lib/spec/export';
-	import type { MarkLODSurface } from '$lib/lod/rung-types';
+	import type { MarkParamSurface, ParamDescriptor } from '$lib/lod/param-types';
 	import type { DensityContext } from '$lib/lod/DensityHost.svelte';
 
 	interface Props {
@@ -44,6 +44,7 @@
 			if (!hoveredId) return 0;
 			let i = 0;
 			for (const entry of chartContext.config.entries.values()) {
+				if (entry.derived) continue;
 				if (entry.id === hoveredId) return i;
 				i++;
 			}
@@ -94,6 +95,7 @@
 	const tabList: TabItem[] = $derived.by(() => {
 		const tabs: TabItem[] = [];
 		for (const entry of chartContext.config.entries.values()) {
+			if (entry.derived) continue;
 			tabs.push({ kind: 'mark', entry });
 		}
 		tabs.push({ kind: 'chart' });
@@ -111,9 +113,10 @@
 	);
 
 	const firstEntry: MarkEntry | null = $derived.by(() => {
-		const entries = chartContext.config.entries;
-		if (entries.size === 0) return null;
-		return [...entries.values()][0];
+		for (const entry of chartContext.config.entries.values()) {
+			if (!entry.derived) return entry;
+		}
+		return null;
 	});
 
 	// ---- Derived: channels ----
@@ -126,8 +129,8 @@
 			(n) => !cols.includes(n)
 		); // exclude channels already in column list (e.g. 'r')
 		const result = [...cols, ...opts, ...nums];
-		// A mark's surface with no rung (a line with lod={false}) has nothing to show.
-		if (markLOD && markLOD.getRungs().length > 0) result.push('lod');
+		// A mark's surface with no params (e.g. a line with lod={false}) has nothing to show.
+		if (markParams && markParamsList.length > 0) result.push('lod');
 		return result;
 	});
 
@@ -165,127 +168,21 @@
 		return null;
 	});
 
-	// ---- Derived: LOD for active mark tab ----
-	const markLOD: MarkLODSurface | null = $derived.by(() => {
+	// ---- Derived: Params & density for active mark tab ----
+	const markParams: MarkParamSurface | null = $derived.by(() => {
 		if (!targetEntry) return null;
-		return chartContext.config.getMarkLOD(targetEntry.id) ?? null;
+		return chartContext.config.getMarkParams(targetEntry.id) ?? null;
 	});
-	const densityCtx: DensityContext | null = $derived(markLOD?.getDensityCtx() ?? null);
-	// densityHost exposed for diagnostic polling (queryLatencyMs, etc.)
-	// shouldDecimate is on ctx (deep proxy) for reactive template reads
+	const densityCtx: DensityContext | null = $derived(markParams?.getDensityCtx() ?? null);
+	const markParamsList: readonly ParamDescriptor[] = $derived(markParams?.getParams() ?? []);
 
-	/** LOD editable items as a virtual numeric group (reuses group keyboard navigation). */
-	interface LodGroupItem {
-		label: string;
-		key: 'smoothWindow' | 'dotsThreshold' | 'baseRadius' | 'multiplier' | 'smoothMode';
-		min: number;
-		max: number;
-		step: number;
-		bigStep?: number;
-		getValue: () => number | string;
-		/** If set, this item cycles between options instead of numeric stepping. */
-		options?: string[];
-	}
-	const lodGroupItems: LodGroupItem[] = $derived.by(() => {
-		// Rung-based (line mode via new API)
-		if (markLOD) {
-			const rungs = markLOD.getRungs();
-			const items: LodGroupItem[] = [];
-			for (const rung of rungs) {
-				if (rung.destroyed) continue;
-				if (rung.name === 'smooth') {
-					items.push(
-						{
-							label: 'smooth',
-							key: 'smoothWindow',
-							min: 0,
-							max: 100,
-							step: 1,
-							bigStep: 5,
-							getValue: () => (rung.props.window as number) ?? 0
-						},
-						{
-							label: 'mode',
-							key: 'smoothMode',
-							min: 0,
-							max: 1,
-							step: 1,
-							getValue: () => (rung.props.mode as string) ?? 'centered',
-							options: ['centered', 'trailing', 'leading']
-						}
-					);
-				} else if (rung.name === 'dots') {
-					items.push(
-						{
-							label: 'dots threshold',
-							key: 'dotsThreshold',
-							min: 10,
-							max: 100,
-							step: 1,
-							bigStep: 5,
-							getValue: () => (rung.props.threshold as number) ?? 18
-						},
-						{
-							label: 'dot radius',
-							key: 'baseRadius',
-							min: 0.5,
-							max: 20,
-							step: 0.5,
-							bigStep: 2,
-							getValue: () => (rung.props.baseR as number) ?? 2.5
-						}
-					);
-				} else if (rung.name === 'bins') {
-					items.push({
-						label: 'multiplier',
-						key: 'multiplier',
-						min: 0.1,
-						max: 20,
-						step: 0.1,
-						bigStep: 0.5,
-						getValue: () => (rung.props.multiplier as number) ?? 1.0
-					});
-				}
-			}
-			return items;
-		}
-		return [];
-	});
-
-	/** Update an LOD tunable via ChartConfig (persists for undo/redo + spec export). */
-	function setLodTunable(
-		key: 'dotsThreshold' | 'baseRadius' | 'multiplier' | 'smoothWindow' | 'smoothMode',
-		value: number | string
-	): void {
+	/** Update a param through its descriptor (persists via ChartConfig for undo/redo + export). */
+	function setParamValue(param: ParamDescriptor, value: number | string): void {
 		if (!lodCheckpointed) {
-			chartContext.config.checkpoint('palette lod');
+			chartContext.config.checkpoint('palette params');
 			lodCheckpointed = true;
 		}
-		if (key === 'multiplier') {
-			chartContext.setBinStepMultiplier?.(value as number);
-			return;
-		}
-		if (!targetEntry) return;
-		const current = targetEntry.lod;
-		const cfg = typeof current === 'object' && current ? current : {};
-		let updated: Record<string, unknown>;
-
-		if (key === 'dotsThreshold') {
-			const dots = typeof cfg.dots === 'object' && cfg.dots ? { ...cfg.dots } : {};
-			dots.threshold = value as number;
-			updated = { ...cfg, dots };
-		} else if (key === 'baseRadius') {
-			const dots = typeof cfg.dots === 'object' && cfg.dots ? { ...cfg.dots } : {};
-			dots.r = value as number;
-			updated = { ...cfg, dots };
-		} else {
-			const smooth = typeof cfg.smooth === 'object' && cfg.smooth ? { ...cfg.smooth } : {};
-			if (key === 'smoothWindow') smooth.window = value as number;
-			else smooth.mode = value as 'centered' | 'trailing' | 'leading';
-			updated = { ...cfg, smooth };
-		}
-
-		chartContext.config.setMarkProp(targetEntry.id, 'lod', updated);
+		param.set(value);
 	}
 
 	const channelListSize: number = $derived(currentChannels.length + 1);
@@ -364,21 +261,15 @@
 
 	// ---- Current value display for channel rows ----
 	function currentValue(channel: string): string {
-		// LOD summary
-		if (channel === 'lod' && markLOD) {
-			const rungs = markLOD.getRungs();
-			if (densityCtx) {
-				const smooth = rungs.find((r) => r.name === 'smooth' && !r.destroyed);
-				const w = smooth ? ((smooth.props.window as number) ?? 0) : 0;
-				const mode = smooth ? ((smooth.props.mode as string) ?? 'centered') : 'centered';
-				const suffix =
-					w > 0 ? ` ${mode === 'trailing' ? '←' : mode === 'leading' ? '→' : '±'}${w}` : '';
-				return `${densityCtx.density.toFixed(1)} pt/px${suffix}`;
+		// Params / LOD summary
+		if (channel === 'lod' && markParams) {
+			const parts: string[] = [];
+			if (densityCtx) parts.push(`${densityCtx.density.toFixed(1)} pt/px`);
+			for (const param of markParamsList) {
+				const s = param.summary?.();
+				if (s) parts.push(s);
 			}
-			const bins = rungs.find((r) => r.name === 'bins' && !r.destroyed);
-			if (bins) {
-				return `${Math.round((bins.props.numVisibleBins as number) ?? 0)} bins`;
-			}
+			if (parts.length > 0) return parts.join(' ');
 		}
 
 		// Chart-level numeric group (margins)
@@ -492,6 +383,7 @@
 		if (isChartTab) {
 			chartContext.config.checkpoint('palette reset chart');
 			for (const entry of chartContext.config.entries.values()) {
+				if (entry.derived) continue;
 				for (const def of Object.values(CHART_CHANNEL_DEFS)) {
 					chartContext.config.setMarkProp(entry.id, def.prop, null);
 				}
@@ -703,6 +595,7 @@
 
 		if (isChartTab) {
 			for (const entry of chartContext.config.entries.values()) {
+				if (entry.derived) continue;
 				chartContext.config.beginPreview(entry.id, prop, valueName);
 			}
 		} else if (targetEntry) {
@@ -717,6 +610,7 @@
 			chartContext.config.commitPreview();
 		} else if (prop && isChartTab) {
 			for (const entry of chartContext.config.entries.values()) {
+				if (entry.derived) continue;
 				chartContext.config.setMarkProp(entry.id, prop, valueName);
 			}
 		} else if (prop && targetEntry) {
@@ -928,7 +822,7 @@
 			handleGroupKeys(event);
 			return;
 		}
-		if (expandedChannel === 'lod' && lodGroupItems.length > 0) {
+		if (expandedChannel === 'lod' && markParamsList.length > 0) {
 			handleLodGroupKeys(event);
 			return;
 		}
@@ -1016,13 +910,13 @@
 	}
 
 	function handleLodGroupKeys(event: KeyboardEvent) {
-		const items = lodGroupItems;
+		const items = markParamsList;
 		if (!items.length) return;
 		const key = event.key;
 		const count = items.length;
 
 		if (groupEditing) {
-			const item = items[groupFocusIndex];
+			const param = items[groupFocusIndex];
 			if (key === 'Escape' || key === 'ArrowLeft') {
 				event.preventDefault();
 				groupEditing = false;
@@ -1037,22 +931,25 @@
 					? (groupFocusIndex - 1 + count) % count
 					: (groupFocusIndex + 1) % count;
 				updateFocus();
-			} else if ((key === 'ArrowUp' || key === 'ArrowDown' || key === 'j' || key === 'k') && item) {
+			} else if (
+				(key === 'ArrowUp' || key === 'ArrowDown' || key === 'j' || key === 'k') &&
+				param
+			) {
 				event.preventDefault();
-				if (item.options) {
-					// Cycle through options
-					const curIdx = item.options.indexOf(String(item.getValue()));
+				if (param.options) {
+					const curIdx = param.options.indexOf(String(param.get()));
 					const dir = key === 'ArrowUp' || key === 'k' ? -1 : 1;
-					const nextIdx = (curIdx + dir + item.options.length) % item.options.length;
-					setLodTunable(item.key, item.options[nextIdx]);
+					const nextIdx = (curIdx + dir + param.options.length) % param.options.length;
+					setParamValue(param, param.options[nextIdx]);
 					const el = groupInputs[groupFocusIndex];
-					if (el) el.textContent = item.options[nextIdx];
-				} else {
-					const step = event.shiftKey ? (item.bigStep ?? item.step * 10) : item.step;
+					if (el) el.textContent = param.options[nextIdx];
+				} else if (param.range) {
+					const range = param.range;
+					const step = event.shiftKey ? (range.bigStep ?? range.step * 10) : range.step;
 					const delta = key === 'ArrowUp' || key === 'k' ? step : -step;
-					const cur = item.getValue() as number;
-					const clamped = Math.max(item.min, Math.min(item.max, cur + delta));
-					setLodTunable(item.key, clamped);
+					const cur = Number(param.get());
+					const clamped = Math.max(range.min, Math.min(range.max, cur + delta));
+					setParamValue(param, clamped);
 					const el = groupInputs[groupFocusIndex] as HTMLInputElement;
 					if (el) el.value = String(clamped);
 				}
@@ -1290,11 +1187,9 @@
 								</div>
 							{/each}
 						</div>
-					{:else if expandedChannel === 'lod' && markLOD}
-						{@const lodRungs = markLOD.getRungs()}
-						{@const binsRung = lodRungs.find((r) => r.name === 'bins' && !r.destroyed)}
+					{:else if expandedChannel === 'lod' && markParams}
 						<div class="group-panel">
-							<!-- Diagnostic readouts -->
+							<!-- Density diagnostics -->
 							{#if densityCtx}
 								<div class="group-row">
 									<span class="group-label">visible</span>
@@ -1311,43 +1206,20 @@
 									>
 								</div>
 							{/if}
-							<!-- Beside the density readouts on a binned line, which has both. -->
-							{#if binsRung}
-								<div class="group-row">
-									<span class="group-label">bins</span>
-									<span class="lod-readout"
-										>{Math.round((binsRung.props.numVisibleBins as number) ?? 0)}</span
-									>
-								</div>
-								<div class="group-row">
-									<span class="group-label">bin width</span>
-									<span class="lod-readout"
-										>{((binsRung.props.binWidthPx as number) ?? 0).toFixed(1)} px</span
-									>
-								</div>
-								<div class="group-row">
-									<span class="group-label">step</span>
-									<span class="lod-readout"
-										>{((binsRung.props.binStep as number) ?? 0).toPrecision(3)}</span
-									>
-								</div>
-								{#if binsRung.props.held}
-									<!-- Zoom and shift+scroll stop here, and say nothing. -->
+							<!-- Param diagnostic readouts (e.g. bin metrics, bounds) -->
+							{#each markParamsList as param (param.id)}
+								{#each param.readouts?.() ?? [] as r (r.label)}
 									<div class="group-row">
-										<span class="group-label">{binsRung.props.held}</span>
-										<span class="lod-readout lod-active"
-											>{binsRung.props.held === 'finest'
-												? 'at the padding limit'
-												: 'the fewest a path draws'}</span
-										>
+										<span class="group-label">{r.label}</span>
+										<span class="lod-readout {r.active ? 'lod-active' : ''}">{r.value}</span>
 									</div>
-								{/if}
-							{/if}
-							<!-- Editable tunables (group navigation) -->
-							{#each lodGroupItems as item, gi (item.key)}
+								{/each}
+							{/each}
+							<!-- Editable params (generic group navigation) -->
+							{#each markParamsList as param, gi (param.id)}
 								<div class="group-row" class:highlighted={gi === groupFocusIndex}>
-									<span class="group-label">{item.label}</span>
-									{#if item.options}
+									<span class="group-label">{param.label}</span>
+									{#if param.options}
 										<span
 											bind:this={groupInputs[gi]}
 											class="lod-readout lod-option"
@@ -1358,20 +1230,21 @@
 												groupEditing = true;
 											}}
 											onclick={() => {
-												const curIdx = item.options!.indexOf(String(item.getValue()));
-												const next = item.options![(curIdx + 1) % item.options!.length];
-												setLodTunable(item.key, next);
-											}}>{item.getValue()}</span
+												const curIdx = param.options!.indexOf(String(param.get()));
+												const next = param.options![(curIdx + 1) % param.options!.length];
+												setParamValue(param, next);
+											}}>{param.get()}</span
 										>
-									{:else}
+									{:else if param.range}
+										{@const range = param.range}
 										<input
 											bind:this={groupInputs[gi]}
 											type="number"
 											class="scrubber-input"
-											value={item.getValue()}
-											min={item.min}
-											max={item.max}
-											step={item.step}
+											value={param.get()}
+											min={range.min}
+											max={range.max}
+											step={range.step}
 											onfocus={() => {
 												groupFocusIndex = gi;
 												groupEditing = true;
@@ -1379,17 +1252,17 @@
 											oninput={(e) => {
 												const v = parseFloat((e.target as HTMLInputElement).value);
 												if (!isNaN(v)) {
-													const clamped = Math.max(item.min, Math.min(item.max, v));
-													setLodTunable(item.key, clamped);
+													const clamped = Math.max(range.min, Math.min(range.max, v));
+													setParamValue(param, clamped);
 												}
 											}}
 											onwheel={(e) => {
 												e.preventDefault();
-												const step = e.shiftKey ? (item.bigStep ?? item.step * 10) : item.step;
+												const step = e.shiftKey ? (range.bigStep ?? range.step * 10) : range.step;
 												const delta = e.deltaY < 0 ? step : -step;
-												const cur = item.getValue() as number;
-												const clamped = Math.max(item.min, Math.min(item.max, cur + delta));
-												setLodTunable(item.key, clamped);
+												const cur = Number(param.get());
+												const clamped = Math.max(range.min, Math.min(range.max, cur + delta));
+												setParamValue(param, clamped);
 												(e.target as HTMLInputElement).value = String(clamped);
 											}}
 										/>

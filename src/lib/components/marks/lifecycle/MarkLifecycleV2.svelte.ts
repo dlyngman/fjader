@@ -73,7 +73,7 @@ import type { FilterGroup } from '$lib/query-engine/FilterGroup.svelte';
 import { isContinuousScale, isTemporalScale } from '$lib/scales/scale-categories';
 import { buildSchemaMap, type ColumnSchema } from '$lib/query-engine/QueryEngine';
 import { isBinExpression } from '$lib/sql/bin';
-import { isRollingAvgExpression } from '$lib/sql/rolling-avg';
+import { isRollingAvgExpression, type RollingAvgNode, type SmoothMode } from '$lib/sql/rolling-avg';
 import { isComputedChannel } from '$lib/sql/expression-utils';
 import { identityKeyFor } from '$lib/query-engine/identity-key';
 import type { TableColumnSpec, TableRows } from '$lib/query-engine/table-columns';
@@ -115,7 +115,8 @@ import {
 
 import { AdaptiveBinRung } from '$lib/lod/AdaptiveBinRung.svelte';
 import { DensityHost, countRowsInView, type HeldCount } from '$lib/lod/DensityHost.svelte';
-import type { LODRung, MarkLODParts, MarkLODSurface } from '$lib/lod/rung-types';
+import { createRollingAvgParams, createTopNParam } from '$lib/lod/recipe-params';
+import type { MarkLODDiagnostics, MarkParamSurface, ParamDescriptor } from '$lib/lod/param-types';
 import { binIntervalText } from '$lib/components/charts/readout-format';
 import { generateMarkId, buildChannelFieldMap, resolveSortChannel } from '../utils';
 import { buildExpressionLabel, isLabeledTipEntry } from '../utils/channel-field-map';
@@ -339,12 +340,16 @@ export class MarkLifecycleV2 {
 	#fieldStats = $state<Record<string, { column: string; min: number; max: number }> | null>(null);
 	#schema = $state<Map<string, ColumnSchema> | null>(null);
 	#adaptiveBinRung: AdaptiveBinRung | null = null;
+	/** Scrubbable topN param when this mark carries a topN transform (tracked for SQL re-query). */
+	#topNParam: ParamDescriptor | null = null;
+	/** Memoized topN.n value so edits to unrelated params on the same mark never re-query SQL. */
+	#topNN = $derived.by(() => (this.#topNParam ? this.#topNParam.get() : undefined));
 	/** Lazy viewport density signal, allocated only while a consumer asks (ensureDensity). */
 	#densityHost = $state.raw<DensityHost | null>(null);
-	/** Whether this lifecycle registered the mark's MarkLODSurface, to undo it on destroy. */
+	/** Whether this lifecycle registered the mark's MarkParamSurface, to undo it on destroy. */
 	#lodRegistered = false;
 	/** The mark's `onMarkLOD`, told of the surface and of its going. */
-	#onMarkLOD: ((surface: MarkLODSurface | null) => void) | null = null;
+	#onMarkLOD: ((surface: MarkParamSurface | null) => void) | null = null;
 
 	// --- Engine Registration ---
 	#handle = $state<MarkHandle | null>(null);
@@ -600,7 +605,22 @@ export class MarkLifecycleV2 {
 		void this.#identity;
 		for (const [ch, value] of Object.entries(resolvedSelect)) {
 			if (isRollingAvgExpression(value)) {
-				resolvedSelect[ch] = value.resolve();
+				if (this.#config.passiveScales) {
+					resolvedSelect[ch] = value.resolve();
+				} else {
+					const w =
+						this.#chartContext.config?.getParam?.(
+							this.#markId,
+							'rollingAvg.window',
+							value.windowSize
+						) ?? value.windowSize;
+					const m = (this.#chartContext.config?.getParam?.(
+						this.#markId,
+						'rollingAvg.mode',
+						value.mode
+					) ?? value.mode) as SmoothMode;
+					resolvedSelect[ch] = value.resolve(w, m);
+				}
 			}
 		}
 
@@ -823,9 +843,11 @@ export class MarkLifecycleV2 {
 		markId: string,
 		filterGroup: FilterGroup,
 		options?: {
-			onMarkLOD?: ((surface: MarkLODSurface | null) => void) | null;
-			/** The mark's own rungs, beside its bins' (MarkLODParts). */
-			lod?: (() => MarkLODParts | null) | null;
+			onMarkLOD?: ((surface: MarkParamSurface | null) => void) | null;
+			/** The mark's own params, beside its recipes' (cached array reference). */
+			params?: (() => readonly ParamDescriptor[]) | null;
+			/** Optional non-reactive diagnostics contributed by the mark (e.g. dotRadius). */
+			diagnostics?: (() => Partial<MarkLODDiagnostics>) | null;
 			/**
 			 * Whether the mark can draw its table's rows from resident columns
 			 * (`resident`), as far as the mark itself knows: its renderer binds
@@ -912,7 +934,9 @@ export class MarkLifecycleV2 {
 			fill: this.#getFieldName('fill'),
 			...this.#pathPadding(config),
 			rankedSeries: this.#rankedSeries(config),
-			path: !!config._rowLayouts
+			path: !!config._rowLayouts,
+			getParam: <T extends number | string>(paramId: string, base: T): T =>
+				chartContext.config?.getParam?.(markId, paramId, base) ?? base
 		};
 		// A getter: transforms read it when they build their SQL, by when the
 		// chart has resolved its scales.
@@ -1081,39 +1105,95 @@ export class MarkLifecycleV2 {
 			});
 		}
 
-		// The mark's ONE LOD surface: what the palette, the tooltips and
-		// shift+scroll reach its rungs through. Built here for any mark with a
-		// rung, its bins' or its own (`options.lod`), and registered once: two
-		// registrations under one mark id would replace each other.
-		const ownLOD = options?.lod ?? null;
-		if (this.#adaptiveBinRung || ownLOD) {
+		// The mark's ONE param surface: what the palette, tooltips, and
+		// Shift+scroll reach its params through. Recipe params (bins, topN,
+		// standalone RollingAvgNode) are discovered automatically; passive
+		// overlay marks register no surface so hovering/scrolling routes to
+		// the base mark.
+		const ownParams = options?.params ?? null;
+		const ownDiagnostics = options?.diagnostics ?? null;
+		const binParam = this.#adaptiveBinRung ? this.#adaptiveBinRung.param() : null;
+		const topNTransform = !config.passiveScales
+			? (this.#transformCompiler.sqlTransforms.find((t) => t.type === 'topN') ?? null)
+			: null;
+		const topNParam = topNTransform
+			? createTopNParam({
+					getBase: () => topNTransform.baseN?.() ?? (topNTransform.spec?.n as number) ?? 10,
+					getMax: () => {
+						const ch = this.#transformConfig.rankedSeries ?? (this.#valueAxis === 'x' ? 'y' : 'x');
+						return this.#identity?.[ch]?.size ?? null;
+					},
+					includeOthers: Boolean(topNTransform.spec?.includeOthers),
+					getParam: (id, base) => chartContext.config?.getParam?.(markId, id, base) ?? base,
+					setParam: (id, value, base) => chartContext.config?.setParam?.(markId, id, value, base)
+				})
+			: null;
+		this.#topNParam = topNParam;
+		const rollingNode = !config.passiveScales
+			? ((Object.values(config.select).find((v) => isRollingAvgExpression(v)) as
+					| RollingAvgNode
+					| undefined) ?? null)
+			: null;
+		const rollingParams = rollingNode
+			? createRollingAvgParams({
+					node: rollingNode,
+					getParam: (id, base) => chartContext.config?.getParam?.(markId, id, base) ?? base,
+					setParam: (id, value, base) => chartContext.config?.setParam?.(markId, id, value, base)
+				})
+			: [];
+
+		if (
+			!config.passiveScales &&
+			(binParam || topNParam || rollingParams.length > 0 || ownParams || options?.onMarkLOD)
+		) {
 			const binRung = this.#adaptiveBinRung;
-			const surface: MarkLODSurface = {
-				// A binned axis takes the gesture, whichever mark draws it; then the
-				// mark's own rungs; then the chart's bins, as with no mark under it.
-				adjustResolution: (wheel) => {
-					if (binRung && !binRung.destroyed) return binRung.adjustResolution(wheel);
-					const own = ownLOD?.();
-					if (own?.adjustResolution) return own.adjustResolution(wheel);
-					return chartContext.adjustBinMultiplier?.(wheel < 0 ? 0.035 : -0.035) ?? false;
-				},
-				// What the gesture changed, routed as it was.
-				readout: () => {
-					if (binRung && !binRung.destroyed) return binRung.readout();
-					return ownLOD?.()?.readout?.() ?? null;
-				},
-				getRungs: () => {
-					const rungs: LODRung[] = [];
-					if (binRung && !binRung.destroyed) rungs.push(binRung);
-					for (const rung of ownLOD?.()?.rungs ?? []) {
-						if (rung && !rung.destroyed) rungs.push(rung);
-					}
-					return rungs;
-				},
-				getDensityCtx: () => this.#densityHost?.ctx ?? null,
-				getDensityHost: () => this.#densityHost
+			const recipeParams: ParamDescriptor[] = [];
+			if (binParam) recipeParams.push(binParam);
+			if (topNParam) recipeParams.push(topNParam);
+			if (rollingParams.length > 0) recipeParams.push(...rollingParams);
+
+			// Cache the merged descriptor list and first scrubbable param keyed on
+			// `ownParams()` reference identity so wheel events allocate nothing.
+			let lastOwn: readonly ParamDescriptor[] | null = null;
+			let lastBinDestroyed = false;
+			let cachedParams: readonly ParamDescriptor[] = recipeParams;
+			let cachedScrub: ParamDescriptor | null = recipeParams.find((p) => p.scrub != null) ?? null;
+
+			const getParams = (): readonly ParamDescriptor[] => {
+				const own = ownParams ? ownParams() : null;
+				const binDestroyed = Boolean(binRung?.destroyed);
+				if (own === lastOwn && binDestroyed === lastBinDestroyed) return cachedParams;
+				lastOwn = own;
+				lastBinDestroyed = binDestroyed;
+				const activeRecipes =
+					binDestroyed && binParam ? recipeParams.filter((p) => p !== binParam) : recipeParams;
+				cachedParams =
+					own && own.length > 0
+						? activeRecipes.length > 0
+							? [...activeRecipes, ...own]
+							: own
+						: activeRecipes;
+				cachedScrub = cachedParams.find((p) => p.scrub != null) ?? null;
+				return cachedParams;
 			};
-			chartContext.config.registerMarkLOD(markId, surface);
+			const getScrubParam = (): ParamDescriptor | null => {
+				getParams();
+				return cachedScrub;
+			};
+			const surface: MarkParamSurface = {
+				getParams,
+				getScrubParam,
+				scrub: (wheel) => getScrubParam()?.scrub?.step(wheel) ?? false,
+				readout: () => getScrubParam()?.scrub?.readout() ?? null,
+				bound: () => getScrubParam()?.scrub?.bound() ?? null,
+				getDensityCtx: () => this.#densityHost?.ctx ?? null,
+				getDensityHost: () => this.#densityHost,
+				getDiagnostics: () => ({
+					...(binRung && !binRung.destroyed ? { bins: binRung.diagnostics() } : {}),
+					...(ownDiagnostics?.() ?? {})
+				})
+			};
+			chartContext.config.registerMarkParams(markId, surface);
 			options?.onMarkLOD?.(surface);
 			this.#lodRegistered = true;
 			this.#onMarkLOD = options?.onMarkLOD ?? null;
@@ -1458,6 +1538,10 @@ export class MarkLifecycleV2 {
 			// Read for tracking only: transforms read their parameters when the query
 			// is assembled, so a changed count needs a re-query and not a rebuild.
 			void this.#transformCompiler.specs;
+			// Track memoized topN.n only when this mark has a topN transform:
+			// unrelated param edits (smooth.*, dots.*) keep #topNN unchanged so
+			// this effect does not fire, and rollingAvg.* flows through #resolvedSelect.
+			void this.#topNN;
 			// So is the fill's pinned order, which a stack reads (seriesOrder).
 			void this.#pinnedFillKey;
 			untrack(() => {
@@ -3245,7 +3329,7 @@ export class MarkLifecycleV2 {
 		this.#handle?.destroy();
 
 		if (this.#lodRegistered) {
-			this.#chartContext.config.unregisterMarkLOD(this.#markId);
+			this.#chartContext.config.unregisterMarkParams(this.#markId);
 			this.#onMarkLOD?.(null);
 			this.#onMarkLOD = null;
 			this.#lodRegistered = false;

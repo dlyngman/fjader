@@ -35,9 +35,8 @@
 					pollInterval = null;
 					if (surface) {
 						pollInterval = setInterval(() => {
-							const rungs = surface.getRungs();
-							const smooth = rungs.find((r) => r.name === 'smooth');
-							smoothWindow = smooth ? (smooth.props.window ?? 0) : 0;
+							const smooth = surface.getParams().find((p) => p.id === 'smooth.window');
+							smoothWindow = smooth ? Number(smooth.get()) : 0;
 						}, 100);
 					}
 				}}

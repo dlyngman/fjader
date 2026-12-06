@@ -104,6 +104,8 @@ export interface SqlTransform {
 	type: string;
 	/** Spec-format representation for export. Set by factory functions. */
 	spec?: Record<string, unknown>;
+	/** Zero-alloc getter for topN's authored count (avoids allocating `spec` per read). */
+	baseN?: () => number;
 	apply(query: SelectQuery, config?: MarkConfig): SelectQuery;
 	/** Channel aliases this transform adds to the result beyond the base select (e.g. stack's y0/y1). */
 	channels?: string[];
@@ -283,6 +285,11 @@ export interface MarkConfig {
 	 * that moves it re-queries without counting as a rebin. Per query.
 	 */
 	binWindow?: BinWindow | null;
+	/**
+	 * Read an active param override for this mark (from ChartConfig.getParam),
+	 * falling back to `base` when no override applies or when `base` changed.
+	 */
+	getParam?: <T extends number | string>(paramId: string, base: T) => T;
 	/**
 	 * For the padding rows of a table keyed by its bin (`padRows`): the alias to
 	 * write the binned axis's key under, beside the channels, and the key's SQL,

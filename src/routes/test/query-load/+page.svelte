@@ -253,8 +253,8 @@
 	function rebinHistory() {
 		const out = {};
 		for (const [name, surface] of surfaces) {
-			const rung = surface.getRungs().find((r) => r.name === 'bins');
-			if (rung) out[name] = rung.history.map((entry) => ({ ...entry }));
+			const bins = surface.getDiagnostics?.().bins;
+			if (bins) out[name] = bins.history.map((entry) => ({ ...entry }));
 		}
 		return out;
 	}

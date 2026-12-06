@@ -4,7 +4,9 @@ import { ChartScales } from '$lib/scales/ChartScales.svelte';
 import { ScaleRegistry } from '$lib/scales/ScaleRegistry.svelte';
 import { clampBinMultiplier } from '$lib/lod/bin-multiplier';
 import { exportSpec } from '$lib/spec/export';
-import type { MarkLODSurface } from '$lib/lod/rung-types';
+import { topN } from '$lib/transforms';
+import { RollingAvgNode } from '$lib/sql/rolling-avg';
+import type { MarkParamSurface } from '$lib/lod/param-types';
 
 function createTestConfig() {
 	const config = new ChartConfig();
@@ -211,37 +213,37 @@ describe('ChartConfig', () => {
 		});
 	});
 
-	describe('MarkLODSurface registration', () => {
-		it('registers and retrieves a MarkLODSurface', () => {
+	describe('MarkParamSurface registration', () => {
+		it('registers and retrieves a MarkParamSurface', () => {
 			const { config } = createTestConfig();
-			const mockSurface = { adjustResolution: () => {} } as unknown as MarkLODSurface;
+			const mockSurface = { scrub: () => false } as unknown as MarkParamSurface;
 
-			config.registerMarkLOD('dot-test', mockSurface);
-			expect(config.getMarkLOD('dot-test')).toBe(mockSurface);
+			config.registerMarkParams('dot-test', mockSurface);
+			expect(config.getMarkParams('dot-test')).toBe(mockSurface);
 		});
 
 		it('returns undefined for unregistered mark', () => {
 			const { config } = createTestConfig();
-			expect(config.getMarkLOD('nonexistent')).toBeUndefined();
+			expect(config.getMarkParams('nonexistent')).toBeUndefined();
 		});
 
-		it('unregisters a MarkLODSurface', () => {
+		it('unregisters a MarkParamSurface', () => {
 			const { config } = createTestConfig();
-			const mockSurface = { adjustResolution: () => {} } as unknown as MarkLODSurface;
+			const mockSurface = { scrub: () => false } as unknown as MarkParamSurface;
 
-			config.registerMarkLOD('dot-test', mockSurface);
-			config.unregisterMarkLOD('dot-test');
-			expect(config.getMarkLOD('dot-test')).toBeUndefined();
+			config.registerMarkParams('dot-test', mockSurface);
+			config.unregisterMarkParams('dot-test');
+			expect(config.getMarkParams('dot-test')).toBeUndefined();
 		});
 
 		it('replaces existing surface on re-register', () => {
 			const { config } = createTestConfig();
-			const surface1 = { adjustResolution: () => {}, id: 1 } as unknown as MarkLODSurface;
-			const surface2 = { adjustResolution: () => {}, id: 2 } as unknown as MarkLODSurface;
+			const surface1 = { scrub: () => false, id: 1 } as unknown as MarkParamSurface;
+			const surface2 = { scrub: () => false, id: 2 } as unknown as MarkParamSurface;
 
-			config.registerMarkLOD('dot-test', surface1);
-			config.registerMarkLOD('dot-test', surface2);
-			expect(config.getMarkLOD('dot-test')).toBe(surface2);
+			config.registerMarkParams('dot-test', surface1);
+			config.registerMarkParams('dot-test', surface2);
+			expect(config.getMarkParams('dot-test')).toBe(surface2);
 		});
 	});
 
@@ -282,28 +284,182 @@ describe('ChartConfig', () => {
 	});
 });
 
-describe('binnedMarkLOD', () => {
-	const surface = (...names: string[]) =>
+describe('binnedMarkParams and singleScrubParams', () => {
+	const surface = (ids: string[], scrubbable = true) =>
 		({
-			adjustResolution: () => false,
-			getRungs: () => names.map((name) => ({ name, destroyed: false })),
+			getParams: () =>
+				ids.map((id) => ({
+					id,
+					label: id,
+					get: () => 0,
+					set: () => {},
+					...(scrubbable
+						? { scrub: { step: () => false, readout: () => null, bound: () => null } }
+						: {})
+				})),
+			getScrubParam: () =>
+				scrubbable && ids.length > 0
+					? {
+							id: ids[0],
+							label: ids[0],
+							get: () => 0,
+							set: () => {},
+							scrub: { step: () => false, readout: () => null, bound: () => null }
+						}
+					: null,
+			scrub: () => false,
+			readout: () => null,
+			bound: () => null,
 			getDensityCtx: () => null,
 			getDensityHost: () => null
-		}) as never as MarkLODSurface;
+		}) as never as MarkParamSurface;
 
-	it('a mark with bins, for a Shift+scroll over no mark the chart knows', () => {
+	it('finds a mark exposing bin.multiplier for chart-level fallback', () => {
 		const config = new ChartConfig();
-		const line = surface('dots', 'smooth');
-		const bars = surface('bins');
-		config.registerMarkLOD('line', line);
-		config.registerMarkLOD('bars', bars);
-		expect(config.binnedMarkLOD()).toBe(bars);
+		const line = surface(['smooth.window']);
+		const bars = surface(['bin.multiplier']);
+		config.registerMarkParams('line', line);
+		config.registerMarkParams('bars', bars);
+		expect(config.binnedMarkParams()).toBe(bars);
 	});
 
-	it('none without bins', () => {
+	it('returns null without bins', () => {
 		const config = new ChartConfig();
-		config.registerMarkLOD('line', surface('dots'));
-		expect(config.binnedMarkLOD()).toBeNull();
+		config.registerMarkParams('line', surface(['dots.threshold'], false));
+		expect(config.binnedMarkParams()).toBeNull();
+	});
+
+	it('singleScrubParams returns the sole scrubbable mark, or null if zero or ambiguous', () => {
+		const config = new ChartConfig();
+		const dots = surface(['dots.threshold'], false);
+		const bars = surface(['topN.n'], true);
+		config.registerMarkParams('dots', dots);
+		expect(config.singleScrubParams()).toBeNull();
+
+		config.registerMarkParams('bars', bars);
+		expect(config.singleScrubParams()).toBe(bars);
+
+		config.registerMarkParams('line', surface(['smooth.window'], true));
+		expect(config.singleScrubParams()).toBeNull();
+	});
+});
+
+describe('params override channel', () => {
+	it('is a pure read: applies while base matches, ignores when base differs, and supports undo/redo', () => {
+		const { config } = createTestConfig();
+
+		expect(config.getParam('dot-test', 'smooth.window', 0)).toBe(0);
+
+		config.checkpoint('scrub smooth');
+		config.setParam('dot-test', 'smooth.window', 12, 0);
+		expect(config.getParam('dot-test', 'smooth.window', 0)).toBe(12);
+
+		// Reading with a different authored base returns the new base without
+		// mutating or corrupting the stored override (pure read).
+		expect(config.getParam('dot-test', 'smooth.window', 3)).toBe(3);
+		expect(config.getParam('dot-test', 'smooth.window', 0)).toBe(12);
+
+		// Explicit undo / redo restores snapshots cleanly.
+		config.setParam('dot-test', 'smooth.window', 7, 0);
+		expect(config.getParam('dot-test', 'smooth.window', 0)).toBe(7);
+		expect(config.undo()).toBe(true);
+		expect(config.getParam('dot-test', 'smooth.window', 0)).toBe(0);
+		expect(config.redo()).toBe(true);
+		expect(config.getParam('dot-test', 'smooth.window', 0)).toBe(7);
+
+		// revertMark clears param overrides too.
+		config.revertMark('dot-test');
+		expect(config.getParam('dot-test', 'smooth.window', 0)).toBe(0);
+	});
+
+	it('registerChart does not add a params channel to chartProps', () => {
+		const config = new ChartConfig();
+		const props = config.registerChart({
+			marginTop: () => 30,
+			binStepMultiplier: () => 1.0
+		});
+		expect('params' in props).toBe(false);
+	});
+
+	it('exportSpec folds topN, lod, and RollingAvgNode overrides, skips derived overlays, and never exports raw params', () => {
+		const config = new ChartConfig();
+		const topNTransform = topN(5, { includeOthers: true });
+		config.registerMark('bar-1', 'bary', {
+			table: () => 'sales',
+			x: () => 'category',
+			y: () => 'revenue',
+			transforms: () => [topNTransform]
+		});
+		config.registerMark('line-1', 'line', {
+			table: () => 'ts',
+			x: () => 'day',
+			y: () => 'value',
+			lod: () => true
+		});
+		// Internal smoothing overlay registered beside line-1 must be omitted from export.
+		config.registerMark('line-overlay', 'line', {
+			table: () => 'ts',
+			x: () => 'day',
+			y: () => new RollingAvgNode('value', 'day', null, 9, 'trailing'),
+			derived: () => true
+		});
+		const rolling = new RollingAvgNode('value', 'day', 'series', 3, 'centered');
+		config.registerMark('line-2', 'line', {
+			table: () => 'ts',
+			x: () => 'day',
+			y: () => rolling
+		});
+
+		config.checkpoint('scrub all');
+		config.setParam('bar-1', 'topN.n', 8, 5);
+		config.setParam('line-1', 'smooth.window', 9, 0);
+		config.setParam('line-1', 'smooth.mode', 'trailing', 'centered');
+		config.setParam('line-1', 'dots.threshold', 24, 18);
+		config.setParam('line-2', 'rollingAvg.window', 6, 3);
+		config.setParam('line-2', 'rollingAvg.mode', 'leading', 'centered');
+
+		const spec = exportSpec(config);
+		expect(spec.marks).toHaveLength(3);
+		const [barSpec, lineSpec, rollingSpec] = spec.marks as unknown as Record<string, unknown>[];
+
+		// Raw `params` and `derived` must never leak into exported mark specs.
+		expect(barSpec.params).toBeUndefined();
+		expect(lineSpec.params).toBeUndefined();
+		expect(lineSpec.derived).toBeUndefined();
+		expect(rollingSpec.params).toBeUndefined();
+
+		// topN folded into transform spec without mutating shared transform.
+		expect(barSpec.transforms).toEqual([{ transform: 'topN', n: 8, includeOthers: true }]);
+		expect(topNTransform.spec?.n).toBe(5);
+
+		// lod.smooth & lod.dots folded into lineSpec.lod.
+		expect(lineSpec.lod).toEqual({
+			smooth: { window: 9, mode: 'trailing' },
+			dots: { threshold: 24 }
+		});
+
+		// RollingAvgNode folded into WindowFieldSpec with overridden frame.
+		expect(rollingSpec.y).toEqual({
+			window: 'avg',
+			field: 'value',
+			orderBy: 'day',
+			partitionBy: 'series',
+			frame: [0, 6]
+		});
+
+		// Undo reverts all exported specs back to authored defaults.
+		expect(config.undo()).toBe(true);
+		const reverted = exportSpec(config).marks as unknown as Record<string, unknown>[];
+		expect(reverted).toHaveLength(3);
+		expect(reverted[0].transforms).toEqual([{ transform: 'topN', n: 5, includeOthers: true }]);
+		expect(reverted[1].lod).toBe(true);
+		expect(reverted[2].y).toEqual({
+			window: 'avg',
+			field: 'value',
+			orderBy: 'day',
+			partitionBy: 'series',
+			frame: [-3, 3]
+		});
 	});
 });
 

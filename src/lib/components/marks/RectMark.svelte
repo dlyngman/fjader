@@ -4,7 +4,7 @@
 	import type { FitDomainProp } from './utils/fit-domain';
 	import { getContext, onDestroy, untrack } from 'svelte';
 	import { MarkLifecycleV2 } from './lifecycle/MarkLifecycleV2.svelte';
-	import type { MarkLODSurface } from '$lib/lod/rung-types';
+	import type { MarkParamSurface } from '$lib/lod/param-types';
 	import { rectsDriver, type RectsDriver, type RectsInputs } from '../rendering/RectsDriver.svelte';
 	import { getGPUContext } from '$lib/gpu';
 	import { SCALE_PRIORITIES } from '$lib/scales/ScalePriorities';
@@ -45,7 +45,7 @@
 		fill?: FieldRef | null;
 		opacity?: number;
 		fitDomain?: FitDomainProp;
-		onMarkLOD?: (surface: MarkLODSurface | null) => void;
+		onMarkLOD?: (surface: MarkParamSurface | null) => void;
 	}
 
 	let {
