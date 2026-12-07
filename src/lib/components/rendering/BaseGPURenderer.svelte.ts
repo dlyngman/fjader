@@ -38,11 +38,11 @@ export interface RendererOptions {
 	/** Where this renderer's `layerAlpha` uniform lives, for presence/handoff fades. */
 	layerAlpha?: { binding: number; offset: number } | null;
 	/**
-	 * Invoked once a commit's data is on the GPU and at rest (no rebin hold or
-	 * morphed channel still travelling), so handoffs know when an incoming mark
-	 * is ready to fade in.
+	 * Optional rest-callback lookup, consulted when a commit has landed on the
+	 * GPU. Returning null/undefined when nobody is listening lets morphed commits
+	 * bail out without allocating closures or registering a landing callback.
 	 */
-	onCommitRest?: () => void;
+	getCommitRest?: () => (() => void) | null | undefined;
 }
 
 export interface InitConfig {
@@ -528,11 +528,11 @@ export class BaseGPURenderer {
 		this.#yScaleType = options.yScaleType || 'linear';
 		this.#onError = options.onError ?? null;
 		this.#layerAlphaSlot = options.layerAlpha ?? null;
-		this.#onCommitRest = options.onCommitRest ?? null;
+		this.#getCommitRest = options.getCommitRest ?? null;
 	}
 
 	#onError: ((error: unknown) => void) | null;
-	#onCommitRest: (() => void) | null;
+	#getCommitRest: (() => (() => void) | null | undefined) | null;
 
 	// ... Getters (resourcesCreated, etc.) ...
 	get resourcesCreated(): boolean {
@@ -1067,17 +1067,21 @@ export class BaseGPURenderer {
 	 * `whenLanding`), defer until the morphed channels land.
 	 */
 	#notifyCommitRest(hasMorphed: boolean): void {
-		if (!this.#onCommitRest || this.#isDestroyed || this.#hold) return;
+		if (!this.#getCommitRest || this.#isDestroyed || this.#hold) return;
+		const callback = untrack(this.#getCommitRest);
+		if (!callback) return;
 		if (hasMorphed && this.#morphed) {
 			this.#morphed.whenLanding(() => {
 				if (this.#isDestroyed || this.#hold) return;
 				queueMicrotask(() => {
-					if (!this.#isDestroyed) this.#onCommitRest?.();
+					if (!this.#isDestroyed && this.#getCommitRest) {
+						untrack(this.#getCommitRest)?.();
+					}
 				});
 			});
 			return;
 		}
-		this.#onCommitRest();
+		callback();
 	}
 
 	/**
@@ -2391,7 +2395,7 @@ export class BaseGPURenderer {
 		this.#fadeClock?.stop();
 		this.#fadeClock = null;
 		this.#layerAlphaOnRest = null;
-		this.#onCommitRest = null;
+		this.#getCommitRest = null;
 		this.#layerAlphaClock?.stop();
 		this.#layerAlphaClock = null;
 		this.#lastStatic.clear();

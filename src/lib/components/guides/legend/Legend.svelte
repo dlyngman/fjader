@@ -58,6 +58,9 @@
 		declareLegend(legend, {
 			get position() {
 				return position;
+			},
+			get inferred() {
+				return !color;
 			}
 		});
 

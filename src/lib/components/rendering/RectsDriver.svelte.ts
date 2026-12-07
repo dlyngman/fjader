@@ -230,7 +230,7 @@ export function rectsDriver(context: RectsContext, inputs: RectsInputs): RectsDr
 		zIndex,
 		label: 'Rects',
 		layerAlpha: { binding: BINDINGS.CONSTANTS, offset: UNIFORM_OFFSETS.LAYER_ALPHA },
-		onCommitRest: () => inputs.onRest?.(),
+		getCommitRest: () => inputs.onRest,
 		// Destroyed by this driver's destroy, not with a component.
 		detached: true
 	});

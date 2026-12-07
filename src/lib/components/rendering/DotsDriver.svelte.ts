@@ -187,7 +187,7 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 		zIndex,
 		label: 'Dots',
 		layerAlpha: { binding: BINDINGS.CONSTANTS, offset: UNIFORM_OFFSETS.LAYER_ALPHA },
-		onCommitRest: () => inputs.onRest?.(),
+		getCommitRest: () => inputs.onRest,
 		// Destroyed by this driver's destroy, not with a component.
 		detached: true
 	});

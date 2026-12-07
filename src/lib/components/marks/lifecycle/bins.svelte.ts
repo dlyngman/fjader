@@ -110,10 +110,11 @@ export interface BinsHost {
 	/** Whether the mark's data-derived domains are registered. */
 	readonly domainsSet: () => boolean;
 	/**
-	 * The chart's current view on `axis` when this mark mounts, if the scale is
-	 * already ready (e.g. a zoomed-in scatter switching to a binned heatmap).
-	 * Seeding `#lastBinDomain` from it lets the first query bin at the active
-	 * zoom level directly instead of flashing coarse whole-extent bins first.
+	 * The chart's current view on `axis`, consulted by `seedInitialView()` once
+	 * setup has registered this mark's continuous domains on the chart's scales.
+	 * Reading after domain registration ensures a column switch on a shared
+	 * `xLabel`/`yLabel` scale sees its refreshed/reset target domain while a
+	 * zoomed same-extent swap (e.g. scatter → heatmap) keeps the zoomed view.
 	 */
 	readonly initialView?: (axis: 'x' | 'y') => [number, number] | null;
 	/**
@@ -135,12 +136,20 @@ export class Bins {
 		for (const [channel, value] of Object.entries(host.select)) {
 			if (isBinExpression(value)) this.#nodes.set(channel, value);
 		}
-		if (host.initialView) {
-			for (const axis of new Set(this.axes)) {
-				const view = host.initialView(axis);
-				if (view && isFinite(view[0]) && isFinite(view[1]) && view[0] < view[1]) {
-					this.#lastBinDomain[axis] = [view[0], view[1]];
-				}
+	}
+
+	/**
+	 * Seed `#lastBinDomain` from the chart's current ready view on each binned
+	 * axis that has not been re-binned yet. Called by the lifecycle after
+	 * setup has updated the axis scales with this mark's own continuous extent.
+	 */
+	seedInitialView(): void {
+		if (!this.#host.initialView) return;
+		for (const axis of new Set(this.axes)) {
+			if (this.#lastBinDomain[axis]) continue;
+			const view = this.#host.initialView(axis);
+			if (view && isFinite(view[0]) && isFinite(view[1]) && view[0] < view[1]) {
+				this.#lastBinDomain[axis] = [view[0], view[1]];
 			}
 		}
 	}

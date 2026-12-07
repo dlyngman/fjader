@@ -939,6 +939,7 @@
 	{#if topLegends.length > 0}
 		<div
 			class="legend-container legend-top"
+			class:legend-top-reserved={topLegends.some((l) => l.inferred)}
 			style:padding-left="{cellMargin.left}px"
 			style:padding-right="{cellMargin.right}px"
 		>
@@ -1121,16 +1122,19 @@
 
 	.legend-top {
 		flex-shrink: 0;
-		/* Reserve enough height for a horizontal continuous ramp + ticks so
-		   swapping between continuous and ordinal legends (or hiding a mark)
-		   does not shift the inner plot area vertically. */
+		margin-bottom: -20px;
+		position: relative;
+		z-index: 4;
+	}
+
+	/* An inferred top legend can swap between a continuous ramp (~50px),
+	   ordinal swatches (~33px), and empty; reserve the taller height so
+	   the inner plot area stays stationary during mark handoffs. */
+	.legend-top-reserved {
 		min-height: 52px;
 		display: flex;
 		flex-direction: column;
 		justify-content: flex-end;
-		margin-bottom: -20px;
-		position: relative;
-		z-index: 4;
 	}
 
 	.legend-right {

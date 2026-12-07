@@ -1853,6 +1853,11 @@ export class MarkLifecycleV2 {
 				this.#dataDerivedDomainsSet
 			);
 
+			// Seed initial bin views after continuous domains land so a column switch
+			// on a shared xLabel/yLabel scale sees its reset target domain, while a
+			// zoomed same-extent swap (e.g. scatter → heatmap) bins at the zoom view.
+			this.#bins.seedInitialView();
+
 			// Setting #fieldStats and #schema via $state triggers #resolvedQueryParts
 			// recomputation, which then triggers the registration effect.
 			this.#resolve('setup');

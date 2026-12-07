@@ -174,8 +174,8 @@ export interface ChartProblem {
 
 const NO_PROBLEMS: readonly ChartProblem[] = Object.freeze([]);
 
-/** Mark types whose drivers report commit-settled rest via `notifyRest`. */
-const REST_REPORTING_MARKS = new Set(['dot', 'rect', 'line']);
+/** Mark types whose drivers report commit-settled rest (including empty results) via `notifyRest`. */
+const REST_REPORTING_MARKS = new Set(['dot', 'rect']);
 
 interface ActiveCrossfade {
 	readonly handoff: CrossfadeHandoff;
