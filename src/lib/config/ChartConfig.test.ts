@@ -414,6 +414,287 @@ describe('binnedMarkParams and singleScrubParams', () => {
 	});
 });
 
+describe('deferred dynamic layer removal and crossfade handoffs', () => {
+	function makeFadeRenderer() {
+		const fades: number[] = [];
+		const sets: number[] = [];
+		let pendingRest: (() => void) | null = null;
+		return {
+			fades,
+			sets,
+			setLayerAlpha(v: number) {
+				sets.push(v);
+				pendingRest = null;
+			},
+			fadeLayerTo(target: number, onRest?: () => void) {
+				fades.push(target);
+				pendingRest = () => onRest?.();
+			},
+			finishFade() {
+				const cb = pendingRest;
+				pendingRest = null;
+				cb?.();
+			}
+		};
+	}
+
+	function attachMarkPresence(
+		config: ChartConfig,
+		markId: string,
+		isHidden: () => boolean,
+		withRenderer = true
+	) {
+		const presence = new MarkPresence({
+			intent: () => !isHidden() && !config.isDynamicLayerExiting(markId),
+			shouldStartAtZero: () => true,
+			holdAtZero: () => config.isCrossfadeIncoming(markId),
+			onSettledHidden: () => config.onPresenceSettledHidden(markId),
+			autoSync: false
+		});
+		presence.sync();
+		config.registerPresence(markId, presence);
+		const renderer = makeFadeRenderer();
+		if (withRenderer) presence.attachRenderer(renderer);
+		return { presence, renderer };
+	}
+
+	it('keeps a removed dynamic layer mounted in mountedDynamicLayers while fading out, excludes it from exportSpec, and rescues on undo', () => {
+		const config = new ChartConfig();
+		config.checkpoint('add scatter');
+		const dynId = config.addMark({ mark: 'dot', table: 't', x: 'a', y: 'b' }, { id: 'dyn-dot-1' });
+		const entry = config.registerMark(dynId, 'dot', {
+			table: () => 't',
+			x: () => 'a',
+			y: () => 'b',
+			hidden: () => false
+		});
+		const { presence, renderer } = attachMarkPresence(config, dynId, () => Boolean(entry.hidden));
+		renderer.finishFade();
+
+		// Remove dynamic layer: leaves intent + exportSpec immediately, stays in mountedDynamicLayers while fading.
+		config.checkpoint('remove scatter');
+		expect(config.removeMark(dynId)).toBe(true);
+		expect(config.dynamicLayers).toHaveLength(0);
+		expect(config.mountedDynamicLayers.map((l) => l.id)).toEqual([dynId]);
+		expect(config.isDynamicLayerExiting(dynId)).toBe(true);
+		expect(exportSpec(config).marks).toHaveLength(0);
+
+		presence.sync();
+		expect([presence.mounted, presence.interactive]).toEqual([true, false]);
+		expect(renderer.fades.at(-1)).toBe(0);
+
+		// Mid-fade undo rescues the layer in place without unmounting.
+		expect(config.undo()).toBe(true);
+		expect(config.dynamicLayers.map((l) => l.id)).toEqual([dynId]);
+		expect(config.isDynamicLayerExiting(dynId)).toBe(false);
+		presence.sync();
+		expect([presence.mounted, presence.interactive]).toEqual([true, true]);
+		expect(renderer.fades.at(-1)).toBe(1);
+
+		// Redo remove and let fade-out complete → dropped from mountedDynamicLayers.
+		expect(config.redo()).toBe(true);
+		presence.sync();
+		renderer.finishFade();
+		expect(presence.mounted).toBe(false);
+		expect(config.mountedDynamicLayers).toHaveLength(0);
+	});
+
+	it('replaceMark holds outgoing at alpha 1 until incoming reports rest, then fades both together', () => {
+		const config = new ChartConfig();
+		const heatEntry = config.registerMark('rect-1', 'rect', {
+			table: () => 't',
+			x1: () => 'x1',
+			x2: () => 'x2',
+			y1: () => 'y1',
+			y2: () => 'y2',
+			hidden: () => false
+		});
+		const heat = attachMarkPresence(config, 'rect-1', () => Boolean(heatEntry.hidden));
+		heat.renderer.finishFade();
+		heat.renderer.fades.length = 0;
+
+		config.checkpoint('to scatter');
+		const scatterId = config.replaceMark('rect-1', {
+			mark: 'dot',
+			table: 't',
+			x: 'x',
+			y: 'y'
+		});
+
+		// Outgoing is held at alpha 1 (still interactive) while incoming waits.
+		expect(heatEntry.hidden).toBe(true);
+		expect(config.isCrossfadeIncoming(scatterId)).toBe(true);
+		expect(config.hasRestListener(scatterId)).toBe(true);
+		heat.presence.sync();
+		expect([heat.presence.mounted, heat.presence.interactive, heat.presence.heldAtOne]).toEqual([
+			true,
+			true,
+			true
+		]);
+		expect(heat.renderer.fades).toEqual([]);
+
+		// Incoming mounts held at alpha 0 (non-interactive).
+		const scatterEntry = config.registerMark(scatterId, 'dot', {
+			table: () => 't',
+			x: () => 'x',
+			y: () => 'y',
+			hidden: () => false
+		});
+		const scatter = attachMarkPresence(config, scatterId, () => Boolean(scatterEntry.hidden));
+		expect([
+			scatter.presence.mounted,
+			scatter.presence.interactive,
+			scatter.presence.heldAtZero
+		]).toEqual([true, false, true]);
+		expect(scatter.renderer.sets).toEqual([0]);
+		expect(scatter.renderer.fades).toEqual([]);
+
+		// Incoming commits and reports rest → both start fading in the same turn.
+		config.notifyRest(scatterId);
+		expect(config.isCrossfadeIncoming(scatterId)).toBe(false);
+		expect(config.hasRestListener(scatterId)).toBe(false);
+		expect([scatter.presence.interactive, heat.presence.interactive]).toEqual([true, false]);
+		expect(scatter.renderer.fades).toEqual([1]);
+		expect(heat.renderer.fades).toEqual([0]);
+
+		// Complete both fades → outgoing unmounts, incoming stays live.
+		scatter.renderer.finishFade();
+		heat.renderer.finishFade();
+		expect([scatter.presence.mounted, heat.presence.mounted]).toEqual([true, false]);
+
+		// Undo after settle: scatter holds at alpha 1 in mountedDynamicLayers while rect-1 remounts at 0.
+		scatter.renderer.fades.length = 0;
+		expect(config.undo()).toBe(true);
+		expect(heatEntry.hidden).toBe(false);
+		expect(config.isCrossfadeIncoming('rect-1')).toBe(true);
+		expect(config.mountedDynamicLayers.map((l) => l.id)).toEqual([scatterId]);
+		scatter.presence.sync();
+		expect([
+			scatter.presence.mounted,
+			scatter.presence.interactive,
+			scatter.presence.heldAtOne
+		]).toEqual([true, true, true]);
+		expect(heat.presence.heldAtZero).toBe(true);
+
+		// Static heatmap rests → both crossfade back; scatter unmounts on fade rest.
+		const heatRenderer2 = makeFadeRenderer();
+		heat.presence.attachRenderer(heatRenderer2);
+		config.notifyRest('rect-1');
+		expect(heatRenderer2.fades).toEqual([1]);
+		expect(scatter.renderer.fades).toEqual([0]);
+		scatter.renderer.finishFade();
+		expect(config.mountedDynamicLayers).toHaveLength(0);
+	});
+
+	it('reversing mid-crossfade via undo skips waiting and reverses both immediately', () => {
+		const config = new ChartConfig();
+		const heatEntry = config.registerMark('rect-1', 'rect', {
+			table: () => 't',
+			hidden: () => false
+		});
+		const heat = attachMarkPresence(config, 'rect-1', () => Boolean(heatEntry.hidden));
+		heat.renderer.finishFade();
+		heat.renderer.fades.length = 0;
+
+		config.checkpoint('to scatter');
+		const scatterId = config.replaceMark('rect-1', { mark: 'dot', table: 't', x: 'x', y: 'y' });
+		const scatterEntry = config.registerMark(scatterId, 'dot', {
+			table: () => 't',
+			hidden: () => false
+		});
+		const scatter = attachMarkPresence(config, scatterId, () => Boolean(scatterEntry.hidden));
+
+		// Start the crossfade, but do NOT finish either fade.
+		config.notifyRest(scatterId);
+		expect(scatter.renderer.fades).toEqual([1]);
+		expect(heat.renderer.fades).toEqual([0]);
+
+		// Undo mid-fade: rect-1 still has a live renderer, so no wait — both reverse immediately.
+		expect(config.undo()).toBe(true);
+		expect(config.isCrossfadeIncoming('rect-1')).toBe(false);
+		heat.presence.sync();
+		scatter.presence.sync();
+		expect(heat.renderer.fades).toEqual([0, 1]);
+		expect(scatter.renderer.fades).toEqual([1, 0]);
+		expect([heat.presence.interactive, scatter.presence.interactive]).toEqual([true, false]);
+	});
+
+	it('fatal problem on waiting incoming mark cancels handoff, reverts intent, and surfaces warning', () => {
+		const config = new ChartConfig();
+		const heatEntry = config.registerMark('rect-1', 'rect', {
+			table: () => 't',
+			hidden: () => false
+		});
+		const heat = attachMarkPresence(config, 'rect-1', () => Boolean(heatEntry.hidden));
+		heat.renderer.finishFade();
+		heat.renderer.fades.length = 0;
+
+		config.checkpoint('to broken scatter');
+		const badId = config.replaceMark('rect-1', {
+			mark: 'dot',
+			table: 't',
+			x: 'missing_col',
+			y: 'y'
+		});
+		const badEntry = config.registerMark(badId, 'dot', {
+			table: () => 't',
+			hidden: () => false
+		});
+		const bad = attachMarkPresence(config, badId, () => Boolean(badEntry.hidden), false);
+
+		// Incoming reports fatal query error while waiting.
+		config.report({
+			markId: badId,
+			kind: 'query',
+			severity: 'fatal',
+			message: 'column "missing_col" does not exist'
+		});
+
+		// Handoff cancelled, intent reverted to rect-1, outgoing never faded, warning strip reported.
+		expect(config.isCrossfadeIncoming(badId)).toBe(false);
+		expect(config.hasRestListener(badId)).toBe(false);
+		expect(heatEntry.hidden).toBe(false);
+		expect(config.dynamicLayers).toHaveLength(0);
+		expect(config.mountedDynamicLayers).toHaveLength(0);
+		expect([heat.presence.mounted, heat.presence.interactive, heat.presence.heldAtOne]).toEqual([
+			true,
+			true,
+			false
+		]);
+		expect(heat.renderer.fades).toEqual([]);
+		expect(bad.presence.mounted).toBe(false);
+		expect(config.problems).toEqual([
+			{
+				markId: null,
+				kind: 'handoff:failed',
+				severity: 'warning',
+				message: 'Couldn\'t switch mark: column "missing_col" does not exist'
+			}
+		]);
+	});
+
+	it('does not stall waiting on mark types that do not report commit rest', () => {
+		const config = new ChartConfig();
+		const heatEntry = config.registerMark('rect-1', 'rect', {
+			table: () => 't',
+			hidden: () => false
+		});
+		const heat = attachMarkPresence(config, 'rect-1', () => Boolean(heatEntry.hidden));
+		heat.renderer.finishFade();
+
+		const textId = config.replaceMark('rect-1', {
+			mark: 'text',
+			table: 't',
+			x: 'x',
+			y: 'y',
+			text: 'label'
+		});
+		expect(config.isCrossfadeIncoming(textId)).toBe(false);
+		expect(config.hasRestListener(textId)).toBe(false);
+		expect(heat.presence.heldAtOne).toBe(false);
+	});
+});
+
 describe('params override channel', () => {
 	it('is a pure read: applies while base matches, ignores when base differs, and supports undo/redo', () => {
 		const { config } = createTestConfig();

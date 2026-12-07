@@ -995,6 +995,25 @@ export class MarkLifecycleV2 {
 			hasJSTransforms: () => this.#transformCompiler.hasJSTransforms(),
 			fit: () => this.#reactiveConfig.fitDomain,
 			domainsSet: () => this.#dataDerivedDomainsSet,
+			// Seed initial bins from an already-ready scale view (e.g. replacing a
+			// zoomed-in scatter with a binned heatmap) so the first query resolves at
+			// the current zoom level without flashing coarse bins mid-crossfade.
+			initialView: (axis) => {
+				const scale = axis === 'x' ? chartContext.xScaleState : chartContext.yScaleState;
+				if (!scale?.ready || !('domain' in scale)) return null;
+				const target = (scale as { domain?: { target?: unknown } }).domain?.target;
+				if (
+					!Array.isArray(target) ||
+					typeof target[0] !== 'number' ||
+					typeof target[1] !== 'number' ||
+					!isFinite(target[0]) ||
+					!isFinite(target[1]) ||
+					target[0] >= target[1]
+				) {
+					return null;
+				}
+				return [target[0], target[1]];
+			},
 			// 2D bins keep the reset: a heatmap's continuous colour domain
 			// re-registers through it.
 			resetDomains: (axis) => {
@@ -2860,6 +2879,11 @@ export class MarkLifecycleV2 {
 	 * re-queried): there is then nothing to wait for.
 	 */
 	get resultIsCurrent(): boolean {
+		// Resident GPU columns: current once the columns are held and shown, and
+		// any active selection mask is ready (no query handle in flight).
+		if (this.resident) {
+			return !this.#selectionMask.masked || !!this.#selectionMask.drawn?.ready;
+		}
 		const handle = this.#handle;
 		if (!handle || !handle.arrowTable) return false;
 		return this.#registeredParts === this.#resolvedQueryParts && handle.queriesInFlight === 0;

@@ -860,7 +860,7 @@
 	// WeakMap-cached by immutable DynamicLayer object so adding/removing one
 	// layer preserves expression and transform identities on all other layers.
 	const resolveDynamicLayer = createDynamicLayerResolver();
-	const resolvedDynamicLayers = $derived(chartConfig.dynamicLayers.map(resolveDynamicLayer));
+	const resolvedDynamicLayers = $derived(chartConfig.mountedDynamicLayers.map(resolveDynamicLayer));
 
 	// The chart's canvas, with its children as its components: the unfaceted
 	// cell renders it, or a facet grid renders it once, in the hidden marks
@@ -1121,6 +1121,13 @@
 
 	.legend-top {
 		flex-shrink: 0;
+		/* Reserve enough height for a horizontal continuous ramp + ticks so
+		   swapping between continuous and ordinal legends (or hiding a mark)
+		   does not shift the inner plot area vertically. */
+		min-height: 52px;
+		display: flex;
+		flex-direction: column;
+		justify-content: flex-end;
 		margin-bottom: -20px;
 		position: relative;
 		z-index: 4;

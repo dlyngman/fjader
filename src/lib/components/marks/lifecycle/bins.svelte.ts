@@ -110,6 +110,13 @@ export interface BinsHost {
 	/** Whether the mark's data-derived domains are registered. */
 	readonly domainsSet: () => boolean;
 	/**
+	 * The chart's current view on `axis` when this mark mounts, if the scale is
+	 * already ready (e.g. a zoomed-in scatter switching to a binned heatmap).
+	 * Seeding `#lastBinDomain` from it lets the first query bin at the active
+	 * zoom level directly instead of flashing coarse whole-extent bins first.
+	 */
+	readonly initialView?: (axis: 'x' | 'y') => [number, number] | null;
+	/**
 	 * A rebin of 2D bins: the mark's data-derived domains register again from
 	 * the next result (a heatmap's continuous colour), but for `axis`.
 	 */
@@ -127,6 +134,14 @@ export class Bins {
 		this.#host = host;
 		for (const [channel, value] of Object.entries(host.select)) {
 			if (isBinExpression(value)) this.#nodes.set(channel, value);
+		}
+		if (host.initialView) {
+			for (const axis of new Set(this.axes)) {
+				const view = host.initialView(axis);
+				if (view && isFinite(view[0]) && isFinite(view[1]) && view[0] < view[1]) {
+					this.#lastBinDomain[axis] = [view[0], view[1]];
+				}
+			}
 		}
 	}
 

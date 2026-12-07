@@ -282,4 +282,99 @@ describe('MarkPresence', () => {
 		expect([p.mounted, p.interactive]).toEqual([false, false]);
 		expect(onSettledHidden).not.toHaveBeenCalled();
 	});
+
+	it('holds incoming crossfade mark at alpha 0 (non-interactive) until releaseCrossfadeIn', () => {
+		const visible = true;
+		const p = new MarkPresence({
+			intent: () => visible,
+			holdAtZero: () => true,
+			autoSync: false
+		});
+		p.sync();
+
+		expect([p.mounted, p.targetAlpha, p.interactive, p.heldAtZero, p.shouldStartAtZero]).toEqual([
+			true,
+			0,
+			false,
+			true,
+			true
+		]);
+
+		// Renderer attaches while held at 0: seeded at 0, does not start fade yet.
+		const r = makeRenderer();
+		p.attachRenderer(r);
+		expect(r.sets).toEqual([0]);
+		expect(r.fades).toEqual([]);
+
+		// Incoming commit rests → releaseCrossfadeIn flips interactive & starts 0 → 1 fade.
+		p.releaseCrossfadeIn();
+		expect([p.mounted, p.targetAlpha, p.interactive, p.heldAtZero]).toEqual([true, 1, true, false]);
+		expect(r.fades).toEqual([1]);
+
+		r.finishFade();
+		expect(p.shouldStartAtZero).toBe(false);
+	});
+
+	it('unmounts immediately without fading if intent cancels while held at alpha 0', () => {
+		let visible = true;
+		const onSettledHidden = vi.fn();
+		const p = new MarkPresence({
+			intent: () => visible,
+			holdAtZero: () => true,
+			autoSync: false,
+			onSettledHidden
+		});
+		p.sync();
+		const r = makeRenderer();
+		p.attachRenderer(r);
+
+		visible = false;
+		p.sync();
+		expect([p.mounted, p.targetAlpha, p.interactive, p.heldAtZero]).toEqual([
+			false,
+			0,
+			false,
+			false
+		]);
+		expect(r.fades).toEqual([]);
+		expect(onSettledHidden).toHaveBeenCalledTimes(1);
+	});
+
+	it('holds outgoing crossfade mark at alpha 1 (interactive) until releaseCrossfadeOut', () => {
+		const onSettledHidden = vi.fn();
+		const { p, setVisible } = makePresence({ initialVisible: true, onSettledHidden });
+		const r = makeRenderer();
+		p.attachRenderer(r);
+
+		p.holdCrossfadeOut();
+		setVisible(false);
+		// Still mounted, interactive, and at alpha 1 while waiting for incoming rest.
+		expect([p.mounted, p.targetAlpha, p.interactive, p.heldAtOne]).toEqual([true, 1, true, true]);
+		expect(r.fades).toEqual([]);
+
+		// Incoming rests → releaseCrossfadeOut starts 1 → 0 fade and drops interactive.
+		p.releaseCrossfadeOut();
+		expect([p.mounted, p.targetAlpha, p.interactive, p.heldAtOne]).toEqual([true, 0, false, false]);
+		expect(r.fades).toEqual([0]);
+
+		r.finishFade();
+		expect(p.mounted).toBe(false);
+		expect(onSettledHidden).toHaveBeenCalledTimes(1);
+	});
+
+	it('keeps outgoing mark at alpha 1 if intent reverts before releaseCrossfadeOut', () => {
+		const { p, setVisible } = makePresence({ initialVisible: true });
+		const r = makeRenderer();
+		p.attachRenderer(r);
+
+		p.holdCrossfadeOut();
+		setVisible(false);
+		expect(p.heldAtOne).toBe(true);
+
+		// Intent reverts (e.g. fatal failure on incoming or Cmd+Z mid-wait).
+		setVisible(true);
+		p.releaseCrossfadeOut();
+		expect([p.mounted, p.targetAlpha, p.interactive, p.heldAtOne]).toEqual([true, 1, true, false]);
+		expect(r.fades).toEqual([]);
+	});
 });

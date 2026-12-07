@@ -147,3 +147,67 @@ export class MarkHandoff<TValue = number> {
 		}
 	}
 }
+
+/**
+ * Phase of a crossfade handoff between distinct marks:
+ * - `waiting`: outgoing mark(s) stay at alpha 1 while incoming loads/commits at alpha 0.
+ * - `done`: incoming reported commit rest; both sides were released to fade in lockstep.
+ * - `cancelled`: interrupted by user reversal/undo or reverted after a fatal incoming error.
+ */
+export type CrossfadePhase = 'waiting' | 'done' | 'cancelled';
+
+export interface CrossfadeHandoffOptions {
+	readonly incomingId: string;
+	readonly outgoingIds: readonly string[];
+	/** Called once when the incoming mark reports commit rest: start both fades together. */
+	readonly onStartFade: () => void;
+	/**
+	 * Called when cancelled before rest. `deferSync` is true when the caller is
+	 * about to flip intent in the same turn (so holds should clear without
+	 * starting a transient fade first).
+	 */
+	readonly onCancel?: (deferSync: boolean) => void;
+	/** Called when the incoming mark reports a fatal problem while waiting: revert intent. */
+	readonly onFatalRevert: (message: string) => void;
+}
+
+/**
+ * Thin crossfade coordinator for distinct-mark handoffs (`replaceMark` and its
+ * undo/redo): enforces the single rule that outgoing stays at full visibility
+ * until the incoming mark reports commit rest, and reverts intent cleanly if
+ * the incoming mark fails fatally before resting.
+ */
+export class CrossfadeHandoff {
+	phase: CrossfadePhase = $state('waiting');
+	readonly incomingId: string;
+	readonly outgoingIds: readonly string[];
+
+	#opts: CrossfadeHandoffOptions;
+
+	constructor(opts: CrossfadeHandoffOptions) {
+		this.#opts = opts;
+		this.incomingId = opts.incomingId;
+		this.outgoingIds = opts.outgoingIds;
+	}
+
+	/** Incoming mark's current commit landed and is at rest: begin synchronized crossfade. */
+	onIncomingRest(): void {
+		if (this.phase !== 'waiting') return;
+		this.phase = 'done';
+		this.#opts.onStartFade();
+	}
+
+	/** Incoming mark hit a fatal problem while waiting: cancel handoff and revert intent. */
+	onIncomingFatal(message: string): void {
+		if (this.phase !== 'waiting') return;
+		this.phase = 'cancelled';
+		this.#opts.onFatalRevert(message);
+	}
+
+	/** Cancel before rest (e.g. user reversed with undo or triggered another replacement). */
+	cancel(deferSync = false): void {
+		if (this.phase !== 'waiting') return;
+		this.phase = 'cancelled';
+		this.#opts.onCancel?.(deferSync);
+	}
+}

@@ -74,7 +74,10 @@ export class ScaleRegistry {
 	 * which also holds a line's series scale, an ordinal color scale that groups
 	 * without coloring, and which is per chart while coloring is per mark.
 	 */
-	#colorCharts = new Map<ColorScaleState, { expression: boolean; charts: Map<string, number> }>();
+	#colorCharts = new Map<
+		ColorScaleState,
+		{ expression: boolean; charts: Map<string, Set<() => boolean>> }
+	>();
 	/**
 	 * The scales brushes write their extent to, each under its axis's link key
 	 * (label, else column): what a `useXSelection` chart follows.
@@ -738,17 +741,32 @@ export class ScaleRegistry {
 	 * Record that a mark of `chartId` colors by `scale` (a fill or stroke
 	 * channel), which makes the scale a candidate for the chart's legend
 	 * (`colorScalesOf`). `expression`: the scale is keyed by a SQL expression,
-	 * not a column. Returns the mark's release, for when it switches scales or
-	 * is destroyed: the chart colors by the scale while one of its marks does.
+	 * not a column. `isActive`: optional reactive predicate (e.g.
+	 * `presence.interactive`) read by `colorScalesOf` so crossfades swap legend
+	 * candidates atomically on the exact tick presence targets flip, without
+	 * waiting on effect flush order. Returns the mark's release callback.
 	 */
-	useAsColor(scale: ColorScaleState, chartId: string, expression = false): () => void {
+	useAsColor(
+		scale: ColorScaleState,
+		chartId: string,
+		expression = false,
+		isActive?: () => boolean
+	): () => void {
 		if (!scale || !chartId) return () => {};
+		// Distinct wrapper per registration so repeated registrations for the same
+		// chart are individually reference-counted even when `isActive` is omitted.
+		const activeCheck: () => boolean = isActive ? () => isActive() : () => true;
 		untrack(() => {
 			let use = this.#colorCharts.get(scale);
 			if (!use) this.#colorCharts.set(scale, (use = { expression, charts: new Map() }));
-			const count = use.charts.get(chartId) ?? 0;
-			use.charts.set(chartId, count + 1);
-			if (count === 0) this.#colorChartsVersion++;
+			let entries = use.charts.get(chartId);
+			if (!entries) {
+				entries = new Set();
+				use.charts.set(chartId, entries);
+			}
+			const wasEmpty = entries.size === 0;
+			entries.add(activeCheck);
+			if (wasEmpty) this.#colorChartsVersion++;
 		});
 		let released = false;
 		return () => {
@@ -757,9 +775,10 @@ export class ScaleRegistry {
 			untrack(() => {
 				// Gone with a destroyed scale: nothing left to release.
 				const use = this.#colorCharts.get(scale);
-				const count = use?.charts.get(chartId);
-				if (!use || !count) return;
-				if (count > 1) return void use.charts.set(chartId, count - 1);
+				const entries = use?.charts.get(chartId);
+				if (!use || !entries) return;
+				entries.delete(activeCheck);
+				if (entries.size > 0) return;
 				use.charts.delete(chartId);
 				if (use.charts.size === 0) this.#colorCharts.delete(scale);
 				this.#colorChartsVersion++;
@@ -768,16 +787,21 @@ export class ScaleRegistry {
 	}
 
 	/**
-	 * The color scales `chartId`'s marks color by, one per scale however many
-	 * channels share it. Reactive: re-read when a chart starts or stops coloring
-	 * by a scale, which happens at mount, unmount and field changes, never per
-	 * frame.
+	 * The color scales `chartId`'s active marks color by, one per scale however
+	 * many channels share it. Reactive: re-read when registrations change or a
+	 * mark's `isActive` predicate (presence target) flips, never per frame.
 	 */
 	colorScalesOf(chartId: string): ColorUse[] {
 		void this.#colorChartsVersion;
 		const out: ColorUse[] = [];
 		for (const [scale, use] of this.#colorCharts) {
-			if (use.charts.has(chartId)) out.push({ scale, expression: use.expression });
+			const entries = use.charts.get(chartId);
+			if (!entries) continue;
+			let active = false;
+			for (const check of entries) {
+				if (check()) active = true;
+			}
+			if (active) out.push({ scale, expression: use.expression });
 		}
 		return out;
 	}

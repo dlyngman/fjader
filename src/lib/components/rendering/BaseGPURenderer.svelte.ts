@@ -37,6 +37,12 @@ export interface RendererOptions {
 	onError?: (error: unknown) => void;
 	/** Where this renderer's `layerAlpha` uniform lives, for presence/handoff fades. */
 	layerAlpha?: { binding: number; offset: number } | null;
+	/**
+	 * Invoked once a commit's data is on the GPU and at rest (no rebin hold or
+	 * morphed channel still travelling), so handoffs know when an incoming mark
+	 * is ready to fade in.
+	 */
+	onCommitRest?: () => void;
 }
 
 export interface InitConfig {
@@ -522,9 +528,11 @@ export class BaseGPURenderer {
 		this.#yScaleType = options.yScaleType || 'linear';
 		this.#onError = options.onError ?? null;
 		this.#layerAlphaSlot = options.layerAlpha ?? null;
+		this.#onCommitRest = options.onCommitRest ?? null;
 	}
 
 	#onError: ((error: unknown) => void) | null;
+	#onCommitRest: (() => void) | null;
 
 	// ... Getters (resourcesCreated, etc.) ...
 	get resourcesCreated(): boolean {
@@ -1050,6 +1058,26 @@ export class BaseGPURenderer {
 			return;
 		}
 		this.#writeRest(commit);
+		this.#notifyCommitRest(Boolean(morphed));
+	}
+
+	/**
+	 * Signal commit rest once the commit is on the GPU and no morph is still
+	 * travelling. When a morph is active on a band axis (and no rebin hold owns
+	 * `whenLanding`), defer until the morphed channels land.
+	 */
+	#notifyCommitRest(hasMorphed: boolean): void {
+		if (!this.#onCommitRest || this.#isDestroyed || this.#hold) return;
+		if (hasMorphed && this.#morphed) {
+			this.#morphed.whenLanding(() => {
+				if (this.#isDestroyed || this.#hold) return;
+				queueMicrotask(() => {
+					if (!this.#isDestroyed) this.#onCommitRest?.();
+				});
+			});
+			return;
+		}
+		this.#onCommitRest();
 	}
 
 	/**
@@ -1973,6 +2001,7 @@ export class BaseGPURenderer {
 			// same arrays after the swap has nothing to write.
 			if (!this.#hold) this.#morphOnGpu = morph;
 		}
+		if (!this.#hold) this.#notifyCommitRest(Boolean(morph));
 	}
 
 	/**
@@ -2362,6 +2391,7 @@ export class BaseGPURenderer {
 		this.#fadeClock?.stop();
 		this.#fadeClock = null;
 		this.#layerAlphaOnRest = null;
+		this.#onCommitRest = null;
 		this.#layerAlphaClock?.stop();
 		this.#layerAlphaClock = null;
 		this.#lastStatic.clear();

@@ -103,8 +103,10 @@ export function createMarkPresence(opts: {
 }): MarkPresence {
 	const { markId, chartContext, intent, isDerived = false } = opts;
 	const presence = new MarkPresence({
-		intent,
-		shouldStartAtZero: () => !isDerived && Boolean(chartContext.config?.entrance?.opened)
+		intent: () => intent() && !chartContext.config?.isDynamicLayerExiting?.(markId),
+		shouldStartAtZero: () => !isDerived && Boolean(chartContext.config?.entrance?.opened),
+		holdAtZero: () => !isDerived && Boolean(chartContext.config?.isCrossfadeIncoming?.(markId)),
+		onSettledHidden: () => chartContext.config?.onPresenceSettledHidden?.(markId)
 	});
 	if (!isDerived) {
 		chartContext.config?.registerPresence?.(markId, presence);

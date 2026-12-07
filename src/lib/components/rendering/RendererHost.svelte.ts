@@ -62,6 +62,8 @@ export interface RendererHostOptions {
 	label?: string;
 	/** Declared `layerAlpha` uniform slot for presence/handoff fades. */
 	layerAlpha?: { binding: number; offset: number } | null;
+	/** Called when a commit has landed on the GPU and is at rest. */
+	onCommitRest?: () => void;
 }
 
 export interface RendererMount {
@@ -196,7 +198,8 @@ export class RendererHost {
 			yScaleType,
 			readsChartScales,
 			space,
-			layerAlpha
+			layerAlpha,
+			onCommitRest
 		} = this.#options;
 		try {
 			const renderer = new BaseGPURenderer(markType, ctx, gpuCoordinator, chartContext, {
@@ -207,6 +210,7 @@ export class RendererHost {
 				readsChartScales,
 				space,
 				layerAlpha,
+				onCommitRest,
 				// A recompile for changed scale types: recorded as a failed mount is.
 				onError: (error) => {
 					console.error(`${this.#options.label ?? markType} renderer recompile failed:`, error);

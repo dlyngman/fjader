@@ -147,17 +147,20 @@ export class MarkColor {
 			}
 		});
 
-		// 1b. Legend inference: claim chart colour use only while interactive
-		// (presence target is 1), releasing it as soon as a hide/leave fade starts
-		// while Effect 1 keeps the GPU ScaleHold alive for the fade-out draw.
+		// 1b. Legend inference: register chart colour use with a live `isInteractive`
+		// predicate read by `colorScalesOf`, so crossfades swap legend candidates
+		// atomically on the exact tick presence targets flip (no multi-scale overlap
+		// between sibling effect flushes), while Effect 1 keeps the GPU ScaleHold
+		// alive through the fade-out draw.
 		$effect(() => {
-			const interactive = this.#isInteractive();
 			const scale = this.scaleState;
 			const field = this.#field;
 			void this.#chartContext.scaleGeneration;
-			if (!interactive || !scale || !field || !this.#scaleRegistry) return;
+			if (!scale || !field || !this.#scaleRegistry) return;
 			return untrack(() =>
-				this.#scaleRegistry.useAsColor(scale, this.#chartContext.chartId, isNode(field))
+				this.#scaleRegistry.useAsColor(scale, this.#chartContext.chartId, isNode(field), () =>
+					this.#isInteractive()
+				)
 			);
 		});
 

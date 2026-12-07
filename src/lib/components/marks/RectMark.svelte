@@ -23,6 +23,7 @@
 	} from './utils';
 	import { buildReactiveConfig } from './utils/reactive-config';
 	import type {
+		ChannelRef,
 		FieldRef,
 		ScaleType,
 		BaseMarkProps,
@@ -37,12 +38,12 @@
 	import type { FilterGroupRegistry } from '$lib/query-engine/FilterGroupRegistry.svelte';
 
 	interface Props extends BaseMarkProps, BandScaleProps, ContinuousScaleTypeProps, RectOffsetProps {
-		x?: FieldRef | null;
-		x1?: FieldRef | null;
-		x2?: FieldRef | null;
-		y?: FieldRef | null;
-		y1?: FieldRef | null;
-		y2?: FieldRef | null;
+		x?: ChannelRef | null;
+		x1?: ChannelRef | null;
+		x2?: ChannelRef | null;
+		y?: ChannelRef | null;
+		y1?: ChannelRef | null;
+		y2?: ChannelRef | null;
 		fill?: FieldRef | null;
 		opacity?: number;
 		fitDomain?: FitDomainProp;
@@ -421,8 +422,34 @@
 		},
 		get dy() {
 			return entry.dy ?? 0;
+		},
+		get onRest() {
+			return chartContext.config.hasRestListener(markId) ? reportRest : null;
 		}
 	};
+
+	function reportRest(): void {
+		untrack(() => {
+			if (setup?.resultIsCurrent) chartContext.config.notifyRest(markId);
+		});
+	}
+
+	// An empty result (`instanceCount === 0`) leaves `canDraw` false so no driver
+	// commits; still report rest once `resultIsCurrent` so handoffs never stall.
+	$effect(() => {
+		if (
+			!presence.mounted ||
+			!setup ||
+			setup.dataVersion <= 0 ||
+			instanceCount !== 0 ||
+			!chartContext.config.hasRestListener(markId)
+		) {
+			return;
+		}
+		untrack(() => {
+			if (setup.resultIsCurrent) chartContext.config.notifyRest(markId);
+		});
+	});
 
 	/**
 	 * Whether there is something to draw. A boolean of its own, so the effect

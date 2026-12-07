@@ -44,7 +44,7 @@
 			if (!hoveredId) return 0;
 			let i = 0;
 			for (const entry of chartContext.config.entries.values()) {
-				if (entry.derived) continue;
+				if (entry.derived || chartContext.config.isDynamicLayerExiting(entry.id)) continue;
 				if (entry.id === hoveredId) return i;
 				i++;
 			}
@@ -95,7 +95,7 @@
 	const tabList: TabItem[] = $derived.by(() => {
 		const tabs: TabItem[] = [];
 		for (const entry of chartContext.config.entries.values()) {
-			if (entry.derived) continue;
+			if (entry.derived || chartContext.config.isDynamicLayerExiting(entry.id)) continue;
 			tabs.push({ kind: 'mark', entry });
 		}
 		tabs.push({ kind: 'chart' });
@@ -115,7 +115,7 @@
 	const firstEntry: MarkEntry | null = $derived.by(() => {
 		let fallback: MarkEntry | null = null;
 		for (const entry of chartContext.config.entries.values()) {
-			if (entry.derived) continue;
+			if (entry.derived || chartContext.config.isDynamicLayerExiting(entry.id)) continue;
 			if (!entry.hidden) return entry;
 			if (!fallback) fallback = entry;
 		}
@@ -399,7 +399,7 @@
 		if (isChartTab) {
 			chartContext.config.checkpoint('palette reset chart');
 			for (const entry of chartContext.config.entries.values()) {
-				if (entry.derived) continue;
+				if (entry.derived || chartContext.config.isDynamicLayerExiting(entry.id)) continue;
 				for (const def of Object.values(CHART_CHANNEL_DEFS)) {
 					chartContext.config.setMarkProp(entry.id, def.prop, null);
 				}
@@ -611,7 +611,7 @@
 
 		if (isChartTab) {
 			for (const entry of chartContext.config.entries.values()) {
-				if (entry.derived) continue;
+				if (entry.derived || chartContext.config.isDynamicLayerExiting(entry.id)) continue;
 				chartContext.config.beginPreview(entry.id, prop, valueName);
 			}
 		} else if (targetEntry) {
@@ -626,7 +626,7 @@
 			chartContext.config.commitPreview();
 		} else if (prop && isChartTab) {
 			for (const entry of chartContext.config.entries.values()) {
-				if (entry.derived) continue;
+				if (entry.derived || chartContext.config.isDynamicLayerExiting(entry.id)) continue;
 				chartContext.config.setMarkProp(entry.id, prop, valueName);
 			}
 		} else if (prop && targetEntry) {

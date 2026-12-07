@@ -50,7 +50,7 @@ const DEFAULT_MARGIN = { top: 30, right: 50, bottom: 35, left: 75 };
 export function exportSpec(config: ChartConfig): PlotSpec {
 	const marks: MarkSpec[] = [];
 	for (const entry of config.entries.values()) {
-		if (entry.derived || entry.hidden) continue;
+		if (entry.derived || entry.hidden || config.isDynamicLayerExiting(entry.id)) continue;
 		const markSpec = entryToMarkSpec(entry, config);
 		if (markSpec) marks.push(markSpec);
 	}

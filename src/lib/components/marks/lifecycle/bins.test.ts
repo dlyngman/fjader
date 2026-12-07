@@ -90,6 +90,18 @@ describe('the plan of a histogram', () => {
 		expect(JSON.stringify(plan.padding())).not.toBe(whole);
 	});
 
+	it('seeds initial bins from initialView so a mark mounting into a zoomed chart skips coarse whole-extent bins', () => {
+		const zoomed = bins(HEATMAP, {
+			initialView: (axis) => (axis === 'x' ? [100, 140] : [2, 3])
+		});
+		const afterRebin = bins(HEATMAP);
+		afterRebin.rebinTo('x', [100, 140]);
+		afterRebin.rebinTo('y', [2, 3]);
+
+		expect(JSON.stringify(zoomed.padding())).toBe(JSON.stringify(afterRebin.padding()));
+		expect(JSON.stringify(zoomed.padding())).not.toBe(JSON.stringify(bins(HEATMAP).padding()));
+	});
+
 	it('counts a view’s level from the binned field’s extent, and none on the other axis', () => {
 		const plan = bins(HISTOGRAM);
 		expect(plan.viewLevel('x', 0, 1000)).not.toBe(plan.viewLevel('x', 0, 10));
