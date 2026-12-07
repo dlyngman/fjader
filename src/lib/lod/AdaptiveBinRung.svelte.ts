@@ -82,9 +82,17 @@ export class AdaptiveBinRung {
 	#prevMultiplier: number;
 	/**
 	 * The level each axis's bins were last resolved at. 0 until a re-bin: a
-	 * mark's first bins are of the field's whole extent.
+	 * mark's first bins are of the field's whole extent, unless they were
+	 * planned at a view (`resolvedAt`).
 	 */
 	#level = { x: 0, y: 0 };
+	/**
+	 * A view the mark's first bins were planned at (`resolvedAt`), per axis,
+	 * until its level is taken: on the first frame with rows, when the field's
+	 * extent is known. Reused arrays: nothing is allocated to say it.
+	 */
+	#plannedAt: { x: [number, number]; y: [number, number] } = { x: [0, 0], y: [0, 0] };
+	#planned = { x: false, y: false };
 	/** The level of the view last read, per axis; NaN before the first. */
 	#viewLevel = { x: NaN, y: NaN };
 	/** Whether the mark has had rows: re-bins start with its first. */
@@ -205,6 +213,20 @@ export class AdaptiveBinRung {
 		gpuCoordinator.addFrameCallback(this.#frameCallback);
 	}
 
+	/**
+	 * The mark's first bins were planned at the view [lo, hi] (Bins'
+	 * `seedInitialView`), not at the field's whole extent. Without this the
+	 * rung counts them at level 0, and a view that IS at level 0 then never
+	 * re-bins them: bins planned for a view the chart no longer shows (a scale
+	 * that kept another column's view) would stay.
+	 */
+	resolvedAt(axis: 'x' | 'y', lo: number, hi: number): void {
+		const at = this.#plannedAt[axis];
+		at[0] = lo;
+		at[1] = hi;
+		this.#planned[axis] = true;
+	}
+
 	// =========================================================================
 	// Frame callback — re-bin triggering
 	// =========================================================================
@@ -235,6 +257,13 @@ export class AdaptiveBinRung {
 		//    level is worked out when the view moved, not on every frame: most
 		//    frames are of another chart, or of this one's marks, not its view.
 		for (const axis of this.#binAxes) {
+			if (this.#planned[axis]) {
+				// The first bins were planned at a view: its level is the one they
+				// are at, and a view at another level is a re-bin like any other.
+				this.#planned[axis] = false;
+				const at = this.#plannedAt[axis];
+				this.#level[axis] = this.#levelOf(axis, at[0], at[1]);
+			}
 			const view = this.#view[axis];
 			const lo = view[0];
 			const hi = view[1];

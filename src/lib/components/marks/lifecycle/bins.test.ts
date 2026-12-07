@@ -107,8 +107,8 @@ describe('the plan of a histogram', () => {
 		expect(JSON.stringify(zoomed.padding())).toBe(JSON.stringify(afterRebin.padding()));
 		expect(JSON.stringify(zoomed.padding())).not.toBe(JSON.stringify(bins(HEATMAP).padding()));
 
-		// A column switch on a shared xLabel resets the scale before seedInitialView runs,
-		// so seeding reads the refreshed full-extent domain rather than the old column's zoom.
+		// The view is read when seedInitialView runs, not at construction: one that
+		// has become the field's whole extent by then seeds the whole extent's bins.
 		let sharedScaleTarget: [number, number] = [100, 140];
 		const switched = bins(HISTOGRAM, {
 			initialView: () => sharedScaleTarget
@@ -116,6 +116,19 @@ describe('the plan of a histogram', () => {
 		sharedScaleTarget = [0, 1000];
 		switched.seedInitialView();
 		expect(JSON.stringify(switched.padding())).toBe(JSON.stringify(bins(HISTOGRAM).padding()));
+	});
+
+	it('says each view it seeds from, and none it does not take', () => {
+		const seeded: Array<[string, number, number]> = [];
+		const zoomed = bins(HEATMAP, {
+			initialView: (axis) => (axis === 'x' ? [100, 140] : null)
+		});
+		zoomed.seedInitialView((axis, lo, hi) => seeded.push([axis, lo, hi]));
+		expect(seeded).toEqual([['x', 100, 140]]);
+
+		// Seeded already: not again, and nothing said.
+		zoomed.seedInitialView((axis, lo, hi) => seeded.push([axis, lo, hi]));
+		expect(seeded).toHaveLength(1);
 	});
 
 	it('counts a view’s level from the binned field’s extent, and none on the other axis', () => {

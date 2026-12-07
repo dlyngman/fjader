@@ -340,6 +340,8 @@ export class MarkLifecycleV2 {
 	#fieldStats = $state<Record<string, { column: string; min: number; max: number }> | null>(null);
 	#schema = $state<Map<string, ColumnSchema> | null>(null);
 	#adaptiveBinRung: AdaptiveBinRung | null = null;
+	/** Whether the first bins are planned at the chart's view (`replacesPredecessor`). */
+	#seedsBinView = true;
 	/** Scrubbable topN param when this mark carries a topN transform (tracked for SQL re-query). */
 	#topNParam: ParamDescriptor | null = null;
 	/** Memoized topN.n value so edits to unrelated params on the same mark never re-query SQL. */
@@ -1853,10 +1855,16 @@ export class MarkLifecycleV2 {
 				this.#dataDerivedDomainsSet
 			);
 
-			// Seed initial bin views after continuous domains land so a column switch
-			// on a shared xLabel/yLabel scale sees its reset target domain, while a
-			// zoomed same-extent swap (e.g. scatter → heatmap) bins at the zoom view.
-			this.#bins.seedInitialView();
+			// The first bins of a mark that has just mounted are planned at the
+			// chart's view (a zoomed scatter replaced by a heatmap bins at the zoom).
+			// Not those of a lifecycle that replaces the mark's own (`replacesPredecessor`).
+			// The rung is told the view taken, so one that is not this field's after
+			// all is re-binned on the first frame.
+			if (this.#seedsBinView) {
+				this.#bins.seedInitialView((axis, lo, hi) =>
+					this.#adaptiveBinRung?.resolvedAt(axis, lo, hi)
+				);
+			}
 
 			// Setting #fieldStats and #schema via $state triggers #resolvedQueryParts
 			// recomputation, which then triggers the registration effect.
@@ -2617,6 +2625,20 @@ export class MarkLifecycleV2 {
 		if (!data || !x) return 'ask';
 		const y = (data.getColumn('y') as ArrayLike<number> | null) ?? null;
 		return countRowsInView(x, y, xLo, xHi, yLo, yHi);
+	}
+
+	/**
+	 * This lifecycle replaces one the mark already had: a channel, a transform
+	 * or a scale changed while the mark stayed mounted (LifecycleMount says, at
+	 * once after constructing it; the setup that reads this is asynchronous).
+	 * Its first bins are then planned at the field's whole extent, not at the
+	 * chart's view: the view may still be the one of what the mark showed
+	 * before. A scale that is the chart's own, or a named group's, outlives a
+	 * column switch, and a histogram switched from a column of tens to one of
+	 * thousands was binned for a view a few units wide.
+	 */
+	replacesPredecessor(): void {
+		this.#seedsBinView = false;
 	}
 
 	/** The mark's lazy density host, or null when no consumer needs density. */

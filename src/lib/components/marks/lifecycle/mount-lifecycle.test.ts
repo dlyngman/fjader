@@ -22,7 +22,11 @@ function makeHarness(
 		resumeMark: vi.fn((id: string) => events.push(`resume:${id}`))
 	};
 
-	const created: Array<{ id: number; destroy: ReturnType<typeof vi.fn> }> = [];
+	const created: Array<{
+		id: number;
+		destroy: ReturnType<typeof vi.fn>;
+		replacesPredecessor: ReturnType<typeof vi.fn>;
+	}> = [];
 	const create = vi.fn(() => {
 		if (opts.shouldCreate && !opts.shouldCreate()) {
 			events.push('create:null');
@@ -32,7 +36,8 @@ function makeHarness(
 		events.push(`create:${id}`);
 		const inst = {
 			id,
-			destroy: vi.fn(() => events.push(`destroy:${id}`))
+			destroy: vi.fn(() => events.push(`destroy:${id}`)),
+			replacesPredecessor: vi.fn()
 		};
 		created.push(inst);
 		return inst as unknown as MarkLifecycleV2;
@@ -104,6 +109,22 @@ describe('LifecycleMount', () => {
 		expect(h.chartContext.suspendMark).not.toHaveBeenCalled();
 		expect(h.chartContext.resumeMark).not.toHaveBeenCalled();
 		expect(h.events).toEqual(['markForRetain:dot-1', 'destroy:1', 'create:2']);
+
+		h.mount.destroy();
+	});
+
+	it('tells a lifecycle built in place of another, and no first one or one shown after a hide', () => {
+		const h = makeHarness();
+		expect(h.created[0].replacesPredecessor).not.toHaveBeenCalled();
+
+		h.mount.sync(false);
+		expect(h.created[1].replacesPredecessor).toHaveBeenCalledTimes(1);
+
+		// Hidden, then shown: the mark's lifecycle went with the hide, so the one
+		// built on show replaces none.
+		h.setHidden(true);
+		h.setHidden(false);
+		expect(h.created[2].replacesPredecessor).not.toHaveBeenCalled();
 
 		h.mount.destroy();
 	});

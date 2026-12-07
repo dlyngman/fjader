@@ -65,6 +65,29 @@ describe('AdaptiveBinRung', () => {
 		expect(a.state.rebins).toHaveLength(1);
 	});
 
+	it('counts first bins planned at a view from that view’s level', () => {
+		// Planned at a narrow view the chart no longer shows (a scale that kept
+		// another column's view): the whole extent is another level, so it re-bins.
+		const stale = harness();
+		const a = stale.mark();
+		a.rung.resolvedAt('x', 0, 10);
+		stale.view(0, 1000);
+		expect(a.state.rebins).toEqual([[0, 1000]]);
+
+		// Planned at the view the chart shows: nothing to re-bin.
+		const zoomed = harness();
+		const b = zoomed.mark();
+		b.rung.resolvedAt('x', 0, 10);
+		zoomed.view(0, 10);
+		expect(b.state.rebins).toEqual([]);
+
+		// Not planned at a view: level 0, as before, and a narrow view re-bins.
+		const plain = harness();
+		const c = plain.mark();
+		plain.view(0, 10);
+		expect(c.state.rebins).toEqual([[0, 10]]);
+	});
+
 	it('re-bins when the view reaches another level, to the view at that moment', () => {
 		const { mark, view } = harness();
 		const a = mark();

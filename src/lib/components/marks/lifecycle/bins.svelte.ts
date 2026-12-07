@@ -111,10 +111,12 @@ export interface BinsHost {
 	readonly domainsSet: () => boolean;
 	/**
 	 * The chart's current view on `axis`, consulted by `seedInitialView()` once
-	 * setup has registered this mark's continuous domains on the chart's scales.
-	 * Reading after domain registration ensures a column switch on a shared
-	 * `xLabel`/`yLabel` scale sees its refreshed/reset target domain while a
-	 * zoomed same-extent swap (e.g. scatter → heatmap) keeps the zoomed view.
+	 * setup has registered this mark's continuous domains on the chart's scales:
+	 * a mark that mounts into a zoomed chart (a scatter replaced by a heatmap)
+	 * bins at the zoom. The view is not known to be this field's: a scale that
+	 * is the chart's own, or a named group's, still holds the view of the
+	 * column it showed before when this is read. So the lifecycle does not seed
+	 * one that replaces the mark's own, and the rung is told what was taken.
 	 */
 	readonly initialView?: (axis: 'x' | 'y') => [number, number] | null;
 	/**
@@ -142,14 +144,21 @@ export class Bins {
 	 * Seed `#lastBinDomain` from the chart's current ready view on each binned
 	 * axis that has not been re-binned yet. Called by the lifecycle after
 	 * setup has updated the axis scales with this mark's own continuous extent.
+	 *
+	 * `onSeed` is told each view taken: the bins are then planned at that
+	 * view's level, not at the whole extent's, and whoever watches the view
+	 * for a rebin (AdaptiveBinRung) must count from there. A view that turns
+	 * out not to be this field's (a scale that outlived a column switch) is
+	 * then another level than the one the chart settles at, and is re-binned.
 	 */
-	seedInitialView(): void {
+	seedInitialView(onSeed?: (axis: 'x' | 'y', lo: number, hi: number) => void): void {
 		if (!this.#host.initialView) return;
 		for (const axis of new Set(this.axes)) {
 			if (this.#lastBinDomain[axis]) continue;
 			const view = this.#host.initialView(axis);
 			if (view && isFinite(view[0]) && isFinite(view[1]) && view[0] < view[1]) {
 				this.#lastBinDomain[axis] = [view[0], view[1]];
+				onSeed?.(axis, view[0], view[1]);
 			}
 		}
 	}
