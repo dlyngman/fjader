@@ -38,6 +38,12 @@ const OPACITY_RATIO = 1.25;
 export interface OpacityParamOptions {
 	/** The mark's authored constant opacity. */
 	getBase: () => number;
+	/**
+	 * Whether Shift+scroll scrubs it (default true): dots thin their overplotting
+	 * so; a mark whose opacity is set for it (rects dimmed under a layer) keeps
+	 * it in the palette only.
+	 */
+	scrub?: boolean;
 	getParam: <T extends number | string>(paramId: string, base: T) => T;
 	setParam: (paramId: string, value: number | string, base: number | string) => void;
 }
@@ -81,30 +87,32 @@ export function createOpacityParam(opts: OpacityParamOptions): ParamDescriptor {
 		get,
 		set,
 		range: { min: OPACITY_MIN, max: OPACITY_MAX, step: 0.01, bigStep: 0.1 },
-		scrub: {
-			step(wheel: number): boolean {
-				if (wheel === 0) return false;
-				scrollAccum += isCoarserWheel(wheel) ? Math.abs(wheel) : -Math.abs(wheel);
-				if (Math.abs(scrollAccum) < STEP_PX) return false;
-				const steps = Math.trunc(scrollAccum / STEP_PX);
-				scrollAccum -= steps * STEP_PX;
-				const cur = get();
-				const next = roundOpacity(cur * OPACITY_RATIO ** steps);
-				if (next === cur) {
-					scrollAccum = 0;
-					return false;
-				}
-				opts.setParam('opacity', next, opts.getBase());
-				return true;
-			},
-			// Coarser is more opaque, toward 1.
-			towards: (wheel) => (isCoarserWheel(wheel) ? 'max' : 'min'),
-			readout(): string {
-				const b = bound();
-				return `opacity ${get()}${b === 'max' ? ' · opaque' : b === 'min' ? ' · faintest' : ''}`;
-			},
-			bound
-		},
+		...(opts.scrub !== false && {
+			scrub: {
+				step(wheel: number): boolean {
+					if (wheel === 0) return false;
+					scrollAccum += isCoarserWheel(wheel) ? Math.abs(wheel) : -Math.abs(wheel);
+					if (Math.abs(scrollAccum) < STEP_PX) return false;
+					const steps = Math.trunc(scrollAccum / STEP_PX);
+					scrollAccum -= steps * STEP_PX;
+					const cur = get();
+					const next = roundOpacity(cur * OPACITY_RATIO ** steps);
+					if (next === cur) {
+						scrollAccum = 0;
+						return false;
+					}
+					opts.setParam('opacity', next, opts.getBase());
+					return true;
+				},
+				// Coarser is more opaque, toward 1.
+				towards: (wheel) => (isCoarserWheel(wheel) ? 'max' : 'min'),
+				readout(): string {
+					const b = bound();
+					return `opacity ${get()}${b === 'max' ? ' · opaque' : b === 'min' ? ' · faintest' : ''}`;
+				},
+				bound
+			}
+		}),
 		summary: () => `opacity ${get()}`
 	};
 }

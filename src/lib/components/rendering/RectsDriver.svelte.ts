@@ -27,6 +27,11 @@ export interface RectsInputs {
 	colorValueData: Float32Array | null;
 	alphaData: Float32Array | null;
 	/**
+	 * The mark's opacity, multiplying each row's alpha: a renderer uniform,
+	 * eased when it changes (rects dimmed under a layer), no commit. Default 1.
+	 */
+	opacity?: number;
+	/**
 	 * A bar's selected share per row (see BINDINGS.SHARE), or null for none: a
 	 * bar mark with a topN Other bucket passes its lifecycle's `otherRows.split`.
 	 * The fragment draws the bar above the share dimmed.
@@ -167,7 +172,8 @@ export function rectsDriver(context: RectsContext, inputs: RectsInputs): RectsDr
 		SPLIT_ALONG_X: 44,
 		ENTRANCE_AXIS: 48,
 		SEAM_FADE: 52,
-		LAYER_ALPHA: 56
+		LAYER_ALPHA: 56,
+		OPACITY: 60
 	};
 
 	const { chartContext, webGPUContext, gpuCoordinator } = context;
@@ -178,6 +184,7 @@ export function rectsDriver(context: RectsContext, inputs: RectsInputs): RectsDr
 	const y1Data = $derived(inputs.y1Data);
 	const colorValueData = $derived(inputs.colorValueData ?? null);
 	const alphaData = $derived(inputs.alphaData ?? null);
+	const opacity = $derived(inputs.opacity ?? 1);
 	const share = $derived(inputs.share ?? null);
 	const facetData = $derived(inputs.facetData ?? null);
 	const dataVersion = $derived(inputs.dataVersion);
@@ -230,11 +237,19 @@ export function rectsDriver(context: RectsContext, inputs: RectsInputs): RectsDr
 		zIndex,
 		label: 'Rects',
 		layerAlpha: { binding: BINDINGS.CONSTANTS, offset: UNIFORM_OFFSETS.LAYER_ALPHA },
+		opacity: { binding: BINDINGS.CONSTANTS, offset: UNIFORM_OFFSETS.OPACITY },
 		getCommitRest: () => inputs.onRest,
 		// Destroyed by this driver's destroy, not with a component.
 		detached: true
 	});
 	const renderer = $derived(host.renderer);
+	// The opacity, eased on the renderer's uniform: dimming rects under a layer
+	// morphs with no commit and no placement pass.
+	$effect(() => {
+		const value = opacity;
+		const r = renderer;
+		untrack(() => r?.easeOpacityTo(value));
+	});
 	const initializationError = $derived(host.error);
 	let rectGeometryBuffer: GPUBuffer;
 
@@ -261,7 +276,7 @@ export function rectsDriver(context: RectsContext, inputs: RectsInputs): RectsDr
       entranceAxis: u32,        // 0: fades in, 1: grows along x, 2: along y
       seamFade: f32,            // Share of the inset on sibling seams (rebins)
       layerAlpha: f32,          // Animated presence/handoff alpha (BaseGPURenderer.fadeLayerTo)
-      _pad2: u32,
+      opacity: f32,             // The mark's opacity, eased (BaseGPURenderer.easeOpacityTo)
     };
     @group(1) @binding(6) var<uniform> markConstants: MarkConstants;
 
@@ -295,10 +310,11 @@ export function rectsDriver(context: RectsContext, inputs: RectsInputs): RectsDr
       var output: VertexOutput;
       output.position = pixelsToClip(worldPos);
       output.colorValue = r.colorValue;
-      // Multiply animated layerAlpha in vertexMain (runs every frame without
-      // re-dispatching the placement compute kernel).
-      output.alpha = r.alpha * markConstants.layerAlpha;
-      output.alphaRest = r.alphaRest * markConstants.layerAlpha;
+      // Multiply the animated layerAlpha and opacity in vertexMain (every frame,
+      // without re-dispatching the placement compute kernel).
+      let fade = markConstants.layerAlpha * markConstants.opacity;
+      output.alpha = r.alpha * fade;
+      output.alphaRest = r.alphaRest * fade;
       // An Other row (share > 0) is drawn in two parts, mixed in the fragment
       // at its share; every other row is -1, one part.
       output.share = select(-1.0, r.share - 1.0, r.share > 0.5);
@@ -682,6 +698,8 @@ export function rectsDriver(context: RectsContext, inputs: RectsInputs): RectsDr
 		// Full gaps on sibling seams; a running fade writes its own value on top.
 		view.setFloat32(UNIFORM_OFFSETS.SEAM_FADE, 1, LE);
 		view.setFloat32(UNIFORM_OFFSETS.LAYER_ALPHA, 1, LE);
+		// The renderer's to keep (easeOpacityTo): written back over this.
+		view.setFloat32(UNIFORM_OFFSETS.OPACITY, 1, LE);
 
 		// The bin edges are the band axis's static pair: a cut writes the pieces'
 		// own. Seams only where the pipeline reads them, on the axis it was built for.

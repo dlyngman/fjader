@@ -62,6 +62,8 @@ export interface RendererHostOptions {
 	label?: string;
 	/** Declared `layerAlpha` uniform slot for presence/handoff fades. */
 	layerAlpha?: { binding: number; offset: number } | null;
+	/** Declared `opacity` uniform slot: the mark's opacity, eased (BaseGPURenderer.easeOpacityTo). */
+	opacity?: { binding: number; offset: number } | null;
 	/** Optional lookup for a commit-rest callback; null/undefined skips rest work. */
 	getCommitRest?: () => (() => void) | null | undefined;
 }
@@ -199,6 +201,7 @@ export class RendererHost {
 			readsChartScales,
 			space,
 			layerAlpha,
+			opacity,
 			getCommitRest
 		} = this.#options;
 		try {
@@ -210,6 +213,7 @@ export class RendererHost {
 				readsChartScales,
 				space,
 				layerAlpha,
+				opacity,
 				getCommitRest,
 				// A recompile for changed scale types: recorded as a failed mount is.
 				onError: (error) => {
