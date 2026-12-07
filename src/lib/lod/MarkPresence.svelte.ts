@@ -62,6 +62,12 @@ export interface MarkPresenceOptions {
 	readonly autoSync?: boolean;
 	/** Optional callback invoked whenever a fade-out finishes (`mounted: true → false`). */
 	readonly onSettledHidden?: () => void;
+	/**
+	 * Whether the mark is still reading what it asked for (a query in flight,
+	 * columns still landing), for a crossfade deciding whether its wait has
+	 * stalled. Asked, not followed. None: never reading.
+	 */
+	readonly reading?: () => boolean;
 }
 
 export class MarkPresence {
@@ -110,6 +116,11 @@ export class MarkPresence {
 	/** Whether this mark is currently held at alpha 1 waiting for an incoming mark to rest. */
 	get heldAtOne(): boolean {
 		return this.#heldAtOne;
+	}
+
+	/** Whether the mark is still reading what it asked for (`MarkPresenceOptions.reading`). */
+	get reading(): boolean {
+		return this.#opts.reading?.() ?? false;
 	}
 
 	/** Number of currently attached renderers (for diagnostics/tests). */

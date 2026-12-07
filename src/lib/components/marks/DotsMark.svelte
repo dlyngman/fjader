@@ -116,7 +116,9 @@
 	const presence = createMarkPresence({
 		markId,
 		chartContext,
-		intent: () => !entry.hidden
+		intent: () => !entry.hidden,
+		// Read when a crossfade's wait runs out, after `setup` is declared below.
+		reading: () => setup?.reading ?? false
 	});
 
 	// 1. Color Logic — reads from entry

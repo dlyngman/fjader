@@ -183,4 +183,40 @@ describe('CrossfadeHandoff', () => {
 		expect(onStartFade).not.toHaveBeenCalled();
 		expect(onFatalRevert).not.toHaveBeenCalled();
 	});
+
+	it('times out only when not reading, and not after rest', () => {
+		vi.useFakeTimers();
+		try {
+			let reading = true;
+			const onTimeout = vi.fn();
+			const cf = new CrossfadeHandoff({
+				incomingId: 'dyn-dot-1',
+				outgoingIds: ['rect-1'],
+				onStartFade: vi.fn(),
+				onFatalRevert: vi.fn(),
+				timeoutMs: 100,
+				reading: () => reading,
+				onTimeout
+			});
+			vi.advanceTimersByTime(100);
+			expect([cf.phase, onTimeout.mock.calls.length]).toEqual(['waiting', 0]);
+			reading = false;
+			vi.advanceTimersByTime(100);
+			expect([cf.phase, onTimeout.mock.calls.length]).toEqual(['cancelled', 1]);
+
+			const rested = new CrossfadeHandoff({
+				incomingId: 'dyn-dot-2',
+				outgoingIds: ['rect-1'],
+				onStartFade: vi.fn(),
+				onFatalRevert: vi.fn(),
+				timeoutMs: 100,
+				onTimeout
+			});
+			rested.onIncomingRest();
+			vi.advanceTimersByTime(1000);
+			expect([rested.phase, onTimeout.mock.calls.length]).toEqual(['done', 1]);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
 });

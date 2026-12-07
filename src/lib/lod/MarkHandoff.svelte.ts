@@ -152,7 +152,8 @@ export class MarkHandoff<TValue = number> {
  * Phase of a crossfade handoff between distinct marks:
  * - `waiting`: outgoing mark(s) stay at alpha 1 while incoming loads/commits at alpha 0.
  * - `done`: incoming reported commit rest; both sides were released to fade in lockstep.
- * - `cancelled`: interrupted by user reversal/undo or reverted after a fatal incoming error.
+ * - `cancelled`: interrupted by user reversal/undo, reverted after a fatal incoming error, or
+ *   stopped waiting after a timeout with the incoming mark not reading.
  */
 export type CrossfadePhase = 'waiting' | 'done' | 'cancelled';
 
@@ -169,13 +170,30 @@ export interface CrossfadeHandoffOptions {
 	readonly onCancel?: (deferSync: boolean) => void;
 	/** Called when the incoming mark reports a fatal problem while waiting: revert intent. */
 	readonly onFatalRevert: (message: string) => void;
+	/**
+	 * How long to wait for the incoming mark's rest before asking whether it is
+	 * still reading; none: wait for rest, a fatal problem or a cancel only.
+	 */
+	readonly timeoutMs?: number;
+	/**
+	 * Whether the incoming mark is still reading what it asked for (a query in
+	 * flight, columns still landing). Asked when the timeout runs out: while it
+	 * reads, the wait is a slow read, not a stall, and the timeout starts again.
+	 */
+	readonly reading?: () => boolean;
+	/**
+	 * Called when the timeout ran out with the incoming mark not reading: the
+	 * handoff stops waiting. Intent stays with the incoming mark.
+	 */
+	readonly onTimeout?: () => void;
 }
 
 /**
  * Thin crossfade coordinator for distinct-mark handoffs (`replaceMark` and its
  * undo/redo): enforces the single rule that outgoing stays at full visibility
- * until the incoming mark reports commit rest, and reverts intent cleanly if
- * the incoming mark fails fatally before resting.
+ * until the incoming mark reports commit rest, reverts intent cleanly if the
+ * incoming mark fails fatally before resting, and stops waiting (intent kept)
+ * if it neither rests nor reads within the timeout.
  */
 export class CrossfadeHandoff {
 	phase: CrossfadePhase = $state('waiting');
@@ -183,16 +201,43 @@ export class CrossfadeHandoff {
 	readonly outgoingIds: readonly string[];
 
 	#opts: CrossfadeHandoffOptions;
+	#timer: ReturnType<typeof setTimeout> | null = null;
 
 	constructor(opts: CrossfadeHandoffOptions) {
 		this.#opts = opts;
 		this.incomingId = opts.incomingId;
 		this.outgoingIds = opts.outgoingIds;
+		this.#arm();
 	}
+
+	#arm(): void {
+		const ms = this.#opts.timeoutMs;
+		if (ms === undefined || !this.#opts.onTimeout) return;
+		this.#timer = setTimeout(this.#expire, ms);
+	}
+
+	#disarm(): void {
+		if (this.#timer === null) return;
+		clearTimeout(this.#timer);
+		this.#timer = null;
+	}
+
+	/** The timeout ran out: wait again while the incoming mark reads, else stop waiting. */
+	#expire = (): void => {
+		this.#timer = null;
+		if (this.phase !== 'waiting') return;
+		if (this.#opts.reading?.()) {
+			this.#arm();
+			return;
+		}
+		this.phase = 'cancelled';
+		this.#opts.onTimeout?.();
+	};
 
 	/** Incoming mark's current commit landed and is at rest: begin synchronized crossfade. */
 	onIncomingRest(): void {
 		if (this.phase !== 'waiting') return;
+		this.#disarm();
 		this.phase = 'done';
 		this.#opts.onStartFade();
 	}
@@ -200,6 +245,7 @@ export class CrossfadeHandoff {
 	/** Incoming mark hit a fatal problem while waiting: cancel handoff and revert intent. */
 	onIncomingFatal(message: string): void {
 		if (this.phase !== 'waiting') return;
+		this.#disarm();
 		this.phase = 'cancelled';
 		this.#opts.onFatalRevert(message);
 	}
@@ -207,6 +253,7 @@ export class CrossfadeHandoff {
 	/** Cancel before rest (e.g. user reversed with undo or triggered another replacement). */
 	cancel(deferSync = false): void {
 		if (this.phase !== 'waiting') return;
+		this.#disarm();
 		this.phase = 'cancelled';
 		this.#opts.onCancel?.(deferSync);
 	}
