@@ -21,7 +21,14 @@
 	// (a pan, a zoom, a linked chart's): it stays where it was put, never
 	// travelling with the axis. The domain is read only while one is placed.
 	const x = $derived(
-		c.readout?.shows(c.chartId, 'x', () => c.xScale?.domain()) ? c.readout.x : null
+		c.readout?.shows(
+			c.chartId,
+			'x',
+			() => c.xScale?.domain(),
+			() => c.yScale?.domain()
+		)
+			? c.readout.x
+			: null
 	);
 	const y = $derived(
 		c.readout?.shows(c.chartId, 'y', () => c.yScale?.domain()) ? c.readout.y : null

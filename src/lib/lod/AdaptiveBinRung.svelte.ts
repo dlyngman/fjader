@@ -162,6 +162,8 @@ export class AdaptiveBinRung {
 			range: { min: BIN_MULTIPLIER_MIN, max: BIN_MULTIPLIER_MAX, step: 0.1, bigStep: 0.5 },
 			scrub: {
 				step: (wheel) => this.adjustResolution(wheel),
+				// Finer is the multiplier's max (bound).
+				towards: (wheel) => (isCoarserWheel(wheel) ? 'min' : 'max'),
 				readout: () => this.readout(),
 				bound: () => this.bound()
 			},

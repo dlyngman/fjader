@@ -97,6 +97,8 @@ export function createOpacityParam(opts: OpacityParamOptions): ParamDescriptor {
 				opts.setParam('opacity', next, opts.getBase());
 				return true;
 			},
+			// Coarser is more opaque, toward 1.
+			towards: (wheel) => (isCoarserWheel(wheel) ? 'max' : 'min'),
 			readout(): string {
 				const b = bound();
 				return `opacity ${get()}${b === 'max' ? ' · opaque' : b === 'min' ? ' · faintest' : ''}`;
@@ -176,6 +178,8 @@ export function createTopNParam(opts: TopNParamOptions): ParamDescriptor {
 				opts.setParam('topN.n', next, opts.getBase());
 				return true;
 			},
+			// Up (wheel < 0) is more categories, toward the max.
+			towards: (wheel) => (wheel < 0 ? 'max' : 'min'),
 			readout(): string {
 				const cur = get();
 				const b = bound();

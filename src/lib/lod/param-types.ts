@@ -8,6 +8,12 @@ export interface ParamScrub {
 	readonly readout: () => string | null;
 	/** Whether the param is currently pinned at its min or max bound. */
 	readonly bound: () => 'min' | 'max' | null;
+	/**
+	 * Which bound a wheel step (shiftWheelDelta) pushes toward: a scroll at a
+	 * bound is a push past it only this way, not a step away from it that has
+	 * not added up to a change yet. Absent: never a push.
+	 */
+	readonly towards?: (wheel: number) => 'min' | 'max';
 }
 
 /** Diagnostic readout row rendered alongside a param in the palette. */
@@ -104,6 +110,8 @@ export interface MarkParamSurface {
 	readout(): string | null;
 	/** Current bound of the mark's scrub param ('min' | 'max' | null). */
 	bound(): 'min' | 'max' | null;
+	/** Which bound a wheel step pushes the scrub param toward (ParamScrub.towards); null: none. */
+	towards?(wheel: number): 'min' | 'max' | null;
 	/** Density context for palette/diagnostic display (null if no DensityHost). */
 	getDensityCtx(): DensityContext | null;
 	/** DensityHost for non-reactive diagnostic polling (queryLatencyMs, frameCallbackCount, etc.). */

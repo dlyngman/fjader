@@ -1213,6 +1213,7 @@ export class MarkLifecycleV2 {
 				scrub: (wheel) => getScrubParam()?.scrub?.step(wheel) ?? false,
 				readout: () => getScrubParam()?.scrub?.readout() ?? null,
 				bound: () => getScrubParam()?.scrub?.bound() ?? null,
+				towards: (wheel) => getScrubParam()?.scrub?.towards?.(wheel) ?? null,
 				getDensityCtx: () => this.#densityHost?.ctx ?? null,
 				getDensityHost: () => this.#densityHost,
 				getDiagnostics: () => ({

@@ -1247,6 +1247,12 @@ export class BaseGPURenderer {
 	/** A column's upload, whatever a hold defers: what the GPU holds for `binding`. */
 	#writeAttributeNow(binding: number, data: AllowSharedBufferSource): void {
 		if (!this.#device) return;
+		// Another array committed where a value eased (a constant opacity
+		// becoming a column, or a new constant): the commit is what is drawn.
+		if (binding === this.#columnValueBinding) {
+			this.#columnValue.stop();
+			this.#columnValueBinding = -1;
+		}
 		this.#lastStatic.set(binding, data);
 		this.#attributeVersion++;
 

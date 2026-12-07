@@ -871,6 +871,19 @@ describe('deferred dynamic layer removal and crossfade handoffs', () => {
 		expect(config.dynamicLayers.map((l) => l.id)).toEqual([scatterId]);
 	});
 
+	it('restoring mid-fade swaps both sides at once, the outgoing first', () => {
+		const { config, heat, scatterId, scatter } = replacedHeatmap();
+		// The crossfade runs: the heatmap fades out, still drawn.
+		config.notifyRest(scatterId);
+		heat.presence.sync();
+		expect([heat.presence.interactive, scatter.presence.interactive]).toEqual([false, true]);
+
+		// No wait (the heatmap is still drawn): reconciled now, not in effect order.
+		expect(config.restoreReplacedMark(scatterId)).toBe(true);
+		expect(config.isCrossfadeIncoming('rect-1')).toBe(false);
+		expect([heat.presence.interactive, scatter.presence.interactive]).toEqual([true, false]);
+	});
+
 	it('has nothing to restore once the replaced mark is shown by hand', () => {
 		const { config, scatterId } = replacedHeatmap();
 		config.setMarkHidden('rect-1', false);

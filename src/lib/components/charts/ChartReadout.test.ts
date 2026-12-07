@@ -143,6 +143,23 @@ describe('ChartReadout hints', () => {
 		expect(r.hintFor('a', [0, 10], [1, 5])).toBeNull();
 		expect(r.shows('a', 'x', () => [0, 9])).toBe(false);
 		expect(r.shows('a', 'x', () => [0, 10])).toBe(true);
+		// Moved in y only (a vertical pan): not drawn either, as Enter refuses it.
+		expect(
+			r.shows(
+				'a',
+				'x',
+				() => [0, 10],
+				() => [1, 5]
+			)
+		).toBe(false);
+		expect(
+			r.shows(
+				'a',
+				'x',
+				() => [0, 10],
+				() => [0, 5]
+			)
+		).toBe(true);
 		// A drawn domain settled onto the view up to floating point is the view.
 		expect(r.shows('a', 'x', () => [1e-12, 10 - 1e-12])).toBe(true);
 

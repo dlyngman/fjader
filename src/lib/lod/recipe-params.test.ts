@@ -168,6 +168,15 @@ describe('createOpacityParam', () => {
 		expect(param.scrub!.readout()).toBe('opacity 0.02 · faintest');
 	});
 
+	it('says which bound a wheel step pushes toward: coarser (down) is opaque', () => {
+		const { param } = opacity(1);
+		expect(param.scrub!.bound()).toBe('max');
+		expect(param.scrub!.towards!(30)).toBe('max');
+		// A step away from opaque, not yet a change: no push past it.
+		expect(param.scrub!.towards!(-30)).toBe('min');
+		expect(param.scrub!.step(-30)).toBe(false);
+	});
+
 	it('waits for a step’s worth of scroll, and writes no override back at its base', () => {
 		const { param, overrides } = opacity(0.2);
 		expect(param.scrub!.step(30)).toBe(false);

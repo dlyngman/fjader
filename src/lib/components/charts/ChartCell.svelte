@@ -826,9 +826,12 @@
 			// In the x spot for either axis, where a longer readout has room.
 			const said = surface.readout();
 			if (!said) return;
+			// At a bound, and pushing past it: not a step away from it that has
+			// not added up to a change yet.
+			const bound = changed ? null : surface.bound();
 			if (changed) {
 				weighedX0 = NaN;
-			} else if (surface.bound() !== null) {
+			} else if (bound !== null && surface.towards?.(delta) === bound) {
 				const x = viewTarget(chartContext.xScaleState);
 				const y = viewTarget(chartContext.yScaleState);
 				if (x && y) {

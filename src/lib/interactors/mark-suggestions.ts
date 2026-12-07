@@ -62,8 +62,9 @@ function isBin(value: unknown): value is BinFieldSpec {
  */
 function aggregateOf(value: unknown): { fn: string; field: string | null } | null {
 	if (typeof value === 'string') {
-		const m = /^\s*(\w+)\(\s*(\w*)\s*\)\s*$/.exec(value);
-		return m ? { fn: m[1].toLowerCase(), field: m[2] || null } : null;
+		// The field as written: a quoted or hyphenated name too (`avg(dep-delay)`).
+		const m = /^\s*(\w+)\(([^)]*)\)\s*$/.exec(value);
+		return m ? { fn: m[1].toLowerCase(), field: m[2].trim() || null } : null;
 	}
 	if (typeof value !== 'object' || value === null) return null;
 	const { aggregate, field } = value as { aggregate?: unknown; field?: unknown };

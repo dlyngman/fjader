@@ -91,6 +91,12 @@ describe('boundSuggestion', () => {
 		});
 	});
 
+	it('reads the field of an aggregate as written, a hyphenated name too', () => {
+		const avg: MarkSpec = { ...HEATMAP, fill: 'avg(dep-delay)' };
+		const s = boundSuggestion(ctx({ spec: avg }), 'bin.multiplier', 'max');
+		expect(s?.action.kind === 'replace' && s.action.spec).toMatchObject({ fill: 'dep-delay' });
+	});
+
 	it('offers no dots for rects binned on one axis, or with a fill that is no aggregate', () => {
 		const oneAxis: MarkSpec = { ...HEATMAP, y: 'y' };
 		const column: MarkSpec = { ...HEATMAP, fill: 'density' };

@@ -261,13 +261,21 @@ export class ChartReadout {
 	shows(
 		cellId: string,
 		axis: 'x' | 'y',
-		domain: () => ArrayLike<unknown> | null | undefined
+		domain: () => ArrayLike<unknown> | null | undefined,
+		yDomain?: () => ArrayLike<unknown> | null | undefined
 	): boolean {
 		if (!this.holds(cellId, axis)) return false;
 		const slot = axis === 'x' ? this.x : this.y;
-		// A suggestion is for the view it was offered in: not drawn once it moved.
+		// A suggestion is for the view it was offered in, on both axes (as
+		// Enter checks, hintFor): not drawn once either moved.
 		const hint = axis === 'x' ? this.#hint : null;
-		if (hint && hint.cellId === cellId && moved(domain(), hint.x0, hint.x1)) return false;
+		if (
+			hint &&
+			hint.cellId === cellId &&
+			(moved(domain(), hint.x0, hint.x1) || moved(yDomain?.(), hint.y0, hint.y1))
+		) {
+			return false;
+		}
 		return Number.isNaN(slot.px) || !slot.stale(domain());
 	}
 

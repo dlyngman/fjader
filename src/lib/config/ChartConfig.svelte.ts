@@ -982,6 +982,14 @@ export class ChartConfig {
 
 		mutate();
 
+		if (!before) {
+			// No wait (a mid-fade reversal, or nothing drawn to hold): both sides
+			// reconciled now, outgoing first, so their interactive predicates
+			// (legend, tooltips) swap at once rather than in effect order, as
+			// an undo's do.
+			this.#presences.get(outgoingId)?.sync();
+			this.#presences.get(incomingId)?.sync();
+		}
 		if (before) {
 			const after: UndoEntry = {
 				snapshot: this.#takeSnapshot(),
