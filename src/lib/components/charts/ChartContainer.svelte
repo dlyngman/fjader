@@ -860,7 +860,7 @@
 	// WeakMap-cached by immutable DynamicLayer object so adding/removing one
 	// layer preserves expression and transform identities on all other layers.
 	const resolveDynamicLayer = createDynamicLayerResolver();
-	const resolvedDynamicLayers = $derived(chartConfig.dynamicLayers.map(resolveDynamicLayer));
+	const resolvedDynamicLayers = $derived(chartConfig.mountedDynamicLayers.map(resolveDynamicLayer));
 
 	// The chart's canvas, with its children as its components: the unfaceted
 	// cell renders it, or a facet grid renders it once, in the hidden marks
@@ -939,6 +939,7 @@
 	{#if topLegends.length > 0}
 		<div
 			class="legend-container legend-top"
+			class:legend-top-reserved={topLegends.some((l) => l.inferred)}
 			style:padding-left="{cellMargin.left}px"
 			style:padding-right="{cellMargin.right}px"
 		>
@@ -1124,6 +1125,16 @@
 		margin-bottom: -20px;
 		position: relative;
 		z-index: 4;
+	}
+
+	/* An inferred top legend can swap between a continuous ramp (~50px),
+	   ordinal swatches (~33px), and empty; reserve the taller height so
+	   the inner plot area stays stationary during mark handoffs. */
+	.legend-top-reserved {
+		min-height: 52px;
+		display: flex;
+		flex-direction: column;
+		justify-content: flex-end;
 	}
 
 	.legend-right {

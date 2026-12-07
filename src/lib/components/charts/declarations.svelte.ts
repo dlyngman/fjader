@@ -67,6 +67,8 @@ export type LegendPosition = 'top' | 'right';
 export interface LegendDeclaration {
 	readonly snippet: Snippet;
 	readonly position: LegendPosition;
+	/** True when `<Legend>` infers its scale dynamically (no fixed `color` prop). */
+	readonly inferred?: boolean;
 }
 
 interface Specs {
@@ -242,12 +244,15 @@ export function declareOverlay(
  */
 export function declareLegend(
 	snippet: Snippet,
-	options: { readonly position: LegendPosition }
+	options: { readonly position: LegendPosition; readonly inferred?: boolean }
 ): void {
 	declareInChart('legend', {
 		snippet,
 		get position() {
 			return options.position;
+		},
+		get inferred() {
+			return options.inferred;
 		}
 	});
 }

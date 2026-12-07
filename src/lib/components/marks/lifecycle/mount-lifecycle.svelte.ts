@@ -70,12 +70,16 @@ export class LifecycleMount {
 			this.#suspended = false;
 			this.#needsResume = false;
 		}
+		// A lifecycle built in place of another, the mark still mounted and shown:
+		// told so, since what the chart shows then is its predecessor's (its view).
+		const replaces = this.current !== null;
 		if (this.current && retain) {
 			gpuCoordinator?.markForRetain(markId);
 		}
 		this.current?.destroy();
 		this.current = null;
 		this.current = create();
+		if (replaces) this.current?.replacesPredecessor();
 		if (!this.current) {
 			gpuCoordinator?.releaseRetained(markId);
 		}
@@ -103,8 +107,10 @@ export function createMarkPresence(opts: {
 }): MarkPresence {
 	const { markId, chartContext, intent, isDerived = false } = opts;
 	const presence = new MarkPresence({
-		intent,
-		shouldStartAtZero: () => !isDerived && Boolean(chartContext.config?.entrance?.opened)
+		intent: () => intent() && !chartContext.config?.isDynamicLayerExiting?.(markId),
+		shouldStartAtZero: () => !isDerived && Boolean(chartContext.config?.entrance?.opened),
+		holdAtZero: () => !isDerived && Boolean(chartContext.config?.isCrossfadeIncoming?.(markId)),
+		onSettledHidden: () => chartContext.config?.onPresenceSettledHidden?.(markId)
 	});
 	if (!isDerived) {
 		chartContext.config?.registerPresence?.(markId, presence);

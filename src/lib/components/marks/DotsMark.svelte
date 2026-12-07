@@ -448,8 +448,34 @@
 		},
 		get bandAxis() {
 			return setup?.alignedBand ?? null;
+		},
+		get onRest() {
+			return chartContext.config.hasRestListener(markId) ? reportRest : null;
 		}
 	};
+
+	function reportRest(): void {
+		untrack(() => {
+			if (setup?.resultIsCurrent) chartContext.config.notifyRest(markId);
+		});
+	}
+
+	// An empty result (`instanceCount === 0`) leaves `canDraw` false so no driver
+	// commits; still report rest once `resultIsCurrent` so handoffs never stall.
+	$effect(() => {
+		if (
+			!presence.mounted ||
+			!setup ||
+			setup.dataVersion <= 0 ||
+			instanceCount !== 0 ||
+			!chartContext.config.hasRestListener(markId)
+		) {
+			return;
+		}
+		untrack(() => {
+			if (setup.resultIsCurrent) chartContext.config.notifyRest(markId);
+		});
+	});
 
 	let dots = $state.raw<DotsDriver | null>(null);
 	// Only `canDraw` is read here; the driver is made untracked, and its own

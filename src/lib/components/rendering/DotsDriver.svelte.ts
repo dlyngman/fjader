@@ -103,6 +103,8 @@ export interface DotsInputs {
 	sizeMode?: number;
 	sizeScaleIndex?: number;
 	markId?: string;
+	/** Called once the latest commit is on the GPU and at rest (for crossfade handoffs). */
+	onRest?: (() => void) | null;
 	/**
 	 * The band axis, when this mark's rows are one per category in category
 	 * order and may therefore morph. null to morph nothing.
@@ -185,6 +187,7 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 		zIndex,
 		label: 'Dots',
 		layerAlpha: { binding: BINDINGS.CONSTANTS, offset: UNIFORM_OFFSETS.LAYER_ALPHA },
+		getCommitRest: () => inputs.onRest,
 		// Destroyed by this driver's destroy, not with a component.
 		detached: true
 	});

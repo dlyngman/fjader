@@ -49,6 +49,13 @@ export interface MarkPresenceOptions {
 	 */
 	readonly shouldStartAtZero?: () => boolean;
 	/**
+	 * Whether an initially visible mount should stay held at `layerAlpha = 0`
+	 * (`targetAlpha = 0`, `interactive = false`) until `releaseCrossfadeIn()` is
+	 * called (used when this mark is the incoming side of a crossfade waiting
+	 * for its first commit rest).
+	 */
+	readonly holdAtZero?: () => boolean;
+	/**
 	 * When true (default), installs an `$effect` tracking `intent()` to call
 	 * `sync()`. Set false in unit tests that drive `sync()` directly.
 	 */
@@ -80,6 +87,8 @@ export class MarkPresence {
 	#opts: MarkPresenceOptions;
 	#synced = false;
 	#startAtZero = false;
+	#heldAtZero = false;
+	#heldAtOne = false;
 	#fadeGen = 0;
 	#renderers = new Set<FadeableRenderer>();
 	#fadingOut = new Set<FadeableRenderer>();
@@ -90,7 +99,17 @@ export class MarkPresence {
 	 * before its first commit (preventing a 1-frame flash at alpha 1).
 	 */
 	get shouldStartAtZero(): boolean {
-		return this.#startAtZero;
+		return this.#startAtZero || this.#heldAtZero;
+	}
+
+	/** Whether this mark is currently held at alpha 0 waiting for crossfade-in release. */
+	get heldAtZero(): boolean {
+		return this.#heldAtZero;
+	}
+
+	/** Whether this mark is currently held at alpha 1 waiting for an incoming mark to rest. */
+	get heldAtOne(): boolean {
+		return this.#heldAtOne;
 	}
 
 	/** Number of currently attached renderers (for diagnostics/tests). */
@@ -123,9 +142,16 @@ export class MarkPresence {
 
 		if (first) {
 			if (wanted) {
-				this.#startAtZero = this.#opts.shouldStartAtZero?.() ?? false;
-				this.mounted = true;
-				this.targetAlpha = 1;
+				if (this.#opts.holdAtZero?.()) {
+					this.#heldAtZero = true;
+					this.#startAtZero = true;
+					this.mounted = true;
+					this.targetAlpha = 0;
+				} else {
+					this.#startAtZero = this.#opts.shouldStartAtZero?.() ?? false;
+					this.mounted = true;
+					this.targetAlpha = 1;
+				}
 			} else {
 				this.#startAtZero = true;
 				this.mounted = false;
@@ -135,6 +161,14 @@ export class MarkPresence {
 		}
 
 		if (wanted) {
+			// Intent returned to visible: clear any outgoing crossfade hold.
+			this.#heldAtOne = false;
+			if (this.#heldAtZero) {
+				// Still waiting for incoming commit rest before starting fade-in.
+				this.mounted = true;
+				this.targetAlpha = 0;
+				return;
+			}
 			if (this.targetAlpha === 1 && this.mounted) return;
 			const gen = ++this.#fadeGen;
 			this.#fadingOut.clear();
@@ -159,6 +193,21 @@ export class MarkPresence {
 		}
 
 		// Intent is hidden (`wanted === false`).
+		if (this.#heldAtOne && this.mounted) {
+			// Outgoing mark of a waiting crossfade: stay mounted, interactive, and at alpha 1
+			// until the incoming mark reports rest (or the handoff is cancelled).
+			return;
+		}
+		if (this.#heldAtZero) {
+			// Cancelled or reverted while still held at alpha 0: unmount immediately.
+			this.#heldAtZero = false;
+			this.#fadeGen++;
+			this.#fadingOut.clear();
+			this.#fadingIn.clear();
+			this.targetAlpha = 0;
+			if (this.mounted) this.#finishHide();
+			return;
+		}
 		if (!this.mounted) {
 			this.targetAlpha = 0;
 			return;
@@ -186,6 +235,84 @@ export class MarkPresence {
 	}
 
 	/**
+	 * Hold this mark mounted at `layerAlpha = 0` (`interactive = false`) until
+	 * `releaseCrossfadeIn()` is called when its first commit rests.
+	 */
+	holdCrossfadeIn(): void {
+		if (this.destroyed) return;
+		this.#heldAtOne = false;
+		this.#heldAtZero = true;
+		this.#startAtZero = true;
+		this.#fadeGen++;
+		this.#fadingOut.clear();
+		this.#fadingIn.clear();
+		this.mounted = true;
+		this.targetAlpha = 0;
+		for (const renderer of this.#renderers) {
+			renderer.setLayerAlpha(0);
+		}
+	}
+
+	/**
+	 * Release a crossfade-in hold once the incoming mark has committed and rested:
+	 * marks it interactive and starts `0 → 1` fade on all attached renderers in
+	 * the same frame the outgoing mark starts `1 → 0`.
+	 */
+	releaseCrossfadeIn(): void {
+		if (this.destroyed || !this.#heldAtZero) return;
+		this.#heldAtZero = false;
+		if (!this.#opts.intent()) {
+			this.sync();
+			return;
+		}
+		const gen = ++this.#fadeGen;
+		this.#fadingOut.clear();
+		this.#fadingIn.clear();
+		this.mounted = true;
+		this.targetAlpha = 1;
+		for (const renderer of this.#renderers) {
+			this.#fadingIn.add(renderer);
+		}
+		for (const renderer of [...this.#renderers]) {
+			renderer.fadeLayerTo(1, () => this.#onRendererFadedIn(renderer, gen));
+		}
+	}
+
+	/**
+	 * Hold an outgoing mark mounted, interactive, and at `layerAlpha = 1` while
+	 * waiting for an incoming replacement mark to commit and rest.
+	 */
+	holdCrossfadeOut(): void {
+		if (this.destroyed || !this.mounted) return;
+		this.#heldAtZero = false;
+		this.#heldAtOne = true;
+		this.#fadeGen++;
+		this.#fadingOut.clear();
+		this.targetAlpha = 1;
+	}
+
+	/**
+	 * Release a crossfade-out hold: if intent is still hidden/removed, starts the
+	 * `1 → 0` fade immediately (in lockstep with the incoming mark's `0 → 1` fade);
+	 * if intent was reverted, keeps the mark at full visibility.
+	 */
+	releaseCrossfadeOut(): void {
+		if (this.destroyed || !this.#heldAtOne) return;
+		this.#heldAtOne = false;
+		this.sync();
+	}
+
+	/**
+	 * Clear any crossfade hold flags without immediately starting a fade — used
+	 * when an intent transition is about to run synchronously in the same turn
+	 * (e.g. cancelling a waiting crossfade right before undo/redo updates intent).
+	 */
+	clearCrossfadeHolds(): void {
+		this.#heldAtZero = false;
+		this.#heldAtOne = false;
+	}
+
+	/**
 	 * Register a live GPU renderer for this mark (e.g. fill + outline on an
 	 * area mark, or a derived smoothing overlay on its parent line). Returns a
 	 * detach callback to invoke when the renderer is destroyed.
@@ -195,7 +322,12 @@ export class MarkPresence {
 		this.#renderers.add(renderer);
 		const gen = this.#fadeGen;
 
-		if (this.targetAlpha === 0) {
+		if (this.#heldAtZero) {
+			// Incoming crossfade mark: stay invisible until `releaseCrossfadeIn()` fires on rest.
+			renderer.setLayerAlpha(0);
+		} else if (this.#heldAtOne) {
+			renderer.setLayerAlpha(1);
+		} else if (this.targetAlpha === 0) {
 			// Attached while already fading out (e.g. sibling renderer finished init late).
 			this.#fadingOut.add(renderer);
 			renderer.fadeLayerTo(0, () => this.#onRendererFadedOut(renderer, gen));
@@ -249,6 +381,8 @@ export class MarkPresence {
 	destroy(): void {
 		if (this.destroyed) return;
 		this.destroyed = true;
+		this.#heldAtZero = false;
+		this.#heldAtOne = false;
 		this.#fadeGen++;
 		this.#renderers.clear();
 		this.#fadingOut.clear();

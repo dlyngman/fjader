@@ -17,6 +17,7 @@ import type { FitDomainProp } from '$lib/components/marks/utils/fit-domain';
 import { untrack } from 'svelte';
 import { SvelteMap } from 'svelte/reactivity';
 import { EntranceGate } from '$lib/animation/EntranceGate';
+import { CrossfadeHandoff } from '$lib/lod/MarkHandoff.svelte';
 import { createOverridable, type Overridable } from './overridable.svelte';
 import type { SelectionResponse } from '$lib/components/rendering/activity-reads';
 import type {
@@ -173,6 +174,15 @@ export interface ChartProblem {
 
 const NO_PROBLEMS: readonly ChartProblem[] = Object.freeze([]);
 
+/** Mark types whose drivers report commit-settled rest (including empty results) via `notifyRest`. */
+const REST_REPORTING_MARKS = new Set(['dot', 'rect']);
+
+interface ActiveCrossfade {
+	readonly handoff: CrossfadeHandoff;
+	readonly incomingId: string;
+	readonly outgoingIds: readonly string[];
+}
+
 /**
  * How a chart is doing, for its host to draw its own loading and error
  * chrome with: the library draws no loading indicator of its own.
@@ -301,6 +311,14 @@ export class ChartConfig {
 	report(problem: ChartProblem): void {
 		if (problem.severity === 'fatal' && problem.markId !== null) {
 			this.entrance.release(problem.markId);
+			const active = this.#activeCrossfades.get(problem.markId);
+			if (active) {
+				// Incoming mark of a waiting crossfade failed fatally: cancel the
+				// handoff, revert intent to the outgoing mark(s), and surface the
+				// failure as a non-blocking warning strip above the restored chart.
+				active.handoff.onIncomingFatal(problem.message);
+				return;
+			}
 		}
 		const problems = this.#problems;
 		const at = problems.findIndex((p) => p.markId === problem.markId && p.kind === problem.kind);
@@ -350,12 +368,25 @@ export class ChartConfig {
 	/** Per-mark presence controllers (intent vs mounted/alpha state). */
 	#presences = new Map<string, MarkPresence>();
 
-	/** Dynamically added layers rendered by ChartContainer alongside static children. */
+	/** Dynamically added layers (undoable intent) rendered by ChartContainer. */
 	#dynamicLayers = $state.raw<readonly DynamicLayer[]>([]);
+	/**
+	 * Dynamic layers removed from `#dynamicLayers` (intent) that stay mounted
+	 * until their `MarkPresence` finishes fading out (or while held for a
+	 * crossfade). Re-entering `#dynamicLayers` (e.g. mid-fade Cmd+Z) rescues
+	 * the layer in place without unmounting.
+	 */
+	#exitingDynamicLayers = $state.raw<readonly DynamicLayer[]>([]);
 	/** Handoff-owned derived layers rendered alongside static & dynamic marks (outside undo). */
 	#derivedLayers = $state.raw<readonly DerivedLayer[]>([]);
-	/** Per-layer rest callbacks notified when a mark's current commit settles. */
+	/** Per-layer rest callbacks for derived layers (`mountDerivedLayer`). */
 	#restListeners = new Map<string, () => void>();
+	/** Per-layer rest callbacks for active waiting crossfade handoffs. */
+	#crossfadeRestListeners = new Map<string, () => void>();
+	/** Reactive version bumped whenever any rest listener is added or removed. */
+	#restListenersVersion = $state(0);
+	/** Active crossfade handoffs waiting for their incoming mark to report commit rest. */
+	#activeCrossfades = new Map<string, ActiveCrossfade>();
 	#nextDynamicId = 0;
 	/** Restored channel overrides awaiting a dynamic layer's remount after undo/redo. */
 	#pendingRestores = new Map<string, Map<string, unknown>>();
@@ -582,6 +613,27 @@ export class ChartConfig {
 		if (this.#presences.get(markId) === presence) {
 			this.#presences.delete(markId);
 		}
+		const active = this.#activeCrossfades.get(markId);
+		if (active) active.handoff.cancel();
+	}
+
+	/** Whether `markId` is currently the incoming side of a waiting crossfade. */
+	isCrossfadeIncoming(markId: string): boolean {
+		return this.#activeCrossfades.has(markId);
+	}
+
+	/** Whether `markId` is a removed dynamic layer staying mounted while fading out. */
+	isDynamicLayerExiting(markId: string): boolean {
+		return (
+			this.#exitingDynamicLayers.some((l) => l.id === markId) &&
+			!this.#dynamicLayers.some((l) => l.id === markId)
+		);
+	}
+
+	/** Called by `MarkPresence` once a fade-out finishes (`mounted: true → false`). */
+	onPresenceSettledHidden(markId: string): void {
+		if (!this.#exitingDynamicLayers.some((l) => l.id === markId)) return;
+		this.#exitingDynamicLayers = this.#exitingDynamicLayers.filter((l) => l.id !== markId);
 	}
 
 	presenceFor(markId: string): MarkPresence | null {
@@ -657,9 +709,20 @@ export class ChartConfig {
 
 	// ---- Dynamic layers & visibility ----
 
-	/** Dynamic layers currently mounted on this chart (immutable array replaced on change). */
+	/** Dynamic layers currently in intent (immutable array replaced on change; snapshotted by undo). */
 	get dynamicLayers(): readonly DynamicLayer[] {
 		return this.#dynamicLayers;
+	}
+
+	/**
+	 * Dynamic layers to keep mounted in `ChartContainer`: current intent layers
+	 * plus any recently removed layers still fading out (`#exitingDynamicLayers`).
+	 */
+	get mountedDynamicLayers(): readonly DynamicLayer[] {
+		if (this.#exitingDynamicLayers.length === 0) return this.#dynamicLayers;
+		const liveIds = new Set(this.#dynamicLayers.map((l) => l.id));
+		const exiting = this.#exitingDynamicLayers.filter((l) => !liveIds.has(l.id));
+		return exiting.length === 0 ? this.#dynamicLayers : [...this.#dynamicLayers, ...exiting];
 	}
 
 	/**
@@ -669,16 +732,42 @@ export class ChartConfig {
 	addMark(spec: MarkSpec, options?: { id?: string }): string {
 		const id = options?.id ?? `dyn-${spec.mark}-${++this.#nextDynamicId}`;
 		const layer: DynamicLayer = { id, spec };
-		this.#dynamicLayers = [...this.#dynamicLayers, layer];
+		const prev = this.#dynamicLayers;
+		const next = [...prev, layer];
+		this.#setDynamicLayers(prev, next);
 		return id;
 	}
 
 	/** Remove a dynamic layer by id. Returns true if a dynamic layer was removed. */
 	removeMark(id: string): boolean {
 		if (!this.#dynamicLayers.some((l) => l.id === id)) return false;
-		this.#dynamicLayers = this.#dynamicLayers.filter((l) => l.id !== id);
+		this.#cancelCrossfadesInvolving(id);
+		const prev = this.#dynamicLayers;
+		const next = prev.filter((l) => l.id !== id);
+		this.#setDynamicLayers(prev, next);
 		this.#pendingRestores.delete(id);
 		return true;
+	}
+
+	/**
+	 * Update `#dynamicLayers` (intent) while keeping removed layers with live
+	 * renderers mounted in `#exitingDynamicLayers` until their fade-out rests,
+	 * and rescuing any returning layer in place (e.g. mid-fade undo).
+	 */
+	#setDynamicLayers(prev: readonly DynamicLayer[], next: readonly DynamicLayer[]): void {
+		const nextIds = new Set(next.map((l) => l.id));
+		let exiting = this.#exitingDynamicLayers.filter((l) => !nextIds.has(l.id));
+		const exitingIds = new Set(exiting.map((l) => l.id));
+		for (const layer of prev) {
+			if (nextIds.has(layer.id) || exitingIds.has(layer.id)) continue;
+			const presence = this.#presences.get(layer.id);
+			if (presence && presence.mounted && (presence.rendererCount > 0 || presence.heldAtOne)) {
+				exiting = [...exiting, layer];
+				exitingIds.add(layer.id);
+			}
+		}
+		this.#exitingDynamicLayers = exiting;
+		this.#dynamicLayers = next;
 	}
 
 	// ---- Derived layers (handoff-owned, outside user undo) ----
@@ -717,6 +806,7 @@ export class ChartConfig {
 		} else {
 			this.#restListeners.delete(id);
 		}
+		this.#restListenersVersion++;
 		const idx = this.#derivedLayers.findIndex((l) => l.id === id);
 		if (idx >= 0) {
 			const next = this.#derivedLayers.slice();
@@ -730,7 +820,7 @@ export class ChartConfig {
 
 	/** Unmount a derived layer and clear its rest listener. */
 	unmountDerivedLayer(id: string): boolean {
-		this.#restListeners.delete(id);
+		if (this.#restListeners.delete(id)) this.#restListenersVersion++;
 		if (!this.#derivedLayers.some((l) => l.id === id)) return false;
 		this.#derivedLayers = this.#derivedLayers.filter((l) => l.id !== id);
 		return true;
@@ -738,12 +828,14 @@ export class ChartConfig {
 
 	/** Whether a rest callback is currently registered for `markId`. */
 	hasRestListener(markId: string): boolean {
-		return this.#restListeners.has(markId);
+		void this.#restListenersVersion;
+		return this.#restListeners.has(markId) || this.#crossfadeRestListeners.has(markId);
 	}
 
 	/** Notify any handoff waiting for `markId`'s current commit to rest. */
 	notifyRest(markId: string): void {
 		this.#restListeners.get(markId)?.();
+		this.#crossfadeRestListeners.get(markId)?.();
 	}
 
 	/** Non-destructively hide or show any mark (static child or dynamic layer). */
@@ -755,12 +847,177 @@ export class ChartConfig {
 	 * Replace `targetId` with a new dynamic layer: removes `targetId` if it is a
 	 * dynamic layer, or hides it non-destructively if it is a static mark, then
 	 * mounts `newSpec` as a dynamic layer and returns its assigned ID.
+	 *
+	 * When `targetId` has live renderers and `newSpec.mark` reports commit rest,
+	 * holds `targetId` at full visibility until the replacement commits and rests,
+	 * then fades both in lockstep (reverting intent if the replacement fails).
 	 */
 	replaceMark(targetId: string, newSpec: MarkSpec, options?: { id?: string }): string {
-		if (!this.removeMark(targetId)) {
+		this.resolve(null, 'handoff:failed');
+		this.#cancelCrossfadesInvolving(targetId, true);
+
+		const prevDynamic = this.#dynamicLayers;
+		const targetWasDynamic = prevDynamic.some((l) => l.id === targetId);
+		const targetWasHidden = !targetWasDynamic
+			? Boolean(this.#entries.get(targetId)?.hidden)
+			: false;
+
+		const outgoingPresence = this.#presences.get(targetId);
+		const newId = options?.id ?? `dyn-${newSpec.mark}-${++this.#nextDynamicId}`;
+		const incomingAlreadyLive = Boolean(
+			this.#presences.get(newId)?.mounted && (this.#presences.get(newId)?.rendererCount ?? 0) > 0
+		);
+		const shouldWait = Boolean(
+			outgoingPresence?.mounted &&
+				outgoingPresence.rendererCount > 0 &&
+				!incomingAlreadyLive &&
+				REST_REPORTING_MARKS.has(newSpec.mark)
+		);
+
+		if (shouldWait) {
+			outgoingPresence!.holdCrossfadeOut();
+		}
+
+		const nextDynamicBase = targetWasDynamic
+			? prevDynamic.filter((l) => l.id !== targetId)
+			: prevDynamic;
+		if (targetWasDynamic) {
+			this.#pendingRestores.delete(targetId);
+		} else {
 			this.setMarkHidden(targetId, true);
 		}
-		return this.addMark(newSpec, options);
+		const nextDynamic: readonly DynamicLayer[] = [...nextDynamicBase, { id: newId, spec: newSpec }];
+		this.#setDynamicLayers(prevDynamic, nextDynamic);
+
+		if (shouldWait) {
+			this.#beginCrossfade(newId, [targetId], () => {
+				this.#setDynamicLayers(this.#dynamicLayers, prevDynamic);
+				if (!targetWasDynamic) {
+					this.setMarkHidden(targetId, targetWasHidden);
+				}
+			});
+		}
+
+		return newId;
+	}
+
+	/**
+	 * Register a waiting crossfade handoff between `outgoingIds` (already held at
+	 * alpha 1) and `incomingId` (held at alpha 0 until its first commit rests).
+	 */
+	#beginCrossfade(incomingId: string, outgoingIds: readonly string[], revert: () => void): void {
+		const incomingPresence = this.#presences.get(incomingId);
+		if (incomingPresence) {
+			incomingPresence.holdCrossfadeIn();
+		}
+
+		const cleanup = () => {
+			this.#activeCrossfades.delete(incomingId);
+			if (this.#crossfadeRestListeners.delete(incomingId)) {
+				this.#restListenersVersion++;
+			}
+		};
+
+		const handoff = new CrossfadeHandoff({
+			incomingId,
+			outgoingIds,
+			onStartFade: () => {
+				cleanup();
+				// Release outgoing before incoming in the same turn so their
+				// TransitionClocks start on the exact same frame (`out: 1 → 0`,
+				// `in: 0 → 1`) and legend/interaction predicates never overlap.
+				for (const outId of outgoingIds) {
+					this.#presences.get(outId)?.releaseCrossfadeOut();
+				}
+				this.#presences.get(incomingId)?.releaseCrossfadeIn();
+			},
+			onCancel: (deferSync) => {
+				cleanup();
+				if (deferSync) {
+					this.#presences.get(incomingId)?.clearCrossfadeHolds();
+					for (const outId of outgoingIds) {
+						this.#presences.get(outId)?.clearCrossfadeHolds();
+					}
+				} else {
+					this.#presences.get(incomingId)?.releaseCrossfadeIn();
+					for (const outId of outgoingIds) {
+						this.#presences.get(outId)?.releaseCrossfadeOut();
+					}
+				}
+			},
+			onFatalRevert: (message) => {
+				cleanup();
+				// Drop any fatal problems recorded for the failed incoming mark so the
+				// restored chart isn't covered by a fatal panel; surface as a warning strip.
+				const remaining = this.#problems.filter((p) => p.markId !== incomingId);
+				this.#problems = remaining.length === 0 ? NO_PROBLEMS : remaining;
+				revert();
+				// Settle incoming immediately at alpha 0 (never fade it in): if it was a
+				// dynamic layer removed by `revert()`, destroy its presence now so it
+				// never briefly flips `interactive = true` before Svelte unmounts it; if
+				// static, `sync()` sees `hidden === true` while held at 0 and unmounts.
+				const incomingPresence = this.#presences.get(incomingId);
+				if (incomingPresence) {
+					if (
+						!this.mountedDynamicLayers.some((l) => l.id === incomingId) &&
+						!this.#entries.get(incomingId)?.hidden
+					) {
+						incomingPresence.destroy();
+					} else {
+						incomingPresence.sync();
+					}
+				}
+				// Release outgoing (now wanted again → stays smoothly at alpha 1).
+				for (const outId of outgoingIds) {
+					this.#presences.get(outId)?.releaseCrossfadeOut();
+				}
+				this.report({
+					markId: null,
+					kind: 'handoff:failed',
+					severity: 'warning',
+					message: `Couldn't switch mark: ${message}`
+				});
+			}
+		});
+
+		this.#activeCrossfades.set(incomingId, { handoff, incomingId, outgoingIds });
+		this.#crossfadeRestListeners.set(incomingId, () => handoff.onIncomingRest());
+		this.#restListenersVersion++;
+	}
+
+	#cancelCrossfadesInvolving(markId: string, deferSync = false): void {
+		for (const active of [...this.#activeCrossfades.values()]) {
+			if (active.incomingId === markId || active.outgoingIds.includes(markId)) {
+				active.handoff.cancel(deferSync);
+			}
+		}
+	}
+
+	#cancelAllCrossfades(deferSync = false): void {
+		for (const active of [...this.#activeCrossfades.values()]) {
+			active.handoff.cancel(deferSync);
+		}
+	}
+
+	/** Set of non-derived mark IDs currently wanted visible in intent. */
+	#wantedMarkIds(): Set<string> {
+		const wanted = new Set<string>();
+		const liveDynamicIds = new Set(this.#dynamicLayers.map((l) => l.id));
+		for (const id of liveDynamicIds) {
+			const entry = this.#entries.get(id);
+			if (!entry || !entry.hidden) wanted.add(id);
+		}
+		for (const [id, entry] of this.#entries) {
+			if (entry.derived || liveDynamicIds.has(id) || this.isDynamicLayerExiting(id)) continue;
+			if (!entry.hidden) wanted.add(id);
+		}
+		return wanted;
+	}
+
+	#markTypeOf(markId: string): string | null {
+		const dyn = this.#dynamicLayers.find((l) => l.id === markId);
+		if (dyn) return dyn.spec.mark;
+		return this.#entries.get(markId)?.markType ?? null;
 	}
 
 	// ---- Mutation (palette / programmatic) ----
@@ -867,14 +1124,13 @@ export class ChartConfig {
 	undo(): boolean {
 		const prev = this.#undoStack.pop();
 		if (!prev) return false;
-		this.#redoStack.push({
+		const current: UndoEntry = {
 			snapshot: this.#takeSnapshot(),
 			chartSnapshot: this.#takeChartSnapshot(),
 			dynamicLayers: this.#dynamicLayers
-		});
-		this.#dynamicLayers = prev.dynamicLayers;
-		this.#restoreSnapshot(prev.snapshot);
-		if (prev.chartSnapshot) this.#restoreChartSnapshot(prev.chartSnapshot);
+		};
+		this.#redoStack.push(current);
+		this.#applyUndoRedoTransition(prev, current);
 		return true;
 	}
 
@@ -882,15 +1138,105 @@ export class ChartConfig {
 	redo(): boolean {
 		const next = this.#redoStack.pop();
 		if (!next) return false;
-		this.#undoStack.push({
+		const current: UndoEntry = {
 			snapshot: this.#takeSnapshot(),
 			chartSnapshot: this.#takeChartSnapshot(),
 			dynamicLayers: this.#dynamicLayers
-		});
-		this.#dynamicLayers = next.dynamicLayers;
-		this.#restoreSnapshot(next.snapshot);
-		if (next.chartSnapshot) this.#restoreChartSnapshot(next.chartSnapshot);
+		};
+		this.#undoStack.push(current);
+		this.#applyUndoRedoTransition(next, current);
 		return true;
+	}
+
+	/**
+	 * Apply an undo or redo snapshot, preserving deferred dynamic-layer fade-outs
+	 * and engaging the "outgoing waits for incoming rest" crossfade rule whenever
+	 * the step swaps out live mark(s) for an incoming mark that is not yet drawn.
+	 * Mid-fade reversals skip the wait and reverse immediately from current alpha.
+	 */
+	#applyUndoRedoTransition(target: UndoEntry, rollback: UndoEntry): void {
+		this.resolve(null, 'handoff:failed');
+		this.#cancelAllCrossfades(true);
+
+		const prevWanted = this.#wantedMarkIds();
+		const prevDynamic = this.#dynamicLayers;
+
+		// Predict which marks are leaving and entering so outgoing holds can be
+		// engaged before dynamic-layer exit / hidden flags flip.
+		const nextDynamicIds = new Set(target.dynamicLayers.map((l) => l.id));
+		const nextWanted = new Set<string>();
+		for (const id of nextDynamicIds) {
+			const snapVals = target.snapshot.get(id);
+			const hidden = snapVals?.has('hidden')
+				? Boolean(snapVals.get('hidden'))
+				: Boolean(this.#entries.get(id)?.hidden);
+			if (!hidden) nextWanted.add(id);
+		}
+		for (const [id, entry] of this.#entries) {
+			if (entry.derived || nextDynamicIds.has(id)) continue;
+			// A dynamic layer that is not in target.dynamicLayers is leaving.
+			if (prevDynamic.some((l) => l.id === id) || this.isDynamicLayerExiting(id)) continue;
+			const snapVals = target.snapshot.get(id);
+			const hidden = snapVals?.has('hidden')
+				? Boolean(snapVals.get('hidden'))
+				: Boolean(entry.hidden);
+			if (!hidden) nextWanted.add(id);
+		}
+
+		const outgoingIds = [...prevWanted].filter((id) => !nextWanted.has(id));
+		const incomingIds = [...nextWanted].filter((id) => !prevWanted.has(id));
+		const liveOutgoing = outgoingIds.filter((id) => {
+			const p = this.#presences.get(id);
+			return Boolean(p?.mounted && p.rendererCount > 0);
+		});
+
+		const incomingId = incomingIds.length === 1 ? incomingIds[0] : null;
+		const incomingAlreadyLive = Boolean(
+			incomingId &&
+				this.#presences.get(incomingId)?.mounted &&
+				(this.#presences.get(incomingId)?.rendererCount ?? 0) > 0
+		);
+		const incomingMarkType =
+			incomingId != null
+				? (target.dynamicLayers.find((l) => l.id === incomingId)?.spec.mark ??
+					this.#markTypeOf(incomingId))
+				: null;
+		const shouldWait = Boolean(
+			incomingId &&
+				liveOutgoing.length > 0 &&
+				!incomingAlreadyLive &&
+				incomingMarkType &&
+				REST_REPORTING_MARKS.has(incomingMarkType)
+		);
+
+		if (shouldWait) {
+			for (const outId of liveOutgoing) {
+				this.#presences.get(outId)?.holdCrossfadeOut();
+			}
+		}
+
+		this.#setDynamicLayers(prevDynamic, target.dynamicLayers);
+		this.#restoreSnapshot(target.snapshot);
+		if (target.chartSnapshot) this.#restoreChartSnapshot(target.chartSnapshot);
+
+		if (shouldWait && incomingId) {
+			this.#beginCrossfade(incomingId, liveOutgoing, () => {
+				this.#setDynamicLayers(this.#dynamicLayers, rollback.dynamicLayers);
+				this.#restoreSnapshot(rollback.snapshot);
+				if (rollback.chartSnapshot) this.#restoreChartSnapshot(rollback.chartSnapshot);
+			});
+		} else if (!shouldWait) {
+			// Mid-fade reversal or non-waiting transition: reconcile outgoing and
+			// incoming presences synchronously in the same turn so their interactive
+			// predicates (legend/tooltips) swap atomically without waiting for
+			// staggered child $effect flushes.
+			for (const outId of outgoingIds) {
+				this.#presences.get(outId)?.sync();
+			}
+			for (const inId of incomingIds) {
+				this.#presences.get(inId)?.sync();
+			}
+		}
 	}
 
 	get canUndo(): boolean {

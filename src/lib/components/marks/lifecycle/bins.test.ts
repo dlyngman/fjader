@@ -90,6 +90,47 @@ describe('the plan of a histogram', () => {
 		expect(JSON.stringify(plan.padding())).not.toBe(whole);
 	});
 
+	it('seeds initial bins from initialView when seedInitialView runs after setup domains', () => {
+		const viewX: [number, number] = [100, 140];
+		const viewY: [number, number] = [2, 3];
+		const zoomed = bins(HEATMAP, {
+			initialView: (axis) => (axis === 'x' ? viewX : viewY)
+		});
+		// Construction does not read initialView prematurely (before setup registers domains).
+		expect(JSON.stringify(zoomed.padding())).toBe(JSON.stringify(bins(HEATMAP).padding()));
+
+		zoomed.seedInitialView();
+		const afterRebin = bins(HEATMAP);
+		afterRebin.rebinTo('x', [100, 140]);
+		afterRebin.rebinTo('y', [2, 3]);
+
+		expect(JSON.stringify(zoomed.padding())).toBe(JSON.stringify(afterRebin.padding()));
+		expect(JSON.stringify(zoomed.padding())).not.toBe(JSON.stringify(bins(HEATMAP).padding()));
+
+		// The view is read when seedInitialView runs, not at construction: one that
+		// has become the field's whole extent by then seeds the whole extent's bins.
+		let sharedScaleTarget: [number, number] = [100, 140];
+		const switched = bins(HISTOGRAM, {
+			initialView: () => sharedScaleTarget
+		});
+		sharedScaleTarget = [0, 1000];
+		switched.seedInitialView();
+		expect(JSON.stringify(switched.padding())).toBe(JSON.stringify(bins(HISTOGRAM).padding()));
+	});
+
+	it('says each view it seeds from, and none it does not take', () => {
+		const seeded: Array<[string, number, number]> = [];
+		const zoomed = bins(HEATMAP, {
+			initialView: (axis) => (axis === 'x' ? [100, 140] : null)
+		});
+		zoomed.seedInitialView((axis, lo, hi) => seeded.push([axis, lo, hi]));
+		expect(seeded).toEqual([['x', 100, 140]]);
+
+		// Seeded already: not again, and nothing said.
+		zoomed.seedInitialView((axis, lo, hi) => seeded.push([axis, lo, hi]));
+		expect(seeded).toHaveLength(1);
+	});
+
 	it('counts a view’s level from the binned field’s extent, and none on the other axis', () => {
 		const plan = bins(HISTOGRAM);
 		expect(plan.viewLevel('x', 0, 1000)).not.toBe(plan.viewLevel('x', 0, 10));

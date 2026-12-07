@@ -184,6 +184,34 @@ describe('ScaleRegistry color use (what a Legend infers from)', () => {
 		expect(scalesOf(reg, 'chart-1')).toEqual([species]);
 	});
 
+	it('filters useAsColor by live isActive predicate so crossfade swaps legend atomically', () => {
+		const reg = registry();
+		const density = color(reg, 'density', 'chart-1');
+		const cluster = color(reg, 'cluster', 'chart-1');
+		let densityActive = true;
+		let clusterActive = false;
+
+		const releaseDensity = reg.useAsColor(density, 'chart-1', false, () => densityActive);
+		const releaseCluster = reg.useAsColor(cluster, 'chart-1', false, () => clusterActive);
+
+		// While waiting: only outgoing scale is presented.
+		expect(scalesOf(reg, 'chart-1')).toEqual([density]);
+
+		// Crossfade starts: predicates flip in the same turn, zero two-scale overlap.
+		densityActive = false;
+		clusterActive = true;
+		expect(scalesOf(reg, 'chart-1')).toEqual([cluster]);
+
+		// Mid-fade reversal: swaps straight back with zero overlap.
+		clusterActive = false;
+		densityActive = true;
+		expect(scalesOf(reg, 'chart-1')).toEqual([density]);
+
+		releaseDensity();
+		releaseCluster();
+		expect(scalesOf(reg, 'chart-1')).toEqual([]);
+	});
+
 	it('removeChartUsage keeps color use while the scale lives, and drops it with the scale', () => {
 		const reg = registry();
 		const species = color(reg, 'species', 'chart-1');

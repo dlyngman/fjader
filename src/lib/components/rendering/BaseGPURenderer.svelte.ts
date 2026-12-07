@@ -37,6 +37,12 @@ export interface RendererOptions {
 	onError?: (error: unknown) => void;
 	/** Where this renderer's `layerAlpha` uniform lives, for presence/handoff fades. */
 	layerAlpha?: { binding: number; offset: number } | null;
+	/**
+	 * Optional rest-callback lookup, consulted when a commit has landed on the
+	 * GPU. Returning null/undefined when nobody is listening lets morphed commits
+	 * bail out without allocating closures or registering a landing callback.
+	 */
+	getCommitRest?: () => (() => void) | null | undefined;
 }
 
 export interface InitConfig {
@@ -522,9 +528,11 @@ export class BaseGPURenderer {
 		this.#yScaleType = options.yScaleType || 'linear';
 		this.#onError = options.onError ?? null;
 		this.#layerAlphaSlot = options.layerAlpha ?? null;
+		this.#getCommitRest = options.getCommitRest ?? null;
 	}
 
 	#onError: ((error: unknown) => void) | null;
+	#getCommitRest: (() => (() => void) | null | undefined) | null;
 
 	// ... Getters (resourcesCreated, etc.) ...
 	get resourcesCreated(): boolean {
@@ -1050,6 +1058,30 @@ export class BaseGPURenderer {
 			return;
 		}
 		this.#writeRest(commit);
+		this.#notifyCommitRest(Boolean(morphed));
+	}
+
+	/**
+	 * Signal commit rest once the commit is on the GPU and no morph is still
+	 * travelling. When a morph is active on a band axis (and no rebin hold owns
+	 * `whenLanding`), defer until the morphed channels land.
+	 */
+	#notifyCommitRest(hasMorphed: boolean): void {
+		if (!this.#getCommitRest || this.#isDestroyed || this.#hold) return;
+		const callback = untrack(this.#getCommitRest);
+		if (!callback) return;
+		if (hasMorphed && this.#morphed) {
+			this.#morphed.whenLanding(() => {
+				if (this.#isDestroyed || this.#hold) return;
+				queueMicrotask(() => {
+					if (!this.#isDestroyed && this.#getCommitRest) {
+						untrack(this.#getCommitRest)?.();
+					}
+				});
+			});
+			return;
+		}
+		callback();
 	}
 
 	/**
@@ -1973,6 +2005,7 @@ export class BaseGPURenderer {
 			// same arrays after the swap has nothing to write.
 			if (!this.#hold) this.#morphOnGpu = morph;
 		}
+		if (!this.#hold) this.#notifyCommitRest(Boolean(morph));
 	}
 
 	/**
@@ -2362,6 +2395,7 @@ export class BaseGPURenderer {
 		this.#fadeClock?.stop();
 		this.#fadeClock = null;
 		this.#layerAlphaOnRest = null;
+		this.#getCommitRest = null;
 		this.#layerAlphaClock?.stop();
 		this.#layerAlphaClock = null;
 		this.#lastStatic.clear();

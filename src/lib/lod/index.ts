@@ -1,8 +1,13 @@
 export { DensityHost } from './DensityHost.svelte';
 export type { DensityContext, DensityHostConfig } from './DensityHost.svelte';
 export { DotsRung } from './DotsRung.svelte';
-export { MarkHandoff } from './MarkHandoff.svelte';
-export type { HandoffPhase, EnterAtIdentityOptions } from './MarkHandoff.svelte';
+export { MarkHandoff, CrossfadeHandoff } from './MarkHandoff.svelte';
+export type {
+	HandoffPhase,
+	EnterAtIdentityOptions,
+	CrossfadePhase,
+	CrossfadeHandoffOptions
+} from './MarkHandoff.svelte';
 export { MarkPresence } from './MarkPresence.svelte';
 export type { FadeableRenderer, MarkPresenceOptions } from './MarkPresence.svelte';
 export { SmoothRung } from './SmoothRung.svelte';

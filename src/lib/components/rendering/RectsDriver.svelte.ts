@@ -84,6 +84,8 @@ export interface RectsInputs {
 	grow?: 'x' | 'y' | null;
 	/** The mark's label host, which this renderer fills in while ready. Read once. */
 	labelHost?: LabelRendererHolder | null;
+	/** Called once the latest commit is on the GPU and at rest (for crossfade handoffs). */
+	onRest?: (() => void) | null;
 }
 
 /** What a driver is handed in place of a component's context. */
@@ -228,6 +230,7 @@ export function rectsDriver(context: RectsContext, inputs: RectsInputs): RectsDr
 		zIndex,
 		label: 'Rects',
 		layerAlpha: { binding: BINDINGS.CONSTANTS, offset: UNIFORM_OFFSETS.LAYER_ALPHA },
+		getCommitRest: () => inputs.onRest,
 		// Destroyed by this driver's destroy, not with a component.
 		detached: true
 	});

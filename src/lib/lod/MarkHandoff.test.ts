@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { MarkHandoff } from './MarkHandoff.svelte';
+import { MarkHandoff, CrossfadeHandoff } from './MarkHandoff.svelte';
 
 function makeHandoff(initial = 0) {
 	let target = initial;
@@ -114,5 +114,73 @@ describe('MarkHandoff (enter-at-identity)', () => {
 		h.onRest();
 		expect([h.phase, h.mounted]).toEqual(['off', false]);
 		expect(events).toEqual(['mount', 'unmount']);
+	});
+});
+
+describe('CrossfadeHandoff', () => {
+	it('starts waiting and advances to done once on onIncomingRest', () => {
+		const onStartFade = vi.fn();
+		const onCancel = vi.fn();
+		const onFatalRevert = vi.fn();
+		const cf = new CrossfadeHandoff({
+			incomingId: 'dyn-dot-1',
+			outgoingIds: ['rect-1'],
+			onStartFade,
+			onCancel,
+			onFatalRevert
+		});
+
+		expect(cf.phase).toBe('waiting');
+		cf.onIncomingRest();
+		expect(cf.phase).toBe('done');
+		expect(onStartFade).toHaveBeenCalledTimes(1);
+
+		// Subsequent notifications are ignored once settled.
+		cf.onIncomingRest();
+		cf.onIncomingFatal('boom');
+		cf.cancel();
+		expect(onStartFade).toHaveBeenCalledTimes(1);
+		expect(onCancel).not.toHaveBeenCalled();
+		expect(onFatalRevert).not.toHaveBeenCalled();
+	});
+
+	it('cancels and invokes onFatalRevert when incoming fails fatally while waiting', () => {
+		const onStartFade = vi.fn();
+		const onFatalRevert = vi.fn();
+		const cf = new CrossfadeHandoff({
+			incomingId: 'dyn-dot-1',
+			outgoingIds: ['rect-1'],
+			onStartFade,
+			onFatalRevert
+		});
+
+		cf.onIncomingFatal('column missing');
+		expect(cf.phase).toBe('cancelled');
+		expect(onFatalRevert).toHaveBeenCalledWith('column missing');
+
+		cf.onIncomingRest();
+		expect(onStartFade).not.toHaveBeenCalled();
+	});
+
+	it('cancel forwards deferSync and ignores later rest/fatal callbacks', () => {
+		const onStartFade = vi.fn();
+		const onCancel = vi.fn();
+		const onFatalRevert = vi.fn();
+		const cf = new CrossfadeHandoff({
+			incomingId: 'dyn-dot-1',
+			outgoingIds: ['rect-1'],
+			onStartFade,
+			onCancel,
+			onFatalRevert
+		});
+
+		cf.cancel(true);
+		expect(cf.phase).toBe('cancelled');
+		expect(onCancel).toHaveBeenCalledWith(true);
+
+		cf.onIncomingRest();
+		cf.onIncomingFatal('ignored');
+		expect(onStartFade).not.toHaveBeenCalled();
+		expect(onFatalRevert).not.toHaveBeenCalled();
 	});
 });
