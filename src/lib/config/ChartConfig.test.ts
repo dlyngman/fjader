@@ -766,6 +766,44 @@ describe('deferred dynamic layer removal and crossfade handoffs', () => {
 		}
 	});
 
+	it('a stalled mark that is undone before it ever registered leaves no warning or listener', () => {
+		vi.useFakeTimers();
+		try {
+			const config = new ChartConfig();
+			const heatEntry = config.registerMark('rect-1', 'rect', {
+				table: () => 't',
+				hidden: () => false
+			});
+			const heat = attachMarkPresence(config, 'rect-1', () => Boolean(heatEntry.hidden));
+			heat.renderer.finishFade();
+			config.checkpoint('to scatter');
+			const scatterId = config.replaceMark('rect-1', { mark: 'dot', table: 't', x: 'x', y: 'y' });
+
+			vi.advanceTimersByTime(HANDOFF_TIMEOUT_MS);
+			expect(config.problems.map((p) => p.kind)).toEqual(['handoff:stalled']);
+			expect(config.hasRestListener(scatterId)).toBe(true);
+
+			expect(config.undo()).toBe(true);
+			expect(config.problems).toEqual([]);
+			expect(config.hasRestListener(scatterId)).toBe(false);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('an outgoing mark that unmounts cancels the crossfade, so its timeout never fires', () => {
+		vi.useFakeTimers();
+		try {
+			const { config, heat, scatterId } = replacedHeatmap();
+			config.unregisterPresence('rect-1', heat.presence);
+			expect(config.isCrossfadeIncoming(scatterId)).toBe(false);
+			vi.advanceTimersByTime(HANDOFF_TIMEOUT_MS * 2);
+			expect(config.problems).toEqual([]);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	it('a fatal revert of an undo puts the undo entry back, so undo and redo stay in step', () => {
 		const { config, heatEntry, heat, scatterId, scatter } = replacedHeatmap();
 		config.notifyRest(scatterId);
