@@ -624,6 +624,11 @@ export class ChartScales {
 		if (yConfig) {
 			this.#lastYType = yConfig.type;
 			this.#lastYTitle = yConfig.title;
+			// A non-parallel mark took over (parallel marks never register a y
+			// scale): release any parallel axes held from a previously hidden mark.
+			if (this.#parallelColumnsByMark.size === 0 && this.#parallelScaleInstances.size > 0) {
+				this.#clearParallelScales();
+			}
 		}
 		this.#markScalesEntered();
 	}
@@ -810,7 +815,21 @@ export class ChartScales {
 	 */
 	#warnedParallelColumns = false;
 
-	setParallelColumns = (markId: string, columns: string[], table: string | null = null): void => {
+	#clearParallelScales(): void {
+		for (const scale of this.#parallelScaleInstances.values()) {
+			this.#scaleRegistry.deregisterChart(scale, this.chartId);
+		}
+		this.#parallelScaleInstances = new Map();
+		this.#parallelAxisOrder = [];
+		this.#reorder?.resetSprings();
+	}
+
+	setParallelColumns = (
+		markId: string,
+		columns: string[],
+		table: string | null = null,
+		opts?: { holdIfEmpty?: boolean }
+	): void => {
 		if (columns.length > 0) this.#parallelColumnsByMark.set(markId, [...columns]);
 		else this.#parallelColumnsByMark.delete(markId);
 		if (columns.length > 0) this.#parallelTableByMark.set(markId, table);
@@ -818,6 +837,13 @@ export class ChartScales {
 
 		// At most PARALLEL_MAX_AXES across the chart's marks (parallelAxisColumns).
 		const wanted = parallelAxisColumns(this.#parallelColumnsByMark);
+		// Mirror x/y scale holding: when the sole parallel mark is suspended
+		// (hidden) and no non-parallel mark is active on y, keep the last axes
+		// and their manual reorder in place until the mark returns, unmounts, or
+		// a non-parallel mark replaces it.
+		if (wanted.length === 0 && opts?.holdIfEmpty && this.scaleRequirements.y.length === 0) {
+			return;
+		}
 		if (wanted.length === PARALLEL_MAX_AXES && !this.#warnedParallelColumns) {
 			const all = parallelAxisColumns(this.#parallelColumnsByMark, Infinity).length;
 			if (all > PARALLEL_MAX_AXES) {

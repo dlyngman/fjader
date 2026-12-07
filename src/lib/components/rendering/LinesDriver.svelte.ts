@@ -56,7 +56,8 @@ const UNIFORM_OFFSETS = {
 	ENTRANCE_AXIS: 60, // u32 (0 fades, 1 grows along x, 2 along y)
 	GRID_BINS: 64, // u32 (0: the rows are runs)
 	GRID_SERIES: 68, // u32
-	SAMPLED: 72 // u32 (1: the rows are a transition's samples)
+	SAMPLED: 72, // u32 (1: the rows are a transition's samples)
+	LAYER_ALPHA: 76 // f32 (animated presence/handoff alpha; distinct from authored/dimming globalAlpha)
 };
 
 /**
@@ -251,6 +252,7 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 		markId: markId || partOf,
 		zIndex,
 		label: 'Lines',
+		layerAlpha: { binding: BINDINGS.CONSTANTS, offset: UNIFORM_OFFSETS.LAYER_ALPHA },
 		// Destroyed by this driver's destroy, not with a component.
 		detached: true
 	});
@@ -286,6 +288,7 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 		view.setUint32(UNIFORM_OFFSETS.GRID_BINS, 0, true);
 		view.setUint32(UNIFORM_OFFSETS.GRID_SERIES, 0, true);
 		view.setUint32(UNIFORM_OFFSETS.SAMPLED, 1, true);
+		view.setFloat32(UNIFORM_OFFSETS.LAYER_ALPHA, renderer?.layerAlpha ?? 1, true);
 		return bytes;
 	};
 	const m4ComputeKey = `m4-${crypto.randomUUID()}`;
@@ -312,6 +315,8 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 	    colorScaleIndex: u32,
 	    constantColor: vec4<f32>,
 	    dotRadius: f32,
+	    // Authored opacity / smoothing step-back (0.3 behind overlay); distinct from
+	    // layerAlpha, which is the renderer-owned presence/handoff fade.
 	    globalAlpha: f32,
 	    groupIndex: u32, // Page-wide filter group index, for activity reads
 	    // Which colour scale this line's selection activity is read through. Its
@@ -330,7 +335,10 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 	    // The rows are a transition's samples (PathTransition): the curve is
 	    // already in them, so each segment is drawn straight, and they are not
 	    // points of the data, so no dots.
-	    sampled: u32
+	    sampled: u32,
+	    // Animated presence/handoff alpha (BaseGPURenderer.fadeLayerTo); distinct
+	    // from globalAlpha (authored opacity / smoothing step-back).
+	    layerAlpha: f32
 	  };
 	  @group(1) @binding(4) var<uniform> markConstants: MarkConstants;
 
@@ -404,7 +412,7 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 	      var output: VertexOutput;
 	      output.position = pixelsToClip(pos);
 	      output.colorValue = colorValues[rowIdx];
-	      output.alpha = markConstants.globalAlpha * entranceAlpha(markConstants.entranceAxis) * selectionDim(
+	      output.alpha = markConstants.globalAlpha * markConstants.layerAlpha * entranceAlpha(markConstants.entranceAxis) * selectionDim(
 	        ${connectedActivityWGSL(ACTIVITY_READS, {
 						color:
 							'markConstants.activityColorMode, markConstants.activityColorScaleIndex, colorValues[rowIdx]',
@@ -519,7 +527,7 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 	    var output: VertexOutput;
 	    output.position = pixelsToClip(finalPos);
 	    output.colorValue = colorValues[currIdx];
-	    output.alpha = markConstants.globalAlpha * entranceAlpha(markConstants.entranceAxis) * selectionDim(
+	    output.alpha = markConstants.globalAlpha * markConstants.layerAlpha * entranceAlpha(markConstants.entranceAxis) * selectionDim(
 	      ${connectedActivityWGSL(ACTIVITY_READS, {
 					color:
 						'markConstants.activityColorMode, markConstants.activityColorScaleIndex, colorValues[currIdx]',
@@ -556,8 +564,8 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 	      let sdf = dist - (1.0 / 1.2);
 	      let pixelSize = frameUniforms.devicePixelRatio / (input.circleRadius * 2.0);
 	      let circleAlpha = 1.0 - smoothstep(-pixelSize, pixelSize, sdf);
+	      if (circleAlpha < 0.01) { discard; }
 	      finalAlpha *= circleAlpha;
-	      if (finalAlpha < 0.01) { discard; }
 	    }
 
 	    return vec4<f32>(baseColor.rgb * finalAlpha, finalAlpha);
@@ -698,6 +706,7 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 		const grid = rowLayout.kind === 'grid' ? rowLayout : null;
 		view.setUint32(UNIFORM_OFFSETS.GRID_BINS, grid?.bins ?? 0, LE);
 		view.setUint32(UNIFORM_OFFSETS.GRID_SERIES, grid?.series ?? 0, LE);
+		view.setFloat32(UNIFORM_OFFSETS.LAYER_ALPHA, 1, LE);
 
 		// The count: with drawIndirect the GPU controls the actual one, but a
 		// CPU-side value keeps the renderer.instanceCount === 0 guard working.

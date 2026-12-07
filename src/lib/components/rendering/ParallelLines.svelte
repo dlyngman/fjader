@@ -85,7 +85,9 @@
 		yScaleType: 'linear',
 		// Each axis has its own scale, and the chart registers no y scale at all.
 		readsChartScales: false,
-		label: 'ParallelLines'
+		label: 'ParallelLines',
+		// `layerAlpha` lives at byte offset 28 (index 7) in ParallelConfig.
+		layerAlpha: { binding: BINDINGS.CONFIG, offset: 28 }
 	});
 	const renderer = $derived(host.renderer);
 	const initializationError = $derived(host.error);
@@ -112,7 +114,8 @@
     colorMode: u32,
     colorScaleIndex: u32,
     groupIndex: u32,
-    _pad1: u32,
+    // Animated presence/handoff alpha (BaseGPURenderer.fadeLayerTo); distinct from authored opacity.
+    layerAlpha: f32,
     constantColor: vec4<f32>,
     axisOrder: array<vec4<u32>, 4>,
     axisXPositions: array<vec4<f32>, 4>,
@@ -124,6 +127,7 @@
     @location(1) alpha: f32,
     @location(2) circleUV: vec2<f32>,
     @location(3) circleRadius: f32,
+    @location(4) @interpolate(flat) rowIdx: u32,
   };
 
   @group(1) @binding(0) var<storage, read> data: array<f32>;
@@ -201,7 +205,7 @@
       var output: VertexOutput;
       output.position = pixelsToClip(pos);
       output.colorValue = colorValues[rowIdx];
-      output.alpha = config.opacity * entranceAlpha(0u) * selectionDim(
+      output.alpha = config.opacity * config.layerAlpha * entranceAlpha(0u) * selectionDim(
         ${connectedActivityWGSL(ACTIVITY_READS, {
 					color: 'config.colorMode, config.colorScaleIndex, colorValues[rowIdx]',
 					group: 'config.groupIndex'
@@ -209,6 +213,7 @@
       );
       output.circleUV = quadPosition;
       output.circleRadius = halfWidth;
+      output.rowIdx = rowIdx;
       return output;
     }
 
@@ -285,7 +290,7 @@
     var output: VertexOutput;
     output.position = pixelsToClip(finalPos);
     output.colorValue = colorValues[rowIdx];
-    output.alpha = config.opacity * entranceAlpha(0u) * selectionDim(
+    output.alpha = config.opacity * config.layerAlpha * entranceAlpha(0u) * selectionDim(
       ${connectedActivityWGSL(ACTIVITY_READS, {
 				color: 'config.colorMode, config.colorScaleIndex, colorValues[rowIdx]',
 				group: 'config.groupIndex'
@@ -293,6 +298,7 @@
     );
     output.circleUV = vec2<f32>(-2.0, -2.0);
     output.circleRadius = 0.0;
+    output.rowIdx = rowIdx;
     return output;
   }
 
@@ -318,11 +324,22 @@
       let sdf = dist - (1.0 / 1.2);
       let pixelSize = frameUniforms.devicePixelRatio / (input.circleRadius * 2.0);
       let circleAlpha = 1.0 - smoothstep(-pixelSize, pixelSize, sdf);
+      if (circleAlpha < 0.01) { discard; }
       finalAlpha *= circleAlpha;
-      if (finalAlpha < 0.01) { discard; }
     }
 
-    return vec4<f32>(baseColor.rgb * finalAlpha, finalAlpha);
+    var out = vec4<f32>(baseColor.rgb * finalAlpha, finalAlpha);
+    // Sub-LSB dithering (Interleaved Gradient Noise keyed by pixel + rowIdx) during
+    // layer fades: prevents heavy line overdraw from hitting the 8-bit 0.5/255 floor
+    // together and snapping off in a single frame. Adding the same scalar offset to
+    // all four channels preserves the premultiplied invariant (rgb <= a) and hue.
+    if (config.layerAlpha < 1.0 && finalAlpha > 0.0) {
+      let r = f32(input.rowIdx & 1023u);
+      let p = input.position.xy + vec2<f32>(r * 5.588238, r * 11.176476);
+      let ign = fract(52.9829189 * fract(0.06711056 * p.x + 0.00583715 * p.y));
+      out = max(out + vec4<f32>((ign - 0.5) / 255.0), vec4<f32>(0.0));
+    }
+    return out;
   }
   `;
 	}
@@ -394,7 +411,8 @@
 		u32[4] = colorMode;
 		u32[5] = colorScaleIndex;
 		u32[6] = groupIndex;
-		// u32[7] = padding
+		// Default 1.0; BaseGPURenderer.#applyUniform overlays any active layer fade.
+		f32[7] = 1.0;
 		f32[8] = constantColor[0];
 		f32[9] = constantColor[1];
 		f32[10] = constantColor[2];

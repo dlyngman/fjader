@@ -185,6 +185,51 @@ describe('parallel axes', () => {
 		expect(second.map((s) => s.name)).toEqual(['"pc_two"."pc_a"', '"pc_two"."pc_b"']);
 		expect(registry.findScale(first[0].name, 'linear')).toBeNull();
 	});
+
+	it('holds axes and manual axis order on suspend, and releases on unmount or non-parallel takeover', () => {
+		const noop = () => {};
+		const scales = new ChartScales({
+			gpuCoordinator: {
+				addPhysicsCallback: noop,
+				addFrameCallback: noop,
+				removePhysicsCallback: noop,
+				removeFrameCallback: noop,
+				invalidateChart: noop
+			} as never,
+			scaleRegistry: registry,
+			layout: { chartId: `chart-${++charts}` } as never
+		});
+
+		scales.setParallelColumns('pc', ['p_a', 'p_b', 'p_c'], 'pc_tbl');
+		scales.reorderParallelAxis(0, 2);
+		const heldBefore = scales.parallelScales!;
+		expect(heldBefore.axisOrder).toEqual([1, 2, 0]);
+
+		// Suspending the sole parallel mark keeps the axes and manual axis order.
+		scales.setParallelColumns('pc', [], null, { holdIfEmpty: true });
+		expect(scales.parallelScales?.columns).toEqual(['p_a', 'p_b', 'p_c']);
+		expect(scales.parallelScales?.axisOrder).toEqual([1, 2, 0]);
+		expect(scales.parallelScales?.scaleStates).toEqual(heldBefore.scaleStates);
+
+		// Showing the same mark again reuses the scales and keeps the axis order.
+		scales.setParallelColumns('pc', ['p_a', 'p_b', 'p_c'], 'pc_tbl');
+		expect(scales.parallelScales?.axisOrder).toEqual([1, 2, 0]);
+		expect(scales.parallelScales?.scaleStates).toEqual(heldBefore.scaleStates);
+
+		// Suspending and then letting a non-parallel mark register on y releases the held axes.
+		scales.setParallelColumns('pc', [], null, { holdIfEmpty: true });
+		expect(scales.parallelScales).not.toBeNull();
+		scales.registerScaleType('y', 'linear', SCALE_PRIORITIES.PREFER, 'dot-1', {}, 'y_col');
+		expect(scales.parallelScales).toBeNull();
+		expect(registry.findScale(heldBefore.scaleStates[0].name, 'linear')).toBeNull();
+
+		// Unmounting (without holdIfEmpty) clears axes directly even with no y mark.
+		scales.unregisterScaleType('y', 'dot-1');
+		scales.setParallelColumns('pc', ['p_a', 'p_b'], 'pc_tbl');
+		expect(scales.parallelScales).not.toBeNull();
+		scales.setParallelColumns('pc', []);
+		expect(scales.parallelScales).toBeNull();
+	});
 });
 
 describe('a pinned domain (xDomain)', () => {

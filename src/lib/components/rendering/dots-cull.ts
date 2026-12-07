@@ -60,7 +60,7 @@ export const DOTS_MARK_CONSTANTS_WGSL = /* wgsl */ `
       // row i), 1 a row whose bit in the mask there is set, 2 the rows listed
       // there (a culled scatter's kept rows: instance i is row rows[i]).
       rowMode: u32,
-      _pad0: u32,
+      layerAlpha: f32,          // Animated presence/handoff alpha (BaseGPURenderer.fadeLayerTo)
       _pad1: u32,
       _pad2: u32,
     };`;

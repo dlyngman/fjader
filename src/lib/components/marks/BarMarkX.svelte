@@ -6,7 +6,7 @@
 	import { LabelRendererHolder } from '../labels/LabelRendererHolder.svelte';
 	import { BOX_RECORD_WGSL } from '$lib/gpu/placement';
 	import { MarkLifecycleV2 } from './lifecycle/MarkLifecycleV2.svelte';
-	import { LifecycleMount } from './lifecycle/mount-lifecycle.svelte';
+	import { createMarkPresence, LifecycleMount } from './lifecycle/mount-lifecycle.svelte';
 	import { rectsDriver, type RectsDriver, type RectsInputs } from '../rendering/RectsDriver.svelte';
 	import { getGPUContext } from '$lib/gpu';
 	import { SCALE_PRIORITIES } from '$lib/scales/ScalePriorities';
@@ -147,6 +147,12 @@
 		withImplicitStack(entry.transforms ?? [], hasExplicitBounds, 'x')
 	);
 
+	const presence = createMarkPresence({
+		markId,
+		chartContext,
+		intent: () => !entry.hidden
+	});
+
 	// 1. Color Logic — reads from entry
 	const markColor = new MarkColor(
 		() => entry.fill,
@@ -156,7 +162,8 @@
 		() => setup,
 		scaleRegistry,
 		chartContext,
-		() => Boolean(entry.hidden)
+		() => !presence.mounted,
+		() => presence.interactive
 	);
 
 	// --- SETUP LIFECYCLE ---
@@ -169,7 +176,7 @@
 			void scaleGeneration;
 			void valueError;
 		},
-		hidden: () => Boolean(entry.hidden),
+		hidden: () => !presence.mounted,
 		create: () => {
 			// A date length: said once per config, nothing drawn. A type not known
 			// yet (explicit ends while the schema loads): wait for it.
@@ -332,7 +339,7 @@
 	// that cause spurious unregister/re-register cycles.
 	$effect(() => {
 		const tm = chartContext.tooltipManager;
-		if (!tm || !entry.tooltip || !setup?.tooltipEnabled) return;
+		if (!tm || !entry.tooltip || !setup?.tooltipEnabled || !presence.interactive) return;
 		untrack(() => {
 			tm.registerMark(
 				markId,
@@ -470,7 +477,7 @@
 	 */
 	const canDraw = $derived(
 		!!(
-			!entry.hidden &&
+			presence.mounted &&
 			(setup?.gpuReady || !table) &&
 			markColor.ready &&
 			x0Data &&

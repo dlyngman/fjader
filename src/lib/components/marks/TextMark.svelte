@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { getContext, onDestroy, untrack } from 'svelte';
 	import { MarkLifecycleV2 } from './lifecycle/MarkLifecycleV2.svelte';
-	import { LifecycleMount } from './lifecycle/mount-lifecycle.svelte';
+	import { LifecycleMount, createMarkPresence } from './lifecycle/mount-lifecycle.svelte';
 	import { SCALE_PRIORITIES } from '$lib/scales/ScalePriorities';
 	import {
 		buildSelectFromChannels,
@@ -115,6 +115,12 @@
 	const effectiveXScaleType = $derived.by(() => inferMarkScaleType(x, table, preferredXScaleType));
 	const effectiveYScaleType = $derived.by(() => inferMarkScaleType(y, table, preferredYScaleType));
 
+	const presence = createMarkPresence({
+		markId,
+		chartContext,
+		intent: () => !hidden
+	});
+
 	// --- Color ---
 
 	const markColor = new MarkColor(
@@ -125,7 +131,8 @@
 		() => setup,
 		scaleRegistry,
 		chartContext,
-		() => Boolean(hidden)
+		() => !presence.mounted,
+		() => presence.interactive
 	);
 
 	// --- Setup Lifecycle ---
@@ -137,7 +144,7 @@
 			void config;
 			void scaleGeneration;
 		},
-		hidden: () => Boolean(hidden),
+		hidden: () => !presence.mounted,
 		create: () =>
 			table && effectiveXScaleType && effectiveYScaleType && queryEngine
 				? new MarkLifecycleV2(
@@ -310,7 +317,7 @@
 	// that cause spurious unregister/re-register cycles.
 	$effect(() => {
 		const tm = chartContext.tooltipManager;
-		if (!tm || !tooltip || !setup?.tooltipEnabled) return;
+		if (!tm || !tooltip || !setup?.tooltipEnabled || !presence.interactive) return;
 		untrack(() => {
 			tm.registerMark(
 				markId,
@@ -399,7 +406,14 @@
 	 * and must reach the driver's effects without remaking the driver.
 	 */
 	const canDraw = $derived(
-		!!(!hidden && (setup?.gpuReady || !table) && markColor.ready && xData && yData && slotData)
+		!!(
+			presence.mounted &&
+			(setup?.gpuReady || !table) &&
+			markColor.ready &&
+			xData &&
+			yData &&
+			slotData
+		)
 	);
 
 	let texts = $state.raw<TextsDriver | null>(null);

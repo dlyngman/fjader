@@ -29,6 +29,7 @@ import type {
 	Transform
 } from '$lib/types';
 import type { MarkParamSurface } from '$lib/lod/param-types';
+import type { MarkPresence } from '$lib/lod/MarkPresence.svelte';
 import type { MarkSpec } from '$lib/spec/types';
 
 /** A dynamically mounted layer owned by ChartConfig and rendered by ChartContainer. */
@@ -346,6 +347,8 @@ export class ChartConfig {
 
 	/** Mark param surfaces — SvelteMap so palette reacts to mark hide/show & lifecycle rebuilds. */
 	#markParams = new SvelteMap<string, MarkParamSurface>();
+	/** Per-mark presence controllers (intent vs mounted/alpha state). */
+	#presences = new Map<string, MarkPresence>();
 
 	/** Dynamically added layers rendered by ChartContainer alongside static children. */
 	#dynamicLayers = $state.raw<readonly DynamicLayer[]>([]);
@@ -569,6 +572,43 @@ export class ChartConfig {
 		return this.#entries.get(markId)?.params ?? EMPTY_PARAMS;
 	}
 
+	// ---- MarkPresence registration ----
+
+	registerPresence(markId: string, presence: MarkPresence): void {
+		this.#presences.set(markId, presence);
+	}
+
+	unregisterPresence(markId: string, presence: MarkPresence): void {
+		if (this.#presences.get(markId) === presence) {
+			this.#presences.delete(markId);
+		}
+	}
+
+	presenceFor(markId: string): MarkPresence | null {
+		return this.#presences.get(markId) ?? null;
+	}
+
+	/**
+	 * Presence controller that owns `markId`'s GPU renderers: for a derived
+	 * layer (e.g. a smoothing overlay), routes to its parent mark's presence so
+	 * base and overlay fade out/in together in lockstep.
+	 */
+	presenceForRenderer(markId: string): MarkPresence | null {
+		const derived = this.#derivedLayers.find((l) => l.id === markId);
+		if (derived) return this.#presences.get(derived.parentId) ?? null;
+		return this.#presences.get(markId) ?? null;
+	}
+
+	/**
+	 * Whether `markId` participates in interaction (tooltips, Shift+scroll,
+	 * palette params): true when no presence is registered or its presence
+	 * target is `1`.
+	 */
+	isMarkInteractive(markId: string): boolean {
+		const presence = this.#presences.get(markId);
+		return presence ? presence.interactive : true;
+	}
+
 	// ---- MarkParamSurface registration ----
 
 	registerMarkParams(markId: string, surface: MarkParamSurface): void {
@@ -580,6 +620,7 @@ export class ChartConfig {
 	}
 
 	getMarkParams(markId: string): MarkParamSurface | undefined {
+		if (!this.isMarkInteractive(markId)) return undefined;
 		return this.#markParams.get(markId);
 	}
 
@@ -591,7 +632,8 @@ export class ChartConfig {
 	 * table is rewritten, so this covers a gesture's second half after a pause.
 	 */
 	binnedMarkParams(): MarkParamSurface | null {
-		for (const surface of this.#markParams.values()) {
+		for (const [markId, surface] of this.#markParams) {
+			if (!this.isMarkInteractive(markId)) continue;
 			if (surface.getParams().some((p) => p.id === 'bin.multiplier')) return surface;
 		}
 		return null;
@@ -603,7 +645,8 @@ export class ChartConfig {
 	 */
 	singleScrubParams(): MarkParamSurface | null {
 		let found: MarkParamSurface | null = null;
-		for (const surface of this.#markParams.values()) {
+		for (const [markId, surface] of this.#markParams) {
+			if (!this.isMarkInteractive(markId)) continue;
 			if (surface.getScrubParam()) {
 				if (found) return null;
 				found = surface;

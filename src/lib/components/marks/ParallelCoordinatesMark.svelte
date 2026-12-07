@@ -15,7 +15,7 @@
 	import type { NullsResponse } from '$lib/types';
 	import { getContext, onDestroy } from 'svelte';
 	import { MarkLifecycleV2 } from './lifecycle/MarkLifecycleV2.svelte';
-	import { LifecycleMount } from './lifecycle/mount-lifecycle.svelte';
+	import { LifecycleMount, createMarkPresence } from './lifecycle/mount-lifecycle.svelte';
 	import { ParallelLines } from '../rendering';
 	import { PARALLEL_MAX_AXES } from '../rendering/uniform-sizes';
 	import { SCALE_PRIORITIES } from '$lib/scales/ScalePriorities';
@@ -98,6 +98,12 @@
 		return all.slice(0, PARALLEL_MAX_AXES);
 	});
 
+	const presence = createMarkPresence({
+		markId,
+		chartContext,
+		intent: () => !entry.hidden
+	});
+
 	// Color: stroke determines line color
 	const markColor = new MarkColor(
 		() => entry.stroke,
@@ -107,7 +113,8 @@
 		() => setup,
 		scaleRegistry,
 		chartContext,
-		() => Boolean(entry.hidden)
+		() => !presence.mounted,
+		() => presence.interactive
 	);
 
 	// --- SETUP LIFECYCLE ---
@@ -120,7 +127,7 @@
 			void config;
 			void scaleGeneration;
 		},
-		hidden: () => Boolean(entry.hidden),
+		hidden: () => !presence.mounted,
 		create: () =>
 			entry.table && queryEngine
 				? new MarkLifecycleV2(
@@ -216,7 +223,7 @@
 	});
 </script>
 
-{#if !entry.hidden && setup?.gpuReady && setup?.data && parallelColumnData && markColor.ready}
+{#if presence.mounted && setup?.gpuReady && setup?.data && parallelColumnData && markColor.ready}
 	<ParallelLines
 		{markId}
 		columnData={parallelColumnData}

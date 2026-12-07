@@ -49,7 +49,8 @@ const UNIFORM_OFFSETS = {
 	RADIUS_STRIDE: 36,
 	ALPHA_STRIDE: 40,
 	COLOR_STRIDE: 44,
-	ROW_MODE: 48
+	ROW_MODE: 48,
+	LAYER_ALPHA: 52
 };
 
 /** What a dots driver draws from: the mark's state, each read through its getter. */
@@ -183,6 +184,7 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 		markId,
 		zIndex,
 		label: 'Dots',
+		layerAlpha: { binding: BINDINGS.CONSTANTS, offset: UNIFORM_OFFSETS.LAYER_ALPHA },
 		// Destroyed by this driver's destroy, not with a component.
 		detached: true
 	});
@@ -298,7 +300,7 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
       output.uv = quadPosition * radiusWithPadding;
       output.radius = displayRadius;
       output.stack = f32(stack);
-      output.alpha = alpha * entranceAlpha(0u) * selectionDim(
+      output.alpha = alpha * markConstants.layerAlpha * entranceAlpha(0u) * selectionDim(
         ${markActivityWGSL(ACTIVITY_READS, {
 					color: 'markConstants.colorMode, markConstants.colorScaleIndex, colorValue',
 					x: 'x',
@@ -545,6 +547,7 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 			}
 		}
 		view.setUint32(UNIFORM_OFFSETS.ROW_MODE, rowMode, LE);
+		view.setFloat32(UNIFORM_OFFSETS.LAYER_ALPHA, 1, LE);
 		drawsList = culled;
 		cullInputs.renderer = culled ? renderer : null;
 		cullInputs.rows = culled ? xData.length : 0;

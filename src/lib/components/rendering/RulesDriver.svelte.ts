@@ -34,7 +34,8 @@ const UNIFORM_OFFSETS = {
 	COLOR_SCALE_INDEX: 4,
 	STROKE_WIDTH: 8,
 	GROUP_INDEX: 12,
-	CONSTANT_COLOR: 16
+	CONSTANT_COLOR: 16,
+	LAYER_ALPHA: 32
 };
 
 /** The rules' per-mark constants, as the shader reads them. 48 bytes. */
@@ -45,7 +46,7 @@ const MARK_CONSTANTS_WGSL = `
       strokeWidth: f32,
       groupIndex: u32,
       constantColor: vec4<f32>,
-      _pad1: f32,
+      layerAlpha: f32,
       _pad2: f32,
       _pad3: f32,
       _pad4: f32,
@@ -162,6 +163,7 @@ export function rulesDriver(
 		markId,
 		zIndex,
 		label: `Rule${PU} mark`,
+		layerAlpha: { binding: BINDINGS.CONSTANTS, offset: UNIFORM_OFFSETS.LAYER_ALPHA },
 		// Destroyed by this driver's destroy, not with a component.
 		detached: true
 	});
@@ -226,7 +228,7 @@ export function rulesDriver(
       var output: VertexOutput;
       output.position = vec4<f32>(normalizedPos.x, -normalizedPos.y, 0.0, 1.0);
       output.colorValue = colorValue;
-      output.alpha = alpha * entranceAlpha(0u) * selectionDim(
+      output.alpha = alpha * markConstants.layerAlpha * entranceAlpha(0u) * selectionDim(
         ${markActivityWGSL(ACTIVITY_READS, {
 					color: 'markConstants.colorMode, markConstants.colorScaleIndex, colorValue',
 					x: P === 'x' ? 'x' : 'x0',
@@ -328,7 +330,8 @@ export function rulesDriver(
 		view.setFloat32(UNIFORM_OFFSETS.CONSTANT_COLOR + 4, constantColor[1], LE);
 		view.setFloat32(UNIFORM_OFFSETS.CONSTANT_COLOR + 8, constantColor[2], LE);
 		view.setFloat32(UNIFORM_OFFSETS.CONSTANT_COLOR + 12, constantColor[3], LE);
-		// padding at 32-47
+		view.setFloat32(UNIFORM_OFFSETS.LAYER_ALPHA, 1, LE);
+		// padding at 36-47
 
 		renderer.commit({
 			binning: null,

@@ -6,7 +6,7 @@
 	import { READS_RUNS_AND_GRIDS } from './lifecycle/row-layout';
 	import { getContext, onDestroy, untrack } from 'svelte';
 	import { MarkLifecycleV2 } from './lifecycle/MarkLifecycleV2.svelte';
-	import { LifecycleMount } from './lifecycle/mount-lifecycle.svelte';
+	import { LifecycleMount, createMarkPresence } from './lifecycle/mount-lifecycle.svelte';
 	import { linesDriver, type LinesDriver, type LinesInputs } from '../rendering/LinesDriver.svelte';
 	import { SCALE_PRIORITIES } from '$lib/scales/ScalePriorities';
 	import {
@@ -131,6 +131,13 @@
 		hidden: () => hidden
 	});
 
+	const presence = createMarkPresence({
+		markId,
+		chartContext,
+		intent: () => !entry.hidden,
+		isDerived
+	});
+
 	// 0. Scale Type Inference — reads from entry
 	const effectiveXScaleType = $derived.by(() =>
 		inferMarkScaleType(entry.x, entry.table, entry.preferredXScaleType)
@@ -149,7 +156,7 @@
 		scaleRegistry,
 		chartContext,
 		() => markColor.scaleState,
-		() => Boolean(entry.hidden)
+		() => !presence.mounted
 	);
 
 	// Color: stroke determines line color — reads from entry
@@ -161,7 +168,8 @@
 		() => setup,
 		scaleRegistry,
 		chartContext,
-		() => Boolean(entry.hidden)
+		() => !presence.mounted,
+		() => !isDerived && presence.interactive
 	);
 
 	// --- SETUP LIFECYCLE ---
@@ -179,7 +187,7 @@
 			void effectiveXScaleType;
 			void effectiveYScaleType;
 		},
-		hidden: () => Boolean(entry.hidden),
+		hidden: () => !presence.mounted,
 		create: () =>
 			entry.table && effectiveXScaleType && effectiveYScaleType && queryEngine
 				? new MarkLifecycleV2(
@@ -437,7 +445,7 @@
 	// result's, so a mark whose results cross the padding row limit gains or
 	// loses its decimator with them (Lines draws by the layout meanwhile).
 	const m4Eligible = $derived.by(() => {
-		if (entry.hidden || !lodEnabled) return false;
+		if (!presence.mounted || !lodEnabled) return false;
 		if (lodDecimate === false || faceted) return false;
 		if (setup?.rowLayout.kind === 'grid') return false;
 		// A binned line's result is a grid unless padding refuses it, which only
@@ -472,7 +480,7 @@
 
 	// --- DENSITY HOST (lazy on MarkLifecycleV2, only while a consumer needs it) ---
 	const needsDensity = $derived(
-		!entry.hidden && lodEnabled && (lodDotsEnabled || m4Eligible || !!lodOnChange)
+		presence.mounted && lodEnabled && (lodDotsEnabled || m4Eligible || !!lodOnChange)
 	);
 	const densityHost = $derived(setup?.densityHost ?? null);
 
@@ -536,11 +544,11 @@
 		};
 	});
 
-	// If the base mark is hidden while its smoothing overlay is collapsing back to
-	// window 0, the overlay unmounts immediately so no rest will arrive: settle
-	// `leaving → off` now so showing the layer later does not resurrect a stale leave.
+	// If the base mark finishes hiding while its smoothing overlay is collapsing back
+	// to window 0, the overlay unmounts so no rest will arrive: settle `leaving → off`
+	// now so showing the layer later does not resurrect a stale leave.
 	$effect(() => {
-		if (entry.hidden && smoothRung?.phase === 'leaving') {
+		if (!presence.mounted && smoothRung?.phase === 'leaving') {
 			untrack(() => smoothRung?.overlayAtRest());
 		}
 	});
@@ -549,7 +557,7 @@
 	// with an `order` channel, rather than silently dropping `lod.smooth`.
 	const smoothOrderWarn = $derived(
 		!isDerived &&
-			!entry.hidden &&
+			presence.interactive &&
 			entryLod !== false &&
 			!isRollingAvgExpression(entry.y) &&
 			entry.order != null &&
@@ -629,7 +637,7 @@
 	// cycles that clear currentMarkId).
 	$effect(() => {
 		const tm = chartContext.tooltipManager;
-		if (!tm || !entry.tooltip || !setup?.tooltipEnabled) return;
+		if (!tm || !entry.tooltip || !setup?.tooltipEnabled || !presence.interactive) return;
 
 		untrack(() => {
 			tm.registerMark(
@@ -671,7 +679,7 @@
 	 */
 	const canDraw = $derived(
 		Boolean(
-			!entry.hidden &&
+			presence.mounted &&
 				(setup?.gpuReady || !table) &&
 				markColor.ready &&
 				markSeries.ready &&
