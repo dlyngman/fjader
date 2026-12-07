@@ -25,6 +25,12 @@
 	import { exportSpecJSON } from '$lib/spec/export';
 	import type { MarkParamSurface, ParamDescriptor } from '$lib/lod/param-types';
 	import type { DensityContext } from '$lib/lod/DensityHost.svelte';
+	import {
+		applySuggestion,
+		markSuggestions,
+		suggestionContext,
+		type MarkSuggestion
+	} from './mark-suggestions';
 
 	interface Props {
 		onclose: () => void;
@@ -37,10 +43,21 @@
 	// ---- Tab types ----
 	type TabItem = { kind: 'mark'; entry: MarkEntry } | { kind: 'chart' };
 
+	/**
+	 * The suggestion the readout offers as the palette opens (a push past a
+	 * bound): the palette opens on its mark, its row highlighted, so ⌘K then
+	 * Enter applies it as Enter alone would.
+	 */
+	const offered = chartContext.readout?.hintFor(
+		chartContext.chartId,
+		(chartContext.xScaleState as { domain?: { target?: [number, number] } } | null)?.domain?.target,
+		(chartContext.yScaleState as { domain?: { target?: [number, number] } } | null)?.domain?.target
+	);
+
 	// ---- State ----
 	let activeTabIndex = $state(
 		(() => {
-			const hoveredId = chartContext.tooltipManager?.currentMarkId;
+			const hoveredId = offered?.markId ?? chartContext.tooltipManager?.currentMarkId;
 			if (!hoveredId) return 0;
 			let i = 0;
 			for (const entry of chartContext.config.entries.values()) {
@@ -90,6 +107,15 @@
 
 	// Initial focus — tick() waits for DOM, then focuses the panel
 	updateFocus();
+	// Opened on an offered suggestion: its row highlighted, as by the keyboard.
+	if (offered) {
+		void tick().then(() => {
+			const at = suggestions.findIndex((s) => s.id === offered.suggestion.id);
+			if (at < 0) return;
+			channelHighlightRaw = suggestionIndex + at;
+			keyboardNav = true;
+		});
+	}
 
 	// ---- Derived: tabs ----
 	const tabList: TabItem[] = $derived.by(() => {
@@ -188,9 +214,21 @@
 		param.set(value);
 	}
 
+	/**
+	 * Other ways to show the mark (mark-suggestions.ts), below its visibility
+	 * toggle: for a shown mark only, weighed while the palette is open.
+	 */
+	const suggestions: MarkSuggestion[] = $derived.by(() => {
+		if (!targetEntry || targetEntry.hidden) return [];
+		return markSuggestions(
+			suggestionContext(chartContext.config, targetEntry.id, chartContext.scaleTypes)
+		);
+	});
+
 	const hasVisibilityToggle: boolean = $derived(targetEntry != null);
 	const toggleIndex: number = $derived(currentChannels.length);
-	const resetIndex: number = $derived(currentChannels.length + (hasVisibilityToggle ? 1 : 0));
+	const suggestionIndex: number = $derived(currentChannels.length + (hasVisibilityToggle ? 1 : 0));
+	const resetIndex: number = $derived(suggestionIndex + suggestions.length);
 	const channelListSize: number = $derived(resetIndex + 1);
 
 	// ---- Clamped highlights (derived, not effects) ----
@@ -393,6 +431,14 @@
 		const nextHidden = !targetEntry.hidden;
 		chartContext.config.checkpoint(nextHidden ? 'hide layer' : 'show layer');
 		chartContext.config.setMarkHidden(targetEntry.id, nextHidden);
+	}
+
+	function applySuggestionRow(suggestion: MarkSuggestion) {
+		if (!targetEntry) return;
+		if (expandedChannel != null) collapseCommit();
+		chartContext.readout?.dropHint();
+		applySuggestion(chartContext.config, targetEntry.id, suggestion);
+		onclose();
 	}
 
 	function resetAll() {
@@ -791,6 +837,8 @@
 			event.preventDefault();
 			if (hasVisibilityToggle && channelHighlight === toggleIndex) {
 				toggleHidden();
+			} else if (channelHighlight >= suggestionIndex && channelHighlight < resetIndex) {
+				applySuggestionRow(suggestions[channelHighlight - suggestionIndex]);
 			} else if (channelHighlight === resetIndex) {
 				resetAll();
 			} else if (currentChannels[channelHighlight]) {
@@ -1165,6 +1213,29 @@
 						>
 					</button>
 				{/if}
+				{#each suggestions as suggestion, si (suggestion.id)}
+					<button
+						class={[
+							'ch-row',
+							'reset-row',
+							{
+								highlighted:
+									keyboardNav &&
+									focusZone === 'channels' &&
+									channelHighlight === suggestionIndex + si
+							}
+						]}
+						onclick={() => applySuggestionRow(suggestion)}
+						onpointerenter={() => {
+							if (!keyboardNav && focusZone === 'channels')
+								channelHighlightRaw = suggestionIndex + si;
+						}}
+					>
+						<span class="ch-name reset-label"
+							>{suggestion.label[0].toLowerCase() + suggestion.label.slice(1)}</span
+						>
+					</button>
+				{/each}
 				<button
 					class={[
 						'ch-row',

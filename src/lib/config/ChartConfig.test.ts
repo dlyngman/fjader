@@ -325,6 +325,19 @@ describe('binnedMarkParams and singleScrubParams', () => {
 		expect(config.binnedMarkParams()).toBe(bars);
 	});
 
+	it('names the only binned mark, and the mark a surface belongs to', () => {
+		const config = new ChartConfig();
+		const line = surface(['smooth.window']);
+		const heat = surface(['bin.multiplier']);
+		config.registerMarkParams('line', line);
+		config.registerMarkParams('heat', heat);
+		expect(config.soleBinnedMarkId()).toBe('heat');
+		expect(config.markIdOfParams(heat)).toBe('heat');
+		expect(config.markIdOfParams(surface([]))).toBeNull();
+		config.registerMarkParams('heat-2', surface(['bin.multiplier']));
+		expect(config.soleBinnedMarkId()).toBeNull();
+	});
+
 	it('returns null without bins', () => {
 		const config = new ChartConfig();
 		config.registerMarkParams('line', surface(['dots.threshold'], false));
@@ -826,6 +839,87 @@ describe('deferred dynamic layer removal and crossfade handoffs', () => {
 		expect(config.undo()).toBe(true);
 		expect(heatEntry.hidden).toBe(false);
 		expect(config.dynamicLayers).toHaveLength(0);
+	});
+
+	it('a replacing layer remembers the static mark it hid, and restoring it crossfades back without a second layer', () => {
+		const { config, heatEntry, heat, scatterId, scatter } = replacedHeatmap();
+		expect(config.dynamicLayers[0].replacedId).toBe('rect-1');
+		expect(config.replacedMarkType(scatterId)).toBe('rect');
+		config.notifyRest(scatterId);
+		scatter.renderer.finishFade();
+		heat.renderer.finishFade();
+		scatter.renderer.fades.length = 0;
+
+		expect(config.restoreReplacedMark(scatterId, { checkpoint: 'Restore binned rects' })).toBe(
+			true
+		);
+		expect(heatEntry.hidden).toBe(false);
+		expect(config.dynamicLayers).toHaveLength(0);
+		// The scatter holds at 1 until the heatmap rests, then both fade.
+		expect(config.isCrossfadeIncoming('rect-1')).toBe(true);
+		scatter.presence.sync();
+		expect(scatter.presence.heldAtOne).toBe(true);
+		const heatRenderer = { setLayerAlpha() {}, fadeLayerTo: vi.fn() };
+		heat.presence.attachRenderer(heatRenderer);
+		config.notifyRest('rect-1');
+		expect(heatRenderer.fadeLayerTo).toHaveBeenCalledWith(1, expect.any(Function));
+		expect(scatter.renderer.fades).toEqual([0]);
+
+		// One undo step: back to the scatter.
+		expect(config.undo()).toBe(true);
+		expect(heatEntry.hidden).toBe(true);
+		expect(config.dynamicLayers.map((l) => l.id)).toEqual([scatterId]);
+	});
+
+	it('has nothing to restore once the replaced mark is shown by hand', () => {
+		const { config, scatterId } = replacedHeatmap();
+		config.setMarkHidden('rect-1', false);
+		expect(config.replacedMarkType(scatterId)).toBeNull();
+		expect(config.restoreReplacedMark(scatterId)).toBe(false);
+	});
+
+	it('a switch that takes its own checkpoint takes it back if it fails, unless an edit checkpointed since', () => {
+		const setup = () => {
+			const config = new ChartConfig();
+			const heatEntry = config.registerMark('rect-1', 'rect', {
+				table: () => 't',
+				opacity: () => 1,
+				hidden: () => false
+			});
+			const heat = attachMarkPresence(config, 'rect-1', () => Boolean(heatEntry.hidden));
+			heat.renderer.finishFade();
+			config.checkpoint('earlier edit');
+			config.setMarkProp('rect-1', 'opacity', 0.5);
+			expect(config.undo()).toBe(true);
+			expect([config.canUndo, config.canRedo]).toEqual([false, true]);
+			return config;
+		};
+		const fail = (config: ChartConfig, id: string) =>
+			config.report({ markId: id, kind: 'query', severity: 'fatal', message: 'boom' });
+
+		const config = setup();
+		const id = config.replaceMark(
+			'rect-1',
+			{ mark: 'dot', table: 't', x: 'x', y: 'y' },
+			{ checkpoint: 'Switch to dots' }
+		);
+		expect([config.canUndo, config.canRedo]).toEqual([true, false]);
+		fail(config, id);
+		// As if the switch was never asked for: the redo it cleared is back.
+		expect([config.canUndo, config.canRedo]).toEqual([false, true]);
+
+		const edited = setup();
+		const id2 = edited.replaceMark(
+			'rect-1',
+			{ mark: 'dot', table: 't', x: 'x', y: 'y' },
+			{ checkpoint: 'Switch to dots' }
+		);
+		edited.checkpoint('edit while waiting');
+		edited.setMarkProp('rect-1', 'opacity', 0.3);
+		fail(edited, id2);
+		expect(edited.canUndo).toBe(true);
+		expect(edited.undo()).toBe(true);
+		expect(edited.canUndo).toBe(true);
 	});
 
 	it('does not stall waiting on mark types that do not report commit rest', () => {

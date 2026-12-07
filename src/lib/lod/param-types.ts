@@ -72,6 +72,23 @@ export interface MarkLODDiagnostics {
 }
 
 /**
+ * What a suggestion to show a mark another way (mark-suggestions.ts) asks of
+ * it: read when a suggestion is weighed, never per frame.
+ */
+export interface MarkSuggestionFacts {
+	/**
+	 * A mark binned on x and y: its fill summed over the bins that meet the
+	 * view. With a count() fill, the rows in view (bins at the edge count
+	 * whole). Null: not binned on both axes, or no data yet.
+	 */
+	readonly binnedFillInView: number | null;
+	/** The table's rows, once counted; null before, or when they cannot be counted. */
+	readonly tableRows: number | null;
+	/** The most rows a resident scatter can hold on this device; null without one. */
+	readonly maxResidentRows: number | null;
+}
+
+/**
  * Per-mark parameter surface registered with ChartConfig.
  * Provides generic param iteration for the palette, Shift+scroll scrubbing,
  * and density/LOD diagnostics.
@@ -93,4 +110,6 @@ export interface MarkParamSurface {
 	getDensityHost(): DensityHost | null;
 	/** Optional diagnostic snapshot for test pages (bin metrics/history, dotRadius). */
 	getDiagnostics?(): MarkLODDiagnostics;
+	/** What suggestions to show the mark another way ask of it (mark-suggestions.ts). */
+	suggestionFacts?(): MarkSuggestionFacts;
 }

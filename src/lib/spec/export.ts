@@ -75,7 +75,8 @@ export function exportSpec(config: ChartConfig): PlotSpec {
 	return spec;
 }
 
-function entryToMarkSpec(entry: MarkEntry, config: ChartConfig): MarkSpec | null {
+/** A mark entry as a spec: what export writes for it, overrides folded in; null for a mark with no spec type. */
+export function entryToMarkSpec(entry: MarkEntry, config: ChartConfig): MarkSpec | null {
 	const specMarkType = SPEC_MARK_TYPES[entry.markType];
 	if (!specMarkType) return null;
 

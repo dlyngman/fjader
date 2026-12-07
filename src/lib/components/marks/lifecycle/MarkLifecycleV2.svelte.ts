@@ -116,7 +116,13 @@ import {
 import { AdaptiveBinRung } from '$lib/lod/AdaptiveBinRung.svelte';
 import { DensityHost, countRowsInView, type HeldCount } from '$lib/lod/DensityHost.svelte';
 import { createRollingAvgParams, createTopNParam } from '$lib/lod/recipe-params';
-import type { MarkLODDiagnostics, MarkParamSurface, ParamDescriptor } from '$lib/lod/param-types';
+import type {
+	MarkLODDiagnostics,
+	MarkParamSurface,
+	MarkSuggestionFacts,
+	ParamDescriptor
+} from '$lib/lod/param-types';
+import { maxResidentRows } from './raw-row-path';
 import { binIntervalText } from '$lib/components/charts/readout-format';
 import { generateMarkId, buildChannelFieldMap, resolveSortChannel } from '../utils';
 import { buildExpressionLabel, isLabeledTipEntry } from '../utils/channel-field-map';
@@ -1212,7 +1218,8 @@ export class MarkLifecycleV2 {
 				getDiagnostics: () => ({
 					...(binRung && !binRung.destroyed ? { bins: binRung.diagnostics() } : {}),
 					...(ownDiagnostics?.() ?? {})
-				})
+				}),
+				suggestionFacts: () => this.#suggestionFacts()
 			};
 			chartContext.config.registerMarkParams(markId, surface);
 			options?.onMarkLOD?.(surface);
@@ -1824,6 +1831,13 @@ export class MarkLifecycleV2 {
 
 			if (superseded()) return;
 			this.#tableRows = tableRows;
+			// Binned on x and y: the rows a scatter of the table would hold, for
+			// a suggestion to show it so. Not awaited: the heatmap draws first.
+			if (this.#bins.channelsOf('x').length > 0 && this.#bins.channelsOf('y').length > 0) {
+				void this.#queryEngine.tableRows(this.#config.table).then((rows) => {
+					if (!superseded()) this.#binnedTableRows = rows.ok ? rows.rows : null;
+				});
+			}
 
 			this.#schema = buildSchemaMap(schemaColumns);
 			if (aggResult.globalAggregatesSet) this.#globalAggregatesSet = true;
@@ -2914,6 +2928,63 @@ export class MarkLifecycleV2 {
 		const handle = this.#handle;
 		if (!handle || !handle.arrowTable) return false;
 		return this.#registeredParts === this.#resolvedQueryParts && handle.queriesInFlight === 0;
+	}
+
+	/**
+	 * The table's rows for a mark binned on x and y, which a suggestion to
+	 * show it as a scatter weighs; counted after setup, not awaited by it.
+	 * Plain: read only when a suggestion is weighed.
+	 */
+	#binnedTableRows: number | null = null;
+
+	/** What suggestions to show this mark another way ask of it (MarkSuggestionFacts). */
+	#suggestionFacts(): MarkSuggestionFacts {
+		const limits = this.#chartContext.gpuCoordinator?.device?.limits;
+		return {
+			binnedFillInView: this.#binnedFillInView(),
+			tableRows: this.#binnedTableRows,
+			maxResidentRows: limits ? maxResidentRows(limits) : null
+		};
+	}
+
+	/**
+	 * The colour channel summed over the bins that meet the view, on a mark
+	 * binned on x and y; null otherwise. A bin's extent on an axis spans its
+	 * bin channels there (Bins.channelsOf: a rect's two edges, or a bar's
+	 * one). One pass over the bins (screen-bounded, not the rows).
+	 */
+	#binnedFillInView(): number | null {
+		const xs = this.#bins.channelsOf('x');
+		const ys = this.#bins.channelsOf('y');
+		if (xs.length === 0 || ys.length === 0) return null;
+		const data = this.data;
+		const x = this.#viewOf(this.#chartContext.xScaleState);
+		const y = this.#viewOf(this.#chartContext.yScaleState);
+		if (!data || !x || !y) return null;
+		const column = (ch: string) => data.getColumn(ch) as ArrayLike<number> | null;
+		const xa = column(xs[0]);
+		const xb = column(xs[xs.length - 1]);
+		const ya = column(ys[0]);
+		const yb = column(ys[ys.length - 1]);
+		const fill = data.getColumn(this.#roles.color) as ArrayLike<number | bigint> | null;
+		if (!xa || !xb || !ya || !yb || !fill) return null;
+		let sum = 0;
+		for (let i = 0; i < data.length; i++) {
+			if (Math.max(xa[i], xb[i]) < x[0] || Math.min(xa[i], xb[i]) >= x[1]) continue;
+			if (Math.max(ya[i], yb[i]) < y[0] || Math.min(ya[i], yb[i]) >= y[1]) continue;
+			const v = Number(fill[i]);
+			if (Number.isFinite(v)) sum += v;
+		}
+		return sum;
+	}
+
+	/** A continuous axis's view (its domain's target), or null. */
+	#viewOf(state: unknown): readonly [number, number] | null {
+		const target = (state as { domain?: { target?: [number, number] } } | null)?.domain?.target;
+		if (!target) return null;
+		const lo = Number(target[0]);
+		const hi = Number(target[1]);
+		return Number.isFinite(lo) && Number.isFinite(hi) && lo < hi ? [lo, hi] : null;
 	}
 
 	/**
