@@ -141,6 +141,23 @@ describe('markSuggestions', () => {
 	});
 });
 
+describe('the way back from dots', () => {
+	it('pushing dots past opaque offers the binned rects they replaced', () => {
+		const s = boundSuggestion(ctx({ spec: SCATTER, replacedMarkType: 'rect' }), 'opacity', 'max');
+		expect(s?.label).toBe('Restore binned rects');
+		expect(s?.hint).toBe('binned rects');
+		expect(s?.action).toEqual({ kind: 'restore' });
+	});
+
+	it('bins dots that replaced nothing; offers nothing at their faintest', () => {
+		expect(boundSuggestion(ctx({ spec: SCATTER }), 'opacity', 'max')?.label).toBe(
+			'Switch to binned rects'
+		);
+		expect(boundSuggestion(ctx({ spec: SCATTER }), 'opacity', 'min')).toBeNull();
+		expect(boundSuggestion(ctx({}), 'opacity', 'max')).toBeNull();
+	});
+});
+
 describe('formatRows', () => {
 	it('says rows short', () => {
 		expect(

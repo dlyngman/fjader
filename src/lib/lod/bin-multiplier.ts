@@ -18,3 +18,11 @@ export function multiplierBound(multiplier: number): 'finest' | 'coarsest' | nul
 	if (multiplier <= BIN_MULTIPLIER_MIN) return 'coarsest';
 	return null;
 }
+
+/**
+ * Whether a Shift+scroll step (shiftWheelDelta) asks for coarser detail:
+ * down, as bins coarsen (AdaptiveBinRung). Up asks for finer.
+ */
+export function isCoarserWheel(wheel: number): boolean {
+	return wheel > 0;
+}

@@ -126,6 +126,11 @@ export function entryToMarkSpec(entry: MarkEntry, config: ChartConfig): MarkSpec
 		spec[prop] = val;
 	}
 
+	// A scrubbed constant opacity (createOpacityParam): the override is the opacity.
+	if (typeof entry.opacity === 'number') {
+		spec.opacity = config.getParam(entry.id, 'opacity', entry.opacity);
+	}
+
 	// LOD: fold active param overrides back into spec.lod and strip runtime-only callbacks
 	const bases = lodParamBases(entry.lod, entry.dotRadius);
 	const effSmoothWindow = config.getParam(entry.id, 'smooth.window', bases.smoothWindow);

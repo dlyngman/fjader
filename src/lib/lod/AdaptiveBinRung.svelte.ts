@@ -22,7 +22,12 @@ import type {
 	ParamDescriptor,
 	ParamReadout
 } from './param-types';
-import { BIN_MULTIPLIER_MAX, BIN_MULTIPLIER_MIN, multiplierBound } from './bin-multiplier';
+import {
+	BIN_MULTIPLIER_MAX,
+	BIN_MULTIPLIER_MIN,
+	isCoarserWheel,
+	multiplierBound
+} from './bin-multiplier';
 
 export interface AdaptiveBinRungConfig {
 	/** Which axes have bin channels. */
@@ -354,7 +359,7 @@ export class AdaptiveBinRung {
 	 */
 	adjustResolution(wheel: number): boolean {
 		if (wheel === 0) return false;
-		const delta = wheel < 0 ? 0.035 : -0.035;
+		const delta = isCoarserWheel(wheel) ? -0.035 : 0.035;
 		const held = this.#held?.() ?? null;
 		if (held === (delta > 0 ? 'finest' : 'coarsest')) return false;
 		// Apply to chartContext (which clamps and persists to ChartConfig); frame callback detects the change.

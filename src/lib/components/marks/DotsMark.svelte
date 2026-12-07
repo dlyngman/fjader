@@ -3,6 +3,8 @@
 	import { getContext, onDestroy, untrack } from 'svelte';
 	import { MarkLifecycleV2 } from './lifecycle/MarkLifecycleV2.svelte';
 	import { createMarkPresence, LifecycleMount } from './lifecycle/mount-lifecycle.svelte';
+	import { createOpacityParam } from '$lib/lod/recipe-params';
+	import type { ParamDescriptor } from '$lib/lod/param-types';
 	import { dotsDriver, type DotsDriver, type DotsInputs } from '../rendering/DotsDriver.svelte';
 	import { cullCell, cullK, cullSaturation } from '../rendering/dots-cull';
 	import { getGPUContext } from '$lib/gpu';
@@ -145,6 +147,17 @@
 	);
 
 	// --- SETUP LIFECYCLE ---
+	// Shift+scroll over dots thins their overplotting (opacity), the param a
+	// constant opacity is; a cached array, as the lifecycle's params ask.
+	const opacityParams: readonly ParamDescriptor[] = [
+		createOpacityParam({
+			getBase: () => (typeof entry.opacity === 'number' ? entry.opacity : 0.5),
+			getParam: (id, base) => chartContext.config.getParam(markId, id, base),
+			setParam: (id, value, base) => chartContext.config.setParam(markId, id, value, base)
+		})
+	];
+	const NO_PARAMS: readonly ParamDescriptor[] = [];
+
 	const lifecycle = new LifecycleMount({
 		markId,
 		chartContext,
@@ -163,8 +176,11 @@
 						chartContext,
 						markId,
 						filterGroups.get(entry.selection as string | undefined),
-						// A radius computed by a function needs the rows in JS.
-						{ residentRows: () => typeof entry.r !== 'function' }
+						{
+							// A radius computed by a function needs the rows in JS.
+							residentRows: () => typeof entry.r !== 'function',
+							params: () => (typeof entry.opacity === 'number' ? opacityParams : NO_PARAMS)
+						}
 					)
 				: null
 	});
@@ -276,15 +292,21 @@
 				})
 	);
 	const radiusOne = $derived(radiusConstant === null ? null : Float32Array.of(radiusConstant));
+	// A constant opacity is a Shift+scroll param (createOpacityParam): the
+	// override when one is set, through ChartConfig as every param's is.
+	const opacityValue = $derived(
+		typeof entry.opacity === 'number'
+			? chartContext.config.getParam(markId, 'opacity', entry.opacity)
+			: entry.opacity
+	);
 	const opacityConstant = $derived(
 		resolveConstantChannel({
-			value: entry.opacity,
+			value: opacityValue,
 			channel: 'opacity',
 			dataAccessor: setup?.data,
 			fallback: 0.5
 		})
 	);
-	const opacityOne = $derived(opacityConstant === null ? null : Float32Array.of(opacityConstant));
 
 	let radiusData = $derived.by(() => {
 		if (!instanceCount) return null;
@@ -327,15 +349,17 @@
 	// bottom kept row stands for them.
 	const cullSaturate = $derived(gpuCoordinator?.cullSaturate ?? cullSaturation(cullKept));
 
+	// A value a row; a constant goes to the driver as one (alphaConstant).
 	let opacityData = $derived(
-		opacityOne ??
-			resolveChannelData({
-				value: entry.opacity,
-				channel: 'opacity',
-				dataAccessor: setup?.data,
-				instanceCount,
-				fallback: 0.5
-			})
+		opacityConstant !== null
+			? null
+			: resolveChannelData({
+					value: opacityValue,
+					channel: 'opacity',
+					dataAccessor: setup?.data,
+					instanceCount,
+					fallback: 0.5
+				})
 	);
 
 	// Tooltip registration — guard conditions are tracked; registration body
@@ -402,6 +426,9 @@
 		},
 		get alphaData() {
 			return opacityData ?? null;
+		},
+		get alphaConstant() {
+			return opacityConstant;
 		},
 		get colorValueData() {
 			return resident?.columns.fill ?? markColor.data;

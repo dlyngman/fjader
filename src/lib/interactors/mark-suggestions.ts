@@ -8,8 +8,9 @@
  * crossfades, takes its own undo checkpoint, and reverts if it fails.
  *
  * Two places ask: Shift+scroll pushing a param past its bound (boundSuggestion,
- * said in the readout): binned rects past their finest bins to dots; and the
- * command palette at rest (markSuggestions).
+ * said in the readout): binned rects past their finest bins to dots, and dots
+ * past opaque back to binned rects; and the command palette at rest
+ * (markSuggestions).
  */
 
 import type { ChartConfig } from '$lib/config/ChartConfig.svelte';
@@ -200,6 +201,8 @@ export function boundSuggestion(
 ): MarkSuggestion | null {
 	// Bins past their finest: the dots of their rows.
 	if (paramId === 'bin.multiplier' && bound === 'max') return toScatter(ctx);
+	// Dots past opaque, their coarsest: binned rects, the way back.
+	if (paramId === 'opacity' && bound === 'max') return toHeatmap(ctx);
 	return null;
 }
 
