@@ -4,6 +4,7 @@ import type { GPUCoordinator, DataBindingEntry, LayerRegistrationResult } from '
 import type { ChartContext, WebGPUCanvasContext } from '$lib/types';
 import { MorphedChannels, type ClockHost, type ChannelScale } from '$lib/gpu/MorphedChannels';
 import { TransitionClock } from '$lib/animation/TransitionClock';
+import { EasedValue } from '$lib/animation/EasedValue';
 import { msaaPreference, type MsaaPreference } from '$lib/gpu/layer-msaa';
 import {
 	cutRows,
@@ -335,12 +336,14 @@ export class BaseGPURenderer {
 	#fadeScratch = new Float32Array(1);
 	/** Declared `layerAlpha` uniform slot and its renderer-owned fade clock. */
 	#layerAlphaSlot: { binding: number; offset: number } | null = null;
-	#layerAlphaNow = 1;
-	#layerAlphaFrom = 1;
-	#layerAlphaTarget = 1;
-	#layerAlphaClock: TransitionClock | null = null;
-	#layerAlphaOnRest: (() => void) | null = null;
+	/** The layer's presence alpha, eased (fadeLayerTo), written at its slot. */
+	#layerAlpha: EasedValue;
 	#layerAlphaScratch = new Float32Array(1);
+	/** For writeColumnValue: one f32, written from, never kept. */
+	#columnValueScratch = new Float32Array(1);
+	/** animateColumnValue's column, and its value, eased (one column at a time). */
+	#columnValueBinding = -1;
+	#columnValue: EasedValue;
 	/** The data version the rebin decision was taken for: one per version. */
 	#rebinVersion = -1;
 	/** The decision's forward map, for this version's first morphed write. */
@@ -529,6 +532,22 @@ export class BaseGPURenderer {
 		this.#onError = options.onError ?? null;
 		this.#layerAlphaSlot = options.layerAlpha ?? null;
 		this.#getCommitRest = options.getCommitRest ?? null;
+		const eased = {
+			loop: gpuCoordinator,
+			stiffness: layerFadeTuning.stiffness,
+			precision: layerFadeTuning.precision,
+			charts: () => this.#chartsToRedraw()
+		};
+		this.#layerAlpha = new EasedValue(1, {
+			...eased,
+			write: (value, settled) => this.#writeLayerAlpha(value, settled)
+		});
+		this.#columnValue = new EasedValue(NaN, {
+			...eased,
+			// A step of a scrubbed value eases however small it is.
+			snap: 0,
+			write: (value, settled) => this.#writeColumnValueNow(this.#columnValueBinding, value, settled)
+		});
 	}
 
 	#onError: ((error: unknown) => void) | null;
@@ -1228,6 +1247,12 @@ export class BaseGPURenderer {
 	/** A column's upload, whatever a hold defers: what the GPU holds for `binding`. */
 	#writeAttributeNow(binding: number, data: AllowSharedBufferSource): void {
 		if (!this.#device) return;
+		// Another array committed where a value eased (a constant opacity
+		// becoming a column, or a new constant): the commit is what is drawn.
+		if (binding === this.#columnValueBinding) {
+			this.#columnValue.stop();
+			this.#columnValueBinding = -1;
+		}
 		this.#lastStatic.set(binding, data);
 		this.#attributeVersion++;
 
@@ -1411,8 +1436,8 @@ export class BaseGPURenderer {
 			this.#setFade(this.#fadeNow);
 		}
 		// Same for an active layer presence/handoff alpha below 1.
-		if (this.#layerAlphaSlot?.binding === binding && this.#layerAlphaNow !== 1) {
-			this.#writeLayerAlpha(this.#layerAlphaNow, false);
+		if (this.#layerAlphaSlot?.binding === binding && this.#layerAlpha.now !== 1) {
+			this.#writeLayerAlpha(this.#layerAlpha.now, false);
 		}
 
 		this.invalidateLayer();
@@ -2175,7 +2200,7 @@ export class BaseGPURenderer {
 
 	/** Current layer presence/handoff alpha (`0..1`). */
 	get layerAlpha(): number {
-		return this.#layerAlphaNow;
+		return this.#layerAlpha.now;
 	}
 
 	/**
@@ -2184,58 +2209,51 @@ export class BaseGPURenderer {
 	 * layer fade.
 	 */
 	setLayerAlpha(value: number): void {
-		this.#layerAlphaOnRest = null;
-		if (this.#layerAlphaClock?.running) this.#layerAlphaClock.finish();
-		this.#layerAlphaFrom = value;
-		this.#layerAlphaTarget = value;
-		this.#writeLayerAlpha(value, true);
+		this.#layerAlpha.set(value);
 	}
 
 	/**
-	 * Animate `layerAlpha` from its current value to `target` using a
-	 * renderer-owned `TransitionClock` on `GPUCoordinator`'s loop. Interrupting
+	 * Animate `layerAlpha` from its current value to `target` on a
+	 * renderer-owned clock on `GPUCoordinator`'s loop (EasedValue). Interrupting
 	 * a running fade restarts cleanly from the current alpha; `onRest` fires once
 	 * settled (immediately if already at `target` or no `layerAlpha` slot).
 	 */
 	fadeLayerTo(target: number, onRest?: () => void): void {
-		if (
-			this.#isDestroyed ||
-			!this.#layerAlphaSlot ||
-			Math.abs(this.#layerAlphaNow - target) <= layerFadeTuning.precision
-		) {
+		if (this.#isDestroyed || !this.#layerAlphaSlot) {
 			this.setLayerAlpha(target);
 			onRest?.();
 			return;
 		}
-		this.#layerAlphaFrom = this.#layerAlphaNow;
-		this.#layerAlphaTarget = target;
-		this.#layerAlphaOnRest = onRest ?? null;
-		this.#layerAlphaClock ??= new TransitionClock({
-			loop: this.#gpuCoordinator,
-			stiffness: layerFadeTuning.stiffness,
-			precision: layerFadeTuning.precision,
-			charts: () => this.#chartsToRedraw(),
-			onFrame: this.#onLayerAlphaFrame,
-			onRest: this.#onLayerAlphaRest
-		});
-		this.#layerAlphaClock.restart();
+		this.#layerAlpha.easeTo(target, onRest);
 	}
 
-	/** Each frame of a layer fade: interpolate from `#layerAlphaFrom` to `#layerAlphaTarget`. */
-	#onLayerAlphaFrame = (): void => {
-		const t = this.#layerAlphaClock?.t ?? 1;
-		const v = this.#layerAlphaFrom + (this.#layerAlphaTarget - this.#layerAlphaFrom) * t;
-		// No invalidation: the running clock redraws the mark's charts.
-		this.#writeLayerAlpha(v, false);
-	};
+	/**
+	 * Ease element 0 of the static column at `binding` to `target`, written
+	 * in place each frame (EasedValue): a constant read at stride 0 (one value
+	 * for every row) changed without a commit or an allocation, as a scrubbed
+	 * opacity morphs. Asked again while it eases, it goes on from where it is;
+	 * otherwise from `from`, the value the column was drawn with. The caller
+	 * keeps the column's array holding `target`, so a later commit of the same
+	 * array skips it and one of a new array writes it. One column at a time;
+	 * nothing before the column is first written, nor for a morphed one.
+	 */
+	animateColumnValue(binding: number, target: number, from: number): void {
+		if (this.#isDestroyed || !this.#lastStatic.has(binding)) return;
+		if (this.#columnValueBinding !== binding || Number.isNaN(this.#columnValue.now)) {
+			this.#columnValueBinding = binding;
+			this.#columnValue.set(from);
+		}
+		this.#columnValue.easeTo(target);
+	}
 
-	#onLayerAlphaRest = (): void => {
-		if (this.#isDestroyed) return;
-		this.#writeLayerAlpha(this.#layerAlphaTarget, true);
-		const cb = this.#layerAlphaOnRest;
-		this.#layerAlphaOnRest = null;
-		cb?.();
-	};
+	#writeColumnValueNow(binding: number, value: number, invalidate: boolean): void {
+		if (this.#isDestroyed || !this.#device || !this.#lastStatic.has(binding)) return;
+		const buffer = this.#ownedResources.buffers.get(binding);
+		if (!buffer) return;
+		this.#columnValueScratch[0] = value;
+		this.#device.queue.writeBuffer(buffer, 0, this.#columnValueScratch);
+		if (invalidate) this.invalidateLayer();
+	}
 
 	/**
 	 * Write `layerAlpha` at its declared uniform offset (4 bytes, zero alloc).
@@ -2243,7 +2261,6 @@ export class BaseGPURenderer {
 	 * transition's `sampleConstants` buffer) so hiding mid-transition fades too.
 	 */
 	#writeLayerAlpha(value: number, invalidate = true): void {
-		this.#layerAlphaNow = value;
 		const at = this.#layerAlphaSlot;
 		if (!at || !this.#device) return;
 		this.#layerAlphaScratch[0] = value;
@@ -2394,10 +2411,9 @@ export class BaseGPURenderer {
 		this.#hold = null;
 		this.#fadeClock?.stop();
 		this.#fadeClock = null;
-		this.#layerAlphaOnRest = null;
 		this.#getCommitRest = null;
-		this.#layerAlphaClock?.stop();
-		this.#layerAlphaClock = null;
+		this.#layerAlpha.stop();
+		this.#columnValue.stop();
 		this.#lastStatic.clear();
 		this.#lastVertex.clear();
 		this.#morphOnGpu = null;

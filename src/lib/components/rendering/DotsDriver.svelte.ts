@@ -1,3 +1,4 @@
+import { untrack } from 'svelte';
 import { landingTracker } from './path-fold';
 import { isNegativeOrNanExpr } from '$lib/gpu/NanShaderLib';
 import { UNIFORM_BYTES } from './uniform-sizes';
@@ -70,6 +71,12 @@ export interface DotsInputs {
 	 */
 	radiusData: Float32Array | TableColumn | null;
 	alphaData: Float32Array | TableColumn | null;
+	/**
+	 * A constant alpha, in place of `alphaData`: held in this driver's own
+	 * one-element column and written in place when it changes (a scrubbed
+	 * opacity), without a commit. null: `alphaData` says.
+	 */
+	alphaConstant?: number | null;
 	facetData?: Float32Array | TableColumn | null;
 	/**
 	 * The selection over the table's rows, a bit a row (TableMasks), for a
@@ -156,7 +163,12 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 	const yData = $derived(inputs.yData);
 	const colorValueData = $derived(inputs.colorValueData ?? null);
 	const radiusData = $derived(inputs.radiusData ?? null);
-	const alphaData = $derived(inputs.alphaData ?? null);
+	/** The constant alpha's column, this driver's own: the same array for its life. */
+	const alphaOne = new Float32Array(1);
+	const alphaConstant = $derived(inputs.alphaConstant ?? null);
+	// The same array while the alpha is a constant: a new value is no new
+	// commit, it is written in place (the effect below).
+	const alphaData = $derived(alphaConstant !== null ? alphaOne : (inputs.alphaData ?? null));
 	const facetData = $derived(inputs.facetData ?? null);
 	const mask = $derived(inputs.mask ?? null);
 	const culledInput = $derived(inputs.culled ?? false);
@@ -451,6 +463,27 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 		panY: false
 	};
 	const cull = new DotsCull(gpuCoordinator, cullInputs);
+	// What the culling keeps follows the opacity (cullK): read by the cull in
+	// the frame, which runs again when they change. Not in the commit, so a
+	// scrubbed opacity commits nothing.
+	$effect(() => {
+		cullInputs.k = cullK;
+		cullInputs.saturate = cullSaturate;
+		untrack(() => renderer?.invalidateLayer());
+	});
+	// A constant alpha that changes: eased in place, no commit (a scrubbed
+	// opacity morphs). Before the column's first commit, the commit writes the
+	// array holding it.
+	$effect(() => {
+		const value = alphaConstant;
+		if (value === null) return;
+		untrack(() => {
+			const drawn = alphaOne[0];
+			if (drawn === value) return;
+			alphaOne[0] = value;
+			renderer?.animateColumnValue(BINDINGS.ALPHA, value, drawn);
+		});
+	});
 	/** Whether the draw is the culled list, by `drawIndirect` (plain: read in the frame). */
 	let drawsList = false;
 	/** The same, reactive: whether the culling's placement work is registered. */
@@ -507,6 +540,7 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 			column(BINDINGS.Y, yData);
 		}
 		column(BINDINGS.RADIUS, radiusData);
+		if (alphaData === alphaOne) alphaOne[0] = untrack(() => alphaConstant) ?? 1;
 		column(BINDINGS.ALPHA, alphaData);
 		if (colorValueData) column(BINDINGS.COLOR, colorValueData);
 		else if (bound.delete(BINDINGS.COLOR)) renderer.clearExternalBinding(BINDINGS.COLOR);
@@ -563,9 +597,7 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 		cullInputs.y = culled ? (yData as TableColumn) : null;
 		cullInputs.radius = culled && !(radiusData instanceof Float32Array) ? radiusData : null;
 		cullInputs.mask = culled ? masked : null;
-		cullInputs.k = cullK;
 		cullInputs.cell = cullCell;
-		cullInputs.saturate = cullSaturate;
 		cullInputs.panX = PANS.has(chartContext.scaleTypes?.x ?? '');
 		cullInputs.panY = PANS.has(chartContext.scaleTypes?.y ?? '');
 		cullInputs.commits++;

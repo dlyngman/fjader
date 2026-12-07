@@ -1,6 +1,12 @@
 import { describe, it, expect } from 'vitest';
 import { Query, column, sum } from '@uwdata/mosaic-sql';
-import { createTopNParam, createRollingAvgParams } from './recipe-params';
+import {
+	createOpacityParam,
+	createTopNParam,
+	createRollingAvgParams,
+	OPACITY_MAX,
+	OPACITY_MIN
+} from './recipe-params';
 import { RollingAvgNode } from '$lib/sql/rolling-avg';
 import { topN } from '$lib/transforms';
 
@@ -123,5 +129,59 @@ describe('createRollingAvgParams', () => {
 		expect(win.scrub?.bound()).toBe('min');
 		expect(win.scrub?.readout()).toBe('rolling avg off');
 		expect(win.summary?.()).toBeNull();
+	});
+});
+
+describe('createOpacityParam', () => {
+	function opacity(base: number) {
+		const overrides = new Map<string, number | string>();
+		const param = createOpacityParam({
+			getBase: () => base,
+			getParam: <T extends number | string>(id: string, b: T) => (overrides.get(id) as T) ?? b,
+			setParam: (id, value, b) => {
+				if (value === b) overrides.delete(id);
+				else overrides.set(id, value);
+			}
+		});
+		return { param, overrides };
+	}
+
+	it('steps by ratios: down (coarser) more opaque up to 1, up (finer) fainter', () => {
+		const { param } = opacity(0.2);
+		expect(param.scrub!.step(60)).toBe(true);
+		expect(param.get()).toBe(0.25);
+		expect(param.scrub!.step(-60)).toBe(true);
+		expect(param.scrub!.step(-60)).toBe(true);
+		expect(param.get()).toBe(0.16);
+	});
+
+	it('is at its bound opaque at 1 and faintest at OPACITY_MIN, and says so', () => {
+		const { param } = opacity(0.2);
+		for (let i = 0; i < 20; i++) param.scrub!.step(60);
+		expect(param.get()).toBe(OPACITY_MAX);
+		expect(param.scrub!.bound()).toBe('max');
+		expect(param.scrub!.step(60)).toBe(false);
+		expect(param.scrub!.readout()).toBe('opacity 1 · opaque');
+		for (let i = 0; i < 40; i++) param.scrub!.step(-60);
+		expect(param.get()).toBe(OPACITY_MIN);
+		expect(param.scrub!.bound()).toBe('min');
+		expect(param.scrub!.readout()).toBe('opacity 0.02 · faintest');
+	});
+
+	it('says which bound a wheel step pushes toward: coarser (down) is opaque', () => {
+		const { param } = opacity(1);
+		expect(param.scrub!.bound()).toBe('max');
+		expect(param.scrub!.towards!(30)).toBe('max');
+		// A step away from opaque, not yet a change: no push past it.
+		expect(param.scrub!.towards!(-30)).toBe('min');
+		expect(param.scrub!.step(-30)).toBe(false);
+	});
+
+	it('waits for a step’s worth of scroll, and writes no override back at its base', () => {
+		const { param, overrides } = opacity(0.2);
+		expect(param.scrub!.step(30)).toBe(false);
+		expect(param.scrub!.step(30)).toBe(true);
+		param.set(0.2);
+		expect(overrides.size).toBe(0);
 	});
 });

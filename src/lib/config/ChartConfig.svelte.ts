@@ -37,6 +37,8 @@ import type { MarkSpec } from '$lib/spec/types';
 export interface DynamicLayer {
 	readonly id: string;
 	readonly spec: MarkSpec;
+	/** The static mark this layer replaced (`replaceMark`), hidden while it stands in. */
+	readonly replacedId?: string;
 }
 
 /**
@@ -719,6 +721,26 @@ export class ChartConfig {
 		return found;
 	}
 
+	/** The mark whose param surface `surface` is; null when it is none of this chart's. */
+	markIdOfParams(surface: MarkParamSurface): string | null {
+		for (const [markId, own] of this.#markParams) {
+			if (own === surface) return markId;
+		}
+		return null;
+	}
+
+	/** The one interactive mark with bins (`bin.multiplier`); null when none or several. */
+	soleBinnedMarkId(): string | null {
+		let found: string | null = null;
+		for (const [markId, surface] of this.#markParams) {
+			if (!this.isMarkInteractive(markId)) continue;
+			if (!surface.getParams().some((p) => p.id === 'bin.multiplier')) continue;
+			if (found) return null;
+			found = markId;
+		}
+		return found;
+	}
+
 	// ---- Dynamic layers & visibility ----
 
 	/** Dynamic layers currently in intent (immutable array replaced on change; snapshotted by undo). */
@@ -859,56 +881,126 @@ export class ChartConfig {
 	/**
 	 * Replace `targetId` with a new dynamic layer: removes `targetId` if it is a
 	 * dynamic layer, or hides it non-destructively if it is a static mark, then
-	 * mounts `newSpec` as a dynamic layer and returns its assigned ID.
+	 * mounts `newSpec` as a dynamic layer and returns its assigned ID. The new
+	 * layer remembers the static mark it replaced (`replacedId`), so it can be
+	 * switched back to (`restoreReplacedMark`).
 	 *
 	 * When `targetId` has live renderers and `newSpec.mark` reports commit rest,
 	 * holds `targetId` at full visibility until the replacement commits and rests,
 	 * then fades both in lockstep (reverting intent if the replacement fails).
+	 * With `checkpoint`, takes its own undo checkpoint, taken back if it fails.
 	 */
-	replaceMark(targetId: string, newSpec: MarkSpec, options?: { id?: string }): string {
-		this.resolve(null, 'handoff:failed');
-		this.#cancelCrossfadesInvolving(targetId, true);
-
-		const prevDynamic = this.#dynamicLayers;
-		const targetWasDynamic = prevDynamic.some((l) => l.id === targetId);
-
-		const outgoingPresence = this.#presences.get(targetId);
+	replaceMark(
+		targetId: string,
+		newSpec: MarkSpec,
+		options?: { id?: string; checkpoint?: string }
+	): string {
 		const newId = options?.id ?? `dyn-${newSpec.mark}-${++this.#nextDynamicId}`;
+		this.#switchMarks(targetId, newId, newSpec.mark, options?.checkpoint, () => {
+			const prevDynamic = this.#dynamicLayers;
+			const target = prevDynamic.find((l) => l.id === targetId);
+			const replacedId = target ? target.replacedId : targetId;
+			if (target) {
+				this.#pendingRestores.delete(targetId);
+			} else {
+				this.setMarkHidden(targetId, true);
+			}
+			const layer: DynamicLayer = replacedId
+				? { id: newId, spec: newSpec, replacedId }
+				: { id: newId, spec: newSpec };
+			const base = target ? prevDynamic.filter((l) => l.id !== targetId) : prevDynamic;
+			this.#setDynamicLayers(prevDynamic, [...base, layer]);
+		});
+		return newId;
+	}
+
+	/**
+	 * The kind of mark (`markType`) the dynamic layer `markId` replaced, while
+	 * that mark is still registered and hidden: what `restoreReplacedMark`
+	 * would bring back. Null otherwise (none, or shown again by hand).
+	 */
+	replacedMarkType(markId: string): string | null {
+		const replacedId = this.#dynamicLayers.find((l) => l.id === markId)?.replacedId;
+		const entry = replacedId ? this.#entries.get(replacedId) : undefined;
+		return entry?.hidden ? entry.markType : null;
+	}
+
+	/**
+	 * Switch the dynamic layer `markId` back to the mark it replaced: remove the
+	 * layer and show that mark again, crossfading as `replaceMark` does. False
+	 * when there is nothing to restore (`replacedMarkType`).
+	 */
+	restoreReplacedMark(markId: string, options?: { checkpoint?: string }): boolean {
+		const replacedType = this.replacedMarkType(markId);
+		const replacedId = this.#dynamicLayers.find((l) => l.id === markId)?.replacedId;
+		if (!replacedType || !replacedId) return false;
+		this.#switchMarks(markId, replacedId, replacedType, options?.checkpoint, () => {
+			const prev = this.#dynamicLayers;
+			this.#setDynamicLayers(
+				prev,
+				prev.filter((l) => l.id !== markId)
+			);
+			this.#pendingRestores.delete(markId);
+			this.setMarkHidden(replacedId, false);
+		});
+		return true;
+	}
+
+	/**
+	 * Switch from `outgoingId` to `incomingId` by `mutate` (the intent change):
+	 * when the outgoing mark is drawn and the incoming one reports rest, hold
+	 * the outgoing at full visibility until the incoming rests, then crossfade;
+	 * if the incoming fails, take the step back (#invertStep), and with it the
+	 * `checkpoint` the switch took, unless an edit has been checkpointed since.
+	 */
+	#switchMarks(
+		outgoingId: string,
+		incomingId: string,
+		incomingMark: string,
+		checkpoint: string | undefined,
+		mutate: () => void
+	): void {
+		this.resolve(null, 'handoff:failed');
+		this.#cancelCrossfadesInvolving(outgoingId, true);
+		const pushed = checkpoint !== undefined ? this.#pushCheckpoint(checkpoint) : null;
+
+		const outgoingPresence = this.#presences.get(outgoingId);
+		const incomingPresence = this.#presences.get(incomingId);
 		const incomingAlreadyLive = Boolean(
-			this.#presences.get(newId)?.mounted && (this.#presences.get(newId)?.rendererCount ?? 0) > 0
+			incomingPresence?.mounted && incomingPresence.rendererCount > 0
 		);
 		const shouldWait = Boolean(
 			outgoingPresence?.mounted &&
 				outgoingPresence.rendererCount > 0 &&
 				!incomingAlreadyLive &&
-				REST_REPORTING_MARKS.has(newSpec.mark)
+				REST_REPORTING_MARKS.has(incomingMark)
 		);
-
-		if (shouldWait) {
-			outgoingPresence!.holdCrossfadeOut();
-		}
+		if (shouldWait) outgoingPresence!.holdCrossfadeOut();
 		const before: UndoEntry | null = shouldWait
-			? { snapshot: this.#takeSnapshot(), dynamicLayers: prevDynamic }
+			? { snapshot: this.#takeSnapshot(), dynamicLayers: this.#dynamicLayers }
 			: null;
 
-		const nextDynamicBase = targetWasDynamic
-			? prevDynamic.filter((l) => l.id !== targetId)
-			: prevDynamic;
-		if (targetWasDynamic) {
-			this.#pendingRestores.delete(targetId);
-		} else {
-			this.setMarkHidden(targetId, true);
-		}
-		const nextDynamic: readonly DynamicLayer[] = [...nextDynamicBase, { id: newId, spec: newSpec }];
-		this.#setDynamicLayers(prevDynamic, nextDynamic);
+		mutate();
 
+		if (!before) {
+			// No wait (a mid-fade reversal, or nothing drawn to hold): both sides
+			// reconciled now, outgoing first, so their interactive predicates
+			// (legend, tooltips) swap at once rather than in effect order, as
+			// an undo's do.
+			this.#presences.get(outgoingId)?.sync();
+			this.#presences.get(incomingId)?.sync();
+		}
 		if (before) {
-			const after: UndoEntry = { snapshot: this.#takeSnapshot(), dynamicLayers: nextDynamic };
-			this.#beginCrossfade(newId, [targetId], () => this.#invertStep(before, after));
+			const after: UndoEntry = {
+				snapshot: this.#takeSnapshot(),
+				dynamicLayers: this.#dynamicLayers
+			};
+			this.#beginCrossfade(incomingId, [outgoingId], () => {
+				this.#invertStep(before, after);
+				if (pushed) this.#takeBackCheckpoint(pushed);
+			});
 		}
 		this.#dropUnwantedStalled();
-
-		return newId;
 	}
 
 	/**
@@ -1149,6 +1241,23 @@ export class ChartConfig {
 			dynamicLayers: this.#dynamicLayers
 		});
 		this.#redoStack = [];
+	}
+
+	/** Push a checkpoint, remembering the redo stack it cleared (`#takeBackCheckpoint`). */
+	#pushCheckpoint(description: string): { entry: UndoEntry; redo: UndoEntry[] } {
+		const redo = this.#redoStack;
+		this.checkpoint(description);
+		return { entry: this.#undoStack[this.#undoStack.length - 1], redo };
+	}
+
+	/**
+	 * Take back a checkpoint for a step that did not happen, and the redo stack
+	 * it cleared, unless another checkpoint has been pushed since.
+	 */
+	#takeBackCheckpoint(pushed: { entry: UndoEntry; redo: UndoEntry[] }): void {
+		if (this.#undoStack.at(-1) !== pushed.entry) return;
+		this.#undoStack.pop();
+		if (this.#redoStack.length === 0) this.#redoStack = pushed.redo;
 	}
 
 	/**

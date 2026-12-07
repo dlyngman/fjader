@@ -8,6 +8,12 @@ export interface ParamScrub {
 	readonly readout: () => string | null;
 	/** Whether the param is currently pinned at its min or max bound. */
 	readonly bound: () => 'min' | 'max' | null;
+	/**
+	 * Which bound a wheel step (shiftWheelDelta) pushes toward: a scroll at a
+	 * bound is a push past it only this way, not a step away from it that has
+	 * not added up to a change yet. Absent: never a push.
+	 */
+	readonly towards?: (wheel: number) => 'min' | 'max';
 }
 
 /** Diagnostic readout row rendered alongside a param in the palette. */
@@ -72,6 +78,23 @@ export interface MarkLODDiagnostics {
 }
 
 /**
+ * What a suggestion to show a mark another way (mark-suggestions.ts) asks of
+ * it: read when a suggestion is weighed, never per frame.
+ */
+export interface MarkSuggestionFacts {
+	/**
+	 * A mark binned on x and y: its fill summed over the bins that meet the
+	 * view. With a count() fill, the rows in view (bins at the edge count
+	 * whole). Null: not binned on both axes, or no data yet.
+	 */
+	readonly binnedFillInView: number | null;
+	/** The table's rows, once counted; null before, or when they cannot be counted. */
+	readonly tableRows: number | null;
+	/** The most rows a resident scatter can hold on this device; null without one. */
+	readonly maxResidentRows: number | null;
+}
+
+/**
  * Per-mark parameter surface registered with ChartConfig.
  * Provides generic param iteration for the palette, Shift+scroll scrubbing,
  * and density/LOD diagnostics.
@@ -87,10 +110,14 @@ export interface MarkParamSurface {
 	readout(): string | null;
 	/** Current bound of the mark's scrub param ('min' | 'max' | null). */
 	bound(): 'min' | 'max' | null;
+	/** Which bound a wheel step pushes the scrub param toward (ParamScrub.towards); null: none. */
+	towards?(wheel: number): 'min' | 'max' | null;
 	/** Density context for palette/diagnostic display (null if no DensityHost). */
 	getDensityCtx(): DensityContext | null;
 	/** DensityHost for non-reactive diagnostic polling (queryLatencyMs, frameCallbackCount, etc.). */
 	getDensityHost(): DensityHost | null;
 	/** Optional diagnostic snapshot for test pages (bin metrics/history, dotRadius). */
 	getDiagnostics?(): MarkLODDiagnostics;
+	/** What suggestions to show the mark another way ask of it (mark-suggestions.ts). */
+	suggestionFacts?(): MarkSuggestionFacts;
 }

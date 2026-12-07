@@ -168,6 +168,14 @@ export class Bins {
 		return this.#nodes.size;
 	}
 
+	/**
+	 * The bin() channels on `axis`, in the select's order: one (a bar's `x`)
+	 * or two (a rect's `x1` and `x2`, the bin's two edges).
+	 */
+	channelsOf(axis: 'x' | 'y'): string[] {
+		return [...this.#nodes.keys()].filter((ch) => ch.startsWith(axis));
+	}
+
 	/** The axis of each bin() channel, in the select's order. */
 	get axes(): ('x' | 'y')[] {
 		return [...this.#nodes.keys()].map((ch) => (ch.startsWith('x') ? 'x' : 'y') as 'x' | 'y');

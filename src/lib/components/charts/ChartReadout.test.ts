@@ -1,5 +1,10 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { ChartReadout, READOUT_FADE_MS, READOUT_HOLD_MS } from './ChartReadout.svelte';
+import {
+	ChartReadout,
+	READOUT_FADE_MS,
+	READOUT_HINT_HOLD_MS,
+	READOUT_HOLD_MS
+} from './ChartReadout.svelte';
 
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
@@ -115,6 +120,75 @@ describe('a readout placed on its axis', () => {
 			})
 		).toBe(false);
 		expect(reads).toBe(0);
+		r.destroy();
+	});
+});
+
+describe('ChartReadout hints', () => {
+	const suggestion = {
+		id: 'to-dots',
+		hint: 'dots',
+		label: 'Switch to dots',
+		action: { kind: 'restore' as const }
+	};
+
+	it('offers a suggestion after the readout, held longer, for the view it was offered in', () => {
+		const r = new ChartReadout();
+		r.offer('a', 'rect-1', suggestion, 'bins of 2 · finest', [0, 10], [0, 5]);
+		expect(r.x.text).toBe('bins of 2 · finest · ⏎ dots');
+		expect(r.hintFor('a', [0, 10], [0, 5])?.markId).toBe('rect-1');
+		expect(r.hintFor('b', [0, 10], [0, 5])).toBeNull();
+		// The view moved: not for this one.
+		expect(r.hintFor('a', [0, 9], [0, 5])).toBeNull();
+		expect(r.hintFor('a', [0, 10], [1, 5])).toBeNull();
+		expect(r.shows('a', 'x', () => [0, 9])).toBe(false);
+		expect(r.shows('a', 'x', () => [0, 10])).toBe(true);
+		// Moved in y only (a vertical pan): not drawn either, as Enter refuses it.
+		expect(
+			r.shows(
+				'a',
+				'x',
+				() => [0, 10],
+				() => [1, 5]
+			)
+		).toBe(false);
+		expect(
+			r.shows(
+				'a',
+				'x',
+				() => [0, 10],
+				() => [0, 5]
+			)
+		).toBe(true);
+		// A drawn domain settled onto the view up to floating point is the view.
+		expect(r.shows('a', 'x', () => [1e-12, 10 - 1e-12])).toBe(true);
+
+		vi.advanceTimersByTime(READOUT_HINT_HOLD_MS - 1);
+		expect(r.hintFor('a', [0, 10], [0, 5])).not.toBeNull();
+		vi.advanceTimersByTime(1);
+		// Fading: no longer for Enter.
+		expect(r.hintFor('a', [0, 10], [0, 5])).toBeNull();
+		expect(r.renewHint('a', [0, 10], [0, 5])).toBe(false);
+		r.destroy();
+	});
+
+	it('a push that goes on renews it; another readout or a drop takes it back', () => {
+		const r = new ChartReadout();
+		r.offer('a', 'rect-1', suggestion, 'finest', [0, 10], [0, 5]);
+		vi.advanceTimersByTime(2000);
+		expect(r.renewHint('a', [0, 9], [0, 5])).toBe(false);
+		expect(r.renewHint('b', [0, 10], [0, 5])).toBe(false);
+		expect(r.renewHint('a', [0, 10], [0, 5])).toBe(true);
+		vi.advanceTimersByTime(2000);
+		expect(r.hintFor('a', [0, 10], [0, 5])).not.toBeNull();
+
+		r.show('a', 'x', 'bins of 4');
+		expect(r.hintFor('a', [0, 10], [0, 5])).toBeNull();
+
+		r.offer('a', 'rect-1', suggestion, 'finest', [0, 10], [0, 5]);
+		r.dropHint();
+		expect(r.hintFor('a', [0, 10], [0, 5])).toBeNull();
+		expect(r.x.fading).toBe(true);
 		r.destroy();
 	});
 });

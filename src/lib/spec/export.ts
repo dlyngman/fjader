@@ -75,7 +75,8 @@ export function exportSpec(config: ChartConfig): PlotSpec {
 	return spec;
 }
 
-function entryToMarkSpec(entry: MarkEntry, config: ChartConfig): MarkSpec | null {
+/** A mark entry as a spec: what export writes for it, overrides folded in; null for a mark with no spec type. */
+export function entryToMarkSpec(entry: MarkEntry, config: ChartConfig): MarkSpec | null {
 	const specMarkType = SPEC_MARK_TYPES[entry.markType];
 	if (!specMarkType) return null;
 
@@ -123,6 +124,11 @@ function entryToMarkSpec(entry: MarkEntry, config: ChartConfig): MarkSpec | null
 		const val = (entry as Record<string, unknown>)[prop];
 		if (val == null || typeof val === 'function') continue;
 		spec[prop] = val;
+	}
+
+	// A scrubbed constant opacity (createOpacityParam): the override is the opacity.
+	if (typeof entry.opacity === 'number') {
+		spec.opacity = config.getParam(entry.id, 'opacity', entry.opacity);
 	}
 
 	// LOD: fold active param overrides back into spec.lod and strip runtime-only callbacks

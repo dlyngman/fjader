@@ -29,6 +29,11 @@
 	import Tooltip from '$lib/interactors/Tooltip.svelte';
 	import HoverIndicator from '$lib/interactors/HoverIndicator.svelte';
 	import CommandPalette from '$lib/interactors/CommandPalette.svelte';
+	import {
+		applySuggestion,
+		boundSuggestion,
+		suggestionContext
+	} from '$lib/interactors/mark-suggestions';
 	import WebGPUCanvas from '$lib/components/rendering/WebGPUCanvas.svelte';
 
 	interface FacetingProps {
@@ -732,6 +737,50 @@
 	/** Whether the current Shift+scroll gesture has already pushed its undo checkpoint. */
 	let detailCheckpointed = false;
 
+	/**
+	 * The view a Shift+scroll at a bound last weighed its suggestion for (NaN:
+	 * not since the last change or this gesture began): weighed once there, not
+	 * per wheel event, and again once the view is another. Plain: the wheel
+	 * handler's own.
+	 */
+	let weighedX0 = NaN;
+	let weighedX1 = NaN;
+	let weighedY0 = NaN;
+	let weighedY1 = NaN;
+
+	/** A continuous axis's view, its domain's target (the state's own array: read it, do not keep it). */
+	function viewTarget(state: unknown): readonly [number, number] | null {
+		return (state as { domain?: { target?: [number, number] } } | null)?.domain?.target ?? null;
+	}
+
+	/**
+	 * Offer the suggestion for Shift+scroll past `surface`'s bound, if there is
+	 * one, after `said` in the readout, for the view `x` by `y`. Only for a
+	 * mark the gesture is unambiguously about: the hovered mark, the chart's
+	 * only binned one, or its only mark with a Shift+scroll param.
+	 */
+	function offerBoundSuggestion(
+		surface: MarkParamSurface,
+		said: string,
+		x: readonly [number, number],
+		y: readonly [number, number]
+	): boolean {
+		if (!chartReadout) return false;
+		const markId = chartConfig.markIdOfParams(surface);
+		if (!markId) return false;
+		// Not hovered, a binned surface is the chart's bins' fallback, which
+		// takes any binned mark: about this one only when it is the only one.
+		const hovered = tooltipManager?.currentMarkParams === surface;
+		const binned = surface.getParams().some((p) => p.id === 'bin.multiplier');
+		if (!hovered && binned && chartConfig.soleBinnedMarkId() !== markId) return false;
+		const ctx = suggestionContext(chartConfig, markId, chartContext.scaleTypes);
+		const param = surface.getScrubParam();
+		const suggestion = boundSuggestion(ctx, param?.id ?? null, surface.bound());
+		if (!suggestion) return false;
+		chartReadout.offer(chartContext.chartId, markId, suggestion, said, x, y);
+		return true;
+	}
+
 	function handleWheel(event: WheelEvent) {
 		if (!wheelControl.shouldCaptureWheel(event)) return;
 		event.preventDefault();
@@ -748,8 +797,11 @@
 			const delta = shiftWheelDelta(event);
 			if (delta === 0) return;
 			// Reset lazy checkpoint flag when a new Shift+scroll gesture starts.
-			if (prevDetailAt === 0 || now - prevDetailAt > SETTLE_MS) {
+			const gestureStarts = prevDetailAt === 0 || now - prevDetailAt > SETTLE_MS;
+			if (gestureStarts) {
 				detailCheckpointed = false;
+				// Weighed again each gesture: its facts (the rows) may have changed.
+				weighedX0 = NaN;
 			}
 			// Single Shift+scroll rule: hovered mark's first scrub param, else chart bins / sole scrub mark.
 			const surface = paramsForGesture(now);
@@ -768,10 +820,37 @@
 				changed = apply();
 			}
 			if (changed) wheelGesture();
-			// Said whether or not it changed: at a bound, the readout is why not.
+			// Said whether or not it changed: at a bound, the readout is why not,
+			// and what Enter would do instead when there is something
+			// (mark-suggestions.ts), held while the scroll goes on there.
 			// In the x spot for either axis, where a longer readout has room.
 			const said = surface.readout();
-			if (said) chartReadout?.show(chartContext.chartId, 'x', said);
+			if (!said) return;
+			// At a bound, and pushing past it: not a step away from it that has
+			// not added up to a change yet.
+			const bound = changed ? null : surface.bound();
+			if (changed) {
+				weighedX0 = NaN;
+			} else if (bound !== null && surface.towards?.(delta) === bound) {
+				const x = viewTarget(chartContext.xScaleState);
+				const y = viewTarget(chartContext.yScaleState);
+				if (x && y) {
+					if (chartReadout?.renewHint(chartContext.chartId, x, y, now)) return;
+					if (
+						x[0] !== weighedX0 ||
+						x[1] !== weighedX1 ||
+						y[0] !== weighedY0 ||
+						y[1] !== weighedY1
+					) {
+						weighedX0 = x[0];
+						weighedX1 = x[1];
+						weighedY0 = y[0];
+						weighedY1 = y[1];
+						if (offerBoundSuggestion(surface, said, x, y)) return;
+					}
+				}
+			}
+			chartReadout?.show(chartContext.chartId, 'x', said);
 			return;
 		}
 
@@ -843,6 +922,30 @@
 			event.preventDefault();
 			paletteOpen = !paletteOpen;
 			return;
+		}
+		// A suggestion the readout offers (a push past a bound): Enter applies
+		// it, Escape takes it back. Only while it shows, for the view it was
+		// offered in, with the pointer here and no palette or field taking keys.
+		if (
+			(event.key === 'Enter' || event.key === 'Escape') &&
+			!paletteOpen &&
+			pointerInside &&
+			!isEditable(event.target) &&
+			!event.metaKey &&
+			!event.ctrlKey &&
+			!event.altKey
+		) {
+			const hint = chartReadout?.hintFor(
+				chartContext.chartId,
+				viewTarget(chartContext.xScaleState),
+				viewTarget(chartContext.yScaleState)
+			);
+			if (hint) {
+				event.preventDefault();
+				chartReadout!.dropHint();
+				if (event.key === 'Enter') applySuggestion(chartConfig, hint.markId, hint.suggestion);
+				return;
+			}
 		}
 		if (
 			(event.metaKey || event.ctrlKey) &&
