@@ -545,6 +545,34 @@
 		}
 	});
 
+	// Report a warning when the author explicitly configured smoothing on a line
+	// with an `order` channel, rather than silently dropping `lod.smooth`.
+	const smoothOrderWarn = $derived(
+		!isDerived &&
+			!entry.hidden &&
+			entryLod !== false &&
+			!isRollingAvgExpression(entry.y) &&
+			entry.order != null &&
+			getSmoothWindow() > 0
+	);
+	$effect(() => {
+		if (smoothOrderWarn) {
+			untrack(() => {
+				chartContext.config.report({
+					markId,
+					kind: 'props:smooth-order',
+					severity: 'warning',
+					message:
+						'draws unsmoothed: lod smoothing is disabled when an explicit order channel is set.'
+				});
+			});
+		} else {
+			untrack(() => {
+				chartContext.config.resolve(markId, 'props:smooth-order');
+			});
+		}
+	});
+
 	// --- M4 SYNC (reads DensityHost.shouldDecimate directly) ---
 	$effect(() => {
 		if (!m4Decimator || !densityHost) return;
@@ -569,7 +597,7 @@
 				dotRadius: dotsRung?.targetRadius ?? 0,
 				visibleCount,
 				density,
-				smoothingWindow: getSmoothWindow()
+				smoothingWindow: lodSmoothEnabled ? getSmoothWindow() : 0
 			});
 		}
 	});

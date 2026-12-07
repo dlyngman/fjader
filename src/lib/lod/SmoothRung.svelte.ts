@@ -23,7 +23,14 @@ import { MarkHandoff, type HandoffPhase } from './MarkHandoff.svelte';
 export interface FieldGetters {
 	y: () => unknown;
 	x: () => unknown;
-	/** Optional explicit path-ordering channel (e.g. connected scatterplot `order="year"`). */
+	/**
+	 * Optional explicit path-ordering channel (e.g. connected scatterplot `order="year"`).
+	 * Currently unreachable from `LineMark` because `lodSmoothEnabled` disables
+	 * smoothing when `order` is set (1D y-only smoothing distorts non-monotonic
+	 * `x` loops and `PathTransitionShader` assumes monotonic `dim`). Kept and
+	 * unit-tested deliberately for when 2D `(x, y)` smoothing and non-monotonic
+	 * path transitions land.
+	 */
 	order?: () => unknown | null;
 	partition: () => unknown | null;
 	/**
@@ -156,6 +163,9 @@ export class SmoothRung {
 			return;
 		}
 		const inner = fieldOf(this.#fields.y()) as RollingAvgInner;
+		// Order by the explicit `order` channel when provided (unreachable from
+		// LineMark while `lodSmoothEnabled` gates out `order != null`; kept and
+		// unit-tested for future 2D smoothing / non-monotonic path transitions).
 		const explicitOrder = this.#fields.order?.();
 		const orderBy =
 			explicitOrder != null
