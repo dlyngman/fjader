@@ -414,6 +414,9 @@
 	const lodSmoothEnabled = $derived.by(() => {
 		if (isDerived || entryLod === false) return false;
 		if (isRollingAvgExpression(entry.y)) return false;
+		// Connected scatterplots (explicit `order`) can loop back in `x`: 1D y-only
+		// smoothing distorts loops and PathTransitionShader assumes monotonic dim.
+		if (entry.order != null) return false;
 		const cfg = typeof entryLod === 'object' ? entryLod : {};
 		return cfg.smooth !== false;
 	});
