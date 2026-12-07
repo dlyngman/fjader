@@ -582,21 +582,17 @@ describe('dynamic layers and non-destructive hidden', () => {
 		expect(config.dynamicLayers[0].spec.mark).toBe('line');
 
 		// Replacing a static mark hides it and adds a dynamic replacement
-		const repId = config.replaceMark(
-			'dot-static',
-			{
-				mark: 'rect',
-				table: 'penguins',
-				x: 'bill_length',
-				y: 'bill_depth'
-			},
-			{ parentId: 'dot-static' }
-		);
+		const repId = config.replaceMark('dot-static', {
+			mark: 'rect',
+			table: 'penguins',
+			x: 'bill_length',
+			y: 'bill_depth'
+		});
 		expect(staticEntry.hidden).toBe(true);
 		expect(config.dynamicLayers).toHaveLength(2);
 		expect(config.dynamicLayers[1]).toMatchObject({
 			id: repId,
-			parentId: 'dot-static'
+			spec: { mark: 'rect' }
 		});
 
 		// Replacing a dynamic mark removes it and appends the replacement
@@ -687,10 +683,11 @@ describe('dynamic layers and non-destructive hidden', () => {
 			x: () => 'flipper_length',
 			y: () => 'body_mass'
 		});
-		const derivedId = config.addMark(
-			{ mark: 'line', table: 'penguins', x: 'bill_length', y: 'bill_depth' },
-			{ derived: true, parentId: 'dot-1' }
-		);
+		const derivedId = config.mountDerivedLayer({
+			mark: 'line',
+			parentId: 'dot-1',
+			props: () => ({ table: 'penguins', x: 'bill_length', y: 'bill_depth' })
+		});
 		const derivedEntry = config.registerMark(derivedId, 'line', {
 			table: () => 'penguins',
 			x: () => 'bill_length',

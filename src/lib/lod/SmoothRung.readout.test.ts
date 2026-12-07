@@ -242,4 +242,32 @@ describe('the overlay between off and on', () => {
 		r.sync();
 		expect(String(r.node!.resolve())).toContain('ORDER BY "Timestamp"');
 	});
+
+	it('orders the rolling window by the explicit order channel when set', () => {
+		let orderCol: unknown = 'year';
+		const r = new SmoothRung(
+			() => 3,
+			() => 'centered',
+			{
+				y: () => 'gas',
+				x: () => 'miles',
+				order: () => orderCol,
+				partition: () => null
+			},
+			() => {}
+		);
+		r.sync();
+		// Connected scatterplot: averages neighbours along `year`, not `miles`.
+		expect(String(r.node!.resolve())).toContain('ORDER BY "year"');
+
+		// Expression order uses the `__order` alias that LineMark selects.
+		orderCol = sql`extract(year from ${column('date')})`;
+		r.sync();
+		expect(String(r.node!.resolve())).toContain('ORDER BY "__order"');
+
+		// Clearing `order` falls back to ordering by `x`.
+		orderCol = undefined;
+		r.sync();
+		expect(String(r.node!.resolve())).toContain('ORDER BY "miles"');
+	});
 });

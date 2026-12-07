@@ -23,6 +23,8 @@ import { MarkHandoff, type HandoffPhase } from './MarkHandoff.svelte';
 export interface FieldGetters {
 	y: () => unknown;
 	x: () => unknown;
+	/** Optional explicit path-ordering channel (e.g. connected scatterplot `order="year"`). */
+	order?: () => unknown | null;
 	partition: () => unknown | null;
 	/**
 	 * The channel that carries the partition (the line's series channel:
@@ -32,8 +34,10 @@ export interface FieldGetters {
 	partitionChannel?: () => string | null;
 }
 
-/** The channel that carries what the window orders by: the line's x. */
+/** The channel that carries what the window orders by when no `order` channel is set. */
 const ORDER_CHANNEL = 'x';
+/** Alias used by LineMark when an explicit `order` channel is present. */
+const EXPLICIT_ORDER_CHANNEL = '__order';
 
 export class SmoothRung {
 	destroyed: boolean = false;
@@ -114,6 +118,7 @@ export class SmoothRung {
 			void this.#getWindow();
 			void this.#fields.y?.();
 			void this.#fields.x?.();
+			void this.#fields.order?.();
 			void this.#fields.partition?.();
 			void this.#fields.partitionChannel?.();
 			untrack(() => this.sync());
@@ -151,7 +156,11 @@ export class SmoothRung {
 			return;
 		}
 		const inner = fieldOf(this.#fields.y()) as RollingAvgInner;
-		const orderBy = windowField(this.#fields.x(), ORDER_CHANNEL) ?? ORDER_CHANNEL;
+		const explicitOrder = this.#fields.order?.();
+		const orderBy =
+			explicitOrder != null
+				? (windowField(explicitOrder, EXPLICIT_ORDER_CHANNEL) ?? EXPLICIT_ORDER_CHANNEL)
+				: (windowField(this.#fields.x(), ORDER_CHANNEL) ?? ORDER_CHANNEL);
 		const partition = this.#fields.partition();
 		const partitionBy =
 			partition == null ? null : windowField(partition, this.#fields.partitionChannel?.() ?? null);

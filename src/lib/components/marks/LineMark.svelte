@@ -511,6 +511,7 @@
 			{
 				y: () => entry.y,
 				x: () => entry.x,
+				order: () => entry.order,
 				// The line's series, as it groups them (MarkSeries): an object
 				// stroke's field, a constant colour none. Read from the stroke
 				// itself, an object stroke partitioned by "[object Object]".
@@ -768,33 +769,40 @@
 		// The line's own width: at window 0 the overlay IS the line, so
 		// mounting it there and taking it down there change nothing drawn.
 		// It stands out by its strength, over a line stepped back to 30 %.
-		const derivedId = untrack(() =>
-			chartContext.config.mountDerivedLayer({
+		const derivedId = untrack(() => {
+			// Retain the last live RollingAvgNode across the single flush between
+			// `leaving → off` (which clears `rung.node`) and this effect's cleanup
+			// unmounting the derived layer, so the overlay never receives `y = null`.
+			let lastNode = rung.node;
+			return chartContext.config.mountDerivedLayer({
 				id: `${markId}:smooth`,
 				mark: 'line',
 				parentId: markId,
 				onRest: () => rung.overlayAtRest(),
-				props: () => ({
-					table: entry.table,
-					selection: entry.selection,
-					selectionResponse: entry.selectionResponse,
-					nulls: entry.nulls,
-					holdsEntrance: false,
-					x: entry.x,
-					y: rung.node,
-					stroke: entry.stroke,
-					z: entry.z,
-					order: entry.order,
-					scheme: entry.scheme,
-					curve: effectiveCurve,
-					strokeWidth: entry.strokeWidth ?? 2,
-					preferredXScaleType: entry.preferredXScaleType,
-					preferredYScaleType: entry.preferredYScaleType,
-					tooltip: false,
-					lod: false
-				})
-			})
-		);
+				props: () => {
+					if (rung.node) lastNode = rung.node;
+					return {
+						table: entry.table,
+						selection: entry.selection,
+						selectionResponse: entry.selectionResponse,
+						nulls: entry.nulls,
+						holdsEntrance: false,
+						x: entry.x,
+						y: rung.node ?? lastNode,
+						stroke: entry.stroke,
+						z: entry.z,
+						order: entry.order,
+						scheme: entry.scheme,
+						curve: effectiveCurve,
+						strokeWidth: entry.strokeWidth ?? 2,
+						preferredXScaleType: entry.preferredXScaleType,
+						preferredYScaleType: entry.preferredYScaleType,
+						tooltip: false,
+						lod: false
+					};
+				}
+			});
+		});
 		return () => {
 			chartContext.config.unmountDerivedLayer(derivedId);
 		};

@@ -35,9 +35,6 @@ import type { MarkSpec } from '$lib/spec/types';
 export interface DynamicLayer {
 	readonly id: string;
 	readonly spec: MarkSpec;
-	/** Optional base mark id for derived layers. */
-	readonly parentId?: string;
-	readonly derived?: boolean;
 }
 
 /**
@@ -626,14 +623,9 @@ export class ChartConfig {
 	 * Add a dynamic mark layer with a ChartConfig-assigned stable ID.
 	 * ChartContainer renders each dynamic layer inside its chartCanvas snippet.
 	 */
-	addMark(spec: MarkSpec, options?: { id?: string; parentId?: string; derived?: boolean }): string {
+	addMark(spec: MarkSpec, options?: { id?: string }): string {
 		const id = options?.id ?? `dyn-${spec.mark}-${++this.#nextDynamicId}`;
-		const layer: DynamicLayer = {
-			id,
-			spec,
-			...(options?.parentId !== undefined ? { parentId: options.parentId } : {}),
-			...(options?.derived !== undefined ? { derived: options.derived } : {})
-		};
+		const layer: DynamicLayer = { id, spec };
 		this.#dynamicLayers = [...this.#dynamicLayers, layer];
 		return id;
 	}
@@ -655,10 +647,7 @@ export class ChartConfig {
 
 	/** Whether `id` is registered as a derived layer (passive on scales, omitted from export/palette). */
 	isDerivedLayer(id: string): boolean {
-		return (
-			this.#derivedLayers.some((l) => l.id === id) ||
-			this.#dynamicLayers.some((l) => l.id === id && l.derived === true)
-		);
+		return this.#derivedLayers.some((l) => l.id === id);
 	}
 
 	/**
@@ -724,11 +713,7 @@ export class ChartConfig {
 	 * dynamic layer, or hides it non-destructively if it is a static mark, then
 	 * mounts `newSpec` as a dynamic layer and returns its assigned ID.
 	 */
-	replaceMark(
-		targetId: string,
-		newSpec: MarkSpec,
-		options?: { id?: string; parentId?: string; derived?: boolean }
-	): string {
+	replaceMark(targetId: string, newSpec: MarkSpec, options?: { id?: string }): string {
 		if (!this.removeMark(targetId)) {
 			this.setMarkHidden(targetId, true);
 		}
