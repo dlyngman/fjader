@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { ChartConfig } from './ChartConfig.svelte';
+import { ChartConfig, HANDOFF_TIMEOUT_MS } from './ChartConfig.svelte';
 import { MarkPresence } from '$lib/lod/MarkPresence.svelte';
 import { ChartScales } from '$lib/scales/ChartScales.svelte';
 import { ScaleRegistry } from '$lib/scales/ScaleRegistry.svelte';
@@ -442,14 +442,16 @@ describe('deferred dynamic layer removal and crossfade handoffs', () => {
 		config: ChartConfig,
 		markId: string,
 		isHidden: () => boolean,
-		withRenderer = true
+		withRenderer = true,
+		reading?: () => boolean
 	) {
 		const presence = new MarkPresence({
 			intent: () => !isHidden() && !config.isDynamicLayerExiting(markId),
 			shouldStartAtZero: () => true,
 			holdAtZero: () => config.isCrossfadeIncoming(markId),
 			onSettledHidden: () => config.onPresenceSettledHidden(markId),
-			autoSync: false
+			autoSync: false,
+			reading
 		});
 		presence.sync();
 		config.registerPresence(markId, presence);
@@ -671,6 +673,159 @@ describe('deferred dynamic layer removal and crossfade handoffs', () => {
 				message: 'Couldn\'t switch mark: column "missing_col" does not exist'
 			}
 		]);
+	});
+
+	/** A static heatmap at rest, replaced by a scatter that is now waiting at alpha 0. */
+	function replacedHeatmap(opts: { reading?: () => boolean } = {}) {
+		const config = new ChartConfig();
+		const heatEntry = config.registerMark('rect-1', 'rect', {
+			table: () => 't',
+			hidden: () => false
+		});
+		const heat = attachMarkPresence(config, 'rect-1', () => Boolean(heatEntry.hidden));
+		heat.renderer.finishFade();
+		heat.renderer.fades.length = 0;
+
+		config.checkpoint('to scatter');
+		const scatterId = config.replaceMark('rect-1', { mark: 'dot', table: 't', x: 'x', y: 'y' });
+		const scatterEntry = config.registerMark(scatterId, 'dot', {
+			table: () => 't',
+			hidden: () => false
+		});
+		const scatter = attachMarkPresence(
+			config,
+			scatterId,
+			() => Boolean(scatterEntry.hidden),
+			true,
+			opts.reading
+		);
+		return { config, heatEntry, heat, scatterId, scatterEntry, scatter };
+	}
+
+	it('a fatal revert takes back only the replacement: edits made while it waited stay', () => {
+		const { config, heatEntry, scatterId } = replacedHeatmap();
+		const lineEntry = config.registerMark('line-1', 'line', {
+			table: () => 't',
+			opacity: () => 1,
+			hidden: () => false
+		});
+
+		// While the scatter waits: an edit to another mark, and a new layer.
+		config.setMarkProp('line-1', 'opacity', 0.4);
+		const textId = config.addMark({ mark: 'text', table: 't', x: 'x', y: 'y', text: 'label' });
+
+		config.report({ markId: scatterId, kind: 'query', severity: 'fatal', message: 'boom' });
+
+		expect(heatEntry.hidden).toBe(false);
+		expect(config.dynamicLayers.map((l) => l.id)).toEqual([textId]);
+		expect(lineEntry.opacity).toBe(0.4);
+	});
+
+	it('times out only when the incoming mark is not reading, then fades to it and says so until it rests', () => {
+		vi.useFakeTimers();
+		try {
+			let reading = true;
+			const { config, heat, scatterId, scatter } = replacedHeatmap({ reading: () => reading });
+
+			// Still reading when the timeout runs out: a slow read, keep waiting.
+			vi.advanceTimersByTime(HANDOFF_TIMEOUT_MS);
+			expect(config.isCrossfadeIncoming(scatterId)).toBe(true);
+			expect(heat.presence.heldAtOne).toBe(true);
+			expect(config.problems).toEqual([]);
+
+			// Done reading without resting: a stall. Fade to the scatter as it is.
+			reading = false;
+			vi.advanceTimersByTime(HANDOFF_TIMEOUT_MS);
+			expect(config.isCrossfadeIncoming(scatterId)).toBe(false);
+			expect(config.dynamicLayers.map((l) => l.id)).toEqual([scatterId]);
+			expect(scatter.renderer.fades).toEqual([1]);
+			expect(heat.renderer.fades).toEqual([0]);
+			expect(config.problems.map((p) => [p.markId, p.kind, p.severity])).toEqual([
+				[scatterId, 'handoff:stalled', 'warning']
+			]);
+
+			// It rests after all: the warning goes, and so does the listener.
+			config.notifyRest(scatterId);
+			expect(config.problems).toEqual([]);
+			expect(config.hasRestListener(scatterId)).toBe(false);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('does not time out a handoff that rested or was cancelled', () => {
+		vi.useFakeTimers();
+		try {
+			const { config, scatterId, scatter } = replacedHeatmap();
+			config.notifyRest(scatterId);
+			vi.advanceTimersByTime(HANDOFF_TIMEOUT_MS * 2);
+			expect(config.problems).toEqual([]);
+			expect(scatter.renderer.fades).toEqual([1]);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('a stalled mark that is undone before it ever registered leaves no warning or listener', () => {
+		vi.useFakeTimers();
+		try {
+			const config = new ChartConfig();
+			const heatEntry = config.registerMark('rect-1', 'rect', {
+				table: () => 't',
+				hidden: () => false
+			});
+			const heat = attachMarkPresence(config, 'rect-1', () => Boolean(heatEntry.hidden));
+			heat.renderer.finishFade();
+			config.checkpoint('to scatter');
+			const scatterId = config.replaceMark('rect-1', { mark: 'dot', table: 't', x: 'x', y: 'y' });
+
+			vi.advanceTimersByTime(HANDOFF_TIMEOUT_MS);
+			expect(config.problems.map((p) => p.kind)).toEqual(['handoff:stalled']);
+			expect(config.hasRestListener(scatterId)).toBe(true);
+
+			expect(config.undo()).toBe(true);
+			expect(config.problems).toEqual([]);
+			expect(config.hasRestListener(scatterId)).toBe(false);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('an outgoing mark that unmounts cancels the crossfade, so its timeout never fires', () => {
+		vi.useFakeTimers();
+		try {
+			const { config, heat, scatterId } = replacedHeatmap();
+			config.unregisterPresence('rect-1', heat.presence);
+			expect(config.isCrossfadeIncoming(scatterId)).toBe(false);
+			vi.advanceTimersByTime(HANDOFF_TIMEOUT_MS * 2);
+			expect(config.problems).toEqual([]);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('a fatal revert of an undo puts the undo entry back, so undo and redo stay in step', () => {
+		const { config, heatEntry, heat, scatterId, scatter } = replacedHeatmap();
+		config.notifyRest(scatterId);
+		scatter.renderer.finishFade();
+		heat.renderer.finishFade();
+		expect(heat.presence.mounted).toBe(false);
+
+		// Undo: the heatmap comes back, waiting at 0, and fails.
+		expect(config.undo()).toBe(true);
+		expect(config.isCrossfadeIncoming('rect-1')).toBe(true);
+		expect([config.canUndo, config.canRedo]).toEqual([false, true]);
+		config.report({ markId: 'rect-1', kind: 'query', severity: 'fatal', message: 'boom' });
+
+		// The undo did not happen: the scatter stays, and the stacks say so.
+		expect(heatEntry.hidden).toBe(true);
+		expect(config.dynamicLayers.map((l) => l.id)).toEqual([scatterId]);
+		expect([config.canUndo, config.canRedo]).toEqual([true, false]);
+
+		// Undo again tries the same step.
+		expect(config.undo()).toBe(true);
+		expect(heatEntry.hidden).toBe(false);
+		expect(config.dynamicLayers).toHaveLength(0);
 	});
 
 	it('does not stall waiting on mark types that do not report commit rest', () => {

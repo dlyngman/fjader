@@ -2916,6 +2916,20 @@ export class MarkLifecycleV2 {
 		return this.#registeredParts === this.#resolvedQueryParts && handle.queriesInFlight === 0;
 	}
 
+	/**
+	 * Whether the mark is still reading what it asked for: its setup queries
+	 * (schema, domains, identity) in flight, a query of its handle in flight,
+	 * its resident columns held but not yet on the GPU, or their selection
+	 * mask not yet drawn. Asked, not followed: for a crossfade telling a slow
+	 * read from a stall.
+	 */
+	get reading(): boolean {
+		if (this.#setupInFlight !== null) return true;
+		if ((this.#handle?.queriesInFlight ?? 0) > 0) return true;
+		if (this.#columns.held !== null && !this.#columns.landed) return true;
+		return !!this.resident && this.#selectionMask.masked && !this.#selectionMask.drawn?.ready;
+	}
+
 	// Processed data with JS transforms applied — reads from MarkHandle
 	data: DataAccessor | null = $derived.by(() => {
 		const arrow = this.#handle?.arrowTable;

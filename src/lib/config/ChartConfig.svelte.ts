@@ -177,6 +177,14 @@ const NO_PROBLEMS: readonly ChartProblem[] = Object.freeze([]);
 /** Mark types whose drivers report commit-settled rest (including empty results) via `notifyRest`. */
 const REST_REPORTING_MARKS = new Set(['dot', 'rect']);
 
+/**
+ * How long a crossfade waits for its incoming mark's rest before asking
+ * whether the mark is still reading. While it reads (a slow query, columns
+ * still landing) the wait starts again; when it does not, the crossfade
+ * stops waiting and fades to the incoming mark as it is.
+ */
+export const HANDOFF_TIMEOUT_MS = 5000;
+
 interface ActiveCrossfade {
 	readonly handoff: CrossfadeHandoff;
 	readonly incomingId: string;
@@ -387,6 +395,8 @@ export class ChartConfig {
 	#restListenersVersion = $state(0);
 	/** Active crossfade handoffs waiting for their incoming mark to report commit rest. */
 	#activeCrossfades = new Map<string, ActiveCrossfade>();
+	/** Marks a crossfade stopped waiting for (timed out), until they rest or leave. */
+	#stalled = new Set<string>();
 	#nextDynamicId = 0;
 	/** Restored channel overrides awaiting a dynamic layer's remount after undo/redo. */
 	#pendingRestores = new Map<string, Map<string, unknown>>();
@@ -613,8 +623,10 @@ export class ChartConfig {
 		if (this.#presences.get(markId) === presence) {
 			this.#presences.delete(markId);
 		}
-		const active = this.#activeCrossfades.get(markId);
-		if (active) active.handoff.cancel();
+		// Incoming or outgoing: a crossfade cannot finish without it, and its
+		// timeout must not outlive the chart.
+		this.#cancelCrossfadesInvolving(markId);
+		this.#dropStalled(markId);
 	}
 
 	/** Whether `markId` is currently the incoming side of a waiting crossfade. */
@@ -746,6 +758,7 @@ export class ChartConfig {
 		const next = prev.filter((l) => l.id !== id);
 		this.#setDynamicLayers(prev, next);
 		this.#pendingRestores.delete(id);
+		this.#dropUnwantedStalled();
 		return true;
 	}
 
@@ -858,9 +871,6 @@ export class ChartConfig {
 
 		const prevDynamic = this.#dynamicLayers;
 		const targetWasDynamic = prevDynamic.some((l) => l.id === targetId);
-		const targetWasHidden = !targetWasDynamic
-			? Boolean(this.#entries.get(targetId)?.hidden)
-			: false;
 
 		const outgoingPresence = this.#presences.get(targetId);
 		const newId = options?.id ?? `dyn-${newSpec.mark}-${++this.#nextDynamicId}`;
@@ -877,6 +887,9 @@ export class ChartConfig {
 		if (shouldWait) {
 			outgoingPresence!.holdCrossfadeOut();
 		}
+		const before: UndoEntry | null = shouldWait
+			? { snapshot: this.#takeSnapshot(), dynamicLayers: prevDynamic }
+			: null;
 
 		const nextDynamicBase = targetWasDynamic
 			? prevDynamic.filter((l) => l.id !== targetId)
@@ -889,14 +902,11 @@ export class ChartConfig {
 		const nextDynamic: readonly DynamicLayer[] = [...nextDynamicBase, { id: newId, spec: newSpec }];
 		this.#setDynamicLayers(prevDynamic, nextDynamic);
 
-		if (shouldWait) {
-			this.#beginCrossfade(newId, [targetId], () => {
-				this.#setDynamicLayers(this.#dynamicLayers, prevDynamic);
-				if (!targetWasDynamic) {
-					this.setMarkHidden(targetId, targetWasHidden);
-				}
-			});
+		if (before) {
+			const after: UndoEntry = { snapshot: this.#takeSnapshot(), dynamicLayers: nextDynamic };
+			this.#beginCrossfade(newId, [targetId], () => this.#invertStep(before, after));
 		}
+		this.#dropUnwantedStalled();
 
 		return newId;
 	}
@@ -921,6 +931,27 @@ export class ChartConfig {
 		const handoff = new CrossfadeHandoff({
 			incomingId,
 			outgoingIds,
+			timeoutMs: HANDOFF_TIMEOUT_MS,
+			reading: () => this.#presences.get(incomingId)?.reading ?? false,
+			onTimeout: () => {
+				cleanup();
+				// Neither rested nor reading: stop waiting and fade to what the
+				// user asked for as it is, so intent and screen agree. Said until
+				// the mark rests after all.
+				for (const outId of outgoingIds) {
+					this.#presences.get(outId)?.releaseCrossfadeOut();
+				}
+				this.#presences.get(incomingId)?.releaseCrossfadeIn();
+				this.report({
+					markId: incomingId,
+					kind: 'handoff:stalled',
+					severity: 'warning',
+					message: 'The new mark has not finished drawing.'
+				});
+				this.#stalled.add(incomingId);
+				this.#crossfadeRestListeners.set(incomingId, () => this.#dropStalled(incomingId));
+				this.#restListenersVersion++;
+			},
 			onStartFade: () => {
 				cleanup();
 				// Release outgoing before incoming in the same turn so their
@@ -985,6 +1016,25 @@ export class ChartConfig {
 		this.#restListenersVersion++;
 	}
 
+	/** A stalled mark rested or left: its warning and the listener waiting to clear it go. */
+	#dropStalled(markId: string): void {
+		if (!this.#stalled.delete(markId)) return;
+		this.resolve(markId, 'handoff:stalled');
+		if (this.#crossfadeRestListeners.delete(markId)) this.#restListenersVersion++;
+	}
+
+	/**
+	 * Stalled marks no longer wanted (replaced, removed, hidden, undone) leave
+	 * without unregistering when they stay registered hidden or never mounted.
+	 */
+	#dropUnwantedStalled(): void {
+		if (this.#stalled.size === 0) return;
+		const wanted = this.#wantedMarkIds();
+		for (const id of [...this.#stalled]) {
+			if (!wanted.has(id)) this.#dropStalled(id);
+		}
+	}
+
 	#cancelCrossfadesInvolving(markId: string, deferSync = false): void {
 		for (const active of [...this.#activeCrossfades.values()]) {
 			if (active.incomingId === markId || active.outgoingIds.includes(markId)) {
@@ -1026,6 +1076,7 @@ export class ChartConfig {
 		if (!this.#channels.get(id)?.has(key)) return;
 		const entry = this.#entries.get(id);
 		if (entry) (entry as Record<string, unknown>)[key] = value;
+		if (key === 'hidden' && value) this.#dropUnwantedStalled();
 	}
 
 	revertMarkProp(id: string, key: string): void {
@@ -1130,7 +1181,7 @@ export class ChartConfig {
 			dynamicLayers: this.#dynamicLayers
 		};
 		this.#redoStack.push(current);
-		this.#applyUndoRedoTransition(prev, current);
+		this.#applyUndoRedoTransition(prev, current, 'undo');
 		return true;
 	}
 
@@ -1144,7 +1195,7 @@ export class ChartConfig {
 			dynamicLayers: this.#dynamicLayers
 		};
 		this.#undoStack.push(current);
-		this.#applyUndoRedoTransition(next, current);
+		this.#applyUndoRedoTransition(next, current, 'redo');
 		return true;
 	}
 
@@ -1154,7 +1205,11 @@ export class ChartConfig {
 	 * the step swaps out live mark(s) for an incoming mark that is not yet drawn.
 	 * Mid-fade reversals skip the wait and reverse immediately from current alpha.
 	 */
-	#applyUndoRedoTransition(target: UndoEntry, rollback: UndoEntry): void {
+	#applyUndoRedoTransition(
+		target: UndoEntry,
+		rollback: UndoEntry,
+		direction: 'undo' | 'redo'
+	): void {
 		this.resolve(null, 'handoff:failed');
 		this.#cancelAllCrossfades(true);
 
@@ -1218,12 +1273,22 @@ export class ChartConfig {
 		this.#setDynamicLayers(prevDynamic, target.dynamicLayers);
 		this.#restoreSnapshot(target.snapshot);
 		if (target.chartSnapshot) this.#restoreChartSnapshot(target.chartSnapshot);
+		this.#dropUnwantedStalled();
 
 		if (shouldWait && incomingId) {
 			this.#beginCrossfade(incomingId, liveOutgoing, () => {
-				this.#setDynamicLayers(this.#dynamicLayers, rollback.dynamicLayers);
-				this.#restoreSnapshot(rollback.snapshot);
-				if (rollback.chartSnapshot) this.#restoreChartSnapshot(rollback.chartSnapshot);
+				this.#invertStep(rollback, target);
+				// The step did not happen: its entry goes back to the stack it came
+				// from, and the entry pushed for it comes off, unless either stack
+				// moved while the handoff waited (an edit checkpointed in between).
+				const [from, to] =
+					direction === 'undo'
+						? [this.#undoStack, this.#redoStack]
+						: [this.#redoStack, this.#undoStack];
+				if (to.at(-1) === rollback) {
+					to.pop();
+					from.push(target);
+				}
 			});
 		} else if (!shouldWait) {
 			// Mid-fade reversal or non-waiting transition: reconcile outgoing and
@@ -1235,6 +1300,67 @@ export class ChartConfig {
 			}
 			for (const inId of incomingIds) {
 				this.#presences.get(inId)?.sync();
+			}
+		}
+	}
+
+	/**
+	 * Take back one step of intent, from `before` to `after`, leaving whatever
+	 * changed since: the dynamic layers it added go, the ones it removed come
+	 * back, and a channel goes back to its `before` value only while it still
+	 * holds its `after` value. An edit made while a handoff waited survives
+	 * the handoff's revert.
+	 */
+	#invertStep(before: UndoEntry, after: UndoEntry): void {
+		const beforeIds = new Set(before.dynamicLayers.map((l) => l.id));
+		const afterIds = new Set(after.dynamicLayers.map((l) => l.id));
+		const current = this.#dynamicLayers;
+		const next = current.filter((l) => beforeIds.has(l.id) || !afterIds.has(l.id));
+		before.dynamicLayers.forEach((layer, index) => {
+			if (afterIds.has(layer.id) || next.some((l) => l.id === layer.id)) return;
+			next.splice(Math.min(index, next.length), 0, layer);
+		});
+		for (const id of afterIds) {
+			if (!beforeIds.has(id)) this.#pendingRestores.delete(id);
+		}
+		if (next.length !== current.length || next.some((l, i) => l !== current[i])) {
+			this.#setDynamicLayers(current, next);
+		}
+
+		for (const [id, beforeValues] of before.snapshot) {
+			// A layer the step removed that has unmounted since: what it held comes
+			// back with it when it remounts.
+			if (!after.snapshot.has(id) && !this.#entries.has(id) && next.some((l) => l.id === id)) {
+				this.#pendingRestores.set(id, new Map(beforeValues));
+			}
+		}
+		for (const [id, afterValues] of after.snapshot) {
+			const beforeValues = before.snapshot.get(id);
+			if (!beforeValues) continue;
+			const entry = this.#entries.get(id) as Record<string, unknown> | undefined;
+			for (const [key, afterValue] of afterValues) {
+				if (!beforeValues.has(key)) continue;
+				const beforeValue = beforeValues.get(key);
+				if (beforeValue === afterValue) continue;
+				if (entry) {
+					if (entry[key] === afterValue) entry[key] = beforeValue;
+				} else if (next.some((l) => l.id === id)) {
+					// A layer back in intent but not yet remounted: restored on registration.
+					const pending = this.#pendingRestores.get(id) ?? new Map<string, unknown>();
+					pending.set(key, beforeValue);
+					this.#pendingRestores.set(id, pending);
+				}
+			}
+		}
+
+		const chartProps = this.#chartProps as Record<string, unknown> | null;
+		if (chartProps && before.chartSnapshot && after.chartSnapshot) {
+			for (const [key, afterValue] of after.chartSnapshot.values) {
+				if (!before.chartSnapshot.values.has(key)) continue;
+				const beforeValue = before.chartSnapshot.values.get(key);
+				if (beforeValue !== afterValue && chartProps[key] === afterValue) {
+					chartProps[key] = beforeValue;
+				}
 			}
 		}
 	}
