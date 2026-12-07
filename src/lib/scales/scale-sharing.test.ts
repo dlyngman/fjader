@@ -7,7 +7,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { column, count, dateMonthDay, sql, sum } from '@uwdata/mosaic-sql';
 import { bin } from '$lib/sql/bin';
-import { ChartScales } from './ChartScales.svelte';
+import { ChartScales, resolveAxisTitle, resolveScaleTypes } from './ChartScales.svelte';
 import { ScaleRegistry } from './ScaleRegistry.svelte';
 import { TimeScaleState, originShift } from './TimeScaleState.svelte';
 import type { LinearScaleState } from './LinearScaleState.svelte';
@@ -457,5 +457,63 @@ describe('the title of an axis without a label', () => {
 		values().forEach((value, i) => onX(scales, value, `title-${i}`));
 		const resolved = resolveScaleConfiguration(scales.scaleRequirements.x as never);
 		expect(resolved?.title).toBe(title);
+	});
+});
+
+describe('scaleTypes when the sole mark unregisters (hide/show)', () => {
+	it('retains the last resolved scale types instead of bouncing through linear', () => {
+		// Before any mark has registered: provisional linear default.
+		expect(resolveScaleTypes({ x: null, y: null }, { x: null, y: null })).toEqual({
+			x: 'linear',
+			y: 'linear'
+		});
+
+		// Active requirements resolve directly.
+		expect(
+			resolveScaleTypes({ x: { type: 'time' }, y: { type: 'log' } }, { x: null, y: null })
+		).toEqual({
+			x: 'time',
+			y: 'log'
+		});
+
+		// Sole mark hidden: requirements empty, retained types prevent linear bounce.
+		expect(resolveScaleTypes({ x: null, y: null }, { x: 'time', y: 'log' })).toEqual({
+			x: 'time',
+			y: 'log'
+		});
+
+		// A genuinely new requirement overrides the retained type.
+		expect(resolveScaleTypes({ x: { type: 'point' }, y: null }, { x: 'time', y: 'log' })).toEqual({
+			x: 'point',
+			y: 'log'
+		});
+
+		// ChartScales itself keeps its resolved scale instance across unregisterScaleType.
+		const scales = chart();
+		scales.registerScaleType('x', 'time', SCALE_PRIORITIES.PREFER, 'line-1', {}, 'Date', {
+			table: 'aapl'
+		});
+		const xBefore = scales.xScaleState;
+		expect(scales.scaleTypes.x).toBe('time');
+
+		scales.unregisterScaleType('x', 'line-1');
+		expect(scales.xScaleState).toBe(xBefore);
+	});
+
+	it('retains the last inferred axis title when 0 marks remain, while explicit labels and new marks win', () => {
+		// Explicit label (including empty string) always wins.
+		expect(resolveAxisTitle('Price', { title: 'Close' }, 'Open')).toBe('Price');
+		expect(resolveAxisTitle('', { title: 'Close' }, 'Open')).toBe('');
+		expect(resolveAxisTitle('Price', null, 'Open')).toBe('Price');
+
+		// Sole mark hidden (config null): retain last inferred title.
+		expect(resolveAxisTitle(undefined, null, 'Close')).toBe('Close');
+		expect(resolveAxisTitle(null, null, 'Date')).toBe('Date');
+
+		// Another mark enabled with a different column wins.
+		expect(resolveAxisTitle(undefined, { title: 'Volume' }, 'Close')).toBe('Volume');
+
+		// Active config with null title (disagreeing columns or aggregate) clears rather than falling back.
+		expect(resolveAxisTitle(undefined, { title: null }, 'Close')).toBeNull();
 	});
 });

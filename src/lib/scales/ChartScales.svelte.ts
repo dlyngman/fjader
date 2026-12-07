@@ -101,6 +101,20 @@ export class ChartScales {
 
 	#xScaleInstance = $state<ScaleStateInstance | null>(null);
 	#yScaleInstance = $state<ScaleStateInstance | null>(null);
+	// Remember the last resolved type for each axis alongside its retained
+	// instance: when the sole mark hides and unregisters its requirements,
+	// `#resolveScaleInstances` keeps the scale instance and `scaleTypes` must
+	// not fall back to `'linear'` (which would force axes/grid pipelines to
+	// recompile to linear and back on show).
+	#lastXType = $state<string | null>(null);
+	#lastYType = $state<string | null>(null);
+	// Remember the last resolved inferred title for each axis alongside its
+	// retained scale instance so hiding the sole mark does not blink the axis
+	// title out; any active configuration (including an explicit `null` when
+	// visible marks disagree or use aggregates) overrides it, and explicit
+	// `xLabel`/`yLabel` always wins.
+	#lastXTitle = $state<string | null>(null);
+	#lastYTitle = $state<string | null>(null);
 
 	// --- PARALLEL COORDINATES SCALES ---
 	// Each parallel mark's columns, in its order. The axes are their union.
@@ -395,12 +409,12 @@ export class ChartScales {
 
 	/** The x axis's title: the label, else the one column its marks show (never SQL). */
 	get xTitle(): string | null {
-		return this.xLabel ?? this.scaleConfigurations?.x?.title ?? null;
+		return resolveAxisTitle(this.xLabel, this.scaleConfigurations?.x, this.#lastXTitle);
 	}
 
 	/** As `xTitle`, for y. */
 	get yTitle(): string | null {
-		return this.yLabel ?? this.scaleConfigurations?.y?.title ?? null;
+		return resolveAxisTitle(this.yLabel, this.scaleConfigurations?.y, this.#lastYTitle);
 	}
 
 	/** Column name from mark registrations — used as interactor field fallback. */
@@ -603,6 +617,14 @@ export class ChartScales {
 		}
 		if (nextX !== oldX) this.#xScaleInstance = nextX;
 		if (nextY !== oldY) this.#yScaleInstance = nextY;
+		if (xConfig) {
+			this.#lastXType = xConfig.type;
+			this.#lastXTitle = xConfig.title;
+		}
+		if (yConfig) {
+			this.#lastYType = yConfig.type;
+			this.#lastYTitle = yConfig.title;
+		}
 		this.#markScalesEntered();
 	}
 
@@ -633,10 +655,9 @@ export class ChartScales {
 		}
 	});
 
-	scaleTypes = $derived.by(() => ({
-		x: this.scaleConfigurations?.x?.type || 'linear',
-		y: this.scaleConfigurations?.y?.type || 'linear'
-	}));
+	scaleTypes = $derived.by(() =>
+		resolveScaleTypes(this.scaleConfigurations, { x: this.#lastXType, y: this.#lastYType })
+	);
 
 	get xScaleState(): ScaleStateInstance | null {
 		return this.#xScaleInstance;
@@ -1296,6 +1317,37 @@ export function parallelAxisColumns(
 		for (const column of list) if (!axes.includes(column)) axes.push(column);
 	}
 	return axes.length > max ? axes.slice(0, max) : axes;
+}
+
+/**
+ * Effective axis scale types for renderers and shaders. When no mark currently
+ * declares a requirement on an axis (e.g. the sole mark was hidden), retain the
+ * last resolved type alongside the retained scale instance instead of bouncing
+ * through `'linear'` and forcing axes/grid pipelines to recompile.
+ */
+export function resolveScaleTypes(
+	configs: { x: { type: string } | null; y: { type: string } | null } | null | undefined,
+	retained: { x: string | null; y: string | null }
+): { x: string; y: string } {
+	return {
+		x: configs?.x?.type || retained.x || 'linear',
+		y: configs?.y?.type || retained.y || 'linear'
+	};
+}
+
+/**
+ * Effective axis title: an explicit `label` (including `""`) always wins;
+ * otherwise an active `config`'s inferred title wins (including `null` when
+ * visible marks disagree on column name or use aggregates); only when no mark
+ * declares a requirement on the axis (`config == null`) is `retained` kept.
+ */
+export function resolveAxisTitle(
+	label: string | null | undefined,
+	config: { title: string | null } | null | undefined,
+	retained: string | null
+): string | null {
+	if (label != null) return label;
+	return config ? config.title : retained;
 }
 
 /**
