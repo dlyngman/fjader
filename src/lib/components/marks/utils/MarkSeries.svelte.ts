@@ -17,7 +17,7 @@ import { ScaleHold } from './ScaleHold';
  */
 export class MarkSeries {
 	#seriesProp: () => string | object | null;
-	#channelName: string;
+	#channelName: string | (() => string);
 	#setupState: () => MarkSetupState;
 	#scaleRegistry: ScaleRegistry;
 	#hold: ScaleHold;
@@ -27,9 +27,13 @@ export class MarkSeries {
 
 	scaleState: ColorScaleState | null = $state(null);
 
+	get #channel(): string {
+		return typeof this.#channelName === 'function' ? this.#channelName() : this.#channelName;
+	}
+
 	constructor(
 		getSeries: () => string | object | null,
-		channelName: string,
+		channelName: string | (() => string),
 		getSetup: () => MarkSetupState,
 		scaleRegistry: ScaleRegistry,
 		chartContext: ChartContext,
@@ -99,7 +103,7 @@ export class MarkSeries {
 		if (s == null) return null;
 		if (isNode(s)) return s;
 		if (typeof s === 'string') {
-			if (this.#channelName !== 'z' && isColorConstant(s)) return null;
+			if (this.#channel !== 'z' && isColorConstant(s)) return null;
 			return s;
 		}
 		if (typeof s === 'object' && 'field' in s) {
@@ -136,7 +140,7 @@ export class MarkSeries {
 
 		const raw = resolveChannel({
 			value: field,
-			channel: this.#channelName,
+			channel: this.#channel,
 			dataAccessor: setup.data,
 			instanceCount: setup.data.length
 		});
@@ -160,7 +164,7 @@ export class MarkSeries {
 	 */
 	activityMode: number = $derived.by(() => {
 		const scale = this.scaleState;
-		if (this.#channelName !== 'z' || !scale?.hasIdentity) return 0;
+		if (this.#channel !== 'z' || !scale?.hasIdentity) return 0;
 		return scale === this.#colorScale() ? 0 : 1;
 	});
 

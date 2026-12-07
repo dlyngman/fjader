@@ -582,21 +582,17 @@ describe('dynamic layers and non-destructive hidden', () => {
 		expect(config.dynamicLayers[0].spec.mark).toBe('line');
 
 		// Replacing a static mark hides it and adds a dynamic replacement
-		const repId = config.replaceMark(
-			'dot-static',
-			{
-				mark: 'rect',
-				table: 'penguins',
-				x: 'bill_length',
-				y: 'bill_depth'
-			},
-			{ parentId: 'dot-static' }
-		);
+		const repId = config.replaceMark('dot-static', {
+			mark: 'rect',
+			table: 'penguins',
+			x: 'bill_length',
+			y: 'bill_depth'
+		});
 		expect(staticEntry.hidden).toBe(true);
 		expect(config.dynamicLayers).toHaveLength(2);
 		expect(config.dynamicLayers[1]).toMatchObject({
 			id: repId,
-			parentId: 'dot-static'
+			spec: { mark: 'rect' }
 		});
 
 		// Replacing a dynamic mark removes it and appends the replacement
@@ -687,10 +683,11 @@ describe('dynamic layers and non-destructive hidden', () => {
 			x: () => 'flipper_length',
 			y: () => 'body_mass'
 		});
-		const derivedId = config.addMark(
-			{ mark: 'line', table: 'penguins', x: 'bill_length', y: 'bill_depth' },
-			{ derived: true, parentId: 'dot-1' }
-		);
+		const derivedId = config.mountDerivedLayer({
+			mark: 'line',
+			parentId: 'dot-1',
+			props: () => ({ table: 'penguins', x: 'bill_length', y: 'bill_depth' })
+		});
 		const derivedEntry = config.registerMark(derivedId, 'line', {
 			table: () => 'penguins',
 			x: () => 'bill_length',
@@ -790,5 +787,104 @@ describe('dynamic layers and non-destructive hidden', () => {
 		config.removeMark(secondId);
 		const [firstAfterRemove] = config.dynamicLayers.map(resolve);
 		expect(firstAfterRemove).toBe(firstBefore);
+	});
+
+	it('mountDerivedLayer/unmountDerivedLayer manage handoff layers outside user undo and export', () => {
+		const config = new ChartConfig();
+		config.registerMark('line-1', 'line', {
+			table: () => 'stocks',
+			x: () => 'date',
+			y: () => 'close',
+			lod: () => true
+		});
+
+		let restCalls = 0;
+		config.checkpoint('scrub smooth');
+		config.setParam('line-1', 'smooth.window', 5, 0);
+
+		const derivedId = config.mountDerivedLayer({
+			id: 'line-1:smooth',
+			mark: 'line',
+			parentId: 'line-1',
+			props: () => ({ table: 'stocks', x: 'date', y: 'close', tooltip: false, lod: false }),
+			onRest: () => {
+				restCalls++;
+			}
+		});
+		expect(derivedId).toBe('line-1:smooth');
+		expect(config.isDerivedLayer(derivedId)).toBe(true);
+		expect(config.derivedLayers).toHaveLength(1);
+		expect(config.hasRestListener(derivedId)).toBe(true);
+
+		// Mounting the derived mark sets entry.derived, skips entrance hold, and omits from exportSpec.
+		const derivedEntry = config.registerMark(derivedId, 'line', {
+			table: () => 'stocks',
+			x: () => 'date',
+			y: () => 'close'
+		});
+		expect(derivedEntry.derived).toBe(true);
+		expect(exportSpec(config).marks).toHaveLength(1);
+
+		// Rest notifications route to the handoff callback.
+		config.notifyRest(derivedId);
+		expect(restCalls).toBe(1);
+
+		// Undoing the user's param edit reverts smooth.window to 0 WITHOUT yanking the
+		// derived layer mid-handoff (so MarkHandoff can collapse it cleanly).
+		expect(config.undo()).toBe(true);
+		expect(config.getParam('line-1', 'smooth.window', 0)).toBe(0);
+		expect(config.derivedLayers).toHaveLength(1);
+
+		// Mounting with the same id replaces rather than duplicating.
+		config.mountDerivedLayer({
+			id: derivedId,
+			mark: 'line',
+			parentId: 'line-1',
+			props: () => ({ table: 'stocks', x: 'date', y: 'open' })
+		});
+		expect(config.derivedLayers).toHaveLength(1);
+		expect(config.hasRestListener(derivedId)).toBe(false);
+
+		// Unmounting removes the derived layer and clears its rest listener.
+		expect(config.unmountDerivedLayer(derivedId)).toBe(true);
+		expect(config.unmountDerivedLayer(derivedId)).toBe(false);
+		expect(config.derivedLayers).toHaveLength(0);
+		expect(config.isDerivedLayer(derivedId)).toBe(false);
+	});
+
+	it('preserves param overrides and updates markParams across hide/show', () => {
+		const config = new ChartConfig();
+		const entry = config.registerMark('line-1', 'line', {
+			table: () => 'stocks',
+			x: () => 'date',
+			y: () => 'close',
+			lod: () => true
+		});
+		const surface1 = {
+			getParams: () => [],
+			getScrubParam: () => null,
+			scrub: () => false,
+			readout: () => null,
+			bound: () => null,
+			getDensityCtx: () => null,
+			getDensityHost: () => null,
+			getDiagnostics: () => ({})
+		};
+		const surface2 = { ...surface1 };
+
+		config.registerMarkParams('line-1', surface1);
+		config.setParam('line-1', 'smooth.window', 12, 0);
+
+		config.setMarkHidden('line-1', true);
+		config.unregisterMarkParams('line-1');
+		expect(entry.hidden).toBe(true);
+		expect(config.getMarkParams('line-1')).toBeUndefined();
+		expect(config.getParam('line-1', 'smooth.window', 0)).toBe(12);
+
+		config.setMarkHidden('line-1', false);
+		config.registerMarkParams('line-1', surface2);
+		expect(entry.hidden).toBe(false);
+		expect(config.getMarkParams('line-1')).toBe(surface2);
+		expect(config.getParam('line-1', 'smooth.window', 0)).toBe(12);
 	});
 });

@@ -9,6 +9,7 @@ export type {
 	ProblemSeverity,
 	ParamOverride,
 	ParamOverrides,
-	DynamicLayer
+	DynamicLayer,
+	DerivedLayer
 } from './ChartConfig.svelte';
 export type { Overridable } from './overridable.svelte';

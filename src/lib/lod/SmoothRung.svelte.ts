@@ -1,18 +1,16 @@
 // =============================================================================
-// SmoothRung — analytical overlay rung for rolling average smoothing
+// SmoothRung — analytical smoothing controller backed by MarkHandoff
 //
 // User-activated (analytical). Shift+scroll adjusts window size.
-// Creates a RollingAvgNode that the overlay mark receives as a channel value.
-// Field references are getters so the node picks up channel reassignments, and
-// so are the window size and mode, so adjusting them re-queries the mark.
+// Creates a RollingAvgNode that the derived smoothing layer receives as its y
+// channel. Field references are tracked so channel reassignments rebuild the
+// node cleanly, while window/mode changes keep the same node instance and
+// re-query in place.
 //
-// ON AND OFF ARE A WINDOW OF 0. A rolling average over no neighbours is the
-// value itself, so an overlay at window 0 lies on its line. Switched on, the
-// overlay is mounted there first and moves to the window asked for once it
-// has drawn; switched off, it moves to 0 and is taken down when it has
-// arrived. The line's own transition carries it both ways, so 3 → 2 → 1 → off
-// reads as one motion: the smoothed line grows out of, and collapses onto,
-// the line it smooths.
+// ON AND OFF ARE A WINDOW OF 0. Delegates its `off | entering | on | leaving`
+// phase machine to `MarkHandoff` (`enter-at-identity` mode): mounted at window
+// 0 on the base line, moved to the requested window once it has drawn, and
+// collapsed back to 0 before unmounting when turned off.
 // =============================================================================
 
 import { isNode, type ExprNode } from '@uwdata/mosaic-sql';
@@ -20,10 +18,20 @@ import { untrack } from 'svelte';
 import { channelExprKind } from '$lib/sql/expression-utils';
 import { RollingAvgNode, type RollingAvgField, type RollingAvgInner } from '$lib/sql/rolling-avg';
 import type { SmoothMode } from '$lib/sql/rolling-avg';
+import { MarkHandoff, type HandoffPhase } from './MarkHandoff.svelte';
 
 export interface FieldGetters {
 	y: () => unknown;
 	x: () => unknown;
+	/**
+	 * Optional explicit path-ordering channel (e.g. connected scatterplot `order="year"`).
+	 * Currently unreachable from `LineMark` because `lodSmoothEnabled` disables
+	 * smoothing when `order` is set (1D y-only smoothing distorts non-monotonic
+	 * `x` loops and `PathTransitionShader` assumes monotonic `dim`). Kept and
+	 * unit-tested deliberately for when 2D `(x, y)` smoothing and non-monotonic
+	 * path transitions land.
+	 */
+	order?: () => unknown | null;
 	partition: () => unknown | null;
 	/**
 	 * The channel that carries the partition (the line's series channel:
@@ -33,17 +41,10 @@ export interface FieldGetters {
 	partitionChannel?: () => string | null;
 }
 
-/** The channel that carries what the window orders by: the line's x. */
+/** The channel that carries what the window orders by when no `order` channel is set. */
 const ORDER_CHANNEL = 'x';
-
-/**
- * Where the overlay is between off and on:
- * - `off`: not mounted.
- * - `entering`: mounted at window 0, waiting to have drawn there.
- * - `on`: at the window asked for.
- * - `leaving`: asked off; moving to window 0, waiting to have arrived.
- */
-type Phase = 'off' | 'entering' | 'on' | 'leaving';
+/** Alias used by LineMark when an explicit `order` channel is present. */
+const EXPLICIT_ORDER_CHANNEL = '__order';
 
 export class SmoothRung {
 	destroyed: boolean = false;
@@ -54,39 +55,38 @@ export class SmoothRung {
 	#fields: FieldGetters;
 	#setParam: (key: string, value: number | string) => void;
 	#scrollAccum: number = 0;
-	/** Whether `sync` has run: its first run is the mark's own state, no switch. */
-	#synced = false;
+	#handoff: MarkHandoff<number>;
+	#nodeKey: { inner: unknown; orderBy: unknown; partitionBy: unknown } | null = null;
 
 	// --- Reactive ---
 	node: RollingAvgNode | null = $state(null);
 	/** Smoothing is asked for: a window above 0. */
 	active = $derived.by(() => this.#getWindow() > 0);
-	#phase: Phase = $state('off');
-	/**
-	 * The window the overlay is drawn at: the one asked for while `on`, 0 while
-	 * it enters or leaves. What its node reads.
-	 */
-	shown: number = $state(0);
-	/** Whether the overlay is mounted: on, or on its way in or out. */
-	get mounted(): boolean {
-		return this.#phase !== 'off';
+
+	/** Current handoff phase (`off | entering | on | leaving`). */
+	get phase(): HandoffPhase {
+		return this.#handoff.phase;
 	}
+
 	/**
-	 * Whether the line under the overlay steps back for it: while the overlay
-	 * is away from the line or on its way back to it. Not by the window asked
-	 * for, at either end:
-	 *
-	 * - Switched on, the line keeps its strength until the overlay has drawn
-	 *   on top of it. Dimmed at once, it would go faint while the overlay's
-	 *   first rows are still being read, then jump as the overlay arrives.
-	 * - Switched off, the line stays back until the overlay has come to rest
-	 *   on it and is taken down. Brought back at once, it appears at full
-	 *   strength where the overlay is heading, and reads as the overlay
-	 *   snapping there while it also travels: two lines. Brought back as the
-	 *   overlay goes, the overlay covers the change.
+	 * The window the derived layer is drawn at: the one asked for while `on`, 0
+	 * while entering or leaving. What its RollingAvgNode reads.
+	 */
+	get shown(): number {
+		return this.#handoff.shown;
+	}
+
+	/** Whether the derived smoothing layer is mounted: on, or on its way in or out. */
+	get mounted(): boolean {
+		return this.#handoff.mounted;
+	}
+
+	/**
+	 * Whether the base line steps back behind the smoothing layer: true while
+	 * `on` or `leaving`, false while `off` or `entering`.
 	 */
 	get dimsLine(): boolean {
-		return this.#phase === 'on' || this.#phase === 'leaving';
+		return this.#handoff.dimsBase;
 	}
 
 	/** Current bound in window space (0 = min/off, 100 = max). */
@@ -107,89 +107,89 @@ export class SmoothRung {
 		this.#getMode = getMode;
 		this.#fields = fields;
 		this.#setParam = setParam;
+		this.#handoff = new MarkHandoff<number>({
+			kind: 'enter-at-identity',
+			wanted: () => this.#getWindow() > 0,
+			target: () => this.#getWindow(),
+			identity: 0,
+			autoSync: false,
+			unmount: () => {
+				this.node = null;
+				this.#nodeKey = null;
+			}
+		});
 
-		// The window is a prop of the mark as much as a gesture's: followed.
+		// Track window and base-mark field getters so both window changes and
+		// palette channel reassignments stay in sync.
 		$effect(() => {
 			void this.#getWindow();
+			void this.#fields.y?.();
+			void this.#fields.x?.();
+			void this.#fields.order?.();
+			void this.#fields.partition?.();
+			void this.#fields.partitionChannel?.();
 			untrack(() => this.sync());
 		});
 	}
 
 	/**
-	 * Bring the overlay's phase to the window asked for now. Run whenever that
-	 * window changes; a function of its own so it can be driven without a
-	 * component.
+	 * Bring the handoff phase and RollingAvgNode in sync with the current window
+	 * and base mark fields. Public so tests can drive it directly.
 	 */
 	sync(): void {
-		const asked = this.#getWindow();
-		const first = !this.#synced;
-		this.#synced = true;
-		if (first) {
-			// A mark that is smoothed from the start: its overlay comes up with its
-			// chart, not out of its line.
-			this.#phase = asked > 0 ? 'on' : 'off';
-			this.shown = asked;
-		} else if (asked > 0) {
-			if (this.#phase === 'off') {
-				// On: at window 0 first, on the line. `overlayAtRest` moves it on.
-				this.#phase = 'entering';
-				this.shown = 0;
-			} else if (this.#phase !== 'entering') {
-				// At a window already, or leaving and asked back: to the window.
-				this.#phase = 'on';
-				this.shown = asked;
-			}
-		} else if (this.#phase === 'on' || this.#phase === 'leaving') {
-			// Off: to window 0, where `overlayAtRest` takes it down.
-			this.#phase = 'leaving';
-			this.shown = 0;
-		} else {
-			// Off already, or asked off before it had drawn: nothing to collapse.
-			this.#phase = 'off';
-			this.shown = 0;
-		}
+		if (this.destroyed) return;
+		this.#handoff.sync();
 		this.#keepNode();
 	}
 
 	/**
-	 * The overlay's rows are at rest, and they are the rows of the window it
-	 * shows now (LineMark tells, from its line's store and its query). Ends a
-	 * wait: an entering overlay has drawn on its line and moves to the window
-	 * asked for; a leaving one has arrived there and is taken down.
+	 * Called when the derived smoothing layer's current commit is at rest.
+	 * Ends an `entering` or `leaving` wait.
 	 */
 	overlayAtRest(): void {
-		if (this.#phase === 'entering') {
-			this.#phase = 'on';
-			this.shown = this.#getWindow();
-		} else if (this.#phase === 'leaving') {
-			this.#phase = 'off';
-			this.#keepNode();
-		}
+		if (this.destroyed) return;
+		this.#handoff.onRest();
 	}
 
-	/** One node while the overlay is mounted, made when it mounts: none when it is not. */
+	/**
+	 * Keep one RollingAvgNode instance while mounted and the base fields are
+	 * unchanged (so window/mode scrubs re-query without rebuilding the lifecycle);
+	 * rebuild the node when `y`, `x`, or `partition` changes (e.g. palette edits).
+	 */
 	#keepNode(): void {
-		if (this.#phase === 'off') {
+		if (!this.#handoff.mounted) {
 			this.node = null;
+			this.#nodeKey = null;
 			return;
 		}
-		if (this.node) return;
-		// y, as the line has it: a column by its name, an expression by its
-		// NODE. An expression's text handed on as a string is taken for a column
-		// of that name, and the query fails (a line with gaps, whose y is a
-		// CASE, could not be smoothed). An aggregate (avg('response_time'))
-		// passes as it is: the window then smooths the groups' values.
 		const inner = fieldOf(this.#fields.y()) as RollingAvgInner;
-		// What the window orders and partitions by is read where the window
-		// runs: over the mark's rows grouped by its channels, whose only columns
-		// ARE the channels. A column a channel carries is found there by its
-		// own name; anything else (an expression, a bin) is not a column of
-		// anything, and is named by the channel that carries it.
+		// Order by the explicit `order` channel when provided (unreachable from
+		// LineMark while `lodSmoothEnabled` gates out `order != null`; kept and
+		// unit-tested for future 2D smoothing / non-monotonic path transitions).
+		const explicitOrder = this.#fields.order?.();
+		const orderBy =
+			explicitOrder != null
+				? (windowField(explicitOrder, EXPLICIT_ORDER_CHANNEL) ?? EXPLICIT_ORDER_CHANNEL)
+				: (windowField(this.#fields.x(), ORDER_CHANNEL) ?? ORDER_CHANNEL);
 		const partition = this.#fields.partition();
+		const partitionBy =
+			partition == null ? null : windowField(partition, this.#fields.partitionChannel?.() ?? null);
+
+		if (
+			this.node &&
+			this.#nodeKey &&
+			this.#nodeKey.inner === inner &&
+			this.#nodeKey.orderBy === orderBy &&
+			this.#nodeKey.partitionBy === partitionBy
+		) {
+			return;
+		}
+
+		this.#nodeKey = { inner, orderBy, partitionBy };
 		this.node = new RollingAvgNode(
 			inner,
-			windowField(this.#fields.x(), ORDER_CHANNEL) ?? ORDER_CHANNEL,
-			partition == null ? null : windowField(partition, this.#fields.partitionChannel?.() ?? null),
+			orderBy,
+			partitionBy,
 			// Getters, not values: the mark reads them when it builds its
 			// query, so a scroll re-queries rather than rebuilding anything.
 			// The window SHOWN: 0 on the way in and out.
@@ -232,6 +232,9 @@ export class SmoothRung {
 
 	destroy(): void {
 		this.destroyed = true;
+		this.#handoff.destroy();
+		this.node = null;
+		this.#nodeKey = null;
 	}
 }
 

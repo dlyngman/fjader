@@ -43,9 +43,6 @@
 	import type { QueryEngine } from '$lib/query-engine/QueryEngine';
 	import type { FilterGroupRegistry } from '$lib/query-engine/FilterGroupRegistry.svelte';
 
-	// Self-import for overlay rendering (Svelte 5 replacement for <svelte:self>)
-	import LineMark from './LineMark.svelte';
-
 	interface Props extends BaseMarkProps, ContinuousScaleTypeProps, ConnectedTopologyProps {
 		x: FieldRef;
 		y: ChannelRef;
@@ -56,14 +53,6 @@
 		fitDomain?: FitDomainProp;
 		lod?: boolean | LODConfig;
 		onMarkLOD?: (surface: MarkParamSurface | null) => void;
-		/** @internal Prevents recursive overlay spawning. */
-		_isOverlay?: boolean;
-		/**
-		 * @internal Told when the rows this mark draws are at rest AND are its
-		 * query's as it is now: what a smoothing overlay's line waits for to
-		 * move it on from window 0, or to take it down there (SmoothRung).
-		 */
-		_onRest?: () => void;
 	}
 
 	let {
@@ -95,9 +84,7 @@
 		lod = true,
 		onMarkLOD = undefined,
 		hidden = false,
-		_markId = undefined,
-		_isOverlay = false,
-		_onRest = undefined
+		_markId = undefined
 	}: Props = $props();
 
 	// Map user-facing aliases to axis-specific variants
@@ -112,6 +99,7 @@
 	const scaleRegistry = getContext<ScaleRegistry>('scale-registry');
 	const filterGroups = getContext<FilterGroupRegistry>('filter-groups');
 	const gpuCoordinator = getGPUContext();
+	const isDerived = chartContext.config.isDerivedLayer(markId);
 
 	// --- ChartConfig registration ---
 	const entry = chartContext.config.registerMark(markId, 'line', {
@@ -140,8 +128,7 @@
 		tip: () => tip,
 		fitDomain: () => fitDomain,
 		lod: () => lod,
-		hidden: () => hidden,
-		derived: () => _isOverlay
+		hidden: () => hidden
 	});
 
 	// 0. Scale Type Inference — reads from entry
@@ -154,10 +141,10 @@
 
 	// Series grouping: z overrides stroke for grouping. A selection on either
 	// field dims the line (see activityReads in activity-reads.ts).
-	const seriesChannelKey = entry.z != null ? 'z' : 'stroke';
+	const seriesChannelKey = $derived(entry.z != null ? 'z' : 'stroke');
 	const markSeries = new MarkSeries(
 		() => entry.z ?? entry.stroke,
-		seriesChannelKey,
+		() => seriesChannelKey,
 		() => setup,
 		scaleRegistry,
 		chartContext,
@@ -265,11 +252,11 @@
 			seriesChannel: markSeries.selectField ? seriesChannelKey : null,
 			dimensionChannel: entry.order != null ? '__order' : 'x'
 		},
-		passiveScales: _isOverlay
+		passiveScales: isDerived
 	});
 
 	const reactiveConfig = buildReactiveConfig(entry, {
-		resolveFitDomain: () => (_isOverlay ? null : resolvedFit)
+		resolveFitDomain: () => (isDerived ? null : resolvedFit)
 	});
 
 	// Rebuild only when a scale is replaced, not on its first resolution.
@@ -425,8 +412,11 @@
 		return cfg.dots !== false;
 	});
 	const lodSmoothEnabled = $derived.by(() => {
-		if (entryLod === false) return false;
+		if (isDerived || entryLod === false) return false;
 		if (isRollingAvgExpression(entry.y)) return false;
+		// Connected scatterplots (explicit `order`) can loop back in `x`: 1D y-only
+		// smoothing distorts loops and PathTransitionShader assumes monotonic dim.
+		if (entry.order != null) return false;
 		const cfg = typeof entryLod === 'object' ? entryLod : {};
 		return cfg.smooth !== false;
 	});
@@ -524,6 +514,7 @@
 			{
 				y: () => entry.y,
 				x: () => entry.x,
+				order: () => entry.order,
 				// The line's series, as it groups them (MarkSeries): an object
 				// stroke's field, a constant colour none. Read from the stroke
 				// itself, an object stroke partitioned by "[object Object]".
@@ -543,6 +534,43 @@
 			rung.destroy();
 			smoothRung = null;
 		};
+	});
+
+	// If the base mark is hidden while its smoothing overlay is collapsing back to
+	// window 0, the overlay unmounts immediately so no rest will arrive: settle
+	// `leaving → off` now so showing the layer later does not resurrect a stale leave.
+	$effect(() => {
+		if (entry.hidden && smoothRung?.phase === 'leaving') {
+			untrack(() => smoothRung?.overlayAtRest());
+		}
+	});
+
+	// Report a warning when the author explicitly configured smoothing on a line
+	// with an `order` channel, rather than silently dropping `lod.smooth`.
+	const smoothOrderWarn = $derived(
+		!isDerived &&
+			!entry.hidden &&
+			entryLod !== false &&
+			!isRollingAvgExpression(entry.y) &&
+			entry.order != null &&
+			getSmoothWindow() > 0
+	);
+	$effect(() => {
+		if (smoothOrderWarn) {
+			untrack(() => {
+				chartContext.config.report({
+					markId,
+					kind: 'props:smooth-order',
+					severity: 'warning',
+					message:
+						'draws unsmoothed: lod smoothing is disabled when an explicit order channel is set.'
+				});
+			});
+		} else {
+			untrack(() => {
+				chartContext.config.resolve(markId, 'props:smooth-order');
+			});
+		}
 	});
 
 	// --- M4 SYNC (reads DensityHost.shouldDecimate directly) ---
@@ -569,7 +597,7 @@
 				dotRadius: dotsRung?.targetRadius ?? 0,
 				visibleCount,
 				density,
-				smoothingWindow: getSmoothWindow()
+				smoothingWindow: lodSmoothEnabled ? getSmoothWindow() : 0
 			});
 		}
 	});
@@ -721,7 +749,7 @@
 			return setup?.landsFor ?? 0;
 		},
 		get onRest() {
-			return _onRest ? reportRest : null;
+			return chartContext.config.hasRestListener(markId) ? reportRest : null;
 		}
 	};
 
@@ -740,7 +768,7 @@
 	 */
 	function reportRest(): void {
 		untrack(() => {
-			if (setup?.resultIsCurrent) _onRest?.();
+			if (setup?.resultIsCurrent) chartContext.config.notifyRest(markId);
 		});
 	}
 
@@ -761,6 +789,56 @@
 		};
 	});
 
+	// --- DERIVED SMOOTHING LAYER ---
+	// Mounted on ChartConfig (rendered by ChartContainer alongside static marks)
+	// so smoothing uses the shared derived-layer + MarkHandoff infrastructure
+	// without self-importing LineMark.
+	const showSmoothOverlay = $derived(Boolean(canDraw && smoothRung?.mounted && smoothRung.node));
+	$effect(() => {
+		const rung = smoothRung;
+		if (!showSmoothOverlay || !rung) return;
+		// The line's own width: at window 0 the overlay IS the line, so
+		// mounting it there and taking it down there change nothing drawn.
+		// It stands out by its strength, over a line stepped back to 30 %.
+		const derivedId = untrack(() => {
+			// Retain the last live RollingAvgNode across the single flush between
+			// `leaving → off` (which clears `rung.node`) and this effect's cleanup
+			// unmounting the derived layer, so the overlay never receives `y = null`.
+			let lastNode = rung.node;
+			return chartContext.config.mountDerivedLayer({
+				id: `${markId}:smooth`,
+				mark: 'line',
+				parentId: markId,
+				onRest: () => rung.overlayAtRest(),
+				props: () => {
+					if (rung.node) lastNode = rung.node;
+					return {
+						table: entry.table,
+						selection: entry.selection,
+						selectionResponse: entry.selectionResponse,
+						nulls: entry.nulls,
+						holdsEntrance: false,
+						x: entry.x,
+						y: rung.node ?? lastNode,
+						stroke: entry.stroke,
+						z: entry.z,
+						order: entry.order,
+						scheme: entry.scheme,
+						curve: effectiveCurve,
+						strokeWidth: entry.strokeWidth ?? 2,
+						preferredXScaleType: entry.preferredXScaleType,
+						preferredYScaleType: entry.preferredYScaleType,
+						tooltip: false,
+						lod: false
+					};
+				}
+			});
+		});
+		return () => {
+			chartContext.config.unmountDerivedLayer(derivedId);
+		};
+	});
+
 	onDestroy(() => {
 		dotsRung?.destroy();
 		smoothRung?.destroy();
@@ -771,28 +849,3 @@
 		gpuCoordinator?.releaseRetained(markId);
 	});
 </script>
-
-{#if canDraw}
-	{#if smoothRung?.mounted && smoothRung.node}
-		<!-- The line's own width: at window 0 the overlay IS the line, so
-		     mounting it there and taking it down there change nothing drawn.
-		     It stands out by its strength, over a line stepped back to 30 %. -->
-		<LineMark
-			table={entry.table}
-			selection={entry.selection}
-			x={entry.x}
-			y={smoothRung.node}
-			stroke={entry.stroke}
-			z={entry.z}
-			scheme={entry.scheme}
-			curve={effectiveCurve}
-			strokeWidth={entry.strokeWidth ?? 2}
-			preferredXScaleType={entry.preferredXScaleType as Props['preferredXScaleType']}
-			preferredYScaleType={entry.preferredYScaleType as Props['preferredYScaleType']}
-			tooltip={false}
-			lod={false}
-			_isOverlay={true}
-			_onRest={() => smoothRung?.overlayAtRest()}
-		/>
-	{/if}
-{/if}

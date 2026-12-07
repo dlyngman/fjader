@@ -1918,6 +1918,7 @@ export class MarkLifecycleV2 {
 			has: (kind) =>
 				this.#said.has(kind) ||
 				kind === 'props' ||
+				kind.startsWith('props:') ||
 				kind.startsWith('renderer:') ||
 				(setUp && (kind === 'query' || kind === 'layout'))
 		});

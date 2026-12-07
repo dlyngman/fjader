@@ -199,4 +199,75 @@ describe('the overlay between off and on', () => {
 		expect([r.mounted, r.shown, r.dimsLine]).toEqual([true, 7, true]);
 		expect(r.node?.windowSize).toBe(7);
 	});
+
+	it('rebuilds RollingAvgNode when base mark fields change while mounted', () => {
+		let yCol = 'Close';
+		let xCol = 'Date';
+		let partition: string | null = 'Symbol';
+		const r = new SmoothRung(
+			() => 5,
+			() => 'centered',
+			{
+				y: () => yCol,
+				x: () => xCol,
+				partition: () => partition,
+				partitionChannel: () => 'stroke'
+			},
+			() => {}
+		);
+		r.sync();
+		const initialNode = r.node!;
+		expect(String(initialNode.resolve())).toContain('avg("Close")');
+		expect(String(initialNode.resolve())).toContain('PARTITION BY "Symbol"');
+
+		// Re-syncing with unchanged fields keeps the exact same node.
+		r.sync();
+		expect(r.node).toBe(initialNode);
+
+		// Switching y in the palette replaces the node to smooth the new column.
+		yCol = 'Open';
+		r.sync();
+		expect(r.node).not.toBe(initialNode);
+		expect(String(r.node!.resolve())).toContain('avg("Open")');
+
+		// Clearing partition updates the window partition clause too.
+		const afterY = r.node!;
+		partition = null;
+		r.sync();
+		expect(r.node).not.toBe(afterY);
+		expect(String(r.node!.resolve())).not.toContain('PARTITION BY');
+
+		// Changing x updates ORDER BY.
+		xCol = 'Timestamp';
+		r.sync();
+		expect(String(r.node!.resolve())).toContain('ORDER BY "Timestamp"');
+	});
+
+	it('orders the rolling window by the explicit order channel when set', () => {
+		let orderCol: unknown = 'year';
+		const r = new SmoothRung(
+			() => 3,
+			() => 'centered',
+			{
+				y: () => 'gas',
+				x: () => 'miles',
+				order: () => orderCol,
+				partition: () => null
+			},
+			() => {}
+		);
+		r.sync();
+		// Connected scatterplot: averages neighbours along `year`, not `miles`.
+		expect(String(r.node!.resolve())).toContain('ORDER BY "year"');
+
+		// Expression order uses the `__order` alias that LineMark selects.
+		orderCol = sql`extract(year from ${column('date')})`;
+		r.sync();
+		expect(String(r.node!.resolve())).toContain('ORDER BY "__order"');
+
+		// Clearing `order` falls back to ordering by `x`.
+		orderCol = undefined;
+		r.sync();
+		expect(String(r.node!.resolve())).toContain('ORDER BY "miles"');
+	});
 });

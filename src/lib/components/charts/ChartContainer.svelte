@@ -31,7 +31,7 @@
 	import { CHART_TEXT_ATLAS, TextAtlas } from '$lib/gpu/text/TextAtlas.svelte';
 	import { categoryLabel } from '$lib/query-engine/categorical-identity';
 	import { clampBinMultiplier } from '$lib/lod/bin-multiplier';
-	import { createDynamicLayerResolver } from '$lib/spec/MarkRegistry';
+	import { createDynamicLayerResolver, MARK_REGISTRY } from '$lib/spec/MarkRegistry';
 
 	interface Props {
 		xLabel?: string | null;
@@ -871,6 +871,12 @@
 	{#each resolvedDynamicLayers as layer (layer.id)}
 		{@const MarkComponent = layer.component}
 		<MarkComponent _markId={layer.id} {...layer.props} />
+	{/each}
+	{#each chartConfig.derivedLayers as layer (layer.id)}
+		{@const MarkComponent = MARK_REGISTRY[layer.mark]}
+		{#if MarkComponent}
+			<MarkComponent _markId={layer.id} {...layer.props()} />
+		{/if}
 	{/each}
 {/snippet}
 

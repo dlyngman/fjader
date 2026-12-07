@@ -35,9 +35,22 @@ import type { MarkSpec } from '$lib/spec/types';
 export interface DynamicLayer {
 	readonly id: string;
 	readonly spec: MarkSpec;
-	/** Optional base mark id for derived layers (e.g. smoothing). */
-	readonly parentId?: string;
-	readonly derived?: boolean;
+}
+
+/**
+ * A handoff-owned derived layer (e.g. a smoothing overlay) whose props follow
+ * its base mark reactively. Kept separate from `dynamicLayers` so user undo
+ * snapshots never yank it mid-handoff — its owner's reactive state (which IS in
+ * undo snapshots) drives mounting and unmounting through `MarkHandoff`.
+ */
+export interface DerivedLayer {
+	readonly id: string;
+	/** Spec mark type key in MARK_REGISTRY (e.g. 'line'). */
+	readonly mark: string;
+	/** Base mark id that owns this derived layer. */
+	readonly parentId: string;
+	/** Reactive getter returning live component props following the base entry. */
+	readonly props: () => Record<string, unknown>;
 }
 
 /** One overridden param value, tagged with the authored base it overrode. */
@@ -331,11 +344,15 @@ export class ChartConfig {
 	#orders = new Map<string, number>();
 	#nextOrder = 0;
 
-	/** Mark param surfaces — per-mark registration for palette + Shift+scroll routing. */
-	#markParams = new Map<string, MarkParamSurface>();
+	/** Mark param surfaces — SvelteMap so palette reacts to mark hide/show & lifecycle rebuilds. */
+	#markParams = new SvelteMap<string, MarkParamSurface>();
 
 	/** Dynamically added layers rendered by ChartContainer alongside static children. */
 	#dynamicLayers = $state.raw<readonly DynamicLayer[]>([]);
+	/** Handoff-owned derived layers rendered alongside static & dynamic marks (outside undo). */
+	#derivedLayers = $state.raw<readonly DerivedLayer[]>([]);
+	/** Per-layer rest callbacks notified when a mark's current commit settles. */
+	#restListeners = new Map<string, () => void>();
 	#nextDynamicId = 0;
 	/** Restored channel overrides awaiting a dynamic layer's remount after undo/redo. */
 	#pendingRestores = new Map<string, Map<string, unknown>>();
@@ -375,14 +392,18 @@ export class ChartConfig {
 			? pending.get('hidden') === true
 			: untrack(() => propGetters.hidden?.()) === true;
 
+		const isDerived = this.isDerivedLayer(id) || untrack(() => propGetters.derived?.()) === true;
+
 		// A data mark holds the chart's entrance from the moment it mounts, which
 		// is now: its lifecycle is built later, in an effect that waits for the
 		// chart's scales, and until something holds the gate the chart looks
 		// like one with no data marks and enters on its first drawable layer.
+		// Derived layers (e.g. smoothing overlays) never block chart entrance.
 		if (
 			untrack(() => propGetters.table?.()) &&
 			untrack(() => propGetters.holdsEntrance?.()) !== false &&
-			!initiallyHidden
+			!initiallyHidden &&
+			!isDerived
 		) {
 			this.entrance.hold(id);
 		}
@@ -390,11 +411,10 @@ export class ChartConfig {
 		const channels = new Map<string, Overridable<unknown>>();
 		const entry = { id, markType } as MarkEntry;
 
-		const dynamicLayer = this.#dynamicLayers.find((l) => l.id === id);
 		const allGetters: PropGetters = {
 			...('params' in propGetters ? {} : { params: () => EMPTY_PARAMS }),
 			...('hidden' in propGetters ? {} : { hidden: () => false }),
-			...(dynamicLayer?.derived && !('derived' in propGetters) ? { derived: () => true } : {}),
+			...(isDerived && !('derived' in propGetters) ? { derived: () => true } : {}),
 			...propGetters
 		};
 		for (const [key, getter] of Object.entries(allGetters)) {
@@ -603,14 +623,9 @@ export class ChartConfig {
 	 * Add a dynamic mark layer with a ChartConfig-assigned stable ID.
 	 * ChartContainer renders each dynamic layer inside its chartCanvas snippet.
 	 */
-	addMark(spec: MarkSpec, options?: { id?: string; parentId?: string; derived?: boolean }): string {
+	addMark(spec: MarkSpec, options?: { id?: string }): string {
 		const id = options?.id ?? `dyn-${spec.mark}-${++this.#nextDynamicId}`;
-		const layer: DynamicLayer = {
-			id,
-			spec,
-			...(options?.parentId !== undefined ? { parentId: options.parentId } : {}),
-			...(options?.derived !== undefined ? { derived: options.derived } : {})
-		};
+		const layer: DynamicLayer = { id, spec };
 		this.#dynamicLayers = [...this.#dynamicLayers, layer];
 		return id;
 	}
@@ -623,6 +638,71 @@ export class ChartConfig {
 		return true;
 	}
 
+	// ---- Derived layers (handoff-owned, outside user undo) ----
+
+	/** Derived layers currently mounted on this chart. */
+	get derivedLayers(): readonly DerivedLayer[] {
+		return this.#derivedLayers;
+	}
+
+	/** Whether `id` is registered as a derived layer (passive on scales, omitted from export/palette). */
+	isDerivedLayer(id: string): boolean {
+		return this.#derivedLayers.some((l) => l.id === id);
+	}
+
+	/**
+	 * Mount a handoff-owned derived layer whose reactive `props` follow its base
+	 * mark. Optionally registers `onRest`, invoked when the layer reports its
+	 * current commit is at rest.
+	 */
+	mountDerivedLayer(opts: {
+		id?: string;
+		mark: string;
+		parentId: string;
+		props: () => Record<string, unknown>;
+		onRest?: () => void;
+	}): string {
+		const id = opts.id ?? `derived-${opts.mark}-${++this.#nextDynamicId}`;
+		const layer: DerivedLayer = {
+			id,
+			mark: opts.mark,
+			parentId: opts.parentId,
+			props: opts.props
+		};
+		if (opts.onRest) {
+			this.#restListeners.set(id, opts.onRest);
+		} else {
+			this.#restListeners.delete(id);
+		}
+		const idx = this.#derivedLayers.findIndex((l) => l.id === id);
+		if (idx >= 0) {
+			const next = this.#derivedLayers.slice();
+			next[idx] = layer;
+			this.#derivedLayers = next;
+		} else {
+			this.#derivedLayers = [...this.#derivedLayers, layer];
+		}
+		return id;
+	}
+
+	/** Unmount a derived layer and clear its rest listener. */
+	unmountDerivedLayer(id: string): boolean {
+		this.#restListeners.delete(id);
+		if (!this.#derivedLayers.some((l) => l.id === id)) return false;
+		this.#derivedLayers = this.#derivedLayers.filter((l) => l.id !== id);
+		return true;
+	}
+
+	/** Whether a rest callback is currently registered for `markId`. */
+	hasRestListener(markId: string): boolean {
+		return this.#restListeners.has(markId);
+	}
+
+	/** Notify any handoff waiting for `markId`'s current commit to rest. */
+	notifyRest(markId: string): void {
+		this.#restListeners.get(markId)?.();
+	}
+
 	/** Non-destructively hide or show any mark (static child or dynamic layer). */
 	setMarkHidden(id: string, hidden: boolean): void {
 		this.setMarkProp(id, 'hidden', hidden);
@@ -633,11 +713,7 @@ export class ChartConfig {
 	 * dynamic layer, or hides it non-destructively if it is a static mark, then
 	 * mounts `newSpec` as a dynamic layer and returns its assigned ID.
 	 */
-	replaceMark(
-		targetId: string,
-		newSpec: MarkSpec,
-		options?: { id?: string; parentId?: string; derived?: boolean }
-	): string {
+	replaceMark(targetId: string, newSpec: MarkSpec, options?: { id?: string }): string {
 		if (!this.removeMark(targetId)) {
 			this.setMarkHidden(targetId, true);
 		}

@@ -1,6 +1,8 @@
 export { DensityHost } from './DensityHost.svelte';
 export type { DensityContext, DensityHostConfig } from './DensityHost.svelte';
 export { DotsRung } from './DotsRung.svelte';
+export { MarkHandoff } from './MarkHandoff.svelte';
+export type { HandoffPhase, EnterAtIdentityOptions } from './MarkHandoff.svelte';
 export { SmoothRung } from './SmoothRung.svelte';
 export { AdaptiveBinRung } from './AdaptiveBinRung.svelte';
 export { createTopNParam, createRollingAvgParams } from './recipe-params';
