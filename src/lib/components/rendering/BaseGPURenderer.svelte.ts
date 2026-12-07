@@ -333,7 +333,6 @@ export class BaseGPURenderer {
 	#layerAlphaFrom = 1;
 	#layerAlphaTarget = 1;
 	#layerAlphaClock: TransitionClock | null = null;
-	#layerAlphaGen = 0;
 	#layerAlphaOnRest: (() => void) | null = null;
 	#layerAlphaScratch = new Float32Array(1);
 	/** The data version the rebin decision was taken for: one per version. */
@@ -2152,7 +2151,6 @@ export class BaseGPURenderer {
 	 * layer fade.
 	 */
 	setLayerAlpha(value: number): void {
-		this.#layerAlphaGen++;
 		this.#layerAlphaOnRest = null;
 		if (this.#layerAlphaClock?.running) this.#layerAlphaClock.finish();
 		this.#layerAlphaFrom = value;
@@ -2179,14 +2177,13 @@ export class BaseGPURenderer {
 		this.#layerAlphaFrom = this.#layerAlphaNow;
 		this.#layerAlphaTarget = target;
 		this.#layerAlphaOnRest = onRest ?? null;
-		this.#layerAlphaGen++;
 		this.#layerAlphaClock ??= new TransitionClock({
 			loop: this.#gpuCoordinator,
 			stiffness: layerFadeTuning.stiffness,
 			precision: layerFadeTuning.precision,
 			charts: () => this.#chartsToRedraw(),
 			onFrame: this.#onLayerAlphaFrame,
-			onRest: () => this.#onLayerAlphaRest(this.#layerAlphaGen)
+			onRest: this.#onLayerAlphaRest
 		});
 		this.#layerAlphaClock.restart();
 	}
@@ -2199,13 +2196,13 @@ export class BaseGPURenderer {
 		this.#writeLayerAlpha(v, false);
 	};
 
-	#onLayerAlphaRest(gen: number): void {
-		if (this.#isDestroyed || gen !== this.#layerAlphaGen) return;
+	#onLayerAlphaRest = (): void => {
+		if (this.#isDestroyed) return;
 		this.#writeLayerAlpha(this.#layerAlphaTarget, true);
 		const cb = this.#layerAlphaOnRest;
 		this.#layerAlphaOnRest = null;
 		cb?.();
-	}
+	};
 
 	/**
 	 * Write `layerAlpha` at its declared uniform offset (4 bytes, zero alloc).
@@ -2364,7 +2361,6 @@ export class BaseGPURenderer {
 		this.#hold = null;
 		this.#fadeClock?.stop();
 		this.#fadeClock = null;
-		this.#layerAlphaGen++;
 		this.#layerAlphaOnRest = null;
 		this.#layerAlphaClock?.stop();
 		this.#layerAlphaClock = null;

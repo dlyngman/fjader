@@ -110,6 +110,22 @@ describe('MarkPresence', () => {
 		expect(r2.fades).toEqual([]);
 	});
 
+	it('keeps shouldStartAtZero true until all fading-in renderers have rested', () => {
+		const { p } = makePresence({ initialVisible: true, startAtZero: true });
+		const fill = makeRenderer();
+		const outline = makeRenderer();
+		p.attachRenderer(fill);
+		p.attachRenderer(outline);
+
+		// First renderer settles — second is still fading in, so startAtZero stays true.
+		fill.finishFade();
+		expect(p.shouldStartAtZero).toBe(true);
+
+		// Second renderer settles — now all attached renderers have settled.
+		outline.finishFade();
+		expect(p.shouldStartAtZero).toBe(false);
+	});
+
 	it('starts unmounted when initially hidden, then fades in from 0 when shown', () => {
 		const { p, setVisible } = makePresence({ initialVisible: false, startAtZero: false });
 		expect([p.mounted, p.targetAlpha, p.interactive]).toEqual([false, 0, false]);

@@ -83,6 +83,7 @@ export class MarkPresence {
 	#fadeGen = 0;
 	#renderers = new Set<FadeableRenderer>();
 	#fadingOut = new Set<FadeableRenderer>();
+	#fadingIn = new Set<FadeableRenderer>();
 
 	/**
 	 * Whether a newly attaching renderer should be seeded to `layerAlpha = 0`
@@ -137,14 +138,16 @@ export class MarkPresence {
 			if (this.targetAlpha === 1 && this.mounted) return;
 			const gen = ++this.#fadeGen;
 			this.#fadingOut.clear();
+			this.#fadingIn.clear();
 			if (this.mounted) {
 				// Reversed mid-fade-out: keep lifecycle & renderers alive and fade back to 1
 				// from each renderer's current alpha.
 				this.targetAlpha = 1;
+				for (const renderer of this.#renderers) {
+					this.#fadingIn.add(renderer);
+				}
 				for (const renderer of [...this.#renderers]) {
-					renderer.fadeLayerTo(1, () => {
-						if (gen === this.#fadeGen) this.#startAtZero = false;
-					});
+					renderer.fadeLayerTo(1, () => this.#onRendererFadedIn(renderer, gen));
 				}
 			} else {
 				// Showing after full hide: remount and fade in from 0 once renderers attach.
@@ -166,6 +169,7 @@ export class MarkPresence {
 		this.#startAtZero = true;
 		const gen = ++this.#fadeGen;
 		this.#fadingOut.clear();
+		this.#fadingIn.clear();
 
 		// No live renderer to fade (still loading, empty, or error): settle at once.
 		if (this.#renderers.size === 0) {
@@ -196,10 +200,9 @@ export class MarkPresence {
 			this.#fadingOut.add(renderer);
 			renderer.fadeLayerTo(0, () => this.#onRendererFadedOut(renderer, gen));
 		} else if (this.#startAtZero) {
+			this.#fadingIn.add(renderer);
 			renderer.setLayerAlpha(0);
-			renderer.fadeLayerTo(1, () => {
-				if (gen === this.#fadeGen) this.#startAtZero = false;
-			});
+			renderer.fadeLayerTo(1, () => this.#onRendererFadedIn(renderer, gen));
 		} else {
 			renderer.setLayerAlpha(1);
 		}
@@ -209,12 +212,25 @@ export class MarkPresence {
 			if (detached) return;
 			detached = true;
 			this.#renderers.delete(renderer);
+			if (this.#fadingIn.delete(renderer) && this.targetAlpha === 1 && this.mounted) {
+				if (this.#fadingIn.size === 0 && this.#renderers.size > 0) {
+					this.#startAtZero = false;
+				}
+			}
 			if (this.#fadingOut.delete(renderer) && this.targetAlpha === 0 && this.mounted) {
 				if (this.#fadingOut.size === 0) {
 					this.#finishHide();
 				}
 			}
 		};
+	}
+
+	#onRendererFadedIn(renderer: FadeableRenderer, gen: number): void {
+		if (this.destroyed || gen !== this.#fadeGen) return;
+		this.#fadingIn.delete(renderer);
+		if (this.#fadingIn.size === 0 && this.targetAlpha === 1 && this.mounted) {
+			this.#startAtZero = false;
+		}
 	}
 
 	#onRendererFadedOut(renderer: FadeableRenderer, gen: number): void {
@@ -236,6 +252,7 @@ export class MarkPresence {
 		this.#fadeGen++;
 		this.#renderers.clear();
 		this.#fadingOut.clear();
+		this.#fadingIn.clear();
 		this.mounted = false;
 		this.targetAlpha = 0;
 	}

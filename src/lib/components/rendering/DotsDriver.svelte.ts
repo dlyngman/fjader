@@ -300,7 +300,9 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
       output.uv = quadPosition * radiusWithPadding;
       output.radius = displayRadius;
       output.stack = f32(stack);
-      output.alpha = alpha * markConstants.layerAlpha * entranceAlpha(0u) * selectionDim(
+      // Per-dot alpha (excluding layerAlpha, which is multiplied AFTER stacking in
+      // fragmentMain so a culled cell standing for n rows fades linearly with the layer).
+      output.alpha = alpha * entranceAlpha(0u) * selectionDim(
         ${markActivityWGSL(ACTIVITY_READS, {
 					color: 'markConstants.colorMode, markConstants.colorScaleIndex, colorValue',
 					x: 'x',
@@ -338,11 +340,14 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
       let one = baseColor.a * alpha * input.alpha;
       // A dot standing for n rows at one place covers as n of them would,
       // 1 - (1 - a)^n, per fragment, so its antialiased rim stacks too.
-      let finalAlpha = select(
+      // Multiply layerAlpha AFTER stacking so dense culled cells fade with the
+      // sparse fringe instead of staying opaque until layerAlpha nears 0.
+      let stacked = select(
         one,
         1.0 - pow(max(1.0 - one, 0.0), input.stack),
         input.stack > 1.0
       );
+      let finalAlpha = stacked * markConstants.layerAlpha;
 
       return vec4<f32>(baseColor.rgb * finalAlpha, finalAlpha);
     }
