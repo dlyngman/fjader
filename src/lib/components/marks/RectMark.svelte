@@ -4,7 +4,7 @@
 	import type { FitDomainProp } from './utils/fit-domain';
 	import { getContext, onDestroy, untrack } from 'svelte';
 	import { MarkLifecycleV2 } from './lifecycle/MarkLifecycleV2.svelte';
-	import { LifecycleMount } from './lifecycle/mount-lifecycle.svelte';
+	import { createMarkPresence, LifecycleMount } from './lifecycle/mount-lifecycle.svelte';
 	import type { MarkParamSurface } from '$lib/lod/param-types';
 	import { rectsDriver, type RectsDriver, type RectsInputs } from '../rendering/RectsDriver.svelte';
 	import { getGPUContext } from '$lib/gpu';
@@ -143,6 +143,12 @@
 		inferMarkScaleType(ey1, entry.table, entry.preferredYScaleType)
 	);
 
+	const presence = createMarkPresence({
+		markId,
+		chartContext,
+		intent: () => !entry.hidden
+	});
+
 	// 1. Color Logic — reads from entry
 	const markColor = new MarkColor(
 		() => entry.fill,
@@ -152,7 +158,8 @@
 		() => setup,
 		scaleRegistry,
 		chartContext,
-		() => Boolean(entry.hidden)
+		() => !presence.mounted,
+		() => presence.interactive
 	);
 
 	// --- SETUP LIFECYCLE ---
@@ -165,7 +172,7 @@
 			void scaleGeneration;
 			void extentError;
 		},
-		hidden: () => Boolean(entry.hidden),
+		hidden: () => !presence.mounted,
 		create: () => {
 			// A plain channel on an extent axis: said once per config, nothing drawn.
 			reportPropProblem(chartContext, markId, extentError);
@@ -335,7 +342,7 @@
 	// that cause spurious unregister/re-register cycles.
 	$effect(() => {
 		const tm = chartContext.tooltipManager;
-		if (!tm || !entry.tooltip || !setup?.tooltipEnabled) return;
+		if (!tm || !entry.tooltip || !setup?.tooltipEnabled || !presence.interactive) return;
 		untrack(() => {
 			tm.registerMark(
 				markId,
@@ -424,7 +431,7 @@
 	 */
 	const canDraw = $derived(
 		!!(
-			!entry.hidden &&
+			presence.mounted &&
 			(setup?.gpuReady || !table) &&
 			markColor.ready &&
 			x0Data &&

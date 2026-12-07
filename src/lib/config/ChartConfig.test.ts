@@ -1,5 +1,6 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { ChartConfig } from './ChartConfig.svelte';
+import { MarkPresence } from '$lib/lod/MarkPresence.svelte';
 import { ChartScales } from '$lib/scales/ChartScales.svelte';
 import { ScaleRegistry } from '$lib/scales/ScaleRegistry.svelte';
 import { clampBinMultiplier } from '$lib/lod/bin-multiplier';
@@ -342,6 +343,74 @@ describe('binnedMarkParams and singleScrubParams', () => {
 
 		config.registerMarkParams('line', surface(['smooth.window'], true));
 		expect(config.singleScrubParams()).toBeNull();
+	});
+
+	it('gates getMarkParams, binnedMarkParams, and singleScrubParams on presence.interactive', () => {
+		const config = new ChartConfig();
+		const bars = surface(['bin.multiplier'], true);
+		config.registerMarkParams('bars', bars);
+
+		let visible = true;
+		const presence = new MarkPresence({
+			intent: () => visible,
+			autoSync: false
+		});
+		presence.sync();
+		const fadeRenderer = {
+			setLayerAlpha: vi.fn(),
+			fadeLayerTo: vi.fn()
+		};
+		presence.attachRenderer(fadeRenderer);
+		config.registerPresence('bars', presence);
+
+		// Visible: params and scrub routing work normally.
+		expect(config.isMarkInteractive('bars')).toBe(true);
+		expect(config.getMarkParams('bars')).toBe(bars);
+		expect(config.binnedMarkParams()).toBe(bars);
+		expect(config.singleScrubParams()).toBe(bars);
+
+		// Fading out: mounted stays true, but interactive drops immediately so
+		// Shift+scroll and palette param inspection stop targeting the outgoing mark.
+		visible = false;
+		presence.sync();
+		expect(presence.mounted).toBe(true);
+		expect(config.isMarkInteractive('bars')).toBe(false);
+		expect(config.getMarkParams('bars')).toBeUndefined();
+		expect(config.binnedMarkParams()).toBeNull();
+		expect(config.singleScrubParams()).toBeNull();
+
+		// Mid-fade reversal (e.g. Cmd+Z): interactive returns immediately.
+		visible = true;
+		presence.sync();
+		expect(config.isMarkInteractive('bars')).toBe(true);
+		expect(config.getMarkParams('bars')).toBe(bars);
+		expect(config.binnedMarkParams()).toBe(bars);
+		expect(config.singleScrubParams()).toBe(bars);
+
+		config.unregisterPresence('bars', presence);
+		presence.destroy();
+	});
+
+	it('presenceForRenderer routes derived layers to their parent mark presence', () => {
+		const config = new ChartConfig();
+		const presence = new MarkPresence({ intent: () => true, autoSync: false });
+		presence.sync();
+		config.registerPresence('line-1', presence);
+
+		const derivedId = config.mountDerivedLayer({
+			id: 'line-1:smooth',
+			mark: 'line',
+			parentId: 'line-1',
+			props: () => ({})
+		});
+
+		expect(config.presenceFor('line-1')).toBe(presence);
+		expect(config.presenceFor(derivedId)).toBeNull();
+		expect(config.presenceForRenderer(derivedId)).toBe(presence);
+
+		config.unmountDerivedLayer(derivedId);
+		config.unregisterPresence('line-1', presence);
+		presence.destroy();
 	});
 });
 

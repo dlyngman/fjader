@@ -5,7 +5,7 @@
 	import { outlineColor } from './utils/area-outline';
 	import { getContext, onDestroy, untrack } from 'svelte';
 	import { MarkLifecycleV2 } from './lifecycle/MarkLifecycleV2.svelte';
-	import { LifecycleMount } from './lifecycle/mount-lifecycle.svelte';
+	import { createMarkPresence, LifecycleMount } from './lifecycle/mount-lifecycle.svelte';
 	import {
 		areasDriver,
 		AREA_BINDINGS,
@@ -155,6 +155,12 @@
 		inferMarkScaleType(y2 ?? entry.y, entry.table, entry.preferredYScaleType)
 	);
 
+	const presence = createMarkPresence({
+		markId,
+		chartContext,
+		intent: () => !entry.hidden
+	});
+
 	// Series grouping: z overrides fill for grouping (Observable Plot convention)
 	const seriesChannelKey = entry.z != null ? 'z' : 'fill';
 	const markSeries = new MarkSeries(
@@ -164,7 +170,7 @@
 		scaleRegistry,
 		chartContext,
 		() => markColor.scaleState,
-		() => Boolean(entry.hidden)
+		() => !presence.mounted
 	);
 
 	// Color: fill determines area color — reads from entry
@@ -176,7 +182,8 @@
 		() => setup,
 		scaleRegistry,
 		chartContext,
-		() => Boolean(entry.hidden)
+		() => !presence.mounted,
+		() => presence.interactive
 	);
 
 	// --- SETUP LIFECYCLE ---
@@ -188,7 +195,7 @@
 			void config;
 			void scaleGeneration;
 		},
-		hidden: () => Boolean(entry.hidden),
+		hidden: () => !presence.mounted,
 		create: () =>
 			// Don't create MarkLifecycle until scale type inference has resolved
 			entry.table && effectiveXScaleType && effectiveYScaleType && queryEngine
@@ -351,7 +358,7 @@
 	// that cause spurious unregister/re-register cycles.
 	$effect(() => {
 		const tm = chartContext.tooltipManager;
-		if (!tm || !entry.tooltip || !setup?.tooltipEnabled) return;
+		if (!tm || !entry.tooltip || !setup?.tooltipEnabled || !presence.interactive) return;
 		untrack(() => {
 			tm.registerMark(
 				markId,
@@ -392,7 +399,7 @@
 	 */
 	const canDraw = $derived(
 		Boolean(
-			!entry.hidden &&
+			presence.mounted &&
 				(setup?.gpuReady || !table) &&
 				markColor.ready &&
 				markSeries.ready &&

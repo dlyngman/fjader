@@ -49,7 +49,8 @@ const UNIFORM_OFFSETS = {
 	RADIUS_STRIDE: 36,
 	ALPHA_STRIDE: 40,
 	COLOR_STRIDE: 44,
-	ROW_MODE: 48
+	ROW_MODE: 48,
+	LAYER_ALPHA: 52
 };
 
 /** What a dots driver draws from: the mark's state, each read through its getter. */
@@ -183,6 +184,7 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 		markId,
 		zIndex,
 		label: 'Dots',
+		layerAlpha: { binding: BINDINGS.CONSTANTS, offset: UNIFORM_OFFSETS.LAYER_ALPHA },
 		// Destroyed by this driver's destroy, not with a component.
 		detached: true
 	});
@@ -298,6 +300,8 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
       output.uv = quadPosition * radiusWithPadding;
       output.radius = displayRadius;
       output.stack = f32(stack);
+      // Per-dot alpha (excluding layerAlpha, which is multiplied AFTER stacking in
+      // fragmentMain so a culled cell standing for n rows fades linearly with the layer).
       output.alpha = alpha * entranceAlpha(0u) * selectionDim(
         ${markActivityWGSL(ACTIVITY_READS, {
 					color: 'markConstants.colorMode, markConstants.colorScaleIndex, colorValue',
@@ -336,11 +340,14 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
       let one = baseColor.a * alpha * input.alpha;
       // A dot standing for n rows at one place covers as n of them would,
       // 1 - (1 - a)^n, per fragment, so its antialiased rim stacks too.
-      let finalAlpha = select(
+      // Multiply layerAlpha AFTER stacking so dense culled cells fade with the
+      // sparse fringe instead of staying opaque until layerAlpha nears 0.
+      let stacked = select(
         one,
         1.0 - pow(max(1.0 - one, 0.0), input.stack),
         input.stack > 1.0
       );
+      let finalAlpha = stacked * markConstants.layerAlpha;
 
       return vec4<f32>(baseColor.rgb * finalAlpha, finalAlpha);
     }
@@ -545,6 +552,7 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 			}
 		}
 		view.setUint32(UNIFORM_OFFSETS.ROW_MODE, rowMode, LE);
+		view.setFloat32(UNIFORM_OFFSETS.LAYER_ALPHA, 1, LE);
 		drawsList = culled;
 		cullInputs.renderer = culled ? renderer : null;
 		cullInputs.rows = culled ? xData.length : 0;

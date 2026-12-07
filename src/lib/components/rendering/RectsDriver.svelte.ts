@@ -164,7 +164,8 @@ export function rectsDriver(context: RectsContext, inputs: RectsInputs): RectsDr
 		OTHER_COLOR_ON_BAND: 40,
 		SPLIT_ALONG_X: 44,
 		ENTRANCE_AXIS: 48,
-		SEAM_FADE: 52
+		SEAM_FADE: 52,
+		LAYER_ALPHA: 56
 	};
 
 	const { chartContext, webGPUContext, gpuCoordinator } = context;
@@ -226,6 +227,7 @@ export function rectsDriver(context: RectsContext, inputs: RectsInputs): RectsDr
 		markId,
 		zIndex,
 		label: 'Rects',
+		layerAlpha: { binding: BINDINGS.CONSTANTS, offset: UNIFORM_OFFSETS.LAYER_ALPHA },
 		// Destroyed by this driver's destroy, not with a component.
 		detached: true
 	});
@@ -255,7 +257,7 @@ export function rectsDriver(context: RectsContext, inputs: RectsInputs): RectsDr
       splitAlongX: u32,         // 1: an Other bar splits along x (horizontal bars)
       entranceAxis: u32,        // 0: fades in, 1: grows along x, 2: along y
       seamFade: f32,            // Share of the inset on sibling seams (rebins)
-      _pad1: u32,
+      layerAlpha: f32,          // Animated presence/handoff alpha (BaseGPURenderer.fadeLayerTo)
       _pad2: u32,
     };
     @group(1) @binding(6) var<uniform> markConstants: MarkConstants;
@@ -290,8 +292,10 @@ export function rectsDriver(context: RectsContext, inputs: RectsInputs): RectsDr
       var output: VertexOutput;
       output.position = pixelsToClip(worldPos);
       output.colorValue = r.colorValue;
-      output.alpha = r.alpha;
-      output.alphaRest = r.alphaRest;
+      // Multiply animated layerAlpha in vertexMain (runs every frame without
+      // re-dispatching the placement compute kernel).
+      output.alpha = r.alpha * markConstants.layerAlpha;
+      output.alphaRest = r.alphaRest * markConstants.layerAlpha;
       // An Other row (share > 0) is drawn in two parts, mixed in the fragment
       // at its share; every other row is -1, one part.
       output.share = select(-1.0, r.share - 1.0, r.share > 0.5);
@@ -674,6 +678,7 @@ export function rectsDriver(context: RectsContext, inputs: RectsInputs): RectsDr
 		view.setUint32(UNIFORM_OFFSETS.ENTRANCE_AXIS, grow === 'x' ? 1 : grow === 'y' ? 2 : 0, LE);
 		// Full gaps on sibling seams; a running fade writes its own value on top.
 		view.setFloat32(UNIFORM_OFFSETS.SEAM_FADE, 1, LE);
+		view.setFloat32(UNIFORM_OFFSETS.LAYER_ALPHA, 1, LE);
 
 		// The bin edges are the band axis's static pair: a cut writes the pieces'
 		// own. Seams only where the pipeline reads them, on the axis it was built for.

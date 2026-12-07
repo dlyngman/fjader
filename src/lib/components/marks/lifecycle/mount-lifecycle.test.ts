@@ -209,16 +209,18 @@ describe('all mark components wire LifecycleMount, _markId, hidden, and hide-gat
 	});
 
 	it.each(marks)(
-		'%s uses LifecycleMount, accepts _markId & hidden, and gates scale helpers',
+		'%s uses LifecycleMount, createMarkPresence, accepts _markId & hidden, and gates scale helpers',
 		(file) => {
 			const source = readFileSync(marksDir + file, 'utf8');
 			expect(source).toContain('new LifecycleMount(');
+			expect(source).toContain('createMarkPresence(');
 			expect(source).toContain('_markId ?? generateMarkId(');
 			expect(source).toContain('hidden = false');
 
-			// Every MarkColor / MarkSeries / MarkSize instantiation must pass the isHidden getter.
+			// Every MarkColor / MarkSeries / MarkSize instantiation must pass presence gates
+			// (MarkColor receives both isHidden and isInteractive).
 			for (const [cls, expectedArgs] of [
-				['MarkColor', 8],
+				['MarkColor', 9],
 				['MarkSeries', 7],
 				['MarkSize', 6]
 			] as const) {
@@ -228,7 +230,7 @@ describe('all mark components wire LifecycleMount, _markId, hidden, and hide-gat
 					.trim()
 					.split(/,\n\t\t/)
 					.filter(Boolean);
-				expect(args.length, `${file} ${cls} should pass isHidden`).toBe(expectedArgs);
+				expect(args.length, `${file} ${cls} should pass presence gates`).toBe(expectedArgs);
 			}
 		}
 	);

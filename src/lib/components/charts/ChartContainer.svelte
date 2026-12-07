@@ -448,7 +448,7 @@
 		markContributions.suspend(markId);
 		unregisterScaleType('x', markId);
 		unregisterScaleType('y', markId);
-		scales?.setParallelColumns(markId, []);
+		scales?.setParallelColumns(markId, [], null, { holdIfEmpty: true });
 		chartConfig.entrance.release(markId);
 	};
 	/** Re-allow a hidden mark to register scale requirements and extents on show. */
@@ -464,6 +464,7 @@
 	 */
 	const unregisterMark: ChartContext['unregisterMark'] = (markId) => {
 		suspendMark(markId);
+		scales?.setParallelColumns(markId, []);
 		chartConfig.unregisterMark(markId);
 	};
 

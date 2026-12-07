@@ -41,6 +41,7 @@ export class MarkColor {
 	#hold: ScaleHold;
 	#chartContext: ChartContext;
 	#isHidden: () => boolean;
+	#isInteractive: () => boolean;
 
 	// Managed State
 	scaleState: ColorScaleState | null = $state(null);
@@ -61,7 +62,8 @@ export class MarkColor {
 		getSetup: () => MarkSetupState,
 		scaleRegistry: ScaleRegistry,
 		chartContext: ChartContext,
-		isHidden: () => boolean = () => false
+		isHidden: () => boolean = () => false,
+		isInteractive: () => boolean = () => !isHidden()
 	) {
 		this.#colorProp = getColor;
 		this.#schemeProp = getScheme;
@@ -71,6 +73,7 @@ export class MarkColor {
 		this.#scaleRegistry = scaleRegistry;
 		this.#chartContext = chartContext;
 		this.#isHidden = isHidden;
+		this.#isInteractive = isInteractive;
 		this.#atlas = getContext<TextAtlas | undefined>(CHART_TEXT_ATLAS);
 		this.#hold = new ScaleHold(scaleRegistry);
 
@@ -91,9 +94,10 @@ export class MarkColor {
 		// 1. Lifecycle: Create/Destroy Scale (type-based key, NOT scheme)
 		// Blocks scale creation until type is determined (schema ready)
 		$effect(() => {
-			// Track hidden, mode, field, and type separately (scheme is NOT part of the key).
-			// When hidden becomes true, the previous cleanup releases useAsColor (legend
-			// inference) and the else branch releases the GPU ScaleHold.
+			// Track hidden (presence.mounted), mode, field, and type separately
+			// (scheme is NOT part of the key). Keeps GPU ScaleHold alive through a
+			// hide/leave fade until presence unmounts; legend useAsColor is gated
+			// separately on `isInteractive` below.
 			const hidden = this.#isHidden();
 			const mode = this.#mode;
 			const field = this.#field;
@@ -102,12 +106,8 @@ export class MarkColor {
 			// this one with the old ChartScales (its GPU slots may already be
 			// someone else's), and holding it would write to a destroyed scale.
 			void this.#chartContext.scaleGeneration;
-			// Only create scale when visible and type is known (not null)
+			// Only create scale when mounted and type is known (not null)
 			if (!hidden && mode === 'field' && field && this.#scaleRegistry && type !== null) {
-				// The chart colors by this scale while this mark does: released when
-				// the effect re-runs (another field or type, replaced scales) or the
-				// mark is destroyed.
-				let release = () => {};
 				untrack(() => {
 					// For aggregate nodes, use the SQL string as the scale key
 					// This ensures each unique aggregate expression gets its own scale
@@ -132,14 +132,7 @@ export class MarkColor {
 					// Held, not registered to the chart: released when this channel
 					// switches field or goes, so a scale no mark uses is freed.
 					this.#hold.hold(this.scaleState, this.#chartContext.chartId);
-					// What the chart's legend may infer its scale from.
-					release = this.#scaleRegistry.useAsColor(
-						this.scaleState,
-						this.#chartContext.chartId,
-						isNode(field)
-					);
 				});
-				return release;
 			} else if (!hidden && type === null && mode === 'field') {
 				// Schema not ready yet - trigger fetch but don't create scale
 				const table = this.#tableProp();
@@ -152,6 +145,20 @@ export class MarkColor {
 				this.scaleState = null;
 				untrack(() => this.#hold.release());
 			}
+		});
+
+		// 1b. Legend inference: claim chart colour use only while interactive
+		// (presence target is 1), releasing it as soon as a hide/leave fade starts
+		// while Effect 1 keeps the GPU ScaleHold alive for the fade-out draw.
+		$effect(() => {
+			const interactive = this.#isInteractive();
+			const scale = this.scaleState;
+			const field = this.#field;
+			void this.#chartContext.scaleGeneration;
+			if (!interactive || !scale || !field || !this.#scaleRegistry) return;
+			return untrack(() =>
+				this.#scaleRegistry.useAsColor(scale, this.#chartContext.chartId, isNode(field))
+			);
 		});
 
 		// 2. Lifecycle: Update Scheme (Fast Path - no scale recreation)

@@ -105,7 +105,8 @@ export function textsDriver(context: TextsContext, inputs: TextsInputs): TextsDr
 		DY: 36,
 		LINE_ANCHOR: 40,
 		ROTATION: 44,
-		OPACITY: 48
+		OPACITY: 48,
+		LAYER_ALPHA: 52
 	};
 
 	const TEXT_ANCHOR = { start: 0, middle: 1, end: 2 } as const;
@@ -152,6 +153,7 @@ export function textsDriver(context: TextsContext, inputs: TextsInputs): TextsDr
 		markId,
 		zIndex,
 		label: 'Texts',
+		layerAlpha: { binding: BINDINGS.CONSTANTS, offset: UNIFORM_OFFSETS.LAYER_ALPHA },
 		// Destroyed by this driver's destroy, not with a component.
 		detached: true
 	});
@@ -174,8 +176,8 @@ export function textsDriver(context: TextsContext, inputs: TextsInputs): TextsDr
       dy: f32,
       lineAnchor: u32,          // 0 top, 1 middle, 2 bottom
       rotation: f32,            // radians, clockwise
-      opacity: f32,
-      _pad0: u32,
+      opacity: f32,             // Authored opacity; distinct from animated layerAlpha
+      layerAlpha: f32,          // Animated presence/handoff alpha (BaseGPURenderer.fadeLayerTo)
       _pad1: u32,
       _pad2: u32,
     };
@@ -248,7 +250,7 @@ export function textsDriver(context: TextsContext, inputs: TextsInputs): TextsDr
       out.position = pixelsToClip(pos);
       out.uv = (rect.xy + corner * size) / atlasSize;
       out.colorValue = colorValue;
-      out.alpha = markConstants.opacity * entranceAlpha(0u) * selectionDim(
+      out.alpha = markConstants.opacity * markConstants.layerAlpha * entranceAlpha(0u) * selectionDim(
         ${markActivityWGSL(ACTIVITY_READS, {
 					color: 'markConstants.colorMode, markConstants.colorScaleIndex, colorValue',
 					x: 'x',
@@ -361,6 +363,7 @@ export function textsDriver(context: TextsContext, inputs: TextsInputs): TextsDr
 		view.setUint32(UNIFORM_OFFSETS.LINE_ANCHOR, LINE_ANCHOR[lineAnchor], LE);
 		view.setFloat32(UNIFORM_OFFSETS.ROTATION, (rotate * Math.PI) / 180, LE);
 		view.setFloat32(UNIFORM_OFFSETS.OPACITY, opacity, LE);
+		view.setFloat32(UNIFORM_OFFSETS.LAYER_ALPHA, 1, LE);
 
 		renderer.commit({
 			binning: null,

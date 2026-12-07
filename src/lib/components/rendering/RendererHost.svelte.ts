@@ -60,6 +60,8 @@ export interface RendererHostOptions {
 	space?: 'plot' | 'cell';
 	/** Named in the failure message; defaults to the mark type. */
 	label?: string;
+	/** Declared `layerAlpha` uniform slot for presence/handoff fades. */
+	layerAlpha?: { binding: number; offset: number } | null;
 }
 
 export interface RendererMount {
@@ -94,6 +96,8 @@ export class RendererHost {
 	 * and would keep drawing as a stray layer.
 	 */
 	#destroyed = false;
+	/** Detach callback for `MarkPresence.attachRenderer`, invoked on destroy. */
+	#detachPresence: (() => void) | null = null;
 
 	/**
 	 * The host's owner is gone: a renderer whose setup finishes after this is
@@ -105,6 +109,8 @@ export class RendererHost {
 		// mark stays (an area's outline) must not leave its problem behind.
 		this.#resolve();
 		this.#destroyed = true;
+		this.#detachPresence?.();
+		this.#detachPresence = null;
 	}
 
 	/**
@@ -182,13 +188,15 @@ export class RendererHost {
 
 		const {
 			markType,
+			markId,
 			gpuCoordinator,
 			chartContext,
 			zIndex,
 			xScaleType,
 			yScaleType,
 			readsChartScales,
-			space
+			space,
+			layerAlpha
 		} = this.#options;
 		try {
 			const renderer = new BaseGPURenderer(markType, ctx, gpuCoordinator, chartContext, {
@@ -198,6 +206,7 @@ export class RendererHost {
 				yScaleType,
 				readsChartScales,
 				space,
+				layerAlpha,
 				// A recompile for changed scale types: recorded as a failed mount is.
 				onError: (error) => {
 					console.error(`${this.#options.label ?? markType} renderer recompile failed:`, error);
@@ -205,6 +214,13 @@ export class RendererHost {
 					this.#report(this.error);
 				}
 			});
+			// Seed `layerAlpha = 0` before publishing `renderer` when its mark is
+			// fading in (e.g. show after hide or late `addMark`), so the first commit
+			// overlays 0 instead of flashing one frame at full alpha.
+			const presence = markId ? (chartContext.config?.presenceForRenderer?.(markId) ?? null) : null;
+			if (presence?.shouldStartAtZero) {
+				renderer.setLayerAlpha(0);
+			}
 			// Published before `initialize` is awaited, as the copies did by
 			// assigning first: a component's draw callback closes over this, and
 			// the coordinator can reach it as soon as `ready` registers a layer.
@@ -215,6 +231,13 @@ export class RendererHost {
 			// layer for it now would draw a destroyed renderer.
 			if (this.#destroyed) return;
 			await m.ready?.(renderer);
+			if (this.#destroyed) return;
+			const livePresence = markId
+				? (chartContext.config?.presenceForRenderer?.(markId) ?? null)
+				: null;
+			if (livePresence) {
+				this.#detachPresence = livePresence.attachRenderer(renderer);
+			}
 			this.#resolve();
 		} catch (error) {
 			const what = this.#options.label ?? markType;

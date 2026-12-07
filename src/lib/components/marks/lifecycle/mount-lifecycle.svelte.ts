@@ -1,5 +1,6 @@
-import { untrack } from 'svelte';
+import { onDestroy, untrack } from 'svelte';
 import type { GPUCoordinator } from '$lib/gpu/GPUCoordinator.svelte';
+import { MarkPresence } from '$lib/lod/MarkPresence.svelte';
 import type { ChartContext } from '$lib/types';
 import type { MarkLifecycleV2 } from './MarkLifecycleV2.svelte';
 
@@ -84,4 +85,35 @@ export class LifecycleMount {
 		this.current?.destroy();
 		this.current = null;
 	}
+}
+
+/**
+ * Create and register a mark's `MarkPresence` controller on `ChartConfig`
+ * (and unregister/destroy it on component unmount).
+ *
+ * Late marks mounted after the chart's entrance gate has opened (e.g. via
+ * `ChartConfig.addMark`) fade in from `layerAlpha = 0` instead of popping;
+ * initial page-load marks and `enter-at-identity` derived layers start at `1`.
+ */
+export function createMarkPresence(opts: {
+	markId: string;
+	chartContext: ChartContext;
+	intent: () => boolean;
+	isDerived?: boolean;
+}): MarkPresence {
+	const { markId, chartContext, intent, isDerived = false } = opts;
+	const presence = new MarkPresence({
+		intent,
+		shouldStartAtZero: () => !isDerived && Boolean(chartContext.config?.entrance?.opened)
+	});
+	if (!isDerived) {
+		chartContext.config?.registerPresence?.(markId, presence);
+	}
+	onDestroy(() => {
+		if (!isDerived) {
+			chartContext.config?.unregisterPresence?.(markId, presence);
+		}
+		presence.destroy();
+	});
+	return presence;
 }

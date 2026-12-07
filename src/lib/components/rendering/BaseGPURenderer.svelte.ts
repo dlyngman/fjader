@@ -35,6 +35,8 @@ export interface RendererOptions {
 	space?: 'plot' | 'cell';
 	/** A recompile for changed scale types failed (`syncScaleTypes`, which never rejects). */
 	onError?: (error: unknown) => void;
+	/** Where this renderer's `layerAlpha` uniform lives, for presence/handoff fades. */
+	layerAlpha?: { binding: number; offset: number } | null;
 }
 
 export interface InitConfig {
@@ -113,6 +115,15 @@ export function seamFadeStiffnessFor(ms: number): number {
 
 /** A seam fade ends within 2% of an inset: well under a pixel. */
 const SEAM_FADE_PRECISION = 0.02;
+
+/**
+ * Layer presence/handoff fade spring (`BaseGPURenderer.fadeLayerTo`):
+ * critically damped, ~92% by 220 ms and settled (< 0.8%) by ~350 ms.
+ */
+export const layerFadeTuning = {
+	stiffness: 360,
+	precision: 0.008
+};
 
 /** How a binned renderer draws rows over bins (a commit's `binning`). */
 export interface BinningOptions {
@@ -316,6 +327,14 @@ export class BaseGPURenderer {
 	/** Numbers fades, so a rest from an earlier one does nothing (#onFadeRest). */
 	#fadeGeneration = 0;
 	#fadeScratch = new Float32Array(1);
+	/** Declared `layerAlpha` uniform slot and its renderer-owned fade clock. */
+	#layerAlphaSlot: { binding: number; offset: number } | null = null;
+	#layerAlphaNow = 1;
+	#layerAlphaFrom = 1;
+	#layerAlphaTarget = 1;
+	#layerAlphaClock: TransitionClock | null = null;
+	#layerAlphaOnRest: (() => void) | null = null;
+	#layerAlphaScratch = new Float32Array(1);
 	/** The data version the rebin decision was taken for: one per version. */
 	#rebinVersion = -1;
 	/** The decision's forward map, for this version's first morphed write. */
@@ -502,6 +521,7 @@ export class BaseGPURenderer {
 		this.#xScaleType = options.xScaleType || 'linear';
 		this.#yScaleType = options.yScaleType || 'linear';
 		this.#onError = options.onError ?? null;
+		this.#layerAlphaSlot = options.layerAlpha ?? null;
 	}
 
 	#onError: ((error: unknown) => void) | null;
@@ -1358,6 +1378,10 @@ export class BaseGPURenderer {
 		if (this.#seamsWritten && this.#binning?.seamFade?.binding === binding) {
 			this.#setFade(this.#fadeNow);
 		}
+		// Same for an active layer presence/handoff alpha below 1.
+		if (this.#layerAlphaSlot?.binding === binding && this.#layerAlphaNow !== 1) {
+			this.#writeLayerAlpha(this.#layerAlphaNow, false);
+		}
 
 		this.invalidateLayer();
 	}
@@ -2116,6 +2140,95 @@ export class BaseGPURenderer {
 		if (invalidate) this.invalidateLayer();
 	}
 
+	/** Current layer presence/handoff alpha (`0..1`). */
+	get layerAlpha(): number {
+		return this.#layerAlphaNow;
+	}
+
+	/**
+	 * Immediately set `layerAlpha` without starting a fade clock (e.g. seed `0`
+	 * before the first draw of a newly shown or added layer). Cancels any active
+	 * layer fade.
+	 */
+	setLayerAlpha(value: number): void {
+		this.#layerAlphaOnRest = null;
+		if (this.#layerAlphaClock?.running) this.#layerAlphaClock.finish();
+		this.#layerAlphaFrom = value;
+		this.#layerAlphaTarget = value;
+		this.#writeLayerAlpha(value, true);
+	}
+
+	/**
+	 * Animate `layerAlpha` from its current value to `target` using a
+	 * renderer-owned `TransitionClock` on `GPUCoordinator`'s loop. Interrupting
+	 * a running fade restarts cleanly from the current alpha; `onRest` fires once
+	 * settled (immediately if already at `target` or no `layerAlpha` slot).
+	 */
+	fadeLayerTo(target: number, onRest?: () => void): void {
+		if (
+			this.#isDestroyed ||
+			!this.#layerAlphaSlot ||
+			Math.abs(this.#layerAlphaNow - target) <= layerFadeTuning.precision
+		) {
+			this.setLayerAlpha(target);
+			onRest?.();
+			return;
+		}
+		this.#layerAlphaFrom = this.#layerAlphaNow;
+		this.#layerAlphaTarget = target;
+		this.#layerAlphaOnRest = onRest ?? null;
+		this.#layerAlphaClock ??= new TransitionClock({
+			loop: this.#gpuCoordinator,
+			stiffness: layerFadeTuning.stiffness,
+			precision: layerFadeTuning.precision,
+			charts: () => this.#chartsToRedraw(),
+			onFrame: this.#onLayerAlphaFrame,
+			onRest: this.#onLayerAlphaRest
+		});
+		this.#layerAlphaClock.restart();
+	}
+
+	/** Each frame of a layer fade: interpolate from `#layerAlphaFrom` to `#layerAlphaTarget`. */
+	#onLayerAlphaFrame = (): void => {
+		const t = this.#layerAlphaClock?.t ?? 1;
+		const v = this.#layerAlphaFrom + (this.#layerAlphaTarget - this.#layerAlphaFrom) * t;
+		// No invalidation: the running clock redraws the mark's charts.
+		this.#writeLayerAlpha(v, false);
+	};
+
+	#onLayerAlphaRest = (): void => {
+		if (this.#isDestroyed) return;
+		this.#writeLayerAlpha(this.#layerAlphaTarget, true);
+		const cb = this.#layerAlphaOnRest;
+		this.#layerAlphaOnRest = null;
+		cb?.();
+	};
+
+	/**
+	 * Write `layerAlpha` at its declared uniform offset (4 bytes, zero alloc).
+	 * Also updates any external constants buffer currently bound (e.g. a path
+	 * transition's `sampleConstants` buffer) so hiding mid-transition fades too.
+	 */
+	#writeLayerAlpha(value: number, invalidate = true): void {
+		this.#layerAlphaNow = value;
+		const at = this.#layerAlphaSlot;
+		if (!at || !this.#device) return;
+		this.#layerAlphaScratch[0] = value;
+		const owned = this.#ownedResources.buffers.get(at.binding);
+		if (owned) {
+			this.#device.queue.writeBuffer(owned, at.offset, this.#layerAlphaScratch);
+		}
+		for (const ext of this.#external) {
+			if (ext.binding === at.binding) {
+				const buf = ext.get();
+				if (buf && buf !== owned) {
+					this.#device.queue.writeBuffer(buf, at.offset, this.#layerAlphaScratch);
+				}
+			}
+		}
+		if (invalidate) this.invalidateLayer();
+	}
+
 	/** The instance count, whatever a hold defers. */
 	#setCountNow(count: number): void {
 		this.#ensureRecord(count);
@@ -2248,6 +2361,9 @@ export class BaseGPURenderer {
 		this.#hold = null;
 		this.#fadeClock?.stop();
 		this.#fadeClock = null;
+		this.#layerAlphaOnRest = null;
+		this.#layerAlphaClock?.stop();
+		this.#layerAlphaClock = null;
 		this.#lastStatic.clear();
 		this.#lastVertex.clear();
 		this.#morphOnGpu = null;

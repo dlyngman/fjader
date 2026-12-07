@@ -2,7 +2,7 @@
 	import { resolveFitDomain } from './utils/fit-domain';
 	import { getContext, onDestroy, untrack } from 'svelte';
 	import { MarkLifecycleV2 } from './lifecycle/MarkLifecycleV2.svelte';
-	import { LifecycleMount } from './lifecycle/mount-lifecycle.svelte';
+	import { createMarkPresence, LifecycleMount } from './lifecycle/mount-lifecycle.svelte';
 	import { dotsDriver, type DotsDriver, type DotsInputs } from '../rendering/DotsDriver.svelte';
 	import { cullCell, cullK, cullSaturation } from '../rendering/dots-cull';
 	import { getGPUContext } from '$lib/gpu';
@@ -113,6 +113,12 @@
 		inferMarkScaleType(entry.y, entry.table, entry.preferredYScaleType)
 	);
 
+	const presence = createMarkPresence({
+		markId,
+		chartContext,
+		intent: () => !entry.hidden
+	});
+
 	// 1. Color Logic — reads from entry
 	const markColor = new MarkColor(
 		() => entry.fill,
@@ -122,7 +128,8 @@
 		() => setup,
 		scaleRegistry,
 		chartContext,
-		() => Boolean(entry.hidden)
+		() => !presence.mounted,
+		() => presence.interactive
 	);
 
 	// 1b. Size Logic — reads from entry
@@ -132,7 +139,7 @@
 		() => setup,
 		scaleRegistry,
 		chartContext,
-		() => Boolean(entry.hidden)
+		() => !presence.mounted
 	);
 
 	// --- SETUP LIFECYCLE ---
@@ -144,7 +151,7 @@
 			void config;
 			void scaleGeneration;
 		},
-		hidden: () => Boolean(entry.hidden),
+		hidden: () => !presence.mounted,
 		create: () =>
 			entry.table && effectiveXScaleType && effectiveYScaleType && queryEngine
 				? new MarkLifecycleV2(
@@ -334,7 +341,7 @@
 	// that cause spurious unregister/re-register cycles.
 	$effect(() => {
 		const tm = chartContext.tooltipManager;
-		if (!tm || !entry.tooltip || !setup?.tooltipEnabled) return;
+		if (!tm || !entry.tooltip || !setup?.tooltipEnabled || !presence.interactive) return;
 		untrack(() => {
 			tm.registerMark(markId, {
 				// Drawn from its table's resident rows, a hover reads the table itself.
@@ -370,7 +377,7 @@
 	 */
 	const canDraw = $derived(
 		!!(
-			!entry.hidden &&
+			presence.mounted &&
 			(setup?.gpuReady || !table) &&
 			markColor.ready &&
 			markSize.ready &&
