@@ -39,6 +39,14 @@
 	 *                (scripts/measure/m4passes.py). The pass boundaries cost
 	 *                something of their own: compare the total with a run
 	 *                without it. The log is saved with -split in its name.
+	 *   ?deep=1      the session runs zoomed in past the decimation threshold:
+	 *                before it starts (and before the probe does), x is zoomed
+	 *                in at the plot's middle until the default chart's density
+	 *                decision says passthrough, then four notches further, so
+	 *                the zoom phase's way back stays under the threshold. The
+	 *                phases are the same, there. The log's `deep` says how many
+	 *                notches it took and whether passthrough was reached; saved
+	 *                with -deep in its name.
 	 *   ?capture=1   adds "Save captures": the capture net (../capture-net.js)
 	 *                under the decimator; implies ?chart=auto. The line at
 	 *                rest in four states: load (whole extent), zoom-9x,
@@ -84,6 +92,8 @@
 	const perSeries = Math.ceil(rows / 3);
 	/** ?m4split=1: each M4 dispatch timed apart, set before any chart mounts. */
 	const m4split = search?.get('m4split') === '1';
+	/** ?deep=1: the session past the decimation threshold. */
+	const deep = search?.get('deep') === '1';
 	gpuCoordinator.m4SplitPasses = m4split;
 	/** The rows the table holds: three whole series, so up to two more than asked. */
 	const tableRows = perSeries * 3;
@@ -192,6 +202,8 @@
 			const margin = r.bottom + 10;
 			const middle = r.top + r.height / 2;
 
+			if (deep) deepResult = await zoomPastThreshold(svg, at(0.5), margin, r);
+
 			// The session's statements only, from here.
 			qlog.reset();
 			probe.start();
@@ -259,7 +271,8 @@
 			[
 				JSON.stringify({
 					variant: 'm4',
-					params: { chart: only ?? 'all', rows, tableRows, m4split },
+					params: { chart: only ?? 'all', rows, tableRows, m4split, deep },
+					deep: deepResult,
 					statements: qlog.statements,
 					windows: phaseWindows(),
 					viewport: { w: innerWidth, h: innerHeight, dpr: devicePixelRatio },
@@ -278,7 +291,59 @@
 		URL.revokeObjectURL(a.href);
 	}
 
-	const savedAs = `m4-session-${only ?? 'all'}-${rows}${m4split ? '-split' : ''}.json`;
+	const savedAs = `m4-session-${only ?? 'all'}-${rows}${m4split ? '-split' : ''}${deep ? '-deep' : ''}.json`;
+
+	/** ?deep=1: what the zoom past the threshold took, saved with the log. */
+	let deepResult = null;
+
+	/**
+	 * Zoom x in at `x` in the x axis margin, a batch of notches at a time, until
+	 * the default chart's density decision says passthrough (its count lands
+	 * 150 ms after x settles), then `extra` notches further. Gives up after
+	 * `maxNotches`: the log then says passthrough was not reached.
+	 */
+	async function zoomPastThreshold(svg, x, y, r, extra = 4, maxNotches = 80) {
+		const wheel = async (n) => {
+			for (let i = 0; i < n; i++) {
+				svg.dispatchEvent(
+					new WheelEvent('wheel', {
+						bubbles: true,
+						cancelable: true,
+						clientX: x,
+						clientY: y,
+						deltaY: -100
+					})
+				);
+				await sleep(60);
+			}
+		};
+		pointer(svg.closest('.chart-cell') ?? svg, 'pointerenter', x, y);
+		pointer(svg, 'pointerenter', x, y);
+		// The wheel handler zooms only after the pointer has dwelt.
+		await sleep(400);
+		let notches = 0;
+		while (lastLOD?.decimating !== false && notches < maxNotches) {
+			await wheel(5);
+			notches += 5;
+			await sleep(800);
+		}
+		const reached = lastLOD?.decimating === false;
+		if (reached) {
+			await wheel(extra);
+			notches += extra;
+			await sleep(1000);
+		}
+		pointer(svg, 'pointerleave', r.right + 1, r.top - 1);
+		pointer(svg.closest('.chart-cell') ?? svg, 'pointerleave', r.right + 1, r.top - 1);
+		await sleep(300);
+		return {
+			notches,
+			reached,
+			decimating: lastLOD?.decimating ?? null,
+			visibleCount: lastLOD?.visibleCount ?? null,
+			density: lastLOD?.density ?? null
+		};
+	}
 
 	// --- Captures (?capture=1) -------------------------------------------------
 
