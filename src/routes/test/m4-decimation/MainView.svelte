@@ -6,11 +6,11 @@
 	 *              density decides decimation and auto-dots), for a session
 	 *              that measures its count queries: the reference chart beside
 	 *              it would draw every row and count too.
-	 * rows:        the table's rows, said in the heading.
+	 * rows:        the table's rows (three equal series), said in the heading.
 	 * onLODChange: the default chart's density decisions (lod.onLODChange).
 	 */
 	let { only = null, rows = 100_000, onLODChange = undefined } = $props();
-	const perSeries = $derived(Math.round(rows / 3).toLocaleString());
+	const perSeries = $derived((rows / 3).toLocaleString());
 </script>
 
 <div class="main-view-container">

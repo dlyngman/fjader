@@ -55,6 +55,8 @@
 	/** ?rows=N: the table's rows, in three series. */
 	const rows = Math.max(3, Math.round(Number(search?.get('rows') ?? 100_000)) || 100_000);
 	const perSeries = Math.ceil(rows / 3);
+	/** The rows the table holds: three whole series, so up to two more than asked. */
+	const tableRows = perSeries * 3;
 	let isLoaded = $state(false);
 	let loadError = $state(null);
 
@@ -223,7 +225,7 @@
 			[
 				JSON.stringify({
 					variant: 'm4',
-					params: { chart: only ?? 'all', rows },
+					params: { chart: only ?? 'all', rows, tableRows },
 					statements: qlog.statements,
 					windows: phaseWindows(),
 					viewport: { w: innerWidth, h: innerHeight, dpr: devicePixelRatio },
@@ -299,7 +301,7 @@
 	{#if loadError}
 		<div class="status">Error: {loadError}</div>
 	{:else if !isLoaded}
-		<div class="status">Generating {rows.toLocaleString()} points...</div>
+		<div class="status">Generating {tableRows.toLocaleString()} points...</div>
 	{:else}
 		<p class="session">
 			<button disabled={!probeReady || running || done} onclick={runSession}>
@@ -311,7 +313,7 @@
 			</button>
 			{#if running}<strong>don't move the mouse</strong>{/if}
 		</p>
-		<MainView {only} {rows} {onLODChange} />
+		<MainView {only} rows={tableRows} {onLODChange} />
 	{/if}
 </div>
 
