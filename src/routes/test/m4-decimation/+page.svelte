@@ -31,13 +31,20 @@
 	 *                is read too). The rows are made by range(), and their
 	 *                noise by hash(): the same rows on every load. 10M may run
 	 *                out of WASM memory: a raw line holds every row.
+	 *   ?m4split=1   each M4 dispatch in a compute pass of its own
+	 *                (GPUCoordinator.m4SplitPasses), labelled m4:init, m4:bin,
+	 *                m4:minmax, m4:emit, m4:compact, m4:pass-xy, m4:pass-sc, so
+	 *                the probe's pass timestamps time them apart
+	 *                (scripts/measure/m4passes.py). The pass boundaries cost
+	 *                something of their own: compare the total with a run
+	 *                without it. The log is saved with -split in its name.
 	 * The log then also holds every statement the engine sent during the
 	 * session (`statements`, with each count query's caller: the mark),
 	 * the phases' spans (`windows`, for qlog.py --window), and each density
 	 * decision that flipped decimation or dots (`lod` events: decimating, dot
 	 * radius, rows and density in view; lod.onLODChange fires on a flip
 	 * only). A count's own decision lands as its statement ends: the count
-	 * is applied as it returns. Saved as m4-session-<chart>-<rows>.json.
+	 * is applied as it returns. Saved as m4-session-<chart>-<rows>[-split].json.
 	 *
 	 * The zoom phase zooms about 9× and back: at 2M rows it stays in the
 	 * dense regime, so decimation and dots do not flip; each settle still
@@ -57,6 +64,9 @@
 	/** ?rows=N: the table's rows, in three series. */
 	const rows = Math.max(3, Math.round(Number(search?.get('rows') ?? 100_000)) || 100_000);
 	const perSeries = Math.ceil(rows / 3);
+	/** ?m4split=1: each M4 dispatch timed apart, set before any chart mounts. */
+	const m4split = search?.get('m4split') === '1';
+	gpuCoordinator.m4SplitPasses = m4split;
 	/** The rows the table holds: three whole series, so up to two more than asked. */
 	const tableRows = perSeries * 3;
 	let isLoaded = $state(false);
@@ -227,7 +237,7 @@
 			[
 				JSON.stringify({
 					variant: 'm4',
-					params: { chart: only ?? 'all', rows, tableRows },
+					params: { chart: only ?? 'all', rows, tableRows, m4split },
 					statements: qlog.statements,
 					windows: phaseWindows(),
 					viewport: { w: innerWidth, h: innerHeight, dpr: devicePixelRatio },
@@ -246,7 +256,7 @@
 		URL.revokeObjectURL(a.href);
 	}
 
-	const savedAs = `m4-session-${only ?? 'all'}-${rows}.json`;
+	const savedAs = `m4-session-${only ?? 'all'}-${rows}${m4split ? '-split' : ''}.json`;
 
 	/**
 	 * Each phase's span, { start, end } in performance.now() ms, as the other
