@@ -31,6 +31,7 @@ import {
 	WORKGROUP_SIZE,
 	INIT_BINS_SHADER,
 	BIN_POINTS_SHADER,
+	BIN_POINTS_SUBGROUP_SHADER,
 	FIND_MINMAX_SHADER,
 	PLAN_SHADER,
 	SCAN_SHADER,
@@ -808,7 +809,13 @@ export class M4Decimator {
 			label: 'm4-bin-points',
 			layout: inputControlScaleLayout,
 			compute: {
-				module: this.#device.createShaderModule({ code: BIN_POINTS_SHADER }),
+				// Subgroup-reduced atomics where the device has them (GPUCoordinator
+				// asks for `subgroups` when the adapter offers it); the same bins.
+				module: this.#device.createShaderModule({
+					code: this.#device.features?.has('subgroups')
+						? BIN_POINTS_SUBGROUP_SHADER
+						: BIN_POINTS_SHADER
+				}),
 				entryPoint: 'main'
 			}
 		});

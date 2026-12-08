@@ -1,4 +1,9 @@
 import { describe, it, expect } from 'vitest';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import * as M4 from './M4Shader';
 
 /**
  * The M4 output stage as JS models of its kernels: the old emit then compact
@@ -41,9 +46,21 @@ interface Bin {
 	maxYIdx: number;
 }
 
-/** Passes 0–2: init, bin, find min/max, as the kernels do, in f32. */
-function binPoints({ x, y, series, numBins, numSeries, domain }: Input): Bin[] {
-	const bins: Bin[] = Array.from({ length: numBins * numSeries }, () => ({
+/** A row's bin key (binKeyOf), -1 for a row that is not binned; in f32. */
+function keyOf({ x, y, series, numBins, numSeries, domain }: Input, idx: number): number {
+	if (isNanBits(x[idx]) || isNanBits(y[idx]) || isNanBits(series[idx])) return -1;
+	const s = valueOf(series[idx]);
+	if (s < 0 || s >= numSeries) return -1;
+	const t = Math.fround(
+		Math.fround(valueOf(x[idx]) - domain[0]) / Math.fround(domain[1] - domain[0])
+	);
+	const inner = numBins - 2;
+	const bin = t < 0 ? 0 : t > 1 ? numBins - 1 : 1 + Math.min(Math.floor(t * inner), inner - 1);
+	return Math.trunc(s) * numBins + bin;
+}
+
+const emptyBins = (n: number): Bin[] =>
+	Array.from({ length: n }, () => ({
 		firstIdx: EMPTY,
 		lastIdx: 0,
 		minY: EMPTY,
@@ -51,19 +68,13 @@ function binPoints({ x, y, series, numBins, numSeries, domain }: Input): Bin[] {
 		minYIdx: EMPTY,
 		maxYIdx: EMPTY
 	}));
-	const keyOf = (idx: number) => {
-		if (isNanBits(x[idx]) || isNanBits(y[idx]) || isNanBits(series[idx])) return -1;
-		const s = valueOf(series[idx]);
-		if (s < 0 || s >= numSeries) return -1;
-		const t = Math.fround(
-			Math.fround(valueOf(x[idx]) - domain[0]) / Math.fround(domain[1] - domain[0])
-		);
-		const inner = numBins - 2;
-		const bin = t < 0 ? 0 : t > 1 ? numBins - 1 : 1 + Math.min(Math.floor(t * inner), inner - 1);
-		return Math.trunc(s) * numBins + bin;
-	};
+
+/** Passes 0–2: init, bin, find min/max, as the kernels do, in f32. */
+function binPoints(input: Input): Bin[] {
+	const { x, y, numBins, numSeries } = input;
+	const bins = emptyBins(numBins * numSeries);
 	for (let i = 0; i < x.length; i++) {
-		const k = keyOf(i);
+		const k = keyOf(input, i);
 		if (k < 0) continue;
 		const b = bins[k];
 		b.firstIdx = Math.min(b.firstIdx, i);
@@ -72,7 +83,7 @@ function binPoints({ x, y, series, numBins, numSeries, domain }: Input): Bin[] {
 		b.maxY = Math.max(b.maxY, sortable(y[i]));
 	}
 	for (let i = 0; i < x.length; i++) {
-		const k = keyOf(i);
+		const k = keyOf(input, i);
 		if (k < 0) continue;
 		const b = bins[k];
 		if (sortable(y[i]) === b.minY) b.minYIdx = Math.min(b.minYIdx, i);
@@ -356,5 +367,134 @@ describe('M4 output stage: plan, scan and emit write what emit then compact did'
 		expect(Array.from(out.x.slice(0, 2), isNanBits)).toEqual([false, true]);
 		// The first row's colour: kept is the lowest index.
 		expect(valueOf(out.color[0])).toBe(1);
+	});
+});
+
+// ----- The WGSL, where naga is installed -----
+
+const naga = spawnSync('naga', ['--version'], { encoding: 'utf8' });
+const hasNaga = naga.status === 0;
+
+describe.skipIf(!hasNaga)('the M4 kernels’ WGSL (naga)', () => {
+	const dir = hasNaga ? mkdtempSync(join(tmpdir(), 'fjader-m4-')) : '';
+	/**
+	 * naga's run on `wgsl`. Without `requires immediate_address_space`: naga
+	 * (30) validates `var<immediate>` but does not know the directive, which
+	 * Chrome requires.
+	 */
+	const run = (name: string, wgsl: string) => {
+		const file = join(dir, `${name}.wgsl`);
+		writeFileSync(file, wgsl.replace(/^requires immediate_address_space;$/m, ''));
+		return spawnSync('naga', [file], { encoding: 'utf8' });
+	};
+
+	it.each([
+		['init', M4.INIT_BINS_SHADER],
+		['bin', M4.BIN_POINTS_SHADER],
+		['minmax', M4.FIND_MINMAX_SHADER],
+		['plan', M4.PLAN_SHADER],
+		['scan', M4.SCAN_SHADER],
+		['emit', M4.EMIT_SHADER],
+		['pass-xy', M4.PASSTHROUGH_XY_SHADER],
+		['pass-sc', M4.PASSTHROUGH_SC_SHADER]
+	])('%s validates', (name, wgsl) => {
+		const r = run(name, wgsl);
+		expect(r.status, `${name}\n${r.stderr}`).toBe(0);
+	});
+
+	it('bin with subgroups validates, where naga parses `enable subgroups`', (ctx) => {
+		const r = run('bin-subgroups', M4.BIN_POINTS_SUBGROUP_SHADER);
+		// naga 30 rejects the directive as standard functionality it lacks: the
+		// kernel is then checked only by Chrome compiling it (/test/m4-decimation).
+		if (r.status !== 0 && /subgroups.*not yet supported/.test(r.stderr)) {
+			ctx.skip(`naga ${naga.stdout.trim()} cannot parse \`enable subgroups\``);
+		}
+		expect(r.status, r.stderr).toBe(0);
+	});
+});
+
+/**
+ * Pass 1 with subgroups (BIN_POINTS_SUBGROUP_SHADER), lanes of `size`
+ * threads: a subgroup whose binned lanes are all in one bin does its four
+ * atomics once with the reduced values; any other, a lane at a time. Threads
+ * run to the dispatch's whole workgroups, past the last row.
+ */
+function binPointsSubgroups(input: Input, size: number): { bins: Bin[]; atomics: number } {
+	const bins = emptyBins(input.numBins * input.numSeries);
+	const threads = Math.ceil(input.x.length / 256) * 256;
+	let atomics = 0;
+	const apply = (k: number, first: number, last: number, minY: number, maxY: number) => {
+		const b = bins[k];
+		b.firstIdx = Math.min(b.firstIdx, first);
+		b.lastIdx = Math.max(b.lastIdx, last);
+		b.minY = Math.min(b.minY, minY);
+		b.maxY = Math.max(b.maxY, maxY);
+		atomics += 4;
+	};
+	for (let base = 0; base < threads; base += size) {
+		const lanes = Array.from({ length: size }, (_, l) => {
+			const idx = base + l;
+			const key = idx < input.x.length ? keyOf(input, idx) : -1;
+			return { idx, key, y: key < 0 ? 0 : sortable(input.y[idx]) };
+		});
+		const valid = lanes.filter((l) => l.key >= 0);
+		const leader = valid.length > 0 ? valid[0].key : -1;
+		if (leader >= 0 && valid.every((l) => l.key === leader)) {
+			apply(
+				leader,
+				Math.min(...valid.map((l) => l.idx)),
+				Math.max(...valid.map((l) => l.idx)),
+				Math.min(...valid.map((l) => l.y)),
+				Math.max(...valid.map((l) => l.y))
+			);
+		} else {
+			for (const l of valid) apply(l.key, l.idx, l.idx, l.y, l.y);
+		}
+	}
+	return { bins, atomics };
+}
+
+/** Rows sorted by (series, x), as a line's are, some off either end of the view. */
+function sortedInput(seed: number, rows: number, numBins: number, numSeries: number): Input {
+	const input = randomInput(seed, rows, numBins, numSeries);
+	const r = rng(seed + 1);
+	// NaN x last in its series, as NULLS LAST: compared as NaN, it would scatter.
+	const xKey = (i: number) => (isNanBits(input.x[i]) ? Infinity : valueOf(input.x[i]));
+	const order = Array.from({ length: rows }, (_, i) => i).sort((a, b) => {
+		const sa = valueOf(input.series[a]);
+		const sb = valueOf(input.series[b]);
+		return sa - sb || xKey(a) - xKey(b) || a - b;
+	});
+	const pick = (col: Uint32Array) => Uint32Array.from(order, (i) => col[i]);
+	// A view zoomed in on part of the extent: most rows fall in the boundary bins.
+	const lo = r() * 0.5;
+	return {
+		...input,
+		x: pick(input.x),
+		y: pick(input.y),
+		series: pick(input.series),
+		color: pick(input.color),
+		domain: [lo, lo + 0.05 + r() * 0.3]
+	};
+}
+
+describe('M4 binning with subgroups: the bins binning a row at a time makes', () => {
+	const strip = (bins: Bin[]) =>
+		bins.map(({ firstIdx, lastIdx, minY, maxY }) => ({ firstIdx, lastIdx, minY, maxY }));
+
+	for (const size of [8, 32, 64]) {
+		it(`subgroups of ${size}, on random and on sorted rows`, () => {
+			for (let seed = 1; seed <= 12; seed++) {
+				for (const input of [randomInput(seed, 3000, 257, 3), sortedInput(seed, 3000, 257, 3)]) {
+					expect(strip(binPointsSubgroups(input, size).bins)).toEqual(strip(binPoints(input)));
+				}
+			}
+		});
+	}
+
+	it('does fewer atomics on sorted rows zoomed in: the boundary bins come in whole subgroups', () => {
+		const input = sortedInput(3, 20_000, 802, 3);
+		const rowAtATime = 4 * input.x.filter((_, i) => keyOf(input, i) >= 0).length;
+		expect(binPointsSubgroups(input, 32).atomics).toBeLessThan(rowAtATime / 4);
 	});
 });
