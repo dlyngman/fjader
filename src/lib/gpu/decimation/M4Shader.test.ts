@@ -48,17 +48,15 @@ interface Bin {
 
 /** A row's bin key (binKeyOf), -1 for a row that is not binned; in f32. */
 function keyOf({ x, y, series, numBins, numSeries, domain }: Input, idx: number): number {
-	{
-		if (isNanBits(x[idx]) || isNanBits(y[idx]) || isNanBits(series[idx])) return -1;
-		const s = valueOf(series[idx]);
-		if (s < 0 || s >= numSeries) return -1;
-		const t = Math.fround(
-			Math.fround(valueOf(x[idx]) - domain[0]) / Math.fround(domain[1] - domain[0])
-		);
-		const inner = numBins - 2;
-		const bin = t < 0 ? 0 : t > 1 ? numBins - 1 : 1 + Math.min(Math.floor(t * inner), inner - 1);
-		return Math.trunc(s) * numBins + bin;
-	}
+	if (isNanBits(x[idx]) || isNanBits(y[idx]) || isNanBits(series[idx])) return -1;
+	const s = valueOf(series[idx]);
+	if (s < 0 || s >= numSeries) return -1;
+	const t = Math.fround(
+		Math.fround(valueOf(x[idx]) - domain[0]) / Math.fround(domain[1] - domain[0])
+	);
+	const inner = numBins - 2;
+	const bin = t < 0 ? 0 : t > 1 ? numBins - 1 : 1 + Math.min(Math.floor(t * inner), inner - 1);
+	return Math.trunc(s) * numBins + bin;
 }
 
 const emptyBins = (n: number): Bin[] =>
