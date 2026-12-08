@@ -10,7 +10,7 @@ beforeAll(() => {
 	g.GPUShaderStage ??= { COMPUTE: 4 };
 });
 
-function setup() {
+function setup(opts: { split?: boolean } = {}) {
 	const log: string[] = [];
 	const destroyed: string[] = [];
 	const buffer = (label = '') =>
@@ -53,7 +53,8 @@ function setup() {
 			view.set(scale, offset);
 			return true;
 		},
-		retire: (old) => retired.push(old)
+		retire: (old) => retired.push(old),
+		m4SplitPasses: opts.split ?? false
 	});
 	m4.configure(800, 3, 'x');
 	const inputs = { x: buffer('x'), y: buffer('y'), series: buffer('s'), color: buffer('c') };
@@ -121,6 +122,25 @@ describe('M4Decimator.encode', () => {
 		expect(issued.filter((c) => c.startsWith('pass'))).toEqual(['pass m4']);
 		expect(issued.filter((c) => c === 'dispatch')).toHaveLength(7);
 		expect(issued.at(-1)).toBe('end');
+	});
+
+	it('split for timing (m4SplitPasses), is seven passes of one dispatch each, named for it', () => {
+		const { frame } = setup({ split: true });
+		const issued = frame();
+		expect(issued.filter((c) => c.startsWith('pass'))).toEqual([
+			'pass m4:init',
+			'pass m4:bin',
+			'pass m4:minmax',
+			'pass m4:emit',
+			'pass m4:compact',
+			'pass m4:pass-xy',
+			'pass m4:pass-sc'
+		]);
+		// Each pass: begun, one dispatch, ended, before the next begins.
+		const shape = issued
+			.filter((c) => c.startsWith('pass') || c === 'dispatch' || c === 'end')
+			.map((c) => (c.startsWith('pass') ? 'pass' : c));
+		expect(shape).toEqual(Array(7).fill(['pass', 'dispatch', 'end']).flat());
 	});
 
 	it('pushes the x scale for each of the two dispatches that read it, after its pipeline', () => {

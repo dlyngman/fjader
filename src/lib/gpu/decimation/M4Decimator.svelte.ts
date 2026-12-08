@@ -39,12 +39,25 @@ import {
 	X_SCALE_IMMEDIATE_SIZE
 } from './M4Shader';
 
+/** The passes of a split encode (M4ScaleSource.m4SplitPasses), one a dispatch, in order. */
+const SPLIT_PASSES: readonly GPUComputePassDescriptor[] = [
+	'init',
+	'bin',
+	'minmax',
+	'emit',
+	'compact',
+	'pass-xy',
+	'pass-sc'
+].map((name) => ({ label: `m4:${name}` }));
+
 /**
  * What the decimator needs of the coordinator: its x scale's params, and
  * somewhere to leave a buffer it replaces.
  */
 export interface M4ScaleSource {
 	writeScaleParams(scaleId: string, view: Float32Array, offset: number): boolean;
+	/** Each dispatch in a pass of its own, for timing them apart (GPUCoordinator.m4SplitPasses). */
+	readonly m4SplitPasses?: boolean;
 	/** Destroy `buffer` once the next frame is submitted (the coordinator's `retire`). */
 	retire(buffer: GPUBuffer): void;
 }
@@ -340,7 +353,16 @@ export class M4Decimator {
 		const pointWorkgroups = Math.ceil(pointCount / WORKGROUP_SIZE);
 		const binWorkgroups = Math.ceil(totalBins / WORKGROUP_SIZE);
 
-		const pass = commandEncoder.beginComputePass(this.#passDescriptor);
+		// Split (m4SplitPasses): each dispatch in its own pass, named for it, so a
+		// pass timer times them apart. Every dispatch sets its own pipeline, bind
+		// groups and immediates, so a new pass loses nothing it relies on.
+		const split = this.#scales.m4SplitPasses === true;
+		let pass = commandEncoder.beginComputePass(split ? SPLIT_PASSES[0] : this.#passDescriptor);
+		const nextPass = (i: number) => {
+			if (!split) return;
+			pass.end();
+			pass = commandEncoder.beginComputePass(SPLIT_PASSES[i]);
+		};
 
 		// 0: Decision + initialize bins
 		pass.setPipeline(this.#initBinsPipeline!);
@@ -348,6 +370,7 @@ export class M4Decimator {
 		pass.setBindGroup(1, this.#controlBindGroup!);
 		pass.dispatchWorkgroups(binWorkgroups);
 
+		nextPass(1);
 		// 1: Count visible points + bin points (if decimating). It and the next
 		// read the x scale as immediates; each pushes its own, after its
 		// pipeline, so neither relies on what the other left.
@@ -357,6 +380,7 @@ export class M4Decimator {
 		pass.setImmediates(0, this.#xScale);
 		pass.dispatchWorkgroups(pointWorkgroups);
 
+		nextPass(2);
 		// 2: Find min/max indices (skips in passthrough mode)
 		pass.setPipeline(this.#findMinMaxPipeline!);
 		pass.setBindGroup(0, this.#inputBindGroups.get('findMinMax')!);
@@ -364,24 +388,28 @@ export class M4Decimator {
 		pass.setImmediates(0, this.#xScale);
 		pass.dispatchWorkgroups(pointWorkgroups);
 
+		nextPass(3);
 		// 3: Emit output (always runs — harmless in passthrough)
 		pass.setPipeline(this.#emitOutputPipeline!);
 		pass.setBindGroup(0, this.#inputBindGroups.get('emitOutput')!);
 		pass.setBindGroup(1, this.#outputBindGroup!);
 		pass.dispatchWorkgroups(binWorkgroups);
 
+		nextPass(4);
 		// 4: Compact + write indirect instance count (skips in passthrough)
 		pass.setPipeline(this.#compactPipeline!);
 		pass.setBindGroup(0, this.#fillBindGroup!);
 		pass.setBindGroup(1, this.#controlBindGroup!);
 		pass.dispatchWorkgroups(this.#numSeries);
 
+		nextPass(5);
 		// 5a: Passthrough x,y copy + set indirect count (skips in decimate)
 		pass.setPipeline(this.#passthroughXYPipeline!);
 		pass.setBindGroup(0, this.#pass5aInputBindGroup!);
 		pass.setBindGroup(1, this.#pass5aOutputBindGroup!);
 		pass.dispatchWorkgroups(pointWorkgroups);
 
+		nextPass(6);
 		// 5b: Passthrough series,color copy (skips in decimate)
 		pass.setPipeline(this.#passthroughSCPipeline!);
 		pass.setBindGroup(0, this.#pass5bInputBindGroup!);

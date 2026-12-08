@@ -3676,6 +3676,13 @@ fn fragmentMain(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32
 	cullCell: number | null = null;
 	/** Rows a culled cell counts at most, in place of the rule's (cullSaturation). */
 	cullSaturate: number | null = null;
+	/**
+	 * Encode each M4 decimation dispatch in a compute pass of its own,
+	 * labelled `m4:<dispatch>`, so a page's pass timer times them apart
+	 * (/test/m4-decimation?m4split=1). Off: one pass, `m4`. For measuring
+	 * only: a pass boundary is a cost of its own.
+	 */
+	m4SplitPasses = false;
 
 	get presentationFormat(): GPUTextureFormat | null {
 		return this.#presentationFormat;
