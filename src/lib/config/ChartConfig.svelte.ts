@@ -39,6 +39,10 @@ export interface DynamicLayer {
 	readonly spec: MarkSpec;
 	/** The static mark this layer replaced (`replaceMark`), hidden while it stands in. */
 	readonly replacedId?: string;
+	/** The mark this layer was laid over (`layerMark`), dimmed under it. */
+	readonly overId?: string;
+	/** That mark's opacity before it was dimmed, given back when the layer goes (`removeLayer`). */
+	readonly overOpacity?: number;
 }
 
 /**
@@ -947,6 +951,157 @@ export class ChartConfig {
 	}
 
 	/**
+	 * Lay `spec` over `overId` as a new dynamic layer, `overId` staying, dimmed
+	 * to `dim` (its opacity param) as the layer fades in: dots over the binned
+	 * rects they are the rows of. Returns the layer's id.
+	 *
+	 * A layer whose mark reports rest waits at alpha 0 for its first rest, as a
+	 * replacement does, and only then fades in and dims `overId`: nothing dims
+	 * while it loads. If it fails, the step and its `checkpoint` are taken back.
+	 */
+	layerMark(
+		overId: string,
+		spec: MarkSpec,
+		options?: { checkpoint?: string; dim?: number; id?: string }
+	): string {
+		this.resolve(null, 'handoff:failed');
+		const pushed =
+			options?.checkpoint !== undefined ? this.#pushCheckpoint(options.checkpoint) : null;
+		const id = options?.id ?? `dyn-${spec.mark}-${++this.#nextDynamicId}`;
+		const base = this.#entries.get(overId)?.opacity;
+		const overOpacity =
+			typeof base === 'number' ? this.getParam(overId, 'opacity', base) : undefined;
+		const before: UndoEntry = {
+			snapshot: this.#takeSnapshot(),
+			dynamicLayers: this.#dynamicLayers
+		};
+		const layer: DynamicLayer =
+			overOpacity !== undefined ? { id, spec, overId, overOpacity } : { id, spec, overId };
+		this.#setDynamicLayers(this.#dynamicLayers, [...this.#dynamicLayers, layer]);
+		const after: UndoEntry = { snapshot: this.#takeSnapshot(), dynamicLayers: this.#dynamicLayers };
+		// What was just laid is what one tunes next.
+		this.#chosen = id;
+		const dim = () => {
+			if (typeof base === 'number' && options?.dim !== undefined) {
+				this.setParam(overId, 'opacity', options.dim, base);
+			}
+		};
+		if (REST_REPORTING_MARKS.has(spec.mark)) {
+			this.#beginCrossfade(
+				id,
+				[],
+				() => {
+					this.#invertStep(before, after);
+					if (pushed) this.#takeBackCheckpoint(pushed);
+				},
+				dim
+			);
+		} else {
+			dim();
+		}
+		return id;
+	}
+
+	/**
+	 * The mark Shift+scroll tunes, chosen (j/k, ↑/↓): null, the one hovered.
+	 * Exploration state, not intent: outside undo. Read through `chosenMark`,
+	 * which forgets a mark no longer tunable.
+	 */
+	#chosen: string | null = null;
+
+	/** Whether `markId` has a Shift+scroll param and is interactive: one to choose. */
+	#tunable(markId: string): boolean {
+		return this.isMarkInteractive(markId) && !!this.#markParams.get(markId)?.getScrubParam();
+	}
+
+	/** The mark chosen for Shift+scroll, while it is still tunable; null: none chosen. */
+	get chosenMark(): string | null {
+		const chosen = this.#chosen;
+		return chosen !== null && this.#tunable(chosen) ? chosen : null;
+	}
+
+	/** Choose `markId` for Shift+scroll (null: none, the hovered mark again). */
+	chooseMark(markId: string | null): void {
+		this.#chosen = markId;
+	}
+
+	/**
+	 * Choose the tunable mark `step` along (-1 up, toward the top; +1 down),
+	 * top first by draw order, kept at the ends. With none chosen, `from`
+	 * (the hovered mark) if tunable, else the top or the bottom. Null when
+	 * nothing is tunable.
+	 */
+	chooseNext(step: number, from: string | null): string | null {
+		const marks: string[] = [];
+		for (const markId of this.#markParams.keys()) {
+			if (this.#tunable(markId)) marks.push(markId);
+		}
+		if (marks.length === 0) return null;
+		marks.sort((a, b) => (this.#orders.get(b) ?? 0) - (this.#orders.get(a) ?? 0));
+		const chosen = this.chosenMark;
+		let next: string;
+		if (chosen !== null) {
+			const at = marks.indexOf(chosen);
+			next = marks[Math.max(0, Math.min(marks.length - 1, at + step))];
+		} else if (from !== null && marks.includes(from)) {
+			next = from;
+		} else {
+			next = step < 0 ? marks[0] : marks[marks.length - 1];
+		}
+		this.#chosen = next;
+		return next;
+	}
+
+	/** How many marks Shift+scroll could tune: with more than one, the readout names the one it does. */
+	get tunableCount(): number {
+		let n = 0;
+		for (const markId of this.#markParams.keys()) if (this.#tunable(markId)) n++;
+		return n;
+	}
+
+	/**
+	 * The stack `markId` is in, bottom to top: the mark under, then the layers
+	 * laid over it (`layerMark`), in the order laid. A mark with none is a
+	 * stack of one.
+	 */
+	stackOf(markId: string): string[] {
+		const base = this.#dynamicLayers.find((l) => l.id === markId)?.overId ?? markId;
+		const stack = [base];
+		for (const layer of this.#dynamicLayers) {
+			if (layer.overId === base) stack.push(layer.id);
+		}
+		return stack;
+	}
+
+	/** The live layer laid over `markId` (`layerMark`), or null. */
+	layerOver(markId: string): string | null {
+		return this.#dynamicLayers.find((l) => l.overId === markId)?.id ?? null;
+	}
+
+	/** The kind of mark (`markType`) the layer `markId` was laid over, while it is there; else null. */
+	laidOverMarkType(markId: string): string | null {
+		const overId = this.#dynamicLayers.find((l) => l.id === markId)?.overId;
+		return overId ? (this.#entries.get(overId)?.markType ?? null) : null;
+	}
+
+	/**
+	 * Take away the layer `markId` laid over another (`layerMark`): it fades
+	 * out, and the mark under it gets back the opacity it had. False when it
+	 * is no such layer.
+	 */
+	removeLayer(markId: string, options?: { checkpoint?: string }): boolean {
+		const layer = this.#dynamicLayers.find((l) => l.id === markId);
+		if (!layer?.overId) return false;
+		if (options?.checkpoint !== undefined) this.checkpoint(options.checkpoint);
+		this.removeMark(markId);
+		const base = this.#entries.get(layer.overId)?.opacity;
+		if (typeof base === 'number') {
+			this.setParam(layer.overId, 'opacity', layer.overOpacity ?? base, base);
+		}
+		return true;
+	}
+
+	/**
 	 * Switch from `outgoingId` to `incomingId` by `mutate` (the intent change):
 	 * when the outgoing mark is drawn and the incoming one reports rest, hold
 	 * the outgoing at full visibility until the incoming rests, then crossfade;
@@ -1007,7 +1162,12 @@ export class ChartConfig {
 	 * Register a waiting crossfade handoff between `outgoingIds` (already held at
 	 * alpha 1) and `incomingId` (held at alpha 0 until its first commit rests).
 	 */
-	#beginCrossfade(incomingId: string, outgoingIds: readonly string[], revert: () => void): void {
+	#beginCrossfade(
+		incomingId: string,
+		outgoingIds: readonly string[],
+		revert: () => void,
+		onFade?: () => void
+	): void {
 		const incomingPresence = this.#presences.get(incomingId);
 		if (incomingPresence) {
 			incomingPresence.holdCrossfadeIn();
@@ -1034,6 +1194,7 @@ export class ChartConfig {
 					this.#presences.get(outId)?.releaseCrossfadeOut();
 				}
 				this.#presences.get(incomingId)?.releaseCrossfadeIn();
+				onFade?.();
 				this.report({
 					markId: incomingId,
 					kind: 'handoff:stalled',
@@ -1053,6 +1214,7 @@ export class ChartConfig {
 					this.#presences.get(outId)?.releaseCrossfadeOut();
 				}
 				this.#presences.get(incomingId)?.releaseCrossfadeIn();
+				onFade?.();
 			},
 			onCancel: (deferSync) => {
 				cleanup();

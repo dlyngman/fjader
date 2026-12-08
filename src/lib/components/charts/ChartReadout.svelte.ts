@@ -9,13 +9,19 @@
  * idle. One timer per gesture and axis, pushed back by the events that
  * follow, as ChartHover.wheel's: a stream of events sets no timer each.
  *
- * A readout may offer a suggestion (`offer`): Shift+scroll pushing past a
- * bound says what Enter would do instead (mark-suggestions.ts).
+ * A readout may offer suggestions (`offer`): Shift+scroll pushing past a
+ * bound says what Enter would do instead (mark-suggestions.ts), a list to
+ * select from.
  *
  * Owned by the chart container, as ChartHover is. Set from event handlers only.
  */
 
-import type { MarkSuggestion } from '$lib/interactors/mark-suggestions';
+import {
+	modesOf,
+	type MarkSuggestion,
+	type SuggestionAction,
+	type SuggestionMode
+} from '$lib/interactors/mark-suggestions';
 
 /** How long a readout stays after its gesture's last event. */
 export const READOUT_HOLD_MS = 1000;
@@ -25,18 +31,41 @@ export const READOUT_FADE_MS = 200;
 export const READOUT_HINT_HOLD_MS = 2500;
 
 /**
- * A suggestion offered with a readout (`ChartReadout.offer`): applied by
- * Enter while it shows and the view it was offered for has not moved.
+ * Suggestions offered with a readout (`ChartReadout.offer`), one selected and
+ * the way it is taken (its mode), said one at a time: applied by Enter while
+ * it shows and the view it was offered for has not moved. ↑/↓ select another
+ * (stepHint), ←/→ another mode (modeHint).
  */
 export interface ReadoutHint {
 	readonly cellId: string;
 	readonly markId: string;
-	readonly suggestion: MarkSuggestion;
+	readonly suggestions: readonly MarkSuggestion[];
+	readonly index: number;
+	readonly mode: SuggestionMode;
 	/** The x and y domains it was offered in. */
 	readonly x0: number;
 	readonly x1: number;
 	readonly y0: number;
 	readonly y1: number;
+}
+
+/** What a hint's selection does. */
+export function hintAction(hint: ReadoutHint): SuggestionAction | null {
+	return hint.suggestions[hint.index]?.actions[hint.mode] ?? null;
+}
+
+/**
+ * A hint as the readout says it: the selection's own label (as the palette
+ * row says it), and which keys select another (`↑↓` another suggestion,
+ * `←→` another way to take it): `finest · ⏎ switch to dots · 5k rows · ←→`.
+ */
+function hintText(hint: ReadoutHint): string {
+	const action = hintAction(hint);
+	const label = action ? action.label.charAt(0).toLowerCase() + action.label.slice(1) : '';
+	const keys =
+		(hint.suggestions.length > 1 ? ' ↑↓' : '') +
+		(modesOf(hint.suggestions[hint.index]).length > 1 ? ' ←→' : '');
+	return `⏎ ${label}${keys ? ` ·${keys}` : ''}`;
 }
 
 /**
@@ -183,35 +212,74 @@ export class ChartReadout {
 	}
 
 	/**
-	 * Say `text` in `cellId`'s x spot with `suggestion` after it (`⏎ dots`),
-	 * held READOUT_HINT_HOLD_MS, for the view whose domains are `x` and `y`.
+	 * Say `suggestions` in `cellId`'s x spot, the first selected in its first
+	 * mode (`⏎ switch to dots · 5k rows · ←→`), held READOUT_HINT_HOLD_MS, for
+	 * the view whose domains are `x` and `y`. The readout of the bound they
+	 * are past is not said with them: they are what is past it.
 	 */
 	offer(
 		cellId: string,
 		markId: string,
-		suggestion: MarkSuggestion,
-		text: string,
+		suggestions: readonly MarkSuggestion[],
 		x: ArrayLike<unknown>,
 		y: ArrayLike<unknown>,
 		now: number = performance.now()
 	): void {
-		const said = text ? `${text} · ⏎ ${suggestion.hint}` : `⏎ ${suggestion.hint}`;
-		this.x.show(cellId, said, null, now, READOUT_HINT_HOLD_MS);
-		this.#hint = {
-			cellId,
-			markId,
-			suggestion,
-			x0: Number(x[0]),
-			x1: Number(x[x.length - 1]),
-			y0: Number(y[0]),
-			y1: Number(y[y.length - 1])
-		};
+		if (suggestions.length === 0) return;
+		this.#say(
+			{
+				cellId,
+				markId,
+				suggestions,
+				index: 0,
+				mode: modesOf(suggestions[0])[0],
+				x0: Number(x[0]),
+				x1: Number(x[x.length - 1]),
+				y0: Number(y[0]),
+				y1: Number(y[y.length - 1])
+			},
+			now
+		);
+	}
+
+	#say(hint: ReadoutHint, now: number): void {
+		this.x.show(hint.cellId, hintText(hint), null, now, READOUT_HINT_HOLD_MS);
+		this.#hint = hint;
+	}
+
+	/** Select the suggestion `step` along (↑/↓, wrapping); false with none offered in `cellId`. */
+	stepHint(cellId: string, step: number, now: number = performance.now()): boolean {
+		const hint = this.#shownHint(cellId);
+		if (!hint) return false;
+		const n = hint.suggestions.length;
+		const index = (((hint.index + step) % n) + n) % n;
+		const modes = modesOf(hint.suggestions[index]);
+		this.#say({ ...hint, index, mode: modes.includes(hint.mode) ? hint.mode : modes[0] }, now);
+		return true;
+	}
+
+	/** Select the selected suggestion's mode `step` along (←/→); false with none offered in `cellId`. */
+	modeHint(cellId: string, step: number, now: number = performance.now()): boolean {
+		const hint = this.#shownHint(cellId);
+		if (!hint) return false;
+		const modes = modesOf(hint.suggestions[hint.index]);
+		const at = modes.indexOf(hint.mode);
+		const mode = modes[Math.max(0, Math.min(modes.length - 1, at + step))];
+		this.#say({ ...hint, mode }, now);
+		return true;
+	}
+
+	/** The hint offered in `cellId` while its readout is drawn, not fading; the view not asked. */
+	#shownHint(cellId: string): ReadoutHint | null {
+		const hint = this.#hint;
+		if (!hint || hint.cellId !== cellId) return null;
+		return this.x.active && !this.x.fading && this.x.cellId === cellId ? hint : null;
 	}
 
 	/**
-	 * Hold the suggestion offered in `cellId` again, the scroll that offered it
-	 * going on, while it is drawn for the view `x` by `y` (`hintFor`). False
-	 * when there is none to hold (faded, taken back, another view).
+	 * Hold the suggestions offered in `cellId` again, the scroll that offered
+	 * them going on, while drawn for the view `x` by `y` (`hintFor`). False
+	 * when there are none to hold (faded, taken back, another view).
 	 */
 	renewHint(
 		cellId: string,
@@ -233,9 +301,8 @@ export class ChartReadout {
 		x: ArrayLike<unknown> | null | undefined,
 		y: ArrayLike<unknown> | null | undefined
 	): ReadoutHint | null {
-		const hint = this.#hint;
-		if (!hint || hint.cellId !== cellId) return null;
-		if (!this.x.active || this.x.fading || this.x.cellId !== cellId) return null;
+		const hint = this.#shownHint(cellId);
+		if (!hint) return null;
 		if (moved(x, hint.x0, hint.x1) || moved(y, hint.y0, hint.y1)) return null;
 		return hint;
 	}

@@ -286,6 +286,52 @@ describe('ChartConfig', () => {
 	});
 });
 
+describe('choosing the mark Shift+scroll tunes', () => {
+	const tunable = () =>
+		({
+			getParams: () => [],
+			getScrubParam: () => ({ id: 'p', label: 'p', get: () => 0, set: () => {}, scrub: {} }),
+			scrub: () => false,
+			readout: () => null,
+			bound: () => null,
+			getDensityCtx: () => null,
+			getDensityHost: () => null
+		}) as never as MarkParamSurface;
+	const untunable = () => ({ ...(tunable() as object), getScrubParam: () => null }) as never;
+
+	function chart() {
+		const config = new ChartConfig();
+		for (const id of ['rects', 'line', 'dots']) config.registerMark(id, 'x', {});
+		config.registerMarkParams('rects', tunable());
+		config.registerMarkParams('line', untunable());
+		config.registerMarkParams('dots', tunable());
+		return config;
+	}
+
+	it('chooses among the tunable marks, top first by draw order, kept at the ends', () => {
+		const config = chart();
+		expect(config.tunableCount).toBe(2);
+		expect(config.chosenMark).toBeNull();
+		// None chosen: up starts at the top, down at the bottom.
+		expect(config.chooseNext(-1, null)).toBe('dots');
+		expect(config.chooseNext(1, null)).toBe('rects');
+		expect(config.chooseNext(1, null)).toBe('rects');
+		expect(config.chooseNext(-1, null)).toBe('dots');
+		expect(config.chooseNext(-1, null)).toBe('dots');
+	});
+
+	it('starts from the hovered mark, and forgets one that is no longer tunable', () => {
+		const config = chart();
+		expect(config.chooseNext(-1, 'rects')).toBe('rects');
+		config.unregisterMarkParams('rects');
+		expect(config.chosenMark).toBeNull();
+		config.chooseMark('dots');
+		expect(config.chosenMark).toBe('dots');
+		config.chooseMark(null);
+		expect(config.chosenMark).toBeNull();
+	});
+});
+
 describe('binnedMarkParams and singleScrubParams', () => {
 	const surface = (ids: string[], scrubbable = true) =>
 		({
@@ -933,6 +979,78 @@ describe('deferred dynamic layer removal and crossfade handoffs', () => {
 		expect(edited.canUndo).toBe(true);
 		expect(edited.undo()).toBe(true);
 		expect(edited.canUndo).toBe(true);
+	});
+
+	/** A static heatmap of opacity 1 at rest, and dots laid over it, waiting at alpha 0. */
+	function layeredHeatmap() {
+		const config = new ChartConfig();
+		const heatEntry = config.registerMark('rect-1', 'rect', {
+			table: () => 't',
+			opacity: () => 1,
+			hidden: () => false
+		});
+		const heat = attachMarkPresence(config, 'rect-1', () => Boolean(heatEntry.hidden));
+		heat.renderer.finishFade();
+		const dotsId = config.layerMark(
+			'rect-1',
+			{ mark: 'dot', table: 't', x: 'x', y: 'y' },
+			{ checkpoint: 'Dots on top', dim: 0.35 }
+		);
+		const dotsEntry = config.registerMark(dotsId, 'dot', { table: () => 't', hidden: () => false });
+		const dots = attachMarkPresence(config, dotsId, () => Boolean(dotsEntry.hidden));
+		return { config, heatEntry, heat, dotsId, dots };
+	}
+
+	it('lays dots over rects: they wait at 0, then fade in as the rects dim, one undo step', () => {
+		const { config, heat, dotsId, dots } = layeredHeatmap();
+		expect(config.layerOver('rect-1')).toBe(dotsId);
+		expect(config.laidOverMarkType(dotsId)).toBe('rect');
+		// Waiting: the rects stay as they are, still interactive.
+		expect(dots.presence.heldAtZero).toBe(true);
+		expect(config.getParam('rect-1', 'opacity', 1)).toBe(1);
+		expect(heat.presence.interactive).toBe(true);
+
+		config.notifyRest(dotsId);
+		expect(dots.renderer.fades).toEqual([1]);
+		expect(config.getParam('rect-1', 'opacity', 1)).toBe(0.35);
+		expect(heat.presence.interactive).toBe(true);
+
+		expect(config.undo()).toBe(true);
+		expect(config.dynamicLayers).toHaveLength(0);
+		expect(config.getParam('rect-1', 'opacity', 1)).toBe(1);
+	});
+
+	it('a stack is the mark and the layers over it; the one laid is chosen for Shift+scroll', () => {
+		const { config, dotsId } = layeredHeatmap();
+		expect(config.stackOf('rect-1')).toEqual(['rect-1', dotsId]);
+		expect(config.stackOf(dotsId)).toEqual(['rect-1', dotsId]);
+		// Chosen as it is laid, though not yet tunable: no surface registered here.
+		expect(config.chosenMark).toBeNull();
+		config.chooseMark(null);
+		config.notifyRest(dotsId);
+		config.removeLayer(dotsId);
+		expect(config.stackOf('rect-1')).toEqual(['rect-1']);
+	});
+
+	it('a layer that fails is taken back with its checkpoint, the rects never dimmed', () => {
+		const { config, dotsId } = layeredHeatmap();
+		config.report({ markId: dotsId, kind: 'query', severity: 'fatal', message: 'boom' });
+		expect(config.dynamicLayers).toHaveLength(0);
+		expect(config.getParam('rect-1', 'opacity', 1)).toBe(1);
+		expect(config.canUndo).toBe(false);
+	});
+
+	it('removing the layer gives the rects back the opacity they had, one undo step', () => {
+		const { config, dotsId } = layeredHeatmap();
+		config.notifyRest(dotsId);
+		expect(config.removeLayer(dotsId, { checkpoint: 'Remove dots' })).toBe(true);
+		expect(config.dynamicLayers).toHaveLength(0);
+		expect(config.layerOver('rect-1')).toBeNull();
+		expect(config.getParam('rect-1', 'opacity', 1)).toBe(1);
+		expect(config.undo()).toBe(true);
+		expect(config.dynamicLayers.map((l) => l.id)).toEqual([dotsId]);
+		expect(config.getParam('rect-1', 'opacity', 1)).toBe(0.35);
+		expect(config.removeLayer('rect-1')).toBe(false);
 	});
 
 	it('does not stall waiting on mark types that do not report commit rest', () => {
