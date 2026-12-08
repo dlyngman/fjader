@@ -10,22 +10,35 @@ beforeAll(() => {
 	g.GPUShaderStage ??= { COMPUTE: 4 };
 });
 
-function setup(opts: { split?: boolean } = {}) {
+function setup(opts: { split?: boolean; features?: string[] } = {}) {
 	const log: string[] = [];
 	const destroyed: string[] = [];
 	const buffer = (label = '') =>
 		({ label, destroy: () => destroyed.push(label) }) as unknown as GPUBuffer;
 	/** Every call that reaches the GPU's buffers and bind groups, by what it touched. */
 	const gpu: string[] = [];
+	/** Each compute pipeline's shader, by the pipeline's label. */
+	const shaders = new Map<string, string>();
 	const device = {
+		// The test devices of older tests have no `features`: left out, as there.
+		...(opts.features ? { features: new Set(opts.features) } : {}),
 		createBuffer: ({ label }: { label?: string }) => {
 			gpu.push(`create ${label}`);
 			return buffer(label);
 		},
-		createShaderModule: () => ({}),
+		createShaderModule: ({ code }: { code: string }) => ({ code }),
 		createBindGroupLayout: () => ({}),
 		createPipelineLayout: () => ({}),
-		createComputePipeline: ({ label }: { label?: string }) => ({ label }),
+		createComputePipeline: ({
+			label,
+			compute
+		}: {
+			label?: string;
+			compute: { module: { code: string } };
+		}) => {
+			shaders.set(label ?? '', compute.module.code);
+			return { label };
+		},
 		createBindGroup: ({ label }: { label?: string }) => {
 			gpu.push(`bind ${label}`);
 			return { label };
@@ -64,7 +77,7 @@ function setup(opts: { split?: boolean } = {}) {
 		m4.encode(encoder, buffers, points, version);
 		return [...log];
 	};
-	return { m4, scale, inputs, buffer, frame, retired, destroyed, gpu };
+	return { m4, scale, inputs, buffer, frame, retired, destroyed, gpu, shaders };
 }
 
 describe('M4Decimator.outputFor', () => {
@@ -112,6 +125,30 @@ describe('M4Decimator.outputFor', () => {
 		frame(5000);
 		m4.outputFor(5000);
 		expect(frame(5000)).toEqual([]);
+	});
+});
+
+describe('M4Decimator binning kernel', () => {
+	const subgroupOps = (code: string | undefined) => /subgroupMin|enable subgroups/.test(code ?? '');
+
+	it('reduces across a subgroup where the device has `subgroups`', () => {
+		const { shaders } = setup({ features: ['timestamp-query', 'subgroups'] });
+		expect(subgroupOps(shaders.get('m4-bin-points'))).toBe(true);
+	});
+
+	it('bins a row at a time without it, or on a device that lists no features', () => {
+		expect(subgroupOps(setup({ features: ['timestamp-query'] }).shaders.get('m4-bin-points'))).toBe(
+			false
+		);
+		expect(subgroupOps(setup().shaders.get('m4-bin-points'))).toBe(false);
+	});
+
+	it('is the only kernel that changes: every other is the same on both devices', () => {
+		const plain = setup().shaders;
+		const sub = setup({ features: ['subgroups'] }).shaders;
+		for (const [label, code] of plain) {
+			if (label !== 'm4-bin-points') expect(sub.get(label), label).toBe(code);
+		}
 	});
 });
 

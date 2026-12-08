@@ -843,11 +843,14 @@ export class GPUCoordinator {
 			throw new Error(HTML_IN_CANVAS_MISSING_MESSAGE);
 		}
 
-		// The feature is for timing probes that read this device (the frame probe
-		// of /test/dashboard-30); the coordinator itself holds no query set.
-		this.#device = await adapter.requestDevice({
-			requiredFeatures: this.#canTimestamp ? ['timestamp-query'] : []
-		});
+		// `timestamp-query` is for timing probes that read this device (the frame
+		// probe of /test/dashboard-30); the coordinator itself holds no query set.
+		// `subgroups` lets the M4 decimator reduce its binning atomics across a
+		// subgroup (M4Decimator); without it, it bins a row at a time.
+		const features: GPUFeatureName[] = [];
+		if (this.#canTimestamp) features.push('timestamp-query');
+		if (adapter.features.has('subgroups')) features.push('subgroups');
+		this.#device = await adapter.requestDevice({ requiredFeatures: features });
 
 		// Lost for a reason other than destroy(): a driver crash, a GPU process
 		// restart, the adapter going away.

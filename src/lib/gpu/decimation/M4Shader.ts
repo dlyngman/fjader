@@ -7,7 +7,8 @@
  *
  * Uses 8 compute dispatches:
  *   Pass 0 (initBins): Read JS decision + init bin atomics
- *   Pass 1 (binPoints): Bin each point (if decimating)
+ *   Pass 1 (binPoints): Bin each point (if decimating); subgroup-reduced
+ *     atomics where the device has `subgroups`
  *   Pass 2 (findMinMaxIndices): Find indices of min/max Y points per bin
  *   Pass 3 (plan): Each bin's unique points, deduplicated, and their count
  *   Pass 4 (scan): Each bin's offset in its series (prefix sum of the counts)
@@ -135,57 +136,29 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 `;
 
+/** The bin key of a row that is not binned (NaN x or y, no series). */
+const NO_BIN = 0xffffffff;
+
 /**
- * Pass 1: Bin each point by scaled x position.
- *
- * Only runs binning when decimating (control[4] == 1).
- * Early-exits entirely in passthrough mode.
- *
- * Group 0: inputLayout (x, y, series, [color dummy], config, bins)
- * Group 1: controlLayout (control)
- * Immediates: the x scale (ScaleParam)
+ * Which bin a row falls in: its series' block, then its x through the x
+ * scale. Bins 0 and numBins−1 are boundary bins, catching the rows off either
+ * end of the view (for the line's connections out of it); bins 1..numBins−2
+ * are the view's pixels. NO_BIN for a row that is not binned: NaN x or y,
+ * tested on the bits before either becomes a float, or a series that is NaN,
+ * negative (null) or past the last. The binning passes all call this, so they
+ * agree on every row's bin.
  */
-const BIN_POINTS_SHADER = /* wgsl */ `
-requires immediate_address_space;
-${SHARED_TYPES}
-${X_SCALE_IMMEDIATE}
+const BIN_KEY_OF = /* wgsl */ `
+const NO_BIN = ${NO_BIN}u;
 
-@group(0) @binding(0) var<storage, read> xBits: array<u32>;
-@group(0) @binding(1) var<storage, read> yBits: array<u32>;
-@group(0) @binding(2) var<storage, read> seriesBits: array<u32>;
-@group(0) @binding(4) var<uniform> config: M4Config;
-@group(0) @binding(5) var<storage, read_write> bins: array<M4Bin>;
-@group(1) @binding(0) var<storage, read_write> control: array<atomic<u32>>;
-
-@compute @workgroup_size(${WORKGROUP_SIZE})
-fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
-	// Only bin if decimating
-	if (atomicLoad(&control[4]) == 0u) { return; }
-
-	let idx = gid.x;
-	if (idx >= config.pointCount) { return; }
-
-	// Skip NaN points, tested on the bits before either becomes a float
-	let xb = xBits[idx];
-	let yb = yBits[idx];
-	if (isNanBits(xb) || isNanBits(yb)) { return; }
-	let x = bitcast<f32>(xb);
-
-	let domainMin = xScale.p1;
-	let domainMax = xScale.p2;
-
-	let t = (x - domainMin) / (domainMax - domainMin);
-
-	// Series: 0-indexed from ViewManager (-1 = null/unknown, 0+ = categories)
-	let seriesB = seriesBits[idx];
-	if (isNanBits(seriesB)) { return; }
+fn binKeyOf(xb: u32, yb: u32, seriesB: u32) -> u32 {
+	if (isNanBits(xb) || isNanBits(yb) || isNanBits(seriesB)) { return NO_BIN; }
 	let seriesF = bitcast<f32>(seriesB);
-	if (seriesF < 0.0) { return; }
+	if (seriesF < 0.0) { return NO_BIN; }
 	let series = u32(seriesF);
-	if (series >= config.numSeries) { return; }
+	if (series >= config.numSeries) { return NO_BIN; }
 
-	// Bin assignment: boundary bins capture off-screen points for line connectivity.
-	// Bins 0 and numBins-1 are boundary bins; bins 1..numBins-2 map to viewport pixels.
+	let t = (bitcast<f32>(xb) - xScale.p1) / (xScale.p2 - xScale.p1);
 	var bin: u32;
 	if (t < 0.0) {
 		bin = 0u;
@@ -195,7 +168,47 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 		let innerBins = config.numBins - 2u;
 		bin = 1u + min(u32(floor(t * f32(innerBins))), innerBins - 1u);
 	}
-	let binKey = series * config.numBins + bin;
+	return series * config.numBins + bin;
+}
+`;
+
+/** The bindings passes 1 and 2 read (group 1, the control buffer, is bound but unread). */
+const BIN_BINDINGS = /* wgsl */ `
+@group(0) @binding(0) var<storage, read> xBits: array<u32>;
+@group(0) @binding(1) var<storage, read> yBits: array<u32>;
+@group(0) @binding(2) var<storage, read> seriesBits: array<u32>;
+@group(0) @binding(4) var<uniform> config: M4Config;
+@group(0) @binding(5) var<storage, read_write> bins: array<M4Bin>;
+`;
+
+/**
+ * Pass 1: Bin each point by scaled x position, one thread a row: four atomics
+ * on its bin (first and last index, min and max y).
+ *
+ * Only when decimating, read from the config: a uniform, so the return is
+ * uniform control flow, and no atomic read of one word by every row.
+ *
+ * Group 0: inputLayout (x, y, series, [color dummy], config, bins)
+ * Group 1: controlLayout (bound, unread)
+ * Immediates: the x scale (ScaleParam)
+ */
+const BIN_POINTS_SHADER = /* wgsl */ `
+requires immediate_address_space;
+${SHARED_TYPES}
+${X_SCALE_IMMEDIATE}
+${BIN_BINDINGS}
+${BIN_KEY_OF}
+
+@compute @workgroup_size(${WORKGROUP_SIZE})
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+	if (config.decimationMode != 1u) { return; }
+
+	let idx = gid.x;
+	if (idx >= config.pointCount) { return; }
+
+	let yb = yBits[idx];
+	let binKey = binKeyOf(xBits[idx], yb, seriesBits[idx]);
+	if (binKey == NO_BIN) { return; }
 
 	atomicMin(&bins[binKey].firstIdx, idx);
 	atomicMax(&bins[binKey].lastIdx, idx);
@@ -207,68 +220,103 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 `;
 
 /**
+ * Pass 1, where the device has \`subgroups\`: the same bins, with the atomics
+ * reduced across a subgroup first.
+ *
+ * The rows are sorted by (series, x), so neighbouring threads mostly fall in
+ * one bin, and zoomed in, every row off the view piles into a boundary bin:
+ * four atomics a row on one address serialize. Here a subgroup whose binned
+ * rows all share a bin reduces their first and last index and min and max y,
+ * and one lane does the four atomics for all of them; its rows that are not
+ * binned (NaN, a null series, past the end) take no part. A subgroup that
+ * spans bins does them a row at a time, as pass 1 does.
+ * The bins come out the same either way: min and max are order-free.
+ *
+ * Subgroup operations need uniform control flow, so after the decimation
+ * check (on a uniform) no thread returns: a row past the end or not binned
+ * carries NO_BIN and neutral values through every reduction. No subgroup size
+ * is assumed (Apple 32, NVIDIA 32, AMD 32 or 64, Intel 8 to 32).
+ */
+const BIN_POINTS_SUBGROUP_SHADER = /* wgsl */ `
+enable subgroups;
+requires immediate_address_space;
+${SHARED_TYPES}
+${X_SCALE_IMMEDIATE}
+${BIN_BINDINGS}
+${BIN_KEY_OF}
+
+@compute @workgroup_size(${WORKGROUP_SIZE})
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+	if (config.decimationMode != 1u) { return; }
+
+	let idx = gid.x;
+	var binKey = NO_BIN;
+	var ySortable = 0u;
+	if (idx < config.pointCount) {
+		let yb = yBits[idx];
+		binKey = binKeyOf(xBits[idx], yb, seriesBits[idx]);
+		ySortable = sortableFromBits(yb);
+	}
+	let valid = binKey != NO_BIN;
+
+	// In uniform control flow, every lane taking part.
+	let elected = subgroupElect();
+	let firstIdx = subgroupMin(select(0xFFFFFFFFu, idx, valid));
+	let lastIdx = subgroupMax(select(0u, idx, valid));
+	let minY = subgroupMin(select(0xFFFFFFFFu, ySortable, valid));
+	let maxY = subgroupMax(select(0u, ySortable, valid));
+	// NO_BIN is the largest key: a lane that is not binned never sets the min,
+	// and gives 0 to the max. Equal, and not NO_BIN: every binned lane in one bin.
+	let leader = subgroupMin(binKey);
+	let same = leader == subgroupMax(select(0u, binKey, valid));
+
+	if (same && leader != NO_BIN) {
+		// Every binned lane in one bin: one lane for all.
+		if (elected) {
+			atomicMin(&bins[leader].firstIdx, firstIdx);
+			atomicMax(&bins[leader].lastIdx, lastIdx);
+			atomicMin(&bins[leader].minYSortable, minY);
+			atomicMax(&bins[leader].maxYSortable, maxY);
+		}
+	} else if (valid) {
+		atomicMin(&bins[binKey].firstIdx, idx);
+		atomicMax(&bins[binKey].lastIdx, idx);
+		atomicMin(&bins[binKey].minYSortable, ySortable);
+		atomicMax(&bins[binKey].maxYSortable, ySortable);
+	}
+}
+`;
+
+/**
  * Pass 2: Find indices of min/max Y points.
  * Each thread re-checks if its Y value matches the bin's min/max.
  * Uses atomicMin for deterministic tie-breaking (smallest index wins).
  *
- * Early-exits entirely in passthrough mode (no work needed).
+ * Only when decimating, read from the config as pass 1 does.
  *
  * Group 0: inputLayout (x, y, series, [color dummy], config, bins)
- * Group 1: controlLayout (control — only reads shouldDecimate)
+ * Group 1: controlLayout (bound, unread)
  * Immediates: the x scale (ScaleParam)
  */
 const FIND_MINMAX_SHADER = /* wgsl */ `
 requires immediate_address_space;
 ${SHARED_TYPES}
 ${X_SCALE_IMMEDIATE}
-
-@group(0) @binding(0) var<storage, read> xBits: array<u32>;
-@group(0) @binding(1) var<storage, read> yBits: array<u32>;
-@group(0) @binding(2) var<storage, read> seriesBits: array<u32>;
-@group(0) @binding(4) var<uniform> config: M4Config;
-@group(0) @binding(5) var<storage, read_write> bins: array<M4Bin>;
-@group(1) @binding(0) var<storage, read_write> control: array<atomic<u32>>;
+${BIN_BINDINGS}
+${BIN_KEY_OF}
 
 @compute @workgroup_size(${WORKGROUP_SIZE})
 fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
-	if (atomicLoad(&control[4]) == 0u) { return; }
+	if (config.decimationMode != 1u) { return; }
 
 	let idx = gid.x;
 	if (idx >= config.pointCount) { return; }
 
-	// NaN skip on the bits (matches binPoints pass)
-	let xb = xBits[idx];
 	let yb = yBits[idx];
-	if (isNanBits(xb) || isNanBits(yb)) { return; }
-	let x = bitcast<f32>(xb);
-
-	let domainMin = xScale.p1;
-	let domainMax = xScale.p2;
-
-	let t = (x - domainMin) / (domainMax - domainMin);
-
-	// Series: 0-indexed (matches binPoints pass)
-	let seriesB = seriesBits[idx];
-	if (isNanBits(seriesB)) { return; }
-	let seriesF = bitcast<f32>(seriesB);
-	if (seriesF < 0.0) { return; }
-	let series = u32(seriesF);
-	if (series >= config.numSeries) { return; }
-
-	// Boundary bin clamping (matches binPoints pass)
-	var bin: u32;
-	if (t < 0.0) {
-		bin = 0u;
-	} else if (t > 1.0) {
-		bin = config.numBins - 1u;
-	} else {
-		let innerBins = config.numBins - 2u;
-		bin = 1u + min(u32(floor(t * f32(innerBins))), innerBins - 1u);
-	}
-	let binKey = series * config.numBins + bin;
+	let binKey = binKeyOf(xBits[idx], yb, seriesBits[idx]);
+	if (binKey == NO_BIN) { return; }
 
 	let ySortable = sortableFromBits(yb);
-
 	if (ySortable == atomicLoad(&bins[binKey].minYSortable)) {
 		atomicMin(&bins[binKey].minYIdx, idx);
 	}
@@ -630,6 +678,7 @@ export {
 	X_SCALE_IMMEDIATE_SIZE,
 	INIT_BINS_SHADER,
 	BIN_POINTS_SHADER,
+	BIN_POINTS_SUBGROUP_SHADER,
 	FIND_MINMAX_SHADER,
 	PLAN_SHADER,
 	SCAN_SHADER,
