@@ -33,6 +33,7 @@
 		applySuggestion,
 		boundSuggestions,
 		layerName,
+		modesOf,
 		suggestionContext
 	} from '$lib/interactors/mark-suggestions';
 	import { hintAction } from './ChartReadout.svelte';
@@ -749,20 +750,26 @@
 	 * Asked when the gesture's surface changes, not each wheel event.
 	 */
 	let layerSaidFor: MarkParamSurface | null = null;
+	let layerSaidCount = 0;
 	let layerSaid: string | null = null;
 	function layerNameOf(surface: MarkParamSurface): string | null {
-		if (surface === layerSaidFor) return layerSaid;
+		// Again when marks to tune come or go (a layer laid or removed): named
+		// only when there is more than one.
+		const count = chartConfig.tunableCount;
+		if (surface === layerSaidFor && count === layerSaidCount) return layerSaid;
 		layerSaidFor = surface;
+		layerSaidCount = count;
 		const markId = chartConfig.markIdOfParams(surface);
 		layerSaid =
-			markId && chartConfig.tunableCount > 1
-				? layerName(chartConfig, markId, chartContext.scaleTypes)
-				: null;
+			markId && count > 1 ? layerName(chartConfig, markId, chartContext.scaleTypes) : null;
 		return layerSaid;
 	}
 
 	/** Say the mark chosen for Shift+scroll, as a scroll would: `dots · opacity 0.25`. */
 	function sayChosen(markId: string): void {
+		// Another mark: its bound is weighed afresh, its detent pushed from 0.
+		weighedX0 = NaN;
+		detentPx = 0;
 		const value = chartConfig.getMarkParams(markId)?.getScrubParam()?.scrub?.readout() ?? null;
 		const name = layerName(chartConfig, markId, chartContext.scaleTypes);
 		chartReadout?.show(chartContext.chartId, 'x', value ? `${name} · ${value}` : name);
@@ -1019,7 +1026,15 @@
 				const across =
 					key === 'ArrowRight' || key === 'l' ? 1 : key === 'ArrowLeft' || key === 'h' ? -1 : 0;
 				if (along !== 0 || across !== 0) {
+					const moves =
+						along !== 0
+							? hint.suggestions.length > 1
+							: modesOf(hint.suggestions[hint.index]).length > 1;
+					// Nothing to move to: an arrow is the page's (it scrolls), and
+					// j/k/h/l, the hint's while it shows, do nothing.
+					if (!moves && key.startsWith('Arrow')) return;
 					event.preventDefault();
+					if (!moves) return;
 					if (along !== 0) chartReadout!.stepHint(chartContext.chartId, along);
 					else chartReadout!.modeHint(chartContext.chartId, across);
 					return;
