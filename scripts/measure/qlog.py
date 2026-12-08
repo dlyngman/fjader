@@ -21,8 +21,9 @@ Each group's numbers are the median over its runs.
 --window A:B      only statements sent between A and B ms (performance.now() time)
 --by FIELDS       the group key, from connection,class,purpose,table,source,caller
                   (default connection,class,purpose,table, as report())
---raw             keep table names as logged; by default the per-run parts (preagg hashes,
-                  view and dim ids) become `*`, so one table's statements group across runs
+--raw             keep table names and callers as logged; by default the per-run parts
+                  (preagg hashes, view and dim ids, a caller's mark id) become `*`, so one
+                  table's or one kind of mark's statements group across runs
 
 See docs/measuring.md.
 """
@@ -61,8 +62,17 @@ def window_of(log: dict, spec: str | None) -> tuple[float, float] | None:
         named = (log.get('windows') or {}).get(spec)
         if not named:
             raise SystemExit(f'--window: expected drag, A:B or a window the log names, got {spec!r}')
+        # {start, end} as the pages write it; [start, end] as /test/m4-decimation's
+        # logs from #308 (2026-12-08) did.
+        if isinstance(named, (list, tuple)):
+            return float(named[0]), float(named[1])
         return float(named['start']), float(named['end'])
     return float(a), float(b)
+
+
+def normalize_caller(name: str) -> str:
+    """A caller without its mark's per-load id: `lod-line-b0f878c5` is `lod-line-*`."""
+    return re.sub(r'-[0-9a-f]{8}\b', '-*', name)
 
 
 def analyse(log: dict, by: list[str], window: tuple[float, float] | None, raw: bool) -> dict:
@@ -84,7 +94,11 @@ def analyse(log: dict, by: list[str], window: tuple[float, float] | None, raw: b
         parts = []
         for field in by:
             value = str(s.get(field) or ('main' if field == 'connection' else '?'))
-            parts.append(value if raw or field not in ('table', 'source') else normalize(value))
+            if not raw and field in ('table', 'source'):
+                value = normalize(value)
+            elif not raw and field == 'caller':
+                value = normalize_caller(value)
+            parts.append(value)
         key = ' '.join(parts)
         g = groups.setdefault(key, {'n': 0, 'work': 0.0, 'wait': 0.0, 'rows': 0})
         g['n'] += 1
