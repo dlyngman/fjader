@@ -86,6 +86,12 @@
 	 *   hover       12 stops over the middle of a raw scatter (chart 26), each held
 	 *               250 ms so its tooltip lookup runs: the log's statements in
 	 *               window `hover`, by caller (`qlog.py --window hover --by caller`)
+	 *   opacity     with ?opacity=1 only: Shift+wheel over the same scatter, one
+	 *               opacity step (×1.25) an event every 60 ms, from 0.25 down to
+	 *               0.02, up to 0.75 and back to 0.24 (never 1: no hint at the
+	 *               opaque end). Each step eases the renderer's opacity uniform,
+	 *               and the cull's k moves at its thresholds: the phase's frames
+	 *               against idle and hover, and a trace's GC slices in it
 	 *   idle-end    1 s
 	 *
 	 * Per frame: the interval, the main-thread time to the end of rendering, the
@@ -174,10 +180,12 @@
 	// ?tooltip=copy: raw scatters look a hover up in a copy of their rows, as before
 	// they read their table: the hover phase compared in one build.
 	const TOOLTIP_COPY = params.get('tooltip') === 'copy';
+	/** ?opacity=1: an `opacity` phase, Shift+wheel over chart 26's dots, after every other. */
+	const OPACITY = params.get('opacity') === '1';
 	tooltipLookup.copy = TOOLTIP_COPY;
 	const VARIANT = `${LABEL_MODE === 'none' ? 'nolabels' : LABEL_MODE === 'text' ? 'textmark' : 'attached'}-${AXES ? 'axes' : 'noaxes'}${
 		CHART_COUNT < 30 ? `-c${CHART_COUNT}` : ''
-	}${SCALE > 1 ? `-x${SCALE}` : ''}${DOTS ? '' : '-nodots'}${CULL ? '' : '-nocull'}${PRESENT ? '' : '-nopresent'}${TOOLTIP_COPY ? '-ttcopy' : ''}${MUTATIONS ? '-mut' : ''}${GPU_TIME ? '' : '-nogputime'}${CHURN ? `-churn${CHURN}${CHURN_KIND === 'view' ? '' : CHURN_KIND}` : ''}${STACK_JS ? '-stackjs' : ''}${RERUNS ? '-reruns' : ''}${FIT_BARS === undefined ? '' : `-fit${FIT_BARS}`}`;
+	}${SCALE > 1 ? `-x${SCALE}` : ''}${DOTS ? '' : '-nodots'}${CULL ? '' : '-nocull'}${PRESENT ? '' : '-nopresent'}${TOOLTIP_COPY ? '-ttcopy' : ''}${OPACITY ? '-opacity' : ''}${MUTATIONS ? '-mut' : ''}${GPU_TIME ? '' : '-nogputime'}${CHURN ? `-churn${CHURN}${CHURN_KIND === 'view' ? '' : CHURN_KIND}` : ''}${STACK_JS ? '-stackjs' : ''}${RERUNS ? '-reruns' : ''}${FIT_BARS === undefined ? '' : `-fit${FIT_BARS}`}`;
 
 	/** Runs of the JS stack transform so far (?stack=js), over every chart using it. */
 	let jsApplies = 0;
@@ -683,6 +691,42 @@
 					pointer(svg, moveType, r.left + r.width * fx, r.top + r.height * fy);
 					mark('hover', `stop ${i}`);
 					await sleep(HOVER_HOLD_MS);
+				}
+				leave();
+			}
+
+			// Shift+wheel over the same scatter: its opacity, one step an event,
+			// across cullK's thresholds and never to the opaque end (where a push
+			// would offer a hint). After every other phase, as hover's.
+			if (OPACITY && DOTS && has(26)) {
+				const r = plotRect(26);
+				const x = r.left + r.width / 2;
+				const y = r.top + r.height / 2;
+				enter(26, x, y);
+				// The wheel handler acts on a pointer that has dwelt.
+				await sleep(400);
+				phase('opacity');
+				// Finer (up, deltaY < 0) is fainter: 0.25 → 0.02 (12), → 0.75 (16), → 0.24 (5).
+				for (const [steps, deltaY] of [
+					[12, -60],
+					[16, 60],
+					[5, -60]
+				]) {
+					for (let i = 0; i < steps; i++) {
+						foreground(26).dispatchEvent(
+							new WheelEvent('wheel', {
+								bubbles: true,
+								cancelable: true,
+								clientX: x,
+								clientY: y,
+								deltaY,
+								shiftKey: true
+							})
+						);
+						await sleep(60);
+					}
+					// Pause past the gesture's settle (300 ms): each sweep is one gesture.
+					await sleep(500);
 				}
 				leave();
 			}
