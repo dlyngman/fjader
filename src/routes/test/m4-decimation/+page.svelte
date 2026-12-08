@@ -248,12 +248,17 @@
 
 	const savedAs = `m4-session-${only ?? 'all'}-${rows}.json`;
 
-	/** Each phase's span, [start, end] in performance.now() ms: the next phase's start ends it. */
+	/**
+	 * Each phase's span, { start, end } in performance.now() ms, as the other
+	 * pages write it (qlog.py --window): the next phase's start ends it.
+	 */
 	function phaseWindows() {
 		const marks = events.filter((e) => e.kind === 'phase' || e.kind === 'end');
 		const windows = {};
 		for (let i = 0; i < marks.length - 1; i++) {
-			if (marks[i].kind === 'phase') windows[marks[i].label] = [marks[i].t, marks[i + 1].t];
+			if (marks[i].kind === 'phase') {
+				windows[marks[i].label] = { start: marks[i].t, end: marks[i + 1].t };
+			}
 		}
 		return windows;
 	}
