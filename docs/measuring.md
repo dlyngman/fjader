@@ -132,7 +132,7 @@ line compares a run per build, expecting identical pixels. `?curve=monotone` (or
 draws the line curved, so a curve's tangents at the view's edges are in the net too; saved with
 `-monotone` in the name.
 
-`?deep=1` on the session (Run session) runs its phases zoomed in past the decimation threshold, in
+`?deep=1` on the session (Run session; it implies `?chart=auto`) runs its phases zoomed in past the decimation threshold, in
 passthrough: the log's `deep` says whether it got there. Saved with `-deep` in its name.
 
 Every capture net is run in the system's **light appearance**: the axes, labels and frame take the

@@ -39,7 +39,8 @@
 	 *                (scripts/measure/m4passes.py). The pass boundaries cost
 	 *                something of their own: compare the total with a run
 	 *                without it. The log is saved with -split in its name.
-	 *   ?deep=1      the session runs zoomed in past the decimation threshold:
+	 *   ?deep=1      (implies ?chart=auto) the session runs zoomed in past the
+	 *                decimation threshold:
 	 *                before it starts (and before the probe does), x is zoomed
 	 *                in at the plot's middle until the default chart's density
 	 *                decision says passthrough, then four notches further, so
@@ -87,18 +88,19 @@
 	/** ?capture=1: the capture net; the canvases must read back, set before any chart mounts. */
 	const CAPTURE = search?.get('capture') === '1';
 	if (CAPTURE) gpuCoordinator.readbackEnabled = true;
+	/** ?deep=1: the session past the decimation threshold. */
+	const deep = search?.get('deep') === '1';
 	/**
-	 * ?chart=auto: the default chart alone. The capture net implies it: it drives the first chart
-	 * and records the default chart's decisions, the same chart only when it is the only one.
+	 * ?chart=auto: the default chart alone. The capture net and ?deep=1 imply it: they drive the
+	 * first chart and read the default chart's decisions, the same chart only when it is the only
+	 * one.
 	 */
-	const only = CAPTURE || search?.get('chart') === 'auto' ? 'auto' : null;
+	const only = CAPTURE || deep || search?.get('chart') === 'auto' ? 'auto' : null;
 	/** ?rows=N: the table's rows, in three series. */
 	const rows = Math.max(3, Math.round(Number(search?.get('rows') ?? 100_000)) || 100_000);
 	const perSeries = Math.ceil(rows / 3);
 	/** ?m4split=1: each M4 dispatch timed apart, set before any chart mounts. */
 	const m4split = search?.get('m4split') === '1';
-	/** ?deep=1: the session past the decimation threshold. */
-	const deep = search?.get('deep') === '1';
 	/** ?curve=NAME: the default chart's curve (monotone, catmull-rom, …). */
 	const curve = search?.get('curve') ?? undefined;
 	gpuCoordinator.m4SplitPasses = m4split;
