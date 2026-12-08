@@ -122,9 +122,10 @@ rest): check one by eye. Its JSON also holds `domains`: every continuous scale's
 target and extent per state, at full precision (`scaleDomains` in `capture-net.js`), for when
 pixels show a domain moved by a hair (text shifted by a subpixel, a round end's tick gone).
 
-`/test/m4-decimation?chart=auto&rows=N&capture=1` is the net under the M4 decimator: the line at
-rest in four states (load at its whole extent, zoomed about 9×, panned, zoomed about 80×), saved as
-`captures-m4-auto-<rows>.json` with whether the line was decimating in each (`states`). The
+`/test/m4-decimation?rows=N&capture=1` is the net under the M4 decimator (it implies `?chart=auto`):
+the line at rest in four states (load at its whole extent, zoomed about 9×, panned, zoomed about
+80×), saved as `captures-m4-auto-<rows>.json` with whether the line was decimating in each
+(`states`) and each state's drawn domains (`domains`, as marks-grid). The
 deepest zoom is meant to pass 100K rows through undecimated while 2M stay decimated, so a run at
 each covers both paths: check `states` says so. A kernel change that should draw the same line compares a run per build,
 expecting identical pixels.

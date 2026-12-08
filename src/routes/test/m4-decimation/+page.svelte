@@ -39,11 +39,13 @@
 	 *                something of their own: compare the total with a run
 	 *                without it. The log is saved with -split in its name.
 	 *   ?capture=1   adds "Save captures": the capture net (../capture-net.js)
-	 *                under the decimator, each chart at rest in four states:
-	 *                load (whole extent), zoom-9x, panned, zoom-80x (meant to
-	 *                be deep enough that 100K rows pass through undecimated
-	 *                while 2M stay decimated: the saved `states` say whether
-	 *                the line was decimating in each). Saved as captures-m4-<chart>-<rows>.json, for
+	 *                under the decimator; implies ?chart=auto. The line at
+	 *                rest in four states: load (whole extent), zoom-9x,
+	 *                panned, zoom-80x (meant to be deep enough that 100K rows
+	 *                pass through undecimated while 2M stay decimated: the
+	 *                saved `states` say whether the line was decimating in
+	 *                each; `domains` hold each state's drawn domains). Saved
+	 *                as captures-m4-auto-<rows>.json, for
 	 *                scripts/measure/captures.py to compare two builds with:
 	 *                a decimator change that should draw the same pixels.
 	 * The log then also holds every statement the engine sent during the
@@ -63,22 +65,25 @@
 	import MainView from './MainView.svelte';
 	import { FrameProbe } from '../dashboard-30/frame-probe';
 	import { attachQueryLog } from '$lib/query-engine/debug/query-log';
-	import { captureCases, saveCaptures } from '../capture-net.js';
-	const { queryEngine, gpuCoordinator } = initFjader();
+	import { captureCases, saveCaptures, scaleDomains } from '../capture-net.js';
+	const { queryEngine, gpuCoordinator, scaleRegistry } = initFjader();
 	const qlog = attachQueryLog(queryEngine);
 
 	const search = typeof location !== 'undefined' ? new URLSearchParams(location.search) : null;
-	/** ?chart=auto: the default chart alone. */
-	const only = search?.get('chart') === 'auto' ? 'auto' : null;
+	/** ?capture=1: the capture net; the canvases must read back, set before any chart mounts. */
+	const CAPTURE = search?.get('capture') === '1';
+	if (CAPTURE) gpuCoordinator.readbackEnabled = true;
+	/**
+	 * ?chart=auto: the default chart alone. The capture net implies it: it drives the first chart
+	 * and records the default chart's decisions, the same chart only when it is the only one.
+	 */
+	const only = CAPTURE || search?.get('chart') === 'auto' ? 'auto' : null;
 	/** ?rows=N: the table's rows, in three series. */
 	const rows = Math.max(3, Math.round(Number(search?.get('rows') ?? 100_000)) || 100_000);
 	const perSeries = Math.ceil(rows / 3);
 	/** ?m4split=1: each M4 dispatch timed apart, set before any chart mounts. */
 	const m4split = search?.get('m4split') === '1';
 	gpuCoordinator.m4SplitPasses = m4split;
-	/** ?capture=1: the capture net; the canvases must read back, set before any chart mounts. */
-	const CAPTURE = search?.get('capture') === '1';
-	if (CAPTURE) gpuCoordinator.readbackEnabled = true;
 	/** The rows the table holds: three whole series, so up to two more than asked. */
 	const tableRows = perSeries * 3;
 	let isLoaded = $state(false);
@@ -317,6 +322,8 @@
 		running = true;
 		const out = [];
 		const states = [];
+		/** Each state's continuous domains at rest, beside the pixels. */
+		const domains = [];
 		const cases = () => [...document.querySelectorAll('.chart-wrapper')];
 		const shoot = async (state) => {
 			capturing = state;
@@ -324,6 +331,7 @@
 			await sleep(1500);
 			await captureCases(gpuCoordinator, state, cases(), out);
 			states.push({ state, decimating: lastLOD?.decimating ?? null });
+			domains.push(...scaleDomains(scaleRegistry, state));
 		};
 		try {
 			await withSyntheticPointer(async () => {
@@ -368,7 +376,8 @@
 			});
 			saveCaptures('m4-decimation', capturedAs, out, {
 				params: { chart: only ?? 'all', rows, tableRows },
-				states
+				states,
+				domains
 			});
 		} finally {
 			capturing = '';
