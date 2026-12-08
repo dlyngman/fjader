@@ -1196,7 +1196,9 @@ export function rawRowsInViewSource(
 	const keep = new Set(['x', 'y', ...(parts.nullDrops ?? []).map((d) => d.channel)]);
 	const selectDef: Record<string, unknown> = {};
 	for (const ch of keep) if (ch in parts.selectDef) selectDef[ch] = parts.selectDef[ch];
-	const table = readsOnly(selectDef, opts.filter, opts.schema) ? baseTable : opts.table;
+	const table = readsOnly(selectDef, opts.filter, opts.schema, parts.timeChannels)
+		? baseTable
+		: opts.table;
 	return assembleMarkSQL({
 		...opts,
 		table,
@@ -1210,15 +1212,19 @@ export function rawRowsInViewSource(
  * Whether every column `selectDef` and `filter` read is in `schema`: a
  * channel's column name, a node's columns. Verbatim SQL (a `sql` template's
  * text, a string clause) cannot be read for the columns it names, so it is
- * not.
+ * not. A time channel is read by its own value (`timeChannels`): its offset
+ * from the axis's origin is fjader's own template, whose text names no
+ * column.
  */
 function readsOnly(
 	selectDef: Record<string, unknown>,
 	filter: readonly unknown[],
-	schema: Map<string, ColumnSchema> | null
+	schema: Map<string, ColumnSchema> | null,
+	timeChannels?: Map<string, ExprNode>
 ): boolean {
 	if (!schema) return false;
-	for (const value of Object.values(selectDef)) {
+	for (const [channel, selected] of Object.entries(selectDef)) {
+		const value = timeChannels?.get(channel) ?? selected;
 		if (typeof value === 'string') {
 			if (!schema.has(value)) return false;
 		} else if (isNode(value)) {

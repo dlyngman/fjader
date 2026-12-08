@@ -39,7 +39,8 @@ const SEED_SQL = `
 CREATE TABLE d AS
 SELECT i * 0.01 AS x,
        sin(i * 0.05) + (i % 3) AS y,
-       CASE WHEN i % 50 = 0 THEN NULL ELSE ['a', 'b', 'c'][i % 3 + 1] END AS series
+       CASE WHEN i % 50 = 0 THEN NULL ELSE ['a', 'b', 'c'][i % 3 + 1] END AS series,
+       TIMESTAMP '2024-01-01' + INTERVAL (i) HOUR AS ts
 FROM range(3000) r(i);
 CREATE TABLE dim AS
 SELECT v, (row_number() OVER (ORDER BY v NULLS LAST) - 1)::INTEGER AS id
@@ -48,6 +49,14 @@ CREATE VIEW dv AS
 SELECT d.*, dim.id AS __series_idx FROM d LEFT JOIN dim ON d.series IS NOT DISTINCT FROM dim.v;
 `;
 const NULL_ID = 3;
+const TS: ColumnSchema = { sqlType: 'TIMESTAMP', jsType: 'date' };
+/** Views in seconds from 2024-01-01: the whole range, a day, an hour, none of it. */
+const TIME_VIEWS: [number, number, number, number][] = [
+	[-1, 3000 * 3600, -2, 4],
+	[86_400, 2 * 86_400, -2, 4],
+	[36_000, 39_600, 0, 1.5],
+	[1e9, 2e9, -2, 4]
+];
 const SCHEMA = new Map<string, ColumnSchema>([
 	['x', { sqlType: 'DOUBLE', jsType: 'number' }],
 	['y', { sqlType: 'DOUBLE', jsType: 'number' }],
@@ -141,6 +150,25 @@ describe('rawRowsInViewSource', () => {
 		expect(lean).toMatch(/FROM "dv"/);
 		const onId = await expectSameCounts(lineOpts({ filter: [sql`__series_idx = 1`] }));
 		expect(onId).toMatch(/FROM "dv"/);
+	});
+
+	it("reads the base table for a time line, its offset template being fjader's own", async () => {
+		// A time channel as the lifecycle writes it (#inlineTimeOffsets): seconds
+		// from the axis's origin, the column's own value kept in timeChannels.
+		const t0 = 1_704_067_200; // 2024-01-01
+		const ts = column('ts');
+		const opts = lineOpts({}, { x: sql`CAST((epoch(${ts}) - ${t0}) AS REAL)` });
+		opts.parts.timeChannels = new Map([['x', ts]]);
+		const timed = { ...opts, schema: new Map([...SCHEMA, ['ts', TS]]) };
+		const lean = rawRowsInViewSource(timed, 'd', false);
+		expect(lean).toMatch(/FROM "d"/);
+		const whole = assembleMarkSQL(timed);
+		for (const view of TIME_VIEWS) {
+			expect(await counted(lean!, view)).toBe(await counted(whole!, view));
+		}
+		// Without timeChannels its template is verbatim SQL: the view.
+		const unknown = { ...timed, parts: { ...timed.parts, timeChannels: undefined } };
+		expect(rawRowsInViewSource(unknown, 'd', false)).toMatch(/FROM "dv"/);
 	});
 
 	it('leaves a mark that aggregates, is limited or has rows transformed to its query', () => {
