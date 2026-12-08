@@ -38,6 +38,14 @@
 	 *                (scripts/measure/m4passes.py). The pass boundaries cost
 	 *                something of their own: compare the total with a run
 	 *                without it. The log is saved with -split in its name.
+	 *   ?capture=1   adds "Save captures": the capture net (../capture-net.js)
+	 *                under the decimator, each chart at rest in four states:
+	 *                load (whole extent), zoom-9x, panned, zoom-80x (meant to
+	 *                be deep enough that 100K rows pass through undecimated
+	 *                while 2M stay decimated: the saved `states` say whether
+	 *                the line was decimating in each). Saved as captures-m4-<chart>-<rows>.json, for
+	 *                scripts/measure/captures.py to compare two builds with:
+	 *                a decimator change that should draw the same pixels.
 	 * The log then also holds every statement the engine sent during the
 	 * session (`statements`, with each count query's caller: the mark),
 	 * the phases' spans (`windows`, for qlog.py --window), and each density
@@ -55,6 +63,7 @@
 	import MainView from './MainView.svelte';
 	import { FrameProbe } from '../dashboard-30/frame-probe';
 	import { attachQueryLog } from '$lib/query-engine/debug/query-log';
+	import { captureCases, saveCaptures } from '../capture-net.js';
 	const { queryEngine, gpuCoordinator } = initFjader();
 	const qlog = attachQueryLog(queryEngine);
 
@@ -67,6 +76,9 @@
 	/** ?m4split=1: each M4 dispatch timed apart, set before any chart mounts. */
 	const m4split = search?.get('m4split') === '1';
 	gpuCoordinator.m4SplitPasses = m4split;
+	/** ?capture=1: the capture net; the canvases must read back, set before any chart mounts. */
+	const CAPTURE = search?.get('capture') === '1';
+	if (CAPTURE) gpuCoordinator.readbackEnabled = true;
 	/** The rows the table holds: three whole series, so up to two more than asked. */
 	const tableRows = perSeries * 3;
 	let isLoaded = $state(false);
@@ -106,8 +118,12 @@
 		);
 	}
 
+	/** The default chart's last density decision, for the captures' states. */
+	let lastLOD = null;
+
 	/** Each density decision of the default chart while the session runs (lod.onLODChange). */
 	function onLODChange(state) {
+		lastLOD = state;
 		if (!running) return;
 		events.push({
 			kind: 'lod',
@@ -258,6 +274,109 @@
 
 	const savedAs = `m4-session-${only ?? 'all'}-${rows}${m4split ? '-split' : ''}.json`;
 
+	// --- Captures (?capture=1) -------------------------------------------------
+
+	/** The state being captured, for the button; '' when not capturing. */
+	let capturing = $state('');
+	const capturedAs = `captures-m4-${only ?? 'all'}-${rows}.json`;
+
+	/**
+	 * Run `fn` with dispatched pointer events taking the place of the real one:
+	 * a synthetic id has no active pointer (capture throws), and the real
+	 * pointer is kept out (a hover of its own would redraw the charts).
+	 */
+	async function withSyntheticPointer(fn) {
+		const capture = Element.prototype.setPointerCapture;
+		const release = Element.prototype.releasePointerCapture;
+		Element.prototype.setPointerCapture = function (id) {
+			try {
+				capture.call(this, id);
+			} catch {
+				// NotFoundError for the synthetic pointer.
+			}
+		};
+		Element.prototype.releasePointerCapture = function (id) {
+			try {
+				release.call(this, id);
+			} catch {
+				// As above.
+			}
+		};
+		const pointerEvents = document.body.style.pointerEvents;
+		document.body.style.pointerEvents = 'none';
+		try {
+			await fn();
+		} finally {
+			Element.prototype.setPointerCapture = capture;
+			Element.prototype.releasePointerCapture = release;
+			document.body.style.pointerEvents = pointerEvents;
+		}
+	}
+
+	async function captureSession() {
+		running = true;
+		const out = [];
+		const states = [];
+		const cases = () => [...document.querySelectorAll('.chart-wrapper')];
+		const shoot = async (state) => {
+			capturing = state;
+			// The decimation and the travel to the new view, at rest.
+			await sleep(1500);
+			await captureCases(gpuCoordinator, state, cases(), out);
+			states.push({ state, decimating: lastLOD?.decimating ?? null });
+		};
+		try {
+			await withSyntheticPointer(async () => {
+				chart().scrollIntoView({ block: 'center' });
+				await sleep(500);
+				await shoot('load');
+				const r = plotRect();
+				const at = (f) => r.left + r.width * f;
+				const svg = foreground();
+				const margin = r.bottom + 10;
+				pointer(svg.closest('.chart-cell') ?? svg, 'pointerenter', at(0.5), margin);
+				pointer(svg, 'pointerenter', at(0.5), margin);
+				// The wheel handler zooms only after the pointer has dwelt.
+				await sleep(400);
+				const zoom = async (notches) => {
+					for (let i = 0; i < notches; i++) {
+						svg.dispatchEvent(
+							new WheelEvent('wheel', {
+								bubbles: true,
+								cancelable: true,
+								clientX: at(0.5),
+								clientY: margin,
+								deltaY: -100
+							})
+						);
+						await sleep(60);
+					}
+				};
+				await zoom(10);
+				await shoot('zoom-9x');
+				// A drag in the x margin, a fifth of the plot to the left.
+				pointer(svg, moveType, at(0.5), margin, 0);
+				await sleep(400);
+				pointer(svg, 'pointerdown', at(0.5), margin, 1);
+				await sweep((t) => [at(0.5 - 0.2 * t), margin], 600, 1);
+				pointer(svg, 'pointerup', at(0.3), margin, 0);
+				await shoot('panned');
+				await zoom(10);
+				await shoot('zoom-80x');
+				pointer(svg, 'pointerleave', r.right + 1, r.top - 1);
+				pointer(svg.closest('.chart-cell') ?? svg, 'pointerleave', r.right + 1, r.top - 1);
+			});
+			saveCaptures('m4-decimation', capturedAs, out, {
+				params: { chart: only ?? 'all', rows, tableRows },
+				states
+			});
+		} finally {
+			capturing = '';
+			running = false;
+			done = true;
+		}
+	}
+
 	/**
 	 * Each phase's span, { start, end } in performance.now() ms, as the other
 	 * pages write it (qlog.py --window): the next phase's start ends it.
@@ -328,6 +447,15 @@
 						? `done: saved ${savedAs} (reload to rerun)`
 						: 'Run session (16 s)'}
 			</button>
+			{#if CAPTURE}
+				<button disabled={!probeReady || running || done} onclick={captureSession}>
+					{capturing
+						? `capturing ${capturing}…`
+						: done
+							? `done: saved ${capturedAs} (reload to rerun)`
+							: 'Save captures (~20 s)'}
+				</button>
+			{/if}
 			{#if running}<strong>don't move the mouse</strong>{/if}
 		</p>
 		<MainView {only} rows={tableRows} {onLODChange} />
