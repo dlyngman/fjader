@@ -157,6 +157,8 @@
 		})
 	];
 	const NO_PARAMS: readonly ParamDescriptor[] = [];
+	/** A constant opacity's alpha column: one 1, the opacity itself being the renderer's. */
+	const ONE = Float32Array.of(1);
 
 	const lifecycle = new LifecycleMount({
 		markId,
@@ -349,10 +351,12 @@
 	// bottom kept row stands for them.
 	const cullSaturate = $derived(gpuCoordinator?.cullSaturate ?? cullSaturation(cullKept));
 
-	// A value a row; a constant goes to the driver as one (alphaConstant).
+	// A value a row; a constant is the renderer's opacity (scrubbed, eased),
+	// over a column of one 1 read at stride 0: the same array for the mark's
+	// life, never uploaded again.
 	let opacityData = $derived(
 		opacityConstant !== null
-			? null
+			? ONE
 			: resolveChannelData({
 					value: opacityValue,
 					channel: 'opacity',
@@ -427,8 +431,8 @@
 		get alphaData() {
 			return opacityData ?? null;
 		},
-		get alphaConstant() {
-			return opacityConstant;
+		get opacity() {
+			return opacityConstant ?? 1;
 		},
 		get colorValueData() {
 			return resident?.columns.fill ?? markColor.data;

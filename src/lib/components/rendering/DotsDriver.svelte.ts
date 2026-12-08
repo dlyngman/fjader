@@ -51,7 +51,8 @@ const UNIFORM_OFFSETS = {
 	ALPHA_STRIDE: 40,
 	COLOR_STRIDE: 44,
 	ROW_MODE: 48,
-	LAYER_ALPHA: 52
+	LAYER_ALPHA: 52,
+	OPACITY: 56
 };
 
 /** What a dots driver draws from: the mark's state, each read through its getter. */
@@ -72,11 +73,11 @@ export interface DotsInputs {
 	radiusData: Float32Array | TableColumn | null;
 	alphaData: Float32Array | TableColumn | null;
 	/**
-	 * A constant alpha, in place of `alphaData`: held in this driver's own
-	 * one-element column and written in place when it changes (a scrubbed
-	 * opacity), without a commit. null: `alphaData` says.
+	 * The mark's opacity, multiplying each row's alpha (before stacking): a
+	 * renderer uniform, eased when it changes (a scrubbed opacity), with no
+	 * commit. Default 1.
 	 */
-	alphaConstant?: number | null;
+	opacity?: number;
 	facetData?: Float32Array | TableColumn | null;
 	/**
 	 * The selection over the table's rows, a bit a row (TableMasks), for a
@@ -163,12 +164,8 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 	const yData = $derived(inputs.yData);
 	const colorValueData = $derived(inputs.colorValueData ?? null);
 	const radiusData = $derived(inputs.radiusData ?? null);
-	/** The constant alpha's column, this driver's own: the same array for its life. */
-	const alphaOne = new Float32Array(1);
-	const alphaConstant = $derived(inputs.alphaConstant ?? null);
-	// The same array while the alpha is a constant: a new value is no new
-	// commit, it is written in place (the effect below).
-	const alphaData = $derived(alphaConstant !== null ? alphaOne : (inputs.alphaData ?? null));
+	const alphaData = $derived(inputs.alphaData ?? null);
+	const opacity = $derived(inputs.opacity ?? 1);
 	const facetData = $derived(inputs.facetData ?? null);
 	const mask = $derived(inputs.mask ?? null);
 	const culledInput = $derived(inputs.culled ?? false);
@@ -199,6 +196,7 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 		zIndex,
 		label: 'Dots',
 		layerAlpha: { binding: BINDINGS.CONSTANTS, offset: UNIFORM_OFFSETS.LAYER_ALPHA },
+		opacity: { binding: BINDINGS.CONSTANTS, offset: UNIFORM_OFFSETS.OPACITY },
 		getCommitRest: () => inputs.onRest,
 		// Destroyed by this driver's destroy, not with a component.
 		detached: true
@@ -315,9 +313,10 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
       output.uv = quadPosition * radiusWithPadding;
       output.radius = displayRadius;
       output.stack = f32(stack);
-      // Per-dot alpha (excluding layerAlpha, which is multiplied AFTER stacking in
-      // fragmentMain so a culled cell standing for n rows fades linearly with the layer).
-      output.alpha = alpha * entranceAlpha(0u) * selectionDim(
+      // Per-dot alpha, the mark's opacity included (it is a dot's, and stacks),
+      // excluding layerAlpha, which is multiplied AFTER stacking in fragmentMain
+      // so a culled cell standing for n rows fades linearly with the layer.
+      output.alpha = alpha * markConstants.opacity * entranceAlpha(0u) * selectionDim(
         ${markActivityWGSL(ACTIVITY_READS, {
 					color: 'markConstants.colorMode, markConstants.colorScaleIndex, colorValue',
 					x: 'x',
@@ -471,18 +470,12 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 		cullInputs.saturate = cullSaturate;
 		untrack(() => renderer?.invalidateLayer());
 	});
-	// A constant alpha that changes: eased in place, no commit (a scrubbed
-	// opacity morphs). Before the column's first commit, the commit writes the
-	// array holding it.
+	// The opacity, eased on the renderer's uniform: a scrubbed opacity morphs
+	// with no commit.
 	$effect(() => {
-		const value = alphaConstant;
-		if (value === null) return;
-		untrack(() => {
-			const drawn = alphaOne[0];
-			if (drawn === value) return;
-			alphaOne[0] = value;
-			renderer?.animateColumnValue(BINDINGS.ALPHA, value, drawn);
-		});
+		const value = opacity;
+		const r = renderer;
+		untrack(() => r?.easeOpacityTo(value));
 	});
 	/** Whether the draw is the culled list, by `drawIndirect` (plain: read in the frame). */
 	let drawsList = false;
@@ -540,7 +533,6 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 			column(BINDINGS.Y, yData);
 		}
 		column(BINDINGS.RADIUS, radiusData);
-		if (alphaData === alphaOne) alphaOne[0] = untrack(() => alphaConstant) ?? 1;
 		column(BINDINGS.ALPHA, alphaData);
 		if (colorValueData) column(BINDINGS.COLOR, colorValueData);
 		else if (bound.delete(BINDINGS.COLOR)) renderer.clearExternalBinding(BINDINGS.COLOR);
@@ -590,6 +582,8 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 		}
 		view.setUint32(UNIFORM_OFFSETS.ROW_MODE, rowMode, LE);
 		view.setFloat32(UNIFORM_OFFSETS.LAYER_ALPHA, 1, LE);
+		// The renderer's to keep (easeOpacityTo): written back over this.
+		view.setFloat32(UNIFORM_OFFSETS.OPACITY, 1, LE);
 		drawsList = culled;
 		cullInputs.renderer = culled ? renderer : null;
 		cullInputs.rows = culled ? xData.length : 0;

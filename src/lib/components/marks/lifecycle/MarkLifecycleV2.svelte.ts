@@ -2944,7 +2944,8 @@ export class MarkLifecycleV2 {
 		return {
 			binnedFillInView: this.#binnedFillInView(),
 			tableRows: this.#binnedTableRows,
-			maxResidentRows: limits ? maxResidentRows(limits) : null
+			maxResidentRows: limits ? maxResidentRows(limits) : null,
+			plotArea: this.#plotArea()
 		};
 	}
 
@@ -2977,6 +2978,12 @@ export class MarkLifecycleV2 {
 			if (Number.isFinite(v)) sum += v;
 		}
 		return sum;
+	}
+
+	/** The plot's area in CSS pixels, or null before layout. */
+	#plotArea(): number | null {
+		const area = (this.#chartContext.innerWidth ?? 0) * (this.#chartContext.innerHeight ?? 0);
+		return area > 0 ? area : null;
 	}
 
 	/** A continuous axis's view (its domain's target), or null. */

@@ -92,6 +92,8 @@ export interface MarkSuggestionFacts {
 	readonly tableRows: number | null;
 	/** The most rows a resident scatter can hold on this device; null without one. */
 	readonly maxResidentRows: number | null;
+	/** The plot's area in CSS pixels, for how much dots would cover it; null before layout. */
+	readonly plotArea: number | null;
 }
 
 /**

@@ -31,9 +31,13 @@
 	import CommandPalette from '$lib/interactors/CommandPalette.svelte';
 	import {
 		applySuggestion,
-		boundSuggestion,
+		boundSuggestions,
+		layerName,
+		modesOf,
 		suggestionContext
 	} from '$lib/interactors/mark-suggestions';
+	import { hintAction } from './ChartReadout.svelte';
+	import { isCoarserWheel } from '$lib/lod/bin-multiplier';
 	import WebGPUCanvas from '$lib/components/rendering/WebGPUCanvas.svelte';
 
 	interface FacetingProps {
@@ -687,6 +691,8 @@
 	function handleChartPointerLeave() {
 		chartHover.set(layout.chartId, false);
 		pointerInside = false;
+		// A mark chosen for Shift+scroll is chosen while the pointer is here.
+		chartConfig.chooseMark(null);
 		pointerOverSvg = false;
 		hoverSettle.leave();
 		gpuCoordinator.setChartUnhovered(layout.chartId);
@@ -725,11 +731,48 @@
 	let gestureSurfaceAt = 0;
 
 	function paramsForGesture(now: number): MarkParamSurface | null {
+		// The mark chosen (j/k, ↑/↓) before the scroll, else the hovered one.
+		const chosen = chartConfig.chosenMark;
+		if (chosen !== null) {
+			const surface = chartConfig.getMarkParams(chosen);
+			if (surface?.getScrubParam()) return surface;
+		}
 		const hovered = tooltipManager?.currentMarkParams ?? null;
 		if (hovered?.getScrubParam()) gestureSurface = hovered;
 		else if (now - gestureSurfaceAt > SETTLE_MS) gestureSurface = null;
 		gestureSurfaceAt = now;
 		return gestureSurface ?? chartConfig.binnedMarkParams() ?? chartConfig.singleScrubParams();
+	}
+
+	/**
+	 * The name the readout gives the mark Shift+scroll tunes, when there is
+	 * more than one to tune (`dots · opacity 0.25`); null for the only one.
+	 * Asked when the gesture's surface changes, not each wheel event.
+	 */
+	let layerSaidFor: MarkParamSurface | null = null;
+	let layerSaidCount = 0;
+	let layerSaid: string | null = null;
+	function layerNameOf(surface: MarkParamSurface): string | null {
+		// Again when marks to tune come or go (a layer laid or removed): named
+		// only when there is more than one.
+		const count = chartConfig.tunableCount;
+		if (surface === layerSaidFor && count === layerSaidCount) return layerSaid;
+		layerSaidFor = surface;
+		layerSaidCount = count;
+		const markId = chartConfig.markIdOfParams(surface);
+		layerSaid =
+			markId && count > 1 ? layerName(chartConfig, markId, chartContext.scaleTypes) : null;
+		return layerSaid;
+	}
+
+	/** Say the mark chosen for Shift+scroll, as a scroll would: `dots · opacity 0.25`. */
+	function sayChosen(markId: string): void {
+		// Another mark: its bound is weighed afresh, its detent pushed from 0.
+		weighedX0 = NaN;
+		detentPx = 0;
+		const value = chartConfig.getMarkParams(markId)?.getScrubParam()?.scrub?.readout() ?? null;
+		const name = layerName(chartConfig, markId, chartContext.scaleTypes);
+		chartReadout?.show(chartContext.chartId, 'x', value ? `${name} · ${value}` : name);
 	}
 
 	/** When the Shift+scroll gesture's last event came, its tail included (wheelPartOf); 0: none. */
@@ -748,20 +791,35 @@
 	let weighedY0 = NaN;
 	let weighedY1 = NaN;
 
+	/**
+	 * How far Shift+scroll pushes past a bound before its suggestions are
+	 * offered: a detent, so the end of a param is felt before what lies past
+	 * it, and a quick scroll does not run through it. About two or three
+	 * notches of a mouse wheel, a short push on a trackpad.
+	 */
+	const BOUND_DETENT_PX = 150;
+	/**
+	 * The push past the bound so far: lost when the param changes, the scroll
+	 * turns back, or the gesture pauses (a new one begins). Plain: the wheel
+	 * handler's own.
+	 */
+	let detentPx = 0;
+
 	/** A continuous axis's view, its domain's target (the state's own array: read it, do not keep it). */
 	function viewTarget(state: unknown): readonly [number, number] | null {
 		return (state as { domain?: { target?: [number, number] } } | null)?.domain?.target ?? null;
 	}
 
 	/**
-	 * Offer the suggestion for Shift+scroll past `surface`'s bound, if there is
-	 * one, after `said` in the readout, for the view `x` by `y`. Only for a
-	 * mark the gesture is unambiguously about: the hovered mark, the chart's
-	 * only binned one, or its only mark with a Shift+scroll param.
+	 * Offer the suggestions for Shift+scroll pushing past `surface`'s bound
+	 * (`delta`'s way: finer or coarser), if there are any, in the readout in
+	 * place of the bound's, for the view `x` by `y`. Only for a mark the gesture is
+	 * unambiguously about: in the hovered mark's stack, the chart's only
+	 * binned one, or its only mark with a Shift+scroll param.
 	 */
-	function offerBoundSuggestion(
+	function offerBoundSuggestions(
 		surface: MarkParamSurface,
-		said: string,
+		delta: number,
 		x: readonly [number, number],
 		y: readonly [number, number]
 	): boolean {
@@ -770,14 +828,16 @@
 		if (!markId) return false;
 		// Not hovered, a binned surface is the chart's bins' fallback, which
 		// takes any binned mark: about this one only when it is the only one.
-		const hovered = tooltipManager?.currentMarkParams === surface;
+		const hoveredId = tooltipManager?.currentMarkId ?? null;
+		const hovered =
+			chartConfig.chosenMark === markId ||
+			(hoveredId !== null && chartConfig.stackOf(markId).includes(hoveredId));
 		const binned = surface.getParams().some((p) => p.id === 'bin.multiplier');
 		if (!hovered && binned && chartConfig.soleBinnedMarkId() !== markId) return false;
 		const ctx = suggestionContext(chartConfig, markId, chartContext.scaleTypes);
-		const param = surface.getScrubParam();
-		const suggestion = boundSuggestion(ctx, param?.id ?? null, surface.bound());
-		if (!suggestion) return false;
-		chartReadout.offer(chartContext.chartId, markId, suggestion, said, x, y);
+		const suggestions = boundSuggestions(ctx, !isCoarserWheel(delta));
+		if (suggestions.length === 0) return false;
+		chartReadout.offer(chartContext.chartId, markId, suggestions, x, y);
 		return true;
 	}
 
@@ -800,6 +860,7 @@
 			const gestureStarts = prevDetailAt === 0 || now - prevDetailAt > SETTLE_MS;
 			if (gestureStarts) {
 				detailCheckpointed = false;
+				detentPx = 0;
 				// Weighed again each gesture: its facts (the rows) may have changed.
 				weighedX0 = NaN;
 			}
@@ -824,31 +885,38 @@
 			// and what Enter would do instead when there is something
 			// (mark-suggestions.ts), held while the scroll goes on there.
 			// In the x spot for either axis, where a longer readout has room.
-			const said = surface.readout();
-			if (!said) return;
+			const value = surface.readout();
+			if (!value) return;
+			// Which layer, when marks are laid over one another.
+			const layer = layerNameOf(surface);
+			const said = layer ? `${layer} · ${value}` : value;
 			// At a bound, and pushing past it: not a step away from it that has
 			// not added up to a change yet.
 			const bound = changed ? null : surface.bound();
 			if (changed) {
 				weighedX0 = NaN;
+				detentPx = 0;
 			} else if (bound !== null && surface.towards?.(delta) === bound) {
 				const x = viewTarget(chartContext.xScaleState);
 				const y = viewTarget(chartContext.yScaleState);
 				if (x && y) {
 					if (chartReadout?.renewHint(chartContext.chartId, x, y, now)) return;
+					// Through the detent first: until then, the bound is what is said.
+					detentPx += Math.abs(delta);
 					if (
-						x[0] !== weighedX0 ||
-						x[1] !== weighedX1 ||
-						y[0] !== weighedY0 ||
-						y[1] !== weighedY1
+						detentPx >= BOUND_DETENT_PX &&
+						(x[0] !== weighedX0 || x[1] !== weighedX1 || y[0] !== weighedY0 || y[1] !== weighedY1)
 					) {
 						weighedX0 = x[0];
 						weighedX1 = x[1];
 						weighedY0 = y[0];
 						weighedY1 = y[1];
-						if (offerBoundSuggestion(surface, said, x, y)) return;
+						if (offerBoundSuggestions(surface, delta, x, y)) return;
 					}
 				}
+			} else {
+				// Turned back from the bound, or at none: the push is lost.
+				detentPx = 0;
 			}
 			chartReadout?.show(chartContext.chartId, 'x', said);
 			return;
@@ -923,28 +991,82 @@
 			paletteOpen = !paletteOpen;
 			return;
 		}
-		// A suggestion the readout offers (a push past a bound): Enter applies
-		// it, Escape takes it back. Only while it shows, for the view it was
-		// offered in, with the pointer here and no palette or field taking keys.
-		if (
-			(event.key === 'Enter' || event.key === 'Escape') &&
+		const keysHere =
 			!paletteOpen &&
 			pointerInside &&
 			!isEditable(event.target) &&
 			!event.metaKey &&
 			!event.ctrlKey &&
-			!event.altKey
-		) {
+			!event.altKey;
+		// Suggestions the readout offers (a push past a bound): ↑/↓ or j/k select
+		// one, ←/→ or h/l how it is taken (replace, on top), Enter applies it,
+		// Escape takes them back. Only while they show, for the view they were
+		// offered in.
+		if (keysHere) {
 			const hint = chartReadout?.hintFor(
 				chartContext.chartId,
 				viewTarget(chartContext.xScaleState),
 				viewTarget(chartContext.yScaleState)
 			);
-			if (hint) {
+			if (!hint && event.key === 'Escape' && chartConfig.chosenMark !== null) {
+				// Nothing offered: Escape lets the chosen mark go, hover chooses again.
 				event.preventDefault();
-				chartReadout!.dropHint();
-				if (event.key === 'Enter') applySuggestion(chartConfig, hint.markId, hint.suggestion);
+				chartConfig.chooseMark(null);
+				chartReadout?.dropHint();
+				chartReadout?.x.dismiss();
 				return;
+			}
+			if (hint) {
+				// ↑/↓ (or j/k) another suggestion; ←/→ (or h/l) another way to take
+				// it. While suggestions show, these keys are theirs: j/k choose a
+				// mark only when none do.
+				const key = event.shiftKey ? '' : event.key;
+				const along =
+					key === 'ArrowDown' || key === 'j' ? 1 : key === 'ArrowUp' || key === 'k' ? -1 : 0;
+				const across =
+					key === 'ArrowRight' || key === 'l' ? 1 : key === 'ArrowLeft' || key === 'h' ? -1 : 0;
+				if (along !== 0 || across !== 0) {
+					const moves =
+						along !== 0
+							? hint.suggestions.length > 1
+							: modesOf(hint.suggestions[hint.index]).length > 1;
+					// Nothing to move to: an arrow is the page's (it scrolls), and
+					// j/k/h/l, the hint's while it shows, do nothing.
+					if (!moves && key.startsWith('Arrow')) return;
+					event.preventDefault();
+					if (!moves) return;
+					if (along !== 0) chartReadout!.stepHint(chartContext.chartId, along);
+					else chartReadout!.modeHint(chartContext.chartId, across);
+					return;
+				}
+				if (event.key === 'Enter' || event.key === 'Escape') {
+					event.preventDefault();
+					chartReadout!.dropHint();
+					const action = event.key === 'Enter' ? hintAction(hint) : null;
+					if (action) applySuggestion(chartConfig, hint.markId, action);
+					return;
+				}
+			}
+			// j/k or ↑/↓ with no suggestions offered (those take them first):
+			// choose the mark Shift+scroll tunes, before scrolling, said in the
+			// readout. Up is toward the top.
+			const choose =
+				event.key === 'k' || event.key === 'ArrowUp'
+					? -1
+					: event.key === 'j' || event.key === 'ArrowDown'
+						? 1
+						: 0;
+			if (choose !== 0 && !event.shiftKey) {
+				const chosen = chartConfig.chooseNext(choose, tooltipManager?.currentMarkId ?? null);
+				// j/k say even the only one; ↑/↓ with one to choose from are the
+				// page's, which they scroll.
+				const isArrow = event.key === 'ArrowUp' || event.key === 'ArrowDown';
+				if (chosen !== null && (!isArrow || chartConfig.tunableCount > 1)) {
+					event.preventDefault();
+					sayChosen(chosen);
+					return;
+				}
+				chartConfig.chooseMark(null);
 			}
 		}
 		if (

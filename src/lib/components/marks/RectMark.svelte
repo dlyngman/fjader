@@ -5,7 +5,8 @@
 	import { getContext, onDestroy, untrack } from 'svelte';
 	import { MarkLifecycleV2 } from './lifecycle/MarkLifecycleV2.svelte';
 	import { createMarkPresence, LifecycleMount } from './lifecycle/mount-lifecycle.svelte';
-	import type { MarkParamSurface } from '$lib/lod/param-types';
+	import { createOpacityParam } from '$lib/lod/recipe-params';
+	import type { MarkParamSurface, ParamDescriptor } from '$lib/lod/param-types';
 	import { rectsDriver, type RectsDriver, type RectsInputs } from '../rendering/RectsDriver.svelte';
 	import { getGPUContext } from '$lib/gpu';
 	import { SCALE_PRIORITIES } from '$lib/scales/ScalePriorities';
@@ -165,6 +166,18 @@
 		() => presence.interactive
 	);
 
+	// A constant opacity is a param (palette, and dimming under a layer of
+	// dots), not a Shift+scroll one: a rect's scroll is its bins'.
+	const opacityParams: readonly ParamDescriptor[] = [
+		createOpacityParam({
+			getBase: () => (typeof entry.opacity === 'number' ? entry.opacity : 1),
+			getParam: (id, base) => chartContext.config.getParam(markId, id, base),
+			setParam: (id, value, base) => chartContext.config.setParam(markId, id, value, base),
+			scrub: false
+		})
+	];
+	const NO_PARAMS: readonly ParamDescriptor[] = [];
+
 	// --- SETUP LIFECYCLE ---
 	const lifecycle = new LifecycleMount({
 		markId,
@@ -189,7 +202,10 @@
 						chartContext,
 						markId,
 						filterGroups.get(entry.selection as string | undefined),
-						{ onMarkLOD }
+						{
+							onMarkLOD,
+							params: () => (typeof entry.opacity === 'number' ? opacityParams : NO_PARAMS)
+						}
 					)
 				: null;
 		}
@@ -330,9 +346,17 @@
 	let y0Data = $derived(yData?.y0Data);
 	let y1Data = $derived(yData?.y1Data);
 
+	// A constant opacity is the renderer's (eased, as a dimming morphs): the
+	// rows' own alpha is then 1. The override when one is set, as every
+	// param's is.
+	const opacityConstant = $derived(
+		typeof entry.opacity === 'number'
+			? chartContext.config.getParam(markId, 'opacity', entry.opacity)
+			: null
+	);
 	let opacityData = $derived(
 		resolveChannelData({
-			value: entry.opacity,
+			value: opacityConstant !== null ? 1 : entry.opacity,
 			channel: 'opacity',
 			dataAccessor: setup?.data,
 			instanceCount,
@@ -391,6 +415,9 @@
 		},
 		get alphaData() {
 			return opacityData;
+		},
+		get opacity() {
+			return opacityConstant ?? 1;
 		},
 		get colorMode() {
 			return markColor.colorMode;

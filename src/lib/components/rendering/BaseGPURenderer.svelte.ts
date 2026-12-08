@@ -39,6 +39,12 @@ export interface RendererOptions {
 	/** Where this renderer's `layerAlpha` uniform lives, for presence/handoff fades. */
 	layerAlpha?: { binding: number; offset: number } | null;
 	/**
+	 * Where this renderer's `opacity` uniform lives: a mark's scrubbed constant
+	 * opacity, eased (easeOpacityTo), multiplying each row's own alpha. The
+	 * mark writes 1 there in its constants; the renderer keeps the value.
+	 */
+	opacity?: { binding: number; offset: number } | null;
+	/**
 	 * Optional rest-callback lookup, consulted when a commit has landed on the
 	 * GPU. Returning null/undefined when nobody is listening lets morphed commits
 	 * bail out without allocating closures or registering a landing callback.
@@ -338,12 +344,13 @@ export class BaseGPURenderer {
 	#layerAlphaSlot: { binding: number; offset: number } | null = null;
 	/** The layer's presence alpha, eased (fadeLayerTo), written at its slot. */
 	#layerAlpha: EasedValue;
-	#layerAlphaScratch = new Float32Array(1);
-	/** For writeColumnValue: one f32, written from, never kept. */
-	#columnValueScratch = new Float32Array(1);
-	/** animateColumnValue's column, and its value, eased (one column at a time). */
-	#columnValueBinding = -1;
-	#columnValue: EasedValue;
+	/** The declared `opacity` uniform slot, and its value, eased (easeOpacityTo). */
+	#opacitySlot: { binding: number; offset: number } | null = null;
+	#opacity: EasedValue;
+	/** Whether the mark has given its opacity yet: the first is set, not eased from 1. */
+	#opacityGiven = false;
+	/** For #writeSlot: one f32, written from, never kept. */
+	#slotScratch = new Float32Array(1);
 	/** The data version the rebin decision was taken for: one per version. */
 	#rebinVersion = -1;
 	/** The decision's forward map, for this version's first morphed write. */
@@ -531,6 +538,7 @@ export class BaseGPURenderer {
 		this.#yScaleType = options.yScaleType || 'linear';
 		this.#onError = options.onError ?? null;
 		this.#layerAlphaSlot = options.layerAlpha ?? null;
+		this.#opacitySlot = options.opacity ?? null;
 		this.#getCommitRest = options.getCommitRest ?? null;
 		const eased = {
 			loop: gpuCoordinator,
@@ -542,11 +550,11 @@ export class BaseGPURenderer {
 			...eased,
 			write: (value, settled) => this.#writeLayerAlpha(value, settled)
 		});
-		this.#columnValue = new EasedValue(NaN, {
+		this.#opacity = new EasedValue(1, {
 			...eased,
 			// A step of a scrubbed value eases however small it is.
 			snap: 0,
-			write: (value, settled) => this.#writeColumnValueNow(this.#columnValueBinding, value, settled)
+			write: (value, settled) => this.#writeSlot(this.#opacitySlot, value, settled)
 		});
 	}
 
@@ -1247,12 +1255,6 @@ export class BaseGPURenderer {
 	/** A column's upload, whatever a hold defers: what the GPU holds for `binding`. */
 	#writeAttributeNow(binding: number, data: AllowSharedBufferSource): void {
 		if (!this.#device) return;
-		// Another array committed where a value eased (a constant opacity
-		// becoming a column, or a new constant): the commit is what is drawn.
-		if (binding === this.#columnValueBinding) {
-			this.#columnValue.stop();
-			this.#columnValueBinding = -1;
-		}
 		this.#lastStatic.set(binding, data);
 		this.#attributeVersion++;
 
@@ -1435,9 +1437,12 @@ export class BaseGPURenderer {
 		if (this.#seamsWritten && this.#binning?.seamFade?.binding === binding) {
 			this.#setFade(this.#fadeNow);
 		}
-		// Same for an active layer presence/handoff alpha below 1.
+		// Same for an active layer presence/handoff alpha, and an opacity, below 1.
 		if (this.#layerAlphaSlot?.binding === binding && this.#layerAlpha.now !== 1) {
 			this.#writeLayerAlpha(this.#layerAlpha.now, false);
+		}
+		if (this.#opacitySlot?.binding === binding && this.#opacity.now !== 1) {
+			this.#writeSlot(this.#opacitySlot, this.#opacity.now, false);
 		}
 
 		this.invalidateLayer();
@@ -2227,32 +2232,29 @@ export class BaseGPURenderer {
 		this.#layerAlpha.easeTo(target, onRest);
 	}
 
-	/**
-	 * Ease element 0 of the static column at `binding` to `target`, written
-	 * in place each frame (EasedValue): a constant read at stride 0 (one value
-	 * for every row) changed without a commit or an allocation, as a scrubbed
-	 * opacity morphs. Asked again while it eases, it goes on from where it is;
-	 * otherwise from `from`, the value the column was drawn with. The caller
-	 * keeps the column's array holding `target`, so a later commit of the same
-	 * array skips it and one of a new array writes it. One column at a time;
-	 * nothing before the column is first written, nor for a morphed one.
-	 */
-	animateColumnValue(binding: number, target: number, from: number): void {
-		if (this.#isDestroyed || !this.#lastStatic.has(binding)) return;
-		if (this.#columnValueBinding !== binding || Number.isNaN(this.#columnValue.now)) {
-			this.#columnValueBinding = binding;
-			this.#columnValue.set(from);
-		}
-		this.#columnValue.easeTo(target);
+	/** The mark's opacity as drawn now (`1` without an `opacity` slot). */
+	get opacity(): number {
+		return this.#opacity.now;
 	}
 
-	#writeColumnValueNow(binding: number, value: number, invalidate: boolean): void {
-		if (this.#isDestroyed || !this.#device || !this.#lastStatic.has(binding)) return;
-		const buffer = this.#ownedResources.buffers.get(binding);
-		if (!buffer) return;
-		this.#columnValueScratch[0] = value;
-		this.#device.queue.writeBuffer(buffer, 0, this.#columnValueScratch);
-		if (invalidate) this.invalidateLayer();
+	/** Set the `opacity` uniform at once (a mark's first value, or one not scrubbed). */
+	setOpacity(value: number): void {
+		this.#opacity.set(value);
+	}
+
+	/**
+	 * Ease the `opacity` uniform to `target` (EasedValue, on GPUCoordinator's
+	 * loop): a scrubbed opacity morphs, 4 bytes a frame, no commit. Asked
+	 * again while it eases, it goes on from where it is. The first value a
+	 * renderer is given is set: a new renderer starts at the mark's opacity.
+	 */
+	easeOpacityTo(target: number): void {
+		if (this.#isDestroyed || !this.#opacitySlot || !this.#opacityGiven) {
+			this.#opacityGiven = true;
+			this.setOpacity(target);
+			return;
+		}
+		this.#opacity.easeTo(target);
 	}
 
 	/**
@@ -2261,18 +2263,29 @@ export class BaseGPURenderer {
 	 * transition's `sampleConstants` buffer) so hiding mid-transition fades too.
 	 */
 	#writeLayerAlpha(value: number, invalidate = true): void {
-		const at = this.#layerAlphaSlot;
+		this.#writeSlot(this.#layerAlphaSlot, value, invalidate);
+	}
+
+	/**
+	 * Write one f32 at a declared uniform slot (4 bytes, zero alloc): in the
+	 * renderer's own buffer and any external one bound there.
+	 */
+	#writeSlot(
+		at: { binding: number; offset: number } | null,
+		value: number,
+		invalidate: boolean
+	): void {
 		if (!at || !this.#device) return;
-		this.#layerAlphaScratch[0] = value;
+		this.#slotScratch[0] = value;
 		const owned = this.#ownedResources.buffers.get(at.binding);
 		if (owned) {
-			this.#device.queue.writeBuffer(owned, at.offset, this.#layerAlphaScratch);
+			this.#device.queue.writeBuffer(owned, at.offset, this.#slotScratch);
 		}
 		for (const ext of this.#external) {
 			if (ext.binding === at.binding) {
 				const buf = ext.get();
 				if (buf && buf !== owned) {
-					this.#device.queue.writeBuffer(buf, at.offset, this.#layerAlphaScratch);
+					this.#device.queue.writeBuffer(buf, at.offset, this.#slotScratch);
 				}
 			}
 		}
@@ -2413,7 +2426,7 @@ export class BaseGPURenderer {
 		this.#fadeClock = null;
 		this.#getCommitRest = null;
 		this.#layerAlpha.stop();
-		this.#columnValue.stop();
+		this.#opacity.stop();
 		this.#lastStatic.clear();
 		this.#lastVertex.clear();
 		this.#morphOnGpu = null;

@@ -61,7 +61,7 @@ export const DOTS_MARK_CONSTANTS_WGSL = /* wgsl */ `
       // there (a culled scatter's kept rows: instance i is row rows[i]).
       rowMode: u32,
       layerAlpha: f32,          // Animated presence/handoff alpha (BaseGPURenderer.fadeLayerTo)
-      _pad1: u32,
+      opacity: f32,             // The mark's opacity, eased (BaseGPURenderer.easeOpacityTo)
       _pad2: u32,
     };`;
 

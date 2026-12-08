@@ -3,7 +3,8 @@ import {
 	ChartReadout,
 	READOUT_FADE_MS,
 	READOUT_HINT_HOLD_MS,
-	READOUT_HOLD_MS
+	READOUT_HOLD_MS,
+	hintAction
 } from './ChartReadout.svelte';
 
 beforeEach(() => vi.useFakeTimers());
@@ -126,16 +127,14 @@ describe('a readout placed on its axis', () => {
 
 describe('ChartReadout hints', () => {
 	const suggestion = {
-		id: 'to-dots',
-		hint: 'dots',
-		label: 'Switch to dots',
-		action: { kind: 'restore' as const }
+		id: 'dots',
+		actions: { replace: { kind: 'restore' as const, label: 'Restore dots' } }
 	};
 
 	it('offers a suggestion after the readout, held longer, for the view it was offered in', () => {
 		const r = new ChartReadout();
-		r.offer('a', 'rect-1', suggestion, 'bins of 2 · finest', [0, 10], [0, 5]);
-		expect(r.x.text).toBe('bins of 2 · finest · ⏎ dots');
+		r.offer('a', 'rect-1', [suggestion], [0, 10], [0, 5]);
+		expect(r.x.text).toBe('⏎ restore dots');
 		expect(r.hintFor('a', [0, 10], [0, 5])?.markId).toBe('rect-1');
 		expect(r.hintFor('b', [0, 10], [0, 5])).toBeNull();
 		// The view moved: not for this one.
@@ -174,7 +173,7 @@ describe('ChartReadout hints', () => {
 
 	it('a push that goes on renews it; another readout or a drop takes it back', () => {
 		const r = new ChartReadout();
-		r.offer('a', 'rect-1', suggestion, 'finest', [0, 10], [0, 5]);
+		r.offer('a', 'rect-1', [suggestion], [0, 10], [0, 5]);
 		vi.advanceTimersByTime(2000);
 		expect(r.renewHint('a', [0, 9], [0, 5])).toBe(false);
 		expect(r.renewHint('b', [0, 10], [0, 5])).toBe(false);
@@ -185,10 +184,41 @@ describe('ChartReadout hints', () => {
 		r.show('a', 'x', 'bins of 4');
 		expect(r.hintFor('a', [0, 10], [0, 5])).toBeNull();
 
-		r.offer('a', 'rect-1', suggestion, 'finest', [0, 10], [0, 5]);
+		r.offer('a', 'rect-1', [suggestion], [0, 10], [0, 5]);
 		r.dropHint();
 		expect(r.hintFor('a', [0, 10], [0, 5])).toBeNull();
 		expect(r.x.fading).toBe(true);
+		r.destroy();
+	});
+
+	it('says one suggestion at a time: ↑/↓ another, ←/→ another way to take it', () => {
+		const r = new ChartReadout();
+		const dots = {
+			id: 'dots',
+			actions: {
+				replace: { kind: 'restore' as const, label: 'Switch to dots · 5k rows' },
+				layer: { kind: 'remove' as const, label: 'Dots on top · 5k rows' }
+			}
+		};
+		const hexbins = {
+			id: 'hexbins',
+			actions: { replace: { kind: 'remove' as const, label: 'Switch to hexbins' } }
+		};
+		r.offer('a', 'rect-1', [dots, hexbins], [0, 10], [0, 5]);
+		expect(r.x.text).toBe('⏎ switch to dots · 5k rows · ↑↓ ←→');
+		const hint = () => r.hintFor('a', [0, 10], [0, 5])!;
+		expect(hintAction(hint())?.label).toBe('Switch to dots · 5k rows');
+
+		expect(r.modeHint('a', 1)).toBe(true);
+		expect(r.x.text).toBe('⏎ dots on top · 5k rows · ↑↓ ←→');
+
+		// Down to hexbins, which has no layering: back to replacing, no ←→.
+		expect(r.stepHint('a', 1)).toBe(true);
+		expect(r.x.text).toBe('⏎ switch to hexbins · ↑↓');
+		// Wrapping round.
+		r.stepHint('a', 1);
+		expect(hint().index).toBe(0);
+		expect(r.stepHint('b', 1)).toBe(false);
 		r.destroy();
 	});
 });

@@ -28,8 +28,9 @@
 	import {
 		applySuggestion,
 		markSuggestions,
+		modesOf,
 		suggestionContext,
-		type MarkSuggestion
+		type SuggestionAction
 	} from './mark-suggestions';
 
 	interface Props {
@@ -110,7 +111,8 @@
 	// Opened on an offered suggestion: its row highlighted, as by the keyboard.
 	if (offered) {
 		void tick().then(() => {
-			const at = suggestions.findIndex((s) => s.id === offered.suggestion.id);
+			const key = `${offered.suggestions[offered.index]?.id}:${offered.mode}`;
+			const at = suggestions.findIndex((row) => row.key === key);
 			if (at < 0) return;
 			channelHighlightRaw = suggestionIndex + at;
 			keyboardNav = true;
@@ -218,11 +220,16 @@
 	 * Other ways to show the mark (mark-suggestions.ts), below its visibility
 	 * toggle: for a shown mark only, weighed while the palette is open.
 	 */
-	const suggestions: MarkSuggestion[] = $derived.by(() => {
+	const suggestions: { key: string; action: SuggestionAction }[] = $derived.by(() => {
 		if (!targetEntry || targetEntry.hidden) return [];
-		return markSuggestions(
-			suggestionContext(chartContext.config, targetEntry.id, chartContext.scaleTypes)
-		);
+		const rows: { key: string; action: SuggestionAction }[] = [];
+		const ctx = suggestionContext(chartContext.config, targetEntry.id, chartContext.scaleTypes);
+		// A row for each way to take each: replace, or on top.
+		for (const s of markSuggestions(ctx)) {
+			for (const mode of modesOf(s))
+				rows.push({ key: `${s.id}:${mode}`, action: s.actions[mode]! });
+		}
+		return rows;
 	});
 
 	const hasVisibilityToggle: boolean = $derived(targetEntry != null);
@@ -433,11 +440,11 @@
 		chartContext.config.setMarkHidden(targetEntry.id, nextHidden);
 	}
 
-	function applySuggestionRow(suggestion: MarkSuggestion) {
+	function applySuggestionRow(action: SuggestionAction) {
 		if (!targetEntry) return;
 		if (expandedChannel != null) collapseCommit();
 		chartContext.readout?.dropHint();
-		applySuggestion(chartContext.config, targetEntry.id, suggestion);
+		applySuggestion(chartContext.config, targetEntry.id, action);
 		onclose();
 	}
 
@@ -838,7 +845,7 @@
 			if (hasVisibilityToggle && channelHighlight === toggleIndex) {
 				toggleHidden();
 			} else if (channelHighlight >= suggestionIndex && channelHighlight < resetIndex) {
-				applySuggestionRow(suggestions[channelHighlight - suggestionIndex]);
+				applySuggestionRow(suggestions[channelHighlight - suggestionIndex].action);
 			} else if (channelHighlight === resetIndex) {
 				resetAll();
 			} else if (currentChannels[channelHighlight]) {
@@ -1213,7 +1220,7 @@
 						>
 					</button>
 				{/if}
-				{#each suggestions as suggestion, si (suggestion.id)}
+				{#each suggestions as row, si (row.key)}
 					<button
 						class={[
 							'ch-row',
@@ -1225,14 +1232,14 @@
 									channelHighlight === suggestionIndex + si
 							}
 						]}
-						onclick={() => applySuggestionRow(suggestion)}
+						onclick={() => applySuggestionRow(row.action)}
 						onpointerenter={() => {
 							if (!keyboardNav && focusZone === 'channels')
 								channelHighlightRaw = suggestionIndex + si;
 						}}
 					>
 						<span class="ch-name reset-label"
-							>{suggestion.label[0].toLowerCase() + suggestion.label.slice(1)}</span
+							>{row.action.label[0].toLowerCase() + row.action.label.slice(1)}</span
 						>
 					</button>
 				{/each}
