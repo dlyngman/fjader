@@ -685,8 +685,10 @@
 		// body/null check fails in iframes (Streamlit) where activeElement is the
 		// iframe container or a wrapper div. Never from a text field elsewhere on
 		// the page: a pointer drifting over the chart must not take what is typed.
+		// Through shadow roots for both: a chart in a widget's shadow root sees
+		// only the widget's host as document.activeElement.
 		const active = deepActiveElement();
-		if (!chartCellEl?.contains(document.activeElement) && !isEditable(active)) {
+		if (!chartCellEl?.contains(active) && !isEditable(active)) {
 			chartCellEl?.focus({ preventScroll: true });
 		}
 	}
