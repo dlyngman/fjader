@@ -9,6 +9,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import duckdb from 'duckdb';
 import { column, count, eq, gt, literal, sql } from '@uwdata/mosaic-sql';
 import { TransformCompiler } from '$lib/transforms/TransformCompiler';
+import { withDenseCategories } from '$lib/transforms';
 import { assembleMarkSQL, buildQueryParts, rawRowsInViewSource } from './query-builder';
 import type { MarkSQLOptions } from './query-builder';
 import type { ColumnSchema } from '$lib/query-engine/QueryEngine';
@@ -62,11 +63,16 @@ afterAll(async () => db.close());
 
 /** A line over the identity view, its series the id column, ordered series then x. */
 function lineOpts(over: Partial<MarkSQLOptions> = {}, select: Record<string, unknown> = {}) {
-	const compiler = new TransformCompiler([], { markType: 'line', table: 'd' } as MarkConfig);
+	// As the lifecycle builds it: every mark is given a dense(), so its query
+	// has SQL transforms however few its author wrote.
+	const compiler = new TransformCompiler(withDenseCategories([], true), {
+		markType: 'line',
+		table: 'd'
+	} as MarkConfig);
 	const parts = buildQueryParts(
 		{ x: 'x', y: 'y', stroke: '__series_idx', ...select },
 		{ seriesChannel: 'stroke', dimensionChannel: 'x' },
-		false
+		compiler.hasSQLTransforms()
 	);
 	return {
 		table: 'dv',
@@ -96,7 +102,7 @@ async function counted(source: string, [xLo, xHi, yLo, yHi]: [number, number, nu
 }
 
 async function expectSameCounts(opts: MarkSQLOptions) {
-	const lean = rawRowsInViewSource(opts, 'd');
+	const lean = rawRowsInViewSource(opts, 'd', false);
 	const whole = assembleMarkSQL(opts);
 	expect(lean).not.toBeNull();
 	for (const view of VIEWS) expect(await counted(lean!, view)).toBe(await counted(whole!, view));
@@ -105,6 +111,7 @@ async function expectSameCounts(opts: MarkSQLOptions) {
 
 describe('rawRowsInViewSource', () => {
 	it('counts a series line as its whole query does, from the base table and in no order', async () => {
+		expect(lineOpts().parts.hasSQLTransforms).toBe(true);
 		const lean = await expectSameCounts(lineOpts());
 		expect(lean).toMatch(/FROM "d"/);
 		expect(lean).not.toMatch(/ORDER BY/i);
@@ -136,12 +143,14 @@ describe('rawRowsInViewSource', () => {
 		expect(onId).toMatch(/FROM "dv"/);
 	});
 
-	it('leaves a mark that aggregates or is limited to its query', () => {
+	it('leaves a mark that aggregates, is limited or has rows transformed to its query', () => {
 		const compiler = new TransformCompiler([], { markType: 'line', table: 'd' } as MarkConfig);
 		const aggregate = buildQueryParts({ x: 'x', y: count() }, null, false);
 		expect(
-			rawRowsInViewSource(lineOpts({ parts: aggregate, transformCompiler: compiler }), 'd')
+			rawRowsInViewSource(lineOpts({ parts: aggregate, transformCompiler: compiler }), 'd', false)
 		).toBe(null);
-		expect(rawRowsInViewSource(lineOpts({ limit: 100 }), 'd')).toBe(null);
+		expect(rawRowsInViewSource(lineOpts({ limit: 100 }), 'd', false)).toBe(null);
+		// A filter() or a topN of the author's: the rows are its query's to make.
+		expect(rawRowsInViewSource(lineOpts(), 'd', true)).toBe(null);
 	});
 });

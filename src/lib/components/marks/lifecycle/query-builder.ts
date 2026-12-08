@@ -1166,16 +1166,25 @@ export function tipExtrasStatement(opts: TipExtrasOptions): string | null {
  * view joins each row to a dim, which a count of x and y does not need unless
  * an id is what is filtered on.
  *
- * Null for any other mark: one that aggregates, groups, windows, transforms
- * in SQL, bins or is limited counts what its query makes, so it is counted by
- * wrapping that.
+ * `rowsTransformed`: the mark's author has SQL transforms (a filter(), a
+ * topN) or a ranking sort, which make or drop rows. The transforms every mark
+ * is given (an ungrouped dense() leaves the rows as they are, a fit adds
+ * columns) do not, and the lean read leaves them out.
+ *
+ * Null for any other mark: one that aggregates, groups, windows, bins, is
+ * limited or whose rows are transformed counts what its query makes, so it
+ * is counted by wrapping that.
  */
-export function rawRowsInViewSource(opts: MarkSQLOptions, baseTable: string): string | null {
+export function rawRowsInViewSource(
+	opts: MarkSQLOptions,
+	baseTable: string,
+	rowsTransformed: boolean
+): string | null {
 	const { parts } = opts;
 	if (
+		rowsTransformed ||
 		parts.hasAggregates ||
 		parts.hasWindowAggregates ||
-		parts.hasSQLTransforms ||
 		parts.groupKeys ||
 		parts.bins ||
 		parts.binKeys?.length ||
@@ -1191,7 +1200,7 @@ export function rawRowsInViewSource(opts: MarkSQLOptions, baseTable: string): st
 	return assembleMarkSQL({
 		...opts,
 		table,
-		parts: { ...parts, selectDef, orderChannels: null },
+		parts: { ...parts, selectDef, orderChannels: null, hasSQLTransforms: false },
 		limit: undefined,
 		cast: false
 	});

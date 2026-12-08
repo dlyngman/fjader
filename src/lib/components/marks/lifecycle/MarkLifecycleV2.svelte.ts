@@ -2730,7 +2730,10 @@ export class MarkLifecycleV2 {
 					limit: this.#reactiveConfig.limit,
 					cast: false
 				},
-				this.#config.table
+				this.#config.table,
+				// The author's transforms, a filter() included (it drops rows), and
+				// a ranking sort: not the ones every mark is given (rawRowsInViewSource).
+				(this.#config.transforms ?? []).some((t) => t.stage === 'sql') || !!this.#rankingSort
 			);
 		} catch {
 			// Not assembled: the count wraps the mark's own query, as before.
