@@ -7,6 +7,7 @@ import {
 	cast,
 	coalesce,
 	collectColumns,
+	walk,
 	rewrite,
 	sql,
 	isNotNull,
@@ -1151,6 +1152,105 @@ export function tipExtrasStatement(opts: TipExtrasOptions): string | null {
 // ---------------------------------------------------------------------------
 // A mark's whole query, as SQL
 // ---------------------------------------------------------------------------
+
+/**
+ * The rows a mark of raw rows would hold, for a count of its points in a
+ * view (DensityHost): its own assembly (assembleMarkSQL: the same table,
+ * selection and nulls), with x and y and any channel `nulls="drop"` filters
+ * by, and no order. A count needs none of the rest: wrapping the whole query
+ * sorted every row of the view to count them (181 ms a count of a series
+ * line's 2M rows in DuckDB-WASM).
+ *
+ * It reads `baseTable` when every column it selects and filters on is the
+ * base table's (`schema`), and the mark's own relation otherwise: an identity
+ * view joins each row to a dim, which a count of x and y does not need unless
+ * an id is what is filtered on.
+ *
+ * `rowsTransformed`: the mark's author has SQL transforms (a filter(), a
+ * topN) or a ranking sort, which make or drop rows. The transforms every mark
+ * is given (an ungrouped dense() leaves the rows as they are, a fit adds
+ * columns) do not, and the lean read leaves them out.
+ *
+ * Null for any other mark: one that aggregates, groups, windows, bins, is
+ * limited or whose rows are transformed counts what its query makes, so it
+ * is counted by wrapping that.
+ */
+export function rawRowsInViewSource(
+	opts: MarkSQLOptions,
+	baseTable: string,
+	rowsTransformed: boolean
+): string | null {
+	const { parts } = opts;
+	if (
+		rowsTransformed ||
+		parts.hasAggregates ||
+		parts.hasWindowAggregates ||
+		parts.groupKeys ||
+		parts.bins ||
+		parts.binKeys?.length ||
+		opts.limit != null ||
+		!('x' in parts.selectDef)
+	) {
+		return null;
+	}
+	const keep = new Set(['x', 'y', ...(parts.nullDrops ?? []).map((d) => d.channel)]);
+	const selectDef: Record<string, unknown> = {};
+	for (const ch of keep) if (ch in parts.selectDef) selectDef[ch] = parts.selectDef[ch];
+	const table = readsOnly(selectDef, opts.filter, opts.schema, parts.timeChannels)
+		? baseTable
+		: opts.table;
+	return assembleMarkSQL({
+		...opts,
+		table,
+		parts: { ...parts, selectDef, orderChannels: null, hasSQLTransforms: false },
+		limit: undefined,
+		cast: false
+	});
+}
+
+/**
+ * Whether every column `selectDef` and `filter` read is in `schema`: a
+ * channel's column name, a node's columns. Verbatim SQL (a `sql` template's
+ * text, a string clause) cannot be read for the columns it names, so it is
+ * not. A time channel is read by its own value (`timeChannels`): its offset
+ * from the axis's origin is fjader's own template, whose text names no
+ * column.
+ */
+function readsOnly(
+	selectDef: Record<string, unknown>,
+	filter: readonly unknown[],
+	schema: Map<string, ColumnSchema> | null,
+	timeChannels?: Map<string, ExprNode>
+): boolean {
+	if (!schema) return false;
+	for (const [channel, selected] of Object.entries(selectDef)) {
+		const value = timeChannels?.get(channel) ?? selected;
+		if (typeof value === 'string') {
+			if (!schema.has(value)) return false;
+		} else if (isNode(value)) {
+			if (!readsColumnsOnly(value as ExprNode, schema)) return false;
+		} else if (typeof value !== 'number') {
+			return false;
+		}
+	}
+	for (const clause of filter) {
+		if (!isNode(clause) || !readsColumnsOnly(clause as ExprNode, schema)) return false;
+	}
+	return true;
+}
+
+/** Whether `node` names its columns as nodes, each in `schema`, and holds no verbatim SQL. */
+function readsColumnsOnly(node: ExprNode, schema: Map<string, ColumnSchema>): boolean {
+	let verbatim = false;
+	walk(node, (n) => {
+		if (n.type !== 'VERBATIM') return;
+		verbatim = true;
+		return -1;
+	});
+	if (verbatim) return false;
+	for (const col of collectColumns(node)) if (!schema.has(col.column)) return false;
+	return true;
+}
 
 /** What a mark's query is assembled from, and for whom. */
 export interface MarkSQLOptions {
