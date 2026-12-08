@@ -790,7 +790,7 @@ fn main(@builtin(local_invocation_id) lid: vec3<u32>) {
 `;
 
 /**
- * Where output row `idx` of a windowed passthrough is copied chunkStart: the series
+ * Where output row `idx` of a windowed passthrough is copied from: the series
  * whose window holds it, found by binary search over the offsets (the first
  * series whose offset + count is past idx, so an empty series, sharing its
  * neighbour's offset, is passed over), and the row that far into its window.
