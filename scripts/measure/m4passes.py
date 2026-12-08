@@ -11,7 +11,7 @@ Each argument is `label=path.json` (repeat a label for several runs of it), or a
 its file name. From the probe's per-submit pass timings (timestamp queries, `submits.timings`):
 per phase, each pass's median GPU time over the phase's submits, the M4 passes' total per submit,
 the line's render pass, and the submits a second. With ?m4split=1 the M4 dispatches are passes of
-their own (`m4:init`, `m4:bin`, `m4:minmax`, `m4:plan`, `m4:scan`, `m4:emit`, `m4:pass-xy`, `m4:pass-sc`;
+their own (`m4:init`, `m4:bin`, `m4:minmax`, `m4:window`, `m4:window-scan`, `m4:plan`, `m4:scan`, `m4:emit`, `m4:pass-xy`, `m4:pass-sc`;
 builds before the plan/scan rewrite have `m4:compact` after `m4:emit`, and no plan or scan);
 without it they are one pass, `m4`. Several runs of a label: the median over the runs.
 
@@ -35,7 +35,7 @@ from collections import defaultdict
 from pathlib import Path
 
 PHASES = ('pan', 'zoom', 'pan-y')
-M4_ORDER = ('m4', 'm4:init', 'm4:bin', 'm4:minmax', 'm4:plan', 'm4:scan', 'm4:emit', 'm4:compact', 'm4:pass-xy', 'm4:pass-sc')
+M4_ORDER = ('m4', 'm4:init', 'm4:bin', 'm4:minmax', 'm4:window', 'm4:window-scan', 'm4:plan', 'm4:scan', 'm4:emit', 'm4:compact', 'm4:pass-xy', 'm4:pass-sc')
 
 
 def phase_span(log: dict, phase: str) -> tuple[float, float] | None:

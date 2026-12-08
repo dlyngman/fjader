@@ -392,6 +392,8 @@ describe.skipIf(!hasNaga)('the M4 kernels’ WGSL (naga)', () => {
 		['init', M4.INIT_BINS_SHADER],
 		['bin', M4.BIN_POINTS_SHADER],
 		['minmax', M4.FIND_MINMAX_SHADER],
+		['window', M4.WINDOW_SHADER],
+		['window-scan', M4.WINDOW_SCAN_SHADER],
 		['plan', M4.PLAN_SHADER],
 		['scan', M4.SCAN_SHADER],
 		['emit', M4.EMIT_SHADER],
@@ -496,5 +498,171 @@ describe('M4 binning with subgroups: the bins binning a row at a time makes', ()
 		const input = sortedInput(3, 20_000, 802, 3);
 		const rowAtATime = 4 * input.x.filter((_, i) => keyOf(input, i) >= 0).length;
 		expect(binPointsSubgroups(input, 32).atomics).toBeLessThan(rowAtATime / 4);
+	});
+});
+
+// ----- Windowed passthrough -----
+
+/** The window kernel, its scan and the copy's source rows (WINDOW_SHADER and on). */
+function windowedRows(input: Input, bins: Bin[]): number[] {
+	const { numBins, numSeries } = input;
+	const windows: { start: number; count: number }[] = [];
+	for (let s = 0; s < numSeries; s++) {
+		const base = s * numBins;
+		let inFirst = EMPTY;
+		let inLast = 0;
+		for (let b = 1; b < numBins - 1; b++) {
+			const bin = bins[base + b];
+			if (bin.firstIdx === EMPTY) continue;
+			inFirst = Math.min(inFirst, bin.firstIdx);
+			inLast = Math.max(inLast, bin.lastIdx);
+		}
+		const hasIn = inFirst !== EMPTY;
+		const a = bins[base];
+		const z = bins[base + numBins - 1];
+		const hasA = a.firstIdx !== EMPTY;
+		const hasZ = z.firstIdx !== EMPTY;
+		let swap = false;
+		if (hasA && hasZ) swap = a.firstIdx > z.firstIdx;
+		else if (hasA && hasIn) swap = a.firstIdx > inFirst;
+		else if (hasZ && hasIn) swap = z.firstIdx < inFirst;
+		const [before, after] = swap ? [z, a] : [a, z];
+		const [hasBefore, hasAfter] = swap ? [hasZ, hasA] : [hasA, hasZ];
+		const rawStart = hasBefore ? before.lastIdx : inFirst;
+		const hasEnd = hasAfter || hasIn;
+		const rawEnd = hasAfter ? after.firstIdx : inLast;
+		let start = 0;
+		let count = 0;
+		if (rawStart !== EMPTY && hasEnd && rawStart <= rawEnd) {
+			let seriesFirst = inFirst;
+			let seriesLast = hasIn ? inLast : 0;
+			for (const [has, bin] of [
+				[hasA, a],
+				[hasZ, z]
+			] as const) {
+				if (!has) continue;
+				seriesFirst = Math.min(seriesFirst, bin.firstIdx);
+				seriesLast = Math.max(seriesLast, bin.lastIdx);
+			}
+			start = rawStart > seriesFirst ? rawStart - 1 : rawStart;
+			const end = rawEnd < seriesLast ? rawEnd + 1 : rawEnd;
+			count = end - start + 1;
+		}
+		windows.push({ start, count });
+	}
+	// Scan, then each output row's source by the kernel's binary search.
+	const offsets: number[] = [];
+	let total = 0;
+	for (const w of windows) {
+		offsets.push(total);
+		total += w.count;
+	}
+	const rows: number[] = [];
+	for (let idx = 0; idx < total; idx++) {
+		let lo = 0;
+		let hi = numSeries - 1;
+		while (lo < hi) {
+			const mid = (lo + hi) >> 1;
+			if (offsets[mid] + windows[mid].count <= idx) lo = mid + 1;
+			else hi = mid;
+		}
+		rows.push(windows[lo].start + idx - offsets[lo]);
+	}
+	return rows;
+}
+
+/**
+ * What any passthrough must draw, from the rows alone: every segment of a
+ * series (two neighbouring rows, both binned) that reaches into the view, and
+ * the rows a curve's tangents read on either side of it, when they are binned
+ * rows of the series. Each as [row before, row, next, row after].
+ */
+function visibleSegments(input: Input): number[][] {
+	const lo = Math.min(...input.domain);
+	const hi = Math.max(...input.domain);
+	const binned = (i: number) => i >= 0 && i < input.x.length && keyOf(input, i) >= 0;
+	const sameSeries = (i: number, j: number) => input.series[i] === input.series[j];
+	const out: number[][] = [];
+	for (let i = 0; i + 1 < input.x.length; i++) {
+		if (!binned(i) || !binned(i + 1) || !sameSeries(i, i + 1)) continue;
+		const a = valueOf(input.x[i]);
+		const b = valueOf(input.x[i + 1]);
+		if (Math.max(a, b) < lo || Math.min(a, b) > hi) continue;
+		const prev = binned(i - 1) && sameSeries(i - 1, i) ? i - 1 : i;
+		const after = binned(i + 2) && sameSeries(i + 2, i) ? i + 2 : i + 1;
+		out.push([prev, i, i + 1, after]);
+	}
+	return out;
+}
+
+/** Every visible segment's four rows appear in the output, adjacent, in order. */
+function expectDrawsEverySegment(input: Input) {
+	const rows = windowedRows(input, binPoints(input));
+	const at = new Map<number, number>();
+	rows.forEach((r, i) => at.set(r, i));
+	for (const seg of visibleSegments(input)) {
+		const first = at.get(seg[0]);
+		expect(first, `segment ${seg}`).toBeDefined();
+		const placed = seg.map((r) => at.get(r));
+		const want = seg.map((r) => first! + r - seg[0]);
+		expect(placed, `segment ${seg}`).toEqual(want);
+	}
+	return rows;
+}
+
+describe('M4 windowed passthrough: draws every segment in view, from a window of the rows', () => {
+	it('on sorted rows with NaN, null and empty series, zoomed anywhere', () => {
+		for (let seed = 1; seed <= 30; seed++) {
+			expectDrawsEverySegment(sortedInput(seed, 2000, 802, 4));
+		}
+	});
+
+	it('copies only the rows in view and one each side on rows without NaN', () => {
+		for (let seed = 1; seed <= 20; seed++) {
+			const input = sortedInput(seed, 3000, 802, 3);
+			// No NaN, no null series, every x distinct.
+			const n = input.x.length;
+			input.x = Uint32Array.from({ length: n }, (_, i) => bitsOf(-0.2 + (1.4 * (i % 1000)) / 1000));
+			input.y = Uint32Array.from({ length: n }, (_, i) => bitsOf(Math.sin(i)));
+			input.series = Uint32Array.from({ length: n }, (_, i) => bitsOf(Math.floor(i / 1000)));
+			const rows = expectDrawsEverySegment(input);
+			const needed = new Set(visibleSegments(input).flat());
+			expect(rows.length).toBe(needed.size);
+		}
+	});
+
+	it('a segment crossing the view with both points off it: its four rows', () => {
+		const input: Input = {
+			x: Uint32Array.from([-3, -2, -1, 2, 3, 4], bitsOf),
+			y: Uint32Array.from([0, 1, 2, 3, 4, 5], bitsOf),
+			series: new Uint32Array(6).fill(bitsOf(0)),
+			color: new Uint32Array(6),
+			numBins: 10,
+			numSeries: 1,
+			domain: [0, 1]
+		};
+		expect(expectDrawsEverySegment(input)).toEqual([1, 2, 3, 4]);
+	});
+
+	it('a series wholly on one side of the view: nothing', () => {
+		const input: Input = {
+			x: Uint32Array.from([-3, -2, -1, 0.5, 0.6], bitsOf),
+			y: new Uint32Array(5),
+			series: Uint32Array.from([0, 0, 0, 1, 1], bitsOf),
+			color: new Uint32Array(5),
+			numBins: 10,
+			numSeries: 2,
+			domain: [0, 1]
+		};
+		// Series 0 left of the view; series 1 in it, its two rows alone.
+		expect(expectDrawsEverySegment(input)).toEqual([3, 4]);
+	});
+
+	it('with the x domain reversed', () => {
+		for (let seed = 1; seed <= 10; seed++) {
+			const input = sortedInput(seed, 2000, 257, 3);
+			input.domain = [input.domain[1], input.domain[0]];
+			expectDrawsEverySegment(input);
+		}
 	});
 });

@@ -41,19 +41,40 @@ import { NAN_WGSL } from '../NanShaderLib';
 const WORKGROUP_SIZE = 256;
 
 /**
- * Shared type definitions used across all kernels.
+ * The config every kernel reads (32 bytes, written by M4Decimator), and what
+ * it decides. decimationMode: 1 decimate, 2 pass the rows through, 0 not set
+ * yet. windowed: 1 when a passthrough is to copy and draw only each series'
+ * rows around the view (the rows sorted along x in their series), 0 for every
+ * row (a line drawn in its own order, which can loop back in x).
  */
-const SHARED_TYPES = /* wgsl */ `
+const M4_CONFIG = /* wgsl */ `
 struct M4Config {
 	pointCount: u32,
 	numBins: u32,
 	numSeries: u32,
-	_reserved: u32,
+	windowed: u32,
 	_reserved0: u32,
 	_reserved1: u32,
 	_reserved2: u32,
 	decimationMode: u32,
 };
+
+// A passthrough of the rows around the view only.
+fn windowing() -> bool {
+	return config.decimationMode == 2u && config.windowed == 1u;
+}
+
+// Whether the rows are binned: to decimate, or to find the window.
+fn binning() -> bool {
+	return config.decimationMode == 1u || windowing();
+}
+`;
+
+/**
+ * Shared type definitions used across all kernels.
+ */
+const SHARED_TYPES = /* wgsl */ `
+${M4_CONFIG}
 
 struct M4Bin {
 	firstIdx: atomic<u32>,
@@ -185,8 +206,10 @@ const BIN_BINDINGS = /* wgsl */ `
  * Pass 1: Bin each point by scaled x position, one thread a row: four atomics
  * on its bin (first and last index, min and max y).
  *
- * Only when decimating, read from the config: a uniform, so the return is
- * uniform control flow, and no atomic read of one word by every row.
+ * When decimating, and in a windowed passthrough (the boundary bins and the
+ * view's first and last rows give each series' window). Read from the
+ * config: a uniform, so the return is uniform control flow, and no atomic
+ * read of one word by every row.
  *
  * Group 0: inputLayout (x, y, series, [color dummy], config, bins)
  * Group 1: controlLayout (bound, unread)
@@ -201,7 +224,7 @@ ${BIN_KEY_OF}
 
 @compute @workgroup_size(${WORKGROUP_SIZE})
 fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
-	if (config.decimationMode != 1u) { return; }
+	if (!binning()) { return; }
 
 	let idx = gid.x;
 	if (idx >= config.pointCount) { return; }
@@ -247,7 +270,7 @@ ${BIN_KEY_OF}
 
 @compute @workgroup_size(${WORKGROUP_SIZE})
 fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
-	if (config.decimationMode != 1u) { return; }
+	if (!binning()) { return; }
 
 	let idx = gid.x;
 	var binKey = NO_BIN;
@@ -351,24 +374,15 @@ struct BinPlan {
  * points it keeps can be written at their final place once the counts before
  * it are known (pass 4), with no pass over the whole series after.
  *
- * Empty bins plan nothing (count 0). In passthrough mode every bin is empty
- * (pass 1 skips binning), so every count is 0.
+ * Empty bins plan nothing (count 0), and in passthrough no bin plans
+ * anything, so every count is 0.
  *
  * Group 0: planLayout (x, y, config, bins as plain u32s, plan)
  */
 const PLAN_SHADER = /* wgsl */ `
 ${BIN_PLAN}
 
-struct M4Config {
-	pointCount: u32,
-	numBins: u32,
-	numSeries: u32,
-	_reserved: u32,
-	_reserved0: u32,
-	_reserved1: u32,
-	_reserved2: u32,
-	decimationMode: u32,
-};
+${M4_CONFIG}
 
 // The bins as the earlier passes left them, read without atomics.
 struct M4BinValues {
@@ -395,7 +409,8 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 	var indices: array<u32, 4>;
 	var count = 0u;
 
-	if (bin.firstIdx != 0xFFFFFFFFu) {
+	// Bins are filled in a windowed passthrough too: nothing to plan there.
+	if (bin.firstIdx != 0xFFFFFFFFu && config.decimationMode == 1u) {
 		// Insertion of up to 4 candidates in index order, skipping repeats.
 		let candidates = array<u32, 4>(bin.firstIdx, bin.lastIdx, bin.minYIdx, bin.maxYIdx);
 		for (var c = 0u; c < 4u; c++) {
@@ -446,16 +461,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 const SCAN_SHADER = /* wgsl */ `
 ${BIN_PLAN}
 
-struct M4Config {
-	pointCount: u32,
-	numBins: u32,
-	numSeries: u32,
-	_reserved: u32,
-	_reserved0: u32,
-	_reserved1: u32,
-	_reserved2: u32,
-	decimationMode: u32,
-};
+${M4_CONFIG}
 
 const SCAN_THREADS = ${WORKGROUP_SIZE}u;
 
@@ -579,97 +585,338 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 `;
 
 /**
- * Pass 6a: Passthrough copy — raw x,y → output + set indirect count.
+ * Each series' window in a windowed passthrough: the rows it copies and
+ * draws, from `start`, `count` of them, at `offset` in the output. 16 bytes.
+ */
+const SERIES_WINDOW = /* wgsl */ `
+struct SeriesWindow {
+	start: u32,
+	count: u32,
+	offset: u32,
+	_pad: u32,
+};
+`;
+
+/**
+ * Pass 3, windowed passthrough: each series' window. One workgroup a series.
  *
- * When density is below the decimation threshold, copies raw x/y data
- * directly to the output buffers. Thread 0 sets instanceCount.
- * Split from series/color copy to stay within 8 storage buffer limit.
+ * The rows are sorted along x in their series, so the rows to draw are one
+ * run: from the last row before the view (its boundary bin's lastIdx) to the
+ * first row after it (the other boundary bin's firstIdx). Where a side has no
+ * row off the view, the view's own first or last row stands in. That covers a
+ * segment crossing the view with both its points off it, too. Then one more
+ * row each side, inside the series: a curve's tangent at the run's ends reads
+ * the row before and the row after (PathShaderLib's pathPrev, pathAfter).
+ * Count 0 unless both ends are there and in order: a series wholly on one
+ * side of the view draws nothing.
+ *
+ * Which boundary bin is before the view is told by the rows' indices, not by
+ * the bin number, so a reversed x domain needs nothing of its own.
+ *
+ * The inner bins are reduced in workgroup memory (min first, max last index);
+ * no thread returns before a barrier.
+ *
+ * Group 0: windowLayout (config, bins as plain u32s, windows)
+ */
+const WINDOW_SHADER = /* wgsl */ `
+${M4_CONFIG}
+${SERIES_WINDOW}
+
+struct M4BinValues {
+	firstIdx: u32,
+	lastIdx: u32,
+	minYSortable: u32,
+	maxYSortable: u32,
+	minYIdx: u32,
+	maxYIdx: u32,
+};
+
+const EMPTY = 0xFFFFFFFFu;
+const THREADS = ${WORKGROUP_SIZE}u;
+
+@group(0) @binding(0) var<uniform> config: M4Config;
+@group(0) @binding(1) var<storage, read> bins: array<M4BinValues>;
+@group(0) @binding(2) var<storage, read_write> windows: array<SeriesWindow>;
+
+var<workgroup> innerFirst: array<u32, ${WORKGROUP_SIZE}>;
+var<workgroup> innerLast: array<u32, ${WORKGROUP_SIZE}>;
+
+@compute @workgroup_size(${WORKGROUP_SIZE})
+fn main(
+	@builtin(workgroup_id) wid: vec3<u32>,
+	@builtin(local_invocation_id) lid: vec3<u32>
+) {
+	if (!windowing()) { return; }
+
+	let series = wid.x;
+	let tid = lid.x;
+	let numBins = config.numBins;
+	let base = series * numBins;
+
+	// The inner bins, 1..numBins-2, a chunk a thread.
+	let inner = numBins - 2u;
+	let chunk = (inner + THREADS - 1u) / THREADS;
+	let chunkStart = 1u + min(tid * chunk, inner);
+	let chunkEnd = min(chunkStart + chunk, 1u + inner);
+	var first = EMPTY;
+	var last = 0u;
+	for (var b = chunkStart; b < chunkEnd; b++) {
+		let bin = bins[base + b];
+		if (bin.firstIdx != EMPTY) {
+			first = min(first, bin.firstIdx);
+			last = max(last, bin.lastIdx);
+		}
+	}
+	innerFirst[tid] = first;
+	innerLast[tid] = last;
+	workgroupBarrier();
+	for (var stride = THREADS / 2u; stride > 0u; stride = stride >> 1u) {
+		if (tid < stride) {
+			innerFirst[tid] = min(innerFirst[tid], innerFirst[tid + stride]);
+			innerLast[tid] = max(innerLast[tid], innerLast[tid + stride]);
+		}
+		workgroupBarrier();
+	}
+	if (tid != 0u) { return; }
+
+	let inFirst = innerFirst[0];
+	let inLast = innerLast[0];
+	let hasIn = inFirst != EMPTY;
+	let a = bins[base];
+	let z = bins[base + numBins - 1u];
+	let hasA = a.firstIdx != EMPTY;
+	let hasZ = z.firstIdx != EMPTY;
+
+	// The boundary bin whose rows come first is the one before the view.
+	var swap = false;
+	if (hasA && hasZ) {
+		swap = a.firstIdx > z.firstIdx;
+	} else if (hasA && hasIn) {
+		swap = a.firstIdx > inFirst;
+	} else if (hasZ && hasIn) {
+		swap = z.firstIdx < inFirst;
+	}
+	var before = a;
+	var after = z;
+	if (swap) {
+		before = z;
+		after = a;
+	}
+	let hasBefore = select(hasA, hasZ, swap);
+	let hasAfter = select(hasZ, hasA, swap);
+
+	// The row before the view, else the view's first; the row after, else its last.
+	let rawStart = select(inFirst, before.lastIdx, hasBefore);
+	let hasEnd = hasAfter || hasIn;
+	let rawEnd = select(inLast, after.firstIdx, hasAfter);
+
+	var count = 0u;
+	var start = 0u;
+	if (rawStart != EMPTY && hasEnd && rawStart <= rawEnd) {
+		// The series' own first and last binned rows bound the padding.
+		var seriesFirst = inFirst;
+		var seriesLast = select(0u, inLast, hasIn);
+		if (hasA) {
+			seriesFirst = min(seriesFirst, a.firstIdx);
+			seriesLast = max(seriesLast, a.lastIdx);
+		}
+		if (hasZ) {
+			seriesFirst = min(seriesFirst, z.firstIdx);
+			seriesLast = max(seriesLast, z.lastIdx);
+		}
+		start = select(rawStart, rawStart - 1u, rawStart > seriesFirst);
+		let end = select(rawEnd, rawEnd + 1u, rawEnd < seriesLast);
+		count = end - start + 1u;
+	}
+	windows[series].start = start;
+	windows[series].count = count;
+}
+`;
+
+/**
+ * Pass 4, windowed passthrough: each window's offset in the output, an
+ * exclusive prefix sum of the counts over the series, and their total as the
+ * draw's instance count. One workgroup, chunked as SCAN_SHADER.
+ *
+ * Group 0: windowScanLayout (config, windows, control)
+ */
+const WINDOW_SCAN_SHADER = /* wgsl */ `
+${M4_CONFIG}
+${SERIES_WINDOW}
+
+const THREADS = ${WORKGROUP_SIZE}u;
+
+@group(0) @binding(0) var<uniform> config: M4Config;
+@group(0) @binding(1) var<storage, read_write> windows: array<SeriesWindow>;
+@group(0) @binding(2) var<storage, read_write> control: array<atomic<u32>>;
+
+var<workgroup> partial: array<u32, ${WORKGROUP_SIZE}>;
+
+@compute @workgroup_size(${WORKGROUP_SIZE})
+fn main(@builtin(local_invocation_id) lid: vec3<u32>) {
+	if (!windowing()) { return; }
+
+	let tid = lid.x;
+	let n = config.numSeries;
+	let chunk = (n + THREADS - 1u) / THREADS;
+	let chunkStart = min(tid * chunk, n);
+	let chunkEnd = min(chunkStart + chunk, n);
+
+	var sum = 0u;
+	for (var s = chunkStart; s < chunkEnd; s++) {
+		sum += windows[s].count;
+	}
+	partial[tid] = sum;
+	workgroupBarrier();
+
+	for (var stride = 1u; stride < THREADS; stride = stride << 1u) {
+		var add = 0u;
+		if (tid >= stride) { add = partial[tid - stride]; }
+		workgroupBarrier();
+		partial[tid] += add;
+		workgroupBarrier();
+	}
+
+	var running = 0u;
+	if (tid > 0u) { running = partial[tid - 1u]; }
+	for (var s = chunkStart; s < chunkEnd; s++) {
+		windows[s].offset = running;
+		running += windows[s].count;
+	}
+	if (tid == 0u) {
+		atomicStore(&control[1], partial[THREADS - 1u]);
+	}
+}
+`;
+
+/**
+ * Where output row `idx` of a windowed passthrough is copied from: the series
+ * whose window holds it, found by binary search over the offsets (the first
+ * series whose offset + count is past idx, so an empty series, sharing its
+ * neighbour's offset, is passed over), and the row that far into its window.
+ * NO_ROW past the windows' total: that row is NaN.
+ */
+const WINDOW_SOURCE = /* wgsl */ `
+const NO_ROW = 0xFFFFFFFFu;
+
+fn windowSource(idx: u32) -> u32 {
+	let n = config.numSeries;
+	let last = windows[n - 1u];
+	if (idx >= last.offset + last.count) { return NO_ROW; }
+	var lo = 0u;
+	var hi = n - 1u;
+	while (lo < hi) {
+		let mid = (lo + hi) / 2u;
+		let w = windows[mid];
+		if (w.offset + w.count <= idx) {
+			lo = mid + 1u;
+		} else {
+			hi = mid;
+		}
+	}
+	let w = windows[lo];
+	return w.start + (idx - w.offset);
+}
+`;
+
+/**
+ * Pass 6a: Passthrough copy — raw x,y → output.
+ *
+ * Unwindowed: every row as it is, and thread 0 sets the instance count to
+ * the row count. Windowed: output row i is the row windowSource(i) names,
+ * NaN past the windows' total up to the row count (what a reader of the
+ * output's CPU-side count sees), and the instance count is the total, set by
+ * pass 4. Split from series/color copy to stay within 8 storage buffer limit.
  *
  * Early-exits entirely in decimate mode.
  *
- * Group 0: passthroughInputLayout (data0, data1, config, control)
+ * Group 0: passthroughInputLayout (data0, data1, config, control, windows)
  * Group 1: halfOutputLayout (out0, out1)
  */
 const PASSTHROUGH_XY_SHADER = /* wgsl */ `
-struct M4Config {
-	pointCount: u32,
-	numBins: u32,
-	numSeries: u32,
-	_reserved: u32,
-	_reserved0: u32,
-	_reserved1: u32,
-	_reserved2: u32,
-	decimationMode: u32,
-};
+${M4_CONFIG}
+${SERIES_WINDOW}
+${NAN_WGSL}
 
 // Copied as bits, so a null's NaN arrives exactly as it left.
 @group(0) @binding(0) var<storage, read> xIn: array<u32>;
 @group(0) @binding(1) var<storage, read> yIn: array<u32>;
 @group(0) @binding(2) var<uniform> config: M4Config;
 @group(0) @binding(3) var<storage, read_write> control: array<atomic<u32>>;
+@group(0) @binding(4) var<storage, read> windows: array<SeriesWindow>;
 @group(1) @binding(0) var<storage, read_write> xOut: array<u32>;
 @group(1) @binding(1) var<storage, read_write> yOut: array<u32>;
 
+${WINDOW_SOURCE}
+
 @compute @workgroup_size(${WORKGROUP_SIZE})
 fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
-	// Only run in passthrough mode
-	if (atomicLoad(&control[4]) == 1u) { return; }
+	if (config.decimationMode == 1u) { return; }
 
 	let idx = gid.x;
-
-	// Thread 0 sets instance count to raw point count
-	if (idx == 0u) {
+	if (!windowing() && idx == 0u) {
 		atomicStore(&control[1], config.pointCount);
 	}
-
 	if (idx >= config.pointCount) { return; }
 
-	xOut[idx] = xIn[idx];
-	yOut[idx] = yIn[idx];
+	var src = idx;
+	if (windowing()) {
+		src = windowSource(idx);
+		if (src == NO_ROW) {
+			xOut[idx] = NAN_BITS;
+			yOut[idx] = NAN_BITS;
+			return;
+		}
+	}
+	xOut[idx] = xIn[src];
+	yOut[idx] = yIn[src];
 }
 `;
 
 /**
  * Pass 6b: Passthrough copy — raw series,color → output.
  *
- * Companion to pass 6a. Copies series/color channels.
- * Split to stay within 8 storage buffer limit.
+ * Companion to pass 6a: the same rows, or NaN past the windows' total.
  *
  * Early-exits entirely in decimate mode.
  *
- * Group 0: passthroughInputLayout (data0, data1, config, control)
+ * Group 0: passthroughInputLayout (data0, data1, config, control, windows)
  * Group 1: halfOutputLayout (out0, out1)
  */
 const PASSTHROUGH_SC_SHADER = /* wgsl */ `
-struct M4Config {
-	pointCount: u32,
-	numBins: u32,
-	numSeries: u32,
-	_reserved: u32,
-	_reserved0: u32,
-	_reserved1: u32,
-	_reserved2: u32,
-	decimationMode: u32,
-};
+${M4_CONFIG}
+${SERIES_WINDOW}
+${NAN_WGSL}
 
 // Copied as bits, like pass 6a.
 @group(0) @binding(0) var<storage, read> seriesIn: array<u32>;
 @group(0) @binding(1) var<storage, read> colorIn: array<u32>;
 @group(0) @binding(2) var<uniform> config: M4Config;
 @group(0) @binding(3) var<storage, read_write> control: array<atomic<u32>>;
+@group(0) @binding(4) var<storage, read> windows: array<SeriesWindow>;
 @group(1) @binding(0) var<storage, read_write> seriesOut: array<u32>;
 @group(1) @binding(1) var<storage, read_write> colorOut: array<u32>;
 
+${WINDOW_SOURCE}
+
 @compute @workgroup_size(${WORKGROUP_SIZE})
 fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
-	// Only run in passthrough mode
-	if (atomicLoad(&control[4]) == 1u) { return; }
+	if (config.decimationMode == 1u) { return; }
 
 	let idx = gid.x;
 	if (idx >= config.pointCount) { return; }
 
-	seriesOut[idx] = seriesIn[idx];
-	colorOut[idx] = colorIn[idx];
+	var src = idx;
+	if (windowing()) {
+		src = windowSource(idx);
+		if (src == NO_ROW) {
+			seriesOut[idx] = NAN_BITS;
+			colorOut[idx] = NAN_BITS;
+			return;
+		}
+	}
+	seriesOut[idx] = seriesIn[src];
+	colorOut[idx] = colorIn[src];
 }
 `;
 
@@ -680,6 +927,8 @@ export {
 	BIN_POINTS_SHADER,
 	BIN_POINTS_SUBGROUP_SHADER,
 	FIND_MINMAX_SHADER,
+	WINDOW_SHADER,
+	WINDOW_SCAN_SHADER,
 	PLAN_SHADER,
 	SCAN_SHADER,
 	EMIT_SHADER,

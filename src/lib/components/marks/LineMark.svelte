@@ -588,6 +588,13 @@
 		m4Decimator.setDecimationMode(should ? 'decimate' : 'passthrough');
 	});
 
+	// A passthrough draws only each series' rows around the view, which needs
+	// the rows sorted along x; a line in its own order (it can loop back in x)
+	// passes every row.
+	$effect(() => {
+		m4Decimator?.setWindowed(entry.order == null);
+	});
+
 	// --- onLODChange fire ---
 	let prevDecimating = false;
 	let prevDotsVisible = false;
