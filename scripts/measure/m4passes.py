@@ -14,6 +14,10 @@ the line's render pass, and the submits a second. With ?m4split=1 the M4 dispatc
 their own (`m4:init`, `m4:bin`, `m4:minmax`, `m4:emit`, `m4:compact`, `m4:pass-xy`, `m4:pass-sc`);
 without it they are one pass, `m4`. Several runs of a label: the median over the runs.
 
+`m4 total` sums the M4 passes' own times, so split it leaves out the gaps between them; those
+show in `submit span` (the submit's first pass's begin to its last pass's end, the render pass
+included) and in the submits a second, against an unsplit run.
+
 Chrome quantizes GPU timestamps to 100 µs, so a pass shorter than that reads 0.0 or 0.1 ms.
 
 See docs/measuring.md.
@@ -56,22 +60,29 @@ def analyse(log: dict) -> dict[str, dict[str, float]]:
         ]
         by: dict[str, list[float]] = defaultdict(list)
         totals: list[float] = []
+        spans: list[float] = []
         for i in idx:
             t = submits['timings'][i]
             if not t:
                 continue
             m4 = 0.0
+            has_m4 = False
             for label, kind, ms in zip(t['labels'], t['kinds'], t['each']):
                 if label == 'm4' or label.startswith('m4:'):
                     by[label].append(ms)
                     m4 += ms
+                    has_m4 = True
                 elif kind == 'r':
                     by['render'].append(ms)
-            if m4 > 0:
+            # A submit with M4 passes counts though they all read 0.0 (100 µs
+            # quantization); one with none (pan-y) does not.
+            if has_m4:
                 totals.append(m4)
+                spans.append(t['spanMs'])
         row = {name: statistics.median(v) for name, v in by.items()}
         if totals:
             row['m4 total'] = statistics.median(totals)
+            row['submit span'] = statistics.median(spans)
         if span:
             row['submits/s'] = len(idx) / ((span[1] - span[0]) / 1000)
         out[phase] = row
@@ -102,7 +113,7 @@ def main() -> int:
         rows: list[str] = []
         seen = {name for label in labels for r in runs[label] for name in r.get(phase, {})}
         order = [n for n in M4_ORDER if n in seen] + [
-            n for n in ('m4 total', 'render', 'submits/s') if n in seen
+            n for n in ('m4 total', 'render', 'submit span', 'submits/s') if n in seen
         ]
         if not order:
             continue
