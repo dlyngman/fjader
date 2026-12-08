@@ -123,12 +123,17 @@ target and extent per state, at full precision (`scaleDomains` in `capture-net.j
 pixels show a domain moved by a hair (text shifted by a subpixel, a round end's tick gone).
 
 `/test/m4-decimation?rows=N&capture=1` is the net under the M4 decimator (it implies `?chart=auto`):
-the line at rest in four states (load at its whole extent, zoomed about 9×, panned, zoomed about
-80×), saved as `captures-m4-auto-<rows>.json` with whether the line was decimating in each
-(`states`) and each state's drawn domains (`domains`, as marks-grid). The
-deepest zoom is meant to pass 100K rows through undecimated while 2M stay decimated, so a run at
-each covers both paths: check `states` says so. A kernel change that should draw the same line compares a run per build,
-expecting identical pixels.
+the line at rest in five states (load at its whole extent, zoomed about 9×, panned, zoomed about
+80×, zoomed about 780×), saved as `captures-m4-auto-<rows>.json` with whether the line was
+decimating in each (`states`) and each state's drawn domains (`domains`, as marks-grid). At 80×,
+100K rows pass through undecimated while 2M stay decimated; at 780× both pass through. A run at
+each size covers both paths: check `states` says so. A kernel change that should draw the same
+line compares a run per build, expecting identical pixels. `?curve=monotone` (or another curve)
+draws the line curved, so a curve's tangents at the view's edges are in the net too; saved with
+`-monotone` in the name.
+
+`?deep=1` on the session (Run session; it implies `?chart=auto`) runs its phases zoomed in past the decimation threshold, in
+passthrough: the log's `deep` says whether it got there. Saved with `-deep` in its name.
 
 Every capture net is run in the system's **light appearance**: the axes, labels and frame take the
 theme's colours, so a run in dark appearance differs from a light one everywhere.
