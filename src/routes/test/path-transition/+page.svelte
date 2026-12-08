@@ -154,7 +154,7 @@
 	}
 
 	/**
-	 * Runs as a decimator leaves them (M4's compact pass): a block of `block`
+	 * Runs as a decimator leaves them (M4's emit pass): a block of `block`
 	 * rows a series, its points first, the rest of it NaN in every column.
 	 * The count is the blocks': how many rows are points is known to the GPU
 	 * alone.

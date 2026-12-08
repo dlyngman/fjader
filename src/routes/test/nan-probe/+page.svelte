@@ -83,7 +83,7 @@
 				outv[i] = check(i / ${METHODS.length}u, i % ${METHODS.length}u);
 			}
 
-			// M4's compact pass, as written: skip NaN with continue, count the rest.
+			// As M4's compact pass (since replaced) was written: skip NaN with continue, count the rest.
 			var keptFloat = 0u;
 			for (var i = 0u; i < ${LOADED}u; i++) {
 				let x = vf[i];

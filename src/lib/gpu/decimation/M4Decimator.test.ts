@@ -116,23 +116,24 @@ describe('M4Decimator.outputFor', () => {
 });
 
 describe('M4Decimator.encode', () => {
-	it('is one pass of seven dispatches', () => {
+	it('is one pass of eight dispatches', () => {
 		const { frame } = setup();
 		const issued = frame();
 		expect(issued.filter((c) => c.startsWith('pass'))).toEqual(['pass m4']);
-		expect(issued.filter((c) => c === 'dispatch')).toHaveLength(7);
+		expect(issued.filter((c) => c === 'dispatch')).toHaveLength(8);
 		expect(issued.at(-1)).toBe('end');
 	});
 
-	it('split for timing (m4SplitPasses), is seven passes of one dispatch each, named for it', () => {
+	it('split for timing (m4SplitPasses), is eight passes of one dispatch each, named for it', () => {
 		const { frame } = setup({ split: true });
 		const issued = frame();
 		expect(issued.filter((c) => c.startsWith('pass'))).toEqual([
 			'pass m4:init',
 			'pass m4:bin',
 			'pass m4:minmax',
+			'pass m4:plan',
+			'pass m4:scan',
 			'pass m4:emit',
-			'pass m4:compact',
 			'pass m4:pass-xy',
 			'pass m4:pass-sc'
 		]);
@@ -140,7 +141,7 @@ describe('M4Decimator.encode', () => {
 		const shape = issued
 			.filter((c) => c.startsWith('pass') || c === 'dispatch' || c === 'end')
 			.map((c) => (c.startsWith('pass') ? 'pass' : c));
-		expect(shape).toEqual(Array(7).fill(['pass', 'dispatch', 'end']).flat());
+		expect(shape).toEqual(Array(8).fill(['pass', 'dispatch', 'end']).flat());
 	});
 
 	it('pushes the x scale for each of the two dispatches that read it, after its pipeline', () => {
@@ -236,7 +237,8 @@ describe('M4Decimator.encode', () => {
 			'm4-output-color',
 			'm4-output-series',
 			'm4-output-x',
-			'm4-output-y'
+			'm4-output-y',
+			'm4-plan'
 		]);
 		// More rows than the outputs hold, found inside an encode.
 		retired.length = 0;
@@ -266,6 +268,7 @@ describe('M4Decimator.encode', () => {
 		frame();
 		expect(gpu).toContain('write m4-control');
 		expect(gpu).toContain('create m4-bins');
+		expect(gpu).toContain('create m4-plan');
 		expect(gpu).toContain('create m4-output-x');
 		// The config once, with everything that changed in it.
 		expect(gpu.filter((c) => c === 'write m4-config')).toHaveLength(1);

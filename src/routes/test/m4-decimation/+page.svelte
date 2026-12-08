@@ -33,7 +33,8 @@
 	 *                out of WASM memory: a raw line holds every row.
 	 *   ?m4split=1   each M4 dispatch in a compute pass of its own
 	 *                (GPUCoordinator.m4SplitPasses), labelled m4:init, m4:bin,
-	 *                m4:minmax, m4:emit, m4:compact, m4:pass-xy, m4:pass-sc, so
+	 *                m4:minmax, m4:plan, m4:scan, m4:emit, m4:pass-xy,
+	 *                m4:pass-sc, so
 	 *                the probe's pass timestamps time them apart
 	 *                (scripts/measure/m4passes.py). The pass boundaries cost
 	 *                something of their own: compare the total with a run

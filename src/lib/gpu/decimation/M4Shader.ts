@@ -5,14 +5,15 @@
  * For each pixel bin, keeps 4 representative points (First, Last, Min-Y, Max-Y)
  * to preserve visual fidelity while dramatically reducing vertex count.
  *
- * Uses 7 compute passes:
+ * Uses 8 compute dispatches:
  *   Pass 0 (initBins): Read JS decision + init bin atomics
  *   Pass 1 (binPoints): Bin each point (if decimating)
  *   Pass 2 (findMinMaxIndices): Find indices of min/max Y points per bin
- *   Pass 3 (emitOutput): Write decimated x/y/series/color arrays
- *   Pass 4 (compact): Pack non-NaN points contiguously
- *   Pass 5a (passthroughXY): Copy raw x,y → output + set indirect count
- *   Pass 5b (passthroughSC): Copy raw series,color → output
+ *   Pass 3 (plan): Each bin's unique points, deduplicated, and their count
+ *   Pass 4 (scan): Each bin's offset in its series (prefix sum of the counts)
+ *   Pass 5 (emit): Write each bin's points at their final place, NaN after
+ *   Pass 6a (passthroughXY): Copy raw x,y → output + set indirect count
+ *   Pass 6b (passthroughSC): Copy raw series,color → output
  *
  * JS owns the decimate/passthrough decision via DensityHost. The decision
  * is written to config.decimationMode (1=decimate, 2=passthrough) and read by INIT_BINS.
@@ -31,8 +32,7 @@
  * Every pass reads and writes the data through u32 views. NaN (a null, or an
  * empty bin) is found by its bit pattern and moved as bits, never compared as
  * a float: Metal compilers may fold `x != x` to false (see NanShaderLib), and
- * where they do, compaction keeps the empty bins and the line loses every
- * segment that touches one.
+ * where they do, a NaN point is taken for a real one.
  */
 
 import { NAN_WGSL } from '../NanShaderLib';
@@ -279,128 +279,38 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 `;
 
 /**
- * Pass 3: Emit decimated output arrays.
- * Each thread processes one bin, collecting up to 4 unique indices
- * (first, last, minY, maxY), sorting by original index to preserve
- * x-order, and writing x/y/series/color to output arrays.
- * Empty bins output NaN, causing the vertex shader to discard segments.
- *
- * Always runs (no decision check). In passthrough mode, all bins are empty
- * (pass 1 skips binning), so this writes NaN everywhere — harmless since
- * pass 5a/5b overwrites with raw data.
- *
- * Group 0: emitInputLayout (x, y, color, config, bins)
- * Group 1: outputLayout (xOut, yOut, seriesOut, colorOut)
+ * The plan of one bin: its unique points by index, in index (= x) order, with
+ * a point whose x and y bits equal the one kept before it dropped; how many
+ * there are; and where in its series' block the first goes (written by the
+ * scan). 24 bytes.
  */
-const EMIT_OUTPUT_SHADER = /* wgsl */ `
-${SHARED_TYPES}
-
-// Note: seriesValues not bound here — series is derived from binKey / numBins.
-// This keeps total storage buffers within WebGPU default limit.
-@group(0) @binding(0) var<storage, read> xBits: array<u32>;
-@group(0) @binding(1) var<storage, read> yBits: array<u32>;
-@group(0) @binding(2) var<storage, read> colorBits: array<u32>;
-@group(0) @binding(3) var<uniform> config: M4Config;
-@group(0) @binding(4) var<storage, read_write> bins: array<M4Bin>;
-@group(1) @binding(0) var<storage, read_write> xOut: array<u32>;
-@group(1) @binding(1) var<storage, read_write> yOut: array<u32>;
-@group(1) @binding(2) var<storage, read_write> seriesOut: array<u32>;
-@group(1) @binding(3) var<storage, read_write> colorOut: array<u32>;
-
-@compute @workgroup_size(${WORKGROUP_SIZE})
-fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
-	let binKey = gid.x;
-	let totalBins = config.numSeries * config.numBins;
-	if (binKey >= totalBins) { return; }
-
-	let outBase = binKey * 4u;
-	let firstIdx = atomicLoad(&bins[binKey].firstIdx);
-
-	// Empty bin: NaN in all 4 output slots, written as bits
-	if (firstIdx == 0xFFFFFFFFu) {
-		for (var i = 0u; i < 4u; i++) {
-			xOut[outBase + i] = NAN_BITS;
-			yOut[outBase + i] = NAN_BITS;
-			seriesOut[outBase + i] = NAN_BITS;
-			colorOut[outBase + i] = NAN_BITS;
-		}
-		return;
-	}
-
-	let lastIdx = atomicLoad(&bins[binKey].lastIdx);
-	let minYIdx = atomicLoad(&bins[binKey].minYIdx);
-	let maxYIdx = atomicLoad(&bins[binKey].maxYIdx);
-
-	// Collect up to 4 unique indices, sorted by original index (= x-order)
-	var indices: array<u32, 4>;
-	var count = 0u;
-
-	// Insert in sorted order, skip duplicates
-	var candidates = array<u32, 4>(firstIdx, lastIdx, minYIdx, maxYIdx);
-
-	// Simple insertion sort for up to 4 candidates
-	for (var c = 0u; c < 4u; c++) {
-		let candidate = candidates[c];
-		// Check if already present
-		var isDuplicate = false;
-		for (var k = 0u; k < count; k++) {
-			if (indices[k] == candidate) {
-				isDuplicate = true;
-				break;
-			}
-		}
-		if (isDuplicate) { continue; }
-
-		// Insert in sorted position
-		var insertPos = count;
-		for (var k = 0u; k < count; k++) {
-			if (candidate < indices[k]) {
-				insertPos = k;
-				break;
-			}
-		}
-		// Shift elements right
-		for (var k = count; k > insertPos; k--) {
-			indices[k] = indices[k - 1u];
-		}
-		indices[insertPos] = candidate;
-		count++;
-	}
-
-	// Derive series value from bin key (0-indexed, matching ViewManager convention).
-	// Vertex shader uses != comparison for series breaks, so any distinct values work.
-	let seriesVal = bitcast<u32>(f32(binKey / config.numBins));
-
-	// Write unique points, fill remaining slots with last unique point.
-	// Copied as bits, so a value arrives exactly as it left.
-	for (var i = 0u; i < 4u; i++) {
-		let srcIdx = indices[min(i, count - 1u)];
-		xOut[outBase + i] = xBits[srcIdx];
-		yOut[outBase + i] = yBits[srcIdx];
-		seriesOut[outBase + i] = seriesVal;
-		colorOut[outBase + i] = colorBits[srcIdx];
-	}
-}
+const BIN_PLAN = /* wgsl */ `
+struct BinPlan {
+	idx: array<u32, 4>,
+	count: u32,
+	offset: u32,
+};
 `;
 
 /**
- * Pass 4: Compact non-NaN output points and deduplicate.
- * After the emit pass, empty bins contain NaN. This pass packs real data
- * points contiguously so line segments connect them directly.
- * Consecutive duplicate coordinates are also removed.
+ * Pass 3: Plan each bin's output.
  *
- * Each series thread atomically adds its compacted count to the indirect
- * draw buffer's instanceCount (control[1]).
+ * One thread a bin. Collects the bin's up to 4 unique indices (first, last,
+ * minY, maxY) sorted by index, then drops a point whose x and y bits equal
+ * the one kept before it. Every duplicate the line could hold is inside one
+ * bin: the bin is a function of the x bits alone, so two points of a series
+ * with equal x fall in the same one. So a bin can dedupe itself, and the
+ * points it keeps can be written at their final place once the counts before
+ * it are known (pass 4), with no pass over the whole series after.
  *
- * Early-exits entirely in passthrough mode.
+ * Empty bins plan nothing (count 0). In passthrough mode every bin is empty
+ * (pass 1 skips binning), so every count is 0.
  *
- * One thread per series (sequential scan). For 3 series x 6400 slots each,
- * this completes in microseconds with no thread contention.
- *
- * Group 0: fillLayout (config + output arrays)
- * Group 1: controlLayout (control)
+ * Group 0: planLayout (x, y, config, bins as plain u32s, plan)
  */
-const COMPACT_SHADER = /* wgsl */ `
+const PLAN_SHADER = /* wgsl */ `
+${BIN_PLAN}
+
 struct M4Config {
 	pointCount: u32,
 	numBins: u32,
@@ -412,65 +322,216 @@ struct M4Config {
 	decimationMode: u32,
 };
 
-${NAN_WGSL}
+// The bins as the earlier passes left them, read without atomics.
+struct M4BinValues {
+	firstIdx: u32,
+	lastIdx: u32,
+	minYSortable: u32,
+	maxYSortable: u32,
+	minYIdx: u32,
+	maxYIdx: u32,
+};
 
-@group(0) @binding(0) var<uniform> config: M4Config;
-@group(0) @binding(1) var<storage, read_write> xOut: array<u32>;
-@group(0) @binding(2) var<storage, read_write> yOut: array<u32>;
-@group(0) @binding(3) var<storage, read_write> seriesOut: array<u32>;
-@group(0) @binding(4) var<storage, read_write> colorOut: array<u32>;
-@group(1) @binding(0) var<storage, read_write> control: array<atomic<u32>>;
+@group(0) @binding(0) var<storage, read> xBits: array<u32>;
+@group(0) @binding(1) var<storage, read> yBits: array<u32>;
+@group(0) @binding(2) var<uniform> config: M4Config;
+@group(0) @binding(3) var<storage, read> bins: array<M4BinValues>;
+@group(0) @binding(4) var<storage, read_write> plan: array<BinPlan>;
 
-@compute @workgroup_size(1)
+@compute @workgroup_size(${WORKGROUP_SIZE})
 fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
-	if (atomicLoad(&control[4]) == 0u) { return; }
+	let binKey = gid.x;
+	if (binKey >= config.numSeries * config.numBins) { return; }
 
-	let series = gid.x;
-	if (series >= config.numSeries) { return; }
+	let bin = bins[binKey];
+	var indices: array<u32, 4>;
+	var count = 0u;
 
-	let start = series * 4u * config.numBins;
-	let end = start + 4u * config.numBins;
-
-	// Pack non-NaN points to the front, skipping consecutive duplicates.
-	// All on bits: NaN by its pattern, duplicates by identical bits. lastX
-	// starts as NaN, which no kept x can equal.
-	var writeIdx = start;
-	var lastX = NAN_BITS;
-	var lastY = NAN_BITS;
-
-	for (var i = start; i < end; i++) {
-		let x = xOut[i];
-		if (isNanBits(x)) { continue; }
-		let y = yOut[i];
-		if (x == lastX && y == lastY) { continue; }
-
-		if (writeIdx != i) {
-			xOut[writeIdx] = x;
-			yOut[writeIdx] = y;
-			seriesOut[writeIdx] = seriesOut[i];
-			colorOut[writeIdx] = colorOut[i];
+	if (bin.firstIdx != 0xFFFFFFFFu) {
+		// Insertion of up to 4 candidates in index order, skipping repeats.
+		let candidates = array<u32, 4>(bin.firstIdx, bin.lastIdx, bin.minYIdx, bin.maxYIdx);
+		for (var c = 0u; c < 4u; c++) {
+			let candidate = candidates[c];
+			var isDuplicate = false;
+			var insertPos = count;
+			for (var k = 0u; k < count; k++) {
+				if (indices[k] == candidate) { isDuplicate = true; }
+				if (candidate < indices[k] && insertPos == count) { insertPos = k; }
+			}
+			if (isDuplicate) { continue; }
+			for (var k = count; k > insertPos; k--) {
+				indices[k] = indices[k - 1u];
+			}
+			indices[insertPos] = candidate;
+			count++;
 		}
-		lastX = x;
-		lastY = y;
-		writeIdx++;
+
+		// Drop a point whose bits equal the last kept one's, on bits as
+		// everywhere: a NaN is never emitted here (pass 1 skips them).
+		var kept = 1u;
+		for (var i = 1u; i < count; i++) {
+			let prev = indices[kept - 1u];
+			let cur = indices[i];
+			if (xBits[cur] == xBits[prev] && yBits[cur] == yBits[prev]) { continue; }
+			indices[kept] = cur;
+			kept++;
+		}
+		count = kept;
 	}
 
-	// NaN-pad remaining slots
-	for (var i = writeIdx; i < end; i++) {
-		xOut[i] = NAN_BITS;
-		yOut[i] = NAN_BITS;
-		seriesOut[i] = NAN_BITS;
-		colorOut[i] = NAN_BITS;
-	}
-
-	// Instance count is set by pass 0 (outputSize) — compact only reorganizes
-	// data within each series block, it doesn't change the total count.
-	// The vertex shader discards NaN-padded entries at the end of each block.
+	plan[binKey].idx = indices;
+	plan[binKey].count = count;
 }
 `;
 
 /**
- * Pass 5a: Passthrough copy — raw x,y → output + set indirect count.
+ * Pass 4: Each bin's offset in its series' block, an exclusive prefix sum of
+ * the counts.
+ *
+ * One workgroup a series. Each of its threads sums a contiguous chunk of the
+ * bins, the partial sums are scanned in workgroup memory, then each thread
+ * writes its chunk's offsets. No thread returns early: every one reaches
+ * every barrier, an idle one (past the last bin) contributing 0.
+ *
+ * Group 0: scanLayout (config, plan)
+ */
+const SCAN_SHADER = /* wgsl */ `
+${BIN_PLAN}
+
+struct M4Config {
+	pointCount: u32,
+	numBins: u32,
+	numSeries: u32,
+	_reserved: u32,
+	_reserved0: u32,
+	_reserved1: u32,
+	_reserved2: u32,
+	decimationMode: u32,
+};
+
+const SCAN_THREADS = ${WORKGROUP_SIZE}u;
+
+@group(0) @binding(0) var<uniform> config: M4Config;
+@group(0) @binding(1) var<storage, read_write> plan: array<BinPlan>;
+
+var<workgroup> partial: array<u32, ${WORKGROUP_SIZE}>;
+
+@compute @workgroup_size(${WORKGROUP_SIZE})
+fn main(
+	@builtin(workgroup_id) wid: vec3<u32>,
+	@builtin(local_invocation_id) lid: vec3<u32>
+) {
+	let series = wid.x;
+	let tid = lid.x;
+	let numBins = config.numBins;
+	let base = series * numBins;
+	let chunk = (numBins + SCAN_THREADS - 1u) / SCAN_THREADS;
+	let start = min(tid * chunk, numBins);
+	let end = min(start + chunk, numBins);
+
+	var sum = 0u;
+	for (var b = start; b < end; b++) {
+		sum += plan[base + b].count;
+	}
+	partial[tid] = sum;
+	workgroupBarrier();
+
+	// Inclusive scan of the partial sums (Hillis-Steele).
+	for (var stride = 1u; stride < SCAN_THREADS; stride = stride << 1u) {
+		var add = 0u;
+		if (tid >= stride) { add = partial[tid - stride]; }
+		workgroupBarrier();
+		partial[tid] += add;
+		workgroupBarrier();
+	}
+
+	// Exclusive: what the chunks before this one hold.
+	var running = 0u;
+	if (tid > 0u) { running = partial[tid - 1u]; }
+	for (var b = start; b < end; b++) {
+		plan[base + b].offset = running;
+		running += plan[base + b].count;
+	}
+}
+`;
+
+/**
+ * Pass 5: Emit each bin's points at their final place.
+ *
+ * One thread a bin. Writes its planned points at its series' block start plus
+ * its offset, so a series' points are contiguous, in x order. Then NaN-pads
+ * those of its OWN four slots (4·bin .. 4·bin+3 of the block) that lie at or
+ * past the series' total: points land in [0, total), padding in [total,
+ * 4·numBins), and no slot is written twice. The output is what emit then
+ * compact wrote before, bit for bit.
+ *
+ * Always runs (no decision check). In passthrough mode every count is 0, so
+ * this writes NaN everywhere: harmless, since passes 6a/6b overwrite it with
+ * the raw rows.
+ *
+ * Group 0: emitInputLayout (x, y, color, config, plan)
+ * Group 1: outputLayout (xOut, yOut, seriesOut, colorOut)
+ */
+const EMIT_SHADER = /* wgsl */ `
+${BIN_PLAN}
+
+${SHARED_TYPES}
+
+// Series is not bound: it is derived from binKey / numBins. This keeps the
+// stage at 8 storage buffers, the default limit.
+@group(0) @binding(0) var<storage, read> xBits: array<u32>;
+@group(0) @binding(1) var<storage, read> yBits: array<u32>;
+@group(0) @binding(2) var<storage, read> colorBits: array<u32>;
+@group(0) @binding(3) var<uniform> config: M4Config;
+@group(0) @binding(4) var<storage, read> plan: array<BinPlan>;
+@group(1) @binding(0) var<storage, read_write> xOut: array<u32>;
+@group(1) @binding(1) var<storage, read_write> yOut: array<u32>;
+@group(1) @binding(2) var<storage, read_write> seriesOut: array<u32>;
+@group(1) @binding(3) var<storage, read_write> colorOut: array<u32>;
+
+@compute @workgroup_size(${WORKGROUP_SIZE})
+fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+	let binKey = gid.x;
+	let numBins = config.numBins;
+	if (binKey >= config.numSeries * numBins) { return; }
+
+	let series = binKey / numBins;
+	let local = binKey - series * numBins;
+	let blockStart = series * 4u * numBins;
+
+	// Series value from the bin key (0-indexed, the ViewManager's convention).
+	// The vertex shader breaks the line where it changes, so any distinct
+	// values work.
+	let seriesVal = bitcast<u32>(f32(series));
+
+	// Points, copied as bits, so a value arrives exactly as it left.
+	let p = plan[binKey];
+	for (var i = 0u; i < p.count; i++) {
+		let src = p.idx[i];
+		let dst = blockStart + p.offset + i;
+		xOut[dst] = xBits[src];
+		yOut[dst] = yBits[src];
+		seriesOut[dst] = seriesVal;
+		colorOut[dst] = colorBits[src];
+	}
+
+	// Padding: this bin's own slots at or past the series' total.
+	let last = plan[series * numBins + numBins - 1u];
+	let total = last.offset + last.count;
+	for (var k = 0u; k < 4u; k++) {
+		let slot = 4u * local + k;
+		if (slot < total) { continue; }
+		let dst = blockStart + slot;
+		xOut[dst] = NAN_BITS;
+		yOut[dst] = NAN_BITS;
+		seriesOut[dst] = NAN_BITS;
+		colorOut[dst] = NAN_BITS;
+	}
+}
+`;
+
+/**
+ * Pass 6a: Passthrough copy — raw x,y → output + set indirect count.
  *
  * When density is below the decimation threshold, copies raw x/y data
  * directly to the output buffers. Thread 0 sets instanceCount.
@@ -521,9 +582,9 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 `;
 
 /**
- * Pass 5b: Passthrough copy — raw series,color → output.
+ * Pass 6b: Passthrough copy — raw series,color → output.
  *
- * Companion to pass 5a. Copies series/color channels.
+ * Companion to pass 6a. Copies series/color channels.
  * Split to stay within 8 storage buffer limit.
  *
  * Early-exits entirely in decimate mode.
@@ -543,7 +604,7 @@ struct M4Config {
 	decimationMode: u32,
 };
 
-// Copied as bits, like pass 5a.
+// Copied as bits, like pass 6a.
 @group(0) @binding(0) var<storage, read> seriesIn: array<u32>;
 @group(0) @binding(1) var<storage, read> colorIn: array<u32>;
 @group(0) @binding(2) var<uniform> config: M4Config;
@@ -570,8 +631,9 @@ export {
 	INIT_BINS_SHADER,
 	BIN_POINTS_SHADER,
 	FIND_MINMAX_SHADER,
-	EMIT_OUTPUT_SHADER,
-	COMPACT_SHADER,
+	PLAN_SHADER,
+	SCAN_SHADER,
+	EMIT_SHADER,
 	PASSTHROUGH_XY_SHADER,
 	PASSTHROUGH_SC_SHADER
 };
