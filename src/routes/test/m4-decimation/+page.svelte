@@ -21,13 +21,40 @@
 	 *             redraws on every frame and x does not move, so the
 	 *             decimator has nothing new to bin
 	 *   idle-end  1 s
+	 *
+	 * Options, for what a raw line's density counts cost (DensityHost sends a
+	 * COUNT(*) over the view 150 ms after x moves):
+	 *   ?chart=auto  the default chart alone (its density decides decimation
+	 *                and auto-dots), driven by the session; without it the
+	 *                three charts, the first driven, as before
+	 *   ?rows=N      the table's rows, in three series (default 100000; 2e6
+	 *                is read too). The rows are made by range(), and their
+	 *                noise by hash(): the same rows on every load. 10M may run
+	 *                out of WASM memory: a raw line holds every row.
+	 * The log then also holds every statement the engine sent during the
+	 * session (`statements`, with each count query's caller: the mark),
+	 * the phases' spans (`windows`, for qlog.py --window), and each density
+	 * decision as it landed (`lod` events: decimating, dot radius, rows and
+	 * density in view). Saved as m4-session-<chart>-<rows>.json.
+	 *
+	 * The zoom phase zooms about 9× and back: at 2M rows it stays in the
+	 * dense regime, so decimation and dots do not flip; each settle still
+	 * counts, which is what is measured.
 	 */
 	import { initFjader } from '$lib';
 	import { onDestroy, onMount, tick } from 'svelte';
 	import MainView from './MainView.svelte';
 	import { FrameProbe } from '../dashboard-30/frame-probe';
-
+	import { attachQueryLog } from '$lib/query-engine/debug/query-log';
 	const { queryEngine, gpuCoordinator } = initFjader();
+	const qlog = attachQueryLog(queryEngine);
+
+	const search = typeof location !== 'undefined' ? new URLSearchParams(location.search) : null;
+	/** ?chart=auto: the default chart alone. */
+	const only = search?.get('chart') === 'auto' ? 'auto' : null;
+	/** ?rows=N: the table's rows, in three series. */
+	const rows = Math.max(3, Math.round(Number(search?.get('rows') ?? 100_000)) || 100_000);
+	const perSeries = Math.ceil(rows / 3);
 	let isLoaded = $state(false);
 	let loadError = $state(null);
 
@@ -63,6 +90,19 @@
 				clientY: y
 			})
 		);
+	}
+
+	/** Each density decision of the default chart while the session runs (lod.onLODChange). */
+	function onLODChange(state) {
+		if (!running) return;
+		events.push({
+			kind: 'lod',
+			t: performance.now(),
+			decimating: state.decimating,
+			dotRadius: state.dotRadius,
+			visibleCount: state.visibleCount,
+			density: state.density
+		});
 	}
 
 	function phase(name) {
@@ -116,6 +156,8 @@
 			const margin = r.bottom + 10;
 			const middle = r.top + r.height / 2;
 
+			// The session's statements only, from here.
+			qlog.reset();
 			probe.start();
 			performance.mark('fjader:session:m4');
 			phase('idle');
@@ -168,6 +210,7 @@
 			phase('idle-end');
 			await sleep(1000);
 			performance.mark('fjader:end:m4');
+			events.push({ kind: 'end', t: performance.now() });
 		} finally {
 			probe.stop();
 			Element.prototype.setPointerCapture = capture;
@@ -180,7 +223,9 @@
 			[
 				JSON.stringify({
 					variant: 'm4',
-					params: {},
+					params: { chart: only ?? 'all', rows },
+					statements: qlog.statements,
+					windows: phaseWindows(),
 					viewport: { w: innerWidth, h: innerHeight, dpr: devicePixelRatio },
 					userAgent: navigator.userAgent,
 					events,
@@ -192,36 +237,49 @@
 		);
 		const a = document.createElement('a');
 		a.href = URL.createObjectURL(blob);
-		a.download = 'm4-session.json';
+		a.download = savedAs;
 		a.click();
 		URL.revokeObjectURL(a.href);
 	}
 
-	onDestroy(() => probe?.destroy());
+	const savedAs = `m4-session-${only ?? 'all'}-${rows}.json`;
+
+	/** Each phase's span, [start, end] in performance.now() ms: the next phase's start ends it. */
+	function phaseWindows() {
+		const marks = events.filter((e) => e.kind === 'phase' || e.kind === 'end');
+		const windows = {};
+		for (let i = 0; i < marks.length - 1; i++) {
+			if (marks[i].kind === 'phase') windows[marks[i].label] = [marks[i].t, marks[i + 1].t];
+		}
+		return windows;
+	}
+
+	onDestroy(() => {
+		probe?.destroy();
+		qlog.detach();
+	});
 
 	onMount(async () => {
 		try {
-			// Generate a dense time series: 100K points across 3 series
+			// A dense time series in three series, made by range() (vectorised:
+			// WITH RECURSIVE stalls at millions of rows), its noise by hash(),
+			// so every load has the same rows. x spans 0 to 33.3 whatever the
+			// rows, so the waves keep their shape as the rows grow.
+			const step = 33.333 / perSeries;
 			await queryEngine.exec(`
 				CREATE TABLE dense_timeseries AS
-				WITH RECURSIVE
-					points AS (
-						SELECT 0 as idx
-						UNION ALL
-						SELECT idx + 1 FROM points WHERE idx < 33332
-					),
-					series AS (
-						SELECT 'Series A' as name, 0 as series_id, 0.0 as phase
-						UNION ALL
-						SELECT 'Series B', 1, 2.094
-						UNION ALL
-						SELECT 'Series C', 2, 4.189
-					)
+				WITH series AS (
+					SELECT * FROM (VALUES ('Series A', 0, 0.0), ('Series B', 1, 2.094), ('Series C', 2, 4.189))
+						AS t(name, series_id, phase)
+				)
 				SELECT
-					s.name as series,
-					p.idx * 0.001 as x,
-					s.series_id * 2.0 + sin(p.idx * 0.01 + s.phase) + 0.5 * sin(p.idx * 0.05) + 0.1 * random() as y
-				FROM points p
+					s.name AS series,
+					p.idx * ${step} AS x,
+					s.series_id * 2.0
+						+ sin(p.idx * ${step} * 10 + s.phase)
+						+ 0.5 * sin(p.idx * ${step} * 50)
+						+ 0.1 * ((hash(p.idx * 3 + s.series_id) % 1000000) / 1000000.0) AS y
+				FROM range(0, ${perSeries}) p(idx)
 				CROSS JOIN series s
 			`);
 
@@ -241,19 +299,19 @@
 	{#if loadError}
 		<div class="status">Error: {loadError}</div>
 	{:else if !isLoaded}
-		<div class="status">Generating 100K points...</div>
+		<div class="status">Generating {rows.toLocaleString()} points...</div>
 	{:else}
 		<p class="session">
 			<button disabled={!probeReady || running || done} onclick={runSession}>
 				{running
 					? 'running…'
 					: done
-						? 'done: saved m4-session.json (reload to rerun)'
+						? `done: saved ${savedAs} (reload to rerun)`
 						: 'Run session (16 s)'}
 			</button>
 			{#if running}<strong>don't move the mouse</strong>{/if}
 		</p>
-		<MainView />
+		<MainView {only} {rows} {onLODChange} />
 	{/if}
 </div>
 
