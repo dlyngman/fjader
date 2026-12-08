@@ -49,11 +49,12 @@
 	 *                with -deep in its name.
 	 *   ?capture=1   adds "Save captures": the capture net (../capture-net.js)
 	 *                under the decimator; implies ?chart=auto. The line at
-	 *                rest in four states: load (whole extent), zoom-9x,
+	 *                rest in five states: load (whole extent), zoom-9x,
 	 *                panned, zoom-80x (meant to be deep enough that 100K rows
-	 *                pass through undecimated while 2M stay decimated: the
+	 *                pass through undecimated while 2M stay decimated),
+	 *                zoom-deep (about 780×: 2M rows pass through too). The
 	 *                saved `states` say whether the line was decimating in
-	 *                each; `domains` hold each state's drawn domains). Saved
+	 *                each; `domains` hold each state's drawn domains. Saved
 	 *                as captures-m4-auto-<rows>.json, for
 	 *                scripts/measure/captures.py to compare two builds with:
 	 *                a decimator change that should draw the same pixels.
@@ -437,6 +438,10 @@
 				await shoot('panned');
 				await zoom(10);
 				await shoot('zoom-80x');
+				// About 780×: past the threshold at 2M rows too (near 300×), so a
+				// run at each size covers passthrough as well.
+				await zoom(10);
+				await shoot('zoom-deep');
 				pointer(svg, 'pointerleave', r.right + 1, r.top - 1);
 				pointer(svg.closest('.chart-cell') ?? svg, 'pointerleave', r.right + 1, r.top - 1);
 			});
