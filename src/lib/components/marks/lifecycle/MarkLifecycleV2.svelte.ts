@@ -136,6 +136,7 @@ import {
 	buildQueryParts,
 	assembleQuery,
 	assembleMarkSQL,
+	rawRowsInViewSource,
 	binColumnsOf,
 	pathGapChannels,
 	tipExtrasStatement,
@@ -2693,12 +2694,14 @@ export class MarkLifecycleV2 {
 	}
 
 	/**
-	 * Build a viewport count query for DensityHost LOD measurement.
-	 * Wraps the mark's query as a subquery and counts rows within the given
-	 * viewport bounds; filters on `x`, so only for a mark with one (LineMark).
+	 * Build a viewport count query for DensityHost LOD measurement: the
+	 * mark's rows within the given viewport bounds. A mark of raw rows counts
+	 * a lean read of them (rawRowsInViewSource: x and y, no order, its base
+	 * table when nothing it filters is an id); any other wraps its query.
+	 * Filters on `x`, so only for a mark with one (LineMark).
 	 */
 	buildViewportCountQuery(xLo: number, xHi: number, yLo: number, yHi: number): string | null {
-		const sqlStr = this.buildQuery();
+		const sqlStr = this.#rawRowsInViewSource() ?? this.buildQuery();
 		if (!sqlStr) return null;
 
 		const parts: string[] = [`SELECT COUNT(*) AS cnt FROM (${sqlStr}) AS _vp`];
@@ -2708,6 +2711,31 @@ export class MarkLifecycleV2 {
 		}
 		parts.push(`WHERE ${conditions.join(' AND ')}`);
 		return parts.join(' ');
+	}
+
+	/** A raw-row mark's rows for its count in a view (rawRowsInViewSource); null for any other. */
+	#rawRowsInViewSource(): string | null {
+		if (!this.setupComplete) return null;
+		const parts = this.#resolvedQueryParts;
+		if (!parts) return null;
+		try {
+			return rawRowsInViewSource(
+				{
+					table: this.#sourceTable,
+					parts,
+					schema: this.#schema,
+					transformCompiler: this.#transformCompiler,
+					filter: (this.#filterGroup.selection.predicate(this.#route) ?? []) as unknown[],
+					binWindow: null,
+					limit: this.#reactiveConfig.limit,
+					cast: false
+				},
+				this.#config.table
+			);
+		} catch {
+			// Not assembled: the count wraps the mark's own query, as before.
+			return null;
+		}
 	}
 
 	/**
