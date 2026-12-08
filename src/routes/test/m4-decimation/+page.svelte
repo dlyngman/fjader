@@ -47,6 +47,10 @@
 	 *                phases are the same, there. The log's `deep` says how many
 	 *                notches it took and whether passthrough was reached; saved
 	 *                with -deep in its name.
+	 *   ?curve=NAME  the default chart drawn with that curve (monotone,
+	 *                catmull-rom, …): with ?capture=1, a curve's tangents at
+	 *                the view's edges are in the net. Saved with -NAME in the
+	 *                captures' name.
 	 *   ?capture=1   adds "Save captures": the capture net (../capture-net.js)
 	 *                under the decimator; implies ?chart=auto. The line at
 	 *                rest in five states: load (whole extent), zoom-9x,
@@ -95,6 +99,8 @@
 	const m4split = search?.get('m4split') === '1';
 	/** ?deep=1: the session past the decimation threshold. */
 	const deep = search?.get('deep') === '1';
+	/** ?curve=NAME: the default chart's curve (monotone, catmull-rom, …). */
+	const curve = search?.get('curve') ?? undefined;
 	gpuCoordinator.m4SplitPasses = m4split;
 	/** The rows the table holds: three whole series, so up to two more than asked. */
 	const tableRows = perSeries * 3;
@@ -350,7 +356,7 @@
 
 	/** The state being captured, for the button; '' when not capturing. */
 	let capturing = $state('');
-	const capturedAs = `captures-m4-${only ?? 'all'}-${rows}.json`;
+	const capturedAs = `captures-m4-${only ?? 'all'}-${rows}${curve ? `-${curve}` : ''}.json`;
 
 	/**
 	 * Run `fn` with dispatched pointer events taking the place of the real one:
@@ -446,7 +452,7 @@
 				pointer(svg.closest('.chart-cell') ?? svg, 'pointerleave', r.right + 1, r.top - 1);
 			});
 			saveCaptures('m4-decimation', capturedAs, out, {
-				params: { chart: only ?? 'all', rows, tableRows },
+				params: { chart: only ?? 'all', rows, tableRows, curve: curve ?? null },
 				states,
 				domains
 			});
@@ -538,7 +544,7 @@
 			{/if}
 			{#if running}<strong>don't move the mouse</strong>{/if}
 		</p>
-		<MainView {only} rows={tableRows} {onLODChange} />
+		<MainView {only} rows={tableRows} {onLODChange} {curve} />
 	{/if}
 </div>
 

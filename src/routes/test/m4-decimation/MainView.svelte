@@ -8,8 +8,10 @@
 	 *              it would draw every row and count too.
 	 * rows:        the table's rows (three equal series), said in the heading.
 	 * onLODChange: the default chart's density decisions (lod.onLODChange).
+	 * curve:       the default chart's curve (LineMark's own default when
+	 *              not given).
 	 */
-	let { only = null, rows = 100_000, onLODChange = undefined } = $props();
+	let { only = null, rows = 100_000, onLODChange = undefined, curve = undefined } = $props();
 	const perSeries = $derived((rows / 3).toLocaleString());
 </script>
 
@@ -67,6 +69,7 @@
 					x="x"
 					y="y"
 					stroke="series"
+					{curve}
 					strokeWidth={1.5}
 					lod={onLODChange ? { onLODChange } : undefined}
 				/>

@@ -128,7 +128,9 @@ the line at rest in five states (load at its whole extent, zoomed about 9×, pan
 decimating in each (`states`) and each state's drawn domains (`domains`, as marks-grid). At 80×,
 100K rows pass through undecimated while 2M stay decimated; at 780× both pass through. A run at
 each size covers both paths: check `states` says so. A kernel change that should draw the same
-line compares a run per build, expecting identical pixels.
+line compares a run per build, expecting identical pixels. `?curve=monotone` (or another curve)
+draws the line curved, so a curve's tangents at the view's edges are in the net too; saved with
+`-monotone` in the name.
 
 `?deep=1` on the session (Run session) runs its phases zoomed in past the decimation threshold, in
 passthrough: the log's `deep` says whether it got there. Saved with `-deep` in its name.
