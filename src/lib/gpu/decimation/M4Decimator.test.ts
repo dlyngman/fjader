@@ -153,21 +153,23 @@ describe('M4Decimator binning kernel', () => {
 });
 
 describe('M4Decimator.encode', () => {
-	it('is one pass of eight dispatches', () => {
+	it('is one pass of ten dispatches', () => {
 		const { frame } = setup();
 		const issued = frame();
 		expect(issued.filter((c) => c.startsWith('pass'))).toEqual(['pass m4']);
-		expect(issued.filter((c) => c === 'dispatch')).toHaveLength(8);
+		expect(issued.filter((c) => c === 'dispatch')).toHaveLength(10);
 		expect(issued.at(-1)).toBe('end');
 	});
 
-	it('split for timing (m4SplitPasses), is eight passes of one dispatch each, named for it', () => {
+	it('split for timing (m4SplitPasses), is ten passes of one dispatch each, named for it', () => {
 		const { frame } = setup({ split: true });
 		const issued = frame();
 		expect(issued.filter((c) => c.startsWith('pass'))).toEqual([
 			'pass m4:init',
 			'pass m4:bin',
 			'pass m4:minmax',
+			'pass m4:window',
+			'pass m4:window-scan',
 			'pass m4:plan',
 			'pass m4:scan',
 			'pass m4:emit',
@@ -178,7 +180,7 @@ describe('M4Decimator.encode', () => {
 		const shape = issued
 			.filter((c) => c.startsWith('pass') || c === 'dispatch' || c === 'end')
 			.map((c) => (c.startsWith('pass') ? 'pass' : c));
-		expect(shape).toEqual(Array(8).fill(['pass', 'dispatch', 'end']).flat());
+		expect(shape).toEqual(Array(10).fill(['pass', 'dispatch', 'end']).flat());
 	});
 
 	it('pushes the x scale for each of the two dispatches that read it, after its pipeline', () => {
@@ -254,6 +256,17 @@ describe('M4Decimator.encode', () => {
 			expect(s.frame()).toEqual([]);
 		});
 
+		it('the passthrough is windowed or not', () => {
+			const s = settled();
+			s.m4.setWindowed(false);
+			expect(s.frame()).toContain('pass m4');
+			// Windowed was the default; the same again is no change.
+			s.m4.setWindowed(false);
+			expect(s.frame()).toEqual([]);
+			s.m4.setWindowed(true);
+			expect(s.frame()).toContain('pass m4');
+		});
+
 		it('the vertex count is set', () => {
 			const s = settled();
 			s.m4.setVertexCount(12);
@@ -275,7 +288,8 @@ describe('M4Decimator.encode', () => {
 			'm4-output-series',
 			'm4-output-x',
 			'm4-output-y',
-			'm4-plan'
+			'm4-plan',
+			'm4-windows'
 		]);
 		// More rows than the outputs hold, found inside an encode.
 		retired.length = 0;
