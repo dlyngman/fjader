@@ -679,11 +679,14 @@
 		originCheckedAt = performance.now();
 		gpuCoordinator.setChartHovered(layout.chartId);
 		wheelControl.handlePointerEnter();
-		// Focus so [ / ] keyboard shortcuts work for tooltip cycling.
-		// Relax the check: focus unless something inside the chart cell already has focus
-		// (e.g., palette input). The strict body/null check fails in iframes (Streamlit)
-		// where activeElement is the iframe container or a wrapper div.
-		if (!chartCellEl?.contains(document.activeElement)) {
+		// Focus so the chart's keys work at once ([ / ] tooltip cycling, j/k
+		// choosing, Space panning). Relax the check: focus unless something inside
+		// the chart cell already has focus (e.g., palette input). The strict
+		// body/null check fails in iframes (Streamlit) where activeElement is the
+		// iframe container or a wrapper div. Never from a text field elsewhere on
+		// the page: a pointer drifting over the chart must not take what is typed.
+		const active = deepActiveElement();
+		if (!chartCellEl?.contains(document.activeElement) && !isEditable(active)) {
 			chartCellEl?.focus({ preventScroll: true });
 		}
 	}
@@ -975,7 +978,24 @@
 	/** Whether a key event's target takes text: an input, a textarea, or contenteditable. */
 	function isEditable(target: EventTarget | null): boolean {
 		const el = target as HTMLElement | null;
-		return !!el && (el.isContentEditable || el.tagName === 'INPUT' || el.tagName === 'TEXTAREA');
+		return (
+			!!el &&
+			(el.isContentEditable ||
+				el.tagName === 'INPUT' ||
+				el.tagName === 'TEXTAREA' ||
+				el.tagName === 'SELECT')
+		);
+	}
+
+	/**
+	 * The element that has focus, through shadow roots: a notebook's editor
+	 * (marimo, a Jupyter widget) can sit in one, where document.activeElement
+	 * is only its host.
+	 */
+	function deepActiveElement(): Element | null {
+		let el = document.activeElement;
+		while (el?.shadowRoot?.activeElement) el = el.shadowRoot.activeElement;
+		return el;
 	}
 
 	function handleKeyDown(event: KeyboardEvent) {
