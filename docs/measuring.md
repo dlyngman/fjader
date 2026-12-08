@@ -195,6 +195,12 @@ is in aggregated queries, and say so with the numbers (the log's name carries `-
   interval (`dt`), the main-thread time to the end of rendering (`work`), text atlas uploads, the
   phase; per `queue.submit`, the time until the GPU reports it done; Long Animation Frame entries.
   `summarize()` gives the per-phase table the page shows.
+  - **`work` is wall time, not busy time:** it ends when the probe's posted message runs, and
+    tasks queued ahead of that message lengthen it without the thread being busier. A DuckDB
+    worker's results are such tasks: in #310's A/B, the probe's pan total rose 408 → 612 ms while
+    a trace's main-thread busy time fell 287 → 247 ms (twice the count results, each cheap). When
+    `work` rises and the change sends or receives more messages, check a trace's busy time before
+    calling it a regression.
   - **`created`**: per frame, the WebGPU objects the page made, by kind (command encoders, compute
     and render passes, canvas textures, texture views, bind groups, buffers, textures,
     `onSubmittedWorkDone` promises) and its `writeBuffer` uploads. Counted on the interfaces'

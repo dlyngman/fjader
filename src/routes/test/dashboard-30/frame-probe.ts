@@ -11,6 +11,8 @@
  *   paint. So `work` covers all of them: the coordinator's encode, Svelte's
  *   updates, and the DOM's style and layout. It does not split them; the
  *   Long Animation Frame entries do, for frames long enough to be reported.
+ *   Wall time, not busy time: tasks queued ahead of the message (a worker's
+ *   results) lengthen it too (docs/measuring.md).
  * - `mutations`: DOM mutation records under the dashboard since the previous
  *   frame (opt-in: observing has a cost of its own).
  * - `phase`: the scripted phase the frame belongs to.
