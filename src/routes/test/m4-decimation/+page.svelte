@@ -34,8 +34,10 @@
 	 * The log then also holds every statement the engine sent during the
 	 * session (`statements`, with each count query's caller: the mark),
 	 * the phases' spans (`windows`, for qlog.py --window), and each density
-	 * decision as it landed (`lod` events: decimating, dot radius, rows and
-	 * density in view). Saved as m4-session-<chart>-<rows>.json.
+	 * decision that flipped decimation or dots (`lod` events: decimating, dot
+	 * radius, rows and density in view; lod.onLODChange fires on a flip
+	 * only). A count's own decision lands as its statement ends: the count
+	 * is applied as it returns. Saved as m4-session-<chart>-<rows>.json.
 	 *
 	 * The zoom phase zooms about 9× and back: at 2M rows it stays in the
 	 * dense regime, so decimation and dots do not flip; each settle still
