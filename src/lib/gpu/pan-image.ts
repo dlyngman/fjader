@@ -20,6 +20,14 @@
 /** A share of the plot on each side that pans: drawn into the image beyond the plot. */
 export const IMAGE_MARGIN = 0.25;
 
+/**
+ * Rows of a layer's draw a slice, when its image is drawn across frames
+ * (a renewal while panning): a frame's share of the work. At 2M rows with a
+ * colour scale a whole image takes ~24 ms of GPU (M-series): six slices of
+ * ~4 ms each, beside a pan frame's ~0.3 ms.
+ */
+export const IMAGE_SLICE_ROWS = 350_000;
+
 /** Scale types a pan translates (in their own units): the axes an image may pan on. */
 export const IMAGE_PANS = new Set(['linear', 'time', 'log', 'symlog']);
 
@@ -130,6 +138,25 @@ export function imageCovers(
 		Math.max(x0, x1) <= rect.texW + slack &&
 		Math.min(y0, y1) >= lo &&
 		Math.max(y0, y1) <= rect.texH + slack
+	);
+}
+
+/**
+ * Whether the pan has used half the image's margin on a side (an axis with a
+ * margin): when its renewal starts, so the next image is whole before the
+ * pan reaches its edge.
+ */
+export function marginHalfUsed(
+	map: { ax: number; bx: number; ay: number; by: number },
+	rect: ImageRect
+): boolean {
+	const left = map.bx;
+	const right = rect.texW - (map.ax * rect.w + map.bx);
+	const top = map.by;
+	const bottom = rect.texH - (map.ay * rect.h + map.by);
+	return (
+		(rect.mx > 0 && Math.min(left, right) < rect.mx / 2) ||
+		(rect.my > 0 && Math.min(top, bottom) < rect.my / 2)
 	);
 }
 

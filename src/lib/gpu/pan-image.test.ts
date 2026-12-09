@@ -9,6 +9,7 @@ import {
 	isTranslation,
 	imageMap,
 	imageCovers,
+	marginHalfUsed,
 	imageParams,
 	IMAGE_COMPOSITE_WGSL,
 	IMAGE_MARGIN
@@ -107,6 +108,15 @@ describe('a pan frame', () => {
 		expect(imageCovers(imageMap(image, scales(12.6, 22.6, 35, 65), rect), rect)).toBe(false);
 		expect(imageCovers(imageMap(image, scales(10, 20, 27.6, 57.6), rect), rect)).toBe(true);
 		expect(imageCovers(imageMap(image, scales(10, 20, 27.4, 57.4), rect), rect)).toBe(false);
+	});
+
+	it('starts a renewal once half the margin is used on a side, not before', () => {
+		// The margin is 2.5 units of x and 7.5 of y: half is 1.25 and 3.75.
+		expect(marginHalfUsed(imageMap(image, scales(11.2, 21.2, 35, 65), rect), rect)).toBe(false);
+		expect(marginHalfUsed(imageMap(image, scales(11.3, 21.3, 35, 65), rect), rect)).toBe(true);
+		expect(marginHalfUsed(imageMap(image, scales(8.7, 18.7, 35, 65), rect), rect)).toBe(true);
+		expect(marginHalfUsed(imageMap(image, scales(10, 20, 38.7, 68.7), rect), rect)).toBe(false);
+		expect(marginHalfUsed(imageMap(image, scales(10, 20, 38.8, 68.8), rect), rect)).toBe(true);
 	});
 
 	it('writes the composite its image scales, the plot and the texture', () => {

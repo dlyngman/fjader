@@ -587,6 +587,12 @@ export class BaseGPURenderer {
 	 * when culled).
 	 */
 	imageable = false;
+	/**
+	 * The slices its image may be drawn in across frames, and the draw of one
+	 * (whether it drew): 0 and null for a layer drawn into its image whole.
+	 */
+	imageSlices = 0;
+	drawImageSlice: ((pass: GPURenderPassEncoder, slice: number) => boolean) | null = null;
 
 	#onError: ((error: unknown) => void) | null;
 	#getCommitRest: (() => (() => void) | null | undefined) | null;
@@ -2464,7 +2470,9 @@ export class BaseGPURenderer {
 			readsChartScales: this.#readsChartScales,
 			space: this.#space,
 			msaa: this.#msaa,
-			image: () => this.imageable
+			image: () => this.imageable,
+			imageSlices: () => this.imageSlices,
+			drawImageSlice: (pass, slice) => this.drawImageSlice?.(pass, slice) ?? false
 		});
 		this.#registerPlacement([chartId]);
 		return this.#ownedResources.layerControl;
@@ -2496,7 +2504,9 @@ export class BaseGPURenderer {
 				readsChartScales: this.#readsChartScales,
 				space: this.#space,
 				msaa: this.#msaa,
-				image: () => this.imageable
+				image: () => this.imageable,
+				imageSlices: () => this.imageSlices,
+				drawImageSlice: (pass, slice) => this.drawImageSlice?.(pass, slice) ?? false
 			});
 			this.#facetLayerControls.push({ chartId, control });
 			this.#facetChartIds.push(chartId);

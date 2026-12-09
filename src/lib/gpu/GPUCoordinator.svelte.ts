@@ -63,6 +63,7 @@ import {
 	imageParams,
 	imageRect,
 	isTranslation,
+	marginHalfUsed,
 	widenScales,
 	type ImageRect
 } from './pan-image';
@@ -185,9 +186,17 @@ interface ChartConfig {
 	panning: boolean;
 	/** Whether the chart's last frame showed its pan image: it may, until its scales rest. */
 	imageActive: boolean;
-	/** This frame: the layer shown as its image, or null; whether the image is drawn first. */
+	/**
+	 * This frame: the layer shown as its image (its front face), or null; the
+	 * face its placement runs for (the front drawn whole, or a renewal's
+	 * first frame), whether the front is drawn whole, a renewal's slice (−1).
+	 */
 	imageUse: LayerConfig | null;
-	imageDraw: boolean;
+	imageCull: ImageFace | null;
+	imageWhole: boolean;
+	imageSlice: number;
+	/** The x and y domain starts (p1) of the chart's last frame: a pan's velocity. */
+	lastP1: Float64Array;
 	/** The chart's pan image, once a pan has used one. */
 	image: ChartImage | null;
 	/** The last frame a morph of one of the chart's layers moved its rows. */
@@ -251,36 +260,52 @@ interface LayerConfig {
 	 * depend on the scales only through where things are. Asked each frame.
 	 */
 	image?: () => boolean;
+	/** The slices the layer's image may be drawn in across frames (0: whole), and one's draw. */
+	imageSlices?: () => number;
+	drawImageSlice?: (pass: GPURenderPassEncoder, slice: number) => boolean;
 }
 
 /**
- * A chart's pan image (pan-image.ts): one layer drawn into a texture of the
- * plot plus a margin, with the chart's scales widened by it, shown while the
- * chart pans through the scales of each frame (#drawRun's composite).
+ * One drawing of a chart's pan image: its texture, frame uniforms (the
+ * image's size, its range the whole) and group 0, the composite's uniform
+ * and group, and the scales it was drawn with.
  */
-interface ChartImage {
-	layer: LayerConfig;
+interface ImageFace {
 	rect: ImageRect;
 	texture: GPUTexture;
 	view: GPUTextureView;
-	/** Its frame uniforms (the image's size and range) and group 0. */
 	frameBuffer: GPUBuffer;
 	frameGroup: GPUBindGroup;
-	/** The composite's uniform (imageParams) and group. */
 	params: GPUBuffer;
 	compositeGroup: GPUBindGroup;
-	/** The chart's immediates when it was drawn, and widened: what it was drawn with. */
+	/** The chart's immediates it was drawn for, and widened: what it was drawn with. */
 	base: Float32Array<ArrayBuffer>;
 	scales: Float32Array<ArrayBuffer>;
 	scalesRows: Uint32Array<ArrayBuffer>;
 	/** The plot's origin on the canvas when it was drawn, device px. */
 	plotX: number;
 	plotY: number;
-	/** What it depends on, as it was when drawn: the layer's content, the shared resources. */
+	/** What it depends on, as it was when its rows were culled: the layer's content, the shared resources. */
 	content: number;
 	shared: number;
-	/** Whether it holds a drawing (false until the first, and once dropped). */
+	/** Whether it holds a whole drawing (false until then, and once dropped). */
 	drawn: boolean;
+}
+
+/**
+ * A chart's pan image (pan-image.ts): one layer drawn into a texture of the
+ * plot plus a margin, with the chart's scales widened by it, shown while the
+ * chart pans through the scales of each frame (#drawRun's composite). Two
+ * faces: the one shown, and the next, drawn in slices across frames while
+ * the pan goes on (a renewal), swapped in when whole.
+ */
+interface ChartImage {
+	layer: LayerConfig;
+	front: ImageFace | null;
+	back: ImageFace | null;
+	/** A renewal under way: the next slice to draw into `back`, of `slices`; −1: none. */
+	next: number;
+	slices: number;
 }
 
 /**
@@ -942,6 +967,10 @@ export class GPUCoordinator {
 		// subgroup (M4Decimator); without it, it bins a row at a time.
 		const features: GPUFeatureName[] = [];
 		if (this.#canTimestamp) features.push('timestamp-query');
+		// A draw from an indirect record's first instance: a pan image drawn in
+		// slices across frames (pan-image.ts). Without it, drawn whole.
+		this.#canSliceDraws = adapter.features.has('indirect-first-instance');
+		if (this.#canSliceDraws) features.push('indirect-first-instance');
 		if (adapter.features.has('subgroups')) features.push('subgroups');
 		this.#device = await adapter.requestDevice({ requiredFeatures: features });
 
@@ -1812,10 +1841,11 @@ export class GPUCoordinator {
 		// placement reads, and before the render passes, which read its records.
 		this.#encodePlacement(commandEncoder, chartsNeedingRender);
 
-		// The pan images drawn this frame, before the charts' passes lay them out.
+		// The pan images drawn this frame (a front whole, a renewal's slice),
+		// before the charts' passes lay them out.
 		for (let i = 0; i < numCharts; i++) {
 			const chart = chartsNeedingRender[i];
-			if (chart.imageUse && chart.imageDraw) this.#drawImage(commandEncoder, chart);
+			if (chart.imageUse) this.#drawImage(commandEncoder, chart);
 		}
 
 		const capture = this.#captureRequest;
@@ -2572,7 +2602,10 @@ export class GPUCoordinator {
 			panning: false,
 			imageActive: false,
 			imageUse: null,
-			imageDraw: false,
+			imageCull: null,
+			imageWhole: false,
+			imageSlice: -1,
+			lastP1: new Float64Array([NaN, NaN]),
 			image: null,
 			morphedFrame: -1,
 			entranceCharts: [chartId],
@@ -3328,9 +3361,9 @@ export class GPUCoordinator {
 
 			// Shown as its image: the composite, then the run's state for the next layer.
 			if (layer === chartConfig.imageUse) {
-				const image = chartConfig.image!;
+				const front = chartConfig.image!.front!;
 				passEncoder.setPipeline(this.#ensureImagePipeline());
-				passEncoder.setBindGroup(0, image.compositeGroup);
+				passEncoder.setBindGroup(0, front.compositeGroup);
 				passEncoder.setImmediates(0, chartConfig.immediates);
 				passEncoder.draw(3);
 				currentPipeline = null;
@@ -3427,7 +3460,8 @@ export class GPUCoordinator {
 		chartConfig.renderPlan = newPlan;
 		chartConfig.needsPlanRebuild = false;
 		// A layer added, gone or recompiled: a pan image is drawn again.
-		if (chartConfig.image) chartConfig.image.drawn = false;
+		if (chartConfig.image?.front) chartConfig.image.front.drawn = false;
+		if (chartConfig.image) chartConfig.image.next = -1;
 	}
 
 	// =========================================================================
@@ -3680,20 +3714,41 @@ export class GPUCoordinator {
 		if (chart) chart.panning = active;
 	}
 
+	/** Whether the device draws from an indirect record's first instance: pan images in slices. */
+	#canSliceDraws = false;
+	get canSliceDraws(): boolean {
+		return this.#canSliceDraws;
+	}
+
 	/**
-	 * Whether this frame shows a layer of the chart as its pan image, and
-	 * whether the image is drawn first (#drawImage). One layer a chart: the
+	 * What this frame does with the chart's pan image. One layer a chart: the
 	 * first in the plan that allows it (LayerConfig.image), in a run of one
 	 * sample, in the plot. Shown from a pan's start until the chart's scales
-	 * rest after it, while both axes pan, the chart's frame is a translation
-	 * of the image's (else the layer is drawn: a zoom), no morph moved its
-	 * rows and no entrance runs. Drawn again when there is none, or its layer,
-	 * size, content or the shared resources changed, or the pan has gone past
-	 * its margin.
+	 * rest after it, while both axes pan, the frame is a translation of the
+	 * image's (else the layer is drawn: a zoom), no morph moved its rows and
+	 * no entrance runs.
+	 *
+	 * - The front is drawn whole, this frame, when there is none, or its
+	 *   layer, size, content or the shared resources changed, or the pan has
+	 *   gone past it (a full-cost frame).
+	 * - Else it is shown, and renewed in slices once the pan has used half its
+	 *   margin on a side: a frame for the cull, at the scales the view will
+	 *   have when it is done (now plus the last frame's motion, as many frames
+	 *   on), then a slice a frame into the back face, swapped in when whole.
+	 *   A renewal stops if its scales stop being a translation of the frame's,
+	 *   or the layer or the shared resources change.
 	 */
 	#decideImage(chart: ChartConfig): void {
 		chart.imageUse = null;
-		chart.imageDraw = false;
+		chart.imageCull = null;
+		chart.imageWhole = false;
+		chart.imageSlice = -1;
+		// The pan's motion this frame, per axis, in the scale's units.
+		const now = chart.immediates;
+		const vx = now[0] - chart.lastP1[0];
+		const vy = now[4] - chart.lastP1[1];
+		chart.lastP1[0] = now[0];
+		chart.lastP1[1] = now[4];
 		const x = chart.xScaleId ? this.#scaleIdToInstance.get(chart.xScaleId) : undefined;
 		const y = chart.yScaleId ? this.#scaleIdToInstance.get(chart.yScaleId) : undefined;
 		const resting = !!x && !!y && x.isAtRest() && y.isAtRest();
@@ -3721,39 +3776,92 @@ export class GPUCoordinator {
 			chart.imageActive = false;
 			return;
 		}
-		const image = chart.image;
+		let image = chart.image;
+		if (!image || image.layer !== layer) {
+			if (image) this.#dropImage(chart);
+			image = chart.image = { layer, front: null, back: null, next: -1, slices: 0 };
+		}
 		const vp = chart.viewport;
+		const content = (layer.renderer as { contentVersion?: number }).contentVersion ?? 0;
+		const shared = this.#shared;
+		const front = image.front;
 		const same =
-			!!image &&
-			image.drawn &&
-			image.layer === layer &&
-			image.rect.w === vp.width &&
-			image.rect.h === vp.height &&
-			image.plotX === vp.x &&
-			image.plotY === vp.y;
-		if (same && !isTranslation(image.base, chart.immediates)) {
+			!!front &&
+			front.drawn &&
+			front.rect.w === vp.width &&
+			front.rect.h === vp.height &&
+			front.plotX === vp.x &&
+			front.plotY === vp.y;
+		if (same && !isTranslation(front.base, now)) {
 			// Not a pan of it (a zoom): the layer is drawn, the image dropped.
 			this.#count('live:zoom');
-			image.drawn = false;
+			front.drawn = false;
+			image.next = -1;
 			chart.imageActive = false;
 			return;
 		}
-		const content = (layer.renderer as { contentVersion?: number }).contentVersion ?? 0;
+		chart.imageUse = layer;
+		chart.imageActive = true;
+		const map = same ? imageMap(front.scales, now, front.rect) : null;
 		const why = !same
 			? 'drawn:none'
-			: image.content !== content
+			: front.content !== content
 				? 'drawn:content'
-				: image.shared !== this.#shared
+				: front.shared !== shared
 					? 'drawn:shared'
-					: !imageCovers(imageMap(image.scales, chart.immediates, image.rect), image.rect)
+					: !imageCovers(map!, front.rect)
 						? 'drawn:cover'
 						: null;
-		const fresh = why === null;
-		this.#count(why ?? 'shown');
-		chart.imageUse = layer;
-		chart.imageDraw = !fresh;
-		chart.imageActive = true;
-		if (!fresh) this.#prepareImage(chart, layer);
+		if (why !== null) {
+			// The front drawn whole, now: a renewal under way is dropped (the cull
+			// runs for the front instead).
+			this.#count(why);
+			image.next = -1;
+			const face = (image.front = this.#prepareFace(chart, image.front, now, 0, 0));
+			face.content = content;
+			face.shared = shared;
+			chart.imageCull = face;
+			chart.imageWhole = true;
+			return;
+		}
+		this.#count('shown');
+
+		// A renewal under way: its next slice, or stopped.
+		const slices = this.#canSliceDraws ? (layer.imageSlices?.() ?? 0) : 0;
+		if (image.next >= 0) {
+			const back = image.back!;
+			if (
+				slices !== image.slices ||
+				back.content !== content ||
+				back.shared !== shared ||
+				!isTranslation(back.base, now)
+			) {
+				this.#count('renew:stopped');
+				image.next = -1;
+			} else {
+				chart.imageSlice = image.next;
+				return;
+			}
+		}
+
+		// Half the margin used on a side: a renewal, centred where the view will be.
+		if (slices > 0 && marginHalfUsed(map!, front.rect)) {
+			this.#count('renew');
+			const ahead = slices + 1;
+			const back = (image.back = this.#prepareFace(
+				chart,
+				image.back,
+				now,
+				Number.isFinite(vx) ? vx * ahead : 0,
+				Number.isFinite(vy) ? vy * ahead : 0
+			));
+			back.content = content;
+			back.shared = shared;
+			back.drawn = false;
+			image.slices = slices;
+			image.next = 0;
+			chart.imageCull = back;
+		}
 	}
 
 	/** The first layer of the chart's plan that may be shown as its image, in a 1-sample run, in the plot. */
@@ -3771,17 +3879,23 @@ export class GPUCoordinator {
 	}
 
 	/**
-	 * The chart's image made ready to be drawn this frame: its texture (made,
-	 * or made again for another size), its frame uniforms (the image's size,
-	 * the range its whole), its widened scales, the composite's uniform.
+	 * A face made ready to be drawn for the chart's scales `now`, its x and y
+	 * domains moved on by `dx` and `dy` (a renewal's lead): its texture (made,
+	 * or made again for another size), its frame uniforms, its widened
+	 * scales, the composite's uniform. `face` is reused when it fits.
 	 */
-	#prepareImage(chart: ChartConfig, layer: LayerConfig): void {
+	#prepareFace(
+		chart: ChartConfig,
+		face: ImageFace | null,
+		now: Float32Array,
+		dx: number,
+		dy: number
+	): ImageFace {
 		const device = this.#device!;
 		const vp = chart.viewport;
 		const rect = imageRect(vp.width, vp.height, true, true);
-		let image = chart.image;
-		if (!image || image.rect.texW !== rect.texW || image.rect.texH !== rect.texH) {
-			this.#dropImage(chart);
+		if (!face || face.rect.texW !== rect.texW || face.rect.texH !== rect.texH) {
+			if (face) this.#dropFace(face);
 			const texture = device.createTexture({
 				label: `pan-image-${chart.chartId}`,
 				size: [rect.texW, rect.texH],
@@ -3820,9 +3934,8 @@ export class GPUCoordinator {
 					{ binding: 2, resource: this.#imageSampler! }
 				]
 			});
-			const scales = new Float32Array(chart.immediates.length);
-			image = chart.image = {
-				layer,
+			const scales = new Float32Array(now.length);
+			face = {
 				rect,
 				texture,
 				view,
@@ -3830,7 +3943,7 @@ export class GPUCoordinator {
 				frameGroup,
 				params,
 				compositeGroup,
-				base: new Float32Array(chart.immediates.length),
+				base: new Float32Array(now.length),
 				scales,
 				scalesRows: new Uint32Array(scales.buffer),
 				plotX: vp.x,
@@ -3840,12 +3953,18 @@ export class GPUCoordinator {
 				drawn: false
 			};
 		}
-		image.layer = layer;
-		image.rect = rect;
-		image.plotX = vp.x;
-		image.plotY = vp.y;
-		image.base.set(chart.immediates);
-		widenScales(image.scales, chart.immediates, rect);
+		face.rect = rect;
+		face.plotX = vp.x;
+		face.plotY = vp.y;
+		face.drawn = false;
+		face.base.set(now);
+		// A renewal's lead: the domains where the view will be (a span in its
+		// own units, the end moved with the start).
+		face.base[0] += dx;
+		face.base[1] += dx;
+		face.base[4] += dy;
+		face.base[5] += dy;
+		widenScales(face.scales, face.base, rect);
 		// Its frame: the chart's, its size the image's and its range the whole
 		// of it, no cell around it.
 		const frame = this.#imageFrameScratch;
@@ -3856,24 +3975,25 @@ export class GPUCoordinator {
 		frame[16] = frame[17] = 0;
 		frame[18] = rect.texW;
 		frame[19] = rect.texH;
-		device.queue.writeBuffer(image.frameBuffer, 0, frame);
+		device.queue.writeBuffer(face.frameBuffer, 0, frame);
 		device.queue.writeBuffer(
-			image.params,
+			face.params,
 			0,
-			imageParams(this.#imageParamsScratch, image.scales, rect, vp.x, vp.y)
+			imageParams(this.#imageParamsScratch, face.scales, rect, vp.x, vp.y)
 		);
+		return face;
 	}
 
 	#imageFrameScratch = new Float32Array(FRAME_UNIFORM_BYTES / 4);
 	#imageParamsScratch = new Float32Array(IMAGE_PARAMS_BYTES / 4);
 
-	/** The image as a plot, for the placement of the layer it is of (its size; its range is the whole). */
-	#imageViewport(image: ChartImage): PlotViewport {
+	/** A face as a plot, for the placement of the layer it is of (its size; its range is the whole). */
+	#imageViewport(face: ImageFace): PlotViewport {
 		const v = this.#imageViewportScratch;
-		v.width = image.rect.texW;
-		v.height = image.rect.texH;
-		v.scissorWidth = image.rect.texW;
-		v.scissorHeight = image.rect.texH;
+		v.width = face.rect.texW;
+		v.height = face.rect.texH;
+		v.scissorWidth = face.rect.texW;
+		v.scissorHeight = face.rect.texH;
 		return v;
 	}
 	#imageViewportScratch: PlotViewport = {
@@ -3889,51 +4009,93 @@ export class GPUCoordinator {
 	};
 
 	/**
-	 * Draw the chart's image: its layer, alone, into the texture, cleared, under
-	 * the image's frame and scales. Its placement ran for it this frame
-	 * (#encodePlacement). Then what it depends on, as it is now.
+	 * This frame's drawing of the chart's image, after its placement ran for
+	 * it: the front whole, or a renewal's slice into the back (the first
+	 * clears it; the last swaps the faces). A renewal's first frame (its cull)
+	 * draws nothing.
 	 */
 	#drawImage(encoder: GPUCommandEncoder, chart: ChartConfig): void {
 		const image = chart.image!;
 		const layer = image.layer;
+		if (chart.imageWhole) {
+			const front = image.front!;
+			const pass = this.#beginImagePass(encoder, chart, front, true);
+			const bound = bindLayerData(pass, layer.renderer, null);
+			if (bound !== null) layer.draw(pass);
+			pass.end();
+			front.drawn = bound !== null;
+			// Not drawable now (a buffer given up): the layer is drawn instead.
+			if (!front.drawn) chart.imageUse = null;
+			return;
+		}
+		// A renewal's first frame: its cull ran; its slices from the next.
+		if (chart.imageCull === image.back) return;
+		const slice = chart.imageSlice;
+		if (slice < 0) return;
+		const back = image.back!;
+		const pass = this.#beginImagePass(encoder, chart, back, slice === 0);
+		const bound = bindLayerData(pass, layer.renderer, null);
+		const drew = bound !== null && (layer.drawImageSlice?.(pass, slice) ?? false);
+		pass.end();
+		if (!drew) {
+			this.#count('renew:stopped');
+			image.next = -1;
+			return;
+		}
+		this.#count('slice');
+		if (slice + 1 < image.slices) {
+			image.next = slice + 1;
+			return;
+		}
+		// Whole: shown from the next frame.
+		back.drawn = true;
+		image.back = image.front;
+		image.front = back;
+		image.next = -1;
+	}
+
+	/** A pass drawing into a face, under its frame and widened scales; cleared, or onto what it holds. */
+	#beginImagePass(
+		encoder: GPUCommandEncoder,
+		chart: ChartConfig,
+		face: ImageFace,
+		clear: boolean
+	): GPURenderPassEncoder {
 		const pass = encoder.beginRenderPass({
 			label: `${chart.chartId} pan image`,
 			colorAttachments: [
 				{
-					view: image.view,
+					view: face.view,
 					clearValue: { r: 0, g: 0, b: 0, a: 0 },
-					loadOp: 'clear',
+					loadOp: clear ? 'clear' : 'load',
 					storeOp: 'store'
 				}
 			]
 		});
-		pass.setViewport(0, 0, image.rect.texW, image.rect.texH, 0, 1);
-		pass.setScissorRect(0, 0, image.rect.texW, image.rect.texH);
-		pass.setImmediates(0, image.scales);
-		pass.setBindGroup(0, image.frameGroup);
+		pass.setViewport(0, 0, face.rect.texW, face.rect.texH, 0, 1);
+		pass.setScissorRect(0, 0, face.rect.texW, face.rect.texH);
+		pass.setImmediates(0, face.scales);
+		pass.setBindGroup(0, face.frameGroup);
 		pass.setBindGroup(2, this.#scaleResourcesBindGroup!);
-		pass.setPipeline(layer.cachedPipeline!);
-		const bound = bindLayerData(pass, layer.renderer, null);
-		if (bound !== null) layer.draw(pass);
-		pass.end();
-		image.drawn = bound !== null;
-		image.content = (layer.renderer as { contentVersion?: number }).contentVersion ?? 0;
-		image.shared = this.#shared;
-		if (!image.drawn) {
-			// Not drawable now (a buffer given up): the layer is drawn instead.
-			chart.imageUse = null;
-		}
+		pass.setPipeline(chart.image!.layer.cachedPipeline!);
+		return pass;
 	}
 
-	/** Give up the chart's image: its texture and buffers, after the frame under way. */
+	/** Give up the chart's image: both faces, after the frame under way. */
 	#dropImage(chart: ChartConfig): void {
 		const image = chart.image;
 		if (!image) return;
 		chart.image = null;
 		chart.imageUse = null;
-		this.retire(image.frameBuffer);
-		this.retire(image.params);
-		const texture = image.texture;
+		chart.imageCull = null;
+		if (image.front) this.#dropFace(image.front);
+		if (image.back) this.#dropFace(image.back);
+	}
+
+	#dropFace(face: ImageFace): void {
+		this.retire(face.frameBuffer);
+		this.retire(face.params);
+		const texture = face.texture;
 		this.#device?.queue.onSubmittedWorkDone().then(() => texture.destroy());
 	}
 
@@ -4448,11 +4610,11 @@ fn fragmentMain(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32
 				// A layer shown as its image: its placement runs only to draw the
 				// image (with the image's frame and widened scales), else not at all.
 				const forImage = imaged !== null && work.owner === imaged;
-				if (forImage && !chart.imageDraw) continue;
+				if (forImage && !chart.imageCull) continue;
 				// Begun only for work: an empty pass is a pass's overhead, and its
 				// timestamps (a test page's timer) are not written, so read stale.
 				if (!pass) pass = encoder.beginComputePass(this.#placementPassDescriptor);
-				const image = forImage ? chart.image! : null;
+				const image = forImage ? chart.imageCull : null;
 				this.#placementFrameGroup = image ? image.frameGroup : chart.perFrameBindGroup;
 				// Before each work: one that ran other pipelines (a compactor's, with
 				// groups of their own) leaves the next its chart's groups all the same.

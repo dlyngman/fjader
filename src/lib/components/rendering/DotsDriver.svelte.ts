@@ -20,6 +20,7 @@ import {
 	STACK_SHIFT,
 	type CullInputs
 } from './dots-cull';
+import { IMAGE_SLICE_ROWS } from '$lib/gpu/pan-image';
 
 const dotRendererDefinition = {
 	x: { concept: 'position', channels: ['x'] },
@@ -666,8 +667,13 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 		view.setFloat32(UNIFORM_OFFSETS.OPACITY, 1, LE);
 		drawsList = culled;
 		// A culled scatter is heavy and placed only by its scales: shown as an
-		// image of itself while its chart pans (pan-image.ts).
+		// image of itself while its chart pans (pan-image.ts), drawn in slices
+		// across frames (about IMAGE_SLICE_ROWS rows a slice).
 		renderer.imageable = culled;
+		const slices = culled ? Math.max(1, Math.ceil(xData.length / IMAGE_SLICE_ROWS)) : 0;
+		renderer.imageSlices = slices;
+		renderer.drawImageSlice = drawSlice;
+		cullInputs.slices = slices;
 		cullInputs.renderer = culled ? renderer : null;
 		cullInputs.rows = culled ? xData.length : 0;
 		// While a switch moves a binding, the culling reads where it is drawn.
@@ -737,6 +743,23 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 			label: 'dots-geometry'
 		});
 		device.queue.writeBuffer(quadGeometryBuffer, 0, quadVertices);
+	}
+
+	/**
+	 * One slice of the kept list (DotsCull.sliceArgs), for an image drawn
+	 * across frames: as drawDots, its draw from the slice's record. Whether it
+	 * drew (the list and its slices made).
+	 */
+	function drawSlice(passEncoder: GPURenderPassEncoder, slice: number): boolean {
+		const slices = drawsList ? cull.sliceArgs : null;
+		if (!slices || !quadGeometryBuffer || faceted) return false;
+		if (bound.size > 0) {
+			if (!renderer.syncExternal()) return false;
+			passEncoder.setBindGroup(1, renderer.perDataBindGroup!);
+		}
+		passEncoder.setVertexBuffer(0, quadGeometryBuffer);
+		passEncoder.drawIndirect(slices, slice * 16);
+		return true;
 	}
 
 	function drawDots(passEncoder: GPURenderPassEncoder) {

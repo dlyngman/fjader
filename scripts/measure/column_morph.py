@@ -71,6 +71,7 @@ def analyse(label: str, log: dict) -> None:
     print(
         f"   traced={log.get('traced')} culled={log.get('culled')} cullFrom={log.get('cullFrom')} "
         f"cullK={log.get('cullK')} cullCell={log.get('cullCell')} ladder={log.get('cullLadder')} "
+        f"canSliceDraws={log.get('canSliceDraws')} "
         f"viewport={log['viewport']} cadence={cadence:.2f} ms"
     )
     if log.get('traced'):

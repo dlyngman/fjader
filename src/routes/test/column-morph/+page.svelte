@@ -660,6 +660,7 @@
 						cullK: gpuCoordinator.cullK,
 						cullCell: gpuCoordinator.cullCell,
 						panImage,
+						canSliceDraws: gpuCoordinator.canSliceDraws,
 						cullLadder: gpuCoordinator.cullLadder,
 						color: COLOR,
 						viewport: { w: innerWidth, h: innerHeight, dpr: devicePixelRatio },
