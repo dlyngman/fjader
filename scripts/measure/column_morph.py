@@ -18,6 +18,9 @@ rows), from the frame probe's per-submit pass timings (timestamp queries):
 - **Per switch:** when the switched columns were first on the GPU (the page polls each frame),
   when the first and last morph passes ran (the dots are held at their old pixels until the new
   column is there, then travel), and how many submits morphed.
+- **Pan and zoom** (`<tier>/pan`, `<tier>/zoom`, after the switches): GPU time of the placement
+  pass, the chart's render pass and the submit, p50 / p95; the chart's submits a second;
+  main-thread work; `writeBuffer` calls a frame (median, and the phase's total).
 - **Inside each morph** (first morph submit to last): the chart's submits a second and the
   largest gap between two (the largest is mostly the wait for the new column, in which nothing
   moves and nothing is drawn), main-thread work p50 / p95, and the submits' GPU time p50 (done
@@ -67,7 +70,7 @@ def analyse(label: str, log: dict) -> None:
     print(f'== {label}')
     print(
         f"   traced={log.get('traced')} culled={log.get('culled')} cullFrom={log.get('cullFrom')} "
-        f"cullK={log.get('cullK')} cullCell={log.get('cullCell')} "
+        f"cullK={log.get('cullK')} cullCell={log.get('cullCell')} ladder={log.get('cullLadder')} "
         f"viewport={log['viewport']} cadence={cadence:.2f} ms"
     )
     if log.get('traced'):
@@ -147,7 +150,48 @@ def analyse(label: str, log: dict) -> None:
                 )
             else:
                 print(f"   {change:<22} {fmt(sw['onGpuMs'], 0):>6}  no morph pass (snapped)")
+        gestures(name, chart, names, frames, submits, cadence)
     print()
+
+
+def gestures(tier: str, chart: str, names: list[str], frames: dict, submits: dict, cadence: float) -> None:
+    """The tier's pan and zoom phases: GPU time a submit, its rate, uploads a frame."""
+    timings = submits['timings']
+    created = frames.get('created') or {}
+    uploads = created.get('writeBuffers')
+    rows = []
+    for gesture in ('pan', 'zoom'):
+        phase = f'{tier}/{gesture}'
+        if phase not in names:
+            continue
+        at = names.index(phase)
+        idx = [s for s, p in enumerate(submits['phase']) if p == at and timings[s]]
+        if not idx:
+            continue
+        by = [dict(zip(timings[s]['labels'], timings[s]['each'])) for s in idx]
+        place = [b['placement'] for b in by if 'placement' in b]
+        render = [b[chart] for b in by if chart in b]
+        total = [timings[s]['sumMs'] for s in idx]
+        when = [submits['at'][s] for s in idx]
+        rate = (len(when) - 1) / ((when[-1] - when[0]) / 1000) if when[-1] > when[0] else None
+        in_phase = [i for i, p in enumerate(frames['phase']) if p == at]
+        work = [frames['work'][i] for i in in_phase if frames['work'][i] == frames['work'][i]]
+        up = [uploads[i] for i in in_phase] if uploads else []
+        rows.append(
+            f'   {gesture:<5} {len(idx):>5}  {fmt(rate, 0):>9}  '
+            f'{fmt(q(place, 0.5))}/{fmt(q(place, 0.95))}  '
+            f'{fmt(q(render, 0.5))}/{fmt(q(render, 0.95))}  '
+            f'{fmt(q(total, 0.5))}/{fmt(q(total, 0.95))}  '
+            f'{fmt(q(work, 0.5))}/{fmt(q(work, 0.95))}  '
+            f"{fmt(q(up, 0.5), 0) if up else '-':>6} {sum(up) if up else '-':>6}"
+        )
+    if rows:
+        print(
+            '   gesture submits submits/s  placement p50/95  render p50/95  submit p50/95  '
+            'work p50/95  writeBuffers median/total'
+        )
+        for r in rows:
+            print(r)
 
 
 def main(argv: list[str]) -> int:

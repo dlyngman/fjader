@@ -175,7 +175,7 @@ sweeps 500k, 1M and 2M rows in one load (a table and a chart per tier) and times
 tier with the frame probe: each pass's GPU time (`morph`, `placement`, the chart's render pass),
 frame intervals and main-thread work, and when the new columns reached the GPU. It saves
 `switch-timing-column-morph.json` (`-nocull`, `-k<N>`, `-cell<C>`, `-color` when set); `column_morph.py` separates the submits that morph from the
-rest. **Cull** remounts the chart drawing every row instead of culling, to judge by eye whether
+rest. After each tier's switches it pans the plot (a 2 s drag) and zooms it (8 wheel steps in, 8 out), phases `<tier>/pan` and `<tier>/zoom`, which the script reports with each frame's `writeBuffer` calls. `?ladder=F` places the culled cells at F to 2F times the rule's (`GPUCoordinator.cullLadder`). **Cull** remounts the chart drawing every row instead of culling, to judge by eye whether
 re-culling moving dots shimmers (and to time the switch unculled). `?trace=0` leaves out the
 destroyed-buffer trace that the page's other sessions use; Time switches takes it off anyway.
 

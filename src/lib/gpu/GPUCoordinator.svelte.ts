@@ -3707,6 +3707,12 @@ fn fragmentMain(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32
 	/** Rows a culled cell counts at most, in place of the rule's (cullSaturation). */
 	cullSaturate: number | null = null;
 	/**
+	 * Where a culled scatter's cells sit against the rule's cell: each is
+	 * `cullLadder` to 2 × `cullLadder` times it (dots-cull.ts, CULL_LADDER).
+	 * null: CULL_LADDER. For measuring on a test page; read every frame.
+	 */
+	cullLadder: number | null = null;
+	/**
 	 * Encode each M4 decimation dispatch in a compute pass of its own,
 	 * labelled `m4:<dispatch>`, so a page's pass timer times them apart
 	 * (/test/m4-decimation?m4split=1). Off: one pass, `m4`. For measuring

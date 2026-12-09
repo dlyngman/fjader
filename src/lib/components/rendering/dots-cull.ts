@@ -546,11 +546,10 @@ export class DotsCull {
 		const dpr = typeof window === 'undefined' ? 1 : window.devicePixelRatio || 1;
 		const device = this.#gpu.device;
 		if (!device) return;
-		// Each axis's step makes a cell 1 to 2 times the smallest, so the
-		// smallest is half the rule's: a cell is then never larger than the
-		// rule, the size at which what a cell hides does not show (a row is
-		// drawn where its cell's bottom kept row is). Not under a device
-		// pixel, and no smaller than the grid's budget allows.
+		// Each axis's step makes a cell 1 to 2 times the smallest: the
+		// smallest is CULL_LADDER of the rule's (a test page may set another,
+		// GPUCoordinator.cullLadder). Not under a device pixel, and no smaller
+		// than the grid's budget allows.
 		// The grid at its finest, `maxW` × `maxH`: what is allocated, and the
 		// row stride. Within a step the kernel uses part of it (cullGrid).
 		const {
@@ -560,7 +559,7 @@ export class DotsCull {
 		} = gridFor(
 			viewport.width,
 			viewport.height,
-			Math.max(1, (inputs.cell * dpr) / 2),
+			Math.max(1, inputs.cell * dpr * (this.#gpu.cullLadder ?? CULL_LADDER)),
 			inputs.k,
 			Math.min(device.limits?.maxStorageBufferBindingSize ?? GRID_BUDGET, GRID_BUDGET),
 			this.#grid
@@ -855,6 +854,14 @@ export function axisOrigin(held: Float64Array, p1: number, step: number): number
 	}
 	return held[0];
 }
+
+/**
+ * A culled cell is CULL_LADDER to twice that of the rule's cell (cellGrid's
+ * steps double): at ½, never larger than the rule, the size at which what a
+ * cell hides does not show (a row is drawn where its cell's bottom kept row
+ * is), and so up to four times the rule's cells, and rows kept.
+ */
+export const CULL_LADDER = 0.5;
 
 /** Bytes the shared grid may take at most (and at most the device's storage binding). */
 export const GRID_BUDGET = 64 * 1024 * 1024;
