@@ -290,6 +290,9 @@ interface ImageFace {
 	shared: number;
 	/** Whether it holds a whole drawing (false until then, and once dropped). */
 	drawn: boolean;
+	/** The x and y scale types it was drawn with: another type is another image. */
+	typeX: string;
+	typeY: string;
 }
 
 /**
@@ -1184,6 +1187,9 @@ export class GPUCoordinator {
 		if (!state) return;
 		const { resolves, resolveCount } = state.result;
 		if (resolveCount === 0) return;
+		// Slots resolved on the GPU this frame (a selection's fade, a band's
+		// travel) change what layers read with no upload: a pan image goes stale.
+		this.#sharedVersion++;
 
 		const immediates = this.#slotResolveImmediatesView;
 		const pass = encoder.beginComputePass(this.#slotResolvePassDescriptor);
@@ -3788,6 +3794,8 @@ export class GPUCoordinator {
 		const same =
 			!!front &&
 			front.drawn &&
+			front.typeX === x.type &&
+			front.typeY === y.type &&
 			front.rect.w === vp.width &&
 			front.rect.h === vp.height &&
 			front.plotX === vp.x &&
@@ -3820,6 +3828,8 @@ export class GPUCoordinator {
 			const face = (image.front = this.#prepareFace(chart, image.front, now, 0, 0));
 			face.content = content;
 			face.shared = shared;
+			face.typeX = x.type;
+			face.typeY = y.type;
 			chart.imageCull = face;
 			chart.imageWhole = true;
 			return;
@@ -3857,6 +3867,8 @@ export class GPUCoordinator {
 			));
 			back.content = content;
 			back.shared = shared;
+			back.typeX = x.type;
+			back.typeY = y.type;
 			back.drawn = false;
 			image.slices = slices;
 			image.next = 0;
@@ -3950,7 +3962,9 @@ export class GPUCoordinator {
 				plotY: vp.y,
 				content: -1,
 				shared: -1,
-				drawn: false
+				drawn: false,
+				typeX: '',
+				typeY: ''
 			};
 		}
 		face.rect = rect;
