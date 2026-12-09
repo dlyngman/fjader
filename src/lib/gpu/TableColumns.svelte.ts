@@ -101,6 +101,14 @@ export class TableColumns {
 		this.#drop(column);
 	}
 
+	/**
+	 * The columns held, as they are: for a test page's instrument. Reading
+	 * one takes no hold and starts no read (`acquire` would do both).
+	 */
+	held(): IterableIterator<TableColumn> {
+		return this.#columns.values();
+	}
+
 	/** Columns held, and their bytes on the GPU: for a test page's counts. */
 	stats(): { columns: number; bytes: number } {
 		let bytes = 0;
