@@ -1,7 +1,7 @@
 <script>
 	/**
 	 * A resident scatter whose x and y switch columns of one wide table: the
-	 * testbed for morphing a column switch (proposal_keyed_morphing.md §12).
+	 * testbed for morphing a column switch.
 	 *
 	 * The table `wide` is made by range() and hash() in DuckDB: the same rows on
 	 * every load, no file. Its columns are REALs of different extents, so a
@@ -25,11 +25,13 @@
 	 * gap-column-morph-<rows>.json. Don't move the mouse while it runs.
 	 */
 	import { initFjader } from '$lib';
-	import { onMount } from 'svelte';
+	import { onDestroy, onMount } from 'svelte';
 	import { ChartContainer, AxisLeft, AxisBottom, Grid, DotsMark } from '$lib/components';
 
 	// Before any GPU object is made: the trace must see every bind group.
 	const trace = installTrace();
+	// The prototypes are the page's to put back: another route would run wrapped.
+	onDestroy(() => trace.restore());
 
 	const { queryEngine, gpuCoordinator, scaleRegistry } = initFjader();
 
@@ -75,8 +77,21 @@
 	 * taken only on a destroy.
 	 */
 	function installTrace() {
-		const out = { destroyed: [], submits: [] };
+		const restores = [];
+		const out = {
+			destroyed: [],
+			submits: [],
+			/** Puts every wrapped method back. Not saved with the log (a function). */
+			restore: () => {
+				for (const r of restores.splice(0)) r();
+			}
+		};
 		if (typeof GPUDevice === 'undefined') return out;
+		const wrap = (proto, name, make) => {
+			const original = proto[name];
+			proto[name] = make(original);
+			restores.push(() => (proto[name] = original));
+		};
 		const buffersOf = new WeakMap();
 		const destroyedBy = new WeakMap();
 		let used = [];
@@ -87,48 +102,65 @@
 				.slice(2, 12)
 				.map((l) => l.trim())
 				.join(' | ');
-		const createBindGroup = GPUDevice.prototype.createBindGroup;
-		GPUDevice.prototype.createBindGroup = function (descriptor) {
-			const group = createBindGroup.call(this, descriptor);
-			const buffers = [];
-			for (const e of descriptor.entries) if (e.resource?.buffer) buffers.push(e.resource.buffer);
-			buffersOf.set(group, buffers);
-			return group;
-		};
-		for (const Pass of [GPUComputePassEncoder, GPURenderPassEncoder]) {
-			const setBindGroup = Pass.prototype.setBindGroup;
-			Pass.prototype.setBindGroup = function (index, group, ...rest) {
-				if (group) used.push(group);
-				return setBindGroup.call(this, index, group, ...rest);
-			};
-		}
-		const destroy = GPUBuffer.prototype.destroy;
-		GPUBuffer.prototype.destroy = function () {
-			const record = { label: this.label, t: since(), switch: switchIndex, stack: stack() };
-			destroyedBy.set(this, record);
-			if (/table-column|compact/.test(this.label)) out.destroyed.push(record);
-			return destroy.call(this);
-		};
-		const submit = GPUQueue.prototype.submit;
-		GPUQueue.prototype.submit = function (buffers) {
-			for (const group of used) {
-				for (const buffer of buffersOf.get(group) ?? []) {
-					const by = destroyedBy.get(buffer);
-					if (by && out.submits.length < 40) {
-						out.submits.push({
-							t: since(),
-							switch: switchIndex,
-							group: group.label,
-							buffer: buffer.label,
-							destroyedAt: by.t,
-							destroyedBy: by.stack
-						});
-					}
+		wrap(
+			GPUDevice.prototype,
+			'createBindGroup',
+			(createBindGroup) =>
+				function (descriptor) {
+					const group = createBindGroup.call(this, descriptor);
+					const buffers = [];
+					for (const e of descriptor.entries)
+						if (e.resource?.buffer) buffers.push(e.resource.buffer);
+					buffersOf.set(group, buffers);
+					return group;
 				}
-			}
-			used = [];
-			return submit.call(this, buffers);
-		};
+		);
+		for (const Pass of [GPUComputePassEncoder, GPURenderPassEncoder]) {
+			wrap(
+				Pass.prototype,
+				'setBindGroup',
+				(setBindGroup) =>
+					function (index, group, ...rest) {
+						if (group) used.push(group);
+						return setBindGroup.call(this, index, group, ...rest);
+					}
+			);
+		}
+		wrap(
+			GPUBuffer.prototype,
+			'destroy',
+			(destroy) =>
+				function () {
+					const record = { label: this.label, t: since(), switch: switchIndex, stack: stack() };
+					destroyedBy.set(this, record);
+					if (/table-column|compact/.test(this.label)) out.destroyed.push(record);
+					return destroy.call(this);
+				}
+		);
+		wrap(
+			GPUQueue.prototype,
+			'submit',
+			(submit) =>
+				function (buffers) {
+					for (const group of used) {
+						for (const buffer of buffersOf.get(group) ?? []) {
+							const by = destroyedBy.get(buffer);
+							if (by && out.submits.length < 40) {
+								out.submits.push({
+									t: since(),
+									switch: switchIndex,
+									group: group.label,
+									buffer: buffer.label,
+									destroyedAt: by.t,
+									destroyedBy: by.stack
+								});
+							}
+						}
+					}
+					used = [];
+					return submit.call(this, buffers);
+				}
+		);
 		return out;
 	}
 
