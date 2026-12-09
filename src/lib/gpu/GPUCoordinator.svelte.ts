@@ -197,6 +197,8 @@ interface ChartConfig {
 	imageSlice: number;
 	/** The x and y domain starts (p1) of the chart's last frame: a pan's velocity. */
 	lastP1: Float64Array;
+	/** The x and y spans (p3) of the chart's last frame: a zoom under way. */
+	lastP3: Float64Array;
 	/** The chart's pan image, once a pan has used one. */
 	image: ChartImage | null;
 	/** The last frame a morph of one of the chart's layers moved its rows. */
@@ -2612,6 +2614,7 @@ export class GPUCoordinator {
 			imageWhole: false,
 			imageSlice: -1,
 			lastP1: new Float64Array([NaN, NaN]),
+			lastP3: new Float64Array([NaN, NaN]),
 			image: null,
 			morphedFrame: -1,
 			entranceCharts: [chartId],
@@ -3757,12 +3760,30 @@ export class GPUCoordinator {
 		const vy = now[4] - chart.lastP1[1];
 		chart.lastP1[0] = now[0];
 		chart.lastP1[1] = now[4];
+		// A zoom under way: a span that changed since the last frame. Drawn
+		// live, with no image drawn for it: a gesture that both pans and zooms
+		// drew a new image every other frame, each stale the next.
+		const zooming =
+			Math.abs(now[2] - chart.lastP3[0]) > Math.abs(now[2]) * 1e-6 ||
+			Math.abs(now[6] - chart.lastP3[1]) > Math.abs(now[6]) * 1e-6;
+		chart.lastP3[0] = now[2];
+		chart.lastP3[1] = now[6];
 		const x = chart.xScaleId ? this.#scaleIdToInstance.get(chart.xScaleId) : undefined;
 		const y = chart.yScaleId ? this.#scaleIdToInstance.get(chart.yScaleId) : undefined;
 		const resting = !!x && !!y && x.isAtRest() && y.isAtRest();
 		const active = chart.panning || (chart.imageActive && !resting);
 		if (!active) {
 			chart.imageActive = false;
+			return;
+		}
+		if (zooming) {
+			this.#count('live:zoom');
+			// Not a pan's settling: an image comes back with the next pan gesture.
+			chart.imageActive = false;
+			if (chart.image) {
+				if (chart.image.front) chart.image.front.drawn = false;
+				chart.image.next = -1;
+			}
 			return;
 		}
 		const layer = this.#imageLayer(chart);
