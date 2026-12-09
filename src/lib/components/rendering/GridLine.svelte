@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { UNIFORM_BYTES } from './uniform-sizes';
-	import { getContext, onMount, onDestroy } from 'svelte';
+	import { getContext, onMount, onDestroy, untrack } from 'svelte';
 	import { RendererHost } from './RendererHost.svelte';
 	import type { RendererCommit } from './BaseGPURenderer.svelte';
 	import { getGPUContext } from '$lib/gpu';
@@ -32,7 +32,9 @@
 		LINE_WIDTH: 0,
 		/** u32: 1 when `positions` are fractions along the plot (`space: 'plot'`). */
 		PLOT_SPACE: 4,
-		// 8-12: padding
+		/** f32: the layer's presence alpha (BaseGPURenderer.fadeLayerTo), written back by the renderer. */
+		LAYER_ALPHA: 8,
+		// 12: padding
 		COLOR: 16
 	};
 
@@ -66,6 +68,15 @@
 		color?: [number, number, number, number];
 		lineWidth?: number;
 		zIndex?: number;
+		/**
+		 * The layer's alpha before its first draw, read once (a handoff's
+		 * incoming lines start at 0). Default 1.
+		 */
+		fadeFrom?: number;
+		/** The alpha the layer fades to (BaseGPURenderer.fadeLayerTo). Default 1. */
+		fadeTo?: number;
+		/** Called once a fade to 0 has settled: the lines are gone. */
+		onFaded?: () => void;
 	}
 
 	let {
@@ -77,7 +88,10 @@
 		space = 'value',
 		color = [0.8, 0.8, 0.8, 0.3],
 		lineWidth = 1,
-		zIndex = -10
+		zIndex = -10,
+		fadeFrom = 1,
+		fadeTo = 1,
+		onFaded
 	}: Props = $props();
 
 	const chartContext = getContext<ChartContext>('chart');
@@ -91,7 +105,16 @@
 		gpuCoordinator,
 		chartContext,
 		zIndex,
-		label: `Grid line (${axis})`
+		label: `Grid line (${axis})`,
+		layerAlpha: { binding: BINDINGS.CONSTANTS, offset: UNIFORM_OFFSETS.LAYER_ALPHA },
+		initialLayerAlpha: untrack(() => fadeFrom)
+	});
+	// The layer fades to `fadeTo` on the renderer's own clock; a fade to 0 says so when settled.
+	$effect(() => {
+		const r = renderer;
+		const target = fadeTo;
+		if (!r) return;
+		untrack(() => r.fadeLayerTo(target, target === 0 ? () => onFaded?.() : undefined));
 	});
 	const renderer = $derived(host.renderer);
 	const initializationError = $derived(host.error);
@@ -128,7 +151,7 @@
     struct RuleConstants {
       lineWidth: f32,
       plotSpace: u32,
-      _pad1: u32,
+      layerAlpha: f32,
       _pad2: u32,
       color: vec4<f32>,
     };
@@ -157,7 +180,7 @@ ${placement}
       output.position = vec4<f32>(normalizedPos.x, -normalizedPos.y, 0.0, 1.0);
       output.color = vec4<f32>(
         ruleConstants.color.rgb,
-        ruleConstants.color.a * alphaValues[instanceIdx]
+        ruleConstants.color.a * alphaValues[instanceIdx] * ruleConstants.layerAlpha
       );
       return output;
     }
@@ -232,7 +255,8 @@ ${placement}
 		const LE = true;
 		view.setFloat32(UNIFORM_OFFSETS.LINE_WIDTH, lineWidth, LE);
 		view.setUint32(UNIFORM_OFFSETS.PLOT_SPACE, space === 'plot' ? 1 : 0, LE);
-		// padding at 8-12
+		// The renderer writes its eased value back over this (fadeLayerTo).
+		view.setFloat32(UNIFORM_OFFSETS.LAYER_ALPHA, 1, LE);
 		view.setFloat32(UNIFORM_OFFSETS.COLOR + 0, color[0], LE);
 		view.setFloat32(UNIFORM_OFFSETS.COLOR + 4, color[1], LE);
 		view.setFloat32(UNIFORM_OFFSETS.COLOR + 8, color[2], LE);

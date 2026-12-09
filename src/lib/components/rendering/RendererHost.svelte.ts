@@ -62,6 +62,12 @@ export interface RendererHostOptions {
 	label?: string;
 	/** Declared `layerAlpha` uniform slot for presence/handoff fades. */
 	layerAlpha?: { binding: number; offset: number } | null;
+	/**
+	 * The layer's alpha before its first draw, for a layer with no mark
+	 * presence to seed it (a guide fading in on a handoff). Absent: 1, or what
+	 * the mark's presence says.
+	 */
+	initialLayerAlpha?: number;
 	/** Declared `opacity` uniform slot: the mark's opacity, eased (BaseGPURenderer.easeOpacityTo). */
 	opacity?: { binding: number; offset: number } | null;
 	/** Optional lookup for a commit-rest callback; null/undefined skips rest work. */
@@ -228,6 +234,9 @@ export class RendererHost {
 			const presence = markId ? (chartContext.config?.presenceForRenderer?.(markId) ?? null) : null;
 			if (presence?.shouldStartAtZero) {
 				renderer.setLayerAlpha(0);
+			}
+			if (this.#options.initialLayerAlpha !== undefined) {
+				renderer.setLayerAlpha(this.#options.initialLayerAlpha);
 			}
 			// Published before `initialize` is awaited, as the copies did by
 			// assigning first: a component's draw callback closes over this, and

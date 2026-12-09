@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { UNIFORM_BYTES } from './uniform-sizes';
-	import { getContext, onMount, onDestroy } from 'svelte';
+	import { getContext, onMount, onDestroy, untrack } from 'svelte';
 	import { RendererHost } from './RendererHost.svelte';
 	import type { RendererCommit } from './BaseGPURenderer.svelte';
 	import { getGPUContext } from '$lib/gpu';
@@ -40,6 +40,15 @@
 		labelGap?: number;
 		lineWidth?: number;
 		version?: number;
+		/**
+		 * The layer's alpha before its first draw, read once (a handoff's
+		 * incoming axis starts at 0). Default 1.
+		 */
+		fadeFrom?: number;
+		/** The alpha the layer fades to (BaseGPURenderer.fadeLayerTo). Default 1. */
+		fadeTo?: number;
+		/** Called once a fade to 0 has settled: the axis is gone. */
+		onFaded?: () => void;
 	}
 
 	let {
@@ -52,7 +61,10 @@
 		tickLength = 5,
 		labelGap = 8,
 		lineWidth = 1,
-		version = 0
+		version = 0,
+		fadeFrom = 1,
+		fadeTo = 1,
+		onFaded
 	}: Props = $props();
 
 	const BINDINGS = { TICKS: 0, CONSTANTS: 1 };
@@ -70,7 +82,17 @@
 		chartContext,
 		zIndex: AXIS_Z_INDEX,
 		space: 'cell',
-		label: `Axis (${axis})`
+		label: `Axis (${axis})`,
+		// After the eight fields: the renderer eases it (fadeLayerTo) and writes it back.
+		layerAlpha: { binding: BINDINGS.CONSTANTS, offset: 48 },
+		initialLayerAlpha: untrack(() => fadeFrom)
+	});
+	// The layer fades to `fadeTo` on the renderer's own clock; a fade to 0 says so when settled.
+	$effect(() => {
+		const r = renderer;
+		const target = fadeTo;
+		if (!r) return;
+		untrack(() => r.fadeLayerTo(target, target === 0 ? () => onFaded?.() : undefined));
 	});
 	const renderer = $derived(host.renderer);
 	const initializationError = $derived(host.error);
@@ -103,6 +125,10 @@
       labelGap: f32,
       titleOffset: f32,
       lineWidth: f32,
+      layerAlpha: f32,     // presence/handoff fade (BaseGPURenderer.fadeLayerTo)
+      _pad0: f32,
+      _pad1: f32,
+      _pad2: f32,
     };
     @group(1) @binding(${BINDINGS.CONSTANTS}) var<uniform> axisConstants: AxisConstants;
     // Per tick: x = position, y = opacity, z = label slot.
@@ -221,7 +247,7 @@
     fn fragmentMain(input: VertexOutput) -> @location(0) vec4<f32> {
       // Sampled in uniform control flow, used only by text.
       let coverage = textureSample(textAtlas, textAtlasSampler, input.uv).a;
-      let a = axisConstants.color.a * input.alpha * select(1.0, coverage, input.isText == 1u);
+      let a = axisConstants.color.a * axisConstants.layerAlpha * input.alpha * select(1.0, coverage, input.isText == 1u);
       return vec4<f32>(axisConstants.color.rgb * a, a);
     }
   `;
@@ -289,6 +315,8 @@
 		view.setFloat32(36, labelGap, LE);
 		view.setFloat32(40, title ? title.offset : 0, LE);
 		view.setFloat32(44, lineWidth, LE);
+		// The renderer writes its eased value back over this (fadeLayerTo).
+		view.setFloat32(48, 1, LE);
 		if (count > 0) {
 			tickColumn[1] = ticks;
 			// A new version each commit of ticks: their array may be the one the GPU
