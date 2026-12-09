@@ -879,6 +879,9 @@ export class LinearScaleState {
 	 */
 	entered = $state(false);
 
+	/** Whether an extent has been resolved yet (refreshExtent): the first one snaps. */
+	#hadExtent = false;
+
 	/**
 	 * Reset zoom to show full extent.
 	 */
@@ -1396,6 +1399,15 @@ export class LinearScaleState {
 		const next = this.#resolveScratch;
 		if (!this.#domain.resolve(next)) return;
 
+		// The first extent snaps, entered or not: until it, the domain is the
+		// constructor's placeholder, never a place to travel from. A scale made
+		// after its chart entered (a column switch swaps one in) is marked
+		// entered before its extent arrives, and would spring out of [0, 100].
+		// Taken before the check below: a first extent equal to the placeholder
+		// changes nothing, and is still the first.
+		const first = !this.#hadExtent;
+		this.#hadExtent = true;
+
 		// Skip if extent hasn't changed (e.g. a shared scale losing a mark
 		// whose extent was identical to the remaining marks)
 		if (next[0] === this.#extent[0] && next[1] === this.#extent[1]) return;
@@ -1408,7 +1420,7 @@ export class LinearScaleState {
 		if (!this.#externalDomainActive) {
 			this.#fitChange = fromFit;
 			try {
-				this.resetZoom(instant);
+				this.resetZoom(instant || first);
 			} finally {
 				this.#fitChange = false;
 			}

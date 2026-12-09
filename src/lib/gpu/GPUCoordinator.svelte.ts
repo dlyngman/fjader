@@ -177,6 +177,13 @@ interface LayerConfig {
 		pipeline: GPURenderPipeline | null;
 		perDataBindGroup: GPUBindGroup | null;
 		/**
+		 * Rebind to what the layer's external buffers are now, and whether each
+		 * has one (BaseGPURenderer.syncExternal). Called before its bind group
+		 * is set: a group still holding a buffer given up since would make the
+		 * submit, and every chart's frame in it, fail. Unset: nothing external.
+		 */
+		syncExternal?: () => boolean;
+		/**
 		 * The renderer's pipeline for a pass of `sampleCount` samples, or null
 		 * while it is being made (the renderer asks for the plan to be rebuilt
 		 * when it is). Without it the layer has `pipeline` alone, made for the
@@ -222,6 +229,27 @@ function layerCanDraw(layer: LayerConfig, chartScalesKnown: boolean): boolean {
 	return (
 		!!layer.renderer?.perDataBindGroup && (chartScalesKnown || layer.readsChartScales === false)
 	);
+}
+
+/**
+ * Set a layer's data bind group (group 1) in a run, unless it is the one set
+ * already; null when the layer is not to draw. Its external buffers are
+ * synced first (`syncExternal`), not in its draw: a group set in the pass is
+ * used by the submit even when nothing draws with it, and one holding a
+ * buffer given up since (a column dropped as a mark's lifecycle is replaced)
+ * is rejected with the whole submit, every chart's frame in it. The draw
+ * checking for itself, as it does, is too late. Returns the group now set.
+ */
+export function bindLayerData(
+	pass: Pick<GPURenderPassEncoder, 'setBindGroup'>,
+	renderer: Pick<LayerConfig['renderer'], 'perDataBindGroup' | 'syncExternal'>,
+	current: GPUBindGroup | null
+): GPUBindGroup | null {
+	if (renderer.syncExternal && !renderer.syncExternal()) return null;
+	const group = renderer.perDataBindGroup;
+	if (!group) return null;
+	if (group !== current) pass.setBindGroup(1, group);
+	return group;
 }
 
 /** A guide (a grid line, an axis, a plot border) rather than data: it neither enters nor starts the entrance. */
@@ -3213,10 +3241,9 @@ export class GPUCoordinator {
 				currentPipeline = layer.cachedPipeline;
 			}
 
-			if (renderer.perDataBindGroup !== currentPerDataBindGroup) {
-				passEncoder.setBindGroup(1, renderer.perDataBindGroup);
-				currentPerDataBindGroup = renderer.perDataBindGroup;
-			}
+			const bound = bindLayerData(passEncoder, renderer, currentPerDataBindGroup);
+			if (bound === null) continue;
+			currentPerDataBindGroup = bound;
 
 			layer.draw(passEncoder);
 		}
