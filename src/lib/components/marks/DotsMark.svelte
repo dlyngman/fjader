@@ -416,9 +416,18 @@
 		)
 	);
 
+	/**
+	 * Whether the scales the mark draws with are ready: the driver commits only
+	 * then, and keeps drawing what it last committed meanwhile.
+	 */
+	const scalesReady = $derived((setup?.gpuReady || !table) && markColor.ready && markSize.ready);
+
 	/** What the driver draws from: getters, so its effects track the mark's state. */
 	const dotInputs: DotsInputs = {
 		markId,
+		get ready() {
+			return scalesReady;
+		},
 		get xData() {
 			return xData ?? null;
 		},
@@ -511,10 +520,21 @@
 	});
 
 	let dots = $state.raw<DotsDriver | null>(null);
-	// Only `canDraw` is read here; the driver is made untracked, and its own
-	// effects (this one's children) track what they read.
+	/**
+	 * Whether the mark has a driver: from when it can first draw until it is
+	 * unmounted or hidden, NOT whenever `canDraw` dips. A column switch
+	 * replaces the mark's lifecycle, and for a few frames its inputs are
+	 * missing; the driver sees both sides of it (a switch travels:
+	 * ColumnSwitches) and keeps drawing what it last committed through any
+	 * other gap. Faceting is compiled into the driver, and a chart cell's `fx`
+	 * is fixed for its life, so it never asks for another driver.
+	 */
+	const keepDriver = $derived(presence.mounted && (canDraw || dots !== null));
+	// Only `keepDriver` is read here; the driver is made untracked, and its own
+	// effects (this one's children) track what they read. Setting `dots` below
+	// leaves `keepDriver` true, so this does not run again for it.
 	$effect(() => {
-		if (!canDraw) return;
+		if (!keepDriver) return;
 		const driver = untrack(() =>
 			dotsDriver({ chartContext, webGPUContext, gpuCoordinator }, dotInputs)
 		);

@@ -92,6 +92,18 @@ export class TableColumns {
 		return column;
 	}
 
+	/**
+	 * One more holder of a column already held: one who keeps it past the mark
+	 * that acquired it (a driver holding the column it draws while its mark's
+	 * lifecycle is replaced). Pair with a `release`. False, and nothing held,
+	 * for a column the store has let go of: it cannot be brought back.
+	 */
+	retain(column: TableColumn): boolean {
+		if (column.holders === 0 || this.#columns.get(keyOf(column.key)) !== column) return false;
+		column.holders++;
+		return true;
+	}
+
 	/** One mark lets go. At none, the buffer is given up and a read in flight stopped. */
 	release(column: TableColumn): void {
 		if (column.holders === 0) return;
@@ -140,7 +152,12 @@ export class TableColumns {
 				size: Math.max(MIN_BYTES, rows * 4),
 				// VERTEX too: a facet id is an instance attribute for the marks
 				// that take their facet that way, and the same buffer serves both.
-				usage: GPUBufferUsage.STORAGE | GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST
+				// COPY_SRC: a morph copies a column into its own buffers.
+				usage:
+					GPUBufferUsage.STORAGE |
+					GPUBufferUsage.VERTEX |
+					GPUBufferUsage.COPY_DST |
+					GPUBufferUsage.COPY_SRC
 			});
 			let row = 0;
 			for (const batch of batches) {

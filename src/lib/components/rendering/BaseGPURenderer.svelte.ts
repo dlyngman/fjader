@@ -2,7 +2,13 @@ import { untrack } from 'svelte';
 import { UNIFORM_STAND_IN_BYTES } from './uniform-sizes';
 import type { GPUCoordinator, DataBindingEntry, LayerRegistrationResult } from '$lib/gpu';
 import type { ChartContext, WebGPUCanvasContext } from '$lib/types';
-import { MorphedChannels, type ClockHost, type ChannelScale } from '$lib/gpu/MorphedChannels';
+import {
+	MorphedChannels,
+	type ClockHost,
+	type ChannelScale,
+	type CopiedFrom,
+	type ResolvedColumn
+} from '$lib/gpu/MorphedChannels';
 import { TransitionClock } from '$lib/animation/TransitionClock';
 import { EasedValue } from '$lib/animation/EasedValue';
 import { msaaPreference, type MsaaPreference } from '$lib/gpu/layer-msaa';
@@ -320,6 +326,11 @@ export class BaseGPURenderer {
 	#morphed: MorphedChannels | null = null;
 	/** The band axis of the last morphed write — whose scale's clock they adopt. */
 	#morphAxis: 'x' | 'y' | null = null;
+	/**
+	 * A column switch's bindings (holdColumns), each measured on its own axis:
+	 * the rows are aligned by index, and there is no band axis.
+	 */
+	#alignedAxes = new Map<number, 'x' | 'y'>();
 	/** The morphed bindings measured on the value axis (a morph's `scaled`). */
 	#scaledBindings: readonly number[] = NO_SCALED;
 
@@ -1361,37 +1372,7 @@ export class BaseGPURenderer {
 			return;
 		}
 
-		this.#morphed ??= new MorphedChannels({
-			device: this.#device,
-			host: this.#gpuCoordinator,
-			label: this.#rendererId,
-			// Runs on every frame a mark encodes, so no template strings.
-			clockHost: () => {
-				const axis = this.#morphAxis;
-				const scale =
-					axis === 'x'
-						? this.#chartContext.xScaleState
-						: axis === 'y'
-							? this.#chartContext.yScaleState
-							: null;
-				const slots = (scale as { slots?: Partial<ClockHost> } | null)?.slots;
-				return slots?.clock && slots.startTransition ? (slots as ClockHost) : null;
-			},
-			affectedCharts: () => this.#chartsToRedraw(),
-			// The value axis's scale, for the bindings measured on it. Runs on
-			// every encode: an array scan of two, no allocation.
-			scaleFor: (binding) => {
-				if (!this.#scaledBindings.includes(binding)) return null;
-				const axis = this.#morphAxis;
-				const scale =
-					axis === 'x'
-						? this.#chartContext.yScaleState
-						: axis === 'y'
-							? this.#chartContext.xScaleState
-							: null;
-				return (scale as ChannelScale | null) ?? null;
-			}
-		});
+		this.#ensureMorphed();
 		this.#scaledBindings = scaled;
 
 		// A binding that was static until now gives up its buffer; the morphed
@@ -1410,6 +1391,111 @@ export class BaseGPURenderer {
 		this.#morphAxis = bandAxis;
 		if (this.#morphed.write(bandIds, channels, land, remap) || rebind) this.#bindGroupStale = true;
 		this.invalidateLayer();
+	}
+
+	/** The morph, made on its first use. */
+	#ensureMorphed(): MorphedChannels {
+		return (this.#morphed ??= new MorphedChannels({
+			device: this.#device!,
+			host: this.#gpuCoordinator,
+			label: this.#rendererId,
+			// Runs on every frame a mark encodes, so no template strings. A
+			// column switch (no band axis) runs on the morph's own clock.
+			clockHost: () => {
+				const axis = this.#morphAxis;
+				const scale =
+					axis === 'x'
+						? this.#chartContext.xScaleState
+						: axis === 'y'
+							? this.#chartContext.yScaleState
+							: null;
+				const slots = (scale as { slots?: Partial<ClockHost> } | null)?.slots;
+				return slots?.clock && slots.startTransition ? (slots as ClockHost) : null;
+			},
+			affectedCharts: () => this.#chartsToRedraw(),
+			// The value axis's scale, for the bindings measured on it; a column
+			// switch's, each binding's own axis. Runs on every encode: an array
+			// scan of two, no allocation.
+			scaleFor: (binding) => {
+				const own = this.#alignedAxes.get(binding);
+				if (own) {
+					const scale =
+						own === 'x' ? this.#chartContext.xScaleState : this.#chartContext.yScaleState;
+					return (scale as ChannelScale | null) ?? null;
+				}
+				if (!this.#scaledBindings.includes(binding)) return null;
+				const axis = this.#morphAxis;
+				const scale =
+					axis === 'x'
+						? this.#chartContext.yScaleState
+						: axis === 'y'
+							? this.#chartContext.xScaleState
+							: null;
+				return (scale as ChannelScale | null) ?? null;
+			}
+		}));
+	}
+
+	/**
+	 * A column switch begins: a binding drawn from a table's column (a
+	 * scatter's x or y) switches to another column of the same table, the rows
+	 * aligned by index. Each binding's rows start where they are drawn and are
+	 * held there (MorphedChannels.holdCopied) until `releaseColumns`; each is
+	 * measured on its own axis, on the morph's own clock. While they morph the
+	 * bindings bind the morph's resolved buffers: a shared column bound to them
+	 * (setExternalBinding) is the caller's to clear. False, and nothing held,
+	 * where morphing is unsupported.
+	 */
+	holdColumns(count: number, entries: readonly (CopiedFrom & { axis: 'x' | 'y' })[]): boolean {
+		if (!this.#device || !MorphedChannels.supported) return false;
+		const morphed = this.#ensureMorphed();
+		this.#morphAxis = null;
+		for (let i = 0; i < entries.length; i++) {
+			const binding = entries[i].binding;
+			this.#alignedAxes.set(binding, entries[i].axis);
+			this.#lastStatic.delete(binding);
+			const stale = this.#ownedResources.buffers.get(binding);
+			if (stale) {
+				this.#gpuCoordinator.retire(stale);
+				this.#ownedResources.buffers.delete(binding);
+			}
+		}
+		morphed.holdCopied(count, entries);
+		// Bound to the resolved buffers from now: rebuilt in the frame.
+		this.#bindGroupStale = true;
+		this.#requestFlush();
+		this.invalidateLayer();
+		return true;
+	}
+
+	/** The new columns are on the GPU: the held rows travel to them (MorphedChannels.releaseCopied). */
+	releaseColumns(entries: readonly (readonly [binding: number, to: GPUBuffer])[]): void {
+		if (!this.#morphed) return;
+		this.#morphed.releaseCopied(entries);
+		this.invalidateLayer();
+	}
+
+	/** Called once, from a frame's encode, when the morph has landed (MorphedChannels.whenLanding). */
+	whenMorphLands(fn: (() => void) | null): void {
+		this.#morphed?.whenLanding(fn);
+	}
+
+	/**
+	 * A column switch's binding stops morphing (it landed): its buffers are
+	 * retired, and the binding binds what the caller binds to it next.
+	 */
+	dropColumnMorph(binding: number): void {
+		this.#alignedAxes.delete(binding);
+		if (this.#morphed?.drop(binding)) {
+			this.#bindGroupStale = true;
+			this.#requestFlush();
+			this.invalidateLayer();
+		}
+	}
+
+	/** A morphing binding's resolved buffer as a column to bind and watch, or null (MorphedChannels.resolvedColumn). */
+	resolvedColumn(binding: number): ResolvedColumn | null {
+		return this.#morphed?.resolvedColumn(binding) ?? null;
 	}
 
 	/** A uniform's write, whole. */
