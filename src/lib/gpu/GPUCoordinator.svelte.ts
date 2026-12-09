@@ -220,6 +220,15 @@ interface ChartConfig {
 	dataBox: DataBox;
 	margins: Margins;
 	reachBox: DataBox;
+	/**
+	 * The gesture's reach, fixed at its first frame: the scales then and the
+	 * margins a drag from there could need. A drag moves the view 1:1 with the
+	 * pointer, so the view cannot go past it however the springs lag behind;
+	 * `pressKnown` false outside a gesture.
+	 */
+	pressScales: Float32Array;
+	pressMargins: Margins;
+	pressKnown: boolean;
 	/** The chart's pan image, once a pan has used one. */
 	image: ChartImage | null;
 	/** The last frame a morph of one of the chart's layers moved its rows. */
@@ -1883,6 +1892,12 @@ export class GPUCoordinator {
 			if (chart.imageUse) this.#drawImage(commandEncoder, chart);
 		}
 		this.#encodePrep(commandEncoder);
+		// The chart under the pointer drew (a zoom settling, new data): its
+		// image is drawn ahead once it rests again.
+		const hovered = this.#prepChart;
+		if (hovered && !hovered.panning && hovered._lastRenderFrame === this.#frameId) {
+			this.#armPrep();
+		}
 
 		const capture = this.#captureRequest;
 
@@ -2650,6 +2665,9 @@ export class GPUCoordinator {
 			dataBox: { x0: 0, x1: 0, y0: 0, y1: 0 },
 			margins: { left: 0, right: 0, top: 0, bottom: 0 },
 			reachBox: { x0: 0, x1: 0, y0: 0, y1: 0 },
+			pressScales: new Float32Array(16),
+			pressMargins: { left: 0, right: 0, top: 0, bottom: 0 },
+			pressKnown: false,
 			image: null,
 			morphedFrame: -1,
 			entranceCharts: [chartId],
@@ -3764,11 +3782,22 @@ export class GPUCoordinator {
 		chart.reach[3] = down;
 		chart.reachKnown = true;
 		if (chart.panning) return;
-		// Drawn ahead once the pointer has rested: one timer, moved on by each move.
+		// Drawn ahead once the pointer has rested.
 		this.#prepChart = chart;
-		if (this.#prepTimer !== null) clearTimeout(this.#prepTimer);
-		this.#prepTimer = setTimeout(this.#prepTick, IMAGE_PREP_DELAY_MS);
+		this.#armPrep();
 	}
+
+	/**
+	 * Draw the hovered chart's image ahead once IMAGE_PREP_DELAY_MS has passed
+	 * with nothing moving: a time pushed on by each move or draw, and one
+	 * timer, which waits again for what is left when it fires early. No timer
+	 * made a move or a frame.
+	 */
+	#armPrep(): void {
+		this.#prepAfter = performance.now() + IMAGE_PREP_DELAY_MS;
+		if (this.#prepTimer === null) this.#prepTimer = setTimeout(this.#prepTick, IMAGE_PREP_DELAY_MS);
+	}
+	#prepAfter = 0;
 
 	/** The pointer left the chart: its pan image goes (unless it pans), and any drawing of it ahead. */
 	clearPointer(chartId: string): void {
@@ -3784,6 +3813,11 @@ export class GPUCoordinator {
 	#prepTimer: ReturnType<typeof setTimeout> | null = null;
 	#prepTick = (): void => {
 		this.#prepTimer = null;
+		const left = this.#prepAfter - performance.now();
+		if (left > 1) {
+			this.#prepTimer = setTimeout(this.#prepTick, left);
+			return;
+		}
 		const chart = this.#prepChart;
 		if (chart && this.#registeredCharts.get(chart.chartId) === chart) this.#startPrep(chart);
 	};
@@ -4001,6 +4035,7 @@ export class GPUCoordinator {
 		const active = chart.panning || (chart.imageActive && !resting);
 		if (!active) {
 			chart.imageActive = false;
+			chart.pressKnown = false;
 			return;
 		}
 		// A pan: the image drawn ahead of it (at rest) stops here; what is
@@ -4010,6 +4045,7 @@ export class GPUCoordinator {
 			this.#count('live:zoom');
 			// Not a pan's settling: an image comes back with the next pan gesture.
 			chart.imageActive = false;
+			chart.pressKnown = false;
 			if (chart.image) {
 				if (chart.image.front) chart.image.front.drawn = false;
 				chart.image.next = -1;
@@ -4060,6 +4096,16 @@ export class GPUCoordinator {
 			image.next = -1;
 			chart.imageActive = false;
 			return;
+		}
+		if (!chart.imageActive || !chart.pressKnown) {
+			// The gesture's first frame: its reach, fixed.
+			chart.pressScales.set(now);
+			const m = this.#marginsFor(chart, now);
+			chart.pressMargins.left = m.left;
+			chart.pressMargins.right = m.right;
+			chart.pressMargins.top = m.top;
+			chart.pressMargins.bottom = m.bottom;
+			chart.pressKnown = true;
 		}
 		chart.imageUse = layer;
 		chart.imageActive = true;
@@ -4328,13 +4374,36 @@ export class GPUCoordinator {
 	 * need now. Into chart.reachBox.
 	 */
 	#reachBoxFor(chart: ChartConfig, now: Float32Array): DataBox {
-		const m = this.#marginsFor(chart, now);
 		const vp = chart.viewport;
 		const box = chart.reachBox;
-		box.x0 = -m.left;
-		box.x1 = vp.width + m.right;
-		box.y0 = -m.top;
-		box.y1 = vp.height + m.bottom;
+		if (!chart.pressKnown) {
+			const m = this.#marginsFor(chart, now);
+			box.x0 = -m.left;
+			box.x1 = vp.width + m.right;
+			box.y0 = -m.top;
+			box.y1 = vp.height + m.bottom;
+			return box;
+		}
+		// The gesture's reach, fixed at its start, where the view is now: its
+		// ends in the scales' units at the press, in plot px under `now`.
+		const p = chart.pressScales;
+		const m = chart.pressMargins;
+		const w = vp.width;
+		const h = vp.height;
+		const xLo = p[0] - m.left / (w * p[2]);
+		const xHi = p[0] + (w + m.right) / (w * p[2]);
+		const yLo = p[4] - m.bottom / (h * p[6]);
+		const yHi = p[4] + (h + m.top) / (h * p[6]);
+		const kx = now[2] * w;
+		const ky = now[6] * h;
+		const a = (xLo - now[0]) * kx;
+		const b = (xHi - now[0]) * kx;
+		const c = h - (yLo - now[4]) * ky;
+		const d = h - (yHi - now[4]) * ky;
+		box.x0 = Math.min(a, b);
+		box.x1 = Math.max(a, b);
+		box.y0 = Math.min(c, d);
+		box.y1 = Math.max(c, d);
 		return box;
 	}
 
