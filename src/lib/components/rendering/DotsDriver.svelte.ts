@@ -60,6 +60,12 @@ const UNIFORM_OFFSETS = {
 /** What a dots driver draws from: the mark's state, each read through its getter. */
 export interface DotsInputs {
 	/**
+	 * Whether the scales this mark draws with (its colour and size slots, the
+	 * table's GPU state) are ready: nothing is committed until they are, and
+	 * what was committed last stays drawn. Absent: always.
+	 */
+	ready?: boolean;
+	/**
 	 * Each channel is a query result's rows (an array, written to this
 	 * renderer's own buffer) or a table's resident column (bound where it is,
 	 * shared with every mark that draws it: TableColumns).
@@ -183,6 +189,7 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 	const sizeMode = $derived(inputs.sizeMode ?? 0);
 	const sizeScaleIndex = $derived(inputs.sizeScaleIndex ?? 0);
 	const bandAxis = $derived(inputs.bandAxis ?? null);
+	const ready = $derived(inputs.ready ?? true);
 	// Read once: the renderer is made with them.
 	const markId = inputs.markId ?? '';
 	const zIndex = inputs.zIndex ?? 0;
@@ -502,7 +509,20 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 			scale: (axis) =>
 				(axis === 'x' ? chartContext.xScaleState : chartContext.yScaleState) as ChannelScale | null,
 			morphable: () => !faceted && !bandAxis,
-			defer: (fn) => queueMicrotask(fn)
+			defer: (fn) => queueMicrotask(fn),
+			blank: () => {
+				const r = renderer;
+				if (!r) return;
+				// A count of 0 draws nothing, and the culled list is not drawn either.
+				r.commit({ binning: null, morphed: null, columns: [], uniforms: [], count: 0 });
+				drawsList = false;
+				culling = false;
+				cullInputs.renderer = null;
+				cullInputs.rows = 0;
+				cullInputs.x = null;
+				cullInputs.y = null;
+				cullInputs.commits++;
+			}
 		},
 		[
 			[BINDINGS.X, 'x'],
@@ -520,7 +540,13 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 		if (!renderer?.resourcesCreated) return;
 		// A bound column whose input is another now: a column switch begins,
 		// before its new column is there (that is what it holds the dots for).
+		// The chart's x and y scales are read so a scale swapped after the input
+		// changed runs this again: that is what says the positions changed.
+		void chartContext.xScaleState;
+		void chartContext.yScaleState;
 		switches.detect(renderer, positionInput);
+		// Scales not ready (a colour or size slot): what was committed stays drawn.
+		if (!ready) return;
 		// Whole or not made: until the columns this mark uses are all there,
 		// what was committed last stays drawn. A colour by value with no colour
 		// column yet would draw from a buffer never written. A table's column

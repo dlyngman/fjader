@@ -18,7 +18,12 @@ import type { GpuColumn } from './dots-cull';
  * - when they land, the new column is bound where it is again, shared, and
  *   the morph lets go: at rest, nothing of it remains.
  * Anything else (another table or table version, another row count, an axis
- * that does not resolve linearly, faceted, a band axis) snaps, as before.
+ * that does not resolve linearly, faceted, a band axis) snaps: the mark draws
+ * nothing until the new columns are there, as when it had no driver for them.
+ *
+ * An input missing for a moment is a change of position only if the scale it
+ * is drawn under changed with it: a lifecycle replaced for another reason (a
+ * fill) brings the same column back, and what is drawn meanwhile stays right.
  *
  * Plain state, no runes: the driver calls it from its commit effect, and
  * tests call it directly.
@@ -50,6 +55,12 @@ export interface SwitchHost {
 	morphable(): boolean;
 	/** Run `fn` after the current task's work (a microtask in the driver). */
 	defer(fn: () => void): void;
+	/**
+	 * Draw nothing until the next commit: the positions are another column's
+	 * now, under another scale, and cannot travel there. What is drawn would
+	 * be the old column under the new scale.
+	 */
+	blank(): void;
 }
 
 /** An input as the driver has it: an array (not resident), a table's column, or none yet. */
@@ -129,6 +140,7 @@ export class ColumnSwitches {
 	 */
 	detect(r: SwitchRenderer, input: (binding: number) => SwitchInput): void {
 		const entries: (CopiedFrom & { axis: 'x' | 'y' })[] = [];
+		let blank = false;
 		for (const [binding, axis] of this.#axes) {
 			const held = this.#holds.get(binding);
 			if (!held) continue;
@@ -146,17 +158,38 @@ export class ColumnSwitches {
 				// Another column before this switch landed: a new switch, from the screen.
 			} else if (data === held) {
 				continue;
+			} else if (!data && this.#host.scale(axis) === this.#drawnScales.get(binding)) {
+				// Missing, under the same scale: not a change of position (yet).
+				continue;
 			}
-			if (data && data.key.table !== held.key.table) continue; // another table: snaps
-			if (!this.#canTravel(binding)) continue;
+			const now = this.#host.scale(axis);
 			const moving = r.resolvedColumn(binding) !== null;
-			if (!moving && !held.buffer) continue;
+			const travels =
+				!(data && data.key.table !== held.key.table) &&
+				this.#canTravel(binding) &&
+				(!now || foldScaleKind(now.scaleType) === 'linear') &&
+				(moving || !!held.buffer);
+			if (!travels) {
+				blank = true;
+				continue;
+			}
 			const scale = this.#drawnScales.get(binding)!;
 			entries.push({
 				binding,
 				axis,
 				from: moving ? 'drawn' : { buffer: held.buffer!, params: paramsOf(scale) }
 			});
+		}
+		if (blank) {
+			// Nothing of this mark is drawn until its new columns are: every
+			// position switch is dropped and every column let go of.
+			for (const [binding] of this.#axes) {
+				this.letGo(binding, r);
+				this.#host.unbindShared(binding);
+			}
+			this.#host.blank();
+			r.invalidateLayer();
+			return;
 		}
 		if (entries.length === 0) return;
 		if (!r.holdColumns(this.#rows, entries)) return;

@@ -89,7 +89,8 @@ function setup() {
 				log.push(`cull ${b} ${(c?.buffer as never as { label: string } | null)?.label ?? '-'}`),
 			scale: (axis) => scales[axis],
 			morphable: () => morphable,
-			defer: (fn) => deferred.push(fn)
+			defer: (fn) => deferred.push(fn),
+			blank: () => log.push('blank')
 		},
 		[
 			[X, 'x'],
@@ -105,6 +106,11 @@ function setup() {
 		switches.keep(X, x);
 		switches.keep(Y, y);
 		switches.noteDrawn(ROWS);
+	};
+	/** x switches: its input is missing for now, and the chart's x scale is the new column's. */
+	const switchX = (scale: ChannelScale = linear(35, 65)) => {
+		input[X] = null;
+		scales.x = scale;
 	};
 	/** The morph's waiter only, as in a frame's encode: its rebind is queued, not run. */
 	const landFrameOnly = () => {
@@ -134,6 +140,7 @@ function setup() {
 		scales,
 		deferred,
 		noMorph: () => (morphable = false),
+		switchX,
 		landFrameOnly,
 		runDeferred,
 		frame: () => {
@@ -154,7 +161,7 @@ describe('a column switch', () => {
 		// x changes: the old lifecycle lets go of its columns; the new has none yet.
 		s.store.release(uniform);
 		s.store.release(normal);
-		s.input[X] = null;
+		s.switchX();
 		s.switches.detect(s.renderer, s.read);
 		expect(s.frame()).toEqual([
 			'hold x 4 from table-column t f32:"uniform" @0',
@@ -172,7 +179,7 @@ describe('a column switch', () => {
 		const a = await s.column('a');
 		s.commit(a, await s.column('n'));
 		s.store.release(a);
-		s.input[X] = null;
+		s.switchX();
 		s.switches.detect(s.renderer, s.read);
 		s.frame();
 		const b = s.store.acquire(
@@ -191,7 +198,7 @@ describe('a column switch', () => {
 		const n = await s.column('n');
 		s.commit(a, n);
 		s.store.release(a);
-		s.input[X] = null;
+		s.switchX();
 		s.switches.detect(s.renderer, s.read);
 		const b = await s.column('b');
 		s.input[X] = b;
@@ -216,7 +223,7 @@ describe('a column switch', () => {
 		const a = await s.column('a');
 		s.commit(a, await s.column('n'));
 		s.store.release(a);
-		s.input[X] = null;
+		s.switchX();
 		s.switches.detect(s.renderer, s.read);
 		const b = await s.column('b');
 		s.input[X] = b;
@@ -248,7 +255,7 @@ describe('a column switch', () => {
 		const a = await s.column('a');
 		s.commit(a, await s.column('n'));
 		s.store.release(a);
-		s.input[X] = null;
+		s.switchX();
 		s.switches.detect(s.renderer, s.read);
 		const b = await s.column('b');
 		s.input[X] = b;
@@ -272,7 +279,7 @@ describe('a column switch', () => {
 		const s = await setup();
 		const a = await s.column('a');
 		s.commit(a, await s.column('n'));
-		s.input[X] = null; // a's lifecycle still holds a: a quick switch back
+		s.switchX(); // a's lifecycle still holds a: a quick switch back
 		s.switches.detect(s.renderer, s.read);
 		s.input[X] = a;
 		s.switches.detect(s.renderer, s.read);
@@ -291,39 +298,68 @@ describe('a column switch', () => {
 		expect(a.holders).toBe(2);
 	});
 
-	it('snaps where it cannot travel: another table, another row count, a log axis, a band', async () => {
-		// Another table: no hold.
+	it('where it cannot travel, draws nothing and lets go: another table, a log axis, a band', async () => {
+		const blanks = ['unbind 0', 'unbind 1', 'blank'];
+		// Another table.
 		const t = await setup();
-		t.commit(await t.column('a'), await t.column('n'));
+		const ta = await t.column('a');
+		t.commit(ta, await t.column('n'));
+		t.store.release(ta);
 		t.input[X] = await t.column('z', ROWS, 'other');
 		t.switches.detect(t.renderer, t.read);
-		expect(t.frame()).toEqual([]);
+		expect(t.frame()).toEqual(blanks);
+		expect(ta.buffer).toBeNull();
+		expect(t.switches.held.size).toBe(0);
 
-		// Another row count, found when the new column is read: the morph is dropped.
+		// Drawn on a log axis, or switching to one.
+		const l = await setup();
+		l.scales.x = { ...linear(1, 10), scaleType: 'log' };
+		l.commit(await l.column('a'), await l.column('n'));
+		l.switchX();
+		l.switches.detect(l.renderer, l.read);
+		expect(l.frame()).toEqual(blanks);
+		const k = await setup();
+		k.commit(await k.column('a'), await k.column('n'));
+		k.switchX({ ...linear(1, 10), scaleType: 'log' });
+		k.switches.detect(k.renderer, k.read);
+		expect(k.frame()).toEqual(blanks);
+
+		// The mark does not allow it (faceted, a band axis).
+		const b = await setup();
+		b.commit(await b.column('a'), await b.column('n'));
+		b.noMorph();
+		b.switchX();
+		b.switches.detect(b.renderer, b.read);
+		expect(b.frame()).toEqual(blanks);
+	});
+
+	it('snaps when the new column is another row count: the morph is dropped as it is read', async () => {
 		const r = await setup();
 		r.commit(await r.column('a'), await r.column('n'));
-		r.input[X] = null;
+		r.switchX();
 		r.switches.detect(r.renderer, r.read);
 		r.input[X] = await r.column('b', ROWS + 1);
 		r.switches.release(r.renderer, r.read);
 		expect(r.frame().slice(-1)).toEqual(['drop 0']);
 		expect(r.switches.moving(X)).toBe(false);
+	});
 
-		// Drawn on a log axis: no hold.
-		const l = await setup();
-		l.scales.x = { ...linear(1, 10), scaleType: 'log' };
-		l.commit(await l.column('a'), await l.column('n'));
-		l.input[X] = null;
-		l.switches.detect(l.renderer, l.read);
-		expect(l.frame()).toEqual([]);
-
-		// The mark does not allow it (faceted, a band axis): no hold.
-		const b = await setup();
-		b.commit(await b.column('a'), await b.column('n'));
-		b.noMorph();
-		b.input[X] = null;
-		b.switches.detect(b.renderer, b.read);
-		expect(b.frame()).toEqual([]);
+	it('an input missing under the same scale is not a switch: the last frame stands', async () => {
+		// A fill change replaces the lifecycle too: x is missing for a moment,
+		// then the same column (still held) is back, under the same scale.
+		const s = await setup();
+		const a = await s.column('a');
+		s.commit(a, await s.column('n'));
+		s.store.release(a);
+		s.input[X] = null;
+		s.switches.detect(s.renderer, s.read);
+		expect(s.frame()).toEqual([]);
+		const again = s.store.acquire(a.key, async () => [new Float32Array(ROWS)]);
+		expect(again).toBe(a);
+		s.input[X] = again;
+		s.switches.detect(s.renderer, s.read);
+		expect(s.frame()).toEqual([]);
+		expect(a.buffer).not.toBeNull();
 	});
 
 	it('lets go of everything: an array bound instead, or the driver going', async () => {
@@ -332,7 +368,7 @@ describe('a column switch', () => {
 		const n = await s.column('n');
 		s.commit(a, n);
 		s.store.release(a);
-		s.input[X] = null;
+		s.switchX();
 		s.switches.detect(s.renderer, s.read);
 		// x is a query result now (not resident): the switch and its hold go.
 		s.switches.letGo(X, s.renderer);
@@ -351,7 +387,7 @@ describe('a column switch', () => {
 		const a = await s.column('a');
 		s.commit(a, await s.column('n'));
 		s.store.release(a);
-		s.input[X] = null;
+		s.switchX();
 		s.switches.detect(s.renderer, s.read);
 		const b = await s.column('b');
 		s.input[X] = b;
