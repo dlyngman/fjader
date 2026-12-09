@@ -448,6 +448,19 @@ describe("a culling among the chart's placement", () => {
 });
 
 describe('a culling run again', () => {
+	it('makes no cell larger than the rule: half to once its size', () => {
+		const { inputs, immediates, frame } = setup();
+		// A 4 px rule on an 800 × 600 plot; 400 and 300 px a unit.
+		inputs.cell = 4;
+		immediates[2] = 0.5;
+		immediates[6] = 0.5;
+		const mark = frame().find(([pipeline]) => pipeline === 'mark')!;
+		// Steps of 1/128 on both: cells of 3.125 px on x and 2.34 px on y, 256
+		// across and 256 up, a row and a column more: under the rule's 4 px,
+		// not under 2.
+		expect(mark[1]).toBe(Math.ceil((257 * 257) / 64));
+	});
+
 	it('uploads its parameters only when they change: not for a brush, for a pan or a zoom', () => {
 		const { inputs, immediates, frame, writes } = setup();
 		const mask = { buffer: { label: 'mask', size: 4 }, version: 1 };

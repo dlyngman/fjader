@@ -520,12 +520,15 @@ export class DotsCull {
 		const dpr = typeof window === 'undefined' ? 1 : window.devicePixelRatio || 1;
 		const device = this.#gpu.device;
 		if (!device) return;
-		// The smallest cell the rule and the grid's budget allow, then each
-		// axis's step: no smaller, so the grid stays within the budget.
+		// Each axis's step makes a cell 1 to 2 times the smallest, so the
+		// smallest is half the rule's: a cell is then never larger than the
+		// rule, the size at which what a cell hides does not show (a row is
+		// drawn where its cell's bottom kept row is). Not under a device
+		// pixel, and no smaller than the grid's budget allows.
 		const { cellPx: minCellPx } = gridFor(
 			viewport.width,
 			viewport.height,
-			Math.max(1, inputs.cell * dpr),
+			Math.max(1, (inputs.cell * dpr) / 2),
 			inputs.k,
 			Math.min(device.limits?.maxStorageBufferBindingSize ?? GRID_BUDGET, GRID_BUDGET),
 			this.#grid
@@ -730,7 +733,8 @@ export interface AxisGrid {
  * (linear, time, log, symlog), cells are fixed in the scale's own units (what
  * p1 and p3 are in: the logarithm on a log scale): a step of 2^n units, the
  * smallest whose cell is at least `minCellPx` on screen, so a cell is 1 to 2
- * times it. Lines at whole multiples of the step from 0, so the grid is the
+ * times it (the culling asks for half the rule's cell: never larger than
+ * the rule). Lines at whole multiples of the step from 0, so the grid is the
  * same for every chart on a scale and every run.
  *
  * A pan, or a zoom within a step, then keeps every row in its cell: the
