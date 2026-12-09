@@ -4442,7 +4442,6 @@ fn fragmentMain(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32
 			const list = this.#placementByChart.get(chart.chartId);
 			if (!list || list.length === 0) continue;
 			if (!chart.perFrameBindGroup || !chart.viewport.drawable || !chart.scalesKnown) continue;
-			if (!pass) pass = encoder.beginComputePass(this.#placementPassDescriptor);
 			const imaged = chart.imageUse?.renderer ?? null;
 			for (let j = 0; j < list.length; j++) {
 				const work = list[j];
@@ -4450,6 +4449,9 @@ fn fragmentMain(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32
 				// image (with the image's frame and widened scales), else not at all.
 				const forImage = imaged !== null && work.owner === imaged;
 				if (forImage && !chart.imageDraw) continue;
+				// Begun only for work: an empty pass is a pass's overhead, and its
+				// timestamps (a test page's timer) are not written, so read stale.
+				if (!pass) pass = encoder.beginComputePass(this.#placementPassDescriptor);
 				const image = forImage ? chart.image! : null;
 				this.#placementFrameGroup = image ? image.frameGroup : chart.perFrameBindGroup;
 				// Before each work: one that ran other pipelines (a compactor's, with
