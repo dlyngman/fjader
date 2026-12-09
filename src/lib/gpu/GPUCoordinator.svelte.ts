@@ -62,11 +62,19 @@ import {
 	imageMap,
 	imageParams,
 	imageRect,
+	imageHolds,
 	isTranslation,
+	dataBox,
+	reachMargins,
+	type DataBox,
+	type Margins,
 	renewalDue,
 	widenScales,
 	type ImageRect
 } from './pan-image';
+
+/** How long the pointer rests over a chart before its pan image is drawn ahead, ms. */
+const IMAGE_PREP_DELAY_MS = 150;
 
 /**
  * Bytes of a chart's frame uniforms (FrameUniforms in ScaleTemplateSystem):
@@ -199,6 +207,19 @@ interface ChartConfig {
 	lastP1: Float64Array;
 	/** The x and y spans (p3) of the chart's last frame: a zoom under way. */
 	lastP3: Float64Array;
+	/**
+	 * How far the pointer over the chart can still travel to the screen's
+	 * left, right, top and bottom edges (CSS px, setPointer): what a drag can
+	 * bring into view. `reachKnown` false: no pointer over it.
+	 */
+	reach: Float64Array;
+	reachKnown: boolean;
+	/** Scratch for the pan image's sizing: the data's extent, in its units and in plot px; margins; what a drag can reach. */
+	extentX: Float64Array;
+	extentY: Float64Array;
+	dataBox: DataBox;
+	margins: Margins;
+	reachBox: DataBox;
 	/** The chart's pan image, once a pan has used one. */
 	image: ChartImage | null;
 	/** The last frame a morph of one of the chart's layers moved its rows. */
@@ -274,6 +295,7 @@ interface LayerConfig {
  */
 interface ImageFace {
 	rect: ImageRect;
+	/** Its texture, kept as it grows (an image's size moves with the pointer and the data): `rect` is the part in use. */
 	texture: GPUTexture;
 	view: GPUTextureView;
 	frameBuffer: GPUBuffer;
@@ -391,6 +413,8 @@ interface ScaleInstance extends AnimatedSource {
 	constructor: { name: string };
 	gpuState?: { domainMin: number; domainMax: number; domainScale: number; p4: number };
 	getConfig?: () => { categoryCount: number; paddingInner: number; paddingOuter: number };
+	/** The data's extent in the GPU params' units (LinearScaleState.gpuExtentInto): how far a pan image need reach. */
+	gpuExtentInto?: (out: Float64Array) => Float64Array;
 }
 
 /**
@@ -1719,7 +1743,9 @@ export class GPUCoordinator {
 		}
 
 		// 5. Render if needed
-		if (chartArray.length > 0) {
+		// A pan image drawn ahead of a pan runs in frames of its own, with no
+		// chart drawn (#encodePrep).
+		if (chartArray.length > 0 || this.#prep !== null) {
 			this.#coordinatedRender(chartArray);
 		}
 		// The steps counted are this frame's: a frame skipped for back-pressure
@@ -1747,6 +1773,7 @@ export class GPUCoordinator {
 	 */
 	#idleCheck = (): boolean => {
 		return (
+			this.#prep === null &&
 			this.#animatedSources.size === 0 &&
 			this.#dirtyChartsArray.length === 0 &&
 			this.#hoveredCharts.size === 0 &&
@@ -1850,11 +1877,12 @@ export class GPUCoordinator {
 		this.#encodePlacement(commandEncoder, chartsNeedingRender);
 
 		// The pan images drawn this frame (a front whole, a renewal's slice),
-		// before the charts' passes lay them out.
+		// before the charts' passes lay them out; one drawn ahead of a pan.
 		for (let i = 0; i < numCharts; i++) {
 			const chart = chartsNeedingRender[i];
 			if (chart.imageUse) this.#drawImage(commandEncoder, chart);
 		}
+		this.#encodePrep(commandEncoder);
 
 		const capture = this.#captureRequest;
 
@@ -2615,6 +2643,13 @@ export class GPUCoordinator {
 			imageSlice: -1,
 			lastP1: new Float64Array([NaN, NaN]),
 			lastP3: new Float64Array([NaN, NaN]),
+			reach: new Float64Array(4),
+			reachKnown: false,
+			extentX: new Float64Array(2),
+			extentY: new Float64Array(2),
+			dataBox: { x0: 0, x1: 0, y0: 0, y1: 0 },
+			margins: { left: 0, right: 0, top: 0, bottom: 0 },
+			reachBox: { x0: 0, x1: 0, y0: 0, y1: 0 },
 			image: null,
 			morphedFrame: -1,
 			entranceCharts: [chartId],
@@ -3714,6 +3749,198 @@ export class GPUCoordinator {
 	}
 
 	/**
+	 * The pointer over a chart moved: how far it can still travel to the
+	 * screen's left, right, top and bottom edges, CSS px (ChartCell). The
+	 * chart's pan image reaches as far as a drag from here can (pan-image.ts
+	 * reachMargins), and is drawn ahead of the pan once the pointer rests
+	 * (#startPrep).
+	 */
+	setPointer(chartId: string, left: number, right: number, up: number, down: number): void {
+		const chart = this.#registeredCharts.get(chartId);
+		if (!chart) return;
+		chart.reach[0] = left;
+		chart.reach[1] = right;
+		chart.reach[2] = up;
+		chart.reach[3] = down;
+		chart.reachKnown = true;
+		if (chart.panning) return;
+		// Drawn ahead once the pointer has rested: one timer, moved on by each move.
+		this.#prepChart = chart;
+		if (this.#prepTimer !== null) clearTimeout(this.#prepTimer);
+		this.#prepTimer = setTimeout(this.#prepTick, IMAGE_PREP_DELAY_MS);
+	}
+
+	/** The pointer left the chart: its pan image goes (unless it pans), and any drawing of it ahead. */
+	clearPointer(chartId: string): void {
+		const chart = this.#registeredCharts.get(chartId);
+		if (!chart) return;
+		chart.reachKnown = false;
+		if (this.#prepChart === chart) this.#prepChart = null;
+		if (this.#prep?.chart === chart) this.#prep = null;
+		if (!chart.panning && !chart.imageActive) this.#dropImage(chart);
+	}
+
+	#prepChart: ChartConfig | null = null;
+	#prepTimer: ReturnType<typeof setTimeout> | null = null;
+	#prepTick = (): void => {
+		this.#prepTimer = null;
+		const chart = this.#prepChart;
+		if (chart && this.#registeredCharts.get(chart.chartId) === chart) this.#startPrep(chart);
+	};
+
+	/**
+	 * A pan image drawn ahead of a pan, while the chart is at rest under the
+	 * pointer: in frames of its own (#encodePrep), with no chart drawn and no
+	 * canvas texture taken. `next` −1: its cull; then a slice a frame (or the
+	 * whole, with no slices).
+	 */
+	#prep: { chart: ChartConfig; face: ImageFace; next: number; slices: number } | null = null;
+
+	/**
+	 * Draw the chart's pan image ahead of a pan, if a pan could show it: the
+	 * chart at rest under the pointer, its layer allowing it, both axes panning,
+	 * and its image not already holding all a drag from here can reach with
+	 * nothing changed. Into the back face, swapped in when whole: a pan that
+	 * starts before then shows the front, or draws one.
+	 */
+	#startPrep(chart: ChartConfig): void {
+		if (!chart.reachKnown || chart.panning || chart.imageActive || this.#prep) return;
+		const layer = this.#imageLayer(chart);
+		const x = chart.xScaleId ? this.#scaleIdToInstance.get(chart.xScaleId) : undefined;
+		const y = chart.yScaleId ? this.#scaleIdToInstance.get(chart.yScaleId) : undefined;
+		if (
+			!layer ||
+			!x ||
+			!y ||
+			!chart.scalesKnown ||
+			!IMAGE_PANS.has(x.type) ||
+			!IMAGE_PANS.has(y.type) ||
+			!x.isAtRest() ||
+			!y.isAtRest() ||
+			chart.entranceClock !== null ||
+			chart.entranceFadeClock !== null ||
+			!chart.frameUniformData ||
+			!chart.viewport.drawable
+		) {
+			return;
+		}
+		let image = chart.image;
+		if (!image || image.layer !== layer) {
+			if (image) this.#dropImage(chart);
+			image = chart.image = { layer, front: null, back: null, next: -1, slices: 0 };
+		}
+		const now = chart.immediates;
+		const content = (layer.renderer as { contentVersion?: number }).contentVersion ?? 0;
+		const shared = this.#shared;
+		const vp = chart.viewport;
+		const front = image.front;
+		if (
+			front &&
+			front.drawn &&
+			front.typeX === x.type &&
+			front.typeY === y.type &&
+			front.rect.w === vp.width &&
+			front.rect.h === vp.height &&
+			front.plotX === vp.x &&
+			front.plotY === vp.y &&
+			front.content === content &&
+			front.shared === shared &&
+			isTranslation(front.base, now) &&
+			imageHolds(imageMap(front.scales, now, front.rect), front.rect, this.#reachBoxFor(chart, now))
+		) {
+			return;
+		}
+		this.#count('prep');
+		const face = (image.back = this.#prepareFace(chart, image.back, now, 0, 0));
+		face.content = content;
+		face.shared = shared;
+		face.typeX = x.type;
+		face.typeY = y.type;
+		image.next = -1;
+		this.#prep = {
+			chart,
+			face,
+			next: -1,
+			slices: this.#canSliceDraws ? (layer.imageSlices?.() ?? 0) : 0
+		};
+		this.#wake();
+	}
+
+	/**
+	 * A frame of the image drawn ahead of a pan: its cull (the layer's
+	 * placement, at the image's frame and scales), then a slice (or the whole),
+	 * swapped in as the front when whole. It stops if the chart drew this
+	 * frame (its own placement took the cull's list), its scales moved, or its
+	 * layer or the shared resources changed: started again when the pointer
+	 * next rests.
+	 */
+	#encodePrep(encoder: GPUCommandEncoder): void {
+		const prep = this.#prep;
+		if (!prep) return;
+		const chart = prep.chart;
+		const image = chart.image;
+		const face = prep.face;
+		const layer = image?.layer;
+		const content = (layer?.renderer as { contentVersion?: number } | undefined)?.contentVersion;
+		let moved = false;
+		for (let i = 0; i < 8 && !moved; i++) moved = !Object.is(chart.immediates[i], face.base[i]);
+		if (
+			!image ||
+			!layer ||
+			image.back !== face ||
+			chart._lastRenderFrame === this.#frameId ||
+			moved ||
+			content !== face.content ||
+			this.#shared !== face.shared
+		) {
+			this.#count('prep:stopped');
+			this.#prep = null;
+			return;
+		}
+		if (prep.next < 0) {
+			const list = this.#placementByChart.get(chart.chartId);
+			let pass: GPUComputePassEncoder | null = null;
+			if (list) {
+				for (let j = 0; j < list.length; j++) {
+					const work = list[j];
+					if (work.owner !== layer.renderer) continue;
+					pass ??= encoder.beginComputePass(this.#placementPassDescriptor);
+					this.#placementFrameGroup = face.frameGroup;
+					this.rebindPlacement(pass);
+					work.fn(pass, face.scales, face.scalesRows, this.#imageViewport(face));
+				}
+			}
+			this.#placementFrameGroup = null;
+			pass?.end();
+			if (prep.slices > 0) {
+				prep.next = 0;
+				return;
+			}
+		}
+		const whole = prep.slices === 0;
+		const imagePass = this.#beginImagePass(encoder, chart, face, whole || prep.next === 0);
+		const bound = bindLayerData(imagePass, layer.renderer, null);
+		const drew =
+			bound !== null &&
+			(whole
+				? (layer.draw(imagePass), true)
+				: (layer.drawImageSlice?.(imagePass, prep.next) ?? false));
+		imagePass.end();
+		if (!drew) {
+			this.#count('prep:stopped');
+			this.#prep = null;
+			return;
+		}
+		if (!whole && ++prep.next < prep.slices) return;
+		// Whole: the front, for the next pan.
+		face.drawn = true;
+		image.back = image.front;
+		image.front = face;
+		this.#prep = null;
+		this.#count('prep:done');
+	}
+
+	/**
 	 * A pan gesture on the chart started or ended (ChartCell, from the handlers
 	 * that tell ChartHover). While it lasts, and until the chart's scales rest
 	 * after it, a layer that allows it is shown as its image.
@@ -3776,6 +4003,9 @@ export class GPUCoordinator {
 			chart.imageActive = false;
 			return;
 		}
+		// A pan: the image drawn ahead of it (at rest) stops here; what is
+		// whole of it is the front.
+		if (this.#prep?.chart === chart) this.#prep = null;
 		if (zooming) {
 			this.#count('live:zoom');
 			// Not a pan's settling: an image comes back with the next pan gesture.
@@ -3834,7 +4064,8 @@ export class GPUCoordinator {
 		chart.imageUse = layer;
 		chart.imageActive = true;
 		const map = same ? imageMap(front.scales, now, front.rect) : null;
-		const covered = !!map && imageCovers(map, front.rect);
+		// What must be shown: the plot where there is data.
+		const covered = !!map && imageCovers(map, front.rect, this.#dataBoxFor(chart, now));
 		const slices = this.#canSliceDraws ? (layer.imageSlices?.() ?? 0) : 0;
 		// Past the image is drawn whole only where it cannot be renewed in
 		// slices: else the image goes on being shown, the part of the plot it
@@ -3888,7 +4119,13 @@ export class GPUCoordinator {
 		const ahead = slices + 1;
 		const dbx = vx * front.scales[2] * front.rect.texW;
 		const dby = -vy * front.scales[6] * front.rect.texH;
-		if (slices > 0 && (!covered || renewalDue(map!, front.rect, dbx, dby, ahead))) {
+		// With a pointer, due once the image no longer holds what a drag from
+		// here can reach (a drag moves the view with the pointer: it cannot go
+		// past that); without, by the margin used and the pan's speed.
+		const due = chart.reachKnown
+			? !imageHolds(map!, front.rect, this.#reachBoxFor(chart, now))
+			: renewalDue(map!, front.rect, dbx, dby, ahead);
+		if (slices > 0 && (!covered || due)) {
 			this.#count('renew');
 			const back = (image.back = this.#prepareFace(
 				chart,
@@ -3937,12 +4174,24 @@ export class GPUCoordinator {
 	): ImageFace {
 		const device = this.#device!;
 		const vp = chart.viewport;
-		const rect = imageRect(vp.width, vp.height, true, true);
-		if (!face || face.rect.texW !== rect.texW || face.rect.texH !== rect.texH) {
+		// A renewal's lead: the domains where the view will be (a span in its
+		// own units, the end moved with the start).
+		const base = this.#baseScratch;
+		base.set(now);
+		base[0] += dx;
+		base[1] += dx;
+		base[4] += dy;
+		base[5] += dy;
+		const rect = imageRect(vp.width, vp.height, this.#marginsFor(chart, base));
+		if (!face || face.texture.width < rect.texW || face.texture.height < rect.texH) {
+			// Grown, never shrunk (rounded up a little): a size that moves with
+			// the pointer does not make a texture a frame.
+			const texW = Math.min(this.#maxTextureSize(), Math.ceil(rect.texW / 256) * 256);
+			const texH = Math.min(this.#maxTextureSize(), Math.ceil(rect.texH / 256) * 256);
 			if (face) this.#dropFace(face);
 			const texture = device.createTexture({
 				label: `pan-image-${chart.chartId}`,
-				size: [rect.texW, rect.texH],
+				size: [Math.max(texW, face?.texture.width ?? 0), Math.max(texH, face?.texture.height ?? 0)],
 				format: this.#presentationFormat!,
 				usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING
 			});
@@ -4003,13 +4252,7 @@ export class GPUCoordinator {
 		face.plotX = vp.x;
 		face.plotY = vp.y;
 		face.drawn = false;
-		face.base.set(now);
-		// A renewal's lead: the domains where the view will be (a span in its
-		// own units, the end moved with the start).
-		face.base[0] += dx;
-		face.base[1] += dx;
-		face.base[4] += dy;
-		face.base[5] += dy;
+		face.base.set(base);
 		widenScales(face.scales, face.base, rect);
 		// Its frame: the chart's, its size the image's and its range the whole
 		// of it, no cell around it.
@@ -4025,9 +4268,74 @@ export class GPUCoordinator {
 		device.queue.writeBuffer(
 			face.params,
 			0,
-			imageParams(this.#imageParamsScratch, face.scales, rect, vp.x, vp.y)
+			imageParams(
+				this.#imageParamsScratch,
+				face.scales,
+				rect,
+				vp.x,
+				vp.y,
+				face.texture.width,
+				face.texture.height
+			)
 		);
 		return face;
+	}
+
+	#baseScratch = new Float32Array(16);
+
+	#maxTextureSize(): number {
+		return this.#device?.limits.maxTextureDimension2D ?? 8192;
+	}
+
+	/**
+	 * Where the chart's data lies in plot px under `scales` (the x and y
+	 * scales' extents, gpuExtentInto), into chart.dataBox; null when a scale
+	 * does not say.
+	 */
+	#dataBoxFor(chart: ChartConfig, scales: Float32Array): DataBox | null {
+		const x = chart.xScaleId ? this.#scaleIdToInstance.get(chart.xScaleId) : undefined;
+		const y = chart.yScaleId ? this.#scaleIdToInstance.get(chart.yScaleId) : undefined;
+		if (!x?.gpuExtentInto || !y?.gpuExtentInto) return null;
+		x.gpuExtentInto(chart.extentX);
+		y.gpuExtentInto(chart.extentY);
+		const vp = chart.viewport;
+		return dataBox(scales, chart.extentX, chart.extentY, vp.width, vp.height, chart.dataBox);
+	}
+
+	/**
+	 * The margins of an image drawn at `scales`: what the pointer can still
+	 * drag into view, as far as there is data (reachMargins), within the
+	 * device's texture size. Into chart.margins.
+	 */
+	#marginsFor(chart: ChartConfig, scales: Float32Array): Margins {
+		const vp = chart.viewport;
+		const dpr = window.devicePixelRatio || 1;
+		const r = chart.reach;
+		return reachMargins(
+			vp.width,
+			vp.height,
+			dpr,
+			chart.reachKnown ? { left: r[0], right: r[1], up: r[2], down: r[3] } : null,
+			this.#dataBoxFor(chart, scales),
+			this.#maxTextureSize(),
+			chart.margins
+		);
+	}
+
+	/**
+	 * What a drag from where the pointer is can bring into view, in plot px
+	 * under this frame's scales: the plot and the margins an image would
+	 * need now. Into chart.reachBox.
+	 */
+	#reachBoxFor(chart: ChartConfig, now: Float32Array): DataBox {
+		const m = this.#marginsFor(chart, now);
+		const vp = chart.viewport;
+		const box = chart.reachBox;
+		box.x0 = -m.left;
+		box.x1 = vp.width + m.right;
+		box.y0 = -m.top;
+		box.y1 = vp.height + m.bottom;
+		return box;
 	}
 
 	#imageFrameScratch = new Float32Array(FRAME_UNIFORM_BYTES / 4);

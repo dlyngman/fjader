@@ -5,8 +5,8 @@
  * (GPUCoordinator). A pan frame then costs a texture read a pixel, not the
  * layer's draw.
  *
- * The image is the plot plus a margin on each side that pans, so a pan
- * uncovers image, not nothing. It is drawn with the chart's scales WIDENED by
+ * The image is the plot plus what a drag can still bring into view, as far
+ * as there is data (reachMargins), so a pan uncovers image, not nothing. It is drawn with the chart's scales WIDENED by
  * the margin (the plot's pixels a unit unchanged), into a frame whose range is
  * the whole image: every row lands on the pixel it would, the margin's rows
  * beside them, and a culled layer's cells span the image unchanged
@@ -31,55 +31,154 @@ export const IMAGE_SLICE_ROWS = 350_000;
 /** Scale types a pan translates (in their own units): the axes an image may pan on. */
 export const IMAGE_PANS = new Set(['linear', 'time', 'log', 'symlog']);
 
+/** How far beyond the plot an image reaches on each side, device px. */
+export interface Margins {
+	left: number;
+	right: number;
+	top: number;
+	bottom: number;
+}
+
 /** An image's texture and the plot's place in it, device px. */
-export interface ImageRect {
-	/** The texture's size: whole pixels. */
+export interface ImageRect extends Margins {
+	/** The texture's size: whole pixels (`right` and `bottom` take the rounding). */
 	texW: number;
 	texH: number;
-	/** The plot's offset in it: the margin, half of what the texture adds to the plot. */
-	mx: number;
-	my: number;
 	/** The plot's size, device px (the viewport's, not rounded). */
 	w: number;
 	h: number;
 }
 
 /**
- * The image for a plot of `w` × `h` device px: `margin` of it on each side
- * of an axis that pans, none on one that does not. The texture is whole
- * pixels, the margin what it adds, halved.
+ * The image for a plot of `w` × `h` device px reaching `margins` beyond it.
+ * The texture is whole pixels; the right and bottom margins take what
+ * rounding up adds.
  */
-export function imageRect(
+export function imageRect(w: number, h: number, margins: Margins): ImageRect {
+	const texW = Math.max(1, Math.ceil(w + margins.left + margins.right));
+	const texH = Math.max(1, Math.ceil(h + margins.top + margins.bottom));
+	return {
+		texW,
+		texH,
+		left: margins.left,
+		top: margins.top,
+		right: texW - w - margins.left,
+		bottom: texH - h - margins.top,
+		w,
+		h
+	};
+}
+
+/** Device px beyond the data's extent an image takes in: a dot at the extent, whole. */
+export const IMAGE_PAD_PX = 8;
+
+/**
+ * How far a drag can still take the pointer, CSS px: to the screen's edges
+ * (with pointer capture a drag goes on past the window). A drag moves the
+ * plot's content 1:1 with the pointer (the scales' springs smooth it, nothing
+ * more), so this is how much of what lies beyond the plot it can bring into
+ * view: dragging right shows what is to the left.
+ */
+export interface Reach {
+	left: number;
+	right: number;
+	up: number;
+	down: number;
+}
+
+/** Where the data's extent lies in plot pixels (x from the left, y from the top); may pass the plot. */
+export interface DataBox {
+	x0: number;
+	x1: number;
+	y0: number;
+	y1: number;
+}
+
+/**
+ * The data's extent (`ex`, `ey`: each axis's [lo, hi] in its scale's own
+ * units, as p1 and p3 are) in plot pixels under this frame's scales `now`.
+ * Into `out`.
+ */
+export function dataBox(
+	now: Float32Array,
+	ex: Float64Array,
+	ey: Float64Array,
 	w: number,
 	h: number,
-	panX: boolean,
-	panY: boolean,
-	margin = IMAGE_MARGIN
-): ImageRect {
-	const texW = Math.max(1, Math.ceil(w * (panX ? 1 + 2 * margin : 1)));
-	const texH = Math.max(1, Math.ceil(h * (panY ? 1 + 2 * margin : 1)));
-	return { texW, texH, mx: (texW - w) / 2, my: (texH - h) / 2, w, h };
+	out: DataBox
+): DataBox {
+	const ax = (u: number) => (u - now[0]) * now[2] * w;
+	const ay = (u: number) => h - (u - now[4]) * now[6] * h;
+	const a = ax(ex[0]);
+	const b = ax(ex[1]);
+	const c = ay(ey[0]);
+	const d = ay(ey[1]);
+	out.x0 = Math.min(a, b);
+	out.x1 = Math.max(a, b);
+	out.y0 = Math.min(c, d);
+	out.y1 = Math.max(c, d);
+	return out;
+}
+
+/**
+ * The margins an image needs, device px, for a plot of `w` × `h`: what the
+ * pointer can still drag into view (`reach`, CSS px, × `dpr`), and only as
+ * far as there is data (`data`, plus IMAGE_PAD_PX): past the data's extent
+ * there is nothing to draw. With no reach known (no pointer), IMAGE_MARGIN of
+ * the plot each side. A side past `maxDim` (the device's texture limit) with
+ * the plot is cut back, both sides alike.
+ */
+export function reachMargins(
+	w: number,
+	h: number,
+	dpr: number,
+	reach: Reach | null,
+	data: DataBox | null,
+	maxDim: number,
+	out: Margins
+): Margins {
+	const pad = IMAGE_PAD_PX * dpr;
+	out.left = reach ? reach.right * dpr : w * IMAGE_MARGIN;
+	out.right = reach ? reach.left * dpr : w * IMAGE_MARGIN;
+	out.top = reach ? reach.down * dpr : h * IMAGE_MARGIN;
+	out.bottom = reach ? reach.up * dpr : h * IMAGE_MARGIN;
+	if (data) {
+		out.left = Math.min(out.left, Math.max(0, pad - data.x0));
+		out.right = Math.min(out.right, Math.max(0, data.x1 - w + pad));
+		out.top = Math.min(out.top, Math.max(0, pad - data.y0));
+		out.bottom = Math.min(out.bottom, Math.max(0, data.y1 - h + pad));
+	}
+	const fit = (lo: number, hi: number, plot: number): number => {
+		const room = Math.max(0, maxDim - Math.ceil(plot) - 1);
+		return lo + hi > room ? room / (lo + hi) : 1;
+	};
+	const fx = fit(out.left, out.right, w);
+	out.left *= fx;
+	out.right *= fx;
+	const fy = fit(out.top, out.bottom, h);
+	out.top *= fy;
+	out.bottom *= fy;
+	return out;
 }
 
 /**
  * The chart's immediates (`ChartScales`: x's p1..p4, y's, then the entrance
- * and rows) with each axis widened by the image's margin, into `out`: the
- * domain grows by the margin's share on both ends, in the scale's own units
- * (p1 the start, p2 the end, p3 one over the span; a log scale's in logs), so
- * the plot's pixels a unit are the image's. p4 (a symlog constant) stays.
+ * and rows) with each axis widened to the image, into `out`: the domain grows
+ * by each margin at its own end, in the scale's own units (p1 the start, p2
+ * the end, p3 one over the span; a log scale's in logs), so the plot's pixels
+ * a unit are the image's. Above the plot is the y domain's high end. p4 (a
+ * symlog constant) stays.
  */
 export function widenScales(out: Float32Array, now: Float32Array, rect: ImageRect): Float32Array {
 	out.set(now);
-	const widen = (at: number, plot: number, margin: number, tex: number) => {
-		const p1 = now[at];
+	const widen = (at: number, plot: number, lo: number, hi: number, tex: number) => {
 		const p3 = now[at + 2];
-		const by = margin / (plot * p3);
-		out[at] = p1 - by;
-		out[at + 1] = now[at + 1] + by;
+		out[at] = now[at] - lo / (plot * p3);
+		out[at + 1] = now[at + 1] + hi / (plot * p3);
 		out[at + 2] = (p3 * plot) / tex;
 	};
-	widen(0, rect.w, rect.mx, rect.texW);
-	widen(4, rect.h, rect.my, rect.texH);
+	widen(0, rect.w, rect.left, rect.right, rect.texW);
+	widen(4, rect.h, rect.bottom, rect.top, rect.texH);
 	return out;
 }
 
@@ -122,29 +221,62 @@ export function imageMap(
 	};
 }
 
-/** Whether the image covers the whole plot under `map`, to `slack` texels. */
+/**
+ * Whether the image covers what must be shown under `map`: the plot, or only
+ * the part of it within `need` (plot px: where the data is, or where a drag
+ * can take the view), to `slack` texels. Nothing to cover covers.
+ */
 export function imageCovers(
 	map: { ax: number; bx: number; ay: number; by: number },
 	rect: ImageRect,
+	need: DataBox | null = null,
 	slack = 0.5
 ): boolean {
-	const x0 = map.bx;
-	const x1 = map.ax * rect.w + map.bx;
-	const y0 = map.by;
-	const y1 = map.ay * rect.h + map.by;
-	const lo = -slack;
+	const nx0 = need ? Math.max(0, need.x0) : 0;
+	const nx1 = need ? Math.min(rect.w, need.x1) : rect.w;
+	const ny0 = need ? Math.max(0, need.y0) : 0;
+	const ny1 = need ? Math.min(rect.h, need.y1) : rect.h;
+	if (nx0 >= nx1 || ny0 >= ny1) return true;
+	const x0 = map.ax * nx0 + map.bx;
+	const x1 = map.ax * nx1 + map.bx;
+	const y0 = map.ay * ny0 + map.by;
+	const y1 = map.ay * ny1 + map.by;
 	return (
-		Math.min(x0, x1) >= lo &&
+		Math.min(x0, x1) >= -slack &&
 		Math.max(x0, x1) <= rect.texW + slack &&
-		Math.min(y0, y1) >= lo &&
+		Math.min(y0, y1) >= -slack &&
 		Math.max(y0, y1) <= rect.texH + slack
 	);
 }
 
 /**
- * Whether the pan has used half the image's margin on a side (an axis with a
- * margin): when its renewal starts, so the next image is whole before the
- * pan reaches its edge.
+ * Whether the image holds `box` (plot px, past the plot too: where a drag can
+ * still take the view, as far as there is data) under `map`, to `slack`
+ * texels: else a renewal is due. An empty box is held.
+ */
+export function imageHolds(
+	map: { ax: number; bx: number; ay: number; by: number },
+	rect: ImageRect,
+	box: DataBox,
+	slack = 0.5
+): boolean {
+	if (box.x0 >= box.x1 || box.y0 >= box.y1) return true;
+	const x0 = map.ax * box.x0 + map.bx;
+	const x1 = map.ax * box.x1 + map.bx;
+	const y0 = map.ay * box.y0 + map.by;
+	const y1 = map.ay * box.y1 + map.by;
+	return (
+		Math.min(x0, x1) >= -slack &&
+		Math.max(x0, x1) <= rect.texW + slack &&
+		Math.min(y0, y1) >= -slack &&
+		Math.max(y0, y1) <= rect.texH + slack
+	);
+}
+
+/**
+ * Whether the pan has used half the image's margin on a side (one with a
+ * margin): when a renewal starts, when no pointer says how far a pan can go,
+ * so the next image is whole before the pan reaches the edge.
  */
 export function marginHalfUsed(
 	map: { ax: number; bx: number; ay: number; by: number },
@@ -155,8 +287,10 @@ export function marginHalfUsed(
 	const top = map.by;
 	const bottom = rect.texH - (map.ay * rect.h + map.by);
 	return (
-		(rect.mx > 0 && Math.min(left, right) < rect.mx / 2) ||
-		(rect.my > 0 && Math.min(top, bottom) < rect.my / 2)
+		(rect.left > 0 && left < rect.left / 2) ||
+		(rect.right > 0 && right < rect.right / 2) ||
+		(rect.top > 0 && top < rect.top / 2) ||
+		(rect.bottom > 0 && bottom < rect.bottom / 2)
 	);
 }
 
@@ -176,11 +310,11 @@ export function renewalDue(
 ): boolean {
 	if (marginHalfUsed(map, rect)) return true;
 	const ahead = 1.5 * frames;
-	if (rect.mx > 0 && Number.isFinite(dbx) && dbx !== 0) {
+	if (rect.left + rect.right > 0 && Number.isFinite(dbx) && dbx !== 0) {
 		const left = dbx > 0 ? rect.texW - (map.ax * rect.w + map.bx) : map.bx;
 		if (left < Math.abs(dbx) * ahead) return true;
 	}
-	if (rect.my > 0 && Number.isFinite(dby) && dby !== 0) {
+	if (rect.top + rect.bottom > 0 && Number.isFinite(dby) && dby !== 0) {
 		const left = dby > 0 ? rect.texH - (map.ay * rect.h + map.by) : map.by;
 		if (left < Math.abs(dby) * ahead) return true;
 	}
@@ -193,14 +327,17 @@ export const IMAGE_PARAMS_BYTES = 48;
 /**
  * The image's uniform, written once when it is drawn: its widened scales
  * (p1, p3 per axis), the plot's origin on the canvas and size, the texture's
- * size. Into `out` (12 floats).
+ * size (which may be larger: it is kept as it grows) and the image's within
+ * it. Into `out` (12 floats).
  */
 export function imageParams<T extends Float32Array>(
 	out: T,
 	image: Float32Array,
 	rect: ImageRect,
 	plotX: number,
-	plotY: number
+	plotY: number,
+	texW: number = rect.texW,
+	texH: number = rect.texH
 ): T {
 	out[0] = image[0];
 	out[1] = image[2];
@@ -210,10 +347,10 @@ export function imageParams<T extends Float32Array>(
 	out[5] = plotY;
 	out[6] = rect.w;
 	out[7] = rect.h;
-	out[8] = rect.texW;
-	out[9] = rect.texH;
-	out[10] = 0;
-	out[11] = 0;
+	out[8] = texW;
+	out[9] = texH;
+	out[10] = rect.texW;
+	out[11] = rect.texH;
 	return out;
 }
 
@@ -236,9 +373,9 @@ struct ImageParams {
   scales: vec4<f32>,
   // The plot's origin on the canvas and its size, device px.
   plot: vec4<f32>,
-  // The texture's size.
+  // The texture's size, and the image's within it (from its top left).
   tex: vec2<f32>,
-  _pad: vec2<f32>,
+  bounds: vec2<f32>,
 };
 @group(0) @binding(0) var<uniform> image: ImageParams;
 @group(0) @binding(1) var imageTex: texture_2d<f32>;
@@ -251,13 +388,13 @@ struct ImageParams {
 
 @fragment fn imageFragment(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
   let p = pos.xy - image.plot.xy;
-  let kx = image.scales.y * image.tex.x;
-  let ky = image.scales.w * image.tex.y;
+  let kx = image.scales.y * image.bounds.x;
+  let ky = image.scales.w * image.bounds.y;
   let qx = (chartScales.x.p1 - image.scales.x) * kx + p.x * kx / (chartScales.x.p3 * image.plot.z);
-  let qy = image.tex.y - (chartScales.y.p1 - image.scales.z) * ky - ky / chartScales.y.p3
+  let qy = image.bounds.y - (chartScales.y.p1 - image.scales.z) * ky - ky / chartScales.y.p3
     + p.y * ky / (chartScales.y.p3 * image.plot.w);
   let q = vec2<f32>(qx, qy);
-  if (any(q < vec2<f32>(0.0)) || any(q > image.tex)) { discard; }
+  if (any(q < vec2<f32>(0.0)) || any(q > image.bounds)) { discard; }
   return textureSampleLevel(imageTex, imageSampler, q / image.tex, 0.0);
 }
 `;

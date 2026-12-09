@@ -299,6 +299,7 @@
 		chartHover.set(layout.chartId, false);
 		chartHover.pan(layout.chartId, false);
 		gpuCoordinator.setPanning(layout.chartId, false);
+		gpuCoordinator.clearPointer(layout.chartId);
 	});
 	onMount(() => () => hoverSettle.leave());
 
@@ -698,6 +699,7 @@
 
 	function handleChartPointerLeave() {
 		chartHover.set(layout.chartId, false);
+		gpuCoordinator.clearPointer(layout.chartId);
 		pointerInside = false;
 		// A mark chosen for Shift+scroll is chosen while the pointer is here.
 		chartConfig.chooseMark(null);
@@ -1263,7 +1265,27 @@
 		return pointerBuffer;
 	}
 
+	/**
+	 * How far the pointer can still travel to each edge of the screen, CSS px,
+	 * for the coordinator's pan image (pan-image.ts Reach): a drag moves the
+	 * plot's content 1:1 with the pointer, so this is all a drag can bring into
+	 * view. With pointer capture a drag goes on past the window to the screen.
+	 */
+	function reportReach(event: PointerEvent) {
+		const screen = window.screen as Screen & { availLeft?: number; availTop?: number };
+		const left = screen.availLeft ?? 0;
+		const top = screen.availTop ?? 0;
+		gpuCoordinator.setPointer(
+			layout.chartId,
+			event.screenX - left,
+			left + screen.availWidth - event.screenX,
+			event.screenY - top,
+			top + screen.availHeight - event.screenY
+		);
+	}
+
 	function processPointerMove(event: PointerEvent) {
+		reportReach(event);
 		if (otherPointer(event)) return;
 		// A backstop: a pan whose release never reached the chart (its capture
 		// lost with the element, say) ends at the first move with no button down,

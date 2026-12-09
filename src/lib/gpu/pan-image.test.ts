@@ -6,14 +6,20 @@ import { join } from 'node:path';
 import {
 	imageRect,
 	widenScales,
+	reachMargins,
+	dataBox,
+	IMAGE_PAD_PX,
 	isTranslation,
 	imageMap,
 	imageCovers,
+	imageHolds,
 	marginHalfUsed,
 	renewalDue,
 	imageParams,
 	IMAGE_COMPOSITE_WGSL,
-	IMAGE_MARGIN
+	IMAGE_MARGIN,
+	type DataBox,
+	type Margins
 } from './pan-image';
 
 /**
@@ -32,21 +38,18 @@ const plotX = (s: Float32Array, u: number, w: number) => (u - s[0]) * s[2] * w;
 const plotY = (s: Float32Array, u: number, h: number) => h - (u - s[4]) * s[6] * h;
 
 describe('an image', () => {
-	it('is the plot and IMAGE_MARGIN of it on each side that pans, in whole pixels', () => {
-		const r = imageRect(1600.4, 1000, true, true);
-		expect(r.texW).toBe(Math.ceil(1600.4 * (1 + 2 * IMAGE_MARGIN)));
-		expect(r.texH).toBe(1500);
-		expect(r.mx).toBeCloseTo((r.texW - 1600.4) / 2, 9);
-		expect(r.my).toBe(250);
-		// No margin on an axis that does not pan.
-		const band = imageRect(1600, 1000, true, false);
-		expect(band.texH).toBe(1000);
-		expect(band.my).toBe(0);
+	it('is the plot and its margins, in whole pixels, the right and bottom taking the rounding', () => {
+		const r = imageRect(1600.4, 1000, { left: 400, right: 400, top: 250, bottom: 0 });
+		expect(r.texW).toBe(2401);
+		expect(r.left).toBe(400);
+		expect(r.right).toBeCloseTo(400.6, 9);
+		expect(r.texH).toBe(1250);
+		expect(r.bottom).toBe(0);
 	});
 
 	it('draws each value where the plot does, the margin beside it, with the widened scales', () => {
 		const now = scales(10, 20, 35, 65);
-		const rect = imageRect(1600, 1000, true, true);
+		const rect = imageRect(1600, 1000, { left: 400, right: 300, top: 250, bottom: 100 });
 		const image = widenScales(new Float32Array(16), now, rect);
 		// The same pixels a unit.
 		expect(image[2] * rect.texW).toBeCloseTo(now[2] * rect.w, 3);
@@ -56,8 +59,8 @@ describe('an image', () => {
 			[20, 65],
 			[8, 30] // in the margin
 		]) {
-			expect(plotX(image, u, rect.texW)).toBeCloseTo(rect.mx + plotX(now, u, rect.w), 2);
-			expect(plotY(image, v, rect.texH)).toBeCloseTo(rect.my + plotY(now, v, rect.h), 2);
+			expect(plotX(image, u, rect.texW)).toBeCloseTo(rect.left + plotX(now, u, rect.w), 2);
+			expect(plotY(image, v, rect.texH)).toBeCloseTo(rect.top + plotY(now, v, rect.h), 2);
 		}
 		// The entrance and rows carried over; a symlog constant kept.
 		expect(image[8]).toBe(1);
@@ -67,8 +70,80 @@ describe('an image', () => {
 	});
 });
 
+describe('what a drag can reach', () => {
+	const m = (): Margins => ({ left: 0, right: 0, top: 0, bottom: 0 });
+	const everywhere: DataBox = { x0: -1e9, x1: 1e9, y0: -1e9, y1: 1e9 };
+
+	it('is what the pointer can still travel, the other way: dragging right shows the left', () => {
+		const out = reachMargins(
+			1600,
+			1000,
+			2,
+			{ left: 100, right: 300, up: 50, down: 200 },
+			everywhere,
+			8192,
+			m()
+		);
+		expect(out).toEqual({ left: 600, right: 200, top: 400, bottom: 100 });
+	});
+
+	it('goes only as far as there is data, and a dot more', () => {
+		// The data within the plot but for 20 px to its left and 30 below.
+		const data = { x0: -20, x1: 1600, y0: 0, y1: 1030 };
+		const out = reachMargins(
+			1600,
+			1000,
+			2,
+			{ left: 500, right: 500, up: 500, down: 500 },
+			data,
+			8192,
+			m()
+		);
+		const pad = IMAGE_PAD_PX * 2;
+		expect(out).toEqual({ left: 20 + pad, right: pad, top: pad, bottom: 30 + pad });
+	});
+
+	it('is cut back to the texture limit, both sides alike', () => {
+		const out = reachMargins(
+			1600,
+			1000,
+			2,
+			{ left: 2000, right: 2000, up: 0, down: 0 },
+			everywhere,
+			4096,
+			m()
+		);
+		expect(1600 + out.left + out.right).toBeLessThanOrEqual(4095);
+		expect(out.left).toBeCloseTo(out.right, 9);
+	});
+
+	it('is IMAGE_MARGIN of the plot each side with no pointer', () => {
+		const out = reachMargins(1600, 1000, 2, null, everywhere, 8192, m());
+		expect(out).toEqual({
+			left: 1600 * IMAGE_MARGIN,
+			right: 1600 * IMAGE_MARGIN,
+			top: 1000 * IMAGE_MARGIN,
+			bottom: 1000 * IMAGE_MARGIN
+		});
+	});
+
+	it('finds the data in plot pixels, y from the top', () => {
+		const now = scales(10, 20, 35, 65);
+		const box = dataBox(now, Float64Array.of(5, 25), Float64Array.of(50, 80), 1600, 1000, {
+			x0: 0,
+			x1: 0,
+			y0: 0,
+			y1: 0
+		});
+		expect(box.x0).toBeCloseTo(-800, 2);
+		expect(box.x1).toBeCloseTo(2400, 2);
+		expect(box.y0).toBeCloseTo(-500, 2);
+		expect(box.y1).toBeCloseTo(500, 2);
+	});
+});
+
 describe('a pan frame', () => {
-	const rect = imageRect(1600, 1000, true, true);
+	const rect = imageRect(1600, 1000, { left: 400, right: 400, top: 250, bottom: 250 });
 	const base = scales(10, 20, 35, 65);
 	const image = widenScales(new Float32Array(16), base, rect);
 
@@ -98,8 +173,8 @@ describe('a pan frame', () => {
 
 	it('is the image as drawn when nothing moved: the plot at the margin', () => {
 		const map = imageMap(image, base, rect);
-		expect(map.bx).toBeCloseTo(rect.mx, 2);
-		expect(map.by).toBeCloseTo(rect.my, 2);
+		expect(map.bx).toBeCloseTo(rect.left, 2);
+		expect(map.by).toBeCloseTo(rect.top, 2);
 		expect(imageCovers(map, rect)).toBe(true);
 	});
 
@@ -133,10 +208,30 @@ describe('a pan frame', () => {
 		expect(renewalDue(map, rect, -40, 0, 7)).toBe(false);
 	});
 
+	it('is covered where there is no data to show, past the image', () => {
+		// Past the margin on the right, but the data ends inside the plot there.
+		const map = imageMap(image, scales(12.6, 22.6, 35, 65), rect);
+		expect(imageCovers(map, rect)).toBe(false);
+		expect(imageCovers(map, rect, { x0: 0, x1: 900, y0: 0, y1: 1000 })).toBe(true);
+	});
+
+	it('holds what a drag can still reach, past the plot, or not', () => {
+		const map = imageMap(image, base, rect);
+		// 400 px either side of the plot is in the image; 450 is not.
+		expect(imageHolds(map, rect, { x0: -400, x1: 2000, y0: 0, y1: 1000 })).toBe(true);
+		expect(imageHolds(map, rect, { x0: -450, x1: 2000, y0: 0, y1: 1000 })).toBe(false);
+	});
+
 	it('writes the composite its image scales, the plot and the texture', () => {
 		const p = imageParams(new Float32Array(12), image, rect, 60, 20);
 		expect([p[0], p[1], p[2], p[3]]).toEqual([image[0], image[2], image[4], image[6]]);
-		expect([p[4], p[5], p[6], p[7], p[8], p[9]]).toEqual([60, 20, 1600, 1000, 2400, 1500]);
+		expect([p[4], p[5], p[6], p[7], p[8], p[9], p[10], p[11]]).toEqual([
+			60, 20, 1600, 1000, 2400, 1500, 2400, 1500
+		]);
+		// A texture kept larger than the image: its size, and the image's.
+		const q = imageParams(new Float32Array(12), image, rect, 60, 20, 4096, 2048);
+		expect([p[8], p[9]]).toEqual([2400, 1500]);
+		expect([q[8], q[9], q[10], q[11]]).toEqual([4096, 2048, 2400, 1500]);
 	});
 });
 

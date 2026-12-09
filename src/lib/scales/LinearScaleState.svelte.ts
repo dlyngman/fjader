@@ -1823,6 +1823,21 @@ export class LinearScaleState {
 		this.transformForGpu(this.#renderMin, this.#renderMax, this.gpuState);
 	}
 
+	/** gpuExtentInto's scratch: no object a call. */
+	#extentGpu: GpuScaleState = { domainMin: 0, domainMax: 0, domainScale: 0, p4: 0 };
+
+	/**
+	 * The data's extent in the units the GPU params are in (`transformForGpu`:
+	 * a log scale's logs, a time scale's offsets), as [lo, hi] into `out`: how
+	 * far there is anything to draw, for a pan image (GPUCoordinator).
+	 */
+	gpuExtentInto(out: Float64Array): Float64Array {
+		this.transformForGpu(this.#extent[0], this.#extent[1], this.#extentGpu);
+		out[0] = this.#extentGpu.domainMin;
+		out[1] = this.#extentGpu.domainMax;
+		return out;
+	}
+
 	#ensureAnimating(): void {
 		if (!this.#isAnimating && this.#gpuCoordinator) {
 			this.#isAnimating = true;
