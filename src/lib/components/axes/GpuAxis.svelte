@@ -9,6 +9,7 @@
 	import type { TextAtlas, TextStyle } from '$lib/gpu/text/TextAtlas.svelte';
 	import type { BandScaleState } from '$lib/scales/BandScaleState.svelte';
 	import type { ChartContext, ContinuousScaleState, WebGPUCanvasContext } from '$lib/types';
+	import { GuideHandoff } from '../guides/guide-handoff.svelte';
 	import type { FilterGroupRegistry } from '$lib/query-engine/FilterGroupRegistry.svelte';
 
 	/**
@@ -144,6 +145,9 @@
 	let back = new Float32Array(64);
 	let count = $state(0);
 	let plotSpace = $state(false);
+	/** Each committed tick's label string, and the next pass's: what a frozen layer re-acquires. */
+	let texts: string[] = [];
+	let backTexts: string[] = [];
 
 	function ensureBack(n: number): Float32Array<ArrayBuffer> {
 		if (back.length < n * 4) back = new Float32Array(Math.max(n * 4, back.length * 2));
@@ -164,6 +168,10 @@
 		back = drawn.length >= ticks.length ? drawn : new Float32Array(ticks.length);
 		count = n;
 		plotSpace = plot;
+		const drawnTexts = texts;
+		texts = backTexts;
+		backTexts = drawnTexts;
+		backTexts.length = 0;
 	}
 
 	/**
@@ -180,6 +188,82 @@
 		const w = textWidth(text);
 		if (w > widest) widest = w;
 	}
+
+	// --- A scale swap hands the axis off (a column switch) ---
+
+	/** What an outgoing axis draws while it fades, and the atlas slots it holds until then. */
+	interface FrozenAxis {
+		ticks: Float32Array;
+		count: number;
+		title: AxisTitle | null;
+		slots: number[];
+	}
+	const handoff = new GuideHandoff<FrozenAxis>((f) => {
+		for (const slot of f.slots) atlas.release(slot);
+	});
+
+	/**
+	 * The continuous scale the committed ticks were drawn with. When the
+	 * chart's scale for this axis is another one (a column switch: scale
+	 * identity is table and column), the axis drawn for the old one is frozen
+	 * where it is and fades out, and the new one fades in: a layer handoff, on
+	 * the layer fade. Not on the chart's first draw (nothing was drawn), not
+	 * to or from a band axis, and not on a pan, zoom or rebin (the scale is
+	 * the same one).
+	 */
+	let drawnWith: ContinuousScaleState | null = null;
+	$effect(() => {
+		const s = scale;
+		const isBand = band;
+		untrack(() => {
+			const before = drawnWith;
+			drawnWith =
+				!isBand && s && hasEntered(s) && 'tickFrame' in s ? (s as ContinuousScaleState) : null;
+			if (!before || !drawnWith || before === drawnWith || count === 0) return;
+			// An incoming axis not shown yet is at alpha 0: nothing to freeze or fade
+			// out. It simply takes the newer scale, still waiting for its labels.
+			const live = handoff.live;
+			if (live.incoming && shownId !== live.id) return;
+			handoff.handOff(freeze(before));
+		});
+	});
+
+	/**
+	 * The ticks as drawn, at fixed places: each value as a fraction of the plot
+	 * under the domain the old scale drew it with (exact after a pan, on every
+	 * continuous kind), its opacity, and its label held again for the fade.
+	 */
+	function freeze(old: ContinuousScaleState): FrozenAxis {
+		const n = count;
+		const out = new Float32Array(n * 4);
+		const slots: number[] = [];
+		const convert = 'scaleDataToScreen' in old;
+		for (let i = 0; i < n; i++) {
+			const v = ticks[i * 4];
+			out[i * 4] =
+				plotSpace || !convert
+					? v
+					: (
+							old as unknown as { scaleDataToScreen(v: number, r: number): number }
+						).scaleDataToScreen(v, 1);
+			out[i * 4 + 1] = ticks[i * 4 + 1];
+			const text = texts[i];
+			const slot = text !== undefined ? atlas.acquire(text, STYLE) : -1;
+			if (slot >= 0) slots.push(slot);
+			out[i * 4 + 2] = slot;
+		}
+		// The title as it was drawn: by now the live title may be the new column's.
+		let frozenTitle: AxisTitle | null = null;
+		if (drawnTitle && drawnTitleText) {
+			const slot = atlas.acquire(drawnTitleText, STYLE);
+			slots.push(slot);
+			frozenTitle = { ...drawnTitle, slot };
+		}
+		return { ticks: out, count: n, title: frozenTitle, slots };
+	}
+
+	/** The scale the committed ticks are of: an incoming axis waits for its own. */
+	let committedScale = $state.raw<unknown>(null);
 
 	/** The continuous frame and formatter the ticks were last written from. */
 	let lastFrame: unknown = null;
@@ -223,14 +307,17 @@
 				out[i * 4 + 1] = selected;
 			}
 			untrack(() => {
+				backTexts.length = 0;
 				for (let i = 0; i < list.length; i++) {
 					out[i * 4 + 1] *= b.tickOpacity(list[i].key);
 					const text = labelOf(list[i].value, true);
 					measure(text, s);
 					out[i * 4 + 2] = slotOf(text);
+					backTexts.push(text);
 				}
 				sweep();
 				commitTicks(list.length, false);
+				committedScale = s;
 			});
 			return;
 		}
@@ -245,9 +332,11 @@
 		lastFormat = format;
 		untrack(() => {
 			const out = ensureBack(frame.length);
+			backTexts.length = 0;
 			for (let i = 0; i < frame.length; i++) {
 				const t = frame[i];
 				const text = labelOf(t.value, false);
+				backTexts.push(text);
 				if (t.target) measure(text, s);
 				out[i * 4] = crossfading ? t.position : t.value;
 				out[i * 4 + 1] = t.alpha;
@@ -255,6 +344,35 @@
 			}
 			sweep();
 			commitTicks(frame.length, crossfading);
+			committedScale = s;
+		});
+	});
+
+	/**
+	 * The live incoming layer has faded in: from when its own scale's ticks
+	 * are committed (`committedScale`: before that, `ticks` are the old
+	 * scale's, already painted) and their labels and title are painted (a
+	 * label not painted is not drawn, and its tick waits for it). Then for
+	 * good, whatever labels come later. After the tick commit's effect, which
+	 * it waits on. Only the live layer is ever waited for: one id.
+	 */
+	let shownId = $state(-1);
+	$effect(() => {
+		const live = handoff.live;
+		if (!live.incoming || shownId === live.id) return;
+		if (committedScale !== scale) return;
+		void atlas.paintVersion;
+		const n = count;
+		const t = ticks;
+		const slot = title?.slot ?? -1;
+		if (n === 0 && slot < 0) return;
+		untrack(() => {
+			if (slot >= 0 && !atlas.isRasterized(slot)) return;
+			for (let i = 0; i < n; i++) {
+				const label = t[i * 4 + 2];
+				if (label >= 0 && !atlas.isRasterized(label)) return;
+			}
+			shownId = live.id;
 		});
 	});
 
@@ -290,7 +408,23 @@
 		return { slot, mode: 3, offset };
 	});
 
+	/**
+	 * The title as committed, and its string: what a hand-off freezes. Recorded
+	 * after the hand-off's effect, which runs first in a flush and so still sees
+	 * the title of the scale before.
+	 */
+	let drawnTitle: AxisTitle | null = null;
+	let drawnTitleText: string | null = null;
+	$effect(() => {
+		const t = title;
+		untrack(() => {
+			drawnTitle = t;
+			drawnTitleText = titleText;
+		});
+	});
+
 	onDestroy(() => {
+		handoff.destroy();
 		for (const entry of held.values()) atlas.release(entry.slot);
 		held.clear();
 		if (titleSlot >= 0) atlas.release(titleSlot);
@@ -299,5 +433,18 @@
 </script>
 
 {#if c.isReady && c.scaleTypes}
-	<AxisRenderer {axis} {ticks} {count} {plotSpace} {title} color={colorWatch.rgba} />
+	<!-- One invocation for live and frozen alike: a layer frozen on a hand-off keeps its component and renderer. -->
+	{#each handoff.layers as layer (layer.id)}
+		<AxisRenderer
+			{axis}
+			ticks={layer.frozen ? layer.frozen.ticks : ticks}
+			count={layer.frozen ? layer.frozen.count : count}
+			plotSpace={layer.frozen ? true : plotSpace}
+			title={layer.frozen ? layer.frozen.title : title}
+			color={colorWatch.rgba}
+			fadeFrom={layer.incoming ? 0 : 1}
+			fadeTo={layer.frozen ? 0 : !layer.incoming || shownId === layer.id ? 1 : 0}
+			onFaded={layer.frozen ? () => handoff.faded(layer.id) : undefined}
+		/>
+	{/each}
 {/if}

@@ -30,7 +30,7 @@ export const UNIFORM_BYTES = {
 	gridLineRuleConstants: 32,
 	textsMarkConstants: 64,
 	labelConstants: 64,
-	axisConstants: 48,
+	axisConstants: 64,
 	borderConstants: 16,
 	parallelConfig: 176,
 	parallelAxisConstants: 272,
