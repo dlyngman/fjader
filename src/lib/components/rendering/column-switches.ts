@@ -216,6 +216,16 @@ export class ColumnSwitches {
 	 * linearly), snaps: the morph is dropped and the column bound as before.
 	 */
 	release(r: SwitchRenderer, input: (binding: number) => SwitchInput): void {
+		// Every waiting switch's column on the GPU first: one clock moves them
+		// all, and released for x while y's column is still read, it would carry
+		// y off towards its old values under its new scale. Waiting, both stay
+		// on their pixels and set off together.
+		for (const [binding] of this.#axes) {
+			const sw = this.#switches.get(binding);
+			if (!sw || sw.incoming !== null) continue;
+			const data = input(binding);
+			if (!data || data instanceof Float32Array || !data.buffer) return;
+		}
 		const release: [number, GPUBuffer][] = [];
 		for (const [binding, axis] of this.#axes) {
 			const sw = this.#switches.get(binding);

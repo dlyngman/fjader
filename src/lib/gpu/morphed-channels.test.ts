@@ -1551,6 +1551,24 @@ describe('MorphedChannels switching columns (holdCopied, releaseCopied)', () => 
 		expect(issued).not.toContain('copy d-0-from -> d-0-to');
 	});
 
+	it('a release after the clock has run still copies its column', () => {
+		const f = fakes();
+		const { m, axes } = scatter(f);
+		m.holdCopied(3, [
+			{ binding: X, from: { buffer: column(f, 'a'), params: params(axes.x) } },
+			{ binding: Y, from: { buffer: column(f, 'n'), params: params(axes.y) } }
+		]);
+		f.frame();
+		m.releaseCopied([[X, column(f, 'b')]]);
+		f.frame();
+		clock(f).settle();
+		f.frame();
+		expect(f.frame()).toEqual([]);
+		// y's column, later: at rest, nothing else would make the copy run.
+		m.releaseCopied([[Y, column(f, 's')]]);
+		expect(f.frame()).toContain('copy col-s -> d-1-to');
+	});
+
 	it('the resolved column: one object, its version moving only when resolved', () => {
 		const f = fakes();
 		const { m, axes } = scatter(f);

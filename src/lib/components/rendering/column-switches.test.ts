@@ -250,6 +250,36 @@ describe('a column switch', () => {
 		expect(a.buffer).toBeNull();
 	});
 
+	it('x and y switched together travel together: one column ready waits for the other', async () => {
+		const s = await setup();
+		s.commit(await s.column('uniform'), await s.column('normal'));
+		// x to a column already on the GPU, y to one still being read.
+		s.switchX();
+		s.input[Y] = null;
+		s.scales.y = linear(0, 200);
+		s.switches.detect(s.renderer, s.read);
+		s.frame();
+		s.input[X] = await s.column('cached');
+		let finish = () => {};
+		const skewed = s.store.acquire(
+			{ table: 't', tableVersion: 1, expr: 'f32:"skewed"', order: 'rowid' },
+			() => new Promise((res) => (finish = () => res([new Float32Array(ROWS)])))
+		);
+		s.input[Y] = skewed;
+		s.switches.detect(s.renderer, s.read);
+		s.switches.release(s.renderer, s.read);
+		// Released for x alone, the one clock would carry y off before its column is there.
+		expect(s.frame()).toEqual([]);
+		// y's column is read: both go, in one release.
+		finish();
+		await skewed.ready;
+		s.switches.release(s.renderer, s.read);
+		expect(s.frame()).toEqual([
+			'release 0 to table-column t f32:"cached"',
+			'release 1 to table-column t f32:"skewed"'
+		]);
+	});
+
 	it('a landing already queued when a newer switch is released does not land the newer one', async () => {
 		const s = await setup();
 		const a = await s.column('a');

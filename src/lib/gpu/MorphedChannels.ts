@@ -570,9 +570,10 @@ export class MorphedChannels implements MorphWork {
 			const channel = this.#channels.get(entries[i][0]);
 			if (channel) channel.copyTo = entries[i][1];
 		}
+		// Its copies run in the next prepare whether or not it was still held.
+		this.#dirty = true;
 		if (!this.#held) return;
 		this.#held = false;
-		this.#dirty = true;
 		// A restart this mark issues folds every channel from the screen next
 		// prepare, which a held channel is on: a copied `from` is applied after
 		// the fold, ahead of everything else.
