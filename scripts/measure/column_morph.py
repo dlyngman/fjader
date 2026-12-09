@@ -200,6 +200,47 @@ def gestures(tier: str, chart: str, names: list[str], frames: dict, submits: dic
             print(r)
 
 
+def hand(label: str, log: dict) -> None:
+    """A hand recording: every long frame (an interval over 1.5x the cadence), with its submit's passes and what the pan image decided."""
+    probe = log['probe']
+    frames = probe['frames']
+    submits = probe['submits']
+    ts = frames['ts']
+    dts = [ts[i] - ts[i - 1] for i in range(1, len(ts))]
+    cadence = statistics.median(dts) if dts else float('nan')
+    print(f'== {label} (by hand)')
+    print(f"   rows={log.get('rows')} color={log.get('color')} canSliceDraws={log.get('canSliceDraws')} cadence={cadence:.2f} ms")
+    totals: dict[str, int] = {}
+    for d in log.get('decisions', []):
+        for m in d['moved']:
+            k, _, n = m.rpartition(' ')
+            totals[k] = totals.get(k, 0) + int(n)
+    print('   decisions: ' + ', '.join(f'{k} {v}' for k, v in sorted(totals.items())))
+    at = submits['at'] if submits else []
+    timings = submits['timings'] if submits else []
+    decisions = log.get('decisions', [])
+    long = [i for i in range(1, len(ts)) if ts[i] - ts[i - 1] > 1.5 * cadence]
+    print(f'   frames {len(ts)}, long {len(long)} (over {1.5 * cadence:.1f} ms)')
+    t0 = ts[0] if ts else 0
+    for i in long:
+        a, b = ts[i - 1], ts[i]
+        subs = [s for s in range(len(at)) if a - 2 <= at[s] <= b + 2]
+        parts = []
+        for s in subs:
+            t = timings[s]
+            if not t:
+                continue
+            done = submits['done'][s] - at[s]
+            parts.append(
+                f"span {t['spanMs']:.1f} done {done:.0f} ["
+                + ', '.join(f"{l[-10:]}:{e:.1f}" for l, e in zip(t['labels'], t['each']))
+                + ']'
+            )
+        dec = [', '.join(d['moved']) for d in decisions if a - 2 <= d['t'] <= b + 2]
+        print(f"   {a - t0:7.0f} ms  gap {b - a:5.1f}  work {frames['work'][i]:4.1f}  {' | '.join(parts) or 'no submit'}  {'; '.join(dec)}")
+    print()
+
+
 def main(argv: list[str]) -> int:
     if not argv:
         print(__doc__)
@@ -208,8 +249,11 @@ def main(argv: list[str]) -> int:
         label, _, path = arg.rpartition('=')
         p = Path(path).expanduser()
         log = json.loads(p.read_text())
+        if log.get('run') == 'hand':
+            hand(label or p.name, log)
+            continue
         if log.get('run') != 'switch-timing':
-            print(f'{p}: not a Time switches log', file=sys.stderr)
+            print(f'{p}: not a Time switches or hand log', file=sys.stderr)
             return 1
         analyse(label or p.name, log)
     return 0

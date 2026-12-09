@@ -47,6 +47,10 @@
 	 * says whether it was ever on). Saved as switch-timing-column-morph.json;
 	 * scripts/measure/column_morph.py reads it. Needs timestamp queries.
 	 *
+	 *
+	 * Record by hand: 10 s of your own panning and zooming, timed, with what
+	 * the pan image decided each frame (hand-pan-column-morph.json).
+	 *
 	 *   ?trace=0  no destroyed-buffer trace at all (Record and Rapid then
 	 *             report no rejected submits: they are not looked for)
 	 *   ?cullK=N&cullCell=C  rows a cell keeps and its side in CSS px, in place
@@ -565,6 +569,66 @@
 	/** The pan image's decisions per gesture phase (GPUCoordinator.panImageStats). */
 	const panImage = {};
 
+	/**
+	 * Record by hand: 10 s of the user's own panning and zooming, timed by
+	 * the frame probe, with what the pan image decided in each frame
+	 * (GPUCoordinator.panImageStats, the counts that moved since the frame
+	 * before). Saved as hand-pan-column-morph.json: column_morph.py lists
+	 * every long frame and what it did.
+	 */
+	async function recordByHand() {
+		trace.restore();
+		if (!(await gpuCoordinator.ready)) return;
+		const probe = new FrameProbe({ mutationRoot: null, device: gpuCoordinator.device });
+		const stats = gpuCoordinator.panImageStats;
+		const last = { ...stats };
+		const decisions = [];
+		probe.start();
+		probe.setPhase('hand');
+		const start = performance.now();
+		try {
+			for (;;) {
+				const t = await frame();
+				const left = 10 - (performance.now() - start) / 1000;
+				timing = `recording by hand: pan and zoom now (${Math.max(0, left).toFixed(0)} s)`;
+				const moved = [];
+				for (const k of Object.keys(stats)) {
+					if (stats[k] !== (last[k] ?? 0)) moved.push(`${k} ${stats[k] - (last[k] ?? 0)}`);
+					last[k] = stats[k];
+				}
+				if (moved.length) decisions.push({ t, moved });
+				if (left <= 0) break;
+			}
+			await sleep(600);
+			probe.stop();
+			const blob = new Blob(
+				[
+					JSON.stringify({
+						page: 'column-morph',
+						run: 'hand',
+						rows: tableRows,
+						color: COLOR,
+						canSliceDraws: gpuCoordinator.canSliceDraws,
+						viewport: { w: innerWidth, h: innerHeight, dpr: devicePixelRatio },
+						userAgent: navigator.userAgent,
+						decisions,
+						probe: probe.toJSON()
+					})
+				],
+				{ type: 'application/json' }
+			);
+			const a = document.createElement('a');
+			a.href = URL.createObjectURL(blob);
+			a.download = 'hand-pan-column-morph.json';
+			a.click();
+			URL.revokeObjectURL(a.href);
+			timingDone = true;
+		} finally {
+			probe.destroy();
+			timing = '';
+		}
+	}
+
 	async function timeSwitches() {
 		// The trace's wrappers would be timed with everything else: off before
 		// the probe patches the same prototypes over them.
@@ -713,6 +777,7 @@
 			<button disabled={busy} onclick={record}>Record switches (~7 s)</button>
 			<button disabled={busy} onclick={rapid}>Rapid switches (~4 s)</button>
 			<button disabled={busy} onclick={timeSwitches}>Time switches (~45 s)</button>
+			<button disabled={busy} onclick={recordByHand}>Record by hand (10 s)</button>
 			<button disabled={!!recording || !!timing} onclick={() => setCulled(!culled)}>
 				Cull: {culled ? 'on' : 'every row'}
 			</button>
