@@ -9,6 +9,7 @@ import { TableColumns, type ColumnRead, type TableColumnKey } from './TableColum
 
 beforeAll(() => {
 	(globalThis as Record<string, unknown>).GPUBufferUsage ??= {
+		COPY_SRC: 4,
 		COPY_DST: 8,
 		VERTEX: 32,
 		STORAGE: 128
@@ -82,7 +83,7 @@ describe('a resident column', () => {
 
 		expect(made).toHaveLength(1);
 		expect(made[0].size).toBe(5 * 4);
-		expect(made[0].usage).toBe(128 | 32 | 8);
+		expect(made[0].usage).toBe(128 | 32 | 8 | 4);
 		expect(writes.map((w) => [w.offset, w.rows])).toEqual([
 			[0, [1, 2, 3]],
 			[12, [4, 5]]
@@ -201,6 +202,46 @@ describe('a resident column', () => {
 		r.finish();
 		await a.ready;
 		expect(a.error).toMatch(/device/);
+	});
+});
+
+describe('a column retained', () => {
+	it('outlives the mark that acquired it, and goes with the last release', async () => {
+		const { store, retired } = setup();
+		const r = reader([1, 2]);
+		const column = store.acquire(key(), r.read);
+		r.finish();
+		await column.ready;
+		expect(store.retain(column)).toBe(true);
+		// The mark's lifecycle is replaced: it lets go, the driver still holds.
+		store.release(column);
+		expect(column.buffer).not.toBeNull();
+		expect(retired).toEqual([]);
+		// A new mark asks for it again: the same column, no read.
+		const again = store.acquire(key(), reader([9]).read);
+		expect(again).toBe(column);
+		store.release(again);
+		store.release(column);
+		expect(column.buffer).toBeNull();
+		expect(retired).toHaveLength(1);
+		expect(store.stats().columns).toBe(0);
+	});
+
+	it('is refused once the store has let it go: no hold on a dropped column', async () => {
+		const { store, retired } = setup();
+		const r = reader([1]);
+		const column = store.acquire(key(), r.read);
+		r.finish();
+		await column.ready;
+		store.release(column);
+		expect(store.retain(column)).toBe(false);
+		expect(column.holders).toBe(0);
+		// A new column of the same key is another object; the old one stays let go.
+		const fresh = store.acquire(key(), reader([2]).read);
+		expect(fresh).not.toBe(column);
+		expect(store.retain(column)).toBe(false);
+		expect(fresh.holders).toBe(1);
+		expect(retired).toHaveLength(1);
 	});
 });
 
