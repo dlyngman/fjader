@@ -800,6 +800,19 @@ export class LinearScaleState {
 		this.#userDriven = true;
 		this.#endCrossfade(); // direct manipulation re-ticks live
 
+		// A grab stops a zoom under the pointer: the span (in spring space, so
+		// for every scale type) is the one drawn now and stays it, its ends'
+		// velocities made their mean (the zoom's part gone, a pan's momentum
+		// kept), wheel input not yet applied dropped. The drag is a pure pan
+		// from its first frame: what a pan image can show (pan-image.ts).
+		const pair = this.#springPair;
+		const v = (pair.a.velocity + pair.b.velocity) * 0.5;
+		pair.a.velocity = v;
+		pair.b.velocity = v;
+		pair.setTarget(pair.currentA, pair.currentB);
+		this.#zoomAccumulator.logScale = 0;
+		this.#zoomAccumulator.hasUpdates = false;
+
 		this.#currentSpring(this.#springOutputScratch);
 		const panMin = this.fromSpringSpace(this.#springOutputScratch[0]);
 		const panMax = this.fromSpringSpace(this.#springOutputScratch[1]);
