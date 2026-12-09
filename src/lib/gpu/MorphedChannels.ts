@@ -238,6 +238,44 @@ interface Channel {
 	 */
 	filledFrom: Float32Array;
 	filledFromSet: boolean;
+	/**
+	 * A copied write (holdCopied, releaseCopied), for the next prepare: where
+	 * `from` is copied from (a buffer of the values on screen, or `resolved`:
+	 * a fold), and the params it holds values under (`copyFromParams`). Null:
+	 * `from` stays.
+	 */
+	copyFrom: GPUBuffer | 'resolved' | null;
+	copyFromParams: Float32Array;
+	/** Where `to` is copied from: a buffer (the new rows), or `from` (a hold). Null: `to` stays. */
+	copyTo: GPUBuffer | 'from' | null;
+	/**
+	 * `fromParams` were given with a copied `from` (the outgoing scale's): kept
+	 * through a swap of the channel's scale, which otherwise starts it under
+	 * the new one, until `from` is taken again (a landing, a fold, a remap).
+	 */
+	fromKept: boolean;
+}
+
+/**
+ * One binding of a copied write (holdCopied): where its rows start. A buffer
+ * of the values on screen and the params they were drawn under (a column
+ * switch from rest: the outgoing column, under the outgoing scale), or
+ * `'drawn'`: this channel's own `resolved`, under the params it was drawn
+ * with (a switch while it still moves).
+ */
+export interface CopiedFrom {
+	binding: number;
+	from: { buffer: GPUBuffer; params: ArrayLike<number> } | 'drawn';
+}
+
+/**
+ * A channel's resolved buffer as a column a reader binds: the same object for
+ * as long as the channel morphs, its `version` moved on every frame the
+ * channel is resolved (and the buffer replaced), still once it is at rest.
+ */
+export interface ResolvedColumn {
+	buffer: GPUBuffer | null;
+	version: number;
 }
 
 /**
@@ -305,6 +343,14 @@ export class MorphedChannels implements MorphWork {
 	#resolvedT = 1;
 	/** A channel rides a tween, or has a fold or landing from one: no early return. */
 	#tweenWork = false;
+	/**
+	 * Held at t = 0 (holdCopied): the rows the copied channels travel to are
+	 * not on the GPU yet, so every channel resolves where it is drawn, whatever
+	 * the clock says, until releaseCopied.
+	 */
+	#held = false;
+	/** Each binding's resolved buffer as a column (resolvedColumn): one object per binding. */
+	#resolvedColumns = new Map<number, ResolvedColumn>();
 
 	/**
 	 * The clock last read, and its version then — to notice a restart this mark
@@ -444,6 +490,109 @@ export class MorphedChannels implements MorphWork {
 			this.#host.registerMorphWork(this.#label, this, this.#affectedCharts);
 		}
 		return reallocated;
+	}
+
+	/**
+	 * A column switch begins (a scatter's x or y to another column of its
+	 * table): each binding's rows start where they are drawn, `from` copied
+	 * from `entries` (CopiedFrom), and `to` takes the same rows. The clock is
+	 * held at t = 0 until `releaseCopied`: at t = 0 the resolve puts every row
+	 * on the pixel it was drawn at, under whatever scale the chart draws with
+	 * meanwhile, and `to` holds real values (never a buffer not yet written,
+	 * whose NaN would reach the mix). A binding already moving that this write
+	 * does not cover folds and waits where it is drawn: one clock moves them
+	 * all.
+	 *
+	 * The copies run in the next prepare, on the encoder before the pass. Two
+	 * holds before it: a `'drawn'` keeps the `from` the first one asked for,
+	 * since `resolved` has not drawn anything of the first switch yet.
+	 *
+	 * `count`: the rows, the same in the outgoing and the new columns. Returns
+	 * whether a buffer was allocated, which the caller must rebind.
+	 */
+	holdCopied(count: number, entries: readonly CopiedFrom[]): boolean {
+		if (this.#gather) this.#retireGather();
+		if (this.#remap) this.#retireRemap();
+		this.#alignmentKey = null;
+		this.#lead = 1;
+		const bytes = count * 4;
+		let reallocated = false;
+		for (let i = 0; i < entries.length; i++) {
+			const { binding, from } = entries[i];
+			let channel = this.#channels.get(binding);
+			if (from === 'drawn' && !channel) {
+				throw new Error(`holdCopied: binding ${binding} has nothing drawn to start from`);
+			}
+			if (!channel || channel.size < bytes) {
+				// A buffer it outgrows is retired: this frame's pass may read it.
+				channel = this.#allocate(binding, bytes, channel, false, true);
+				reallocated = true;
+			}
+			channel.count = count;
+			channel.land = false;
+			if (from === 'drawn') {
+				// `resolved` under the params it was drawn with, taken now: the next
+				// read of the scales starts a swapped scale from nothing. Unless a
+				// copy is still pending: then it is what is on screen.
+				if (channel.copyFrom === null) {
+					channel.copyFrom = 'resolved';
+					channel.copyFromParams.set(channel.drawnSet ? channel.drawn : channel.current);
+				}
+			} else {
+				channel.copyFrom = from.buffer;
+				for (let k = 0; k < 4; k++) channel.copyFromParams[k] = from.params[k];
+			}
+			channel.copyTo = 'from';
+		}
+		// The others: one still moving waits where it is drawn.
+		for (let i = 0; i < this.#channelList.length; i++) {
+			const channel = this.#channelList[i];
+			if (channel.copyTo === null && !channel.settled) channel.foldHere = true;
+		}
+		this.#held = true;
+		this.#snapPending = false;
+		this.#dirty = true;
+		if (transitionsObserved()) noteTransition('morph', false, this.#affectedCharts, this.#label);
+		if (!this.#registered) {
+			this.#registered = true;
+			this.#host.registerMorphWork(this.#label, this, this.#affectedCharts);
+		}
+		return reallocated;
+	}
+
+	/**
+	 * The new rows are on the GPU: each binding's `to` is copied from its
+	 * buffer (replacing the hold's, or a release's not yet run), and the clock
+	 * is let go from 0. Bindings not held are ignored.
+	 */
+	releaseCopied(entries: readonly (readonly [binding: number, to: GPUBuffer])[]): void {
+		for (let i = 0; i < entries.length; i++) {
+			const channel = this.#channels.get(entries[i][0]);
+			if (channel) channel.copyTo = entries[i][1];
+		}
+		if (!this.#held) return;
+		this.#held = false;
+		this.#dirty = true;
+		// A restart this mark issues folds every channel from the screen next
+		// prepare, which a held channel is on: a copied `from` is applied after
+		// the fold, ahead of everything else.
+		this.#startTransition(true);
+	}
+
+	/**
+	 * A binding's resolved buffer as a column to bind and to watch (a culling
+	 * that re-runs when its inputs move): one object per binding, its version
+	 * moved on each frame the channel is resolved. Null before it morphs.
+	 */
+	resolvedColumn(binding: number): ResolvedColumn | null {
+		const channel = this.#channels.get(binding);
+		if (!channel) return null;
+		let column = this.#resolvedColumns.get(binding);
+		if (!column) {
+			column = { buffer: channel.resolved, version: 1 };
+			this.#resolvedColumns.set(binding, column);
+		}
+		return column;
 	}
 
 	/** The buffer the vertex stage binds for this channel, if it morphs. */
@@ -781,6 +930,7 @@ export class MorphedChannels implements MorphWork {
 		if (!channel) return false;
 		this.#destroyChannel(channel);
 		this.#channels.delete(binding);
+		this.#dropResolvedColumn(binding);
 		this.#channelList = [...this.#channels.values()];
 		return true;
 	}
@@ -808,14 +958,18 @@ export class MorphedChannels implements MorphWork {
 		this.#readClock();
 		const t = this.#clockT;
 		if (this.#clockRestarted) this.#foldPending = true;
-		const resolveT = snap ? 1 : t;
+		// Held (holdCopied): every row where it was drawn, whatever the clock.
+		const resolveT = snap ? 1 : this.#held ? 0 : t;
 
 		if (
 			!snap &&
 			!this.#foldPending &&
 			!this.#dirty &&
 			resolveT === this.#resolvedT &&
-			!this.#tweenWork
+			!this.#tweenWork &&
+			// Held, a row stays on its pixel by being resolved under the scale as
+			// drawn now: once more whenever that moved.
+			!(this.#held && this.#scalesMoved())
 		) {
 			this.#moveDrawn();
 			this.#notifyRest();
@@ -825,7 +979,35 @@ export class MorphedChannels implements MorphWork {
 		let remaps = false;
 		for (let i = 0; i < channels.length; i++) {
 			const channel = channels[i];
-			if (channel.filled) {
+			if (channel.copyFrom !== null || channel.copyTo !== null) {
+				// A copied write (holdCopied, releaseCopied): ahead of a fold, which
+				// would take `resolved` over the `from` asked for. `from` first: a
+				// hold's `to` is a copy of it.
+				const bytes = channel.count * 4;
+				const from = channel.copyFrom;
+				if (from !== null) {
+					encoder.copyBufferToBuffer(
+						from === 'resolved' ? channel.resolved : from,
+						0,
+						channel.from,
+						0,
+						bytes
+					);
+					channel.fromParams.set(channel.copyFromParams);
+					channel.fromKept = true;
+				}
+				const to = channel.copyTo;
+				if (to !== null) {
+					encoder.copyBufferToBuffer(to === 'from' ? channel.from : to, 0, channel.to, 0, bytes);
+				}
+				channel.copyFrom = null;
+				channel.copyTo = null;
+				channel.settled = false;
+				channel.riding = false;
+				channel.foldHere = false;
+				channel.landHere = false;
+				channel.remapSource = null;
+			} else if (channel.filled) {
 				// A filled write: both ends are written by the caller's kernels in
 				// the pass below. Ahead of everything else here: a fold would copy
 				// the old rows over `from`, a landing would copy a `to` not yet
@@ -835,6 +1017,7 @@ export class MorphedChannels implements MorphWork {
 				channel.filled = false;
 				if (channel.filledFromSet) {
 					channel.fromParams.set(channel.filledFrom.subarray(0, 4));
+					channel.fromKept = false;
 					channel.drawnSegment = channel.filledFrom[4];
 					channel.drawnF = channel.filledFrom[5];
 				}
@@ -870,6 +1053,7 @@ export class MorphedChannels implements MorphWork {
 				} else {
 					encoder.copyBufferToBuffer(channel.resolved, 0, channel.from, 0, channel.size);
 					channel.fromParams.set(channel.drawnSet ? channel.drawn : channel.current);
+					channel.fromKept = false;
 					channel.settled = false;
 				}
 			} else if (channel.landHere) {
@@ -973,9 +1157,32 @@ export class MorphedChannels implements MorphWork {
 				pass.setBindGroup(0, channel.bindGroup);
 			}
 			pass.dispatchWorkgroups(Math.ceil(channel.count / RESOLVE_WORKGROUP));
+			const column = this.#resolvedColumns.get(channel.binding);
+			if (column) {
+				column.buffer = channel.resolved;
+				column.version++;
+			}
 		}
 		this.#moveDrawn();
 		this.#notifyRest();
+	}
+
+	/**
+	 * Whether a scaled channel's params as drawn now differ from those it was
+	 * last resolved under: they moved (a pan), or its scale is another one
+	 * since (`#readScales` then starts it undrawn).
+	 */
+	#scalesMoved(): boolean {
+		const channels = this.#channelList;
+		for (let i = 0; i < channels.length; i++) {
+			const channel = channels[i];
+			if (!channel.kind) continue;
+			if (!channel.drawnSet) return true;
+			const a = channel.current;
+			const b = channel.drawn;
+			if (a[0] !== b[0] || a[1] !== b[1] || a[2] !== b[2] || a[3] !== b[3]) return true;
+		}
+		return false;
 	}
 
 	/**
@@ -1020,7 +1227,7 @@ export class MorphedChannels implements MorphWork {
 			current[2] = g.domainScale;
 			current[3] = g.p4;
 			// A channel that has not drawn yet holds values under these params.
-			if (!channel.drawnSet) channel.fromParams.set(current);
+			if (!channel.drawnSet && !channel.fromKept) channel.fromParams.set(current);
 
 			const tween = scale.tween ?? null;
 			if (tween) {
@@ -1082,6 +1289,7 @@ export class MorphedChannels implements MorphWork {
 	#landChannel(encoder: GPUCommandEncoder, channel: Channel): void {
 		encoder.copyBufferToBuffer(channel.to, 0, channel.from, 0, channel.size);
 		channel.fromParams.set(channel.current);
+		channel.fromKept = false;
 		channel.land = false;
 		channel.riding = false;
 		channel.settled = true;
@@ -1146,6 +1354,7 @@ export class MorphedChannels implements MorphWork {
 				pass.dispatchWorkgroups(Math.ceil(channel.count / RESOLVE_WORKGROUP));
 			}
 			channel.fromParams.set(drawn);
+			channel.fromKept = false;
 			if (source !== channel.resolved) this.#host.retire(source);
 		}
 		this.#host.retire(map);
@@ -1170,8 +1379,19 @@ export class MorphedChannels implements MorphWork {
 		this.#retireRemap();
 		this.#retireGather();
 		for (const channel of this.#channelList) this.#destroyChannel(channel);
+		for (const binding of this.#channels.keys()) this.#dropResolvedColumn(binding);
 		this.#channels.clear();
 		this.#channelList = [];
+		this.#held = false;
+	}
+
+	/** A binding stops morphing: its column has no buffer, and says so by its version. */
+	#dropResolvedColumn(binding: number): void {
+		const column = this.#resolvedColumns.get(binding);
+		if (!column) return;
+		column.buffer = null;
+		column.version++;
+		this.#resolvedColumns.delete(binding);
 	}
 
 	/**
@@ -1257,7 +1477,11 @@ export class MorphedChannels implements MorphWork {
 			gatherSource: null,
 			filled: false,
 			filledFrom: new Float32Array(6),
-			filledFromSet: false
+			filledFromSet: false,
+			copyFrom: null,
+			copyFromParams: new Float32Array(4),
+			copyTo: null,
+			fromKept: false
 		};
 		// What was drawn describes the screen, not the buffers: a reallocated
 		// channel keeps it, which a remap reads (most zoom-in rebins reallocate).
@@ -1272,6 +1496,11 @@ export class MorphedChannels implements MorphWork {
 		}
 		this.#channels.set(binding, channel);
 		this.#channelList = [...this.#channels.values()];
+		const column = this.#resolvedColumns.get(binding);
+		if (column) {
+			column.buffer = channel.resolved;
+			column.version++;
+		}
 		return channel;
 	}
 

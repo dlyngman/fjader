@@ -1404,3 +1404,174 @@ describe('MorphedChannels with both ends written by a kernel (writeFilled)', () 
 		expect(f.slots.starts).toBe(starts);
 	});
 });
+
+describe('MorphedChannels switching columns (holdCopied, releaseCopied)', () => {
+	/** A continuous scale as a resolve reads it: its params as drawn. */
+	function scale(min: number, max: number) {
+		return {
+			scaleType: 'linear',
+			gpuState: { domainMin: min, domainMax: max, domainScale: 1 / (max - min), p4: 0 }
+		};
+	}
+	const X = 0;
+	const Y = 1;
+
+	/** A scatter's two channels, each on its own axis, on the mark's own clock. */
+	function scatter(f: ReturnType<typeof fakes>) {
+		const axes = { x: scale(0, 1), y: scale(35, 65) };
+		const m = new MorphedChannels({
+			device: f.device,
+			host: f.host,
+			label: 'd',
+			clockHost: () => null,
+			affectedCharts: () => ['chart-1'],
+			scaleFor: (binding) => (binding === X ? axes.x : binding === Y ? axes.y : null)
+		});
+		return { m, axes };
+	}
+	/** A table's column on the GPU. */
+	const column = (f: ReturnType<typeof fakes>, name: string) =>
+		f.device.createBuffer({ label: `col-${name}`, size: 3 * 4, usage: 0 }) as unknown as GPUBuffer;
+	const params = (s: ReturnType<typeof scale>) => {
+		const g = s.gpuState;
+		return [g.domainMin, g.domainMax, g.domainScale, g.domainMin === 0 ? 0 : g.p4];
+	};
+	const clock = (f: ReturnType<typeof fakes>) => f.sources[0];
+
+	it('from rest: `from` and `to` both the outgoing column, under its params, held at t = 0', () => {
+		const f = fakes();
+		const { m, axes } = scatter(f);
+		const uniform = column(f, 'uniform');
+		const old = params(axes.x);
+		// The chart's x scale is the new column's from the switch on.
+		axes.x = scale(35, 65);
+		m.holdCopied(3, [{ binding: X, from: { buffer: uniform, params: old } }]);
+		const issued = f.frame();
+		expect(issued).toEqual([
+			'copy col-uniform -> d-0-from',
+			'copy d-0-from -> d-0-to',
+			'pass',
+			'pipeline resolve-linear',
+			// Every row on the pixel it was drawn at: `from` under the outgoing
+			// scale (min 0), placed under the new one (min 35), at t = 0.
+			'imm count=3 t=0 from=0 now=35',
+			'dispatch 1'
+		]);
+	});
+
+	it('held, it resolves again only when the scale it is drawn under moves', () => {
+		const f = fakes();
+		const { m, axes } = scatter(f);
+		m.holdCopied(3, [{ binding: X, from: { buffer: column(f, 'a'), params: params(axes.x) } }]);
+		axes.x = scale(35, 65);
+		f.frame();
+		expect(f.frame()).toEqual([]);
+		// A pan: the same scale, its domain moved.
+		const x = axes.x;
+		x.gpuState = scale(30, 70).gpuState;
+		expect(f.frame()).toContain('imm count=3 t=0 from=0 now=30');
+		expect(f.frame()).toEqual([]);
+		// A swap a frame after the hold (a column's extent arriving late).
+		axes.x = scale(-6000, 6000);
+		expect(f.frame()).toContain('imm count=3 t=0 from=0 now=-6000');
+		expect(f.frame()).toEqual([]);
+	});
+
+	it('released: `to` is the new column, the clock runs, and it lands on `to` exactly', () => {
+		const f = fakes();
+		const { m, axes } = scatter(f);
+		m.holdCopied(3, [{ binding: X, from: { buffer: column(f, 'a'), params: params(axes.x) } }]);
+		axes.x = scale(35, 65);
+		f.frame();
+		m.releaseCopied([[X, column(f, 'b')]]);
+		const released = f.frame();
+		expect(released).toContain('copy col-b -> d-0-to');
+		// `from` stays the held one: no fold over it, no copy from `from` to `to`.
+		expect(released).not.toContain('copy d-0-resolved -> d-0-from');
+		expect(released).not.toContain('copy d-0-from -> d-0-to');
+		expect(released).toContain('imm count=3 t=0 from=0 now=35');
+		clock(f).step();
+		clock(f).updateRenderState(0);
+		const moving = f.frame().find((c) => c.startsWith('imm'))!;
+		expect(Number(/t=([\d.]+)/.exec(moving)![1])).toBeGreaterThan(0);
+		clock(f).settle();
+		expect(f.frame()).toContain('imm count=3 t=1 from=0 now=35 land');
+	});
+
+	it('a switch while it moves starts from `resolved`, under the params it was drawn with', () => {
+		const f = fakes();
+		const { m, axes } = scatter(f);
+		m.holdCopied(3, [{ binding: X, from: { buffer: column(f, 'a'), params: params(axes.x) } }]);
+		axes.x = scale(35, 65);
+		f.frame();
+		m.releaseCopied([[X, column(f, 'b')]]);
+		f.frame();
+		clock(f).step();
+		clock(f).updateRenderState(0);
+		f.frame();
+		// Halfway to `b`, x switches again: the scale swaps before the next frame.
+		m.holdCopied(3, [{ binding: X, from: 'drawn' }]);
+		axes.x = scale(0, 200);
+		const issued = f.frame();
+		expect(issued).toContain('copy d-0-resolved -> d-0-from');
+		expect(issued).toContain('copy d-0-from -> d-0-to');
+		// Drawn under min 35 (the scale before the swap), placed under min 0.
+		expect(issued).toContain('imm count=3 t=0 from=35 now=0');
+	});
+
+	it('a binding already moving that the switch does not cover waits where it is drawn', () => {
+		const f = fakes();
+		const { m, axes } = scatter(f);
+		m.holdCopied(3, [{ binding: X, from: { buffer: column(f, 'a'), params: params(axes.x) } }]);
+		f.frame();
+		m.releaseCopied([[X, column(f, 'b')]]);
+		f.frame();
+		clock(f).step();
+		clock(f).updateRenderState(0);
+		f.frame();
+		// x halfway; y switches.
+		m.holdCopied(3, [{ binding: Y, from: { buffer: column(f, 'n'), params: params(axes.y) } }]);
+		const issued = f.frame();
+		// x folds: it continues from the screen, not from its old start.
+		expect(issued).toContain('copy d-0-resolved -> d-0-from');
+		expect(issued.filter((c) => c.startsWith('imm') && c.includes('t=0'))).toHaveLength(2);
+	});
+
+	it('two switches before a frame: the first one’s `from`, the last one’s `to`', () => {
+		const f = fakes();
+		const { m, axes } = scatter(f);
+		m.holdCopied(3, [{ binding: X, from: { buffer: column(f, 'a'), params: params(axes.x) } }]);
+		// A → B → C within one frame: nothing of B was drawn.
+		m.holdCopied(3, [{ binding: X, from: 'drawn' }]);
+		m.releaseCopied([[X, column(f, 'c')]]);
+		const issued = f.frame();
+		expect(issued).toContain('copy col-a -> d-0-from');
+		expect(issued).toContain('copy col-c -> d-0-to');
+		expect(issued).not.toContain('copy d-0-resolved -> d-0-from');
+		expect(issued).not.toContain('copy d-0-from -> d-0-to');
+	});
+
+	it('the resolved column: one object, its version moving only when resolved', () => {
+		const f = fakes();
+		const { m, axes } = scatter(f);
+		expect(m.resolvedColumn(X)).toBeNull();
+		m.holdCopied(3, [{ binding: X, from: { buffer: column(f, 'a'), params: params(axes.x) } }]);
+		const ref = m.resolvedColumn(X)!;
+		const v0 = ref.version;
+		f.frame();
+		expect(ref.version).toBe(v0 + 1);
+		expect(ref.buffer).toBe(m.resolved(X));
+		f.frame(); // held, nothing moved: not resolved
+		expect(ref.version).toBe(v0 + 1);
+		expect(m.resolvedColumn(X)).toBe(ref);
+		m.drop(X);
+		expect(ref.buffer).toBeNull();
+		expect(ref.version).toBe(v0 + 2);
+	});
+
+	it('a switch without anything drawn to start from is refused', () => {
+		const f = fakes();
+		const { m } = scatter(f);
+		expect(() => m.holdCopied(3, [{ binding: X, from: 'drawn' }])).toThrow(/nothing drawn/);
+	});
+});
