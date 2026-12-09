@@ -174,6 +174,27 @@ describe('a column switch', () => {
 		expect(s.switches.moving(Y)).toBe(false);
 	});
 
+	it('keeps a fill column it binds through the switch, and lets it go when told', async () => {
+		const s = await setup();
+		const FILL = 4;
+		const cat = await s.column('cat');
+		s.commit(await s.column('uniform'), await s.column('normal'));
+		s.switches.keep(FILL, cat);
+		s.frame();
+		// x changes: the old lifecycle lets go of every column it read, the fill's too.
+		s.store.release(cat);
+		s.switchX();
+		s.switches.detect(s.renderer, s.read);
+		// Only x switches; the fill is still on the GPU, held by the driver.
+		expect(s.frame().filter((line) => line.includes('cat'))).toEqual([]);
+		expect(cat.buffer).not.toBeNull();
+		expect(s.switches.held.get(FILL)).toBe(cat);
+		// Colour no longer from a column: the driver lets go, and the last holder is gone.
+		s.switches.letGo(FILL, s.renderer);
+		expect(s.switches.held.has(FILL)).toBe(false);
+		expect(cat.holders).toBe(0);
+	});
+
 	it('seen again while it waits, it is the same switch: held once', async () => {
 		const s = await setup();
 		const a = await s.column('a');

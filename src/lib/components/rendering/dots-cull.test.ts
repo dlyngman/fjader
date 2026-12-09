@@ -7,7 +7,7 @@ import {
 	GRID_BUDGET,
 	CULL_MAX_K,
 	DotsCull,
-	reference,
+	cellGrid,
 	type CullInputs
 } from './dots-cull';
 import { BitsetCompactor, ScratchBuffer } from '$lib/gpu/BitsetCompactor';
@@ -275,24 +275,153 @@ describe('a culling', () => {
 	});
 });
 
-describe("the grid's reference", () => {
-	/** An axis's immediates: p1, p2, p3, p4. */
-	const axis = (p1: number, p3: number, p4 = 0) => Float32Array.of(p1, p1 + 1 / p3, p3, p4);
+describe("the grid's cells", () => {
+	const f = Math.fround;
+	/** A row's cell along an axis, as the kernel finds it: t = (u - p1) * p3. */
+	const at = (u: number, p1: number, p3: number, size: number, min: number) => {
+		const g = cellGrid(f(p1), f(p3), size, min, true);
+		return Math.floor(g.phase + (u - f(p1)) * f(p3) * g.cells);
+	};
 
-	it('is kept through a pan: the grid follows the rows', () => {
-		const held = new Float64Array(4);
-		expect(reference(held, axis(10, 0.5), 0, 800)).toBe(10);
-		expect(reference(held, axis(12, 0.5), 0, 800)).toBe(10);
-		// A stretch computed again in f32 from a moved domain is the same stretch.
-		expect(reference(held, axis(13, 0.5 * (1 + 1e-7)), 0, 800)).toBe(10);
+	it('are 1 to 2 times the smallest cell, a step of 2^n units', () => {
+		for (const p3 of [1, 0.37, 1 / 3000, 1 / 3.6e6, 12.5, -0.2]) {
+			const g = cellGrid(0, p3, 800, 2, true);
+			expect(g.cellPx).toBeGreaterThanOrEqual(2);
+			expect(g.cellPx).toBeLessThan(4);
+			const step = 1 / (Math.abs(p3) * g.cells);
+			expect(Math.log2(step)).toBeCloseTo(Math.round(Math.log2(step)), 9);
+			expect(g.cells).toBeCloseTo(800 / g.cellPx, 9);
+		}
 	});
 
-	it('starts again at a zoom, a resize or a new symlog constant', () => {
-		const held = new Float64Array(4);
-		reference(held, axis(10, 0.5), 0, 800);
-		expect(reference(held, axis(12, 0.25), 0, 800)).toBe(12);
-		expect(reference(held, axis(14, 0.25), 0, 900)).toBe(14);
-		expect(reference(held, axis(16, 0.25, 2), 0, 900)).toBe(16);
+	it('keep a value in its cell through a pan and a zoom within a step', () => {
+		// floor(phase + t * cells) is floor(u / step) less a whole number,
+		// floor(p1 / step): the cell a value is in does not depend on the view.
+		// 800 px, 2 px at least: a step of 1/16 for 32 to 64 px a unit (p3 0.04 to 0.08).
+		const step = 1 / 16;
+		const views = [
+			[10, 0.06],
+			[10.3, 0.06],
+			[11.7, 0.045],
+			[9.95, 0.079]
+		];
+		for (const [p1, p3] of views) {
+			const g = cellGrid(p1, p3, 800, 2, true);
+			expect(1 / (p3 * g.cells)).toBeCloseTo(step, 12);
+			for (const u of [10.01, 10.5, 11.25, 12.999]) {
+				const cell = Math.floor(g.phase + (u - p1) * p3 * g.cells) + Math.floor(p1 / step);
+				expect(cell).toBe(Math.floor(u / step));
+			}
+		}
+	});
+
+	it('runs the other way on a reversed axis, still fixed in its units', () => {
+		const step = 1 / 16;
+		for (const [p1, p3] of [
+			[10, -0.06],
+			[10.4, -0.05]
+		]) {
+			const g = cellGrid(p1, p3, 800, 2, true);
+			for (const u of [9.01, 9.5, 9.93]) {
+				const cell = Math.floor(g.phase + (u - p1) * p3 * g.cells) + Math.floor(-p1 / step);
+				expect(cell).toBe(Math.floor(-u / step));
+			}
+		}
+	});
+
+	it('hold a time in ms, as the kernel reads it in f32', () => {
+		// Two days around 2024, a cell of an hour or two: the phase is taken in f64.
+		const p1 = f(1.7e12);
+		const p3 = f(1 / 1.728e8);
+		const g = cellGrid(p1, p3, 1600, 2, true);
+		expect(g.phase).toBeGreaterThanOrEqual(0);
+		expect(g.phase).toBeLessThan(1);
+		expect(Number.isFinite(g.cells)).toBe(true);
+		expect(g.cellPx).toBeGreaterThanOrEqual(2);
+	});
+
+	it('are fixed on screen for a band or point axis, or a scale with no stretch', () => {
+		expect(cellGrid(5, 0.5, 800, 2, false)).toEqual({ cells: 400, phase: 0, cellPx: 2 });
+		expect(cellGrid(5, 0, 800, 2, true)).toEqual({ cells: 400, phase: 0, cellPx: 2 });
+		expect(cellGrid(NaN, 0.5, 800, 2, true)).toEqual({ cells: 400, phase: 0, cellPx: 2 });
+		expect(cellGrid(5, Infinity, 800, 2, true)).toEqual({ cells: 400, phase: 0, cellPx: 2 });
+	});
+
+	it('do not move a row at the edge of a step for a pan', () => {
+		// The same u, panned by a fraction of a cell: one cell along, never two.
+		const before = at(3.2, 3, 0.25, 800, 2);
+		const after = at(3.2, 3.001, 0.25, 800, 2);
+		expect(Math.abs(after - before)).toBeLessThanOrEqual(1);
+	});
+});
+
+/**
+ * Keep-top-k as the kernel does it, on the CPU: each cell keeps its k
+ * highest rows. Every row is inside the plot (t in [0, 1)), so nothing is
+ * clamped into a border cell.
+ */
+function keptRows(
+	xs: Float64Array,
+	ys: Float64Array,
+	view: { x: [number, number]; y: [number, number] },
+	k: number,
+	min: number
+): Set<number> {
+	const axis = ([p1, p3]: [number, number], size: number) => cellGrid(p1, p3, size, min, true);
+	const gx = axis(view.x, 800);
+	const gy = axis(view.y, 600);
+	const cells = new Map<string, number[]>();
+	for (let row = 0; row < xs.length; row++) {
+		const cx = Math.floor(gx.phase + (xs[row] - view.x[0]) * view.x[1] * gx.cells);
+		const cy = Math.floor(gy.phase + (ys[row] - view.y[0]) * view.y[1] * gy.cells);
+		const key = `${cx},${cy}`;
+		const list = cells.get(key) ?? [];
+		list.push(row);
+		cells.set(key, list);
+	}
+	const kept = new Set<number>();
+	for (const list of cells.values()) {
+		for (const row of list.sort((a, b) => b - a).slice(0, k)) kept.add(row);
+	}
+	return kept;
+}
+
+describe('what a zoom keeps', () => {
+	// Rows in [0.4, 0.6]², dense enough that most cells hide rows.
+	const n = 20_000;
+	const xs = new Float64Array(n);
+	const ys = new Float64Array(n);
+	let seed = 7;
+	const rand = () => ((seed = (seed * 16807) % 2147483647) - 1) / 2147483646;
+	for (let i = 0; i < n; i++) {
+		xs[i] = 0.4 + 0.2 * rand();
+		ys[i] = 0.4 + 0.2 * rand();
+	}
+	/** A view centred on the rows, `zoom` times the unit domain, all rows inside. */
+	const view = (zoom: number, panX = 0) => {
+		const span = 1 / zoom;
+		const p1 = 0.5 - span / 2 + panX;
+		return { x: [p1, zoom] as [number, number], y: [0.5 - span / 2, zoom] as [number, number] };
+	};
+
+	it('is the same rows through a pan and a zoom within a step', () => {
+		// 800 × 600 px, 8 px at least: a step of 1/128 on both axes for zooms
+		// 1.71 to 2.56 (x: 1024 to 2048 px a unit; y: the same on 600 px).
+		const a = keptRows(xs, ys, view(1.8), 2, 8);
+		const b = keptRows(xs, ys, view(2.2, 0.01), 2, 8);
+		const c = keptRows(xs, ys, view(2.5, -0.005), 2, 8);
+		expect([...b].sort()).toEqual([...a].sort());
+		expect([...c].sort()).toEqual([...a].sort());
+	});
+
+	it('only adds rows zooming in across a step, only takes them away zooming out', () => {
+		for (const k of [1, 2, 6]) {
+			// A step of 1/128 at zoom 2, 1/256 at 4.2 (on both axes).
+			const coarse = keptRows(xs, ys, view(2), k, 8);
+			const fine = keptRows(xs, ys, view(4.2), k, 8);
+			expect(fine.size).toBeGreaterThan(coarse.size);
+			for (const row of coarse) expect(fine.has(row)).toBe(true);
+		}
 	});
 });
 
@@ -319,7 +448,20 @@ describe("a culling among the chart's placement", () => {
 });
 
 describe('a culling run again', () => {
-	it('uploads its parameters only when they change: not for a brush or a pan, for a zoom', () => {
+	it('makes no cell larger than the rule: half to once its size', () => {
+		const { inputs, immediates, frame } = setup();
+		// A 4 px rule on an 800 × 600 plot; 400 and 300 px a unit.
+		inputs.cell = 4;
+		immediates[2] = 0.5;
+		immediates[6] = 0.5;
+		const mark = frame().find(([pipeline]) => pipeline === 'mark')!;
+		// Steps of 1/128 on both: cells of 3.125 px on x and 2.34 px on y, 256
+		// across and 256 up, a row and a column more: under the rule's 4 px,
+		// not under 2.
+		expect(mark[1]).toBe(Math.ceil((257 * 257) / 64));
+	});
+
+	it('uploads its parameters only when they change: not for a brush, for a pan or a zoom', () => {
 		const { inputs, immediates, frame, writes } = setup();
 		const mask = { buffer: { label: 'mask', size: 4 }, version: 1 };
 		inputs.mask = mask as never;
@@ -330,13 +472,15 @@ describe('a culling run again', () => {
 		// A brush frame: the mask's bits moved, the parameters did not.
 		mask.version++;
 		expect(frame()).toHaveLength(6);
-		// A pan: p1 moved, its stretch did not, so the grid's reference holds.
-		immediates[0] = 3;
-		expect(frame()).toHaveLength(6);
 		expect(uploads()).toBe(1);
-		// A zoom: a new stretch, a new reference.
+		// A pan: the grid's lines are where they were in the scale's units,
+		// elsewhere in the plot: its phase moves.
+		immediates[0] = 3.3;
+		expect(frame()).toHaveLength(6);
+		expect(uploads()).toBe(2);
+		// A zoom: another step, another phase.
 		immediates[2] = 0.25;
 		frame();
-		expect(uploads()).toBe(2);
+		expect(uploads()).toBe(3);
 	});
 });

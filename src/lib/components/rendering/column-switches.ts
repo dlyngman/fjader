@@ -101,7 +101,10 @@ export class ColumnSwitches {
 		return this.#holds;
 	}
 
-	/** The driver binds `column` to `binding`: held from now on, the one held before let go. */
+	/**
+	 * The driver binds `column` to `binding`: held from now on, the one held
+	 * before let go. Any binding (a fill's, a radius's): only x and y switch.
+	 */
 	keep(binding: number, column: TableColumn): void {
 		const before = this.#holds.get(binding);
 		if (before === column) return;
@@ -185,7 +188,8 @@ export class ColumnSwitches {
 		}
 		if (blank) {
 			// Nothing of this mark is drawn until its new columns are: every
-			// position switch is dropped and every column let go of.
+			// position switch is dropped and its column let go of. Other
+			// channels' columns (a fill's) stay held until the next commit.
 			for (const [binding] of this.#axes) {
 				this.letGo(binding, r);
 				this.#host.unbindShared(binding);

@@ -149,7 +149,7 @@ export interface DotsDriver {
 	destroy(): void;
 }
 
-/** Scale types a pan translates, whose culling grid follows the rows (dots-cull.ts). */
+/** Scale types a pan translates, whose culling cells are fixed in the scale's units (dots-cull.ts cellGrid). */
 const PANS = new Set(['linear', 'time', 'log', 'symlog']);
 
 /** Names each driver's culling work, for the coordinator's placement registry. */
@@ -564,11 +564,15 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 				// No table column bound here any more: nothing held for it.
 				switches.letGo(binding, renderer);
 				if (bound.delete(binding)) renderer.clearExternalBinding(binding);
+				boundColumns.delete(binding);
 				columns.push([binding, data]);
 			} else if (switches.moving(binding)) {
 				// Morphing: bound to the morph's resolved buffer until it lands.
 			} else if (!bound.has(binding) || boundColumns.get(binding) !== data) {
-				if (binding === BINDINGS.X || binding === BINDINGS.Y) switches.keep(binding, data);
+				// Held, whichever channel: a lifecycle replaced for a switch lets go
+				// of every column it read, and one that only this binding held
+				// (a fill's) would be gone, the dots drawing nothing until read again.
+				switches.keep(binding, data);
 				bound.add(binding);
 				boundColumns.set(binding, data);
 				renderer.setExternalBinding(binding, () => data.buffer ?? undefined);
@@ -607,7 +611,11 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 		column(BINDINGS.RADIUS, radiusData);
 		column(BINDINGS.ALPHA, alphaData);
 		if (colorValueData) column(BINDINGS.COLOR, colorValueData);
-		else if (bound.delete(BINDINGS.COLOR)) renderer.clearExternalBinding(BINDINGS.COLOR);
+		else {
+			switches.letGo(BINDINGS.COLOR, renderer);
+			if (bound.delete(BINDINGS.COLOR)) renderer.clearExternalBinding(BINDINGS.COLOR);
+			boundColumns.delete(BINDINGS.COLOR);
+		}
 
 		const buffer = new ArrayBuffer(UNIFORM_BYTES.dotsMarkConstants);
 		const view = new DataView(buffer);

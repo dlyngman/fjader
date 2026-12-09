@@ -267,7 +267,8 @@
 		const columns = [];
 		for (const column of gpuCoordinator.tableColumns.held()) {
 			if (column.key.table !== table) continue;
-			const name = COLUMNS.find((c) => column.key.expr.includes(`"${c}"`)) ?? column.key.expr;
+			const name =
+				[...COLUMNS, 'cat'].find((c) => column.key.expr.includes(`"${c}"`)) ?? column.key.expr;
 			columns.push({
 				name,
 				holders: column.holders,
@@ -398,7 +399,7 @@
 		}
 		// Nothing leaked: the current columns, each held by its lifecycle and the driver.
 		const want = new Map();
-		for (const c of [xCol, yCol]) want.set(c, (want.get(c) ?? 0) + 2);
+		for (const c of [xCol, yCol, ...(COLOR ? ['cat'] : [])]) want.set(c, (want.get(c) ?? 0) + 2);
 		const held = snapshot(0, -1).columns.map((c) => ({ name: c.name, holders: c.holders }));
 		const leaks = held.filter((c) => want.get(c.name) !== c.holders);
 		for (const [name] of want) {
