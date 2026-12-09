@@ -61,6 +61,9 @@
 	 * `<tier>/pan` and `<tier>/zoom`: what a culled scatter's frame costs
 	 * while it moves under the pointer, and what it uploads.
 	 *
+	 *   ?cull=0   every row drawn from the start, as the Cull button's
+	 *             "every row": the reference for how a culled view looks.
+	 *
 	 *   ?color=1  dots coloured by `cat`, six categories at random over the
 	 *             rows: a change in which rows a cell keeps shows as colour.
 	 *
@@ -98,8 +101,11 @@
 	let tableRows = $state(rows);
 	let chartEl = $state(null);
 	/** Whether the chart culls (cullFrom as the library sets it) or draws every row. */
-	let culled = $state(true);
 	const CULL_FROM = gpuCoordinator.cullFrom;
+	// ?cull=0: every row drawn from the start (the reference a culled look is compared with).
+	const CULL_AT_LOAD = search?.get('cull') !== '0';
+	let culled = $state(CULL_AT_LOAD);
+	if (!CULL_AT_LOAD) gpuCoordinator.cullFrom = Infinity;
 	// Fixed before any mark sets up: the lifecycle reads them then.
 	const knob = (name) => {
 		const v = search?.get(name);
