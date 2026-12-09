@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { hasEntered } from '$lib/scales/entered';
-	import { getContext } from 'svelte';
+	import { getContext, untrack } from 'svelte';
+	import { GuideHandoff } from './guide-handoff.svelte';
 	import { GridLine } from '../rendering';
 	import type { ChartContext, ContinuousScaleState, ScaleStateInstance } from '$lib/types';
 	import type { BandScaleState } from '$lib/scales/BandScaleState.svelte';
@@ -134,31 +135,125 @@
 		band && scale ? (scale as BandScaleState).slotsLandedLayout : 0;
 	const xLands = $derived(landedOf(xScale, xBand));
 	const yLands = $derived(landedOf(yScale, yBand));
+
+	// --- A scale swap hands the lines off (a column switch), as the axis does ---
+
+	/** What outgoing lines draw while they fade: positions as plot fractions, and their opacities. */
+	interface FrozenLines {
+		positions: Float32Array;
+		alpha: Float32Array | null;
+	}
+
+	/**
+	 * One axis's lines through a hand-off: when the chart's scale for it is
+	 * another continuous one (scale identity is table and column), the lines
+	 * drawn are frozen at fixed places and fade out, and the new ones fade in.
+	 * What is drawn is copied as it is committed (`record`), into buffers
+	 * reused: the positions are computed in place, and by the time the swap is
+	 * seen they are already the new scale's.
+	 */
+	function lineGuide() {
+		const handoff = new GuideHandoff<FrozenLines>(() => {});
+		let drawnWith: ContinuousScaleState | null = null;
+		let positions = new Float32Array(64);
+		let alpha = new Float32Array(64);
+		let n = 0;
+		let hasAlpha = false;
+		let plot = false;
+		return {
+			handoff,
+			/** After a commit: copy what is drawn. */
+			record(values: Float32Array | null, alphas: Float32Array | null, space: 'plot' | 'value') {
+				n = values ? values.length : 0;
+				if (n > positions.length) positions = new Float32Array(Math.max(n, positions.length * 2));
+				if (values) positions.set(values);
+				hasAlpha = !!alphas;
+				if (alphas) {
+					if (alphas.length > alpha.length)
+						alpha = new Float32Array(Math.max(alphas.length, alpha.length * 2));
+					alpha.set(alphas);
+				}
+				plot = space === 'plot';
+			},
+			/** The chart's scale now: another continuous one hands the lines off. */
+			check(scale: ScaleStateInstance | null, band: boolean) {
+				const before = drawnWith;
+				drawnWith =
+					!band && scale && hasEntered(scale) && 'tickFrame' in scale
+						? (scale as ContinuousScaleState)
+						: null;
+				if (!before || !drawnWith || before === drawnWith || n === 0) return;
+				const frozen = new Float32Array(n);
+				const toScreen = (before as unknown as { scaleDataToScreen?(v: number, r: number): number })
+					.scaleDataToScreen;
+				for (let i = 0; i < n; i++) {
+					frozen[i] = plot || !toScreen ? positions[i] : toScreen.call(before, positions[i], 1);
+				}
+				handoff.handOff({ positions: frozen, alpha: hasAlpha ? alpha.slice(0, n) : null });
+			}
+		};
+	}
+	const xGuide = lineGuide();
+	const yGuide = lineGuide();
+	// The hand-offs first: they see the lines as committed before the copies below take the new ones.
+	$effect(() => {
+		const s = xScale;
+		const band = xBand;
+		untrack(() => xGuide.check(s, band));
+	});
+	$effect(() => {
+		const s = yScale;
+		const band = yBand;
+		untrack(() => yGuide.check(s, band));
+	});
+	$effect(() => {
+		const v = xTickValues;
+		const a = xAlpha;
+		const sp = xSpace;
+		untrack(() => xGuide.record(v, a, sp));
+	});
+	$effect(() => {
+		const v = yTickValues;
+		const a = yAlpha;
+		const sp = ySpace;
+		untrack(() => yGuide.record(v, a, sp));
+	});
 </script>
 
-{#if xTickValues}
-	<GridLine
-		axis="x"
-		positions={xTickValues}
-		alpha={xAlpha}
-		space={xSpace}
-		landsFor={xLands}
-		bandAxis={xBand ? 'x' : null}
-		{color}
-		{lineWidth}
-		{zIndex}
-	/>
-{/if}
-{#if yTickValues}
-	<GridLine
-		axis="y"
-		positions={yTickValues}
-		alpha={yAlpha}
-		space={ySpace}
-		landsFor={yLands}
-		bandAxis={yBand ? 'y' : null}
-		{color}
-		{lineWidth}
-		{zIndex}
-	/>
-{/if}
+<!-- One invocation for live and frozen alike: lines frozen on a hand-off keep their component and renderer. -->
+{#each xGuide.handoff.layers as layer (layer.id)}
+	{#if layer.frozen || xTickValues}
+		<GridLine
+			axis="x"
+			positions={layer.frozen ? layer.frozen.positions : xTickValues!}
+			alpha={layer.frozen ? layer.frozen.alpha : xAlpha}
+			space={layer.frozen ? 'plot' : xSpace}
+			landsFor={layer.frozen ? 0 : xLands}
+			bandAxis={!layer.frozen && xBand ? 'x' : null}
+			{color}
+			{lineWidth}
+			{zIndex}
+			fadeFrom={layer.incoming ? 0 : 1}
+			fadeTo={layer.frozen ? 0 : 1}
+			onFaded={() => xGuide.handoff.faded(layer.id)}
+		/>
+	{/if}
+{/each}
+{#each yGuide.handoff.layers as layer (layer.id)}
+	{#if layer.frozen || yTickValues}
+		<GridLine
+			axis="y"
+			positions={layer.frozen ? layer.frozen.positions : yTickValues!}
+			alpha={layer.frozen ? layer.frozen.alpha : yAlpha}
+			space={layer.frozen ? 'plot' : ySpace}
+			landsFor={layer.frozen ? 0 : yLands}
+			bandAxis={!layer.frozen && yBand ? 'y' : null}
+			{color}
+			{lineWidth}
+			{zIndex}
+			fadeFrom={layer.incoming ? 0 : 1}
+			fadeTo={layer.frozen ? 0 : 1}
+			onFaded={() => yGuide.handoff.faded(layer.id)}
+		/>
+	{/if}
+{/each}
