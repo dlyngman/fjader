@@ -188,7 +188,8 @@ export class ColumnSwitches {
 		}
 		if (blank) {
 			// Nothing of this mark is drawn until its new columns are: every
-			// position switch is dropped and every column let go of.
+			// position switch is dropped and its column let go of. Other
+			// channels' columns (a fill's) stay held until the next commit.
 			for (const [binding] of this.#axes) {
 				this.letGo(binding, r);
 				this.#host.unbindShared(binding);

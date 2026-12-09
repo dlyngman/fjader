@@ -564,6 +564,7 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 				// No table column bound here any more: nothing held for it.
 				switches.letGo(binding, renderer);
 				if (bound.delete(binding)) renderer.clearExternalBinding(binding);
+				boundColumns.delete(binding);
 				columns.push([binding, data]);
 			} else if (switches.moving(binding)) {
 				// Morphing: bound to the morph's resolved buffer until it lands.
@@ -613,6 +614,7 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 		else {
 			switches.letGo(BINDINGS.COLOR, renderer);
 			if (bound.delete(BINDINGS.COLOR)) renderer.clearExternalBinding(BINDINGS.COLOR);
+			boundColumns.delete(BINDINGS.COLOR);
 		}
 
 		const buffer = new ArrayBuffer(UNIFORM_BYTES.dotsMarkConstants);
