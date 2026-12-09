@@ -76,6 +76,9 @@ import {
 /** How long the pointer rests over a chart before its pan image is drawn ahead, ms. */
 const IMAGE_PREP_DELAY_MS = 150;
 
+/** Frames after a zoom in which no pan image is drawn whole (~250 ms at 120 Hz). */
+const IMAGE_AFTER_ZOOM_FRAMES = 30;
+
 /**
  * Bytes of a chart's frame uniforms (FrameUniforms in ScaleTemplateSystem):
  * resolution, range, DPR, facet index, null colour; the plot's origin and
@@ -229,6 +232,8 @@ interface ChartConfig {
 	pressScales: Float32Array;
 	pressMargins: Margins;
 	pressKnown: boolean;
+	/** The last frame a zoom moved the chart's scales: no image is drawn whole soon after it. */
+	zoomedFrame: number;
 	/** The chart's pan image, once a pan has used one. */
 	image: ChartImage | null;
 	/** The last frame a morph of one of the chart's layers moved its rows. */
@@ -2668,6 +2673,7 @@ export class GPUCoordinator {
 			pressScales: new Float32Array(16),
 			pressMargins: { left: 0, right: 0, top: 0, bottom: 0 },
 			pressKnown: false,
+			zoomedFrame: -Infinity,
 			image: null,
 			morphedFrame: -1,
 			entranceCharts: [chartId],
@@ -4042,6 +4048,7 @@ export class GPUCoordinator {
 		// whole of it is the front.
 		if (this.#prep?.chart === chart) this.#prep = null;
 		if (zooming) {
+			chart.zoomedFrame = this.#frameId;
 			this.#count('live:zoom');
 			// Not a pan's settling: an image comes back with the next pan gesture.
 			chart.imageActive = false;
@@ -4126,6 +4133,16 @@ export class GPUCoordinator {
 					: !covered && slices === 0
 						? 'drawn:cover'
 						: null;
+		if (why !== null && this.#frameId - chart.zoomedFrame < IMAGE_AFTER_ZOOM_FRAMES) {
+			// Just after a zoom (its settling, or a gesture going on zooming): a
+			// whole image, at 25-40 ms, for frames the next step would leave
+			// stale. Drawn live, as the zoom was.
+			this.#count('live:afterzoom');
+			chart.imageUse = null;
+			chart.imageActive = false;
+			chart.pressKnown = false;
+			return;
+		}
 		if (why !== null) {
 			// The front drawn whole, now: a renewal under way is dropped (the cull
 			// runs for the front instead).
