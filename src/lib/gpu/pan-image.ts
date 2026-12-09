@@ -199,6 +199,40 @@ export function isTranslation(base: Float32Array, now: Float32Array): boolean {
 }
 
 /**
+ * Whether an image drawn at `base` can be shown at `now` at all, moved and
+ * stretched (imageMap maps any span): each axis finite, its direction (the
+ * sign of p3) and its constant (p4, symlog's) the same. A zoom keeps an image
+ * compatible; an axis flipped or a symlog constant changed does not.
+ */
+export function isCompatible(base: Float32Array, now: Float32Array): boolean {
+	for (let at = 0; at < 8; at += 4) {
+		const p3 = now[at + 2];
+		if (!Number.isFinite(now[at]) || !Number.isFinite(p3) || p3 === 0) return false;
+		if (Math.sign(p3) !== Math.sign(base[at + 2])) return false;
+		if (!Object.is(now[at + 3], base[at + 3])) return false;
+	}
+	return true;
+}
+
+/**
+ * How far an image is stretched (or shrunk) under `map`: the larger of each
+ * axis's scale and its inverse; 1 for a pure pan.
+ */
+export function imageStretch(map: { ax: number; ay: number }): number {
+	const a = Math.abs(map.ax);
+	const b = Math.abs(map.ay);
+	return Math.max(a, 1 / a, b, 1 / b);
+}
+
+/**
+ * An image stretched past this during a zoom is renewed (its dots grow or
+ * shrink with it until then); once the zoom stops, any stretch past
+ * IMAGE_STRETCH_EXACT is: the image is exact again at rest.
+ */
+export const IMAGE_STRETCH_ZOOM = 1.25;
+export const IMAGE_STRETCH_EXACT = 1 + 1e-4;
+
+/**
  * Where a plot pixel's texel is in the image, per axis `q = a · p + b`: x
  * from the plot's left, y from its top (as the plot draws: y up the domain is
  * down the screen). `image` is the image's (widened) scales, `now` this

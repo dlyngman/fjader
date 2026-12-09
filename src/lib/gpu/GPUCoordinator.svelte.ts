@@ -64,6 +64,10 @@ import {
 	imageRect,
 	imageHolds,
 	isTranslation,
+	isCompatible,
+	imageStretch,
+	IMAGE_STRETCH_EXACT,
+	IMAGE_STRETCH_ZOOM,
 	dataBox,
 	reachMargins,
 	type DataBox,
@@ -234,6 +238,8 @@ interface ChartConfig {
 	pressKnown: boolean;
 	/** The last frame a zoom moved the chart's scales: no image is drawn whole soon after it. */
 	zoomedFrame: number;
+	/** Whether the image shown last frame was stretched (not exact): shown on until a renewal makes it so. */
+	imageStretched: boolean;
 	/** The chart's pan image, once a pan has used one. */
 	image: ChartImage | null;
 	/** The last frame a morph of one of the chart's layers moved its rows. */
@@ -2674,6 +2680,7 @@ export class GPUCoordinator {
 			pressMargins: { left: 0, right: 0, top: 0, bottom: 0 },
 			pressKnown: false,
 			zoomedFrame: -Infinity,
+			imageStretched: false,
 			image: null,
 			morphedFrame: -1,
 			entranceCharts: [chartId],
@@ -3999,66 +4006,61 @@ export class GPUCoordinator {
 	/**
 	 * What this frame does with the chart's pan image. One layer a chart: the
 	 * first in the plan that allows it (LayerConfig.image), in a run of one
-	 * sample, in the plot. Shown from a pan's start until the chart's scales
-	 * rest after it, while both axes pan, the frame is a translation of the
-	 * image's (else the layer is drawn: a zoom), no morph moved its rows and
-	 * no entrance runs.
+	 * sample, in the plot. Shown through a pan, a zoom (when there is an image),
+	 * their settling, and at rest until it is exact again; while both axes pan,
+	 * no morph moved the chart's rows and no entrance runs.
 	 *
-	 * - The front is drawn whole, this frame, when there is none, or its
-	 *   layer, size, content or the shared resources changed (a full-cost
-	 *   frame); past it, only where the device cannot draw in slices.
-	 * - Else it is shown (past it, the plot it no longer covers empty), and
-	 *   renewed in slices once the pan has used half its margin on a side, or
-	 *   sooner for a fast pan (renewalDue), or at once past it: a frame for
-	 *   the cull, at the scales the view will have when it is done (now plus
-	 *   the last frame's motion, as many frames on), then a slice a frame into
-	 *   the back face, swapped in when whole.
-	 *   A renewal stops if its scales stop being a translation of the frame's,
-	 *   or the layer or the shared resources change.
+	 * - Shown through the frame's scales, moved and stretched (imageMap maps
+	 *   any span), while it is compatible with them (isCompatible: the same
+	 *   directions and symlog constant) and its layer and the shared resources
+	 *   are as it was drawn; the plot it does not cover is empty until renewed.
+	 * - Renewed in slices across frames: a frame for the cull, then a slice a
+	 *   frame into the back face, swapped in when whole. Due when stretched past
+	 *   IMAGE_STRETCH_ZOOM in a zoom, or at all once the zoom stops (so it is
+	 *   exact at rest); when it no longer covers the data in view; in a pan,
+	 *   when it no longer holds what a drag from the pointer can reach (or by
+	 *   margin and speed without one). A renewal goes on while the view moves,
+	 *   and stops only if its layer, the shared resources or its scales' kind
+	 *   change.
+	 * - With no image to show: drawn whole now (a full-cost frame), or live
+	 *   during and just after a zoom (a whole image there would be stale the
+	 *   next step).
 	 */
 	#decideImage(chart: ChartConfig): void {
 		chart.imageUse = null;
 		chart.imageCull = null;
 		chart.imageWhole = false;
 		chart.imageSlice = -1;
-		// The pan's motion this frame, per axis, in the scale's units.
+		// The motion this frame, per axis, in the scale's units.
 		const now = chart.immediates;
 		const vx = now[0] - chart.lastP1[0];
 		const vy = now[4] - chart.lastP1[1];
 		chart.lastP1[0] = now[0];
 		chart.lastP1[1] = now[4];
-		// A zoom under way: a span that changed since the last frame. Drawn
-		// live, with no image drawn for it: a gesture that both pans and zooms
-		// drew a new image every other frame, each stale the next.
+		// A zoom under way: a span that changed since the last frame.
 		const zooming =
 			Math.abs(now[2] - chart.lastP3[0]) > Math.abs(now[2]) * 1e-6 ||
 			Math.abs(now[6] - chart.lastP3[1]) > Math.abs(now[6]) * 1e-6;
 		chart.lastP3[0] = now[2];
 		chart.lastP3[1] = now[6];
+		if (zooming) chart.zoomedFrame = this.#frameId;
 		const x = chart.xScaleId ? this.#scaleIdToInstance.get(chart.xScaleId) : undefined;
 		const y = chart.yScaleId ? this.#scaleIdToInstance.get(chart.yScaleId) : undefined;
 		const resting = !!x && !!y && x.isAtRest() && y.isAtRest();
-		const active = chart.panning || (chart.imageActive && !resting);
+		const image0 = chart.image;
+		// Shown through a pan, a zoom (when there is an image to stretch), their
+		// settling, and at rest until the image is exact again (a renewal lands).
+		const settling =
+			chart.imageActive && (!resting || chart.imageStretched || (image0?.next ?? -1) >= 0);
+		const active = chart.panning || settling || (zooming && !!image0?.front?.drawn);
 		if (!active) {
 			chart.imageActive = false;
 			chart.pressKnown = false;
+			chart.imageStretched = false;
 			return;
 		}
-		// A pan: the image drawn ahead of it (at rest) stops here; what is
-		// whole of it is the front.
+		// The image drawn ahead (at rest) stops here; what is whole of it is the front.
 		if (this.#prep?.chart === chart) this.#prep = null;
-		if (zooming) {
-			chart.zoomedFrame = this.#frameId;
-			this.#count('live:zoom');
-			// Not a pan's settling: an image comes back with the next pan gesture.
-			chart.imageActive = false;
-			chart.pressKnown = false;
-			if (chart.image) {
-				if (chart.image.front) chart.image.front.drawn = false;
-				chart.image.next = -1;
-			}
-			return;
-		}
 		const layer = this.#imageLayer(chart);
 		const live = !layer
 			? 'live:nolayer'
@@ -4075,7 +4077,7 @@ export class GPUCoordinator {
 								: null;
 		if (live !== null || !layer) {
 			this.#count(live ?? 'live:nolayer');
-			chart.imageActive = false;
+			this.#endImage(chart);
 			return;
 		}
 		let image = chart.image;
@@ -4086,6 +4088,7 @@ export class GPUCoordinator {
 		const vp = chart.viewport;
 		const content = (layer.renderer as { contentVersion?: number }).contentVersion ?? 0;
 		const shared = this.#shared;
+		const slices = this.#canSliceDraws ? (layer.imageSlices?.() ?? 0) : 0;
 		const front = image.front;
 		const same =
 			!!front &&
@@ -4096,106 +4099,125 @@ export class GPUCoordinator {
 			front.rect.h === vp.height &&
 			front.plotX === vp.x &&
 			front.plotY === vp.y;
-		if (same && !isTranslation(front.base, now)) {
-			// Not a pan of it (a zoom): the layer is drawn, the image dropped.
-			this.#count('live:zoom');
-			front.drawn = false;
-			image.next = -1;
-			chart.imageActive = false;
-			return;
-		}
-		if (!chart.imageActive || !chart.pressKnown) {
-			// The gesture's first frame: its reach, fixed.
-			chart.pressScales.set(now);
-			const m = this.#marginsFor(chart, now);
-			chart.pressMargins.left = m.left;
-			chart.pressMargins.right = m.right;
-			chart.pressMargins.top = m.top;
-			chart.pressMargins.bottom = m.bottom;
-			chart.pressKnown = true;
-		}
-		chart.imageUse = layer;
-		chart.imageActive = true;
-		const map = same ? imageMap(front.scales, now, front.rect) : null;
-		// What must be shown: the plot where there is data.
-		const covered = !!map && imageCovers(map, front.rect, this.#dataBoxFor(chart, now));
-		const slices = this.#canSliceDraws ? (layer.imageSlices?.() ?? 0) : 0;
-		// Past the image is drawn whole only where it cannot be renewed in
-		// slices: else the image goes on being shown, the part of the plot it
-		// no longer covers empty for the frames a renewal takes (a stutter is
-		// worse than an edge filling in).
 		const why = !same
 			? 'drawn:none'
-			: front.content !== content
-				? 'drawn:content'
-				: front.shared !== shared
-					? 'drawn:shared'
-					: !covered && slices === 0
-						? 'drawn:cover'
+			: !isCompatible(front.base, now)
+				? 'drawn:scale'
+				: front.content !== content
+					? 'drawn:content'
+					: front.shared !== shared
+						? 'drawn:shared'
 						: null;
-		if (why !== null && this.#frameId - chart.zoomedFrame < IMAGE_AFTER_ZOOM_FRAMES) {
-			// Just after a zoom (its settling, or a gesture going on zooming): a
-			// whole image, at 25-40 ms, for frames the next step would leave
-			// stale. Drawn live, as the zoom was.
-			this.#count('live:afterzoom');
-			chart.imageUse = null;
-			chart.imageActive = false;
-			chart.pressKnown = false;
-			return;
-		}
 		if (why !== null) {
-			// The front drawn whole, now: a renewal under way is dropped (the cull
-			// runs for the front instead).
+			if (front && why === 'drawn:scale') front.drawn = false;
+			// No image to show. During or just after a zoom: drawn live (a whole
+			// image there is stale the next step). Else drawn whole, now.
+			if (zooming || this.#frameId - chart.zoomedFrame < IMAGE_AFTER_ZOOM_FRAMES) {
+				this.#count(zooming ? 'live:zoom' : 'live:afterzoom');
+				this.#endImage(chart);
+				return;
+			}
 			this.#count(why);
+			this.#setPress(chart, now);
 			image.next = -1;
 			const face = (image.front = this.#prepareFace(chart, image.front, now, 0, 0));
 			face.content = content;
 			face.shared = shared;
 			face.typeX = x.type;
 			face.typeY = y.type;
+			chart.imageUse = layer;
+			chart.imageActive = true;
+			chart.imageStretched = false;
 			chart.imageCull = face;
 			chart.imageWhole = true;
 			return;
 		}
-		this.#count(covered ? 'shown' : 'shown:outrun');
+		const map = imageMap(front.scales, now, front.rect);
+		// What must be shown: the plot where there is data.
+		const covered = imageCovers(map, front.rect, this.#dataBoxFor(chart, now));
+		if (!covered && slices === 0) {
+			// Past it, and no slices to renew it with: drawn whole (or live in a zoom).
+			if (zooming) {
+				this.#count('live:zoom');
+				this.#endImage(chart);
+				return;
+			}
+			this.#count('drawn:cover');
+			image.next = -1;
+			const face = (image.front = this.#prepareFace(chart, image.front, now, 0, 0));
+			face.content = content;
+			face.shared = shared;
+			face.typeX = x.type;
+			face.typeY = y.type;
+			chart.imageUse = layer;
+			chart.imageActive = true;
+			chart.imageStretched = false;
+			chart.imageCull = face;
+			chart.imageWhole = true;
+			return;
+		}
+		const stretch = imageStretch(map);
+		if (slices === 0 && stretch > IMAGE_STRETCH_EXACT && !zooming) {
+			// Stretched, and no slices to renew it with: drawn live (exact) once
+			// the zoom stops.
+			this.#count('live:stretched');
+			this.#endImage(chart);
+			this.invalidateChart(chart.chartId);
+			return;
+		}
+		if (!chart.imageActive || !chart.pressKnown) this.#setPress(chart, now);
+		chart.imageUse = layer;
+		chart.imageActive = true;
+		chart.imageStretched = stretch > IMAGE_STRETCH_EXACT;
+		this.#count(!covered ? 'shown:outrun' : chart.imageStretched ? 'shown:stretched' : 'shown');
 
-		// A renewal under way: its next slice, or stopped.
+		// A renewal under way: its next slice. It goes on while the view moves
+		// (a zoom moves it each frame), and stops only if what it was drawn
+		// for changed: its layer, the shared resources, its scales' kind.
 		if (image.next >= 0) {
 			const back = image.back!;
 			if (
 				slices !== image.slices ||
 				back.content !== content ||
 				back.shared !== shared ||
-				!isTranslation(back.base, now)
+				back.typeX !== x.type ||
+				back.typeY !== y.type ||
+				!isCompatible(back.base, now)
 			) {
 				this.#count('renew:stopped');
 				image.next = -1;
 			} else {
 				chart.imageSlice = image.next;
+				// At rest nothing else draws the chart: the frames it needs.
+				this.invalidateChart(chart.chartId);
 				return;
 			}
 		}
 
-		// A renewal, centred where the view will be: once half the margin is
-		// used on a side, or sooner for a fast pan (renewalDue), or now when
-		// the pan is already past the image.
+		// A renewal, of the view as it is (and where a pan is taking it): when
+		// stretched past what a zoom may show (or at all, once the view rests),
+		// past the data in view, or when a pan's reach (with a pointer) or its
+		// margin and speed (without) want it.
 		const ahead = slices + 1;
-		const dbx = vx * front.scales[2] * front.rect.texW;
-		const dby = -vy * front.scales[6] * front.rect.texH;
-		// With a pointer, due once the image no longer holds what a drag from
-		// here can reach (a drag moves the view with the pointer: it cannot go
-		// past that); without, by the margin used and the pan's speed.
-		const due = chart.reachKnown
-			? !imageHolds(map!, front.rect, this.#reachBoxFor(chart, now))
-			: renewalDue(map!, front.rect, dbx, dby, ahead);
-		if (slices > 0 && (!covered || due)) {
+		const stretched = stretch > (zooming ? IMAGE_STRETCH_ZOOM : IMAGE_STRETCH_EXACT);
+		let due = stretched || !covered;
+		if (!due && !zooming) {
+			const dbx = vx * front.scales[2] * front.rect.texW;
+			const dby = -vy * front.scales[6] * front.rect.texH;
+			due = chart.reachKnown
+				? !imageHolds(map, front.rect, this.#reachBoxFor(chart, now))
+				: renewalDue(map, front.rect, dbx, dby, ahead);
+		}
+		if (slices > 0 && due) {
 			this.#count('renew');
+			// A pan's lead: where it will be when the renewal lands; none in a zoom.
+			const lead = !zooming && !stretched;
 			const back = (image.back = this.#prepareFace(
 				chart,
 				image.back,
 				now,
-				Number.isFinite(vx) ? vx * ahead : 0,
-				Number.isFinite(vy) ? vy * ahead : 0
+				lead && Number.isFinite(vx) ? vx * ahead : 0,
+				lead && Number.isFinite(vy) ? vy * ahead : 0
 			));
 			back.content = content;
 			back.shared = shared;
@@ -4205,7 +4227,28 @@ export class GPUCoordinator {
 			image.slices = slices;
 			image.next = 0;
 			chart.imageCull = back;
+			this.invalidateChart(chart.chartId);
 		}
+	}
+
+	/** The chart's image not shown from this frame: the layer drawn live. */
+	#endImage(chart: ChartConfig): void {
+		chart.imageUse = null;
+		chart.imageActive = false;
+		chart.pressKnown = false;
+		chart.imageStretched = false;
+		if (chart.image) chart.image.next = -1;
+	}
+
+	/** The gesture's reach, fixed at its first frame (#reachBoxFor). */
+	#setPress(chart: ChartConfig, now: Float32Array): void {
+		chart.pressScales.set(now);
+		const m = this.#marginsFor(chart, now);
+		chart.pressMargins.left = m.left;
+		chart.pressMargins.right = m.right;
+		chart.pressMargins.top = m.top;
+		chart.pressMargins.bottom = m.bottom;
+		chart.pressKnown = true;
 	}
 
 	/** The first layer of the chart's plan that may be shown as its image, in a 1-sample run, in the plot. */

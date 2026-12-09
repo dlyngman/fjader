@@ -13,6 +13,8 @@ import {
 	imageMap,
 	imageCovers,
 	imageHolds,
+	isCompatible,
+	imageStretch,
 	marginHalfUsed,
 	renewalDue,
 	imageParams,
@@ -220,6 +222,21 @@ describe('a pan frame', () => {
 		// 400 px either side of the plot is in the image; 450 is not.
 		expect(imageHolds(map, rect, { x0: -400, x1: 2000, y0: 0, y1: 1000 })).toBe(true);
 		expect(imageHolds(map, rect, { x0: -450, x1: 2000, y0: 0, y1: 1000 })).toBe(false);
+	});
+
+	it('can be shown stretched through a zoom, not through a flip or a new constant', () => {
+		expect(isCompatible(base, scales(10, 30, 35, 65))).toBe(true);
+		expect(isCompatible(base, scales(20, 10, 35, 65))).toBe(false);
+		expect(isCompatible(base, scales(10, 20, 35, 65, 2))).toBe(false);
+		expect(isCompatible(base, scales(NaN, 20, 35, 65))).toBe(false);
+	});
+
+	it('is stretched by the larger of each axis scale and its inverse', () => {
+		expect(imageStretch(imageMap(image, base, rect))).toBeCloseTo(1, 5);
+		// Zoomed in 2x on x: the image's texels twice as far apart a pixel.
+		expect(imageStretch(imageMap(image, scales(12.5, 17.5, 35, 65), rect))).toBeCloseTo(2, 5);
+		// Zoomed out 1.25x on y.
+		expect(imageStretch(imageMap(image, scales(10, 20, 31.25, 68.75), rect))).toBeCloseTo(1.25, 5);
 	});
 
 	it('writes the composite its image scales, the plot and the texture', () => {
