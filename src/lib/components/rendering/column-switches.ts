@@ -150,7 +150,10 @@ export class ColumnSwitches {
 			if (sw) {
 				// The same switch, seen again: still waiting, or what it waits for
 				// has a column now (the new lifecycle's, first seen), or arrived.
-				if (!data || data === sw.awaited || data === sw.incoming || data === held) continue;
+				// Back to the column it left is the same switch only while the
+				// dots are held: travelling to another column, it is a new one.
+				if (!data || data === sw.awaited || data === sw.incoming) continue;
+				if (data === held && sw.incoming === null) continue;
 				if (sw.awaited === null && sw.incoming === null) {
 					sw.awaited = data;
 					continue;

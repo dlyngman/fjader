@@ -305,6 +305,37 @@ describe('a column switch', () => {
 		expect(s.switches.moving(X)).toBe(true);
 	});
 
+	it('switched back while travelling to the new column: a new switch, from the screen', async () => {
+		const s = await setup();
+		const normal = await s.column('normal');
+		s.commit(normal, await s.column('n'));
+		const old = s.scales.x;
+		s.switchX();
+		s.switches.detect(s.renderer, s.read);
+		const skewed = await s.column('skewed');
+		s.input[X] = skewed;
+		s.switches.release(s.renderer, s.read);
+		s.frame();
+		// Halfway to skewed, x goes back to normal (still held by its lifecycle here).
+		s.store.release(skewed);
+		s.input[X] = normal;
+		s.scales.x = old;
+		s.switches.detect(s.renderer, s.read);
+		expect(s.frame()).toEqual(['hold x 4 from drawn', 'unbind 0', 'cull 0 resolved-0']);
+		s.switches.release(s.renderer, s.read);
+		s.land();
+		expect(s.frame()).toEqual([
+			'release 0 to table-column t f32:"normal"',
+			'drop 0',
+			'bind 0 table-column t f32:"normal"',
+			'cull 0 table-column t f32:"normal"'
+		]);
+		// It lands on normal: held by its lifecycle and the driver, skewed let go of.
+		expect(s.switches.held.get(X)).toBe(normal);
+		expect(normal.holders).toBe(2);
+		expect(skewed.buffer).toBeNull();
+	});
+
 	it('switched back before the new column came, it travels back and holds the column once', async () => {
 		const s = await setup();
 		const a = await s.column('a');
