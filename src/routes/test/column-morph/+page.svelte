@@ -23,9 +23,20 @@
 	 * submit that used a destroyed buffer, with the bind group that bound it
 	 * and the stack that destroyed it (installTrace). Saved as
 	 * gap-column-morph-<rows>.json. Don't move the mouse while it runs.
+	 *
+	 * Rapid switches: switches faster than a hand can, for a switch while the
+	 * dots still move. Recording every frame throughout, as above: x three
+	 * times 80 ms apart; x twice a tick apart (Svelte's effects run between
+	 * the two; the first column may not be asked for before the second, so
+	 * two switches inside one frame are the unit tests'); y, and 40 ms
+	 * later x, overlapping; at rest, x and y in one tick, x to a column read
+	 * before and y to one not; 60 ms later x back. Then 1.5 s to land, and a
+	 * check that nothing leaked: exactly the current x and y columns held, by
+	 * their lifecycle and the driver each, and no submit rejected (`summary`).
+	 * Saved as rapid-column-morph-<rows>.json.
 	 */
 	import { initFjader } from '$lib';
-	import { onDestroy, onMount } from 'svelte';
+	import { onDestroy, onMount, tick } from 'svelte';
 	import { ChartContainer, AxisLeft, AxisBottom, Grid, DotsMark } from '$lib/components';
 
 	// Before any GPU object is made: the trace must see every bind group.
@@ -45,6 +56,7 @@
 	let xCol = $state('uniform');
 	let yCol = $state('normal');
 	let recording = $state('');
+	let rapidDone = $state(false);
 	let done = $state(false);
 
 	onMount(async () => {
@@ -261,6 +273,97 @@
 		a.click();
 		URL.revokeObjectURL(a.href);
 	}
+
+	/** Rapid switches, as [ms to wait before, the change, what it covers]; 0 ms: a tick after the one before. */
+	const RAPID = [
+		[0, { x: 'normal' }, 'x'],
+		[80, { x: 'skewed' }, 'x while moving'],
+		[80, { x: 'wide' }, 'x while moving, again'],
+		[600, { x: 'small' }, 'x twice a tick apart (1)'],
+		[0, { x: 'uniform' }, 'x twice a tick apart (2)'],
+		[120, { y: 'wide' }, 'y while x moves'],
+		[40, { x: 'normal' }, 'x while y moves'],
+		[1200, { x: 'skewed', y: 'uniform' }, 'x and y together, one column read before'],
+		[60, { x: 'normal' }, 'x back before it lands']
+	];
+
+	async function rapid() {
+		const frames = [];
+		const steps = [];
+		const pointerEvents = document.body.style.pointerEvents;
+		document.body.style.pointerEvents = 'none';
+		let running = true;
+		let step = -1;
+		try {
+			await sleep(500);
+			const t0 = await frame();
+			switchStart = performance.now();
+			// Every frame, while the steps run beside it.
+			const looping = (async () => {
+				let t = t0;
+				while (running) {
+					frames.push(snapshot(t - t0, step));
+					t = await frame();
+				}
+			})();
+			for (let i = 0; i < RAPID.length; i++) {
+				const [wait, change, what] = RAPID[i];
+				if (wait > 0) await sleep(wait);
+				// A tick after: the effects of the change before run first.
+				else await tick();
+				step = i;
+				switchIndex = i;
+				recording = what;
+				steps.push({ index: i, wait, change, what, t: performance.now() - switchStart });
+				if (change.x) xCol = change.x;
+				if (change.y) yCol = change.y;
+			}
+			recording = 'landing';
+			await sleep(1500);
+			running = false;
+			await looping;
+		} finally {
+			document.body.style.pointerEvents = pointerEvents;
+			recording = '';
+			rapidDone = true;
+		}
+		// Nothing leaked: the current columns, each held by its lifecycle and the driver.
+		const want = new Map();
+		for (const c of [xCol, yCol]) want.set(c, (want.get(c) ?? 0) + 2);
+		const held = snapshot(0, -1).columns.map((c) => ({ name: c.name, holders: c.holders }));
+		const leaks = held.filter((c) => want.get(c.name) !== c.holders);
+		for (const [name] of want) {
+			if (!held.some((c) => c.name === name)) leaks.push({ name, holders: 0 });
+		}
+		const summary = {
+			x: xCol,
+			y: yCol,
+			held,
+			leaks,
+			rejectedSubmits: trace.submits.length
+		};
+		const blob = new Blob(
+			[
+				JSON.stringify({
+					page: 'column-morph',
+					run: 'rapid',
+					params: { rows },
+					viewport: { w: innerWidth, h: innerHeight, dpr: devicePixelRatio },
+					userAgent: navigator.userAgent,
+					steps,
+					frames,
+					trace,
+					summary
+				})
+			],
+			{ type: 'application/json' }
+		);
+		const a = document.createElement('a');
+		a.href = URL.createObjectURL(blob);
+		a.download = `rapid-column-morph-${rows}.json`;
+		a.click();
+		URL.revokeObjectURL(a.href);
+	}
 </script>
 
 <div class="page">
@@ -284,13 +387,22 @@
 					{#each COLUMNS as c (c)}<option value={c}>{c}</option>{/each}
 				</select>
 			</label>
-			<button disabled={!!recording || done} onclick={record}>
-				{recording
-					? `recording ${recording}…`
-					: done
-						? `done: saved gap-column-morph-${rows}.json (reload to rerun)`
-						: 'Record switches (~7 s)'}
+			<button disabled={!!recording || done || rapidDone} onclick={record}>
+				Record switches (~7 s)
 			</button>
+			<button disabled={!!recording || done || rapidDone} onclick={rapid}>
+				Rapid switches (~4 s)
+			</button>
+		</p>
+		<!-- One line of fixed height: a label that changes length must not move the chart. -->
+		<p class="status">
+			{recording
+				? `running: ${recording}…`
+				: done
+					? `done: saved gap-column-morph-${rows}.json (reload to rerun)`
+					: rapidDone
+						? `done: saved rapid-column-morph-${rows}.json (reload to rerun)`
+						: ''}
 		</p>
 		<div class="chart-wrapper">
 			<ChartContainer xLabel={xCol} yLabel={yCol}>
@@ -311,6 +423,12 @@
 		display: flex;
 		gap: 16px;
 		align-items: center;
+	}
+	.status {
+		height: 1.5em;
+		white-space: nowrap;
+		overflow: hidden;
+		color: #666;
 	}
 	.chart-wrapper {
 		height: 600px;
