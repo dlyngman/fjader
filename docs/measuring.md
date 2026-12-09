@@ -170,6 +170,15 @@ dashboard's frame probe) with nothing else drawing, swept in one page load over 
 a mask. `?msaa=1` draws without multisampling, `?w=&h=` set the plot's size. It runs at load and
 saves `scatter-pass-msaa<N>.json`: a pass's p50 and p95 a configuration.
 
+`/test/column-morph` is the testbed for a resident scatter's column switch. **Time switches**
+sweeps 500k, 1M and 2M rows in one load (a table and a chart per tier) and times six switches a
+tier with the frame probe: each pass's GPU time (`morph`, `placement`, the chart's render pass),
+frame intervals and main-thread work, and when the new columns reached the GPU. It saves
+`switch-timing-column-morph.json` (`-nocull`, `-k<N>`, `-cell<C>`, `-color` when set); `column_morph.py` separates the submits that morph from the
+rest. **Cull** remounts the chart drawing every row instead of culling, to judge by eye whether
+re-culling moving dots shimmers (and to time the switch unculled). `?trace=0` leaves out the
+destroyed-buffer trace that the page's other sessions use; Time switches takes it off anyway.
+
 `/test/layer-order?capture=1` is the net for LAYERING: nine charts that put an area, dots, a line
 and bars over each other in different orders (dots opaque, so what covers what shows), saved as
 `captures-layerorder.json`. Dots are drawn without multisampling and lines, areas and bars with
@@ -333,6 +342,10 @@ uv run scripts/measure/qlog.py ~/Downloads/qlog-all*.json --window drag
 
 # m4-decimation: per phase, GPU time per pass (each M4 dispatch with ?m4split=1), submits a second
 uv run scripts/measure/m4passes.py 2m=m4-session-auto-2000000-split.json 2m-whole=m4-session-auto-2000000.json
+
+# column-morph Time switches: per tier, GPU time of submits that morph vs the rest; per switch,
+# columns on the GPU, the morph's first and last pass, frames and work inside it
+uv run scripts/measure/column_morph.py culled=switch-timing-column-morph.json
 
 # Chrome traces: per phase, main-thread busy, GC, GPU process; top self-time events
 uv run scripts/measure/trace.py main=Trace-a.json.gz branch=Trace-b.json.gz --window brush
