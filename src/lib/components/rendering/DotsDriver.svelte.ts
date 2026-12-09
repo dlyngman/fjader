@@ -149,7 +149,7 @@ export interface DotsDriver {
 	destroy(): void;
 }
 
-/** Scale types a pan translates, whose culling grid follows the rows (dots-cull.ts). */
+/** Scale types a pan translates, whose culling cells are fixed in the scale's units (dots-cull.ts cellGrid). */
 const PANS = new Set(['linear', 'time', 'log', 'symlog']);
 
 /** Names each driver's culling work, for the coordinator's placement registry. */

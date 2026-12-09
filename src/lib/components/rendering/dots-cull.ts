@@ -87,19 +87,16 @@ const CULL_PARAMS_WGSL = /* wgsl */ `
       k: u32,
       gridW: u32,
       gridH: u32,
-      // A cell's side, in device pixels.
-      cell: f32,
+      // Cells across the plot on x: a row at normalized position t along
+      // the axis is in column floor(phaseX + t * cellsX) (cellGrid).
+      cellsX: f32,
       // 1: a row whose bit in the mask is clear is kept nowhere.
       maskOn: u32,
-      // Each axis's domain start (p1) when its stretch was last set (a zoom,
-      // a resize): the grid moves with the rows since, so a pan keeps the
-      // same rows in the same cells.
-      refX: f32,
-      refY: f32,
-      // 1: the axis pans by translation (linear, time, log, symlog), and the
-      // grid follows it; 0: it stays put (band, point).
-      panX: u32,
-      panY: u32,
+      // Where the plot's start falls within its cell, in [0, 1) of a cell.
+      phaseX: f32,
+      phaseY: f32,
+      cellsY: f32,
+      _pad0: u32,
       // Rows a cell counts at most (cullSaturation): 0 counts none, and no
       // kept row stands for others.
       saturate: u32,
@@ -148,17 +145,20 @@ const CELL_OF_WGSL = /* wgsl */ `
       if (scaledX < -pad || scaledY < -pad || scaledX >= size.x + pad || scaledY >= size.y + pad) {
         return ${NO_CELL};
       }
-      // The grid moved with the rows since the reference: a pan shifts every
-      // position by (ref - p1) * p3 * range (on y, the other way), so the
-      // grid shifts by as much, modulo a cell. Its first row and column take
-      // the part of a cell the shift uncovers.
+      // The grid (cellGrid): on an axis that pans, cells fixed in the scale's
+      // own units, so a pan or a zoom within a step keeps every row in its
+      // cell; on a band or point axis, fixed on screen. Measured along each
+      // axis from its start (y from the bottom, as its domain runs), so the
+      // grid needs nothing of the screen's direction. The first row and
+      // column take the part of a cell before the plot's first line; a dot
+      // reaching in from outside is kept in a border cell.
       let range = frameUniforms.rangeMax - frameUniforms.rangeMin;
-      var shift = vec2<f32>(0.0);
-      if (cull.panX != 0u) { shift.x = (cull.refX - chartScales.x.p1) * chartScales.x.p3 * range.x; }
-      if (cull.panY != 0u) { shift.y = (chartScales.y.p1 - cull.refY) * chartScales.y.p3 * range.y; }
-      let phase = shift - floor(shift / cull.cell) * cull.cell;
+      let t = vec2<f32>(
+        (scaledX - frameUniforms.rangeMin.x) / range.x,
+        (frameUniforms.rangeMax.y - scaledY) / range.y
+      );
       let last = vec2<f32>(f32(cull.gridW - 1u), f32(cull.gridH - 1u));
-      let at = floor((vec2<f32>(scaledX, scaledY) - phase) / cull.cell) + 1.0;
+      let at = floor(vec2<f32>(cull.phaseX, cull.phaseY) + t * vec2<f32>(cull.cellsX, cull.cellsY));
       let g = vec2<u32>(clamp(at, vec2<f32>(0.0), last));
       return g.y * cull.gridW + g.x;
     }`;
@@ -400,7 +400,7 @@ export interface CullInputs {
 	cell: number;
 	/** Moves with every commit of the mark: its constants (radius, size scale). */
 	commits: number;
-	/** Whether each axis pans by translation (linear, time, log, symlog): the grid then follows it. */
+	/** Whether each axis pans by translation (linear, time, log, symlog): its cells are then fixed in its units (cellGrid). */
 	panX: boolean;
 	panY: boolean;
 	/** Rows a cell counts at most (cullSaturation): what its bottom kept row may stand for. */
@@ -472,9 +472,9 @@ export class DotsCull {
 	#commits = -1;
 	#saturate = -1;
 	#keepPipeline: GPUComputePipeline | null = null;
-	/** Each axis's reference (`ref`: p1 when its stretch was set) and that stretch: p3, p4, the plot size. */
-	#refX = new Float64Array(4);
-	#refY = new Float64Array(4);
+	/** cellGrid's answers, reused: a pan re-culls every frame. */
+	#gridX: AxisGrid = { cells: 0, phase: 0, cellPx: 0 };
+	#gridY: AxisGrid = { cells: 0, phase: 0, cellPx: 0 };
 
 	constructor(gpu: GPUCoordinator, inputs: CullInputs) {
 		this.#gpu = gpu;
@@ -520,7 +520,9 @@ export class DotsCull {
 		const dpr = typeof window === 'undefined' ? 1 : window.devicePixelRatio || 1;
 		const device = this.#gpu.device;
 		if (!device) return;
-		const { cellPx, gridW, gridH } = gridFor(
+		// The smallest cell the rule and the grid's budget allow, then each
+		// axis's step: no smaller, so the grid stays within the budget.
+		const { cellPx: minCellPx } = gridFor(
 			viewport.width,
 			viewport.height,
 			Math.max(1, inputs.cell * dpr),
@@ -528,6 +530,24 @@ export class DotsCull {
 			Math.min(device.limits?.maxStorageBufferBindingSize ?? GRID_BUDGET, GRID_BUDGET),
 			this.#grid
 		);
+		const gx = cellGrid(
+			immediates[0],
+			immediates[2],
+			viewport.width,
+			minCellPx,
+			inputs.panX,
+			this.#gridX
+		);
+		const gy = cellGrid(
+			immediates[4],
+			immediates[6],
+			viewport.height,
+			minCellPx,
+			inputs.panY,
+			this.#gridY
+		);
+		const gridW = Math.max(1, Math.ceil(gx.cells) + 1);
+		const gridH = Math.max(1, Math.ceil(gy.cells) + 1);
 		const k = inputs.k;
 		const capacity = Math.min(inputs.rows, gridW * gridH * k);
 
@@ -575,12 +595,12 @@ export class DotsCull {
 		p[1] = k;
 		p[2] = gridW;
 		p[3] = gridH;
-		this.#paramsF32[4] = cellPx;
+		this.#paramsF32[4] = gx.cells;
 		p[5] = mask ? 1 : 0;
-		this.#paramsF32[6] = reference(this.#refX, immediates, 0, viewport.width);
-		this.#paramsF32[7] = reference(this.#refY, immediates, 4, viewport.height);
-		p[8] = inputs.panX ? 1 : 0;
-		p[9] = inputs.panY ? 1 : 0;
+		this.#paramsF32[6] = gx.phase;
+		this.#paramsF32[7] = gy.phase;
+		this.#paramsF32[8] = gy.cells;
+		p[9] = 0;
 		// A list entry names a row in 25 bits: past them, no stacks.
 		p[10] = inputs.rows < STACK_ROWS ? inputs.saturate : 0;
 		if (!this.#paramsFresh || !sameWords(p, this.#paramsSent)) {
@@ -698,35 +718,58 @@ export class DotsCull {
 	}
 }
 
+/** One axis of the grid (`cellGrid`): cells across the plot, the plot's start within its cell, a cell in device px. */
+export interface AxisGrid {
+	cells: number;
+	phase: number;
+	cellPx: number;
+}
+
 /**
- * An axis's reference for the grid's shift (`CullParams.refX`): its domain
- * start p1 as it was when its stretch last changed. `held` is [ref, p3, p4,
- * plot size]; `at` the axis's first float in the immediates. A pan keeps p3
- * and p4 and moves p1, which keeps the reference; a zoom, a resize or a new
- * symlog constant starts the grid afresh where it is. p3 is compared to a
- * part in a million: it is computed in f32 from a domain that moves.
+ * One axis of the culling's grid. On an axis that pans by translation
+ * (linear, time, log, symlog), cells are fixed in the scale's own units (what
+ * p1 and p3 are in: the logarithm on a log scale): a step of 2^n units, the
+ * smallest whose cell is at least `minCellPx` on screen, so a cell is 1 to 2
+ * times it. Lines at whole multiples of the step from 0, so the grid is the
+ * same for every chart on a scale and every run.
+ *
+ * A pan, or a zoom within a step, then keeps every row in its cell: the
+ * rows kept are the same, only drawn elsewhere. A zoom across a step splits
+ * each cell in four or merges four, and since a cell keeps its HIGHEST rows,
+ * the top k of a merged cell are among its four parts' top ks: zooming in
+ * only adds dots, zooming out only takes them away (dots-cull.test.ts).
+ *
+ * A row at normalized position t = (u - p1) * p3 is in cell
+ * floor(phase + t * cells): with s = sign(p3), phase + t * cells is
+ * s * u / step plus a whole number. The phase is taken in f64 from the f32
+ * params the kernel reads, so a far-off domain (a time in ms) loses nothing.
+ * A band or point axis, or a scale with no stretch, keeps a grid fixed on
+ * screen: phase 0, cells of `minCellPx`. Written into `out`.
  */
-export function reference(
-	held: Float64Array,
-	immediates: Float32Array,
-	at: number,
-	size: number
-): number {
-	const p1 = immediates[at];
-	const p3 = immediates[at + 2];
-	const p4 = immediates[at + 3];
-	const kept =
-		held[3] === size &&
-		Math.abs(held[1] - p3) <= Math.abs(p3) * 1e-6 &&
-		Object.is(held[2], p4) &&
-		Number.isFinite(held[0]);
-	if (!kept) {
-		held[0] = p1;
-		held[1] = p3;
-		held[2] = p4;
-		held[3] = size;
+export function cellGrid(
+	p1: number,
+	p3: number,
+	sizePx: number,
+	minCellPx: number,
+	pans: boolean,
+	out: AxisGrid = { cells: 0, phase: 0, cellPx: 0 }
+): AxisGrid {
+	const pxPerUnit = sizePx * Math.abs(p3);
+	if (!pans || !(pxPerUnit > 0) || !Number.isFinite(pxPerUnit) || !Number.isFinite(p1)) {
+		out.cellPx = minCellPx;
+		out.cells = sizePx / minCellPx;
+		out.phase = 0;
+		return out;
 	}
-	return held[0];
+	let step = Math.pow(2, Math.ceil(Math.log2(minCellPx / pxPerUnit)));
+	// log2 of a power of two may land a hair off: the smallest step that is enough.
+	while (step * pxPerUnit < minCellPx) step *= 2;
+	while ((step / 2) * pxPerUnit >= minCellPx) step /= 2;
+	const q = (Math.sign(p3) * p1) / step;
+	out.cellPx = step * pxPerUnit;
+	out.cells = 1 / (Math.abs(p3) * step);
+	out.phase = q - Math.floor(q);
+	return out;
 }
 
 /** Bytes the shared grid may take at most (and at most the device's storage binding). */
