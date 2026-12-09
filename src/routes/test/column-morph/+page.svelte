@@ -99,9 +99,12 @@
 	gpuCoordinator.cullK = knob('cullK');
 	gpuCoordinator.cullCell = knob('cullCell');
 	const COLOR = search?.get('color') === '1';
-	const TIMING_FILE = `switch-timing-column-morph${COLOR ? '-color' : ''}${
-		gpuCoordinator.cullK === null ? '' : `-k${gpuCoordinator.cullK}`
-	}${gpuCoordinator.cullCell === null ? '' : `-cell${gpuCoordinator.cullCell}`}.json`;
+	// What the run was: the knobs fixed at load, and the Cull toggle as it is.
+	const timingFile = $derived(
+		`switch-timing-column-morph${COLOR ? '-color' : ''}${culled ? '' : '-nocull'}${
+			gpuCoordinator.cullK === null ? '' : `-k${gpuCoordinator.cullK}`
+		}${gpuCoordinator.cullCell === null ? '' : `-cell${gpuCoordinator.cullCell}`}.json`
+	);
 	let timing = $state('');
 	let timingDone = $state(false);
 	let timingFailed = $state('');
@@ -559,7 +562,7 @@
 			);
 			const a = document.createElement('a');
 			a.href = URL.createObjectURL(blob);
-			a.download = TIMING_FILE;
+			a.download = timingFile;
 			a.click();
 			URL.revokeObjectURL(a.href);
 			timingDone = true;
@@ -611,7 +614,7 @@
 					: timingFailed
 						? `Time switches failed: ${timingFailed}`
 						: timingDone
-							? `done: saved ${TIMING_FILE} (reload to rerun)`
+							? `done: saved ${timingFile} (reload to rerun)`
 							: done
 								? `done: saved gap-column-morph-${rows}.json (reload to rerun)`
 								: rapidDone
