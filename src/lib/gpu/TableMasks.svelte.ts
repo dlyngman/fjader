@@ -248,6 +248,8 @@ export class TableMask {
 }
 
 export class TableMasks {
+	/** Moves with any mask's bits: what a pan image of a masked layer depends on (GPUCoordinator). */
+	writes = 0;
 	#host: TableMasksHost;
 	#masks = new Map<string, TableMask>();
 	/** The masks as a list, for the frame's walk: no iterator a frame. */
@@ -464,6 +466,7 @@ export class TableMasks {
 				pass.dispatchWorkgroups(groups);
 			}
 			mask.version++;
+			this.writes++;
 			// Written once: a brush frame after the first writes no state.
 			if (!mask.ready) mask.ready = true;
 		}
@@ -572,6 +575,7 @@ export class TableMasks {
 					word += batch.length;
 				}
 				bits.version++;
+				this.writes++;
 				bits.ready = true;
 				bits.error = null;
 				for (let i = 0; i < bits.users.length; i++) this.#invalidate(bits.users[i]);

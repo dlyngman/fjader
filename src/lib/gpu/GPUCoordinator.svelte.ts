@@ -54,6 +54,18 @@ import {
 	ATLAS_TEXTURE_BINDING,
 	type AtlasBinding
 } from './text/atlas-bindings';
+import {
+	IMAGE_COMPOSITE_WGSL,
+	IMAGE_PANS,
+	IMAGE_PARAMS_BYTES,
+	imageCovers,
+	imageMap,
+	imageParams,
+	imageRect,
+	isTranslation,
+	widenScales,
+	type ImageRect
+} from './pan-image';
 
 /**
  * Bytes of a chart's frame uniforms (FrameUniforms in ScaleTemplateSystem):
@@ -167,6 +179,19 @@ interface ChartConfig {
 	entranceGate: EntranceGate | null;
 	/** Stops redrawing the chart when its gate opens, for an unregister first. */
 	entranceGateOff: (() => void) | null;
+	/** The frame uniforms last written, as bytes: what a pan image's are made from. */
+	frameUniformData: Float32Array<ArrayBuffer> | null;
+	/** Whether a pan gesture is under way on the chart (setPanning). */
+	panning: boolean;
+	/** Whether the chart's last frame showed its pan image: it may, until its scales rest. */
+	imageActive: boolean;
+	/** This frame: the layer shown as its image, or null; whether the image is drawn first. */
+	imageUse: LayerConfig | null;
+	imageDraw: boolean;
+	/** The chart's pan image, once a pan has used one. */
+	image: ChartImage | null;
+	/** The last frame a morph of one of the chart's layers moved its rows. */
+	morphedFrame: number;
 }
 
 interface LayerConfig {
@@ -190,6 +215,8 @@ interface LayerConfig {
 		 * coordinator's sample count.
 		 */
 		pipelineFor?: (sampleCount: number) => GPURenderPipeline | null;
+		/** Moves on anything that changes what the layer draws (a pan image is valid while it holds). */
+		contentVersion?: number;
 	};
 	/** Whether the layer wants multisampling (layer-msaa.ts). Unset: it requires it. */
 	msaa?: MsaaPreference;
@@ -218,6 +245,42 @@ interface LayerConfig {
 	 * `plotToCell` and `cellToClip`.
 	 */
 	space?: 'plot' | 'cell';
+	/**
+	 * Whether, while its chart pans, the layer may be shown as an image of
+	 * itself moved with the scales instead of drawn (pan-image.ts): its pixels
+	 * depend on the scales only through where things are. Asked each frame.
+	 */
+	image?: () => boolean;
+}
+
+/**
+ * A chart's pan image (pan-image.ts): one layer drawn into a texture of the
+ * plot plus a margin, with the chart's scales widened by it, shown while the
+ * chart pans through the scales of each frame (#drawRun's composite).
+ */
+interface ChartImage {
+	layer: LayerConfig;
+	rect: ImageRect;
+	texture: GPUTexture;
+	view: GPUTextureView;
+	/** Its frame uniforms (the image's size and range) and group 0. */
+	frameBuffer: GPUBuffer;
+	frameGroup: GPUBindGroup;
+	/** The composite's uniform (imageParams) and group. */
+	params: GPUBuffer;
+	compositeGroup: GPUBindGroup;
+	/** The chart's immediates when it was drawn, and widened: what it was drawn with. */
+	base: Float32Array<ArrayBuffer>;
+	scales: Float32Array<ArrayBuffer>;
+	scalesRows: Uint32Array<ArrayBuffer>;
+	/** The plot's origin on the canvas when it was drawn, device px. */
+	plotX: number;
+	plotY: number;
+	/** What it depends on, as it was when drawn: the layer's content, the shared resources. */
+	content: number;
+	shared: number;
+	/** Whether it holds a drawing (false until the first, and once dropped). */
+	drawn: boolean;
 }
 
 /**
@@ -339,6 +402,8 @@ export type PlacementWorkFn = (
 interface PlacementWork {
 	fn: PlacementWorkFn;
 	chartId: string;
+	/** The renderer whose placement it is: skipped, or run for its image, while the chart pans. */
+	owner: unknown;
 }
 
 /** A renderer with staged writes (`BaseGPURenderer`): see `stageWrites`. */
@@ -1204,6 +1269,7 @@ export class GPUCoordinator {
 		const queue = this.#device!.queue;
 		const bytes = uploadStart * 4;
 		const size = uploadEnd - uploadStart;
+		this.#sharedVersion++;
 		queue.writeBuffer(
 			this.#identitySlotBuffer!,
 			bytes,
@@ -1737,9 +1803,20 @@ export class GPUCoordinator {
 		// morph may one day read, never the other way round.
 		this.#encodeMorphs(commandEncoder);
 
+		// PHASE 3a': PAN IMAGES. After the morphs (a chart whose rows moved shows
+		// none), before placement (a layer shown as its image skips its own, or
+		// runs it for the image).
+		for (let i = 0; i < numCharts; i++) this.#decideImage(chartsNeedingRender[i]);
+
 		// PHASE 3b: PLACEMENT. After every resolve above (slots, morphs), which
 		// placement reads, and before the render passes, which read its records.
 		this.#encodePlacement(commandEncoder, chartsNeedingRender);
+
+		// The pan images drawn this frame, before the charts' passes lay them out.
+		for (let i = 0; i < numCharts; i++) {
+			const chart = chartsNeedingRender[i];
+			if (chart.imageUse && chart.imageDraw) this.#drawImage(commandEncoder, chart);
+		}
 
 		const capture = this.#captureRequest;
 
@@ -2254,6 +2331,7 @@ export class GPUCoordinator {
 		}
 
 		const byteOffset = slot * COLOR_CONFIG_BYTES;
+		this.#sharedVersion++;
 		this.#device!.queue.writeBuffer(this.#colorConfigBuffer, byteOffset, configData);
 	}
 
@@ -2273,6 +2351,7 @@ export class GPUCoordinator {
 			return;
 		}
 		this.#slotBasePatch[0] = base;
+		this.#sharedVersion++;
 		this.#device!.queue.writeBuffer(
 			this.#colorConfigBuffer,
 			slot * COLOR_CONFIG_BYTES + COLOR_CONFIG_SLOT_BASE_OFFSET,
@@ -2299,6 +2378,7 @@ export class GPUCoordinator {
 
 		// Each slot = 256 colors × 4 floats × 4 bytes = 4096 bytes
 		const byteOffset = slot * this.#rampColorsPerSlot * 4 * 4;
+		this.#sharedVersion++;
 		this.#device!.queue.writeBuffer(this.#colorRampBuffer, byteOffset, rampData);
 	}
 
@@ -2321,6 +2401,7 @@ export class GPUCoordinator {
 
 		// Each slot = 32 colors × 4 floats × 4 bytes = 512 bytes
 		const byteOffset = slot * this.#paletteColorsPerSlot * 4 * 4;
+		this.#sharedVersion++;
 		this.#device!.queue.writeBuffer(this.#colorPaletteBuffer, byteOffset, paletteData);
 	}
 
@@ -2342,6 +2423,7 @@ export class GPUCoordinator {
 		}
 
 		const byteOffset = slot * 16;
+		this.#sharedVersion++;
 		this.#device!.queue.writeBuffer(this.#sizeConfigBuffer, byteOffset, configData);
 	}
 
@@ -2486,6 +2568,13 @@ export class GPUCoordinator {
 			entranceStarted: false,
 			entranceClock: null,
 			entranceFadeClock: null,
+			frameUniformData: null,
+			panning: false,
+			imageActive: false,
+			imageUse: null,
+			imageDraw: false,
+			image: null,
+			morphedFrame: -1,
 			entranceCharts: [chartId],
 			entranceGate: config.entranceGate ?? null,
 			entranceGateOff: null
@@ -2589,6 +2678,7 @@ export class GPUCoordinator {
 			// Dropped, not destroyed: this may run before the frame that took it is presented.
 			chartConfig.lastCanvasTexture = null;
 
+			this.#dropImage(chartConfig);
 			this.#registeredCharts.delete(chartId);
 			this.#hoveredCharts.delete(chartId);
 
@@ -2964,6 +3054,8 @@ export class GPUCoordinator {
 		f32.set(theme ? theme.resolveRGBA(theme.otherColor) : DEFAULT_MISSING_RGBA, 20);
 
 		this.#device!.queue.writeBuffer(chartConfig.frameUniformsBuffer!, 0, buf);
+		chartConfig.frameUniformData = f32;
+		this.#sharedVersion++;
 	}
 
 	/**
@@ -3234,6 +3326,20 @@ export class GPUCoordinator {
 				inCell = wantsCell;
 			}
 
+			// Shown as its image: the composite, then the run's state for the next layer.
+			if (layer === chartConfig.imageUse) {
+				const image = chartConfig.image!;
+				passEncoder.setPipeline(this.#ensureImagePipeline());
+				passEncoder.setBindGroup(0, image.compositeGroup);
+				passEncoder.setImmediates(0, chartConfig.immediates);
+				passEncoder.draw(3);
+				currentPipeline = null;
+				currentPerDataBindGroup = null;
+				passEncoder.setBindGroup(0, chartConfig.perFrameBindGroup);
+				passEncoder.setBindGroup(2, this.#scaleResourcesBindGroup!);
+				continue;
+			}
+
 			// Its pipeline for this run's sample count is still being made.
 			if (!layer.cachedPipeline) continue;
 			if (layer.cachedPipeline !== currentPipeline) {
@@ -3320,6 +3426,8 @@ export class GPUCoordinator {
 
 		chartConfig.renderPlan = newPlan;
 		chartConfig.needsPlanRebuild = false;
+		// A layer added, gone or recompiled: a pan image is drawn again.
+		if (chartConfig.image) chartConfig.image.drawn = false;
 	}
 
 	// =========================================================================
@@ -3533,6 +3641,331 @@ export class GPUCoordinator {
 		});
 		(desc.colorAttachments as GPURenderPassColorAttachment[])[0].view = textureView;
 		return desc;
+	}
+
+	// =========================================================================
+	// PAN IMAGES (pan-image.ts)
+	// =========================================================================
+
+	/**
+	 * Bumped on every write of what all layers read: the scale resources
+	 * (colour and size scales, ramps, palettes), the identity slots (selection
+	 * activity, Other), a chart's frame uniforms. With the column and mask
+	 * stores' writes, what a pan image depends on beyond its own layer.
+	 */
+	#sharedVersion = 0;
+
+	get #shared(): number {
+		return this.#sharedVersion + this.tableColumns.writes + this.tableMasks.writes;
+	}
+
+	/**
+	 * A pan gesture on the chart started or ended (ChartCell, from the handlers
+	 * that tell ChartHover). While it lasts, and until the chart's scales rest
+	 * after it, a layer that allows it is shown as its image.
+	 */
+	setPanning(chartId: string, active: boolean): void {
+		const chart = this.#registeredCharts.get(chartId);
+		if (chart) chart.panning = active;
+	}
+
+	/**
+	 * Whether this frame shows a layer of the chart as its pan image, and
+	 * whether the image is drawn first (#drawImage). One layer a chart: the
+	 * first in the plan that allows it (LayerConfig.image), in a run of one
+	 * sample, in the plot. Shown from a pan's start until the chart's scales
+	 * rest after it, while both axes pan, the chart's frame is a translation
+	 * of the image's (else the layer is drawn: a zoom), no morph moved its
+	 * rows and no entrance runs. Drawn again when there is none, or its layer,
+	 * size, content or the shared resources changed, or the pan has gone past
+	 * its margin.
+	 */
+	#decideImage(chart: ChartConfig): void {
+		chart.imageUse = null;
+		chart.imageDraw = false;
+		const x = chart.xScaleId ? this.#scaleIdToInstance.get(chart.xScaleId) : undefined;
+		const y = chart.yScaleId ? this.#scaleIdToInstance.get(chart.yScaleId) : undefined;
+		const resting = !!x && !!y && x.isAtRest() && y.isAtRest();
+		const active = chart.panning || (chart.imageActive && !resting);
+		const layer = active ? this.#imageLayer(chart) : null;
+		if (
+			!layer ||
+			!x ||
+			!y ||
+			!chart.scalesKnown ||
+			!IMAGE_PANS.has(x.type) ||
+			!IMAGE_PANS.has(y.type) ||
+			chart.morphedFrame === this.#frameId ||
+			chart.entranceClock !== null ||
+			chart.entranceFadeClock !== null ||
+			!chart.frameUniformData ||
+			!chart.viewport.drawable
+		) {
+			chart.imageActive = false;
+			return;
+		}
+		const image = chart.image;
+		const vp = chart.viewport;
+		const same =
+			!!image &&
+			image.drawn &&
+			image.layer === layer &&
+			image.rect.w === vp.width &&
+			image.rect.h === vp.height &&
+			image.plotX === vp.x &&
+			image.plotY === vp.y;
+		if (same && !isTranslation(image.base, chart.immediates)) {
+			// Not a pan of it (a zoom): the layer is drawn, the image dropped.
+			image.drawn = false;
+			chart.imageActive = false;
+			return;
+		}
+		const content = (layer.renderer as { contentVersion?: number }).contentVersion ?? 0;
+		const fresh =
+			same &&
+			image.content === content &&
+			image.shared === this.#shared &&
+			imageCovers(imageMap(image.scales, chart.immediates, image.rect), image.rect);
+		chart.imageUse = layer;
+		chart.imageDraw = !fresh;
+		chart.imageActive = true;
+		if (!fresh) this.#prepareImage(chart, layer);
+	}
+
+	/** The first layer of the chart's plan that may be shown as its image, in a 1-sample run, in the plot. */
+	#imageLayer(chart: ChartConfig): LayerConfig | null {
+		const plan = chart.renderPlan;
+		let run = 0;
+		for (let i = 0; i < plan.length; i++) {
+			while (run < chart.runEnds.length - 1 && i >= chart.runEnds[run]) run++;
+			const layer = plan[i];
+			if (!layer.image?.() || layer.space === 'cell' || !layer.cachedPipeline) continue;
+			if (chart.runSamples[run] !== 1) continue;
+			return layer;
+		}
+		return null;
+	}
+
+	/**
+	 * The chart's image made ready to be drawn this frame: its texture (made,
+	 * or made again for another size), its frame uniforms (the image's size,
+	 * the range its whole), its widened scales, the composite's uniform.
+	 */
+	#prepareImage(chart: ChartConfig, layer: LayerConfig): void {
+		const device = this.#device!;
+		const vp = chart.viewport;
+		const rect = imageRect(vp.width, vp.height, true, true);
+		let image = chart.image;
+		if (!image || image.rect.texW !== rect.texW || image.rect.texH !== rect.texH) {
+			this.#dropImage(chart);
+			const texture = device.createTexture({
+				label: `pan-image-${chart.chartId}`,
+				size: [rect.texW, rect.texH],
+				format: this.#presentationFormat!,
+				usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.TEXTURE_BINDING
+			});
+			const view = texture.createView();
+			const frameBuffer = device.createBuffer({
+				label: `pan-image-frame-${chart.chartId}`,
+				size: FRAME_UNIFORM_BYTES,
+				usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
+			});
+			const atlas = this.#atlasStandIns();
+			const frameGroup = device.createBindGroup({
+				label: `pan-image-frame-${chart.chartId}`,
+				layout: this.#getOrCreateFrameLayout(),
+				entries: [
+					{ binding: 0, resource: { buffer: frameBuffer } },
+					{ binding: ATLAS_TEXTURE_BINDING, resource: atlas.view },
+					{ binding: ATLAS_SAMPLER_BINDING, resource: this.#atlasSampler() },
+					{ binding: ATLAS_ENTRIES_BINDING, resource: { buffer: atlas.entries } }
+				]
+			});
+			const params = device.createBuffer({
+				label: `pan-image-params-${chart.chartId}`,
+				size: IMAGE_PARAMS_BYTES,
+				usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
+			});
+			this.#ensureImagePipeline();
+			const compositeGroup = device.createBindGroup({
+				label: `pan-image-composite-${chart.chartId}`,
+				layout: this.#imageLayout!,
+				entries: [
+					{ binding: 0, resource: { buffer: params } },
+					{ binding: 1, resource: view },
+					{ binding: 2, resource: this.#imageSampler! }
+				]
+			});
+			const scales = new Float32Array(chart.immediates.length);
+			image = chart.image = {
+				layer,
+				rect,
+				texture,
+				view,
+				frameBuffer,
+				frameGroup,
+				params,
+				compositeGroup,
+				base: new Float32Array(chart.immediates.length),
+				scales,
+				scalesRows: new Uint32Array(scales.buffer),
+				plotX: vp.x,
+				plotY: vp.y,
+				content: -1,
+				shared: -1,
+				drawn: false
+			};
+		}
+		image.layer = layer;
+		image.rect = rect;
+		image.plotX = vp.x;
+		image.plotY = vp.y;
+		image.base.set(chart.immediates);
+		widenScales(image.scales, chart.immediates, rect);
+		// Its frame: the chart's, its size the image's and its range the whole
+		// of it, no cell around it.
+		const frame = this.#imageFrameScratch;
+		frame.set(chart.frameUniformData!);
+		frame[0] = frame[4] = rect.texW;
+		frame[1] = frame[5] = rect.texH;
+		frame[2] = frame[3] = 0;
+		frame[16] = frame[17] = 0;
+		frame[18] = rect.texW;
+		frame[19] = rect.texH;
+		device.queue.writeBuffer(image.frameBuffer, 0, frame);
+		device.queue.writeBuffer(
+			image.params,
+			0,
+			imageParams(this.#imageParamsScratch, image.scales, rect, vp.x, vp.y)
+		);
+	}
+
+	#imageFrameScratch = new Float32Array(FRAME_UNIFORM_BYTES / 4);
+	#imageParamsScratch = new Float32Array(IMAGE_PARAMS_BYTES / 4);
+
+	/** The image as a plot, for the placement of the layer it is of (its size; its range is the whole). */
+	#imageViewport(image: ChartImage): PlotViewport {
+		const v = this.#imageViewportScratch;
+		v.width = image.rect.texW;
+		v.height = image.rect.texH;
+		v.scissorWidth = image.rect.texW;
+		v.scissorHeight = image.rect.texH;
+		return v;
+	}
+	#imageViewportScratch: PlotViewport = {
+		x: 0,
+		y: 0,
+		width: 0,
+		height: 0,
+		scissorX: 0,
+		scissorY: 0,
+		scissorWidth: 0,
+		scissorHeight: 0,
+		drawable: true
+	};
+
+	/**
+	 * Draw the chart's image: its layer, alone, into the texture, cleared, under
+	 * the image's frame and scales. Its placement ran for it this frame
+	 * (#encodePlacement). Then what it depends on, as it is now.
+	 */
+	#drawImage(encoder: GPUCommandEncoder, chart: ChartConfig): void {
+		const image = chart.image!;
+		const layer = image.layer;
+		const pass = encoder.beginRenderPass({
+			label: `${chart.chartId} pan image`,
+			colorAttachments: [
+				{
+					view: image.view,
+					clearValue: { r: 0, g: 0, b: 0, a: 0 },
+					loadOp: 'clear',
+					storeOp: 'store'
+				}
+			]
+		});
+		pass.setViewport(0, 0, image.rect.texW, image.rect.texH, 0, 1);
+		pass.setScissorRect(0, 0, image.rect.texW, image.rect.texH);
+		pass.setImmediates(0, image.scales);
+		pass.setBindGroup(0, image.frameGroup);
+		pass.setBindGroup(2, this.#scaleResourcesBindGroup!);
+		pass.setPipeline(layer.cachedPipeline!);
+		const bound = bindLayerData(pass, layer.renderer, null);
+		if (bound !== null) layer.draw(pass);
+		pass.end();
+		image.drawn = bound !== null;
+		image.content = (layer.renderer as { contentVersion?: number }).contentVersion ?? 0;
+		image.shared = this.#shared;
+		if (!image.drawn) {
+			// Not drawable now (a buffer given up): the layer is drawn instead.
+			chart.imageUse = null;
+		}
+	}
+
+	/** Give up the chart's image: its texture and buffers, after the frame under way. */
+	#dropImage(chart: ChartConfig): void {
+		const image = chart.image;
+		if (!image) return;
+		chart.image = null;
+		chart.imageUse = null;
+		this.retire(image.frameBuffer);
+		this.retire(image.params);
+		const texture = image.texture;
+		this.#device?.queue.onSubmittedWorkDone().then(() => texture.destroy());
+	}
+
+	#imagePipeline: GPURenderPipeline | null = null;
+	#imageLayout: GPUBindGroupLayout | null = null;
+	#imageSampler: GPUSampler | null = null;
+
+	/**
+	 * The composite of a pan image (IMAGE_COMPOSITE_WGSL): one triangle over
+	 * the plot, at one sample, reading the chart's immediates for this
+	 * frame's scales. Premultiplied over what is beneath.
+	 */
+	#ensureImagePipeline(): GPURenderPipeline {
+		if (this.#imagePipeline) return this.#imagePipeline;
+		const device = this.#device!;
+		const module = device.createShaderModule({
+			label: 'pan-image-composite',
+			code: IMAGE_COMPOSITE_WGSL
+		});
+		this.#imageLayout = device.createBindGroupLayout({
+			label: 'pan-image-composite',
+			entries: [
+				{ binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+				{ binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: {} },
+				{ binding: 2, visibility: GPUShaderStage.FRAGMENT, sampler: {} }
+			]
+		});
+		this.#imageSampler = device.createSampler({
+			label: 'pan-image',
+			magFilter: 'linear',
+			minFilter: 'linear'
+		});
+		this.#imagePipeline = device.createRenderPipeline({
+			label: 'pan-image-composite',
+			layout: device.createPipelineLayout({
+				label: 'pan-image-composite',
+				bindGroupLayouts: [this.#imageLayout],
+				immediateSize: CHART_SCALE_IMMEDIATE_SIZE
+			}),
+			vertex: { module, entryPoint: 'imageVertex' },
+			fragment: {
+				module,
+				entryPoint: 'imageFragment',
+				targets: [
+					{
+						format: this.#presentationFormat!,
+						blend: {
+							color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' },
+							alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha', operation: 'add' }
+						}
+					}
+				]
+			},
+			primitive: { topology: 'triangle-list' }
+		});
+		return this.#imagePipeline;
 	}
 
 	#compositePipeline: GPURenderPipeline | null = null;
@@ -3918,8 +4351,16 @@ fn fragmentMain(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32
 		const registered = this.#registeredCharts;
 		const frameId = this.#frameId;
 		for (let i = 0; i < list.length; i++) {
-			if (!drawsThisFrame(charts[i](), registered, frameId)) continue;
-			if (list[i].prepare(encoder)) staged.push(list[i]);
+			const ids = charts[i]();
+			if (!drawsThisFrame(ids, registered, frameId)) continue;
+			if (list[i].prepare(encoder)) {
+				staged.push(list[i]);
+				// Its rows moved: no pan image of the chart this frame.
+				for (let c = 0; c < ids.length; c++) {
+					const chart = registered.get(ids[c]);
+					if (chart) chart.morphedFrame = frameId;
+				}
+			}
 		}
 		if (staged.length === 0) return;
 		const pass = encoder.beginComputePass(this.#morphPassDescriptor);
@@ -3943,9 +4384,9 @@ fn fragmentMain(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32
 	 * slot and morph resolves and before the render passes. A faceted mark
 	 * registers once per cell chart, each with its own key.
 	 */
-	registerPlacement(key: string, chartId: string, fn: PlacementWorkFn): void {
+	registerPlacement(key: string, chartId: string, fn: PlacementWorkFn, owner?: unknown): void {
 		this.removePlacement(key);
-		const work = { fn, chartId };
+		const work = { fn, chartId, owner: owner ?? null };
 		this.#placementWork.set(key, work);
 		let list = this.#placementByChart.get(chartId);
 		if (!list) this.#placementByChart.set(chartId, (list = []));
@@ -3978,12 +4419,20 @@ fn fragmentMain(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32
 			if (!list || list.length === 0) continue;
 			if (!chart.perFrameBindGroup || !chart.viewport.drawable || !chart.scalesKnown) continue;
 			if (!pass) pass = encoder.beginComputePass(this.#placementPassDescriptor);
-			this.#placementFrameGroup = chart.perFrameBindGroup;
+			const imaged = chart.imageUse?.renderer ?? null;
 			for (let j = 0; j < list.length; j++) {
+				const work = list[j];
+				// A layer shown as its image: its placement runs only to draw the
+				// image (with the image's frame and widened scales), else not at all.
+				const forImage = imaged !== null && work.owner === imaged;
+				if (forImage && !chart.imageDraw) continue;
+				const image = forImage ? chart.image! : null;
+				this.#placementFrameGroup = image ? image.frameGroup : chart.perFrameBindGroup;
 				// Before each work: one that ran other pipelines (a compactor's, with
 				// groups of their own) leaves the next its chart's groups all the same.
 				this.rebindPlacement(pass);
-				list[j].fn(pass, chart.immediates, chart.immediateRows, chart.viewport);
+				if (image) work.fn(pass, image.scales, image.scalesRows, this.#imageViewport(image));
+				else work.fn(pass, chart.immediates, chart.immediateRows, chart.viewport);
 			}
 		}
 		this.#placementFrameGroup = null;

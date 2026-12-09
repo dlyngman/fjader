@@ -70,6 +70,8 @@ export class TableColumn {
 }
 
 export class TableColumns {
+	/** Moves with any column's rows: what a pan image of a resident layer depends on (GPUCoordinator). */
+	writes = 0;
 	#host: TableColumnsHost;
 	#columns = new Map<string, TableColumn>();
 
@@ -167,11 +169,13 @@ export class TableColumns {
 			column.buffer = buffer;
 			column.length = rows;
 			column.version++;
+			this.writes++;
 		} catch (error) {
 			// Stopped because nobody holds it: not a failure to report.
 			if (column.holders === 0) return;
 			column.error = error instanceof Error ? error.message : String(error);
 			column.version++;
+			this.writes++;
 		}
 	}
 

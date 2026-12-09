@@ -569,6 +569,25 @@ export class BaseGPURenderer {
 		});
 	}
 
+	/**
+	 * Moves on anything that changes what the layer draws: a flush of staged
+	 * writes, an invalidation, an eased slot's write, a seam fade, an external
+	 * buffer swapped at bind time. A pan image of the layer is valid while it
+	 * holds (GPUCoordinator, pan-image.ts).
+	 */
+	#content = 0;
+	get contentVersion(): number {
+		return this.#content;
+	}
+
+	/**
+	 * Whether, while its chart pans, the layer may be shown as an image of
+	 * itself moved with the scales (pan-image.ts): the mark says, when its draw
+	 * is heavy and depends on the scales only through where things are (dots,
+	 * when culled).
+	 */
+	imageable = false;
+
 	#onError: ((error: unknown) => void) | null;
 	#getCommitRest: (() => (() => void) | null | undefined) | null;
 
@@ -951,6 +970,8 @@ export class BaseGPURenderer {
 			return;
 		}
 		this.#flushing = true;
+		// Staged writes change what the layer draws (a commit, a release, a landing).
+		this.#content++;
 		try {
 			// By index, to the count as it stands at each step: a call applied
 			// here never stages a write, but a landing may add its fade's rest
@@ -1701,7 +1722,10 @@ export class BaseGPURenderer {
 			if (!buffer) return false;
 			if (buffer !== ext.bound) changed = true;
 		}
-		if (changed) this.#rebuildBindGroup();
+		if (changed) {
+			this.#content++;
+			this.#rebuildBindGroup();
+		}
 		return this.#perDataBindGroup !== null;
 	}
 
@@ -2280,6 +2304,7 @@ export class BaseGPURenderer {
 	 * rewritten after the mark writes its uniform (#applyUniform).
 	 */
 	#setFade(value: number, invalidate = true): void {
+		this.#content++;
 		this.#fadeNow = value;
 		const at = this.#binning?.seamFade;
 		const buffer = at ? this.#ownedResources.buffers.get(at.binding) : undefined;
@@ -2361,6 +2386,7 @@ export class BaseGPURenderer {
 		value: number,
 		invalidate: boolean
 	): void {
+		this.#content++;
 		if (!at || !this.#device) return;
 		this.#slotScratch[0] = value;
 		const owned = this.#ownedResources.buffers.get(at.binding);
@@ -2437,7 +2463,8 @@ export class BaseGPURenderer {
 			order: this.#order,
 			readsChartScales: this.#readsChartScales,
 			space: this.#space,
-			msaa: this.#msaa
+			msaa: this.#msaa,
+			image: () => this.imageable
 		});
 		this.#registerPlacement([chartId]);
 		return this.#ownedResources.layerControl;
@@ -2468,7 +2495,8 @@ export class BaseGPURenderer {
 				order: this.#order,
 				readsChartScales: this.#readsChartScales,
 				space: this.#space,
-				msaa: this.#msaa
+				msaa: this.#msaa,
+				image: () => this.imageable
 			});
 			this.#facetLayerControls.push({ chartId, control });
 			this.#facetChartIds.push(chartId);
@@ -2483,6 +2511,7 @@ export class BaseGPURenderer {
 	}
 
 	invalidateLayer(): void {
+		this.#content++;
 		if (!this.#gpuCoordinator) return;
 		// A flush runs in a frame that draws this renderer: asking for another
 		// would draw one frame too many per data update. The coordinator asks

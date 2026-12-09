@@ -141,13 +141,13 @@ export const IMAGE_PARAMS_BYTES = 48;
  * (p1, p3 per axis), the plot's origin on the canvas and size, the texture's
  * size. Into `out` (12 floats).
  */
-export function imageParams(
-	out: Float32Array,
+export function imageParams<T extends Float32Array>(
+	out: T,
 	image: Float32Array,
 	rect: ImageRect,
 	plotX: number,
 	plotY: number
-): Float32Array {
+): T {
 	out[0] = image[0];
 	out[1] = image[2];
 	out[2] = image[4];

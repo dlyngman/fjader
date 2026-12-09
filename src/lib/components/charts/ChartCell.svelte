@@ -298,6 +298,7 @@
 		chartVisibility.remove(layout.chartId);
 		chartHover.set(layout.chartId, false);
 		chartHover.pan(layout.chartId, false);
+		gpuCoordinator.setPanning(layout.chartId, false);
 	});
 	onMount(() => () => hoverSettle.leave());
 
@@ -578,6 +579,8 @@
 	 */
 	function reportGesture() {
 		chartHover.pan(layout.chartId, isPanning);
+		// A heavy layer is shown as its image while the chart pans (pan-image.ts).
+		gpuCoordinator.setPanning(layout.chartId, isPanning);
 	}
 
 	let chartCellEl: HTMLDivElement;

@@ -665,6 +665,9 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 		// The renderer's to keep (easeOpacityTo): written back over this.
 		view.setFloat32(UNIFORM_OFFSETS.OPACITY, 1, LE);
 		drawsList = culled;
+		// A culled scatter is heavy and placed only by its scales: shown as an
+		// image of itself while its chart pans (pan-image.ts).
+		renderer.imageable = culled;
 		cullInputs.renderer = culled ? renderer : null;
 		cullInputs.rows = culled ? xData.length : 0;
 		// While a switch moves a binding, the culling reads where it is drawn.
@@ -705,7 +708,7 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 		if (!culling || !renderer?.resourcesCreated) return;
 		const key = `dots-cull:${cullId}`;
 		const chartId = chartContext.chartId;
-		gpuCoordinator.registerPlacement(key, chartId, cull.place);
+		gpuCoordinator.registerPlacement(key, chartId, cull.place, renderer);
 		gpuCoordinator.invalidateChart(chartId);
 		return () => {
 			gpuCoordinator.removePlacement(key);
