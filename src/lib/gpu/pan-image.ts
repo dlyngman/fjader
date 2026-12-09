@@ -389,11 +389,24 @@ export function imageParams<T extends Float32Array>(
 }
 
 /**
+ * Frames a swap of images crossfades over (the composite's `fade`): a
+ * renewal's image replaces a stretched one without a step. No renewal starts
+ * while one runs (its first slice would clear the image fading out).
+ */
+export const IMAGE_FADE_FRAMES = 4;
+
+/** Bytes of the composite's fade uniform (IMAGE_COMPOSITE_WGSL's Fade). */
+export const IMAGE_FADE_BYTES = 16;
+
+/**
  * The composite: one triangle over the plot's viewport, each fragment the
  * image's texel under it through this frame's scales (the chart's
- * immediates, set for the pass) and the image's (the uniform): imageMap, per
- * fragment. Linear sampling; past the image, nothing. Premultiplied, as every
- * layer draws, laid over what is beneath as the layer would have drawn there.
+ * immediates, set for the pass) and the image's (its uniform): imageMap, per
+ * fragment. Two images, the one shown and the one it replaced, mixed by
+ * `fade.t` (1: the shown alone): a mix of premultiplied colour is an exact
+ * crossfade, its coverage kept. Linear sampling; past an image, nothing.
+ * Premultiplied, as every layer draws, laid over what is beneath as the layer
+ * would have drawn there.
  */
 export const IMAGE_COMPOSITE_WGSL = /* wgsl */ `
 requires immediate_address_space;
@@ -411,24 +424,39 @@ struct ImageParams {
   tex: vec2<f32>,
   bounds: vec2<f32>,
 };
+struct Fade { t: f32, _a: f32, _b: f32, _c: f32 };
 @group(0) @binding(0) var<uniform> image: ImageParams;
 @group(0) @binding(1) var imageTex: texture_2d<f32>;
 @group(0) @binding(2) var imageSampler: sampler;
+@group(0) @binding(3) var<uniform> before: ImageParams;
+@group(0) @binding(4) var beforeTex: texture_2d<f32>;
+@group(0) @binding(5) var<uniform> fade: Fade;
 
 @vertex fn imageVertex(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
   let p = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u));
   return vec4<f32>(p * 2.0 - 1.0, 0.0, 1.0);
 }
 
+// An image's colour at plot pixel p, or nothing past it. Sampled in uniform
+// control flow (the sample is taken, then dropped), as WGSL asks.
+fn sampleImage(params: ImageParams, tex: texture_2d<f32>, p: vec2<f32>) -> vec4<f32> {
+  let kx = params.scales.y * params.bounds.x;
+  let ky = params.scales.w * params.bounds.y;
+  let qx = (chartScales.x.p1 - params.scales.x) * kx + p.x * kx / (chartScales.x.p3 * params.plot.z);
+  let qy = params.bounds.y - (chartScales.y.p1 - params.scales.z) * ky - ky / chartScales.y.p3
+    + p.y * ky / (chartScales.y.p3 * params.plot.w);
+  let q = vec2<f32>(qx, qy);
+  let c = textureSampleLevel(tex, imageSampler, q / params.tex, 0.0);
+  let inside = all(q >= vec2<f32>(0.0)) && all(q <= params.bounds);
+  return select(vec4<f32>(0.0), c, inside);
+}
+
 @fragment fn imageFragment(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
   let p = pos.xy - image.plot.xy;
-  let kx = image.scales.y * image.bounds.x;
-  let ky = image.scales.w * image.bounds.y;
-  let qx = (chartScales.x.p1 - image.scales.x) * kx + p.x * kx / (chartScales.x.p3 * image.plot.z);
-  let qy = image.bounds.y - (chartScales.y.p1 - image.scales.z) * ky - ky / chartScales.y.p3
-    + p.y * ky / (chartScales.y.p3 * image.plot.w);
-  let q = vec2<f32>(qx, qy);
-  if (any(q < vec2<f32>(0.0)) || any(q > image.bounds)) { discard; }
-  return textureSampleLevel(imageTex, imageSampler, q / image.tex, 0.0);
+  let shown = sampleImage(image, imageTex, p);
+  let replaced = sampleImage(before, beforeTex, p);
+  let c = mix(replaced, shown, clamp(fade.t, 0.0, 1.0));
+  if (c.a <= 0.0) { discard; }
+  return c;
 }
 `;

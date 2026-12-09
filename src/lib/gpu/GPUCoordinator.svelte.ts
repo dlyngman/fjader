@@ -68,6 +68,8 @@ import {
 	imageStretch,
 	IMAGE_STRETCH_EXACT,
 	IMAGE_STRETCH_ZOOM,
+	IMAGE_FADE_FRAMES,
+	IMAGE_FADE_BYTES,
 	dataBox,
 	reachMargins,
 	type DataBox,
@@ -321,7 +323,6 @@ interface ImageFace {
 	frameBuffer: GPUBuffer;
 	frameGroup: GPUBindGroup;
 	params: GPUBuffer;
-	compositeGroup: GPUBindGroup;
 	/** The chart's immediates it was drawn for, and widened: what it was drawn with. */
 	base: Float32Array<ArrayBuffer>;
 	scales: Float32Array<ArrayBuffer>;
@@ -353,6 +354,17 @@ interface ChartImage {
 	/** A renewal under way: the next slice to draw into `back`, of `slices`; −1: none. */
 	next: number;
 	slices: number;
+	/**
+	 * A swap crossfading: the face replaced (shown under the new front, mixed
+	 * by the composite's fade), the frame it began, the fade last written and
+	 * its buffer. No renewal starts while it runs: `before` is the back face.
+	 */
+	before: ImageFace | null;
+	swapFrame: number;
+	fadeT: number;
+	fade: GPUBuffer | null;
+	/** The composite's groups, by the faces they show (front over before): made once each. */
+	groups: { shown: ImageFace; before: ImageFace; group: GPUBindGroup }[];
 }
 
 /**
@@ -3436,9 +3448,8 @@ export class GPUCoordinator {
 
 			// Shown as its image: the composite, then the run's state for the next layer.
 			if (layer === chartConfig.imageUse) {
-				const front = chartConfig.image!.front!;
 				passEncoder.setPipeline(this.#ensureImagePipeline());
-				passEncoder.setBindGroup(0, front.compositeGroup);
+				passEncoder.setBindGroup(0, this.#compositeGroup(chartConfig.image!));
 				passEncoder.setImmediates(0, chartConfig.immediates);
 				passEncoder.draw(3);
 				currentPipeline = null;
@@ -3874,7 +3885,18 @@ export class GPUCoordinator {
 		let image = chart.image;
 		if (!image || image.layer !== layer) {
 			if (image) this.#dropImage(chart);
-			image = chart.image = { layer, front: null, back: null, next: -1, slices: 0 };
+			image = chart.image = {
+				layer,
+				front: null,
+				back: null,
+				next: -1,
+				slices: 0,
+				before: null,
+				swapFrame: -1,
+				fadeT: 1,
+				fade: null,
+				groups: []
+			};
 		}
 		const now = chart.immediates;
 		const content = (layer.renderer as { contentVersion?: number }).contentVersion ?? 0;
@@ -4051,7 +4073,11 @@ export class GPUCoordinator {
 		// Shown through a pan, a zoom (when there is an image to stretch), their
 		// settling, and at rest until the image is exact again (a renewal lands).
 		const settling =
-			chart.imageActive && (!resting || chart.imageStretched || (image0?.next ?? -1) >= 0);
+			chart.imageActive &&
+			(!resting ||
+				chart.imageStretched ||
+				(image0?.next ?? -1) >= 0 ||
+				(image0?.before ?? null) !== null);
 		const active = chart.panning || settling || (zooming && !!image0?.front?.drawn);
 		if (!active) {
 			chart.imageActive = false;
@@ -4083,7 +4109,18 @@ export class GPUCoordinator {
 		let image = chart.image;
 		if (!image || image.layer !== layer) {
 			if (image) this.#dropImage(chart);
-			image = chart.image = { layer, front: null, back: null, next: -1, slices: 0 };
+			image = chart.image = {
+				layer,
+				front: null,
+				back: null,
+				next: -1,
+				slices: 0,
+				before: null,
+				swapFrame: -1,
+				fadeT: 1,
+				fade: null,
+				groups: []
+			};
 		}
 		const vp = chart.viewport;
 		const content = (layer.renderer as { contentVersion?: number }).contentVersion ?? 0;
@@ -4130,6 +4167,7 @@ export class GPUCoordinator {
 			chart.imageStretched = false;
 			chart.imageCull = face;
 			chart.imageWhole = true;
+			image.before = null;
 			return;
 		}
 		const map = imageMap(front.scales, now, front.rect);
@@ -4154,6 +4192,7 @@ export class GPUCoordinator {
 			chart.imageStretched = false;
 			chart.imageCull = face;
 			chart.imageWhole = true;
+			image.before = null;
 			return;
 		}
 		const stretch = imageStretch(map);
@@ -4192,6 +4231,16 @@ export class GPUCoordinator {
 				this.invalidateChart(chart.chartId);
 				return;
 			}
+		}
+
+		// A swap crossfading: frames until it ends, and no renewal (its first
+		// slice would clear the image fading out).
+		if (image.before !== null) {
+			if (this.#frameId - image.swapFrame < IMAGE_FADE_FRAMES) {
+				this.invalidateChart(chart.chartId);
+				return;
+			}
+			image.before = null;
 		}
 
 		// A renewal, of the view as it is (and where a pan is taking it): when
@@ -4324,15 +4373,6 @@ export class GPUCoordinator {
 				usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
 			});
 			this.#ensureImagePipeline();
-			const compositeGroup = device.createBindGroup({
-				label: `pan-image-composite-${chart.chartId}`,
-				layout: this.#imageLayout!,
-				entries: [
-					{ binding: 0, resource: { buffer: params } },
-					{ binding: 1, resource: view },
-					{ binding: 2, resource: this.#imageSampler! }
-				]
-			});
 			const scales = new Float32Array(now.length);
 			face = {
 				rect,
@@ -4341,7 +4381,6 @@ export class GPUCoordinator {
 				frameBuffer,
 				frameGroup,
 				params,
-				compositeGroup,
 				base: new Float32Array(now.length),
 				scales,
 				scalesRows: new Uint32Array(scales.buffer),
@@ -4530,11 +4569,14 @@ export class GPUCoordinator {
 			image.next = slice + 1;
 			return;
 		}
-		// Whole: shown from the next frame.
+		// Whole: the front from this frame, crossfaded in over the one it
+		// replaces (IMAGE_FADE_FRAMES).
 		back.drawn = true;
+		image.before = image.front;
 		image.back = image.front;
 		image.front = back;
 		image.next = -1;
+		image.swapFrame = this.#frameId;
 	}
 
 	/** A pass drawing into a face, under its frame and widened scales; cleared, or onto what it holds. */
@@ -4573,6 +4615,7 @@ export class GPUCoordinator {
 		chart.imageCull = null;
 		if (image.front) this.#dropFace(image.front);
 		if (image.back) this.#dropFace(image.back);
+		if (image.fade) this.retire(image.fade);
 	}
 
 	#dropFace(face: ImageFace): void {
@@ -4581,6 +4624,57 @@ export class GPUCoordinator {
 		const texture = face.texture;
 		this.#device?.queue.onSubmittedWorkDone().then(() => texture.destroy());
 	}
+
+	/**
+	 * The composite's group for the image's front, over the face it replaced
+	 * while a swap crossfades (else over itself), and the fade written for
+	 * this frame: 0 at the swap, 1 IMAGE_FADE_FRAMES on. Groups are made once
+	 * for each pair of faces; the fade is written only while it moves.
+	 */
+	#compositeGroup(image: ChartImage): GPUBindGroup {
+		const device = this.#device!;
+		const front = image.front!;
+		const before = image.before ?? front;
+		const t =
+			image.before === null
+				? 1
+				: Math.min(1, (this.#frameId - image.swapFrame) / IMAGE_FADE_FRAMES);
+		image.fade ??= device.createBuffer({
+			label: 'pan-image-fade',
+			size: IMAGE_FADE_BYTES,
+			usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
+		});
+		if (t !== image.fadeT) {
+			this.#fadeScratch[0] = t;
+			device.queue.writeBuffer(image.fade, 0, this.#fadeScratch);
+			image.fadeT = t;
+		}
+		const groups = image.groups;
+		for (let i = 0; i < groups.length; i++) {
+			if (groups[i].shown === front && groups[i].before === before) return groups[i].group;
+		}
+		// Faces given up (a texture grown) leave their groups.
+		for (let i = groups.length - 1; i >= 0; i--) {
+			const g = groups[i];
+			const live = (f: ImageFace) => f === image.front || f === image.back;
+			if (!live(g.shown) || !live(g.before)) groups.splice(i, 1);
+		}
+		const group = device.createBindGroup({
+			label: 'pan-image-composite',
+			layout: this.#imageLayout!,
+			entries: [
+				{ binding: 0, resource: { buffer: front.params } },
+				{ binding: 1, resource: front.view },
+				{ binding: 2, resource: this.#imageSampler! },
+				{ binding: 3, resource: { buffer: before.params } },
+				{ binding: 4, resource: before.view },
+				{ binding: 5, resource: { buffer: image.fade } }
+			]
+		});
+		groups.push({ shown: front, before, group });
+		return group;
+	}
+	#fadeScratch = new Float32Array(IMAGE_FADE_BYTES / 4);
 
 	#imagePipeline: GPURenderPipeline | null = null;
 	#imageLayout: GPUBindGroupLayout | null = null;
@@ -4603,7 +4697,10 @@ export class GPUCoordinator {
 			entries: [
 				{ binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
 				{ binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: {} },
-				{ binding: 2, visibility: GPUShaderStage.FRAGMENT, sampler: {} }
+				{ binding: 2, visibility: GPUShaderStage.FRAGMENT, sampler: {} },
+				{ binding: 3, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+				{ binding: 4, visibility: GPUShaderStage.FRAGMENT, texture: {} },
+				{ binding: 5, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } }
 			]
 		});
 		this.#imageSampler = device.createSampler({
