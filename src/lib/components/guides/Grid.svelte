@@ -235,7 +235,7 @@
 			{zIndex}
 			fadeFrom={layer.incoming ? 0 : 1}
 			fadeTo={layer.frozen ? 0 : 1}
-			onFaded={() => xGuide.handoff.faded(layer.id)}
+			onFaded={layer.frozen ? () => xGuide.handoff.faded(layer.id) : undefined}
 		/>
 	{/if}
 {/each}
@@ -253,7 +253,7 @@
 			{zIndex}
 			fadeFrom={layer.incoming ? 0 : 1}
 			fadeTo={layer.frozen ? 0 : 1}
-			onFaded={() => yGuide.handoff.faded(layer.id)}
+			onFaded={layer.frozen ? () => yGuide.handoff.faded(layer.id) : undefined}
 		/>
 	{/if}
 {/each}

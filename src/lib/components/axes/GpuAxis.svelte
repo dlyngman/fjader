@@ -220,6 +220,10 @@
 			drawnWith =
 				!isBand && s && hasEntered(s) && 'tickFrame' in s ? (s as ContinuousScaleState) : null;
 			if (!before || !drawnWith || before === drawnWith || count === 0) return;
+			// An incoming axis not shown yet is at alpha 0: nothing to freeze or fade
+			// out. It simply takes the newer scale, still waiting for its labels.
+			const live = handoff.live;
+			if (live.incoming && shownId !== live.id) return;
 			handoff.handOff(freeze(before));
 		});
 	});
@@ -258,28 +262,8 @@
 		return { ticks: out, count: n, title: frozenTitle, slots };
 	}
 
-	/**
-	 * Incoming layers that have faded in: from when their labels and title are
-	 * painted (a label not painted is not drawn, and its tick waits for it),
-	 * and then for good, whatever labels come later.
-	 */
-	let shown = $state(new Set<number>());
-	$effect(() => {
-		const live = handoff.live;
-		if (!live.incoming || shown.has(live.id)) return;
-		void atlas.paintVersion;
-		const n = count;
-		const t = ticks;
-		const slot = title?.slot ?? -1;
-		untrack(() => {
-			if (slot >= 0 && !atlas.isRasterized(slot)) return;
-			for (let i = 0; i < n; i++) {
-				const label = t[i * 4 + 2];
-				if (label >= 0 && !atlas.isRasterized(label)) return;
-			}
-			shown = new Set([...shown, live.id]);
-		});
-	});
+	/** The scale the committed ticks are of: an incoming axis waits for its own. */
+	let committedScale = $state.raw<unknown>(null);
 
 	/** The continuous frame and formatter the ticks were last written from. */
 	let lastFrame: unknown = null;
@@ -333,6 +317,7 @@
 				}
 				sweep();
 				commitTicks(list.length, false);
+				committedScale = s;
 			});
 			return;
 		}
@@ -359,6 +344,35 @@
 			}
 			sweep();
 			commitTicks(frame.length, crossfading);
+			committedScale = s;
+		});
+	});
+
+	/**
+	 * The live incoming layer has faded in: from when its own scale's ticks
+	 * are committed (`committedScale`: before that, `ticks` are the old
+	 * scale's, already painted) and their labels and title are painted (a
+	 * label not painted is not drawn, and its tick waits for it). Then for
+	 * good, whatever labels come later. After the tick commit's effect, which
+	 * it waits on. Only the live layer is ever waited for: one id.
+	 */
+	let shownId = $state(-1);
+	$effect(() => {
+		const live = handoff.live;
+		if (!live.incoming || shownId === live.id) return;
+		if (committedScale !== scale) return;
+		void atlas.paintVersion;
+		const n = count;
+		const t = ticks;
+		const slot = title?.slot ?? -1;
+		if (n === 0 && slot < 0) return;
+		untrack(() => {
+			if (slot >= 0 && !atlas.isRasterized(slot)) return;
+			for (let i = 0; i < n; i++) {
+				const label = t[i * 4 + 2];
+				if (label >= 0 && !atlas.isRasterized(label)) return;
+			}
+			shownId = live.id;
 		});
 	});
 
@@ -429,8 +443,8 @@
 			title={layer.frozen ? layer.frozen.title : title}
 			color={colorWatch.rgba}
 			fadeFrom={layer.incoming ? 0 : 1}
-			fadeTo={layer.frozen ? 0 : !layer.incoming || shown.has(layer.id) ? 1 : 0}
-			onFaded={() => handoff.faded(layer.id)}
+			fadeTo={layer.frozen ? 0 : !layer.incoming || shownId === layer.id ? 1 : 0}
+			onFaded={layer.frozen ? () => handoff.faded(layer.id) : undefined}
 		/>
 	{/each}
 {/if}

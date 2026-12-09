@@ -87,12 +87,16 @@
 		layerAlpha: { binding: BINDINGS.CONSTANTS, offset: 48 },
 		initialLayerAlpha: untrack(() => fadeFrom)
 	});
-	// The layer fades to `fadeTo` on the renderer's own clock; a fade to 0 says so when settled.
+	// The layer fades to `fadeTo` on the renderer's own clock; a fade to 0 says so
+	// when settled, if anyone asks. Whether someone asks is tracked, not the
+	// callback (a new arrow on every render of the parent): a layer frozen while
+	// already at 0 (it never faded in) is told again, and settles at once.
 	$effect(() => {
 		const r = renderer;
 		const target = fadeTo;
+		const asked = !!onFaded;
 		if (!r) return;
-		untrack(() => r.fadeLayerTo(target, target === 0 ? () => onFaded?.() : undefined));
+		untrack(() => r.fadeLayerTo(target, target === 0 && asked ? () => onFaded?.() : undefined));
 	});
 	const renderer = $derived(host.renderer);
 	const initializationError = $derived(host.error);
