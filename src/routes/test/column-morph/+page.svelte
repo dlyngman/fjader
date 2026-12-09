@@ -34,19 +34,45 @@
 	 * check that nothing leaked: exactly the current x and y columns held, by
 	 * their lifecycle and the driver each, and no submit rejected (`summary`).
 	 * Saved as rapid-column-morph-<rows>.json.
+	 *
+	 * Time switches: what a column switch costs, at 500k, 1M and 2M rows in
+	 * one load. Per tier a table of its own (wide_500k, …; the one before is
+	 * dropped once the next has drawn), a fresh chart, then six switches 1.5 s
+	 * apart (x, x, y, x, y, then x and y together), timed by the dashboard's
+	 * frame probe: per frame the interval and main-thread work, per submit
+	 * each pass's GPU time by label (`morph`, `placement`, the chart's render
+	 * pass). Each switch is a phase of its own (`<tier>/<n>`), and its record
+	 * says when the switched columns were first on the GPU. The trace is
+	 * taken off first (its wrappers would be timed too; `traced` in the log
+	 * says whether it was ever on). Saved as switch-timing-column-morph.json;
+	 * scripts/measure/column_morph.py reads it. Needs timestamp queries.
+	 *
+	 *   ?trace=0  no destroyed-buffer trace at all (Record and Rapid then
+	 *             report no rejected submits: they are not looked for)
+	 *   ?cullK=N&cullCell=C  rows a cell keeps and its side in CSS px, in place
+	 *             of the dots' rules (GPUCoordinator.cullK, .cullCell): what
+	 *             culling harder would save. In the log and its file name.
+	 *   ?color=1  dots coloured by `cat`, six categories at random over the
+	 *             rows: a change in which rows a cell keeps shows as colour.
+	 *
+	 * Cull: on / every row. Remounts the chart with culling (the default for
+	 * this many rows) or with every row drawn (`GPUCoordinator.cullFrom`), for
+	 * judging by eye whether re-culling moving dots shimmers.
 	 */
 	import { initFjader } from '$lib';
 	import { onDestroy, onMount, tick } from 'svelte';
 	import { ChartContainer, AxisLeft, AxisBottom, Grid, DotsMark } from '$lib/components';
+	import { FrameProbe } from '../dashboard-30/frame-probe';
+
+	const search = typeof location !== 'undefined' ? new URLSearchParams(location.search) : null;
 
 	// Before any GPU object is made: the trace must see every bind group.
-	const trace = installTrace();
+	const trace = installTrace(search?.get('trace') !== '0');
 	// The prototypes are the page's to put back: another route would run wrapped.
 	onDestroy(() => trace.restore());
 
 	const { queryEngine, gpuCoordinator, scaleRegistry } = initFjader();
 
-	const search = typeof location !== 'undefined' ? new URLSearchParams(location.search) : null;
 	const rows = Math.max(1, Math.round(Number(search?.get('rows') ?? 200_000)) || 200_000);
 
 	/** The table's columns: names that no other column's name contains. */
@@ -58,20 +84,56 @@
 	let recording = $state('');
 	let rapidDone = $state(false);
 	let done = $state(false);
+	/** The table the chart reads: `wide`, or a tier's of Time switches. */
+	let table = $state('wide');
+	let tableRows = $state(rows);
+	let chartEl = $state(null);
+	/** Whether the chart culls (cullFrom as the library sets it) or draws every row. */
+	let culled = $state(true);
+	const CULL_FROM = gpuCoordinator.cullFrom;
+	// Fixed before any mark sets up: the lifecycle reads them then.
+	const knob = (name) => {
+		const v = search?.get(name);
+		return v === null || v === undefined || v === '' ? null : Number(v);
+	};
+	gpuCoordinator.cullK = knob('cullK');
+	gpuCoordinator.cullCell = knob('cullCell');
+	const COLOR = search?.get('color') === '1';
+	const TIMING_FILE = `switch-timing-column-morph${COLOR ? '-color' : ''}${
+		gpuCoordinator.cullK === null ? '' : `-k${gpuCoordinator.cullK}`
+	}${gpuCoordinator.cullCell === null ? '' : `-cell${gpuCoordinator.cullCell}`}.json`;
+	let timing = $state('');
+	let timingDone = $state(false);
+	let timingFailed = $state('');
+	const busy = $derived(!!recording || !!timing || done || rapidDone || timingDone);
 
-	onMount(async () => {
-		// hash() gives 64 bits; modulo a million, divided down: a value in [0, 1).
+	/** The cull read once, as the lifecycle sets up: the chart is remounted to change it. */
+	function setCulled(on) {
+		gpuCoordinator.cullFrom = on ? CULL_FROM : Infinity;
+		culled = on;
+	}
+
+	/**
+	 * A wide table of `n` rows: the same rows on every load, no file. hash()
+	 * gives 64 bits; modulo a million, divided down: a value in [0, 1).
+	 */
+	async function makeTable(name, n) {
 		const u = (k) => `((hash(i * 7 + ${k}) % 1000000) / 1000000.0)`;
 		await queryEngine.exec(`
-			CREATE TABLE wide AS
+			CREATE OR REPLACE TABLE ${name} AS
 			SELECT
 				CAST(${u(1)} AS REAL) AS uniform,
 				CAST(50 + 10 * (${u(2)} + ${u(3)} + ${u(4)} - 1.5) AS REAL) AS normal,
 				CAST(pow(${u(5)}, 3) * 200 AS REAL) AS skewed,
 				CAST(${u(6)} * 10000 - 5000 AS REAL) AS wide,
-				CAST(${u(7)} * 0.01 AS REAL) AS small
-			FROM range(0, ${rows}) r(i)
+				CAST(${u(7)} * 0.01 AS REAL) AS small,
+				'c' || CAST(hash(i * 7 + 8) % 6 AS VARCHAR) AS cat
+			FROM range(0, ${n}) r(i)
 		`);
+	}
+
+	onMount(async () => {
+		await makeTable('wide', rows);
 		loaded = true;
 	});
 
@@ -88,17 +150,21 @@
 	 * GPUQueue.submit (checks the groups set since the last one). Stacks are
 	 * taken only on a destroy.
 	 */
-	function installTrace() {
+	function installTrace(on) {
 		const restores = [];
 		const out = {
 			destroyed: [],
 			submits: [],
+			/** Whether the wrappers are in place now. */
+			active: false,
 			/** Puts every wrapped method back. Not saved with the log (a function). */
 			restore: () => {
 				for (const r of restores.splice(0)) r();
+				out.active = false;
 			}
 		};
-		if (typeof GPUDevice === 'undefined') return out;
+		if (!on || typeof GPUDevice === 'undefined') return out;
+		out.active = true;
 		const wrap = (proto, name, make) => {
 			const original = proto[name];
 			proto[name] = make(original);
@@ -197,7 +263,7 @@
 		}
 		const columns = [];
 		for (const column of gpuCoordinator.tableColumns.held()) {
-			if (column.key.table !== 'wide') continue;
+			if (column.key.table !== table) continue;
 			const name = COLUMNS.find((c) => column.key.expr.includes(`"${c}"`)) ?? column.key.expr;
 			columns.push({
 				name,
@@ -364,12 +430,154 @@
 		a.click();
 		URL.revokeObjectURL(a.href);
 	}
+	/** Time switches' tiers: rows, and the table each reads. */
+	const TIERS = [
+		[500_000, 'wide_500k'],
+		[1_000_000, 'wide_1m'],
+		[2_000_000, 'wide_2m']
+	];
+	/** Each tier's switches, from x uniform, y normal: one axis, then both at once. */
+	const TIMED = [
+		{ x: 'normal' },
+		{ x: 'skewed' },
+		{ y: 'wide' },
+		{ x: 'uniform' },
+		{ y: 'normal' },
+		{ x: 'wide', y: 'skewed' }
+	];
+	const SWITCH_MS = 1500;
+
+	/** Whether the table's column `name` is held with its rows on the GPU. */
+	function onGpu(name) {
+		for (const column of gpuCoordinator.tableColumns.held()) {
+			if (column.key.table === table && column.key.expr.includes(`"${name}"`) && column.buffer)
+				return true;
+		}
+		return false;
+	}
+
+	async function timeSwitches() {
+		// The trace's wrappers would be timed with everything else: off before
+		// the probe patches the same prototypes over them.
+		const traced = trace.active;
+		trace.restore();
+		timing = 'starting';
+		const pointerEvents = document.body.style.pointerEvents;
+		document.body.style.pointerEvents = 'none';
+		const switches = [];
+		const tiers = [];
+		let probe = null;
+		try {
+			if (!(await gpuCoordinator.ready)) throw new Error('no WebGPU device');
+			probe = new FrameProbe({ mutationRoot: null, device: gpuCoordinator.device });
+			if (!probe.passesTimed) throw new Error('this device has no timestamp queries');
+			probe.start();
+			for (const [tierRows, name] of TIERS) {
+				const tier = name.slice('wide_'.length);
+				probe.setPhase(`${tier}/setup`);
+				timing = `${tier}: making the table`;
+				const made = performance.now();
+				await makeTable(name, tierRows);
+				const madeMs = performance.now() - made;
+				const previous = table;
+				timing = `${tier}: first draw`;
+				xCol = 'uniform';
+				yCol = 'normal';
+				table = name;
+				tableRows = tierRows;
+				await tick();
+				const mounted = performance.now();
+				let drawn = false;
+				for (let f = 0; f < 1200 && !drawn; f++) {
+					await frame();
+					drawn = onGpu('uniform') && onGpu('normal');
+				}
+				if (!drawn) throw new Error(`${name}: its columns never reached the GPU`);
+				const firstDrawMs = performance.now() - mounted;
+				// The entrance, and the axes' first ticks.
+				await sleep(1000);
+				// The chart before is gone: its table can go too.
+				await queryEngine.exec(`DROP TABLE IF EXISTS ${previous}`);
+				const chartId = chartEl?.querySelector('canvas[data-chart-id]')?.dataset.chartId ?? null;
+				tiers.push({ tier, rows: tierRows, table: name, chartId, madeMs, firstDrawMs });
+				for (let i = 0; i < TIMED.length; i++) {
+					const change = TIMED[i];
+					const phase = `${tier}/${i}`;
+					timing = `${tier}: ${Object.entries(change)
+						.map(([a, c]) => `${a} → ${c}`)
+						.join(', ')}`;
+					await frame();
+					probe.setPhase(phase);
+					const t = performance.now();
+					if (change.x) xCol = change.x;
+					if (change.y) yCol = change.y;
+					const wanted = [change.x, change.y].filter(Boolean);
+					// Polled each frame until there: when the morph has somewhere to go.
+					let onGpuAt = null;
+					const end = t + SWITCH_MS;
+					while (performance.now() < end) {
+						await frame();
+						if (onGpuAt === null && wanted.every(onGpu)) onGpuAt = performance.now();
+					}
+					switches.push({
+						tier,
+						rows: tierRows,
+						index: i,
+						phase,
+						chartId,
+						change,
+						t,
+						onGpuMs: onGpuAt === null ? null : onGpuAt - t
+					});
+				}
+				probe.setPhase(`${tier}/end`);
+			}
+			// The GPU's timings resolve a few frames after their submit.
+			timing = 'collecting';
+			await sleep(600);
+			probe.stop();
+			const blob = new Blob(
+				[
+					JSON.stringify({
+						page: 'column-morph',
+						run: 'switch-timing',
+						switchMs: SWITCH_MS,
+						traced,
+						culled,
+						cullFrom: gpuCoordinator.cullFrom,
+						cullK: gpuCoordinator.cullK,
+						cullCell: gpuCoordinator.cullCell,
+						color: COLOR,
+						viewport: { w: innerWidth, h: innerHeight, dpr: devicePixelRatio },
+						userAgent: navigator.userAgent,
+						tiers,
+						switches,
+						probe: probe.toJSON()
+					})
+				],
+				{ type: 'application/json' }
+			);
+			const a = document.createElement('a');
+			a.href = URL.createObjectURL(blob);
+			a.download = TIMING_FILE;
+			a.click();
+			URL.revokeObjectURL(a.href);
+			timingDone = true;
+		} catch (error) {
+			console.error(error);
+			timingFailed = error.message;
+		} finally {
+			probe?.destroy();
+			document.body.style.pointerEvents = pointerEvents;
+			timing = '';
+		}
+	}
 </script>
 
 <div class="page">
 	<h2>Column switch on a resident scatter</h2>
 	<p>
-		{rows.toLocaleString()} rows of <code>wide</code>. Switch x or y: today the dots snap.
+		{tableRows.toLocaleString()} rows of <code>{table}</code>. Switch x or y: the dots travel.
 	</p>
 	{#if !loaded}
 		<p>Making the table…</p>
@@ -387,30 +595,47 @@
 					{#each COLUMNS as c (c)}<option value={c}>{c}</option>{/each}
 				</select>
 			</label>
-			<button disabled={!!recording || done || rapidDone} onclick={record}>
-				Record switches (~7 s)
-			</button>
-			<button disabled={!!recording || done || rapidDone} onclick={rapid}>
-				Rapid switches (~4 s)
+			<button disabled={busy} onclick={record}>Record switches (~7 s)</button>
+			<button disabled={busy} onclick={rapid}>Rapid switches (~4 s)</button>
+			<button disabled={busy} onclick={timeSwitches}>Time switches (~45 s)</button>
+			<button disabled={!!recording || !!timing} onclick={() => setCulled(!culled)}>
+				Cull: {culled ? 'on' : 'every row'}
 			</button>
 		</p>
 		<!-- One line of fixed height: a label that changes length must not move the chart. -->
 		<p class="status">
 			{recording
 				? `running: ${recording}…`
-				: done
-					? `done: saved gap-column-morph-${rows}.json (reload to rerun)`
-					: rapidDone
-						? `done: saved rapid-column-morph-${rows}.json (reload to rerun)`
-						: ''}
+				: timing
+					? `timing: ${timing}…`
+					: timingFailed
+						? `Time switches failed: ${timingFailed}`
+						: timingDone
+							? `done: saved ${TIMING_FILE} (reload to rerun)`
+							: done
+								? `done: saved gap-column-morph-${rows}.json (reload to rerun)`
+								: rapidDone
+									? `done: saved rapid-column-morph-${rows}.json (reload to rerun)`
+									: ''}
 		</p>
-		<div class="chart-wrapper">
-			<ChartContainer xLabel={xCol} yLabel={yCol}>
-				<AxisLeft />
-				<AxisBottom />
-				<Grid />
-				<DotsMark table="wide" x={xCol} y={yCol} r={1.5} opacity={0.3} tooltip={false} />
-			</ChartContainer>
+		<div class="chart-wrapper" bind:this={chartEl}>
+			<!-- A new table or a change of culling is a new chart: both are read as it sets up. -->
+			{#key `${table}|${culled}`}
+				<ChartContainer xLabel={xCol} yLabel={yCol}>
+					<AxisLeft />
+					<AxisBottom />
+					<Grid />
+					<DotsMark
+						{table}
+						x={xCol}
+						y={yCol}
+						fill={COLOR ? 'cat' : undefined}
+						r={1.5}
+						opacity={0.3}
+						tooltip={false}
+					/>
+				</ChartContainer>
+			{/key}
 		</div>
 	{/if}
 </div>
