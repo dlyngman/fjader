@@ -1,4 +1,9 @@
 import { describe, it, expect, beforeAll } from 'vitest';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { scaleTemplateSystem } from '$lib/gpu/ScaleTemplateSystem';
 import {
 	cullCell,
 	cullK,
@@ -8,6 +13,9 @@ import {
 	CULL_MAX_K,
 	DotsCull,
 	cellGrid,
+	axisOrigin,
+	ORIGIN_DRIFT,
+	DOTS_CULL_KERNELS,
 	type CullInputs
 } from './dots-cull';
 import { BitsetCompactor, ScratchBuffer } from '$lib/gpu/BitsetCompactor';
@@ -341,10 +349,45 @@ describe("the grid's cells", () => {
 	});
 
 	it('are fixed on screen for a band or point axis, or a scale with no stretch', () => {
-		expect(cellGrid(5, 0.5, 800, 2, false)).toEqual({ cells: 400, phase: 0, cellPx: 2 });
-		expect(cellGrid(5, 0, 800, 2, true)).toEqual({ cells: 400, phase: 0, cellPx: 2 });
-		expect(cellGrid(NaN, 0.5, 800, 2, true)).toEqual({ cells: 400, phase: 0, cellPx: 2 });
-		expect(cellGrid(5, Infinity, 800, 2, true)).toEqual({ cells: 400, phase: 0, cellPx: 2 });
+		const fixed = { pans: false, step: NaN, cells: 400, phase: 0, cellPx: 2 };
+		expect(cellGrid(5, 0.5, 800, 2, false)).toEqual(fixed);
+		expect(cellGrid(5, 0, 800, 2, true)).toEqual(fixed);
+		expect(cellGrid(NaN, 0.5, 800, 2, true)).toEqual(fixed);
+		expect(cellGrid(5, Infinity, 800, 2, true)).toEqual(fixed);
+	});
+
+	it('are where the kernel puts them, from an origin near p1 in f32', () => {
+		// The kernel: fract(sign(p3) * (p1 - origin) / step), all in f32.
+		const kernelPhase = (p1: number, p3: number, origin: number, step: number) => {
+			const o = f(f(Math.sign(p3) * f(f(p1) - f(origin))) / f(step));
+			return o - Math.floor(o);
+		};
+		const cases = [
+			[10.3, 0.06],
+			[-7.25, 0.5],
+			[1.7e12, 1 / 1.728e8],
+			[3, -0.2]
+		];
+		for (const [p1, p3] of cases) {
+			const g = cellGrid(f(p1), f(p3), 800, 2, true);
+			const origin = axisOrigin(new Float64Array([NaN, NaN]), f(p1), g.step);
+			expect(kernelPhase(p1, p3, origin, g.step)).toBeCloseTo(g.phase, 4);
+		}
+	});
+
+	it('take an origin on the step, exact in f32, kept through a pan', () => {
+		const held = new Float64Array([NaN, NaN]);
+		const step = 1 / 64;
+		const origin = axisOrigin(held, 10.3, step);
+		expect(origin / step).toBe(Math.floor(origin / step));
+		expect(Math.fround(origin)).toBe(origin);
+		expect(origin).toBeLessThanOrEqual(10.3);
+		// Panning within ORIGIN_DRIFT steps keeps it; past them, or a new step, moves it.
+		expect(axisOrigin(held, 10.3 + (ORIGIN_DRIFT - 1) * step, step)).toBe(origin);
+		expect(axisOrigin(held, 10.3 + (ORIGIN_DRIFT + 1) * step, step)).not.toBe(origin);
+		const moved = held[0];
+		expect(axisOrigin(held, held[0], step / 2)).toBe(moved);
+		expect(held[1]).toBe(step / 2);
 	});
 
 	it('do not move a row at the edge of a step for a pan', () => {
@@ -461,7 +504,7 @@ describe('a culling run again', () => {
 		expect(mark[1]).toBe(Math.ceil((257 * 257) / 64));
 	});
 
-	it('uploads its parameters only when they change: not for a brush, for a pan or a zoom', () => {
+	it('uploads its parameters only when they change: not for a brush, a pan or a zoom within a step', () => {
 		const { inputs, immediates, frame, writes } = setup();
 		const mask = { buffer: { label: 'mask', size: 4 }, version: 1 };
 		inputs.mask = mask as never;
@@ -473,14 +516,76 @@ describe('a culling run again', () => {
 		mask.version++;
 		expect(frame()).toHaveLength(6);
 		expect(uploads()).toBe(1);
-		// A pan: the grid's lines are where they were in the scale's units,
-		// elsewhere in the plot: its phase moves.
+		// 400 px a unit on 800 px, cells of 1 px at least: a step of 1/256.
+		// A pan: the kernel takes the phase from the chart's scales.
 		immediates[0] = 3.3;
 		expect(frame()).toHaveLength(6);
-		expect(uploads()).toBe(2);
-		// A zoom: another step, another phase.
+		expect(uploads()).toBe(1);
+		// A zoom within the step (480 px a unit): the cells across, the same.
+		immediates[2] = 0.6;
+		expect(frame()).toHaveLength(6);
+		expect(uploads()).toBe(1);
+		// A zoom across it (200 px a unit: a step of 1/128): a new step.
 		immediates[2] = 0.25;
 		frame();
+		expect(uploads()).toBe(2);
+		// A pan far past the origin (more than ORIGIN_DRIFT steps): a new origin.
+		immediates[0] = 3.3 + (ORIGIN_DRIFT + 1) / 128;
+		frame();
 		expect(uploads()).toBe(3);
+	});
+});
+
+// ----- The kernels' WGSL, where naga is installed -----
+
+const naga = spawnSync('naga', ['--version']).status === 0;
+
+/**
+ * Each culling kernel as the coordinator compiles it (the scale templates
+ * around it, for the dots' definition), validated by naga. Not Chrome's
+ * compiler, which is stricter in places (docs: a kernel still runs on a
+ * device before it is trusted), but it catches a reserved word, a type
+ * error or a missing declaration before a page shows "draws nothing".
+ *
+ * naga (30) knows neither the immediates extension nor push constants in
+ * WGSL: the chart's scales are declared to it as a uniform in a group of
+ * their own, which reads the same to the code that uses them.
+ */
+describe.skipIf(!naga)('the kernels’ WGSL (naga)', () => {
+	const dir = naga ? mkdtempSync(join(tmpdir(), 'fjader-dots-cull-')) : '';
+	const definition = {
+		x: { concept: 'position', channels: ['x'] },
+		y: { concept: 'position', channels: ['y'] },
+		placeholders: { x: '{{X_AXIS_LOGIC}}', y: '{{Y_AXIS_LOGIC}}' }
+	};
+	const pairs = [
+		['linear', 'linear'],
+		['log', 'symlog'],
+		['time', 'linear'],
+		['band', 'linear'],
+		['linear', 'band']
+	] as const;
+
+	it.each(DOTS_CULL_KERNELS.map((k) => [k.name, k] as const))('%s', (_name, kernel) => {
+		for (const [x, y] of pairs) {
+			const { shaderCode } = scaleTemplateSystem.generateShader(
+				{ x, y },
+				kernel.code,
+				definition as never,
+				`dots-${kernel.name}`
+			) as { shaderCode: string };
+			const file = join(dir, `${kernel.name}-${x}-${y}.wgsl`);
+			writeFileSync(
+				file,
+				shaderCode
+					.replace(/^requires immediate_address_space;/m, '')
+					.replace(
+						'var<immediate> chartScales: ChartScales;',
+						'@group(3) @binding(0) var<uniform> chartScales: ChartScales;'
+					)
+			);
+			const run = spawnSync('naga', [file], { encoding: 'utf8' });
+			expect(run.status, `${kernel.name} ${x}/${y}\n${run.stderr}`).toBe(0);
+		}
 	});
 });

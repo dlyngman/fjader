@@ -52,6 +52,18 @@
 	 *   ?cullK=N&cullCell=C  rows a cell keeps and its side in CSS px, in place
 	 *             of the dots' rules (GPUCoordinator.cullK, .cullCell): what
 	 *             culling harder would save. In the log and its file name.
+	 *   ?ladder=F  a culled cell is F to 2F times the rule's (cullLadder; the
+	 *             library's CULL_LADDER when left out). In the log and its
+	 *             file name.
+	 *
+	 * After each tier's switches, Time switches pans the plot (a drag back
+	 * and forth over 2 s) and zooms it (8 wheel steps in, 8 out), phases
+	 * `<tier>/pan` and `<tier>/zoom`: what a culled scatter's frame costs
+	 * while it moves under the pointer, and what it uploads.
+	 *
+	 *   ?cull=0   every row drawn from the start, as the Cull button's
+	 *             "every row": the reference for how a culled view looks.
+	 *
 	 *   ?color=1  dots coloured by `cat`, six categories at random over the
 	 *             rows: a change in which rows a cell keeps shows as colour.
 	 *
@@ -89,8 +101,11 @@
 	let tableRows = $state(rows);
 	let chartEl = $state(null);
 	/** Whether the chart culls (cullFrom as the library sets it) or draws every row. */
-	let culled = $state(true);
 	const CULL_FROM = gpuCoordinator.cullFrom;
+	// ?cull=0: every row drawn from the start (the reference a culled look is compared with).
+	const CULL_AT_LOAD = search?.get('cull') !== '0';
+	let culled = $state(CULL_AT_LOAD);
+	if (!CULL_AT_LOAD) gpuCoordinator.cullFrom = Infinity;
 	// Fixed before any mark sets up: the lifecycle reads them then.
 	const knob = (name) => {
 		const v = search?.get(name);
@@ -98,12 +113,15 @@
 	};
 	gpuCoordinator.cullK = knob('cullK');
 	gpuCoordinator.cullCell = knob('cullCell');
+	gpuCoordinator.cullLadder = knob('ladder');
 	const COLOR = search?.get('color') === '1';
 	// What the run was: the knobs fixed at load, and the Cull toggle as it is.
 	const timingFile = $derived(
 		`switch-timing-column-morph${COLOR ? '-color' : ''}${culled ? '' : '-nocull'}${
 			gpuCoordinator.cullK === null ? '' : `-k${gpuCoordinator.cullK}`
-		}${gpuCoordinator.cullCell === null ? '' : `-cell${gpuCoordinator.cullCell}`}.json`
+		}${gpuCoordinator.cullCell === null ? '' : `-cell${gpuCoordinator.cullCell}`}${
+			gpuCoordinator.cullLadder === null ? '' : `-ladder${gpuCoordinator.cullLadder}`
+		}.json`
 	);
 	let timing = $state('');
 	let timingDone = $state(false);
@@ -460,6 +478,81 @@
 		return false;
 	}
 
+	/** As dashboard-30 sends them: the chart's own gesture surface. */
+	const moveType =
+		typeof window !== 'undefined' && 'onpointerrawupdate' in window && window.self === window.top
+			? 'pointerrawupdate'
+			: 'pointermove';
+	function pointer(target, type, x, y, buttons = 0) {
+		target.dispatchEvent(
+			new PointerEvent(type, {
+				bubbles: type !== 'pointerenter' && type !== 'pointerleave',
+				cancelable: true,
+				composed: true,
+				pointerId: 1,
+				pointerType: 'mouse',
+				isPrimary: true,
+				button: 0,
+				buttons,
+				clientX: x,
+				clientY: y
+			})
+		);
+	}
+
+	/**
+	 * A pan, then a zoom, of the plot, as dashboard-30 does its axis: the
+	 * pointer in (the wheel zooms only after it has dwelt), a drag back and
+	 * forth over 2 s, one move a frame; then 8 wheel steps in and 8 out.
+	 */
+	async function panAndZoom(probe, tier) {
+		const svg = chartEl?.querySelector('svg.svg-foreground');
+		if (!svg) return;
+		const r = svg.getBoundingClientRect();
+		const at = (fx, fy) => [r.left + r.width * fx, r.top + r.height * fy];
+		const [cx, cy] = at(0.5, 0.5);
+		pointer(svg.closest('.chart-cell') ?? svg, 'pointerenter', cx, cy);
+		pointer(svg, 'pointerenter', cx, cy);
+		await sleep(400);
+		probe.setPhase(`${tier}/pan`);
+		const path = (t) => {
+			const u = t < 0.5 ? t * 2 : 2 - t * 2;
+			return at(0.35 + 0.3 * u, 0.4 + 0.2 * u);
+		};
+		const [x0, y0] = path(0);
+		pointer(svg, 'pointerdown', x0, y0, 1);
+		const start = performance.now();
+		for (;;) {
+			await frame();
+			const t = Math.min(1, (performance.now() - start) / 2000);
+			const [x, y] = path(t);
+			pointer(svg, moveType, x, y, 1);
+			if (t >= 1) break;
+		}
+		const [x1, y1] = path(1);
+		pointer(svg, 'pointerup', x1, y1, 0);
+		await sleep(500);
+		probe.setPhase(`${tier}/zoom`);
+		timing = `${tier}: zoom`;
+		for (const deltaY of [-100, 100]) {
+			for (let i = 0; i < 8; i++) {
+				svg.dispatchEvent(
+					new WheelEvent('wheel', {
+						bubbles: true,
+						cancelable: true,
+						clientX: cx,
+						clientY: cy,
+						deltaY
+					})
+				);
+				await sleep(60);
+			}
+			await sleep(700);
+		}
+		pointer(svg, 'pointerleave', r.right + 1, r.top - 1);
+		pointer(svg.closest('.chart-cell') ?? svg, 'pointerleave', r.right + 1, r.top - 1);
+	}
+
 	async function timeSwitches() {
 		// The trace's wrappers would be timed with everything else: off before
 		// the probe patches the same prototypes over them.
@@ -534,6 +627,9 @@
 						onGpuMs: onGpuAt === null ? null : onGpuAt - t
 					});
 				}
+				await sleep(300);
+				timing = `${tier}: pan`;
+				await panAndZoom(probe, tier);
 				probe.setPhase(`${tier}/end`);
 			}
 			// The GPU's timings resolve a few frames after their submit.
@@ -551,6 +647,7 @@
 						cullFrom: gpuCoordinator.cullFrom,
 						cullK: gpuCoordinator.cullK,
 						cullCell: gpuCoordinator.cullCell,
+						cullLadder: gpuCoordinator.cullLadder,
 						color: COLOR,
 						viewport: { w: innerWidth, h: innerHeight, dpr: devicePixelRatio },
 						userAgent: navigator.userAgent,
