@@ -17,12 +17,19 @@
 	 * whether its rows are on the GPU, its version). A dots mark keeps its last
 	 * committed columns bound until every new one is on the GPU, and a column
 	 * draws only while its buffer is there: so the frames after a switch say
-	 * which column was drawn under which scale. Saved as
+	 * which column was drawn under which scale. Each frame also holds the
+	 * coordinator's view of the chart (its x and y scale ids, and whether each
+	 * resolves to a registered scale), and each scale's id. And `trace`: every
+	 * submit that used a destroyed buffer, with the bind group that bound it
+	 * and the stack that destroyed it (installTrace). Saved as
 	 * gap-column-morph-<rows>.json. Don't move the mouse while it runs.
 	 */
 	import { initFjader } from '$lib';
 	import { onMount } from 'svelte';
 	import { ChartContainer, AxisLeft, AxisBottom, Grid, DotsMark } from '$lib/components';
+
+	// Before any GPU object is made: the trace must see every bind group.
+	const trace = installTrace();
 
 	const { queryEngine, gpuCoordinator, scaleRegistry } = initFjader();
 
@@ -54,15 +61,90 @@
 		loaded = true;
 	});
 
+	/** When the current switch began, and its index (−1 before the first): for the trace's times. */
+	let switchStart = 0;
+	let switchIndex = -1;
+
+	/**
+	 * A destroyed buffer in a submit, traced: WebGPU rejects such a submit
+	 * whole ("used in submit while destroyed"), and says only the buffer's
+	 * label. Wraps, on this page only: createBindGroup (each group's buffers),
+	 * the passes' setBindGroup (the groups set since the last submit),
+	 * GPUBuffer.destroy (when, and the stack that destroyed it) and
+	 * GPUQueue.submit (checks the groups set since the last one). Stacks are
+	 * taken only on a destroy.
+	 */
+	function installTrace() {
+		const out = { destroyed: [], submits: [] };
+		if (typeof GPUDevice === 'undefined') return out;
+		const buffersOf = new WeakMap();
+		const destroyedBy = new WeakMap();
+		let used = [];
+		const since = () => Math.round((performance.now() - switchStart) * 10) / 10;
+		const stack = () =>
+			(new Error().stack ?? '')
+				.split('\n')
+				.slice(2, 12)
+				.map((l) => l.trim())
+				.join(' | ');
+		const createBindGroup = GPUDevice.prototype.createBindGroup;
+		GPUDevice.prototype.createBindGroup = function (descriptor) {
+			const group = createBindGroup.call(this, descriptor);
+			const buffers = [];
+			for (const e of descriptor.entries) if (e.resource?.buffer) buffers.push(e.resource.buffer);
+			buffersOf.set(group, buffers);
+			return group;
+		};
+		for (const Pass of [GPUComputePassEncoder, GPURenderPassEncoder]) {
+			const setBindGroup = Pass.prototype.setBindGroup;
+			Pass.prototype.setBindGroup = function (index, group, ...rest) {
+				if (group) used.push(group);
+				return setBindGroup.call(this, index, group, ...rest);
+			};
+		}
+		const destroy = GPUBuffer.prototype.destroy;
+		GPUBuffer.prototype.destroy = function () {
+			const record = { label: this.label, t: since(), switch: switchIndex, stack: stack() };
+			destroyedBy.set(this, record);
+			if (/table-column|compact/.test(this.label)) out.destroyed.push(record);
+			return destroy.call(this);
+		};
+		const submit = GPUQueue.prototype.submit;
+		GPUQueue.prototype.submit = function (buffers) {
+			for (const group of used) {
+				for (const buffer of buffersOf.get(group) ?? []) {
+					const by = destroyedBy.get(buffer);
+					if (by && out.submits.length < 40) {
+						out.submits.push({
+							t: since(),
+							switch: switchIndex,
+							group: group.label,
+							buffer: buffer.label,
+							destroyedAt: by.t,
+							destroyedBy: by.stack
+						});
+					}
+				}
+			}
+			used = [];
+			return submit.call(this, buffers);
+		};
+		return out;
+	}
+
 	const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 	const frame = () => new Promise((r) => requestAnimationFrame((t) => r(t)));
 
-	/** One frame's state: the scales in use and the table's held columns. */
+	/** For writeScaleParams to write into: only whether it can is read. */
+	const scratch = new Float32Array(4);
+
+	/** One frame's state: the scales in use, the table's held columns, the charts' scale ids. */
 	function snapshot(t, switchIndex) {
 		const scales = [];
 		for (const [scale, charts] of scaleRegistry.scaleUsage) {
 			if (scale.scaleType === 'band' || !scale.domain?.current) continue;
 			scales.push({
+				id: scale.id,
 				name: scale.name,
 				charts: charts.size,
 				current: Array.from(scale.domain.current),
@@ -81,7 +163,15 @@
 				length: column.length
 			});
 		}
-		return { t, switch: switchIndex, x: xCol, y: yCol, scales, columns };
+		// The GPU side's view: each chart's scale ids, and whether they resolve
+		// to a registered scale (a chart whose ids do not is not drawn).
+		const charts = gpuCoordinator.debugChartScales().map((c) => ({
+			xScaleId: c.xScaleId,
+			yScaleId: c.yScaleId,
+			xResolves: !!c.xScaleId && gpuCoordinator.writeScaleParams(c.xScaleId, scratch, 0),
+			yResolves: !!c.yScaleId && gpuCoordinator.writeScaleParams(c.yScaleId, scratch, 0)
+		}));
+		return { t, switch: switchIndex, x: xCol, y: yCol, scales, columns, charts };
 	}
 
 	async function record() {
@@ -102,6 +192,8 @@
 				const [axis, column] = steps[i];
 				recording = `${axis} → ${column}`;
 				const t0 = await frame();
+				switchStart = performance.now();
+				switchIndex = i;
 				switches.push({ index: i, axis, column, t: t0 });
 				if (axis === 'x') xCol = column;
 				else yCol = column;
@@ -125,7 +217,8 @@
 					viewport: { w: innerWidth, h: innerHeight, dpr: devicePixelRatio },
 					userAgent: navigator.userAgent,
 					switches,
-					frames
+					frames,
+					trace
 				})
 			],
 			{ type: 'application/json' }
