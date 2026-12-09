@@ -1,4 +1,9 @@
 import { describe, it, expect, beforeAll } from 'vitest';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { scaleTemplateSystem } from '$lib/gpu/ScaleTemplateSystem';
 import {
 	cullCell,
 	cullK,
@@ -10,6 +15,7 @@ import {
 	cellGrid,
 	axisOrigin,
 	ORIGIN_DRIFT,
+	DOTS_CULL_KERNELS,
 	type CullInputs
 } from './dots-cull';
 import { BitsetCompactor, ScratchBuffer } from '$lib/gpu/BitsetCompactor';
@@ -527,5 +533,59 @@ describe('a culling run again', () => {
 		immediates[0] = 3.3 + (ORIGIN_DRIFT + 1) / 128;
 		frame();
 		expect(uploads()).toBe(3);
+	});
+});
+
+// ----- The kernels' WGSL, where naga is installed -----
+
+const naga = spawnSync('naga', ['--version']).status === 0;
+
+/**
+ * Each culling kernel as the coordinator compiles it (the scale templates
+ * around it, for the dots' definition), validated by naga. Not Chrome's
+ * compiler, which is stricter in places (docs: a kernel still runs on a
+ * device before it is trusted), but it catches a reserved word, a type
+ * error or a missing declaration before a page shows "draws nothing".
+ *
+ * naga (30) knows neither the immediates extension nor push constants in
+ * WGSL: the chart's scales are declared to it as a uniform in a group of
+ * their own, which reads the same to the code that uses them.
+ */
+describe.skipIf(!naga)('the kernels’ WGSL (naga)', () => {
+	const dir = naga ? mkdtempSync(join(tmpdir(), 'fjader-dots-cull-')) : '';
+	const definition = {
+		x: { concept: 'position', channels: ['x'] },
+		y: { concept: 'position', channels: ['y'] },
+		placeholders: { x: '{{X_AXIS_LOGIC}}', y: '{{Y_AXIS_LOGIC}}' }
+	};
+	const pairs = [
+		['linear', 'linear'],
+		['log', 'symlog'],
+		['time', 'linear'],
+		['band', 'linear'],
+		['linear', 'band']
+	] as const;
+
+	it.each(DOTS_CULL_KERNELS.map((k) => [k.name, k] as const))('%s', (_name, kernel) => {
+		for (const [x, y] of pairs) {
+			const { shaderCode } = scaleTemplateSystem.generateShader(
+				{ x, y },
+				kernel.code,
+				definition as never,
+				`dots-${kernel.name}`
+			) as { shaderCode: string };
+			const file = join(dir, `${kernel.name}-${x}-${y}.wgsl`);
+			writeFileSync(
+				file,
+				shaderCode
+					.replace(/^requires immediate_address_space;/m, '')
+					.replace(
+						'var<immediate> chartScales: ChartScales;',
+						'@group(3) @binding(0) var<uniform> chartScales: ChartScales;'
+					)
+			);
+			const run = spawnSync('naga', [file], { encoding: 'utf8' });
+			expect(run.status, `${kernel.name} ${x}/${y}\n${run.stderr}`).toBe(0);
+		}
 	});
 });
