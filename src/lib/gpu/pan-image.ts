@@ -160,6 +160,33 @@ export function marginHalfUsed(
 	);
 }
 
+/**
+ * Whether a renewal should start now: half the margin used on a side, or
+ * less margin left in the direction the pan moves than it will cover while a
+ * renewal is drawn (`frames` frames at `dbx`, `dby` texels a frame: how far
+ * the plot's place in the image moves), with half again to spare. A fast pan
+ * starts its renewal early enough to land before the pan reaches the edge.
+ */
+export function renewalDue(
+	map: { ax: number; bx: number; ay: number; by: number },
+	rect: ImageRect,
+	dbx: number,
+	dby: number,
+	frames: number
+): boolean {
+	if (marginHalfUsed(map, rect)) return true;
+	const ahead = 1.5 * frames;
+	if (rect.mx > 0 && Number.isFinite(dbx) && dbx !== 0) {
+		const left = dbx > 0 ? rect.texW - (map.ax * rect.w + map.bx) : map.bx;
+		if (left < Math.abs(dbx) * ahead) return true;
+	}
+	if (rect.my > 0 && Number.isFinite(dby) && dby !== 0) {
+		const left = dby > 0 ? rect.texH - (map.ay * rect.h + map.by) : map.by;
+		if (left < Math.abs(dby) * ahead) return true;
+	}
+	return false;
+}
+
 /** Bytes of the composite's uniform (IMAGE_COMPOSITE_WGSL's ImageParams). */
 export const IMAGE_PARAMS_BYTES = 48;
 

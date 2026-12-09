@@ -63,7 +63,7 @@ import {
 	imageParams,
 	imageRect,
 	isTranslation,
-	marginHalfUsed,
+	renewalDue,
 	widenScales,
 	type ImageRect
 } from './pan-image';
@@ -3735,12 +3735,14 @@ export class GPUCoordinator {
 	 * no entrance runs.
 	 *
 	 * - The front is drawn whole, this frame, when there is none, or its
-	 *   layer, size, content or the shared resources changed, or the pan has
-	 *   gone past it (a full-cost frame).
-	 * - Else it is shown, and renewed in slices once the pan has used half its
-	 *   margin on a side: a frame for the cull, at the scales the view will
-	 *   have when it is done (now plus the last frame's motion, as many frames
-	 *   on), then a slice a frame into the back face, swapped in when whole.
+	 *   layer, size, content or the shared resources changed (a full-cost
+	 *   frame); past it, only where the device cannot draw in slices.
+	 * - Else it is shown (past it, the plot it no longer covers empty), and
+	 *   renewed in slices once the pan has used half its margin on a side, or
+	 *   sooner for a fast pan (renewalDue), or at once past it: a frame for
+	 *   the cull, at the scales the view will have when it is done (now plus
+	 *   the last frame's motion, as many frames on), then a slice a frame into
+	 *   the back face, swapped in when whole.
 	 *   A renewal stops if its scales stop being a translation of the frame's,
 	 *   or the layer or the shared resources change.
 	 */
@@ -3811,13 +3813,19 @@ export class GPUCoordinator {
 		chart.imageUse = layer;
 		chart.imageActive = true;
 		const map = same ? imageMap(front.scales, now, front.rect) : null;
+		const covered = !!map && imageCovers(map, front.rect);
+		const slices = this.#canSliceDraws ? (layer.imageSlices?.() ?? 0) : 0;
+		// Past the image is drawn whole only where it cannot be renewed in
+		// slices: else the image goes on being shown, the part of the plot it
+		// no longer covers empty for the frames a renewal takes (a stutter is
+		// worse than an edge filling in).
 		const why = !same
 			? 'drawn:none'
 			: front.content !== content
 				? 'drawn:content'
 				: front.shared !== shared
 					? 'drawn:shared'
-					: !imageCovers(map!, front.rect)
+					: !covered && slices === 0
 						? 'drawn:cover'
 						: null;
 		if (why !== null) {
@@ -3834,10 +3842,9 @@ export class GPUCoordinator {
 			chart.imageWhole = true;
 			return;
 		}
-		this.#count('shown');
+		this.#count(covered ? 'shown' : 'shown:outrun');
 
 		// A renewal under way: its next slice, or stopped.
-		const slices = this.#canSliceDraws ? (layer.imageSlices?.() ?? 0) : 0;
 		if (image.next >= 0) {
 			const back = image.back!;
 			if (
@@ -3854,10 +3861,14 @@ export class GPUCoordinator {
 			}
 		}
 
-		// Half the margin used on a side: a renewal, centred where the view will be.
-		if (slices > 0 && marginHalfUsed(map!, front.rect)) {
+		// A renewal, centred where the view will be: once half the margin is
+		// used on a side, or sooner for a fast pan (renewalDue), or now when
+		// the pan is already past the image.
+		const ahead = slices + 1;
+		const dbx = vx * front.scales[2] * front.rect.texW;
+		const dby = -vy * front.scales[6] * front.rect.texH;
+		if (slices > 0 && (!covered || renewalDue(map!, front.rect, dbx, dby, ahead))) {
 			this.#count('renew');
-			const ahead = slices + 1;
 			const back = (image.back = this.#prepareFace(
 				chart,
 				image.back,

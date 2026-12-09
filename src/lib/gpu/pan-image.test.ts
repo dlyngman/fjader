@@ -10,6 +10,7 @@ import {
 	imageMap,
 	imageCovers,
 	marginHalfUsed,
+	renewalDue,
 	imageParams,
 	IMAGE_COMPOSITE_WGSL,
 	IMAGE_MARGIN
@@ -117,6 +118,19 @@ describe('a pan frame', () => {
 		expect(marginHalfUsed(imageMap(image, scales(8.7, 18.7, 35, 65), rect), rect)).toBe(true);
 		expect(marginHalfUsed(imageMap(image, scales(10, 20, 38.7, 68.7), rect), rect)).toBe(false);
 		expect(marginHalfUsed(imageMap(image, scales(10, 20, 38.8, 68.8), rect), rect)).toBe(true);
+	});
+
+	it('starts a renewal early for a fast pan, by the margin left in its direction', () => {
+		// 0.5 units in (160 px a unit): 320 texels of x margin left on the right, 480 on the left.
+		const map = imageMap(image, scales(10.5, 20.5, 35, 65), rect);
+		expect(marginHalfUsed(map, rect)).toBe(false);
+		// Still, or slow (20 a frame: 210 in 7 frames, and half again): not yet.
+		expect(renewalDue(map, rect, 0, 0, 7)).toBe(false);
+		expect(renewalDue(map, rect, 20, 0, 7)).toBe(false);
+		// 40 texels a frame to the right: 420 > 320: now.
+		expect(renewalDue(map, rect, 40, 0, 7)).toBe(true);
+		// The same speed to the left, where 480 are left: not yet.
+		expect(renewalDue(map, rect, -40, 0, 7)).toBe(false);
 	});
 
 	it('writes the composite its image scales, the plot and the texture', () => {
