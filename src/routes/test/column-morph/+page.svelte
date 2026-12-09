@@ -514,6 +514,13 @@
 		pointer(svg.closest('.chart-cell') ?? svg, 'pointerenter', cx, cy);
 		pointer(svg, 'pointerenter', cx, cy);
 		await sleep(400);
+		const stats = gpuCoordinator.panImageStats;
+		const counted = () => {
+			const copy = { ...stats };
+			for (const k of Object.keys(stats)) stats[k] = 0;
+			return copy;
+		};
+		counted();
 		probe.setPhase(`${tier}/pan`);
 		const path = (t) => {
 			const u = t < 0.5 ? t * 2 : 2 - t * 2;
@@ -532,6 +539,7 @@
 		const [x1, y1] = path(1);
 		pointer(svg, 'pointerup', x1, y1, 0);
 		await sleep(500);
+		panImage[`${tier}/pan`] = counted();
 		probe.setPhase(`${tier}/zoom`);
 		timing = `${tier}: zoom`;
 		for (const deltaY of [-100, 100]) {
@@ -551,7 +559,11 @@
 		}
 		pointer(svg, 'pointerleave', r.right + 1, r.top - 1);
 		pointer(svg.closest('.chart-cell') ?? svg, 'pointerleave', r.right + 1, r.top - 1);
+		panImage[`${tier}/zoom`] = counted();
 	}
+
+	/** The pan image's decisions per gesture phase (GPUCoordinator.panImageStats). */
+	const panImage = {};
 
 	async function timeSwitches() {
 		// The trace's wrappers would be timed with everything else: off before
@@ -647,6 +659,7 @@
 						cullFrom: gpuCoordinator.cullFrom,
 						cullK: gpuCoordinator.cullK,
 						cullCell: gpuCoordinator.cullCell,
+						panImage,
 						cullLadder: gpuCoordinator.cullLadder,
 						color: COLOR,
 						viewport: { w: innerWidth, h: innerHeight, dpr: devicePixelRatio },

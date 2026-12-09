@@ -151,6 +151,11 @@ def analyse(label: str, log: dict) -> None:
             else:
                 print(f"   {change:<22} {fmt(sw['onGpuMs'], 0):>6}  no morph pass (snapped)")
         gestures(name, chart, names, frames, submits, cadence)
+        for gesture in ('pan', 'zoom'):
+            stats = (log.get('panImage') or {}).get(f'{name}/{gesture}')
+            if stats:
+                shown = ', '.join(f'{k} {v}' for k, v in sorted(stats.items()) if v)
+                print(f'   pan image, {gesture}: {shown}')
     print()
 
 

@@ -3660,6 +3660,17 @@ export class GPUCoordinator {
 	}
 
 	/**
+	 * What #decideImage decided, counted by outcome and reason, for a test page
+	 * to save and a script to read: `shown`, `drawn:<why>`, `live:<why>`.
+	 * Counting assigns to existing keys after the first time: no allocation a
+	 * frame.
+	 */
+	readonly panImageStats: Record<string, number> = {};
+	#count(what: string): void {
+		this.panImageStats[what] = (this.panImageStats[what] ?? 0) + 1;
+	}
+
+	/**
 	 * A pan gesture on the chart started or ended (ChartCell, from the handlers
 	 * that tell ChartHover). While it lasts, and until the chart's scales rest
 	 * after it, a layer that allows it is shown as its image.
@@ -3687,20 +3698,26 @@ export class GPUCoordinator {
 		const y = chart.yScaleId ? this.#scaleIdToInstance.get(chart.yScaleId) : undefined;
 		const resting = !!x && !!y && x.isAtRest() && y.isAtRest();
 		const active = chart.panning || (chart.imageActive && !resting);
-		const layer = active ? this.#imageLayer(chart) : null;
-		if (
-			!layer ||
-			!x ||
-			!y ||
-			!chart.scalesKnown ||
-			!IMAGE_PANS.has(x.type) ||
-			!IMAGE_PANS.has(y.type) ||
-			chart.morphedFrame === this.#frameId ||
-			chart.entranceClock !== null ||
-			chart.entranceFadeClock !== null ||
-			!chart.frameUniformData ||
-			!chart.viewport.drawable
-		) {
+		if (!active) {
+			chart.imageActive = false;
+			return;
+		}
+		const layer = this.#imageLayer(chart);
+		const live = !layer
+			? 'live:nolayer'
+			: !x || !y || !chart.scalesKnown
+				? 'live:scales'
+				: !IMAGE_PANS.has(x.type) || !IMAGE_PANS.has(y.type)
+					? 'live:axes'
+					: chart.morphedFrame === this.#frameId
+						? 'live:morph'
+						: chart.entranceClock !== null || chart.entranceFadeClock !== null
+							? 'live:entrance'
+							: !chart.frameUniformData || !chart.viewport.drawable
+								? 'live:frame'
+								: null;
+		if (live !== null || !layer) {
+			this.#count(live ?? 'live:nolayer');
 			chart.imageActive = false;
 			return;
 		}
@@ -3716,16 +3733,23 @@ export class GPUCoordinator {
 			image.plotY === vp.y;
 		if (same && !isTranslation(image.base, chart.immediates)) {
 			// Not a pan of it (a zoom): the layer is drawn, the image dropped.
+			this.#count('live:zoom');
 			image.drawn = false;
 			chart.imageActive = false;
 			return;
 		}
 		const content = (layer.renderer as { contentVersion?: number }).contentVersion ?? 0;
-		const fresh =
-			same &&
-			image.content === content &&
-			image.shared === this.#shared &&
-			imageCovers(imageMap(image.scales, chart.immediates, image.rect), image.rect);
+		const why = !same
+			? 'drawn:none'
+			: image.content !== content
+				? 'drawn:content'
+				: image.shared !== this.#shared
+					? 'drawn:shared'
+					: !imageCovers(imageMap(image.scales, chart.immediates, image.rect), image.rect)
+						? 'drawn:cover'
+						: null;
+		const fresh = why === null;
+		this.#count(why ?? 'shown');
 		chart.imageUse = layer;
 		chart.imageDraw = !fresh;
 		chart.imageActive = true;
