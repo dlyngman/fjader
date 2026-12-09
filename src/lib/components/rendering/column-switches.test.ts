@@ -1,0 +1,367 @@
+import { describe, it, expect, beforeAll } from 'vitest';
+import { ColumnSwitches, type SwitchInput, type SwitchRenderer } from './column-switches';
+import { TableColumns, type TableColumn } from '$lib/gpu/TableColumns.svelte';
+import type { ChannelScale } from '$lib/gpu/MorphedChannels';
+
+/**
+ * A column switch's bookkeeping, against the real column store (its holds,
+ * releases and drops) and a renderer that records what it is asked. The
+ * renderer's morph itself is tested in morphed-channels and column-morph.
+ */
+
+beforeAll(() => {
+	(globalThis as Record<string, unknown>).GPUBufferUsage ??= {
+		COPY_SRC: 4,
+		COPY_DST: 8,
+		VERTEX: 32,
+		STORAGE: 128
+	};
+});
+
+const X = 0;
+const Y = 1;
+const ROWS = 4;
+
+const linear = (min: number, max: number): ChannelScale => ({
+	scaleType: 'linear',
+	gpuState: { domainMin: min, domainMax: max, domainScale: 1 / (max - min), p4: 0 }
+});
+
+function setup() {
+	const store = new TableColumns({
+		device: {
+			createBuffer: (d: { label: string }) => ({ label: d.label }),
+			queue: { writeBuffer: () => {} }
+		} as never,
+		retire: () => {}
+	});
+	/** A column of table `t` (or `table`) on the GPU, held by its lifecycle, as a mark's is. */
+	const column = async (name: string, rows = ROWS, table = 't', tableVersion = 1) => {
+		const c = store.acquire(
+			{ table, tableVersion, expr: `f32:"${name}"`, order: 'rowid' },
+			async () => [new Float32Array(rows)]
+		);
+		await c.ready;
+		return c;
+	};
+	const log: string[] = [];
+	const resolved = new Map<number, { buffer: GPUBuffer | null; version: number }>();
+	let landing: (() => void) | null = null;
+	const renderer: SwitchRenderer = {
+		holdColumns(count, entries) {
+			for (const e of entries) {
+				resolved.set(e.binding, {
+					buffer: { label: `resolved-${e.binding}` } as never,
+					version: 1
+				});
+				const from =
+					e.from === 'drawn'
+						? 'drawn'
+						: `${(e.from.buffer as never as { label: string }).label} @${e.from.params[0]}`;
+				log.push(`hold ${e.axis} ${count} from ${from}`);
+			}
+			return true;
+		},
+		releaseColumns(entries) {
+			for (const [b, buffer] of entries)
+				log.push(`release ${b} to ${(buffer as never as { label: string }).label}`);
+		},
+		whenMorphLands(fn) {
+			landing = fn;
+		},
+		dropColumnMorph(b) {
+			resolved.delete(b);
+			log.push(`drop ${b}`);
+		},
+		resolvedColumn: (b) => resolved.get(b) ?? null,
+		invalidateLayer() {}
+	};
+	const scales: Record<'x' | 'y', ChannelScale> = { x: linear(0, 1), y: linear(35, 65) };
+	const deferred: (() => void)[] = [];
+	let morphable = true;
+	const switches = new ColumnSwitches(
+		{
+			columns: store,
+			bindShared: (b, c) =>
+				log.push(`bind ${b} ${c.buffer ? (c.buffer as never as { label: string }).label : '-'}`),
+			unbindShared: (b) => log.push(`unbind ${b}`),
+			cullReads: (b, c) =>
+				log.push(`cull ${b} ${(c?.buffer as never as { label: string } | null)?.label ?? '-'}`),
+			scale: (axis) => scales[axis],
+			morphable: () => morphable,
+			defer: (fn) => deferred.push(fn)
+		},
+		[
+			[X, 'x'],
+			[Y, 'y']
+		]
+	);
+	const input: Record<number, SwitchInput> = {};
+	const read = (b: number) => input[b];
+	/** The driver binds x and y to these columns and commits: held by it from now. */
+	const commit = (x: TableColumn, y: TableColumn) => {
+		input[X] = x;
+		input[Y] = y;
+		switches.keep(X, x);
+		switches.keep(Y, y);
+		switches.noteDrawn(ROWS);
+	};
+	/** The morph's waiter only, as in a frame's encode: its rebind is queued, not run. */
+	const landFrameOnly = () => {
+		landing?.();
+		landing = null;
+	};
+	/** The queued rebinds run. */
+	const runDeferred = () => {
+		for (const fn of deferred.splice(0)) fn();
+	};
+	/** The landing: the morph's waiter in a frame, then the deferred rebind. */
+	const land = () => {
+		landing?.();
+		landing = null;
+		for (const fn of deferred.splice(0)) fn();
+	};
+	return {
+		store,
+		column,
+		switches,
+		renderer,
+		log,
+		input,
+		read,
+		commit,
+		land,
+		scales,
+		deferred,
+		noMorph: () => (morphable = false),
+		landFrameOnly,
+		runDeferred,
+		frame: () => {
+			const issued = [...log];
+			log.length = 0;
+			return issued;
+		}
+	};
+}
+
+describe('a column switch', () => {
+	it('holds the dots where they are drawn, the outgoing column outliving its lifecycle', async () => {
+		const s = await setup();
+		const uniform = await s.column('uniform');
+		const normal = await s.column('normal');
+		s.commit(uniform, normal);
+		s.frame();
+		// x changes: the old lifecycle lets go of its columns; the new has none yet.
+		s.store.release(uniform);
+		s.store.release(normal);
+		s.input[X] = null;
+		s.switches.detect(s.renderer, s.read);
+		expect(s.frame()).toEqual([
+			'hold x 4 from table-column t f32:"uniform" @0',
+			'unbind 0',
+			'cull 0 resolved-0'
+		]);
+		// Still on the GPU: the switch holds it.
+		expect(uniform.buffer).not.toBeNull();
+		expect(s.switches.moving(X)).toBe(true);
+		expect(s.switches.moving(Y)).toBe(false);
+	});
+
+	it('seen again while it waits, it is the same switch: held once', async () => {
+		const s = await setup();
+		const a = await s.column('a');
+		s.commit(a, await s.column('n'));
+		s.store.release(a);
+		s.input[X] = null;
+		s.switches.detect(s.renderer, s.read);
+		s.frame();
+		const b = s.store.acquire(
+			{ table: 't', tableVersion: 1, expr: 'f32:"b"', order: 'rowid' },
+			() => new Promise(() => {})
+		);
+		s.input[X] = b; // the new lifecycle's column, not read yet
+		s.switches.detect(s.renderer, s.read);
+		s.switches.detect(s.renderer, s.read);
+		expect(s.frame()).toEqual([]);
+	});
+
+	it('travels to the new column once it is on the GPU, and lands on it, shared', async () => {
+		const s = await setup();
+		const a = await s.column('a');
+		const n = await s.column('n');
+		s.commit(a, n);
+		s.store.release(a);
+		s.input[X] = null;
+		s.switches.detect(s.renderer, s.read);
+		const b = await s.column('b');
+		s.input[X] = b;
+		s.switches.detect(s.renderer, s.read);
+		s.switches.release(s.renderer, s.read);
+		s.frame();
+		s.land();
+		expect(s.frame()).toEqual([
+			'drop 0',
+			'bind 0 table-column t f32:"b"',
+			'cull 0 table-column t f32:"b"'
+		]);
+		expect(s.switches.moving(X)).toBe(false);
+		// The outgoing column is let go of; the new one is held by its lifecycle and the driver.
+		expect(a.buffer).toBeNull();
+		expect(b.holders).toBe(2);
+		expect(s.switches.held.get(X)).toBe(b);
+	});
+
+	it('another switch before it lands starts from the screen; the earlier landing does nothing', async () => {
+		const s = await setup();
+		const a = await s.column('a');
+		s.commit(a, await s.column('n'));
+		s.store.release(a);
+		s.input[X] = null;
+		s.switches.detect(s.renderer, s.read);
+		const b = await s.column('b');
+		s.input[X] = b;
+		s.switches.release(s.renderer, s.read);
+		s.frame();
+		// Halfway to b, x switches to c (b's lifecycle lets go of it).
+		s.store.release(b);
+		const c = await s.column('c');
+		s.input[X] = c;
+		s.switches.detect(s.renderer, s.read);
+		expect(s.frame()).toEqual(['hold x 4 from drawn', 'unbind 0', 'cull 0 resolved-0']);
+		// b's landing, scheduled before: nothing.
+		s.land();
+		expect(s.frame()).toEqual([]);
+		expect(b.buffer).toBeNull();
+		s.switches.release(s.renderer, s.read);
+		s.land();
+		expect(s.frame()).toEqual([
+			'release 0 to table-column t f32:"c"',
+			'drop 0',
+			'bind 0 table-column t f32:"c"',
+			'cull 0 table-column t f32:"c"'
+		]);
+		expect(a.buffer).toBeNull();
+	});
+
+	it('a landing already queued when a newer switch is released does not land the newer one', async () => {
+		const s = await setup();
+		const a = await s.column('a');
+		s.commit(a, await s.column('n'));
+		s.store.release(a);
+		s.input[X] = null;
+		s.switches.detect(s.renderer, s.read);
+		const b = await s.column('b');
+		s.input[X] = b;
+		s.switches.release(s.renderer, s.read);
+		// b's morph lands in a frame: its rebind is queued, not yet run.
+		s.landFrameOnly();
+		// Before it runs, x switches to c, and c is read at once.
+		s.store.release(b);
+		const c = await s.column('c');
+		s.input[X] = c;
+		s.switches.detect(s.renderer, s.read);
+		s.switches.release(s.renderer, s.read);
+		s.frame();
+		s.runDeferred();
+		// c is still travelling: nothing was rebound.
+		expect(s.frame()).toEqual([]);
+		expect(s.switches.moving(X)).toBe(true);
+	});
+
+	it('switched back before the new column came, it travels back and holds the column once', async () => {
+		const s = await setup();
+		const a = await s.column('a');
+		s.commit(a, await s.column('n'));
+		s.input[X] = null; // a's lifecycle still holds a: a quick switch back
+		s.switches.detect(s.renderer, s.read);
+		s.input[X] = a;
+		s.switches.detect(s.renderer, s.read);
+		s.switches.release(s.renderer, s.read);
+		s.land();
+		expect(s.frame()).toEqual([
+			'hold x 4 from table-column t f32:"a" @0',
+			'unbind 0',
+			'cull 0 resolved-0',
+			'release 0 to table-column t f32:"a"',
+			'drop 0',
+			'bind 0 table-column t f32:"a"',
+			'cull 0 table-column t f32:"a"'
+		]);
+		// Its lifecycle's and the driver's: no hold left over.
+		expect(a.holders).toBe(2);
+	});
+
+	it('snaps where it cannot travel: another table, another row count, a log axis, a band', async () => {
+		// Another table: no hold.
+		const t = await setup();
+		t.commit(await t.column('a'), await t.column('n'));
+		t.input[X] = await t.column('z', ROWS, 'other');
+		t.switches.detect(t.renderer, t.read);
+		expect(t.frame()).toEqual([]);
+
+		// Another row count, found when the new column is read: the morph is dropped.
+		const r = await setup();
+		r.commit(await r.column('a'), await r.column('n'));
+		r.input[X] = null;
+		r.switches.detect(r.renderer, r.read);
+		r.input[X] = await r.column('b', ROWS + 1);
+		r.switches.release(r.renderer, r.read);
+		expect(r.frame().slice(-1)).toEqual(['drop 0']);
+		expect(r.switches.moving(X)).toBe(false);
+
+		// Drawn on a log axis: no hold.
+		const l = await setup();
+		l.scales.x = { ...linear(1, 10), scaleType: 'log' };
+		l.commit(await l.column('a'), await l.column('n'));
+		l.input[X] = null;
+		l.switches.detect(l.renderer, l.read);
+		expect(l.frame()).toEqual([]);
+
+		// The mark does not allow it (faceted, a band axis): no hold.
+		const b = await setup();
+		b.commit(await b.column('a'), await b.column('n'));
+		b.noMorph();
+		b.input[X] = null;
+		b.switches.detect(b.renderer, b.read);
+		expect(b.frame()).toEqual([]);
+	});
+
+	it('lets go of everything: an array bound instead, or the driver going', async () => {
+		const s = await setup();
+		const a = await s.column('a');
+		const n = await s.column('n');
+		s.commit(a, n);
+		s.store.release(a);
+		s.input[X] = null;
+		s.switches.detect(s.renderer, s.read);
+		// x is a query result now (not resident): the switch and its hold go.
+		s.switches.letGo(X, s.renderer);
+		expect(s.frame()).toContain('drop 0');
+		expect(a.buffer).toBeNull();
+		expect(s.switches.held.has(X)).toBe(false);
+
+		s.store.release(n);
+		expect(n.buffer).not.toBeNull(); // still the driver's
+		s.switches.destroy();
+		expect(n.buffer).toBeNull();
+	});
+
+	it('the driver going mid-switch: no column left held, and a landing scheduled does nothing', async () => {
+		const s = await setup();
+		const a = await s.column('a');
+		s.commit(a, await s.column('n'));
+		s.store.release(a);
+		s.input[X] = null;
+		s.switches.detect(s.renderer, s.read);
+		const b = await s.column('b');
+		s.input[X] = b;
+		s.switches.release(s.renderer, s.read);
+		s.switches.destroy();
+		s.frame();
+		s.land();
+		expect(s.frame()).toEqual([]);
+		expect(a.buffer).toBeNull();
+		// b: its lifecycle's hold only.
+		expect(b.holders).toBe(1);
+	});
+});

@@ -372,6 +372,12 @@ export function cullCell(radius: number | null): number {
 	return Math.floor(radius / 1.5);
 }
 
+/** A column on the GPU as the culling reads it: its buffer (null: not there), and a version that moves with its contents. */
+export interface GpuColumn {
+	readonly buffer: GPUBuffer | null;
+	readonly version: number;
+}
+
 /**
  * What one mark's culling reads: ONE object, which its driver updates as it
  * commits (nothing is made a frame). Buffers are looked up when it runs.
@@ -379,8 +385,13 @@ export function cullCell(radius: number | null): number {
 export interface CullInputs {
 	renderer: BaseGPURenderer | null;
 	rows: number;
-	x: TableColumn | null;
-	y: TableColumn | null;
+	/**
+	 * The positions: a table's column, or while a column switch morphs, the
+	 * morph's resolved buffer (BaseGPURenderer.resolvedColumn), whose version
+	 * moves on each frame it moves. Compared by object and version.
+	 */
+	x: GpuColumn | null;
+	y: GpuColumn | null;
 	/** A table's column, or the renderer's own buffer (a constant). */
 	radius: TableColumn | null;
 	mask: TableMask | null;
@@ -448,9 +459,9 @@ export class DotsCull {
 	#width = -1;
 	#height = -1;
 	#dpr = -1;
-	#x: TableColumn | null = null;
+	#x: GpuColumn | null = null;
 	#xVersion = -1;
-	#y: TableColumn | null = null;
+	#y: GpuColumn | null = null;
 	#yVersion = -1;
 	#radius: TableColumn | null = null;
 	#radiusVersion = -1;

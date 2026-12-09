@@ -5,6 +5,8 @@ import { UNIFORM_BYTES } from './uniform-sizes';
 import { RendererHost } from './RendererHost.svelte';
 import type { GPUCoordinator } from '$lib/gpu';
 import type { RendererCommit } from './BaseGPURenderer.svelte';
+import type { ChannelScale } from '$lib/gpu/MorphedChannels';
+import { ColumnSwitches } from './column-switches';
 import type { TableColumn } from '$lib/gpu/TableColumns.svelte';
 import type { TableMask } from '$lib/gpu/TableMasks.svelte';
 import { DEFAULT_STROKE_COLOR } from '$lib/scales/color-utils';
@@ -477,12 +479,48 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 		const r = renderer;
 		untrack(() => r?.easeOpacityTo(value));
 	});
+	// A resident x or y switching to another column of its table travels
+	// (column-switches.ts): the bookkeeping, called from the commit below.
+	const switches = new ColumnSwitches(
+		{
+			columns: gpuCoordinator.tableColumns,
+			bindShared: (binding, column) => {
+				bound.add(binding);
+				boundColumns.set(binding, column);
+				renderer?.setExternalBinding(binding, () => column.buffer ?? undefined);
+			},
+			unbindShared: (binding) => {
+				if (bound.delete(binding)) renderer?.clearExternalBinding(binding);
+				boundColumns.delete(binding);
+			},
+			cullReads: (binding, column) => {
+				// Only while the mark is culled: otherwise the culling reads nothing.
+				if (binding === BINDINGS.X && cullInputs.x) cullInputs.x = column;
+				if (binding === BINDINGS.Y && cullInputs.y) cullInputs.y = column;
+				cullInputs.commits++;
+			},
+			scale: (axis) =>
+				(axis === 'x' ? chartContext.xScaleState : chartContext.yScaleState) as ChannelScale | null,
+			morphable: () => !faceted && !bandAxis,
+			defer: (fn) => queueMicrotask(fn)
+		},
+		[
+			[BINDINGS.X, 'x'],
+			[BINDINGS.Y, 'y']
+		]
+	);
+	/** The driver's x or y input by binding, as a switch reads it. */
+	const positionInput = (binding: number) => (binding === BINDINGS.X ? xData : yData);
+
 	/** Whether the draw is the culled list, by `drawIndirect` (plain: read in the frame). */
 	let drawsList = false;
 	/** The same, reactive: whether the culling's placement work is registered. */
 	let culling = $state(false);
 	$effect(() => {
 		if (!renderer?.resourcesCreated) return;
+		// A bound column whose input is another now: a column switch begins,
+		// before its new column is there (that is what it holds the dots for).
+		switches.detect(renderer, positionInput);
 		// Whole or not made: until the columns this mark uses are all there,
 		// what was committed last stays drawn. A colour by value with no colour
 		// column yet would draw from a buffer never written. A table's column
@@ -497,9 +535,14 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 		// looks its buffer up when it binds. An array is this renderer's own.
 		const column = (binding: number, data: Float32Array | TableColumn) => {
 			if (data instanceof Float32Array) {
+				// No table column bound here any more: nothing held for it.
+				switches.letGo(binding, renderer);
 				if (bound.delete(binding)) renderer.clearExternalBinding(binding);
 				columns.push([binding, data]);
+			} else if (switches.moving(binding)) {
+				// Morphing: bound to the morph's resolved buffer until it lands.
 			} else if (!bound.has(binding) || boundColumns.get(binding) !== data) {
+				if (binding === BINDINGS.X || binding === BINDINGS.Y) switches.keep(binding, data);
 				bound.add(binding);
 				boundColumns.set(binding, data);
 				renderer.setExternalBinding(binding, () => data.buffer ?? undefined);
@@ -529,8 +572,11 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 			if (bandAxis === 'x') column(BINDINGS.X, xData);
 			else column(BINDINGS.Y, yData);
 		} else {
+			switches.release(renderer, positionInput);
 			column(BINDINGS.X, xData);
 			column(BINDINGS.Y, yData);
+			// What a switch starts from: the scales these rows are drawn under.
+			switches.noteDrawn(xData.length);
 		}
 		column(BINDINGS.RADIUS, radiusData);
 		column(BINDINGS.ALPHA, alphaData);
@@ -587,8 +633,17 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 		drawsList = culled;
 		cullInputs.renderer = culled ? renderer : null;
 		cullInputs.rows = culled ? xData.length : 0;
-		cullInputs.x = culled ? (xData as TableColumn) : null;
-		cullInputs.y = culled ? (yData as TableColumn) : null;
+		// While a switch moves a binding, the culling reads where it is drawn.
+		cullInputs.x = !culled
+			? null
+			: switches.moving(BINDINGS.X)
+				? renderer.resolvedColumn(BINDINGS.X)
+				: (xData as TableColumn);
+		cullInputs.y = !culled
+			? null
+			: switches.moving(BINDINGS.Y)
+				? renderer.resolvedColumn(BINDINGS.Y)
+				: (yData as TableColumn);
 		cullInputs.radius = culled && !(radiusData instanceof Float32Array) ? radiusData : null;
 		cullInputs.mask = culled ? masked : null;
 		cullInputs.cell = cullCell;
@@ -705,6 +760,8 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 		// From the host, not through this function's deriveds: it runs as the
 		// effect that made the driver is torn down, after them.
 		const r = host.renderer;
+		// Every column held, and every switch's new column: none stays held.
+		switches.destroy();
 		const qgb = quadGeometryBuffer;
 		host.destroy();
 		const retained =
