@@ -101,7 +101,10 @@ export class ColumnSwitches {
 		return this.#holds;
 	}
 
-	/** The driver binds `column` to `binding`: held from now on, the one held before let go. */
+	/**
+	 * The driver binds `column` to `binding`: held from now on, the one held
+	 * before let go. Any binding (a fill's, a radius's): only x and y switch.
+	 */
 	keep(binding: number, column: TableColumn): void {
 		const before = this.#holds.get(binding);
 		if (before === column) return;

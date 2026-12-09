@@ -568,7 +568,10 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 			} else if (switches.moving(binding)) {
 				// Morphing: bound to the morph's resolved buffer until it lands.
 			} else if (!bound.has(binding) || boundColumns.get(binding) !== data) {
-				if (binding === BINDINGS.X || binding === BINDINGS.Y) switches.keep(binding, data);
+				// Held, whichever channel: a lifecycle replaced for a switch lets go
+				// of every column it read, and one that only this binding held
+				// (a fill's) would be gone, the dots drawing nothing until read again.
+				switches.keep(binding, data);
 				bound.add(binding);
 				boundColumns.set(binding, data);
 				renderer.setExternalBinding(binding, () => data.buffer ?? undefined);
@@ -607,7 +610,10 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 		column(BINDINGS.RADIUS, radiusData);
 		column(BINDINGS.ALPHA, alphaData);
 		if (colorValueData) column(BINDINGS.COLOR, colorValueData);
-		else if (bound.delete(BINDINGS.COLOR)) renderer.clearExternalBinding(BINDINGS.COLOR);
+		else {
+			switches.letGo(BINDINGS.COLOR, renderer);
+			if (bound.delete(BINDINGS.COLOR)) renderer.clearExternalBinding(BINDINGS.COLOR);
+		}
 
 		const buffer = new ArrayBuffer(UNIFORM_BYTES.dotsMarkConstants);
 		const view = new DataView(buffer);
