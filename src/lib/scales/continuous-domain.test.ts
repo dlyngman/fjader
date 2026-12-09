@@ -171,6 +171,34 @@ describe('a linear scale through its layers', () => {
 		expect(Array.from(s.domain.current)).toEqual([5000, 6000]);
 	});
 
+	it('a scale made after its chart entered takes its first extent at once', () => {
+		// A column switch on a chart that has drawn: the new column's scale is
+		// marked entered as it is swapped in, before its extent arrives. Its
+		// constructor's [0, 100] is a placeholder, never a place to travel from.
+		for (const [ready, extent] of [
+			[false, [0, 1]],
+			[true, [-6000, 6000]],
+			[true, [0, 200]]
+		] as const) {
+			const s = new LinearScaleState('x');
+			s.entered = true;
+			if (ready) s.setReady();
+			s.addMark([extent[0], extent[1]], 'mark-1');
+			expect(Array.from(s.domain.current)).toEqual(s.domain.target);
+		}
+	});
+
+	it('after its first extent, a later one on an entered scale springs as before', () => {
+		const s = new LinearScaleState('x');
+		s.entered = true;
+		s.setReady();
+		s.addMark([0, 1], 'mark-1');
+		const first = Array.from(s.domain.current);
+		s.addMark([0, 5], 'mark-2');
+		expect(s.domain.target).toEqual(niced(0, 5));
+		expect(Array.from(s.domain.current)).toEqual(first);
+	});
+
 	it('zoom depth is measured against the pinned extent the limits use', () => {
 		const s = linear([0, 100]);
 		s.setPinnedDomain([0, 1000]);
