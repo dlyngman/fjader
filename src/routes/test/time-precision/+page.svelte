@@ -36,6 +36,11 @@
 	 * What a step of g costs. Saved as time-derive.json. ?derive=N for other
 	 * row counts.
 	 *
+	 * SQL split: the two integers from the database (sql/time-words.ts), on
+	 * THIS DuckDB (the browser's is older than the tests'): instants around
+	 * the origin and sixty years either side, and a NULL, set against the same
+	 * arithmetic in JS. Saved as time-words-sql.json.
+	 *
 	 *   ?rows=N   the rows at random (default 200000)
 	 */
 	import { initFjader } from '$lib';
@@ -48,6 +53,7 @@
 		deriveReference,
 		originFor
 	} from '$lib/gpu/time-derive';
+	import { timeWordsSql, timeWordsOf } from '$lib/sql/time-words';
 
 	const { queryEngine, scaleRegistry, gpuCoordinator } = initFjader();
 	const search = typeof location !== 'undefined' ? new URLSearchParams(location.search) : null;
@@ -756,6 +762,88 @@ struct O { @builtin(position) pos: vec4<f32>, @location(0) @interpolate(flat) t:
 			deriveRunning = false;
 		}
 	}
+
+	// --- The two words from this DuckDB ------------------------------------
+
+	let splitResult = $state('');
+
+	async function sqlSplit() {
+		splitResult = 'running…';
+		try {
+			const origin = Date.parse(`${BASE}T00:00:00Z`) / 1000;
+			const sixty = 60n * 365n * 86400n * 1_000_000n;
+			const cases = [
+				0n,
+				1n,
+				999_999n,
+				1_000_000n,
+				1_000_001n,
+				-1n,
+				-999_999n,
+				-1_000_000n,
+				-1_000_001n,
+				-2_000_000n,
+				123_456_789_012n,
+				-123_456_789_012n,
+				sixty + 250_001n,
+				-sixty - 250_001n
+			];
+			const values = cases
+				.map((us, i) => `(${i}, make_timestamp(${BigInt(origin) * 1_000_000n + us}))`)
+				.join(', ');
+			await queryEngine.exec(
+				`CREATE OR REPLACE TABLE tp_split AS SELECT * FROM (VALUES ${values}, (${cases.length}, NULL)) v(i, ts)`
+			);
+			const w = timeWordsSql('ts', origin);
+			const rows = (
+				await queryEngine.query(
+					`SELECT i::INTEGER AS i, ${w.seconds} AS s, ${w.nanos} AS n,
+						typeof(${w.seconds}) AS ts, typeof(${w.nanos}) AS tn FROM tp_split ORDER BY i`
+				)
+			).toArray();
+			const version = (await queryEngine.query(`SELECT version() AS v`)).toArray()[0].v;
+			const out = rows.map((r) => {
+				const i = Number(r.i);
+				const want = i < cases.length ? timeWordsOf(cases[i]) : { seconds: 0, nanos: -1 };
+				return {
+					micros: i < cases.length ? String(cases[i]) : null,
+					seconds: Number(r.s),
+					nanos: Number(r.n),
+					wantSeconds: want.seconds,
+					wantNanos: want.nanos,
+					types: [r.ts, r.tn],
+					ok:
+						Number(r.s) === want.seconds &&
+						Number(r.n) === want.nanos &&
+						r.ts === 'INTEGER' &&
+						r.tn === 'INTEGER'
+				};
+			});
+			const wrong = out.filter((r) => !r.ok).length;
+			splitResult = `DuckDB ${version}: ${out.length - wrong} of ${out.length} right`;
+			const blob = new Blob(
+				[
+					JSON.stringify({
+						page: 'time-precision',
+						check: 'sql split',
+						duckdb: String(version),
+						userAgent: navigator.userAgent,
+						sql: w,
+						wrong,
+						rows: out
+					})
+				],
+				{ type: 'application/json' }
+			);
+			const a = document.createElement('a');
+			a.href = URL.createObjectURL(blob);
+			a.download = 'time-words-sql.json';
+			a.click();
+			URL.revokeObjectURL(a.href);
+		} catch (error) {
+			splitResult = `SQL split failed: ${String(error?.message ?? error)}`;
+		}
+	}
 </script>
 
 <div class="page">
@@ -777,6 +865,8 @@ struct O { @builtin(position) pos: vec4<f32>, @location(0) @interpolate(flat) t:
 				Derive at {(DERIVE_ROWS / 1e6).toFixed(1)}M
 			</button>
 			{#if deriveFailed}<span>Derive failed: {deriveFailed}</span>{/if}
+			<button onclick={sqlSplit}>SQL split</button>
+			{#if splitResult}<span>{splitResult}</span>{/if}
 			{#if deriveResult}
 				<span>
 					{deriveResult.differFromReference} of {deriveResult.checked} differ; GPU
