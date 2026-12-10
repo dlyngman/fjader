@@ -15,13 +15,25 @@
 	 * them in seconds and in device px of this plot. Save log writes every
 	 * view's numbers to time-precision.json.
 	 *
+	 * GPU check: the same views with a time value held as a PAIR of f32
+	 * (`hi = f32(t)`, `lo = f32(t - hi)`, the two in one buffer, hi first) and
+	 * the domain start as a pair in the scale's p1 and p4:
+	 * `((hi - p1) + (lo - p4)) * p3`. 4096 instants a view, computed on this
+	 * device in a compute pass and in a vertex stage (a point an instant into
+	 * an r32float row), read back, and set against the exact position and
+	 * against the same arithmetic step by step in f32 in JS. A compiler that
+	 * rearranges the sum loses the pair's precision (the control is that
+	 * rearrangement written out), so several forms are tried (FORMS), one of
+	 * them taking the large difference in whole seconds as integers. Saved as
+	 * time-pair-gpu.json.
+	 *
 	 *   ?rows=N   the rows at random (default 200000)
 	 */
 	import { initFjader } from '$lib';
 	import { ChartContainer, AxisLeft, AxisBottom, DotsMark, LineMark } from '$lib/components';
 	import { onMount } from 'svelte';
 
-	const { queryEngine, scaleRegistry } = initFjader();
+	const { queryEngine, scaleRegistry, gpuCoordinator } = initFjader();
 	const search = typeof location !== 'undefined' ? new URLSearchParams(location.search) : null;
 	const rows = Math.max(1, Math.round(Number(search?.get('rows') ?? 200_000)) || 200_000);
 
@@ -184,6 +196,314 @@
 	}
 
 	const fmt = (v, digits = 2) => (v == null ? '' : Number(v).toFixed(digits));
+
+	// --- The pair on this device ------------------------------------------
+
+	const N = 4096;
+	const f = Math.fround;
+	/** A value as a pair: the nearest f32, and what it left out. */
+	const split = (x) => {
+		const hi = f(x);
+		return [hi, f(x - hi)];
+	};
+	/**
+	 * The forms tried, each with the statements before its expression and the
+	 * same arithmetic step by step in f32 (`emu`, of row i of the arrays `d`).
+	 * `x`, `y`: the pair. `w`: the same instant as whole seconds (an i32's
+	 * bits) and the fraction of a second (an f32's), for the form that takes
+	 * the large difference in integers, which no float rule can rearrange.
+	 */
+	const FORMS = [
+		{
+			name: 'as written',
+			pre: '',
+			expr: '((x - p.p1) + (y - p.p4)) * p.p3',
+			emu: (d, i) => f(f(f(d.hi[i] - d.p1) + f(d.lo[i] - d.p4)) * d.p3)
+		},
+		{
+			name: 'rearranged (control)',
+			pre: '',
+			expr: '((x + y) - (p.p1 + p.p4)) * p.p3',
+			emu: (d, i) => f(f(f(d.hi[i] + d.lo[i]) - f(d.p1 + d.p4)) * d.p3)
+		},
+		{
+			name: 'two statements',
+			pre: 'let dx = x - p.p1; let dy = y - p.p4;',
+			expr: '(dx + dy) * p.p3',
+			emu: (d, i) => f(f(f(d.hi[i] - d.p1) + f(d.lo[i] - d.p4)) * d.p3)
+		},
+		{
+			name: 'through bits',
+			pre: 'let dx = bitcast<f32>(bitcast<u32>(x - p.p1)); let dy = bitcast<f32>(bitcast<u32>(y - p.p4));',
+			expr: '(dx + dy) * p.p3',
+			emu: (d, i) => f(f(f(d.hi[i] - d.p1) + f(d.lo[i] - d.p4)) * d.p3)
+		},
+		{
+			name: 'two products',
+			pre: '',
+			expr: '(x - p.p1) * p.p3 + (y - p.p4) * p.p3',
+			emu: (d, i) => f(f(f(d.hi[i] - d.p1) * d.p3) + f(f(d.lo[i] - d.p4) * d.p3))
+		},
+		{
+			name: 'integer seconds',
+			pre: 'let ds = bitcast<i32>(w[i]) - p.s1; let fr = bitcast<f32>(w[i + n]);',
+			expr: '(f32(ds) + (fr - p.f1)) * p.p3',
+			emu: (d, i) => f(f(f(d.sec[i] - d.s1) + f(d.frac[i] - d.f1)) * d.p3)
+		},
+		{
+			name: 'lo alone (is it read?)',
+			pre: '',
+			expr: 'y + p.p4 * 0.0',
+			emu: (d, i) => d.lo[i],
+			diagnostic: true
+		}
+	];
+	const HEAD = /* wgsl */ `
+struct P { p1: f32, p4: f32, p3: f32, n: f32, s1: i32, f1: f32, a: f32, b: f32 };
+@group(0) @binding(0) var<storage, read> v: array<f32>;
+@group(0) @binding(1) var<uniform> p: P;
+@group(0) @binding(3) var<storage, read> w: array<u32>;
+`;
+	const computeWgsl = (form) => /* wgsl */ `${HEAD}
+@group(0) @binding(2) var<storage, read_write> out: array<f32>;
+@compute @workgroup_size(64) fn main(@builtin(global_invocation_id) id: vec3<u32>) {
+  let n = u32(p.n);
+  let i = id.x;
+  if (i >= n) { return; }
+  let x = v[i];
+  let y = v[i + n];
+  let keep = w[i];
+  ${form.pre}
+  out[i] = ${form.expr};
+}`;
+	const renderWgsl = (form) => /* wgsl */ `${HEAD}
+struct O { @builtin(position) pos: vec4<f32>, @location(0) @interpolate(flat) t: f32 };
+@vertex fn vs(@builtin(vertex_index) i: u32) -> O {
+  let n = u32(p.n);
+  let x = v[i];
+  let y = v[i + n];
+  let keep = w[i];
+  ${form.pre}
+  var o: O;
+  o.t = ${form.expr};
+  o.pos = vec4<f32>((f32(i) + 0.5) / p.n * 2.0 - 1.0, 0.0, 0.0, 1.0);
+  return o;
+}
+@fragment fn fs(o: O) -> @location(0) vec4<f32> { return vec4<f32>(o.t, 0.0, 0.0, 1.0); }`;
+
+	let gpuRows = $state([]);
+	let gpuRunning = $state(false);
+	let gpuFailed = $state('');
+
+	async function readBuffer(buffer) {
+		await buffer.mapAsync(GPUMapMode.READ);
+		const copy = new Float32Array(buffer.getMappedRange().slice(0));
+		buffer.unmap();
+		return copy;
+	}
+
+	async function gpuCheck() {
+		gpuRunning = true;
+		gpuFailed = '';
+		try {
+			if (!(await gpuCoordinator.ready)) throw new Error('no WebGPU device');
+			const device = gpuCoordinator.device;
+			device.pushErrorScope('validation');
+			const width = plotWidth();
+			const storage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST;
+			const values = device.createBuffer({ size: N * 8, usage: storage });
+			const whole = device.createBuffer({ size: N * 8, usage: storage });
+			const params = device.createBuffer({
+				size: 32,
+				usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
+			});
+			const out = device.createBuffer({
+				size: N * 4,
+				usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC
+			});
+			const read = device.createBuffer({
+				size: N * 4,
+				usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST
+			});
+			const row = device.createTexture({
+				size: [N, 1],
+				format: 'r32float',
+				usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC
+			});
+			const stages = [];
+			for (const form of FORMS) {
+				stages.push({
+					form,
+					stage: 'compute',
+					pipeline: device.createComputePipeline({
+						layout: 'auto',
+						compute: { module: device.createShaderModule({ code: computeWgsl(form) }) }
+					})
+				});
+				const module = device.createShaderModule({ code: renderWgsl(form) });
+				stages.push({
+					form,
+					stage: 'vertex',
+					pipeline: device.createRenderPipeline({
+						layout: 'auto',
+						vertex: { module },
+						fragment: { module, targets: [{ format: 'r32float' }] },
+						primitive: { topology: 'point-list' }
+					})
+				});
+			}
+			const results = [];
+			const d = {
+				hi: new Float32Array(N),
+				lo: new Float32Array(N),
+				sec: new Int32Array(N),
+				frac: new Float32Array(N),
+				p1: 0,
+				p4: 0,
+				p3: 0,
+				s1: 0,
+				f1: 0
+			};
+			const exact = new Float64Array(N);
+			const one = new Float32Array(N);
+			// The uniform, as bytes: floats and one integer side by side.
+			const bytes = new ArrayBuffer(32);
+			const asFloats = new Float32Array(bytes);
+			const asInts = new Int32Array(bytes);
+			for (const [name, from, span] of [...VIEWS, ['the last second', SPAN - 1, 1]]) {
+				[d.p1, d.p4] = split(from);
+				d.p3 = f(1 / span);
+				d.s1 = Math.floor(from);
+				d.f1 = f(from - d.s1);
+				// Instants across the view, at microseconds (what a timestamp holds).
+				for (let i = 0; i < N; i++) {
+					const t = Math.round((from + ((i + 0.37) / N) * span) * 1e6) / 1e6;
+					[d.hi[i], d.lo[i]] = split(t);
+					d.sec[i] = Math.floor(t);
+					d.frac[i] = f(t - d.sec[i]);
+					exact[i] = (t - from) / span;
+					one[i] = f(f(f(t) - f(from)) * d.p3);
+				}
+				device.queue.writeBuffer(values, 0, d.hi);
+				device.queue.writeBuffer(values, N * 4, d.lo);
+				device.queue.writeBuffer(whole, 0, d.sec);
+				device.queue.writeBuffer(whole, N * 4, d.frac);
+				asFloats.set([d.p1, d.p4, d.p3, N]);
+				asInts[4] = d.s1;
+				asFloats[5] = d.f1;
+				device.queue.writeBuffer(params, 0, bytes);
+				let oneErr = 0;
+				for (let i = 0; i < N; i++) oneErr = Math.max(oneErr, Math.abs(one[i] - exact[i]) * width);
+				for (const { form, stage, pipeline } of stages) {
+					const encoder = device.createCommandEncoder();
+					const entries = [
+						{ binding: 0, resource: { buffer: values } },
+						{ binding: 1, resource: { buffer: params } },
+						{ binding: 3, resource: { buffer: whole } }
+					];
+					if (stage === 'compute') {
+						const group = device.createBindGroup({
+							layout: pipeline.getBindGroupLayout(0),
+							entries: [...entries, { binding: 2, resource: { buffer: out } }]
+						});
+						const pass = encoder.beginComputePass();
+						pass.setPipeline(pipeline);
+						pass.setBindGroup(0, group);
+						pass.dispatchWorkgroups(N / 64);
+						pass.end();
+						encoder.copyBufferToBuffer(out, 0, read, 0, N * 4);
+					} else {
+						const group = device.createBindGroup({
+							layout: pipeline.getBindGroupLayout(0),
+							entries
+						});
+						const pass = encoder.beginRenderPass({
+							colorAttachments: [
+								{
+									view: row.createView(),
+									clearValue: { r: -1, g: 0, b: 0, a: 0 },
+									loadOp: 'clear',
+									storeOp: 'store'
+								}
+							]
+						});
+						pass.setPipeline(pipeline);
+						pass.setBindGroup(0, group);
+						pass.draw(N);
+						pass.end();
+						encoder.copyTextureToBuffer({ texture: row }, { buffer: read, bytesPerRow: N * 4 }, [
+							N,
+							1
+						]);
+					}
+					device.queue.submit([encoder.finish()]);
+					const got = await readBuffer(read);
+					let err = 0;
+					let emuErr = 0;
+					let differ = 0;
+					let asOne = 0;
+					for (let i = 0; i < N; i++) {
+						const emu = form.emu(d, i);
+						if (!form.diagnostic) {
+							err = Math.max(err, Math.abs(got[i] - exact[i]) * width);
+							emuErr = Math.max(emuErr, Math.abs(emu - exact[i]) * width);
+						}
+						if (!Object.is(got[i], emu)) differ++;
+						if (Object.is(got[i], one[i])) asOne++;
+					}
+					results.push({
+						view: name,
+						seconds: span,
+						stage,
+						form: form.name,
+						maxErrorPx: form.diagnostic ? null : err,
+						differFromEmulation: differ,
+						sameAsOneFloat: form.diagnostic ? null : asOne,
+						emulationErrorPx: form.diagnostic ? null : emuErr,
+						oneFloatErrorPx: oneErr
+					});
+				}
+			}
+			const error = await device.popErrorScope();
+			if (error) throw new Error(error.message);
+			for (const b of [values, whole, params, out, read]) b.destroy();
+			row.destroy();
+			gpuRows = results;
+			const info = device.adapterInfo;
+			const blob = new Blob(
+				[
+					JSON.stringify({
+						page: 'time-precision',
+						check: 'pair on the GPU',
+						instants: N,
+						plotWidthPx: width,
+						viewport: { w: innerWidth, h: innerHeight, dpr: devicePixelRatio },
+						userAgent: navigator.userAgent,
+						adapter: info
+							? {
+									vendor: info.vendor,
+									architecture: info.architecture,
+									device: info.device,
+									description: info.description
+								}
+							: null,
+						forms: FORMS.map((x) => ({ name: x.name, pre: x.pre, expr: x.expr })),
+						results
+					})
+				],
+				{ type: 'application/json' }
+			);
+			const a = document.createElement('a');
+			a.href = URL.createObjectURL(blob);
+			a.download = 'time-pair-gpu.json';
+			a.click();
+			URL.revokeObjectURL(a.href);
+		} catch (error) {
+			gpuFailed = String(error?.message ?? error);
+		} finally {
+			gpuRunning = false;
+		}
+	}
 </script>
 
 <div class="page">
@@ -199,6 +519,8 @@
 			{/each}
 			<button onclick={save}>Save log</button>
 			{#if saved}<span>saved time-precision.json</span>{/if}
+			<button disabled={gpuRunning} onclick={gpuCheck}>GPU check: the pair</button>
+			{#if gpuFailed}<span>GPU check failed: {gpuFailed}</span>{/if}
 		</p>
 		<div class="charts" bind:this={chartEl}>
 			<div class="chart">
@@ -230,6 +552,27 @@
 							<td>{m.view}</td><td>{m.rows}</td><td>{m.distinctX}</td>
 							<td>{fmt(m.stepSeconds, 4)}</td><td>{fmt(m.stepPx)}</td>
 							<td>{fmt(m.maxErrorSeconds, 3)}</td><td>{fmt(m.maxErrorPx)}</td>
+						</tr>
+					{/each}
+				</tbody>
+			</table>
+		{/if}
+		{#if gpuRows.length}
+			<table>
+				<thead>
+					<tr>
+						<th>view</th><th>stage</th><th>form</th><th>largest error, px</th>
+						<th>differ from f32 in JS</th><th>same as one f32</th><th>f32 in JS, px</th>
+						<th>one f32 today, px</th>
+					</tr>
+				</thead>
+				<tbody>
+					{#each gpuRows as g (g.view + g.stage + g.form)}
+						<tr>
+							<td>{g.view}</td><td>{g.stage}</td><td>{g.form}</td>
+							<td>{fmt(g.maxErrorPx, 4)}</td><td>{g.differFromEmulation} of {N}</td>
+							<td>{g.sameAsOneFloat ?? ''}</td><td>{fmt(g.emulationErrorPx, 4)}</td>
+							<td>{fmt(g.oneFloatErrorPx)}</td>
 						</tr>
 					{/each}
 				</tbody>
