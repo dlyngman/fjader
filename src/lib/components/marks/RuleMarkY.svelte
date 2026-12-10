@@ -78,7 +78,11 @@
 
 	const constantPositions = $derived.by(() => {
 		if (!isConstant) return null;
-		return new Float32Array([y as number]);
+		// Less what the GPU's params are counted from (a time scale's GPU origin,
+		// else 0), and again when it moves.
+		const scale = chartContext.yScaleState as { gpuOrigin?: number } | null | undefined;
+		const origin = scale?.gpuOrigin ?? 0;
+		return new Float32Array([(y as number) - origin]);
 	});
 
 	/**

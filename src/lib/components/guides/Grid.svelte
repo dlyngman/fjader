@@ -55,6 +55,13 @@
 	let yLastFrame: unknown = null;
 	let xLastPositions: Float32Array | null = null;
 	let yLastPositions: Float32Array | null = null;
+	/**
+	 * What each axis's values were written less: the scale's gpuOrigin then (a
+	 * time scale's GPU origin, else 0). A line's value is sent less it, and
+	 * again when it moves.
+	 */
+	let xOrigin = 0;
+	let yOrigin = 0;
 
 	function grow(buffer: Float32Array<ArrayBuffer>, n: number): Float32Array<ArrayBuffer> {
 		return buffer.length >= n ? buffer : new Float32Array(Math.max(n, buffer.length * 2));
@@ -76,12 +83,22 @@
 			const frame = continuous.tickFrame();
 			if (frame.length === 0) return null;
 			const plot = continuous.crossfading;
+			const origin = continuous.gpuOrigin;
 			const last = which === 'x' ? xLastPositions : yLastPositions;
-			if (!plot && last && frame === (which === 'x' ? xLastFrame : yLastFrame)) return last;
+			if (
+				!plot &&
+				last &&
+				frame === (which === 'x' ? xLastFrame : yLastFrame) &&
+				origin === (which === 'x' ? xOrigin : yOrigin)
+			) {
+				return last;
+			}
+			if (which === 'x') xOrigin = origin;
+			else yOrigin = origin;
 			const positions = grow(which === 'x' ? xBuffer : yBuffer, frame.length);
 			const alphas = grow(which === 'x' ? xAlphaBuffer : yAlphaBuffer, frame.length);
 			for (let i = 0; i < frame.length; i++) {
-				positions[i] = plot ? frame[i].position : frame[i].value;
+				positions[i] = plot ? frame[i].position : frame[i].value - origin;
 				alphas[i] = frame[i].alpha;
 			}
 			if (which === 'x') xPlotSpace = plot;
@@ -114,7 +131,10 @@
 		const buffer = grow(which === 'x' ? xBuffer : yBuffer, ticks.length);
 		if (which === 'x') xBuffer = buffer;
 		else yBuffer = buffer;
-		for (let i = 0; i < ticks.length; i++) buffer[i] = ticks[i];
+		const origin = (scale as { gpuOrigin?: number }).gpuOrigin ?? 0;
+		if (which === 'x') xOrigin = origin;
+		else yOrigin = origin;
+		for (let i = 0; i < ticks.length; i++) buffer[i] = ticks[i] - origin;
 		return buffer.subarray(0, ticks.length);
 	}
 
@@ -160,10 +180,18 @@
 		let n = 0;
 		let hasAlpha = false;
 		let plot = false;
+		/** What the recorded values are less (the scale's gpuOrigin when written). */
+		let origin = 0;
 		return {
 			handoff,
 			/** After a commit: copy what is drawn. */
-			record(values: Float32Array | null, alphas: Float32Array | null, space: 'plot' | 'value') {
+			record(
+				values: Float32Array | null,
+				alphas: Float32Array | null,
+				space: 'plot' | 'value',
+				less: number
+			) {
+				origin = less;
 				n = values ? values.length : 0;
 				if (n > positions.length) positions = new Float32Array(Math.max(n, positions.length * 2));
 				if (values) positions.set(values);
@@ -187,7 +215,8 @@
 				const toScreen = (before as unknown as { scaleDataToScreen?(v: number, r: number): number })
 					.scaleDataToScreen;
 				for (let i = 0; i < n; i++) {
-					frozen[i] = plot || !toScreen ? positions[i] : toScreen.call(before, positions[i], 1);
+					frozen[i] =
+						plot || !toScreen ? positions[i] : toScreen.call(before, positions[i] + origin, 1);
 				}
 				handoff.handOff({ positions: frozen, alpha: hasAlpha ? alpha.slice(0, n) : null });
 			}
@@ -210,13 +239,13 @@
 		const v = xTickValues;
 		const a = xAlpha;
 		const sp = xSpace;
-		untrack(() => xGuide.record(v, a, sp));
+		untrack(() => xGuide.record(v, a, sp, xOrigin));
 	});
 	$effect(() => {
 		const v = yTickValues;
 		const a = yAlpha;
 		const sp = ySpace;
-		untrack(() => yGuide.record(v, a, sp));
+		untrack(() => yGuide.record(v, a, sp, yOrigin));
 	});
 </script>
 

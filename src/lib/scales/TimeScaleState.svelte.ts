@@ -101,9 +101,18 @@ export class TimeScaleState extends LinearScaleState {
 	#gpuOrigin = 0;
 	#gpuOriginVersion = 0;
 	#drawnScratch = new Float64Array(2);
+	/**
+	 * The same number as state, for what sends VALUES on this scale to the
+	 * GPU from Svelte (an axis's ticks, a grid's lines, a constant rule): they
+	 * send a value less the origin, and write it again when the origin moves.
+	 * Apart from the plain field, which the frame's own code reads (packing
+	 * the params, whether a step is due) without subscribing whatever effect
+	 * it runs in.
+	 */
+	#gpuOriginSeen = $state(0);
 
-	get gpuOrigin(): number {
-		return this.#gpuOrigin;
+	override get gpuOrigin(): number {
+		return this.#gpuOriginSeen;
 	}
 
 	/** Moves with every change of the GPU origin (a step, or a new t0): what a derived column is checked against. */
@@ -120,6 +129,7 @@ export class TimeScaleState extends LinearScaleState {
 	setGpuOrigin(seconds: number): boolean {
 		if (!Number.isFinite(seconds) || seconds === this.#gpuOrigin) return false;
 		this.#gpuOrigin = seconds;
+		this.#gpuOriginSeen = seconds;
 		this.#gpuOriginVersion++;
 		this.refreshGpuState();
 		return true;
@@ -384,6 +394,7 @@ export class TimeScaleState extends LinearScaleState {
 		// (the marks re-query their offsets, and derive for it).
 		if (this.#gpuOrigin !== 0) {
 			this.#gpuOrigin = 0;
+			this.#gpuOriginSeen = 0;
 			this.#gpuOriginVersion++;
 		}
 		// The same offsets are other dates now: ticks and labels kept by domain are stale.

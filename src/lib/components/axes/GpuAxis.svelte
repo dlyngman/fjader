@@ -245,7 +245,7 @@
 					? v
 					: (
 							old as unknown as { scaleDataToScreen(v: number, r: number): number }
-						).scaleDataToScreen(v, 1);
+						).scaleDataToScreen(v + lastOrigin, 1);
 			out[i * 4 + 1] = ticks[i * 4 + 1];
 			const text = texts[i];
 			const slot = text !== undefined ? atlas.acquire(text, STYLE) : -1;
@@ -267,6 +267,8 @@
 
 	/** The continuous frame and formatter the ticks were last written from. */
 	let lastFrame: unknown = null;
+	/** The origin the committed ticks' values are less (the scale's gpuOrigin when they were written). */
+	let lastOrigin = 0;
 	let lastFormat: unknown = null;
 
 	$effect(() => {
@@ -325,11 +327,17 @@
 		const frame = cs.tickFrame(n);
 		const crossfading = cs.crossfading;
 		const format = formatter;
+		// What the GPU's params are counted from (a time scale's GPU origin, else
+		// 0): a tick's value is sent less it, and again when it moves.
+		const origin = cs.gpuOrigin;
 		// At rest the same frame is the same ticks (tickFrame): nothing to do on
 		// a pan frame that keeps them. A crossfade moves opacities every frame.
-		if (!crossfading && frame === lastFrame && format === lastFormat) return;
+		if (!crossfading && frame === lastFrame && format === lastFormat && origin === lastOrigin) {
+			return;
+		}
 		lastFrame = frame;
 		lastFormat = format;
+		lastOrigin = origin;
 		untrack(() => {
 			const out = ensureBack(frame.length);
 			backTexts.length = 0;
@@ -338,7 +346,7 @@
 				const text = labelOf(t.value, false);
 				backTexts.push(text);
 				if (t.target) measure(text, s);
-				out[i * 4] = crossfading ? t.position : t.value;
+				out[i * 4] = crossfading ? t.position : t.value - origin;
 				out[i * 4 + 1] = t.alpha;
 				out[i * 4 + 2] = slotOf(text);
 			}
