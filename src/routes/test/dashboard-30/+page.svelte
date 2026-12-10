@@ -417,7 +417,18 @@
 		performance.mark(`fjader:${kind}:${label}`);
 	}
 
+	/** What the pan image decided in each phase (GPUCoordinator.panImageStats, counted from the phase's start). */
+	const panImage = {};
+	let panImagePhase = null;
+	function panImageCounted() {
+		const stats = gpuCoordinator.panImageStats;
+		if (panImagePhase !== null) panImage[panImagePhase] = { ...stats };
+		for (const k of Object.keys(stats)) stats[k] = 0;
+	}
+
 	function phase(name) {
+		panImageCounted();
+		panImagePhase = name;
 		probe?.setPhase(name);
 		mark('phase', name);
 	}
@@ -764,6 +775,7 @@
 			variant: VARIANT,
 			params: Object.fromEntries(params),
 			windows: phaseWindows(),
+			panImage: (panImageCounted(), panImage),
 			charts: charts.map((c) => c.id),
 			// Each chart's canvas id (a render pass's label in the probe's pass
 			// timings) to its number on this page.

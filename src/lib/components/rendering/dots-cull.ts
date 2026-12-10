@@ -78,7 +78,8 @@ const B = {
 	GRID: 8,
 	BITS: 9,
 	KEPT: 10,
-	ARGS: 11
+	ARGS: 11,
+	SLICES: 12
 };
 
 const CULL_PARAMS_WGSL = /* wgsl */ `
@@ -324,6 +325,32 @@ const ROW_COLUMN_BINDINGS = [
 	entry(B.GRID, 'storage')
 ];
 
+/**
+ * The kept list's draw cut into slices, for an image drawn across frames
+ * (GPUCoordinator, pan-image.ts): one draw-indirect record a slice, each the
+ * same draw from its first instance on, the list split evenly. One thread,
+ * after the list is made: the count is the GPU's (the compactor's), so the
+ * cutting is too. As many slices as the buffer holds records.
+ */
+const SLICE_ARGS_WGSL = /* wgsl */ `
+    @group(1) @binding(${B.ARGS}) var<storage, read> args: array<u32>;
+    @group(1) @binding(${B.SLICES}) var<storage, read_write> slices: array<u32>;
+
+    @compute @workgroup_size(1)
+    fn sliceArgs() {
+      let n = arrayLength(&slices) / 4u;
+      if (n == 0u) { return; }
+      let total = args[1];
+      let size = (total + n - 1u) / n;
+      for (var i = 0u; i < n; i++) {
+        let first = min(total, i * size);
+        slices[i * 4u] = args[0];
+        slices[i * 4u + 1u] = min(size, total - first);
+        slices[i * 4u + 2u] = args[2];
+        slices[i * 4u + 3u] = first;
+      }
+    }`;
+
 /** The dots renderer's culling kernels (`InitConfig.kernels`). */
 export const DOTS_CULL_KERNELS = [
 	{
@@ -343,6 +370,12 @@ export const DOTS_CULL_KERNELS = [
 		code: TAG_KEPT_WGSL,
 		entryPoint: 'tagKept',
 		bindings: [...ROW_COLUMN_BINDINGS, entry(B.KEPT, 'storage'), entry(B.ARGS, 'read-only-storage')]
+	},
+	{
+		name: 'cull-slices',
+		code: SLICE_ARGS_WGSL,
+		entryPoint: 'sliceArgs',
+		bindings: [entry(B.ARGS, 'read-only-storage'), entry(B.SLICES, 'storage')]
 	}
 ];
 
@@ -428,6 +461,8 @@ export interface CullInputs {
 	panY: boolean;
 	/** Rows a cell counts at most (cullSaturation): what its bottom kept row may stand for. */
 	saturate: number;
+	/** Slices to cut the list's draw into (sliceArgs), for an image drawn across frames; 0 or absent: none. */
+	slices?: number;
 }
 
 /**
@@ -453,6 +488,7 @@ const groupOf = (bindings: readonly number[]): Group => ({
 const KEEP_BINDINGS = [B.X, B.Y, B.RADIUS, B.CONSTANTS, B.MASK, B.PARAMS, B.GRID];
 const MARK_BINDINGS = [B.PARAMS, B.GRID, B.BITS];
 const TAG_BINDINGS = [B.X, B.Y, B.RADIUS, B.CONSTANTS, B.PARAMS, B.GRID, B.KEPT, B.ARGS];
+const SLICE_BINDINGS = [B.ARGS, B.SLICES];
 
 /**
  * One mark's culling: its kept rows and the key that says when to run again.
@@ -475,6 +511,9 @@ export class DotsCull {
 	#keep = groupOf(KEEP_BINDINGS);
 	#mark = groupOf(MARK_BINDINGS);
 	#tag = groupOf(TAG_BINDINGS);
+	#slice = groupOf(SLICE_BINDINGS);
+	/** The list's draw in slices (sliceArgs): a draw-indirect record a slice. */
+	#sliceArgs: GPUBuffer | null = null;
 	#ready = false;
 
 	// The key: what the last run read.
@@ -516,6 +555,10 @@ export class DotsCull {
 	}
 	get args(): GPUBuffer | null {
 		return this.#target?.args ?? null;
+	}
+	/** The list's draw in `slices` records of 16 bytes (sliceArgs), when asked for; null before. */
+	get sliceArgs(): GPUBuffer | null {
+		return this.#ready ? this.#sliceArgs : null;
 	}
 
 	/**
@@ -693,6 +736,26 @@ export class DotsCull {
 		pass.setBindGroup(1, tag);
 		pass.setImmediates(0, immediates);
 		pass.dispatchWorkgroups(Math.min(MAX_GROUPS, Math.ceil(target.capacity / WORKGROUP)));
+		// Its draw in slices, for an image drawn across frames.
+		const slices = inputs.slices ?? 0;
+		const sliceKernel = slices > 0 ? renderer.kernel('cull-slices') : null;
+		if (sliceKernel) {
+			if (!this.#sliceArgs || this.#sliceArgs.size !== slices * 16) {
+				if (this.#sliceArgs) this.#gpu.retire(this.#sliceArgs);
+				this.#sliceArgs = device.createBuffer({
+					label: 'dots cull slices',
+					size: slices * 16,
+					usage: GPUBufferUsage.STORAGE | GPUBufferUsage.INDIRECT
+				});
+			}
+			const sliceNext = this.#slice.next;
+			sliceNext[0] = target.args;
+			sliceNext[1] = this.#sliceArgs;
+			pass.setPipeline(sliceKernel.pipeline);
+			pass.setBindGroup(1, this.#group(device, this.#slice, sliceKernel.layout));
+			pass.setImmediates(0, immediates);
+			pass.dispatchWorkgroups(1);
+		}
 		this.#ready = true;
 
 		for (let i = 0; i < 8; i++) this.#scales[i] = immediates[i];
@@ -720,8 +783,10 @@ export class DotsCull {
 		this.#target = null;
 		if (this.#params) this.#gpu.retire(this.#params);
 		this.#params = null;
+		if (this.#sliceArgs) this.#gpu.retire(this.#sliceArgs);
+		this.#sliceArgs = null;
 		this.#paramsFresh = false;
-		this.#keep.group = this.#mark.group = this.#tag.group = null;
+		this.#keep.group = this.#mark.group = this.#tag.group = this.#slice.group = null;
 		this.#ready = false;
 	}
 

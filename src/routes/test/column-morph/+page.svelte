@@ -47,6 +47,10 @@
 	 * says whether it was ever on). Saved as switch-timing-column-morph.json;
 	 * scripts/measure/column_morph.py reads it. Needs timestamp queries.
 	 *
+	 *
+	 * Record by hand: 10 s of your own panning and zooming, timed, with what
+	 * the pan image decided each frame (hand-pan-column-morph.json).
+	 *
 	 *   ?trace=0  no destroyed-buffer trace at all (Record and Rapid then
 	 *             report no rejected submits: they are not looked for)
 	 *   ?cullK=N&cullCell=C  rows a cell keeps and its side in CSS px, in place
@@ -67,13 +71,27 @@
 	 *   ?color=1  dots coloured by `cat`, six categories at random over the
 	 *             rows: a change in which rows a cell keeps shows as colour.
 	 *
+	 *   ?capture=1  adds "Image vs live": the chart at rest, panned by whole
+	 *             and by half pixels, and zoomed, read back as the live draw
+	 *             (twice) and as its pan image (GPUCoordinator.panImageAtRest),
+	 *             saved as captures-panimage-live.json, -live-again.json and
+	 *             -image.json
+	 *             for scripts/measure/captures.py. What the image decided in
+	 *             each state is in the image file (`decisions`).
+	 *
+	 *   ?x=COL&y=COL  the columns at load (`ts`, a timestamp over a year, is
+	 *             one). ?xtype=T&ytype=T  a scale type for an axis (log,
+	 *             symlog, time): for the pan image on axes that are not
+	 *             linear.
+	 *
 	 * Cull: on / every row. Remounts the chart with culling (the default for
 	 * this many rows) or with every row drawn (`GPUCoordinator.cullFrom`), for
 	 * judging by eye whether re-culling moving dots shimmers.
 	 */
 	import { initFjader } from '$lib';
+	import { captureCases, saveCaptures } from '../capture-net.js';
 	import { onDestroy, onMount, tick } from 'svelte';
-	import { ChartContainer, AxisLeft, AxisBottom, Grid, DotsMark } from '$lib/components';
+	import { ChartContainer, AxisLeft, AxisBottom, DotsMark } from '$lib/components';
 	import { FrameProbe } from '../dashboard-30/frame-probe';
 
 	const search = typeof location !== 'undefined' ? new URLSearchParams(location.search) : null;
@@ -91,8 +109,13 @@
 	const COLUMNS = ['uniform', 'normal', 'skewed', 'wide', 'small'];
 
 	let loaded = $state(false);
-	let xCol = $state('uniform');
-	let yCol = $state('normal');
+	let xCol = $state(search?.get('x') || 'uniform');
+	let yCol = $state(search?.get('y') || 'normal');
+	const X_TYPE = search?.get('xtype') || null;
+	const Y_TYPE = search?.get('ytype') || null;
+	// Read back before any chart mounts (a canvas reads it when it configures its context).
+	const CAPTURE = search?.get('capture') === '1';
+	if (CAPTURE) gpuCoordinator.readbackEnabled = true;
 	let recording = $state('');
 	let rapidDone = $state(false);
 	let done = $state(false);
@@ -125,8 +148,9 @@
 	);
 	let timing = $state('');
 	let timingDone = $state(false);
+	let capturesDone = $state(false);
 	let timingFailed = $state('');
-	const busy = $derived(!!recording || !!timing || done || rapidDone || timingDone);
+	const busy = $derived(!!recording || !!timing || done || rapidDone || timingDone || capturesDone);
 
 	/** The cull read once, as the lifecycle sets up: the chart is remounted to change it. */
 	function setCulled(on) {
@@ -148,6 +172,7 @@
 				CAST(pow(${u(5)}, 3) * 200 AS REAL) AS skewed,
 				CAST(${u(6)} * 10000 - 5000 AS REAL) AS wide,
 				CAST(${u(7)} * 0.01 AS REAL) AS small,
+				TIMESTAMP '2024-01-01' + INTERVAL 1 SECOND * CAST(${u(9)} * 31536000 AS BIGINT) AS ts,
 				'c' || CAST(hash(i * 7 + 8) % 6 AS VARCHAR) AS cat
 			FROM range(0, ${n}) r(i)
 		`);
@@ -514,6 +539,13 @@
 		pointer(svg.closest('.chart-cell') ?? svg, 'pointerenter', cx, cy);
 		pointer(svg, 'pointerenter', cx, cy);
 		await sleep(400);
+		const stats = gpuCoordinator.panImageStats;
+		const counted = () => {
+			const copy = { ...stats };
+			for (const k of Object.keys(stats)) stats[k] = 0;
+			return copy;
+		};
+		counted();
 		probe.setPhase(`${tier}/pan`);
 		const path = (t) => {
 			const u = t < 0.5 ? t * 2 : 2 - t * 2;
@@ -532,6 +564,7 @@
 		const [x1, y1] = path(1);
 		pointer(svg, 'pointerup', x1, y1, 0);
 		await sleep(500);
+		panImage[`${tier}/pan`] = counted();
 		probe.setPhase(`${tier}/zoom`);
 		timing = `${tier}: zoom`;
 		for (const deltaY of [-100, 100]) {
@@ -551,6 +584,154 @@
 		}
 		pointer(svg, 'pointerleave', r.right + 1, r.top - 1);
 		pointer(svg.closest('.chart-cell') ?? svg, 'pointerleave', r.right + 1, r.top - 1);
+		panImage[`${tier}/zoom`] = counted();
+	}
+
+	/**
+	 * Image vs live (?capture=1): four views of the chart at rest, each read
+	 * back as the live draw, then as its pan image. `rest`: the view as
+	 * loaded (the image drawn whole for it). `pan-whole`, `pan-half`: the view
+	 * moved by 40 and 24, then 40.5 and 24.5 device px (the same image, moved:
+	 * the second sampled between its texels). `zoom`: the middle 60 % of each
+	 * axis (the image renewed in slices). The domains are set at once, in
+	 * each scale's own visual space, so a log or time axis moves as a pan
+	 * moves it.
+	 */
+	async function imageVsLive() {
+		const svg = chartEl?.querySelector('svg.svg-foreground');
+		if (!svg) return;
+		timing = 'image vs live';
+		try {
+			const r = svg.getBoundingClientRect();
+			const w = r.width * devicePixelRatio;
+			const h = r.height * devicePixelRatio;
+			const axes = [];
+			for (const [scale] of scaleRegistry.scaleUsage) {
+				if (scale.scaleType === 'band' || !scale.domain?.current || !scale.denormalizeValue)
+					continue;
+				const isY = String(scale.name).includes(yCol) && !String(scale.name).includes(xCol);
+				axes.push({ scale, isY, base: Array.from(scale.domain.current) });
+			}
+			// lo and hi as fractions of the base view, x's; y's from its own.
+			const view = (xa, xb, ya, yb) => {
+				for (const { scale, isY, base } of axes) {
+					const [a, b] = isY ? [ya, yb] : [xa, xb];
+					scale.domain.set(
+						[
+							scale.denormalizeValue(a, base[0], base[1]),
+							scale.denormalizeValue(b, base[0], base[1])
+						],
+						{ instant: true }
+					);
+				}
+			};
+			const states = [
+				['rest', () => view(0, 1, 0, 1)],
+				['pan-whole', () => view(40 / w, 1 + 40 / w, 24 / h, 1 + 24 / h)],
+				['pan-half', () => view(40.5 / w, 1 + 40.5 / w, 24.5 / h, 1 + 24.5 / h)],
+				['zoom', () => view(0.2, 0.8, 0.2, 0.8)]
+			];
+			const stats = gpuCoordinator.panImageStats;
+			// Live twice: what two reads of the same draw differ by (the cull keeps
+			// a row a cell by a race) is what the image may differ by.
+			for (const [asImage, file] of [
+				[false, 'live'],
+				[false, 'live-again'],
+				[true, 'image']
+			]) {
+				gpuCoordinator.panImageAtRest = asImage;
+				const out = [];
+				const decisions = {};
+				for (const [state, apply] of states) {
+					apply();
+					for (const k of Object.keys(stats)) stats[k] = 0;
+					await sleep(500);
+					await captureCases(gpuCoordinator, state, [chartEl], out);
+					decisions[state] = { ...stats };
+				}
+				saveCaptures('column-morph', `captures-panimage-${file}.json`, out, {
+					rows: tableRows,
+					color: COLOR,
+					culled,
+					x: xCol,
+					y: yCol,
+					xtype: X_TYPE,
+					ytype: Y_TYPE,
+					axes: axes.map((a) => ({ name: a.scale.name, y: a.isY, base: a.base })),
+					decisions
+				});
+				await sleep(300);
+			}
+			gpuCoordinator.panImageAtRest = false;
+			view(0, 1, 0, 1);
+			capturesDone = true;
+		} finally {
+			gpuCoordinator.panImageAtRest = false;
+			timing = '';
+		}
+	}
+
+	/** The pan image's decisions per gesture phase (GPUCoordinator.panImageStats). */
+	const panImage = {};
+
+	/**
+	 * Record by hand: 10 s of the user's own panning and zooming, timed by
+	 * the frame probe, with what the pan image decided in each frame
+	 * (GPUCoordinator.panImageStats, the counts that moved since the frame
+	 * before). Saved as hand-pan-column-morph.json: column_morph.py lists
+	 * every long frame and what it did.
+	 */
+	async function recordByHand() {
+		trace.restore();
+		if (!(await gpuCoordinator.ready)) return;
+		const probe = new FrameProbe({ mutationRoot: null, device: gpuCoordinator.device });
+		const stats = gpuCoordinator.panImageStats;
+		const last = { ...stats };
+		const decisions = [];
+		probe.start();
+		probe.setPhase('hand');
+		const start = performance.now();
+		try {
+			for (;;) {
+				const t = await frame();
+				const left = 10 - (performance.now() - start) / 1000;
+				timing = `recording by hand: pan and zoom now (${Math.max(0, left).toFixed(0)} s)`;
+				const moved = [];
+				for (const k of Object.keys(stats)) {
+					if (stats[k] !== (last[k] ?? 0)) moved.push(`${k} ${stats[k] - (last[k] ?? 0)}`);
+					last[k] = stats[k];
+				}
+				if (moved.length) decisions.push({ t, moved });
+				if (left <= 0) break;
+			}
+			await sleep(600);
+			probe.stop();
+			const blob = new Blob(
+				[
+					JSON.stringify({
+						page: 'column-morph',
+						run: 'hand',
+						rows: tableRows,
+						color: COLOR,
+						canSliceDraws: gpuCoordinator.canSliceDraws,
+						viewport: { w: innerWidth, h: innerHeight, dpr: devicePixelRatio },
+						userAgent: navigator.userAgent,
+						decisions,
+						probe: probe.toJSON()
+					})
+				],
+				{ type: 'application/json' }
+			);
+			const a = document.createElement('a');
+			a.href = URL.createObjectURL(blob);
+			a.download = 'hand-pan-column-morph.json';
+			a.click();
+			URL.revokeObjectURL(a.href);
+			timingDone = true;
+		} finally {
+			probe.destroy();
+			timing = '';
+		}
 	}
 
 	async function timeSwitches() {
@@ -647,6 +828,8 @@
 						cullFrom: gpuCoordinator.cullFrom,
 						cullK: gpuCoordinator.cullK,
 						cullCell: gpuCoordinator.cullCell,
+						panImage,
+						canSliceDraws: gpuCoordinator.canSliceDraws,
 						cullLadder: gpuCoordinator.cullLadder,
 						color: COLOR,
 						viewport: { w: innerWidth, h: innerHeight, dpr: devicePixelRatio },
@@ -699,6 +882,10 @@
 			<button disabled={busy} onclick={record}>Record switches (~7 s)</button>
 			<button disabled={busy} onclick={rapid}>Rapid switches (~4 s)</button>
 			<button disabled={busy} onclick={timeSwitches}>Time switches (~45 s)</button>
+			<button disabled={busy} onclick={recordByHand}>Record by hand (10 s)</button>
+			{#if CAPTURE}
+				<button disabled={busy} onclick={imageVsLive}>Image vs live (~45 s)</button>
+			{/if}
 			<button disabled={!!recording || !!timing} onclick={() => setCulled(!culled)}>
 				Cull: {culled ? 'on' : 'every row'}
 			</button>
@@ -711,13 +898,15 @@
 					? `timing: ${timing}…`
 					: timingFailed
 						? `Time switches failed: ${timingFailed}`
-						: timingDone
-							? `done: saved ${timingFile} (reload to rerun)`
-							: done
-								? `done: saved gap-column-morph-${rows}.json (reload to rerun)`
-								: rapidDone
-									? `done: saved rapid-column-morph-${rows}.json (reload to rerun)`
-									: ''}
+						: capturesDone
+							? 'done: saved captures-panimage-live.json, -live-again.json and -image.json (reload to rerun)'
+							: timingDone
+								? `done: saved ${timingFile} (reload to rerun)`
+								: done
+									? `done: saved gap-column-morph-${rows}.json (reload to rerun)`
+									: rapidDone
+										? `done: saved rapid-column-morph-${rows}.json (reload to rerun)`
+										: ''}
 		</p>
 		<div class="chart-wrapper" bind:this={chartEl}>
 			<!-- A new table or a change of culling is a new chart: both are read as it sets up. -->
@@ -725,12 +914,13 @@
 				<ChartContainer xLabel={xCol} yLabel={yCol}>
 					<AxisLeft />
 					<AxisBottom />
-					<Grid />
 					<DotsMark
 						{table}
 						x={xCol}
 						y={yCol}
 						fill={COLOR ? 'cat' : undefined}
+						preferredXScaleType={X_TYPE}
+						preferredYScaleType={Y_TYPE}
 						r={1.5}
 						opacity={0.3}
 						tooltip={false}

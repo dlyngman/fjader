@@ -170,6 +170,18 @@ dashboard's frame probe) with nothing else drawing, swept in one page load over 
 a mask. `?msaa=1` draws without multisampling, `?w=&h=` set the plot's size. It runs at load and
 saves `scatter-pass-msaa<N>.json`: a pass's p50 and p95 a configuration.
 
+`/test/column-morph?capture=1` adds **Image vs live**, the net under a culled scatter's PAN IMAGE:
+the chart at rest, panned by whole and by half pixels, and zoomed, read back as the live draw
+(twice: what two reads of one draw differ by) and as its image, saved as
+`captures-panimage-live.json`, `-live-again.json` and `-image.json`. Compare by how many pixels
+differ by more than 2 and by more than 16 levels, against live vs live-again: an image shown at
+the view it was drawn for should match the live draw as closely as the live draw matches itself;
+one shown half a pixel from it is sampled between texels and differs by a few percent. `?x=`,
+`?y=`, `?xtype=`, `?ytype=` put it on log, symlog or time axes (`ts` is a timestamp column).
+**Record by hand** saves 10 s of your own pans and zooms with what the image decided each frame
+(`hand-pan-column-morph.json`). A dashboard-30 log holds the same counts per phase (`panImage`):
+its pan and zoom move two all-rows scatters through a shared scale, at 2M rows with `?scale=10`.
+
 `/test/column-morph` is the testbed for a resident scatter's column switch. **Time switches**
 sweeps 500k, 1M and 2M rows in one load (a table and a chart per tier) and times six switches a
 tier with the frame probe: each pass's GPU time (`morph`, `placement`, the chart's render pass),
