@@ -21,6 +21,7 @@
  */
 
 import type { TimeWordBatches } from '$lib/data/DataAccessor';
+import type { GpuColumn } from './gpu-column';
 import { TIME_DERIVE_PARAMS_BYTES, TIME_DERIVE_WGSL, TIME_DERIVE_WORKGROUP } from './time-derive';
 
 /** What the store needs of the GPU (`GPUCoordinator` is one). */
@@ -61,7 +62,9 @@ export class TimeSource {
 }
 
 /** A source's values as an f32 a row, in seconds from a scale's GPU origin. */
-export class DerivedTimeColumn {
+export class DerivedTimeColumn implements GpuColumn {
+	/** A result's rows, not a table's. */
+	readonly resident = false;
 	readonly source: TimeSource;
 	readonly scale: TimeOriginScale;
 	/** An f32 a row, or null: no device yet, or given up. */
@@ -72,6 +75,8 @@ export class DerivedTimeColumn {
 	version = $state(0);
 	/** How many hold it (the store's). */
 	holders = 0;
+	/** Moves each time the rows are derived again under the same buffer (plain: read in the frame). */
+	contentVersion = 0;
 
 	// The store's: what it was last derived from, and the kernel's bindings.
 	sourceVersion = -1;
@@ -79,9 +84,25 @@ export class DerivedTimeColumn {
 	params: GPUBuffer | null = null;
 	group: GPUBindGroup | null = null;
 
-	constructor(source: TimeSource, scale: TimeOriginScale) {
+	#store: Pick<TimeColumns, 'retain' | 'release'>;
+
+	constructor(
+		source: TimeSource,
+		scale: TimeOriginScale,
+		store: Pick<TimeColumns, 'retain' | 'release'>
+	) {
 		this.source = source;
 		this.scale = scale;
+		this.#store = store;
+	}
+
+	/** One more holder, through its store (TimeColumns.retain). */
+	hold(): boolean {
+		return this.#store.retain(this);
+	}
+
+	release(): void {
+		this.#store.release(this);
 	}
 }
 
@@ -150,7 +171,7 @@ export class TimeColumns {
 				return column;
 			}
 		}
-		const column = new DerivedTimeColumn(source, scale);
+		const column = new DerivedTimeColumn(source, scale, this);
 		column.holders = 1;
 		column.length = source.rows;
 		source.holders++;
@@ -228,6 +249,7 @@ export class TimeColumns {
 			if (!source.buffer || !column.buffer || !column.params) continue;
 			column.sourceVersion = source.version;
 			column.originVersion = scale.gpuOriginVersion;
+			column.contentVersion++;
 			this.writes++;
 			if (source.rows === 0) continue;
 			const pipeline = (this.#pipeline ??= device.createComputePipeline({

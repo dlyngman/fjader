@@ -1,4 +1,5 @@
 import { untrack } from 'svelte';
+import { isGpuColumn, type GpuColumn } from '$lib/gpu/gpu-column';
 import { UNIFORM_STAND_IN_BYTES } from './uniform-sizes';
 import type { GPUCoordinator, DataBindingEntry, LayerRegistrationResult } from '$lib/gpu';
 import type { ChartContext, WebGPUCanvasContext } from '$lib/types';
@@ -214,17 +215,20 @@ const OP_LANDED = 3;
 const OP_FADE_REST = 4;
 
 /**
+ * What a commit gives a channel: rows to upload into the renderer's own
+ * buffer, a column already on the GPU to bind where it is (GpuColumn), or
+ * null: neither, and a column bound there is let go of.
+ */
+export type ColumnData = AllowSharedBufferSource | GpuColumn | null;
+
+/**
  * A column of a commit: a binding and the rows for it, skipped when the GPU
- * holds that array. `version` is for an array refilled in place (a double
+ * holds that array (or that column is the one bound). `version` is for an array refilled in place (a double
  * buffer swapped twice within one frame hands back the array the GPU holds,
  * with other values): the column is then also written when its version is
  * not the one written last. Left out, the array alone decides.
  */
-export type CommitColumn = readonly [
-	binding: number,
-	data: AllowSharedBufferSource,
-	version?: number
-];
+export type CommitColumn = readonly [binding: number, data: ColumnData, version?: number];
 
 /**
  * One data version of a mark, as its renderer draws it: the columns, the
@@ -509,6 +513,13 @@ export class BaseGPURenderer {
 		bound: GPUBuffer | null;
 		derived: boolean;
 	}[] = [];
+
+	/**
+	 * The channels a commit gave as columns already on the GPU (GpuColumn),
+	 * each held while it is here, with the buffer it was last bound as. An
+	 * array, walked by index at every draw.
+	 */
+	#gpuColumns: { binding: number; column: GpuColumn; bound: GPUBuffer | null }[] = [];
 
 	// Placement (gpu/placement.ts): kernels writing the record the draw reads.
 	#placement: PlacementConfig | null = null;
@@ -1171,8 +1182,20 @@ export class BaseGPURenderer {
 	#writeRest(commit: RendererCommit): void {
 		for (const column of commit.columns) {
 			const binding = column[0];
-			const data = column[1];
+			const given = column[1];
 			const version = column[2];
+			if (given === null) {
+				this.#bindColumn(binding, null);
+				continue;
+			}
+			if (isGpuColumn(given)) {
+				this.#bindColumn(binding, given);
+				continue;
+			}
+			const data: AllowSharedBufferSource = given;
+			// An array again where a column was bound: the binding is the
+			// renderer's own buffer, which holds what was last written to it.
+			this.#bindColumn(binding, null);
 			if (
 				this.#lastStatic.get(binding) !== data ||
 				(version !== undefined && this.#columnVersion.get(binding) !== version)
@@ -1197,6 +1220,64 @@ export class BaseGPURenderer {
 		}
 		const count = commit.count;
 		if (count !== undefined && count !== this.#instanceCount) this.#setCountNow(count);
+	}
+
+	/**
+	 * `binding` is `column`, bound where it is and held from now on; the one
+	 * bound there before is let go of. null: none is, and the binding is the
+	 * renderer's own buffer again. A column its store has let go of cannot be
+	 * held: what is bound stays.
+	 */
+	#bindColumn(binding: number, column: GpuColumn | null): void {
+		const columns = this.#gpuColumns;
+		let at = -1;
+		for (let i = 0; i < columns.length; i++) if (columns[i].binding === binding) at = i;
+		const before = at >= 0 ? columns[at].column : null;
+		if (before === column) return;
+		if (column && !column.hold()) return;
+		if (column) {
+			if (at >= 0) {
+				columns[at].column = column;
+				columns[at].bound = null;
+			} else columns.push({ binding, column, bound: null });
+			// A channel that morphed and is a column now gives its buffers back.
+			if (this.#morphed?.drop(binding)) this.#morphOnGpu = null;
+		} else columns.splice(at, 1);
+		before?.release();
+		// What reads the channel (a decimator) reads other rows now.
+		this.#attributeVersion++;
+		this.#bindGroupStale = true;
+		this.#moved('content:column');
+	}
+
+	/** The column a commit bound to `binding`, or null: the renderer's own buffer is. */
+	gpuColumn(binding: number): GpuColumn | null {
+		const columns = this.#gpuColumns;
+		for (let i = 0; i < columns.length; i++) {
+			if (columns[i].binding === binding) return columns[i].column;
+		}
+		return null;
+	}
+
+	/**
+	 * Whether a binding's buffer is not this renderer's to keep in step (a
+	 * column on the GPU, another renderer's buffer): its draw then asks
+	 * `syncExternal` first.
+	 */
+	get bindsElsewhere(): boolean {
+		return this.#gpuColumns.length > 0 || this.#external.length > 0;
+	}
+
+	/**
+	 * Moves when the rows of a column bound here change under its buffer (a
+	 * time column derived again): with `attributeVersion`, what a reader that
+	 * caches what it derived from the channels goes by. A sum, read in the frame.
+	 */
+	get columnContentVersion(): number {
+		let sum = 0;
+		const columns = this.#gpuColumns;
+		for (let i = 0; i < columns.length; i++) sum += columns[i].column.contentVersion ?? 0;
+		return sum;
 	}
 
 	/**
@@ -1686,7 +1767,16 @@ export class BaseGPURenderer {
 	 * renderer data buffers or include markConstants in alternate bind groups.
 	 */
 	getBuffer(binding: number): GPUBuffer | undefined {
-		return this.#morphed?.resolved(binding) ?? this.#ownedResources.buffers.get(binding);
+		// In this order: a morph's resolved buffer while one runs, a column a
+		// commit bound, the renderer's own. (A running transition's samples
+		// are bound over all three by its store: setExternalBinding.)
+		const morphed = this.#morphed?.resolved(binding);
+		if (morphed) return morphed;
+		const columns = this.#gpuColumns;
+		for (let i = 0; i < columns.length; i++) {
+			if (columns[i].binding === binding) return columns[i].column.buffer ?? undefined;
+		}
+		return this.#ownedResources.buffers.get(binding);
 	}
 
 	/**
@@ -1727,7 +1817,8 @@ export class BaseGPURenderer {
 	}
 
 	/**
-	 * Before drawing with external bindings: whether every one has a buffer,
+	 * Before drawing with external bindings or columns on the GPU
+	 * (`bindsElsewhere`): whether every one has a buffer,
 	 * after rebinding to whatever each reads now. Rebuilt at once, here, when
 	 * one changed: the owner may have grown or replaced it this frame, and a
 	 * bind group holding the old one would bind a destroyed buffer, which fails
@@ -1744,6 +1835,15 @@ export class BaseGPURenderer {
 			if (buffer !== ext.bound) {
 				changed = true;
 				if (!ext.derived) content = true;
+			}
+		}
+		const columns = this.#gpuColumns;
+		for (let i = 0; i < columns.length; i++) {
+			const buffer = columns[i].column.buffer;
+			if (!buffer) return false;
+			if (buffer !== columns[i].bound && !this.#coveredColumn(columns[i].binding)) {
+				changed = true;
+				content = true;
 			}
 		}
 		if (changed) {
@@ -2437,6 +2537,15 @@ export class BaseGPURenderer {
 
 	// ===== INTERNAL HELPERS =====
 
+	/** Whether something bound over a column's binding is what the draw reads there: a transition's samples, a morph's resolved buffer. */
+	#coveredColumn(binding: number): boolean {
+		if (this.#morphed?.resolved(binding)) return true;
+		for (let i = 0; i < this.#external.length; i++) {
+			if (this.#external[i].binding === binding) return true;
+		}
+		return false;
+	}
+
 	#rebuildBindGroup(): void {
 		if (!this.#device || !this.#perDataLayout || !this.#dataBindingConfig) return;
 
@@ -2444,9 +2553,12 @@ export class BaseGPURenderer {
 		for (const ext of this.#external) ext.bound = ext.get() ?? null;
 		const entries = this.#dataBindingConfig.map((config) => {
 			const external = this.#external.find((e) => e.binding === config.binding);
+			const column = this.#gpuColumns.find((c) => c.binding === config.binding);
+			if (column) column.bound = column.column.buffer;
 			const buffer =
 				external?.bound ??
 				this.#morphed?.resolved(config.binding) ??
+				column?.bound ??
 				this.#ownedResources.buffers.get(config.binding);
 			return {
 				binding: config.binding,
@@ -2571,6 +2683,8 @@ export class BaseGPURenderer {
 		this.#layerAlpha.stop();
 		this.#opacity.stop();
 		this.#lastStatic.clear();
+		for (const { column } of this.#gpuColumns) column.release();
+		this.#gpuColumns = [];
 		this.#lastVertex.clear();
 		this.#morphOnGpu = null;
 		this.#uniformOnGpu.clear();
