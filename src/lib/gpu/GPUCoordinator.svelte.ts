@@ -68,6 +68,7 @@ import {
 	IMAGE_FADE_FRAMES,
 	IMAGE_END_MOVING_FRAMES,
 	IMAGE_FACES,
+	IMAGE_PAD_PX,
 	IMAGE_AT_VIEW,
 	IMAGE_END_FIRST,
 	IMAGE_END_NEAR,
@@ -82,6 +83,7 @@ import {
 	dataBox,
 	reachMargins,
 	type DataBox,
+	type Reach,
 	type Margins,
 	widenScales,
 	type ImageRect
@@ -2889,6 +2891,8 @@ export class GPUCoordinator {
 			chartConfig.lastCanvasTexture = null;
 
 			this.#dropImage(chartConfig);
+			if (this.#prep?.chart === chartConfig) this.#prep = null;
+			if (this.#prepChart === chartConfig) this.#prepChart = null;
 			this.#registeredCharts.delete(chartId);
 			this.#hoveredCharts.delete(chartId);
 
@@ -4574,15 +4578,32 @@ export class GPUCoordinator {
 				} else {
 					// No pointer over it (a linked chart): when the image no longer
 					// holds half the margin an image drawn now would have, as far as
-					// there is data. (Not by how much of its own margin is used: where
-					// the data ends the margin is a few pixels, used at once, with
-					// nothing beyond it to draw: every renewal asked for the next.)
+					// there is data, on the side the pan moves toward; on the others,
+					// the plot. (Not by how much of its own margin is used: where the
+					// data ends the margin is a few pixels, used at once, with nothing
+					// beyond it to draw. And not on the side left behind: a renewal
+					// is drawn ahead by the pan's lead, which takes that much off its
+					// margin there, so one drawn for a small chart was short of half
+					// as it became whole. Either way every renewal asked for the
+					// next.)
 					const m = this.#marginsFor(chart, now);
 					const box = chart.reachBox;
-					box.x0 = -m.left / 2;
-					box.x1 = vp.width + m.right / 2;
-					box.y0 = -m.top / 2;
-					box.y1 = vp.height + m.bottom / 2;
+					box.x0 = vx < 0 ? -m.left / 2 : 0;
+					box.x1 = vp.width + (vx > 0 ? m.right / 2 : 0);
+					box.y0 = vy > 0 ? -m.top / 2 : 0;
+					box.y1 = vp.height + (vy < 0 ? m.bottom / 2 : 0);
+					// Only where there is data (and a dot's width past it): a pan
+					// past the data's end shows nothing there, and an image cannot
+					// hold what is not drawn (it asked for a renewal every time the
+					// view passed the last one's lead).
+					const data = this.#dataBoxFor(chart, now);
+					if (data) {
+						const pad = IMAGE_PAD_PX * (window.devicePixelRatio || 1);
+						box.x0 = Math.max(box.x0, data.x0 - pad);
+						box.x1 = Math.min(box.x1, data.x1 + pad);
+						box.y0 = Math.max(box.y0, data.y0 - pad);
+						box.y1 = Math.min(box.y1, data.y1 + pad);
+					}
 					due = !imageHolds(map, front.rect, box);
 				}
 				reason = 'due:reach';
@@ -4947,7 +4968,7 @@ export class GPUCoordinator {
 			vp.width,
 			vp.height,
 			dpr,
-			chart.reachKnown ? { left: r[0], right: r[1], up: r[2], down: r[3] } : null,
+			chart.reachKnown ? this.#reachOf(r) : null,
 			this.#dataBoxFor(chart, scales),
 			this.#maxTextureSize(),
 			chart.margins
@@ -4992,6 +5013,17 @@ export class GPUCoordinator {
 		box.y1 = Math.max(c, d);
 		return box;
 	}
+
+	/** A chart's reach (left, right, up, down) as reachMargins takes it, in one held object. */
+	#reachOf(r: Float64Array): Reach {
+		const reach = this.#reachScratch;
+		reach.left = r[0];
+		reach.right = r[1];
+		reach.up = r[2];
+		reach.down = r[3];
+		return reach;
+	}
+	#reachScratch: Reach = { left: 0, right: 0, up: 0, down: 0 };
 
 	#imageFrameScratch = new Float32Array(FRAME_UNIFORM_BYTES / 4);
 	#imageParamsScratch = new Float32Array(IMAGE_PARAMS_BYTES / 4);
@@ -5783,6 +5815,13 @@ fn fragmentMain(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32
 		this.#cullGrid?.destroy();
 		this.#cullGrid = null;
 		this.#compositePipeline = null;
+		if (this.#prepTimer !== null) clearTimeout(this.#prepTimer);
+		this.#prepTimer = null;
+		this.#prep = null;
+		this.#prepChart = null;
+		this.#imagePipeline = null;
+		this.#imageLayout = null;
+		this.#imageSampler = null;
 
 		// Destroy retained and pending-release renderers
 		for (const retained of this.#retainedRenderers.values()) {
