@@ -1,0 +1,185 @@
+/**
+ * A mark that draws its time channels from derived columns selects each one's
+ * two exact words beside the channel's own f32 offset, when its query returns
+ * the table's rows. Runs the mark's assembled query in native DuckDB; the
+ * accessor reads the words out of an Arrow result.
+ */
+
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import duckdb from 'duckdb';
+import { avg } from '@uwdata/mosaic-sql';
+import { tableFromArrays } from '@uwdata/flechette';
+import { MarkLifecycleV2 } from './MarkLifecycleV2.svelte';
+import { TimeScaleState } from '$lib/scales/TimeScaleState.svelte';
+import { LinearScaleState } from '$lib/scales/LinearScaleState.svelte';
+import { SCALE_PRIORITIES } from '$lib/scales/ScalePriorities';
+import { ArrowDataAccessor } from '$lib/data/DataAccessor';
+import { timeWordAliases } from '$lib/sql/time-words';
+
+interface DB {
+	run(sql: string): Promise<void>;
+	all(sql: string): Promise<Record<string, unknown>[]>;
+	close(): Promise<void>;
+}
+
+function openDB(): DB {
+	const db = new duckdb.Database(':memory:');
+	return {
+		run: (sql: string) =>
+			new Promise((res, rej) => db.run(sql, (e: Error | null) => (e ? rej(e) : res()))),
+		all: (sql: string) =>
+			new Promise((res, rej) =>
+				db.all(sql, (e: Error | null, rows: Record<string, unknown>[]) => (e ? rej(e) : res(rows)))
+			),
+		close: () => new Promise((res, rej) => db.close((e: Error | null) => (e ? rej(e) : res())))
+	};
+}
+
+// Starts at a microsecond's precision, far enough apart that an f32 of
+// seconds cannot hold the fraction; one event has no end.
+const ROWS = [
+	{ started: '2024-01-01 00:00:00.000001', ended: '2024-01-02 01:00:00.5', v: 1 },
+	{ started: '2024-06-01 12:30:15.250001', ended: '2024-06-03 00:00:00', v: 2 },
+	{ started: '2024-12-31 23:59:59.999999', ended: null, v: 3 }
+];
+const T0 = new Date('2024-01-01T00:00:00Z');
+const micros = (iso: string) => {
+	const [whole, fraction = ''] = iso.replace(' ', 'T').split('.');
+	return BigInt(Date.parse(`${whole}Z`) - T0.getTime()) * 1000n + BigInt(fraction.padEnd(6, '0'));
+};
+
+let db: DB;
+
+beforeAll(async () => {
+	db = openDB();
+	await db.run(`SET TimeZone = 'UTC'`);
+	await db.run(`CREATE TABLE events (started TIMESTAMP, ended TIMESTAMP, v DOUBLE)`);
+	for (const r of ROWS) {
+		await db.run(
+			`INSERT INTO events VALUES ('${r.started}', ${r.ended ? `'${r.ended}'` : 'NULL'}, ${r.v})`
+		);
+	}
+});
+
+afterAll(async () => {
+	await db?.close();
+});
+
+function timeChart() {
+	const x = new TimeScaleState('started', [0, 1], 'time', [1e-6, 1e6], {}, null);
+	x.addDatetimeExtent([T0, new Date('2025-01-01T00:00:00Z')], 'extent', { instant: true });
+	return {
+		chartId: 'chart-1',
+		xScaleState: x,
+		yScaleState: new LinearScaleState('v'),
+		facetBandScale: null,
+		scaleTypes: { x: 'time', y: 'linear' },
+		config: {},
+		registerScaleType: () => {},
+		unregisterScaleType: () => {},
+		placeExtent: () => true,
+		placeColumnExtent: () => true
+	};
+}
+
+/** The rows a mark's query returns, by v. */
+async function rowsOf(select: Record<string, unknown>, timeWords: boolean) {
+	const lifecycle = new MarkLifecycleV2(
+		{
+			markType: 'dot',
+			supportedScaleTypes: { x: ['time'], y: ['linear'] },
+			scaleRequirements: {
+				x: { type: 'time', priority: SCALE_PRIORITIES.MANDATE },
+				y: { type: 'linear', priority: SCALE_PRIORITIES.PREFER }
+			},
+			table: 'events',
+			transforms: [],
+			select,
+			timeWords
+		} as never,
+		{} as never,
+		{ onIdentityReset: () => () => {} } as never,
+		timeChart() as never,
+		'dot-1',
+		{ selection: { predicate: () => null } } as never
+	);
+	lifecycle.setupComplete = true;
+	const query = lifecycle.buildQuery();
+	lifecycle.destroy();
+	expect(query).not.toBeNull();
+	const rows = await db.all(query!);
+	return rows.sort((a, b) => Number(a.y) - Number(b.y));
+}
+
+/** A row's words for `channel`, as the instant they name in microseconds from t0. */
+function instant(row: Record<string, unknown>, channel: string): bigint {
+	const alias = timeWordAliases(channel);
+	return BigInt(Number(row[alias.seconds])) * 1_000_000n + BigInt(Number(row[alias.nanos])) / 1000n;
+}
+
+describe('a mark’s exact time words', () => {
+	it('are selected beside the channel, exact to the microsecond', async () => {
+		const rows = await rowsOf({ x: 'started', y: 'v' }, true);
+		expect(rows.map((r) => instant(r, 'x'))).toEqual(ROWS.map((r) => micros(r.started)));
+		// The channel's own column is as it was: an f32 of seconds.
+		// (A microsecond after t0 comes out 0.95 µs: epoch() is a DOUBLE.)
+		expect(Number(rows[0].x)).toBeCloseTo(1e-6, 6);
+		expect(Number(rows[1].x)).toBe(Math.fround(Number(micros(ROWS[1].started)) / 1e6));
+		const alias = timeWordAliases('x');
+		for (const r of rows) {
+			expect(Number(r[alias.nanos])).toBeGreaterThanOrEqual(0);
+			expect(Number(r[alias.nanos])).toBeLessThan(1e9);
+		}
+	});
+
+	it('are not selected by a mark that does not ask', async () => {
+		const rows = await rowsOf({ x: 'started', y: 'v' }, false);
+		expect(Object.keys(rows[0]).sort()).toEqual(['x', 'y']);
+	});
+
+	it('are each channel’s own, a NULL as its sentinel', async () => {
+		const rows = await rowsOf({ x1: 'started', x2: 'ended', y: 'v' }, true);
+		expect(rows.map((r) => instant(r, 'x1'))).toEqual(ROWS.map((r) => micros(r.started)));
+		expect(instant(rows[0], 'x2')).toBe(micros(ROWS[0].ended!));
+		const alias = timeWordAliases('x2');
+		expect([Number(rows[2][alias.seconds]), Number(rows[2][alias.nanos])]).toEqual([0, -1]);
+	});
+
+	it('are not selected by a query that aggregates: its time channel is a key', async () => {
+		const rows = await rowsOf({ x: 'started', y: avg('v') }, true);
+		expect(Object.keys(rows[0]).sort()).toEqual(['x', 'y']);
+	});
+});
+
+describe('the words out of a result', () => {
+	const alias = timeWordAliases('x');
+	const table = (seconds: unknown, nanos: unknown) =>
+		tableFromArrays({
+			x: Float32Array.of(0, 1, 2),
+			[alias.seconds]: seconds,
+			[alias.nanos]: nanos
+		} as never);
+
+	it('are the result’s own Int32Arrays, a batch each, not converted', () => {
+		const t = table(Int32Array.of(0, 1, -2), Int32Array.of(5, 999_999_999, -1));
+		const words = new ArrowDataAccessor(t).timeWords('x')!;
+		expect(words.rows).toBe(3);
+		expect(words.seconds.length).toBe(1);
+		expect(words.seconds[0]).toBeInstanceOf(Int32Array);
+		expect(Array.from(words.seconds[0])).toEqual([0, 1, -2]);
+		expect(Array.from(words.nanos[0])).toEqual([5, 999_999_999, -1]);
+		// The channel itself is read as before.
+		expect(new ArrowDataAccessor(t).getColumn('x')).toBeInstanceOf(Float32Array);
+	});
+
+	it('are null when the result has none, or not as INTEGER', () => {
+		expect(new ArrowDataAccessor(tableFromArrays({ x: Float32Array.of(0) })).timeWords('x')).toBe(
+			null
+		);
+		const floats = table(Float32Array.of(0, 1, 2), Int32Array.of(0, 0, 0));
+		expect(new ArrowDataAccessor(floats).timeWords('x')).toBe(null);
+		expect(
+			new ArrowDataAccessor(table(Int32Array.of(0, 1, 2), Int32Array.of(0, 0, 0))).timeWords('y')
+		).toBe(null);
+	});
+});

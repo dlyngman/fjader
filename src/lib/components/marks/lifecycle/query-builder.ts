@@ -1,3 +1,4 @@
+import { timeWordAliases, type TimeWordsSql } from '$lib/sql/time-words';
 import {
 	isNode,
 	isAggregateExpression,
@@ -102,6 +103,15 @@ export interface QueryParts {
 	 * holds. Read only for a window that needs the exact value (`exactOrder`).
 	 */
 	timeChannels?: Map<string, ExprNode>;
+	/**
+	 * The time channels whose values the mark also wants EXACT, each as its
+	 * two integer words in SQL (sql/time-words: whole seconds and nanoseconds
+	 * from the scale's origin). Selected beside the channel's own column under
+	 * `timeWordAliases`, as they are (never cast to REAL), by a query that
+	 * returns the table's rows: one that groups or aggregates has its time
+	 * channels as keys and bin edges, and selects none.
+	 */
+	timeWords?: Map<string, TimeWordsSql>;
 	/**
 	 * `nulls="drop"`: the categorical channels whose NULL the mark leaves out.
 	 * Stated by CHANNEL, not by source column, so every path filters in the
@@ -243,6 +253,25 @@ export interface AssembleOptions {
  */
 export function castReal(expr: unknown): ExprNode {
 	return coalesce(cast(expr as ExprNode, 'REAL'), sql`'NaN'::REAL`) as ExprNode;
+}
+
+/**
+ * `parts` with its exact time channels' words in the select (`timeWords`),
+ * each two INTEGER columns as they are: after any cast to REAL, which they
+ * must not have. Only for a query of the table's own rows.
+ */
+export function withTimeWords(parts: QueryParts): QueryParts {
+	const words = parts.timeWords;
+	if (!words || words.size === 0) return parts;
+	if (parts.hasAggregates || parts.hasWindowAggregates || parts.groupKeys !== null) return parts;
+	const selectDef: Record<string, unknown> = { ...parts.selectDef };
+	for (const [channel, word] of words) {
+		if (!(channel in parts.selectDef)) continue;
+		const alias = timeWordAliases(channel);
+		selectDef[alias.seconds] = sql([word.seconds] as unknown as TemplateStringsArray);
+		selectDef[alias.nanos] = sql([word.nanos] as unknown as TemplateStringsArray);
+	}
+	return { ...parts, selectDef };
 }
 
 /**
@@ -1335,6 +1364,7 @@ export function assembleMarkSQL(opts: MarkSQLOptions): string | null {
 		}
 		selected = { ...parts, selectDef: castSelectDef };
 	}
+	selected = withTimeWords(selected);
 	return assembleQuery({
 		table,
 		parts: selected,

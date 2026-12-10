@@ -38,6 +38,14 @@ export function timeWordsSql(expr: string, originSeconds: number): TimeWordsSql 
 	};
 }
 
+/**
+ * The result columns a channel's two words are selected as: beside the
+ * channel's own column (its f32 offset), under names no channel has.
+ */
+export function timeWordAliases(channel: string): TimeWordsSql {
+	return { seconds: `__fj_s_${channel}`, nanos: `__fj_n_${channel}` };
+}
+
 /** The two words of an instant given in microseconds from the origin: `timeWordsSql`'s arithmetic, for tests and checks. */
 export function timeWordsOf(microsFromOrigin: bigint): { seconds: number; nanos: number } {
 	const million = 1_000_000n;

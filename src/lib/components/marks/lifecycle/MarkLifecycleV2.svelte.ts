@@ -21,6 +21,7 @@
  * in an order that matters (see there).
  */
 
+import { timeWordsSql, type TimeWordsSql } from '$lib/sql/time-words';
 import type { ResolvedFit } from '../utils/fit-domain';
 import type { EntranceGate } from '$lib/animation/EntranceGate';
 import { untrack } from 'svelte';
@@ -182,6 +183,12 @@ export interface MarkLifecycleV2Config {
 	 */
 	dense?: boolean;
 	select: Record<string, unknown>;
+	/**
+	 * The mark draws its time channels from columns derived on the GPU
+	 * (gpu/time-derive): its query selects each one's two exact words beside
+	 * the channel's own f32 column, when it returns the table's rows.
+	 */
+	timeWords?: boolean;
 	constants?: Record<string, number>;
 	colorChannel?: string;
 	sizeChannel?: string;
@@ -699,6 +706,10 @@ export class MarkLifecycleV2 {
 		const binColumns = binColumnsOf(this.#config.select);
 		if (binColumns.size > 0) parts.binColumns = binColumns;
 		if (timeChannels.size > 0) parts.timeChannels = timeChannels;
+		if (this.#config.timeWords && timeChannels.size > 0) {
+			const words = this.#timeWordsOf(timeChannels);
+			if (words.size > 0) parts.timeWords = words;
+		}
 		if (categoricalKeys.size > 0) parts.categoricalKeys = categoricalKeys;
 		if (idJoins.length > 0) parts.idJoins = idJoins;
 		const nullDrops = this.#nullDrops(semanticSelect, categoricalKeys);
@@ -2085,6 +2096,20 @@ export class MarkLifecycleV2 {
 	 */
 	#joinsIdsAfterGrouping(): boolean {
 		return joinsIdsAfterGrouping(this.#config.select, this.#transformCompiler.hasHaving());
+	}
+
+	/**
+	 * Each exact time channel as its two integer words from its axis's origin
+	 * (QueryParts.timeWords).
+	 */
+	#timeWordsOf(exact: Map<string, ExprNode>): Map<string, TimeWordsSql> {
+		const words = new Map<string, TimeWordsSql>();
+		for (const [channel, expr] of exact) {
+			const origin = this.#timeOrigin(channel[0] === 'y' ? 'y' : 'x');
+			if (origin === null || !Number.isInteger(origin)) continue;
+			words.set(channel, timeWordsSql(String(expr), origin));
+		}
+		return words;
 	}
 
 	/**
