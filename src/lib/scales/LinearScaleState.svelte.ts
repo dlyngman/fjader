@@ -1836,6 +1836,18 @@ export class LinearScaleState {
 		this.transformForGpu(this.#renderMin, this.#renderMax, this.gpuState);
 	}
 
+	/** The GPU params again from the domain as drawn: for a subclass whose `transformForGpu` changed (a time scale's GPU origin). */
+	protected refreshGpuState(): void {
+		this.#updateGpuState();
+	}
+
+	/** The domain as drawn, into `out`, read without subscribing. */
+	protected drawnDomainInto(out: Float64Array): Float64Array {
+		out[0] = this.#renderMin;
+		out[1] = this.#renderMax;
+		return out;
+	}
+
 	/** gpuExtentInto's scratch: no object a call. */
 	#extentGpu: GpuScaleState = { domainMin: 0, domainMax: 0, domainScale: 0, p4: 0 };
 

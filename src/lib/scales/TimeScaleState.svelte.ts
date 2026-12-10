@@ -7,6 +7,8 @@ import { LinearScaleState, extentSource, extentSources } from './LinearScaleStat
 import type { ExtentOptions, LinearScaleOptions } from './LinearScaleState.svelte';
 import type { GPUCoordinator } from '$lib/gpu/GPUCoordinator.svelte';
 import { formatDate } from './format-date';
+import { originDue, originFor } from '$lib/gpu/time-derive';
+import type { GpuScaleState } from './LinearScaleState.svelte';
 
 /**
  * TimeScaleState extends LinearScaleState with datetime awareness.
@@ -78,6 +80,71 @@ export class TimeScaleState extends LinearScaleState {
 	/** Seconds per offset unit. */
 	get unit(): number {
 		return this.#unit;
+	}
+
+	// ===========================================================================
+	// GPU ORIGIN
+	// ===========================================================================
+
+	/**
+	 * The point the GPU counts this scale's time from, in seconds from t0: a
+	 * whole number. An f32 of seconds from t0 is too coarse far from it (32 s
+	 * ten years out), so the GPU's params are the domain less this, and a
+	 * time column is derived for it (gpu/time-derive.ts): numbers near the
+	 * view, which an f32 holds exactly enough. 0 until something derives its
+	 * columns for the scale and moves it (setGpuOrigin): until then the GPU
+	 * sees offsets from t0, as it always has.
+	 *
+	 * The GPU's alone: t0, the domain, ticks, labels, brushes and bins are in
+	 * seconds from t0 and do not know of it.
+	 */
+	#gpuOrigin = 0;
+	#gpuOriginVersion = 0;
+	#drawnScratch = new Float64Array(2);
+
+	get gpuOrigin(): number {
+		return this.#gpuOrigin;
+	}
+
+	/** Moves with every change of the GPU origin (a step, or a new t0): what a derived column is checked against. */
+	get gpuOriginVersion(): number {
+		return this.#gpuOriginVersion;
+	}
+
+	/**
+	 * Move the GPU origin: the caller derives every time column on the scale
+	 * for it in the same frame (what is drawn through the new params from
+	 * columns at the old origin is displaced by the difference). Returns
+	 * whether it moved.
+	 */
+	setGpuOrigin(seconds: number): boolean {
+		if (!Number.isFinite(seconds) || seconds === this.#gpuOrigin) return false;
+		this.#gpuOrigin = seconds;
+		this.#gpuOriginVersion++;
+		this.refreshGpuState();
+		return true;
+	}
+
+	/** Whether the domain as drawn wants a new GPU origin: 'no', 'soft' (at the next rest) or 'hard' (now). */
+	gpuOriginDue(): 'no' | 'soft' | 'hard' {
+		const d = this.drawnDomainInto(this.#drawnScratch);
+		return originDue(d[0], d[1] - d[0], this.#gpuOrigin);
+	}
+
+	/** The GPU origin the domain as drawn would take (originFor). */
+	gpuOriginWanted(): number {
+		const d = this.drawnDomainInto(this.#drawnScratch);
+		return originFor(d[0], d[1] - d[0]);
+	}
+
+	/** Linear in offsets, counted from the GPU origin. */
+	protected override transformForGpu(min: number, max: number, out: GpuScaleState): void {
+		const g = this.#gpuOrigin;
+		const range = max - min;
+		out.domainMin = min - g;
+		out.domainMax = max - g;
+		out.domainScale = range === 0 ? 0 : 1 / range;
+		out.p4 = 0;
 	}
 
 	// ===========================================================================
@@ -313,6 +380,12 @@ export class TimeScaleState extends LinearScaleState {
 		if (this.#t0 && this.#t0.getTime() === newT0.getTime()) return;
 
 		this.#t0 = newT0;
+		// Every offset is another instant now, the GPU origin's too: from t0 again
+		// (the marks re-query their offsets, and derive for it).
+		if (this.#gpuOrigin !== 0) {
+			this.#gpuOrigin = 0;
+			this.#gpuOriginVersion++;
+		}
 		// The same offsets are other dates now: ticks and labels kept by domain are stale.
 		this.invalidateTicks();
 	}
