@@ -115,6 +115,15 @@
 		inferMarkScaleType(entry.y, entry.table, entry.preferredYScaleType)
 	);
 
+	/** Whether either axis is a band or point axis, as the mark infers it or the chart resolved it. */
+	const BAND_AXES = new Set(['band', 'point']);
+	const onBandAxis = $derived(
+		BAND_AXES.has(effectiveXScaleType ?? '') ||
+			BAND_AXES.has(effectiveYScaleType ?? '') ||
+			BAND_AXES.has(chartContext.scaleTypes?.x ?? '') ||
+			BAND_AXES.has(chartContext.scaleTypes?.y ?? '')
+	);
+
 	const presence = createMarkPresence({
 		markId,
 		chartContext,
@@ -231,7 +240,11 @@
 		},
 		table: entry.table,
 		transforms: entry.transforms ?? [],
-		select: { ...channelSelect, ...resolvedTip.extraSelect }
+		select: { ...channelSelect, ...resolvedTip.extraSelect },
+		// A time x or y is drawn from a column derived on the GPU, exact at
+		// any zoom. Not beside a band axis: the dots then travel between
+		// categories, and the morph is fed the channel as an array.
+		timeWords: !onBandAxis
 	});
 
 	const reactiveConfig = buildReactiveConfig(entry, {
@@ -252,9 +265,16 @@
 
 	// --- DATA RESOLUTION --- reads from entry
 
+	// A time channel's derived column (MarkLifecycleV2.timeColumn); null while
+	// one is on its way, so the driver keeps what it drew and the channel's
+	// array is never made.
+	const timeX = $derived(resident ? null : (setup?.timeColumn('x') ?? null));
+	const timeY = $derived(resident ? null : (setup?.timeColumn('y') ?? null));
+
 	let xData = $derived.by(
 		() =>
 			resident?.columns.x ??
+			(timeX === 'pending' ? null : timeX) ??
 			resolveChannelData({
 				value: entry.x,
 				channel: 'x',
@@ -269,6 +289,7 @@
 	let yData = $derived.by(
 		() =>
 			resident?.columns.y ??
+			(timeY === 'pending' ? null : timeY) ??
 			resolveChannelData({
 				value: entry.y,
 				channel: 'y',

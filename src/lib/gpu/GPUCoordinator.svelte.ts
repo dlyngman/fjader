@@ -5401,6 +5401,7 @@ fn fragmentMain(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32
 			}
 			if (held || !scale.setGpuOrigin(scale.gpuOriginWanted())) continue;
 			this.timeOriginSteps++;
+			if (due === 'hard') this.timeOriginHardSteps++;
 			if (!charts) continue;
 			for (let c = 0; c < charts.length; c++) {
 				const chart = this.#registeredCharts.get(charts[c]);
@@ -5412,6 +5413,8 @@ fn fragmentMain(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32
 	}
 	/** GPU origin steps taken: for a test page's count. */
 	timeOriginSteps = 0;
+	/** Those of them taken at once (a zoom that never rested). */
+	timeOriginHardSteps = 0;
 
 	/**
 	 * The masks over the tables' resident rows: a bit a row a set of clauses,

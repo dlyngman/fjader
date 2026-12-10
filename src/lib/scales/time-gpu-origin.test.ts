@@ -160,6 +160,31 @@ describe('a time scale’s GPU origin', () => {
 		expect(scale.gpuOriginVersion).toBe(version + 1);
 	});
 
+	it('stays where it is when a mark that claimed to be derived joins', () => {
+		const scale = tenYears();
+		show(scale, 10 * YEAR - 60, 60);
+		scale.setGpuOrigin(scale.gpuOriginWanted());
+		const g = scale.gpuOrigin;
+		expect(g).not.toBe(0);
+
+		// Mounting, nothing drawn: its extent does not put the origin back.
+		scale.claimDerived('dots', 'x');
+		scale.addDatetimeExtent([new Date(T0), new Date(T0 + YEAR * 1000)], 'dots', {
+			instant: true,
+			axis: 'x'
+		});
+		expect(scale.gpuOrigin).toBe(g);
+		expect(scale.allDerived).toBe(true);
+
+		// Its result has no words after all: said before it is drawn.
+		scale.setDerived('dots', 'x', false);
+		expect(scale.gpuOrigin).toBe(0);
+
+		// A claim by a mark that already has an extent changes nothing.
+		scale.claimDerived('dots', 'x');
+		expect(scale.allDerived).toBe(false);
+	});
+
 	it('has nothing due with no mark at all', () => {
 		const scale = new TimeScaleState('t', [0, 1], 'time', [1, 1e12], {}, null);
 		expect(scale.allDerived).toBe(false);

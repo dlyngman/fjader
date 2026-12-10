@@ -8,6 +8,7 @@ import type { RendererCommit } from './BaseGPURenderer.svelte';
 import type { ChannelScale } from '$lib/gpu/MorphedChannels';
 import { ColumnSwitches } from './column-switches';
 import type { TableColumn } from '$lib/gpu/TableColumns.svelte';
+import { DerivedTimeColumn } from '$lib/gpu/TimeColumns.svelte';
 import type { TableMask } from '$lib/gpu/TableMasks.svelte';
 import { DEFAULT_STROKE_COLOR } from '$lib/scales/color-utils';
 import type { ChartContext, WebGPUCanvasContext } from '$lib/types';
@@ -69,10 +70,12 @@ export interface DotsInputs {
 	/**
 	 * Each channel is a query result's rows (an array, written to this
 	 * renderer's own buffer) or a table's resident column (bound where it is,
-	 * shared with every mark that draws it: TableColumns).
+	 * shared with every mark that draws it: TableColumns). A time x or y of a
+	 * result may be a column derived on the GPU from its exact values
+	 * (TimeColumns): bound where it is too, but a result's, not the table's.
 	 */
-	xData: Float32Array | TableColumn | null;
-	yData: Float32Array | TableColumn | null;
+	xData: Float32Array | TableColumn | DerivedTimeColumn | null;
+	yData: Float32Array | TableColumn | DerivedTimeColumn | null;
 	colorValueData: Float32Array | TableColumn | null;
 	/**
 	 * Radius and alpha: a value a row, or ONE element for a constant, which the
@@ -441,12 +444,30 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 	 * are on the GPU. Reading a column's `version` is what runs the commit
 	 * again when they land.
 	 */
-	const has = <T extends Float32Array | TableColumn>(data: T | null): data is T =>
-		!!data && (data instanceof Float32Array || (data.version > 0 && !!data.buffer));
+	const has = <T extends Float32Array | TableColumn | DerivedTimeColumn>(
+		data: T | null
+	): data is T => !!data && (data instanceof Float32Array || (data.version > 0 && !!data.buffer));
 	/** 0 for a constant (one element), 1 for a value a row. */
-	const strideOf = (data: Float32Array | TableColumn): number =>
+	const strideOf = (data: Float32Array | TableColumn | DerivedTimeColumn): number =>
 		data instanceof Float32Array && data.length === 1 ? 0 : 1;
 	const boundColumns = new Map<number, TableColumn>();
+	/**
+	 * The derived time columns bound, by binding: each held in its own store
+	 * for as long as it is bound (the mark's lifecycle lets go of a result's
+	 * column when the next result arrives, which may be before this driver
+	 * commits it). Never through the column switches: those hold a TABLE's
+	 * columns, and a result's column does not travel.
+	 */
+	const boundDerived = new Map<number, DerivedTimeColumn>();
+	const letGoDerived = (binding: number): boolean => {
+		const held = boundDerived.get(binding);
+		if (!held) return false;
+		boundDerived.delete(binding);
+		gpuCoordinator.timeColumns.release(held);
+		return true;
+	};
+	/** To the column switches a derived column is what an array is: not a table's. */
+	const NOT_RESIDENT = new Float32Array(0);
 	/** The bindings a table's column is bound to, so one that is an array again is let go. */
 	const bound = new Set<number>();
 	/**
@@ -531,7 +552,10 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 		]
 	);
 	/** The driver's x or y input by binding, as a switch reads it. */
-	const positionInput = (binding: number) => (binding === BINDINGS.X ? xData : yData);
+	const positionInput = (binding: number) => {
+		const data = binding === BINDINGS.X ? xData : yData;
+		return data instanceof DerivedTimeColumn ? NOT_RESIDENT : data;
+	};
 
 	/** Whether the draw is the culled list, by `drawIndirect` (plain: read in the frame). */
 	let drawsList = false;
@@ -560,10 +584,24 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 		const columns: [number, Float32Array][] = [];
 		// A table's column is bound where it is, not written: the renderer
 		// looks its buffer up when it binds. An array is this renderer's own.
-		const column = (binding: number, data: Float32Array | TableColumn) => {
-			if (data instanceof Float32Array) {
+		const column = (binding: number, data: Float32Array | TableColumn | DerivedTimeColumn) => {
+			if (data instanceof DerivedTimeColumn) {
+				// No table column bound here: nothing held for one, no switch.
+				switches.letGo(binding, renderer);
+				boundColumns.delete(binding);
+				if (boundDerived.get(binding) === data) return;
+				// Let go of by its store already (cannot be, while its mark gives it): nothing to bind.
+				if (!gpuCoordinator.timeColumns.retain(data)) return;
+				letGoDerived(binding);
+				boundDerived.set(binding, data);
+				bound.add(binding);
+				// Derived again under the binding (a step of its scale's origin):
+				// the same buffer, other content.
+				renderer.setExternalBinding(binding, () => data.buffer ?? undefined);
+			} else if (data instanceof Float32Array) {
 				// No table column bound here any more: nothing held for it.
 				switches.letGo(binding, renderer);
+				letGoDerived(binding);
 				if (bound.delete(binding)) renderer.clearExternalBinding(binding);
 				boundColumns.delete(binding);
 				columns.push([binding, data]);
@@ -574,6 +612,7 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 				// of every column it read, and one that only this binding held
 				// (a fill's) would be gone, the dots drawing nothing until read again.
 				switches.keep(binding, data);
+				letGoDerived(binding);
 				bound.add(binding);
 				boundColumns.set(binding, data);
 				renderer.setExternalBinding(binding, () => data.buffer ?? undefined);
@@ -645,7 +684,10 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 			culledInput &&
 			!faceted &&
 			!(xData instanceof Float32Array) &&
-			!(yData instanceof Float32Array);
+			!(yData instanceof Float32Array) &&
+			// A result's derived column is not a table's rows: never culled.
+			!(xData instanceof DerivedTimeColumn) &&
+			!(yData instanceof DerivedTimeColumn);
 		const rowMode = culled ? ROW_MODE.LIST : masked ? ROW_MODE.MASK : ROW_MODE.ALL;
 		// Bound where it is, as a column; its bits (or rows) change under the binding.
 		const rowsBound = culled ? cull : masked;
@@ -824,6 +866,7 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 		const r = host.renderer;
 		// Every column held, and every switch's new column: none stays held.
 		switches.destroy();
+		for (const binding of [...boundDerived.keys()]) letGoDerived(binding);
 		const qgb = quadGeometryBuffer;
 		host.destroy();
 		const retained =

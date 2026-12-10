@@ -22,6 +22,8 @@
  */
 
 import { timeWordsSql, type TimeWordsSql } from '$lib/sql/time-words';
+import { TimeChannels } from './time-channels.svelte';
+import type { DerivedTimeColumn } from '$lib/gpu/TimeColumns.svelte';
 import type { ResolvedFit } from '../utils/fit-domain';
 import type { EntranceGate } from '$lib/animation/EntranceGate';
 import { untrack } from 'svelte';
@@ -186,7 +188,9 @@ export interface MarkLifecycleV2Config {
 	/**
 	 * The mark draws its time channels from columns derived on the GPU
 	 * (gpu/time-derive): its query selects each one's two exact words beside
-	 * the channel's own f32 column, when it returns the table's rows.
+	 * the channel's own f32 column, when it returns the table's rows and no
+	 * JS transform follows (one may reorder or remake the rows). The mark then
+	 * draws `timeColumn(channel)` where there is one.
 	 */
 	timeWords?: boolean;
 	constants?: Record<string, number>;
@@ -385,6 +389,7 @@ export class MarkLifecycleV2 {
 	#tableRows = $state.raw<TableRows | null>(null);
 	/** The table's columns the mark holds on the GPU, and whether it may (rawRowPath). */
 	readonly #columns: ResidentColumns;
+	readonly #timeChannels: TimeChannels;
 	/** Moves when the columns become what is drawn: a result's stand-in. */
 	#residentVersion = $state(0);
 	/** The versions of handles let go, so `dataVersion` only grows. */
@@ -706,7 +711,7 @@ export class MarkLifecycleV2 {
 		const binColumns = binColumnsOf(this.#config.select);
 		if (binColumns.size > 0) parts.binColumns = binColumns;
 		if (timeChannels.size > 0) parts.timeChannels = timeChannels;
-		if (this.#config.timeWords && timeChannels.size > 0) {
+		if (this.#wantsTimeWords && timeChannels.size > 0) {
 			const words = this.#timeWordsOf(timeChannels);
 			if (words.size > 0) parts.timeWords = words;
 		}
@@ -885,6 +890,14 @@ export class MarkLifecycleV2 {
 		this.#chartContext = chartContext;
 		this.#markId = markId;
 		this.#filterGroup = filterGroup;
+		this.#timeChannels = new TimeChannels({
+			markId,
+			wanted: () => this.#wantsTimeWords,
+			table: () => this.#handle?.arrowTable ?? null,
+			channels: () => this.#resolvedQueryParts?.timeWords?.keys() ?? null,
+			scaleOf: (axis) => this.#scaleOf(axis),
+			gpu: () => chartContext.gpuCoordinator
+		});
 		this.#columns = new ResidentColumns({
 			markId,
 			table: config.table,
@@ -1445,6 +1458,8 @@ export class MarkLifecycleV2 {
 		// The columns': held while the mark is statically eligible, and a
 		// table's refusal said.
 		this.#columns.effects();
+		// The time channels': a source and a derived column a result.
+		this.#timeChannels.effects();
 
 		// Every other reason a mark that could draw resident rows does not, at
 		// debug level (hidden unless asked for), once a reason: for a page
@@ -2096,6 +2111,20 @@ export class MarkLifecycleV2 {
 	 */
 	#joinsIdsAfterGrouping(): boolean {
 		return joinsIdsAfterGrouping(this.#config.select, this.#transformCompiler.hasHaving());
+	}
+
+	/** Whether the mark's time channels are drawn from derived columns: asked for, and no JS transform remakes the rows. */
+	get #wantsTimeWords(): boolean {
+		return !!this.#config.timeWords && !this.#transformCompiler.hasJSTransforms();
+	}
+
+	/**
+	 * What the mark draws a time channel from (TimeChannels.column): a derived
+	 * column to bind in place of the channel's array; 'pending' while one is
+	 * on its way (draw what was drawn); null for the array.
+	 */
+	timeColumn(channel: string): DerivedTimeColumn | 'pending' | null {
+		return this.#timeChannels.column(channel);
 	}
 
 	/**

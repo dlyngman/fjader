@@ -183,7 +183,20 @@ export class TimeScaleState extends LinearScaleState {
 		const source = extentSource(markId, axis);
 		if (derived) this.#derived.add(source);
 		else this.#derived.delete(source);
-		this.#guardOrigin();
+		this.#guardOrigin(derived ? '' : `not derived: ${source}`);
+	}
+
+	/**
+	 * A mark that will draw its time channel from a derived column says so as
+	 * it mounts, before it has an extent here or anything to draw: its extent
+	 * then does not put the origin of a scale shared with derived marks back
+	 * to 0 while its first result is read. Nothing changes for a mark that
+	 * already has an extent: it may be drawing offsets, and says yes with
+	 * `setDerived` once it draws a column.
+	 */
+	claimDerived(markId: string, axis: ExtentOptions['axis']): void {
+		const source = extentSource(markId, axis);
+		if (!this.#datetimeExtents.has(source)) this.#derived.add(source);
 	}
 
 	/** Whether every mark on the scale is derived, so its GPU origin may move. */
@@ -191,7 +204,15 @@ export class TimeScaleState extends LinearScaleState {
 		return this.#allDerived;
 	}
 
-	#guardOrigin(): void {
+	/**
+	 * For a test page: how often the guard stopped the origin from moving
+	 * (a mark not derived joined, or one stopped being), how often that put
+	 * it back to 0, and what did so last.
+	 */
+	guardStats = { offs: 0, resets: 0, last: '' };
+
+	#guardOrigin(why = ''): void {
+		const was = this.#allDerived;
 		let all = this.#datetimeExtents.size > 0;
 		for (const source of this.#datetimeExtents.keys()) {
 			if (!this.#derived.has(source)) {
@@ -200,7 +221,14 @@ export class TimeScaleState extends LinearScaleState {
 			}
 		}
 		this.#allDerived = all;
-		if (!all && this.#gpuOrigin !== 0) this.setGpuOrigin(0);
+		if (was && !all) {
+			this.guardStats.offs++;
+			this.guardStats.last = why;
+		}
+		if (!all && this.#gpuOrigin !== 0) {
+			this.guardStats.resets++;
+			this.setGpuOrigin(0);
+		}
 	}
 
 	/** Linear in offsets, counted from the GPU origin. */
@@ -231,7 +259,7 @@ export class TimeScaleState extends LinearScaleState {
 		const source = extentSource(markId, options.axis);
 		this.#datetimeExtents.set(source, [minDate, maxDate]);
 		// A mark that has not said it is derived: the GPU origin goes back to 0.
-		this.#guardOrigin();
+		this.#guardOrigin(`extent: ${source}`);
 
 		// Recompute t0 (marks re-query their offsets when it changes)
 		this.#recomputeT0();
@@ -304,7 +332,7 @@ export class TimeScaleState extends LinearScaleState {
 			this.#datetimeExtents.delete(source);
 			this.#derived.delete(source);
 		}
-		this.#guardOrigin();
+		this.#guardOrigin(`removed: ${markId}`);
 
 		if (this.#datetimeExtents.size === 0) {
 			this.#t0 = null;

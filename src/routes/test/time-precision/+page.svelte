@@ -123,6 +123,29 @@
 		return out;
 	}
 
+	/**
+	 * Where each time scale's GPU origin is (seconds from its t0), whether it
+	 * may move (every mark on it draws a derived column) and is due to; the
+	 * steps taken on the page, and what the time column store holds.
+	 */
+	let origins = $state(null);
+	function readOrigins() {
+		origins = {
+			scales: timeScales().map((s) => ({
+				name: s.name,
+				gpuOrigin: s.gpuOriginNow,
+				allDerived: s.allDerived,
+				due: s.gpuOriginDue(),
+				domain: Array.from(s.domain.current),
+				guard: { ...s.guardStats }
+			})),
+			hardSteps: gpuCoordinator.timeOriginHardSteps,
+			steps: gpuCoordinator.timeOriginSteps,
+			held: gpuCoordinator.timeColumns.stats()
+		};
+		return origins;
+	}
+
 	function show(name) {
 		const v = VIEWS.find((x) => x[0] === name);
 		if (!v) return;
@@ -192,6 +215,7 @@
 			[
 				JSON.stringify({
 					page: 'time-precision',
+					origins: readOrigins(),
 					rows,
 					years: YEARS,
 					t0: scale?.t0?.toISOString() ?? null,
@@ -865,6 +889,7 @@ struct O { @builtin(position) pos: vec4<f32>, @location(0) @interpolate(flat) t:
 				Derive at {(DERIVE_ROWS / 1e6).toFixed(1)}M
 			</button>
 			{#if deriveFailed}<span>Derive failed: {deriveFailed}</span>{/if}
+			<button onclick={readOrigins}>GPU origins</button>
 			<button onclick={sqlSplit}>SQL split</button>
 			{#if splitResult}<span>{splitResult}</span>{/if}
 			{#if deriveResult}
@@ -875,6 +900,21 @@ struct O { @builtin(position) pos: vec4<f32>, @location(0) @interpolate(flat) t:
 				</span>
 			{/if}
 		</p>
+		{#if origins}
+			<p class="note">
+				{#each origins.scales as o, i (i)}
+					<span
+						>{o.name}: origin {o.gpuOrigin} s, {o.allDerived ? 'derived' : 'not derived'}, due {o.due};
+					</span>
+				{/each}
+				{#each origins.scales as o, i (i)}
+					<span>guard off {o.guard.offs}×, reset {o.guard.resets}×, last “{o.guard.last}”; </span>
+				{/each}
+				steps {origins.steps} ({origins.hardSteps} hard); held {origins.held.sources} sources, {origins
+					.held.derived} derived,
+				{origins.held.bytes} bytes
+			</p>
+		{/if}
 		<div class="charts" bind:this={chartEl}>
 			<div class="chart">
 				<ChartContainer xLabel="ts" yLabel="y (every row)">

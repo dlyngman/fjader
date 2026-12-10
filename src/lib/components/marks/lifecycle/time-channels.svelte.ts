@@ -1,0 +1,130 @@
+/**
+ * A mark's time channels as columns derived on the GPU (gpu/TimeColumns):
+ * for each result that carries a channel's two exact words, a source of them
+ * and the column derived from it for the channel's scale, held until the
+ * next result or the mark's end.
+ *
+ * Knows channels by name only. Takes getters, so what it reads is tracked by
+ * whoever reads it.
+ *
+ * It also tells each time scale whether this mark draws from a derived
+ * column (TimeScaleState.setDerived), which is what lets the scale's GPU
+ * origin move. A mark that asks for the words says so as it mounts, while
+ * it has nothing to draw (claimDerived), so a chart mounting on a shared axis
+ * does not put the others' origin back; it says no the moment a result
+ * arrives without the words (a query that came to aggregate), before that
+ * result is drawn.
+ */
+
+import { untrack } from 'svelte';
+import type { Table } from '@uwdata/flechette';
+import { ArrowDataAccessor } from '$lib/data/DataAccessor';
+import type { DerivedTimeColumn, TimeColumns, TimeSource } from '$lib/gpu/TimeColumns.svelte';
+import { TimeScaleState } from '$lib/scales/TimeScaleState.svelte';
+
+export interface TimeChannelsHost {
+	readonly markId: string;
+	/** Whether the mark draws its time channels from derived columns at all. */
+	readonly wanted: () => boolean;
+	/** The mark's result. */
+	readonly table: () => Table | null;
+	/** The channels whose words the mark's query selects; null before it has a query. */
+	readonly channels: () => Iterable<string> | null;
+	/** An axis's scale, whatever its kind. */
+	readonly scaleOf: (axis: 'x' | 'y') => unknown;
+	/** The store's owner, or none: without one nothing is derived. */
+	readonly gpu: () => { readonly timeColumns: TimeColumns } | null | undefined;
+}
+
+interface Held {
+	readonly table: Table;
+	readonly columns: Readonly<Record<string, DerivedTimeColumn>>;
+}
+
+const axisOf = (channel: string): 'x' | 'y' => (channel[0] === 'y' ? 'y' : 'x');
+const AXES = ['x', 'y'] as const;
+
+export class TimeChannels {
+	#host: TimeChannelsHost;
+	#held = $state.raw<Held | null>(null);
+
+	constructor(host: TimeChannelsHost) {
+		this.#host = host;
+	}
+
+	/**
+	 * What the mark draws `channel` from:
+	 * - a derived column: bind it, in place of the channel's array;
+	 * - 'pending': one is on its way for the result that just arrived (or
+	 *   there is no result yet): draw what was drawn, not the array;
+	 * - null: the channel's array, as ever.
+	 */
+	column(channel: string): DerivedTimeColumn | 'pending' | null {
+		if (!this.#host.wanted()) return null;
+		const table = this.#host.table();
+		if (!table) return 'pending';
+		const held = this.#held;
+		if (held?.table !== table) return 'pending';
+		return held.columns[channel] ?? null;
+	}
+
+	/** Create the effect that holds the columns. Called once, by the owner. */
+	effects(): void {
+		$effect(() => {
+			const wanted = this.#host.wanted();
+			const table = this.#host.table();
+			const channels = this.#host.channels();
+			const scales = { x: this.#host.scaleOf('x'), y: this.#host.scaleOf('y') };
+			return untrack(() => {
+				const store = this.#host.gpu()?.timeColumns;
+				const markId = this.#host.markId;
+				const sources: TimeSource[] = [];
+				const derived: DerivedTimeColumn[] = [];
+				const columns: Record<string, DerivedTimeColumn> = {};
+				// An axis is derived when every one of its channels is; with
+				// no result yet, when the mark will ask for them.
+				const ok = { x: wanted, y: wanted };
+				const has = { x: false, y: false };
+				if (wanted && table && store && channels) {
+					const accessor = new ArrowDataAccessor(table);
+					for (const channel of channels) {
+						const axis = axisOf(channel);
+						const scale = scales[axis];
+						const words = scale instanceof TimeScaleState ? accessor.timeWords(channel) : null;
+						if (!words || !(scale instanceof TimeScaleState)) {
+							ok[axis] = false;
+							continue;
+						}
+						has[axis] = true;
+						const source = store.source(words);
+						sources.push(source);
+						const column = store.derived(source, scale);
+						derived.push(column);
+						columns[channel] = column;
+					}
+				}
+				// A result with the words of only some of an axis's channels:
+				// none of that axis's is derived (its origin could not move).
+				if (table) {
+					for (const channel in columns) {
+						if (!ok[axisOf(channel)]) delete columns[channel];
+					}
+				}
+				// Before the columns are seen: a scale is told no before the
+				// mark draws an array, and yes with nothing else drawn.
+				for (const axis of AXES) {
+					const scale = scales[axis];
+					if (!(scale instanceof TimeScaleState)) continue;
+					if (table) scale.setDerived(markId, axis, ok[axis] && has[axis]);
+					else if (wanted) scale.claimDerived(markId, axis);
+					else scale.setDerived(markId, axis, false);
+				}
+				this.#held = table ? { table, columns } : null;
+				return () => {
+					for (const column of derived) store!.release(column);
+					for (const source of sources) store!.releaseSource(source);
+				};
+			});
+		});
+	}
+}
