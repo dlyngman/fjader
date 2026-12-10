@@ -1250,6 +1250,18 @@ export class BaseGPURenderer {
 		this.#moved('content:column');
 	}
 
+	/**
+	 * Bind `binding` to `column` (or to the renderer's own buffer: null)
+	 * outside a commit, as a commit's column would: for what changes a
+	 * channel's column with no new data version (a column switch landing on
+	 * the column it travelled to).
+	 */
+	bindColumn(binding: number, column: GpuColumn | null): void {
+		if (!this.#device || this.#isDestroyed) return;
+		this.#bindColumn(binding, column);
+		this.#requestFlush();
+	}
+
 	/** The column a commit bound to `binding`, or null: the renderer's own buffer is. */
 	gpuColumn(binding: number): GpuColumn | null {
 		const columns = this.#gpuColumns;
