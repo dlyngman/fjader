@@ -65,10 +65,19 @@ import {
 	imageHolds,
 	isTranslation,
 	isCompatible,
-	imageStretch,
-	IMAGE_STRETCH_EXACT,
-	IMAGE_STRETCH_ZOOM,
 	IMAGE_FADE_FRAMES,
+	IMAGE_END_MOVING_FRAMES,
+	IMAGE_FACES,
+	IMAGE_AT_VIEW,
+	IMAGE_END_FIRST,
+	IMAGE_STRETCH_ZOOM,
+	imageWeights,
+	zoomBetween,
+	zoomAhead,
+	zoomLead,
+	IMAGE_ZOOM_AHEAD,
+	IMAGE_ZOOM_AHEAD_INPUT,
+	boxMargins,
 	IMAGE_FADE_BYTES,
 	dataBox,
 	reachMargins,
@@ -216,6 +225,21 @@ interface ChartConfig {
 	lastP1: Float64Array;
 	/** The x and y spans (p3) of the chart's last frame: a zoom under way. */
 	lastP3: Float64Array;
+	/** How far the zoom went this frame, in logs of the span (the axis zooming most; positive: in); 0 with none. */
+	zoomRate: number;
+	/**
+	 * Where the scales are moving to ([p1, p2, p3] for x then y, gpuTargetInto),
+	 * the spans of that last frame, and the last frame they moved: a zoom whose
+	 * end is still moving has its next image drawn past it (zoomLead).
+	 */
+	zoomEnd: Float64Array;
+	lastEndP3: Float64Array;
+	endMovedFrame: number;
+	/** Where the scales will be when a zoom's next image has been whole a while (gpuAheadInto). */
+	zoomAhead: Float64Array;
+	/** When the chart's image was last decided, and the frames' interval since (ms, smoothed): frames into seconds. */
+	decidedAt: number;
+	frameMs: number;
 	/**
 	 * How far the pointer over the chart can still travel to the screen's
 	 * left, right, top and bottom edges (CSS px, setPointer): what a drag can
@@ -338,33 +362,56 @@ interface ImageFace {
 	/** The x and y scale types it was drawn with: another type is another image. */
 	typeX: string;
 	typeY: string;
+	/** The order it became whole in (the newest of two at the view's zoom is shown), and when it was drawn for (ms: a zoom's next image is drawn for a while after). */
+	serial: number;
+	forTime: number;
 }
 
 /**
  * A chart's pan image (pan-image.ts): one layer drawn into a texture of the
  * plot plus a margin, with the chart's scales widened by it, shown while the
- * chart pans through the scales of each frame (#drawRun's composite). Two
- * faces: the one shown, and the next, drawn in slices across frames while
- * the pan goes on (a renewal), swapped in when whole.
+ * chart pans or zooms through the scales of each frame (#drawRun's
+ * composite). Its faces: those shown, and the next, drawn in slices across
+ * frames meanwhile (a renewal), brought into the mix when whole.
  */
 interface ChartImage {
 	layer: LayerConfig;
+	/**
+	 * Its faces (IMAGE_FACES at most). Shown by their weights (imageWeights):
+	 * the one at the view's zoom alone, or the two the view is between; the
+	 * third is free for the next. Through a zoom the view is between two whole
+	 * images, the next drawn ahead meanwhile.
+	 */
+	faces: ImageFace[];
+	/** The face shown most: what a pan's renewals and reach are judged by. */
 	front: ImageFace | null;
+	/** The face a renewal (or the drawing ahead at rest) draws into; null with none. */
 	back: ImageFace | null;
 	/** A renewal under way: the next slice to draw into `back`, of `slices`; −1: none. */
 	next: number;
 	slices: number;
+	/** The last serial given. */
+	serial: number;
 	/**
-	 * A swap crossfading: the face replaced (shown under the new front, mixed
-	 * by the composite's fade), the frame it began, the fade last written and
-	 * its buffer. No renewal starts while it runs: `before` is the back face.
+	 * The face that became whole last, while it is brought into the mix
+	 * (`admit` 0 → 1 over IMAGE_FADE_FRAMES: the weights without it, then
+	 * with); null once in.
 	 */
-	before: ImageFace | null;
-	swapFrame: number;
-	fadeT: number;
+	landing: ImageFace | null;
+	admit: number;
+	/** This frame's weights, by face; those last written, their buffer. */
+	weights: Float32Array<ArrayBuffer>;
+	written: Float32Array<ArrayBuffer>;
+	/**
+	 * How much each face lies under the mix this frame (0..1; written as a
+	 * negative weight for a face with none of its own): in a zoom, each face
+	 * that can be shown, the one coming in by how far in it is.
+	 */
+	floor: Float32Array<ArrayBuffer>;
 	fade: GPUBuffer | null;
-	/** The composite's groups, by the faces they show (front over before): made once each. */
-	groups: { shown: ImageFace; before: ImageFace; group: GPUBindGroup }[];
+	/** The composite's group, and the faces it was made for (made again when one changes). */
+	group: GPUBindGroup | null;
+	groupFaces: (ImageFace | null)[];
 }
 
 /**
@@ -447,6 +494,10 @@ interface ScaleInstance extends AnimatedSource {
 	getConfig?: () => { categoryCount: number; paddingInner: number; paddingOuter: number };
 	/** The data's extent in the GPU params' units (LinearScaleState.gpuExtentInto): how far a pan image need reach. */
 	gpuExtentInto?: (out: Float64Array) => Float64Array;
+	/** The domain being moved toward, [p1, p2, p3] from `at` (LinearScaleState.gpuTargetInto): where a zoom will rest. */
+	gpuTargetInto?: (out: Float64Array, at: number) => Float64Array;
+	/** The domain as drawn `seconds` from now with no more input, [p1, p2, p3] from `at` (LinearScaleState.gpuAheadInto). */
+	gpuAheadInto?: (out: Float64Array, at: number, seconds: number) => Float64Array;
 }
 
 /**
@@ -2681,6 +2732,13 @@ export class GPUCoordinator {
 			imageSlice: -1,
 			lastP1: new Float64Array([NaN, NaN]),
 			lastP3: new Float64Array([NaN, NaN]),
+			zoomRate: 0,
+			zoomEnd: new Float64Array(6),
+			lastEndP3: new Float64Array([NaN, NaN]),
+			endMovedFrame: -Infinity,
+			zoomAhead: new Float64Array(6),
+			decidedAt: NaN,
+			frameMs: 1000 / 120,
 			reach: new Float64Array(4),
 			reachKnown: false,
 			extentX: new Float64Array(2),
@@ -3546,8 +3604,10 @@ export class GPUCoordinator {
 		chartConfig.renderPlan = newPlan;
 		chartConfig.needsPlanRebuild = false;
 		// A layer added, gone or recompiled: a pan image is drawn again.
-		if (chartConfig.image?.front) chartConfig.image.front.drawn = false;
-		if (chartConfig.image) chartConfig.image.next = -1;
+		if (chartConfig.image) {
+			for (const face of chartConfig.image.faces) face.drawn = false;
+			chartConfig.image.next = -1;
+		}
 	}
 
 	// =========================================================================
@@ -3885,18 +3945,7 @@ export class GPUCoordinator {
 		let image = chart.image;
 		if (!image || image.layer !== layer) {
 			if (image) this.#dropImage(chart);
-			image = chart.image = {
-				layer,
-				front: null,
-				back: null,
-				next: -1,
-				slices: 0,
-				before: null,
-				swapFrame: -1,
-				fadeT: 1,
-				fade: null,
-				groups: []
-			};
+			image = chart.image = this.#newImage(layer);
 		}
 		const now = chart.immediates;
 		const content = (layer.renderer as { contentVersion?: number }).contentVersion ?? 0;
@@ -3920,7 +3969,13 @@ export class GPUCoordinator {
 			return;
 		}
 		this.#count('prep');
-		const face = (image.back = this.#prepareFace(chart, image.back, now, 0, 0));
+		// Into a face not shown (at rest: any but the front).
+		let into: ImageFace | null = null;
+		for (const f of image.faces) {
+			if (f !== front && (!into || (into.drawn && !f.drawn))) into = f;
+		}
+		if (!into && image.faces.length >= IMAGE_FACES) return;
+		const face = (image.back = this.#faceInto(chart, image, into, now, 0, 0));
 		face.content = content;
 		face.shared = shared;
 		face.typeX = x.type;
@@ -4003,8 +4058,11 @@ export class GPUCoordinator {
 		if (!whole && ++prep.next < prep.slices) return;
 		// Whole: the front, for the next pan.
 		face.drawn = true;
-		image.back = image.front;
+		face.serial = ++image.serial;
+		face.forTime = performance.now();
 		image.front = face;
+		image.back = null;
+		image.landing = null;
 		this.#prep = null;
 		this.#count('prep:done');
 	}
@@ -4037,13 +4095,17 @@ export class GPUCoordinator {
 	 *   directions and symlog constant) and its layer and the shared resources
 	 *   are as it was drawn; the plot it does not cover is empty until renewed.
 	 * - Renewed in slices across frames: a frame for the cull, then a slice a
-	 *   frame into the back face, swapped in when whole. Due when stretched past
-	 *   IMAGE_STRETCH_ZOOM in a zoom, or at all once the zoom stops (so it is
-	 *   exact at rest); when it no longer covers the data in view; in a pan,
-	 *   when it no longer holds what a drag from the pointer can reach (or by
-	 *   margin and speed without one). A renewal goes on while the view moves,
-	 *   and stops only if its layer, the shared resources or its scales' kind
-	 *   change.
+	 *   frame into the back face, swapped in when whole. Due when stretched at
+	 *   all (so it is exact at rest); when it no longer covers the data in
+	 *   view; in a pan, when it no longer holds what a drag from the pointer
+	 *   can reach (or by margin and speed without one). A renewal goes on while
+	 *   the view moves, and stops only if its layer, the shared resources or
+	 *   its scales' kind change.
+	 * - In a zoom the renewal is drawn ahead of it: at the zoom's end when
+	 *   that is near, else a step toward it (zoomLead, zoomAhead). Once whole
+	 *   it is mixed in over the image it replaces as the zoom travels there
+	 *   (#stepMix), shown alone where it is exact; then the next is drawn. A
+	 *   zoom is a dissolve from each image to the next, with no swap to see.
 	 * - With no image to show: drawn whole now (a full-cost frame), or live
 	 *   during and just after a zoom (a whole image there would be stale the
 	 *   next step).
@@ -4063,6 +4125,10 @@ export class GPUCoordinator {
 		const zooming =
 			Math.abs(now[2] - chart.lastP3[0]) > Math.abs(now[2]) * 1e-6 ||
 			Math.abs(now[6] - chart.lastP3[1]) > Math.abs(now[6]) * 1e-6;
+		const zx = Math.log(now[2] / chart.lastP3[0]);
+		const zy = Math.log(now[6] / chart.lastP3[1]);
+		const rate = Math.abs(zx) >= Math.abs(zy) ? zx : zy;
+		chart.zoomRate = zooming && Number.isFinite(rate) ? rate : 0;
 		chart.lastP3[0] = now[2];
 		chart.lastP3[1] = now[6];
 		if (zooming) chart.zoomedFrame = this.#frameId;
@@ -4077,7 +4143,7 @@ export class GPUCoordinator {
 			(!resting ||
 				chart.imageStretched ||
 				(image0?.next ?? -1) >= 0 ||
-				(image0?.before ?? null) !== null);
+				(image0?.landing ?? null) !== null);
 		const active = chart.panning || settling || (zooming && !!image0?.front?.drawn);
 		if (!active) {
 			chart.imageActive = false;
@@ -4087,6 +4153,24 @@ export class GPUCoordinator {
 		}
 		// The image drawn ahead (at rest) stops here; what is whole of it is the front.
 		if (this.#prep?.chart === chart) this.#prep = null;
+		// The frames' interval, for a lead in frames as the scales' seconds.
+		const clock = performance.now();
+		const since = clock - chart.decidedAt;
+		if (since > 2 && since < 50) chart.frameMs += (since - chart.frameMs) * 0.1;
+		chart.decidedAt = clock;
+		// Whether the zoom's end moved (input goes on): for the next image's lead.
+		const end = x && y ? this.#zoomEndFor(chart, x, y) : null;
+		if (end) {
+			const last = chart.lastEndP3;
+			if (
+				!(Math.abs(end[2] - last[0]) <= Math.abs(end[2]) * 1e-9) ||
+				!(Math.abs(end[5] - last[1]) <= Math.abs(end[5]) * 1e-9)
+			) {
+				chart.endMovedFrame = this.#frameId;
+			}
+			last[0] = end[2];
+			last[1] = end[5];
+		}
 		const layer = this.#imageLayer(chart);
 		const live = !layer
 			? 'live:nolayer'
@@ -4109,44 +4193,60 @@ export class GPUCoordinator {
 		let image = chart.image;
 		if (!image || image.layer !== layer) {
 			if (image) this.#dropImage(chart);
-			image = chart.image = {
-				layer,
-				front: null,
-				back: null,
-				next: -1,
-				slices: 0,
-				before: null,
-				swapFrame: -1,
-				fadeT: 1,
-				fade: null,
-				groups: []
-			};
+			image = chart.image = this.#newImage(layer);
 		}
 		const vp = chart.viewport;
 		const content = (layer.renderer as { contentVersion?: number }).contentVersion ?? 0;
 		const shared = this.#shared;
 		const slices = this.#canSliceDraws ? (layer.imageSlices?.() ?? 0) : 0;
-		const front = image.front;
-		const same =
-			!!front &&
-			front.drawn &&
-			front.typeX === x.type &&
-			front.typeY === y.type &&
-			front.rect.w === vp.width &&
-			front.rect.h === vp.height &&
-			front.plotX === vp.x &&
-			front.plotY === vp.y;
-		const why = !same
-			? 'drawn:none'
-			: !isCompatible(front.base, now)
-				? 'drawn:scale'
-				: front.content !== content
-					? 'drawn:content'
-					: front.shared !== shared
-						? 'drawn:shared'
-						: null;
-		if (why !== null) {
-			if (front && why === 'drawn:scale') front.drawn = false;
+		// Each face that can be shown this frame (whole, of this layout, these
+		// kinds of scale and this content): how far it is zoomed from the view.
+		const faces = image.faces;
+		const z = this.#faceZoom;
+		const serial = this.#faceSerial;
+		let usable = 0;
+		let atView = false;
+		for (let i = 0; i < IMAGE_FACES; i++) {
+			const f = i < faces.length ? faces[i] : null;
+			const ok =
+				!!f &&
+				f.drawn &&
+				f.typeX === x.type &&
+				f.typeY === y.type &&
+				f.rect.w === vp.width &&
+				f.rect.h === vp.height &&
+				f.plotX === vp.x &&
+				f.plotY === vp.y &&
+				f.content === content &&
+				f.shared === shared &&
+				isCompatible(f.base, now);
+			z[i] = ok ? zoomBetween(now, f.base) : NaN;
+			image.floor[i] = ok ? 1 : 0;
+			serial[i] = f ? f.serial : 0;
+			if (ok) {
+				usable++;
+				if (Math.abs(z[i]) <= IMAGE_AT_VIEW) atView = true;
+			}
+		}
+		if (usable === 0) {
+			const f = image.front;
+			const same =
+				!!f &&
+				f.drawn &&
+				f.typeX === x.type &&
+				f.typeY === y.type &&
+				f.rect.w === vp.width &&
+				f.rect.h === vp.height &&
+				f.plotX === vp.x &&
+				f.plotY === vp.y;
+			const why = !same
+				? 'drawn:none'
+				: !isCompatible(f.base, now)
+					? 'drawn:scale'
+					: f.content !== content
+						? 'drawn:content'
+						: 'drawn:shared';
+			for (let i = 0; i < faces.length; i++) faces[i].drawn = false;
 			// No image to show. During or just after a zoom: drawn live (a whole
 			// image there is stale the next step). Else drawn whole, now.
 			if (zooming || this.#frameId - chart.zoomedFrame < IMAGE_AFTER_ZOOM_FRAMES) {
@@ -4156,20 +4256,29 @@ export class GPUCoordinator {
 			}
 			this.#count(why);
 			this.#setPress(chart, now);
-			image.next = -1;
-			const face = (image.front = this.#prepareFace(chart, image.front, now, 0, 0));
-			face.content = content;
-			face.shared = shared;
-			face.typeX = x.type;
-			face.typeY = y.type;
-			chart.imageUse = layer;
-			chart.imageActive = true;
-			chart.imageStretched = false;
-			chart.imageCull = face;
-			chart.imageWhole = true;
-			image.before = null;
+			this.#drawWhole(chart, image, layer, now, clock, content, shared, x.type, y.type);
 			return;
 		}
+		// The face that became whole last comes into the mix over a few frames:
+		// the weights without it, then with.
+		let landing = image.landing ? faces.indexOf(image.landing) : -1;
+		if (landing >= 0) {
+			image.admit += 1 / IMAGE_FADE_FRAMES;
+			if (Number.isNaN(z[landing]) || image.admit >= 1) {
+				image.landing = null;
+				landing = -1;
+			}
+		}
+		const w = this.#mixWeights(image, landing);
+		// Under the mix only in a zoom (a pan's image is shown alone, its edge
+		// its own), the face coming in by how far in it is.
+		for (let i = 0; i < IMAGE_FACES; i++) {
+			if (!zooming && atView) image.floor[i] = 0;
+			else if (i === landing) image.floor[i] *= image.admit;
+		}
+		let fi = 0;
+		for (let i = 1; i < faces.length; i++) if (w[i] > w[fi]) fi = i;
+		const front = (image.front = faces[fi]);
 		const map = imageMap(front.scales, now, front.rect);
 		// What must be shown: the plot where there is data.
 		const covered = imageCovers(map, front.rect, this.#dataBoxFor(chart, now));
@@ -4181,22 +4290,10 @@ export class GPUCoordinator {
 				return;
 			}
 			this.#count('drawn:cover');
-			image.next = -1;
-			const face = (image.front = this.#prepareFace(chart, image.front, now, 0, 0));
-			face.content = content;
-			face.shared = shared;
-			face.typeX = x.type;
-			face.typeY = y.type;
-			chart.imageUse = layer;
-			chart.imageActive = true;
-			chart.imageStretched = false;
-			chart.imageCull = face;
-			chart.imageWhole = true;
-			image.before = null;
+			this.#drawWhole(chart, image, layer, now, clock, content, shared, x.type, y.type);
 			return;
 		}
-		const stretch = imageStretch(map);
-		if (slices === 0 && stretch > IMAGE_STRETCH_EXACT && !zooming) {
+		if (slices === 0 && !atView && !zooming) {
 			// Stretched, and no slices to renew it with: drawn live (exact) once
 			// the zoom stops.
 			this.#count('live:stretched');
@@ -4204,11 +4301,17 @@ export class GPUCoordinator {
 			this.invalidateChart(chart.chartId);
 			return;
 		}
-		if (!chart.imageActive || !chart.pressKnown) this.#setPress(chart, now);
+		// A zoom is not a drag: what a drag can reach is from where the zoom leaves the view.
+		if (zooming || !chart.imageActive || !chart.pressKnown) this.#setPress(chart, now);
 		chart.imageUse = layer;
 		chart.imageActive = true;
-		chart.imageStretched = stretch > IMAGE_STRETCH_EXACT;
-		this.#count(!covered ? 'shown:outrun' : chart.imageStretched ? 'shown:stretched' : 'shown');
+		chart.imageStretched = !atView;
+		const mixed = w[fi] < 0.999;
+		this.#count(
+			!covered ? 'shown:outrun' : mixed ? 'shown:mixed' : atView ? 'shown' : 'shown:stretched'
+		);
+		// At rest nothing else draws the chart: the frames it needs until exact.
+		if (!atView || landing >= 0) this.invalidateChart(chart.chartId);
 
 		// A renewal under way: its next slice. It goes on while the view moves
 		// (a zoom moves it each frame), and stops only if what it was drawn
@@ -4225,59 +4328,269 @@ export class GPUCoordinator {
 			) {
 				this.#count('renew:stopped');
 				image.next = -1;
+				image.back = null;
 			} else {
 				chart.imageSlice = image.next;
-				// At rest nothing else draws the chart: the frames it needs.
 				this.invalidateChart(chart.chartId);
 				return;
 			}
 		}
+		if (slices === 0) return;
 
-		// A swap crossfading: frames until it ends, and no renewal (its first
-		// slice would clear the image fading out).
-		if (image.before !== null) {
-			if (this.#frameId - image.swapFrame < IMAGE_FADE_FRAMES) {
-				this.invalidateChart(chart.chartId);
-				return;
-			}
-			image.before = null;
-		}
-
-		// A renewal, of the view as it is (and where a pan is taking it): when
-		// stretched past what a zoom may show (or at all, once the view rests),
-		// past the data in view, or when a pan's reach (with a pointer) or its
-		// margin and speed (without) want it.
+		// A renewal. Drawn for where the view will be:
+		// - In a zoom, or not exact: ahead of the zoom (zoomLead, zoomAhead), a
+		//   while after it reaches the image already ahead, so that it is
+		//   between two whole images all the way; at the zoom's end when that is
+		//   near; at rest, the view as it is. None while two are ahead, or the
+		//   one ahead is at the end.
+		// - In a pan: where it is when the renewal lands; when the image is
+		//   past the data in view, or a pan's reach (with a pointer) or its
+		//   margin and speed (without) want it.
 		const ahead = slices + 1;
-		const stretched = stretch > (zooming ? IMAGE_STRETCH_ZOOM : IMAGE_STRETCH_EXACT);
-		let due = stretched || !covered;
-		if (!due && !zooming) {
-			const dbx = vx * front.scales[2] * front.rect.texW;
-			const dby = -vy * front.scales[6] * front.rect.texH;
-			due = chart.reachKnown
-				? !imageHolds(map, front.rect, this.#reachBoxFor(chart, now))
-				: renewalDue(map, front.rect, dbx, dby, ahead);
+		let at: Float32Array | null = null;
+		let forTime = clock;
+		let reason = 'due:stretch';
+		let endFace = -1;
+		const zoom = zooming || !atView;
+		if (zoom && end && x.gpuAheadInto && y.gpuAheadInto) {
+			const zx = Math.log(end[2] / now[2]);
+			const zy = Math.log(end[5] / now[6]);
+			const toEnd = Math.abs(zx) >= Math.abs(zy) ? zx : zy;
+			if (!Number.isFinite(toEnd)) return;
+			if (Math.abs(toEnd) <= IMAGE_AT_VIEW) {
+				// The zoom is where it ends: the view as it is, unless an image is.
+				if (atView) return;
+				at = zoomAhead(this.#aheadScratch, now, end, Math.abs(toEnd));
+			} else {
+				const dir = Math.sign(toEnd);
+				const moving = this.#frameId - chart.endMovedFrame < IMAGE_END_MOVING_FRAMES;
+				// The image at the zoom's end, if there is one: kept.
+				for (let i = 0; i < faces.length; i++) {
+					if (Math.abs(z[i] - toEnd) <= IMAGE_AT_VIEW) endFace = i;
+				}
+				if (endFace < 0 && !(zooming && moving) && toEnd < -Math.log(IMAGE_END_FIRST)) {
+					// A far zoom out to a fixed end (a reset): its end first. It is
+					// what the zoom rests on, and it reaches all the zoom will show,
+					// so around images the zoom outruns there is this, not nothing.
+					at = zoomAhead(this.#aheadScratch, now, end, Math.abs(toEnd));
+					reason = 'due:end';
+				} else {
+					let count = 0;
+					let far = 0;
+					let farFace: ImageFace | null = null;
+					for (let i = 0; i < faces.length; i++) {
+						const zi = z[i] * dir;
+						if (i === endFace || !(zi > IMAGE_AT_VIEW)) continue;
+						count++;
+						if (zi > far) {
+							far = zi;
+							farFace = faces[i];
+						}
+					}
+					if (count >= 2) return;
+					const ms =
+						(farFace ? Math.max(0, farFace.forTime - clock) : 0) +
+						ahead * IMAGE_ZOOM_AHEAD * chart.frameMs;
+					const to = chart.zoomAhead;
+					x.gpuAheadInto(to, 0, ms / 1000);
+					y.gpuAheadInto(to, 3, ms / 1000);
+					const lead = zoomLead(
+						this.#zoomTo(now, to),
+						toEnd,
+						far + Math.abs(chart.zoomRate) * ahead * IMAGE_ZOOM_AHEAD_INPUT,
+						zooming && moving,
+						this.#leadScratch
+					);
+					// At the end, which has its image: no other.
+					if (lead.atEnd && endFace >= 0) return;
+					// Not yet far enough past the image ahead to be another: later.
+					if (farFace && !lead.atEnd && lead.lead - far < Math.log(IMAGE_STRETCH_ZOOM) / 2) {
+						return;
+					}
+					at = zoomAhead(this.#aheadScratch, now, lead.atEnd ? end : to, lead.lead);
+					forTime = clock + ms;
+					// An image further on than this one, of an earlier zoom, is not
+					// one to be between: not shown again. (One the view is well into
+					// the mix with stays until this one is whole.)
+					let dropped = false;
+					for (let i = 0; i < faces.length; i++) {
+						if (i !== endFace && z[i] * dir > lead.lead + IMAGE_AT_VIEW && w[i] < 0.05) {
+							faces[i].drawn = false;
+							z[i] = NaN;
+							image.floor[i] = 0;
+							dropped = true;
+						}
+					}
+					if (dropped) this.#mixWeights(image, landing);
+				}
+			}
+		} else if (zoom) {
+			// No scale says where the zoom goes: the view as it is, when not exact.
+			if (atView) return;
+		} else {
+			// A face still coming in: the one it renews is judged when it is.
+			if (landing >= 0) return;
+			let due = !covered;
+			if (due) reason = 'due:cover';
+			else {
+				const dbx = vx * front.scales[2] * front.rect.texW;
+				const dby = -vy * front.scales[6] * front.rect.texH;
+				due = chart.reachKnown
+					? !imageHolds(map, front.rect, this.#reachBoxFor(chart, now))
+					: renewalDue(map, front.rect, dbx, dby, ahead);
+				reason = 'due:reach';
+			}
+			if (!due) return;
 		}
-		if (slices > 0 && due) {
-			this.#count('renew');
-			// A pan's lead: where it will be when the renewal lands; none in a zoom.
-			const lead = !zooming && !stretched;
-			const back = (image.back = this.#prepareFace(
-				chart,
-				image.back,
-				now,
-				lead && Number.isFinite(vx) ? vx * ahead : 0,
-				lead && Number.isFinite(vy) ? vy * ahead : 0
-			));
-			back.content = content;
-			back.shared = shared;
-			back.typeX = x.type;
-			back.typeY = y.type;
-			back.drawn = false;
-			image.slices = slices;
-			image.next = 0;
-			chart.imageCull = back;
-			this.invalidateChart(chart.chartId);
+		// Into a face not shown, and not the zoom's end's: one that cannot be
+		// shown, else the furthest from the view.
+		let into: ImageFace | null = null;
+		let intoZ = 0;
+		for (let i = 0; i < faces.length; i++) {
+			if (w[i] > 0 || faces[i] === image.landing || i === endFace) continue;
+			const zi = Number.isNaN(z[i]) ? Infinity : Math.abs(z[i]);
+			if (!into || zi > intoZ) {
+				into = faces[i];
+				intoZ = zi;
+			}
 		}
+		// All three shown or coming in: the next frame.
+		if (!into && faces.length >= IMAGE_FACES) return;
+		this.#count('renew');
+		this.#count(reason);
+		const back = (image.back = this.#faceInto(
+			chart,
+			image,
+			into,
+			at ?? now,
+			!zoom && Number.isFinite(vx) ? vx * ahead : 0,
+			!zoom && Number.isFinite(vy) ? vy * ahead : 0,
+			!zoom
+		));
+		back.content = content;
+		back.shared = shared;
+		back.typeX = x.type;
+		back.typeY = y.type;
+		back.drawn = false;
+		back.forTime = forTime;
+		image.floor[faces.indexOf(back)] = 0;
+		image.slices = slices;
+		image.next = 0;
+		chart.imageCull = back;
+		this.invalidateChart(chart.chartId);
+	}
+
+	#fadeScratch = new Float32Array(4);
+	#faceZoom = new Float64Array(IMAGE_FACES);
+	#faceSerial = new Float64Array(IMAGE_FACES);
+	#weightScratch = new Float32Array(4);
+
+	#newImage(layer: LayerConfig): ChartImage {
+		return {
+			layer,
+			faces: [],
+			front: null,
+			back: null,
+			next: -1,
+			slices: 0,
+			serial: 0,
+			landing: null,
+			admit: 1,
+			weights: new Float32Array(4),
+			floor: new Float32Array(4),
+			written: new Float32Array(4).fill(NaN),
+			fade: null,
+			group: null,
+			groupFaces: []
+		};
+	}
+
+	/**
+	 * This frame's weights of the image's faces (imageWeights, from #faceZoom
+	 * and #faceSerial), into image.weights: with a face coming in (`landing`,
+	 * its index; −1: none), the weights without it and with it, by how far in
+	 * it is.
+	 */
+	#mixWeights(image: ChartImage, landing: number): Float32Array {
+		const w = imageWeights(image.weights, this.#faceZoom, this.#faceSerial, -1);
+		if (landing < 0) return w;
+		const o = imageWeights(this.#weightScratch, this.#faceZoom, this.#faceSerial, landing);
+		if (o[0] + o[1] + o[2] <= 0) return w;
+		const a = image.admit;
+		for (let i = 0; i < IMAGE_FACES; i++) w[i] = o[i] * (1 - a) + w[i] * a;
+		return w;
+	}
+
+	/** A face made ready (#prepareFace) in place of `old` among the image's faces, or as one more. */
+	#faceInto(
+		chart: ChartConfig,
+		image: ChartImage,
+		old: ImageFace | null,
+		now: Float32Array,
+		dx: number,
+		dy: number,
+		gesture = false
+	): ImageFace {
+		const face = this.#prepareFace(chart, old, now, dx, dy, gesture);
+		if (face !== old) {
+			const i = old ? image.faces.indexOf(old) : -1;
+			if (i >= 0) image.faces[i] = face;
+			else image.faces.push(face);
+			if (old && image.front === old) image.front = face;
+			if (old && image.landing === old) image.landing = null;
+		}
+		return face;
+	}
+
+	/** The image drawn whole this frame, and shown alone: with none to show (a full-cost frame). */
+	#drawWhole(
+		chart: ChartConfig,
+		image: ChartImage,
+		layer: LayerConfig,
+		now: Float32Array,
+		clock: number,
+		content: number,
+		shared: number,
+		typeX: string,
+		typeY: string
+	): void {
+		for (let i = 0; i < image.faces.length; i++) image.faces[i].drawn = false;
+		image.next = -1;
+		image.back = null;
+		image.landing = null;
+		const face = this.#faceInto(chart, image, image.front ?? image.faces[0] ?? null, now, 0, 0);
+		face.content = content;
+		face.shared = shared;
+		face.typeX = typeX;
+		face.typeY = typeY;
+		face.serial = ++image.serial;
+		face.forTime = clock;
+		image.front = face;
+		image.weights.fill(0);
+		image.floor.fill(0);
+		image.weights[image.faces.indexOf(face)] = 1;
+		chart.imageUse = layer;
+		chart.imageActive = true;
+		chart.imageStretched = false;
+		chart.imageCull = face;
+		chart.imageWhole = true;
+	}
+
+	#aheadScratch = new Float32Array(16);
+
+	/** How far `to` ([p1, p2, p3] for x then y) is zoomed from `now`, in logs of the span on the axis where that is more. */
+	#zoomTo(now: Float32Array, to: Float64Array): number {
+		const z = Math.max(Math.abs(Math.log(to[2] / now[2])), Math.abs(Math.log(to[5] / now[6])));
+		return Number.isFinite(z) ? z : 0;
+	}
+	#leadScratch = { lead: 0, atEnd: false };
+
+	/** Where the chart's scales are moving to (gpuTargetInto), into chart.zoomEnd; null when a scale does not say. */
+	#zoomEndFor(chart: ChartConfig, x: ScaleInstance, y: ScaleInstance): Float64Array | null {
+		if (!x.gpuTargetInto || !y.gpuTargetInto) return null;
+		x.gpuTargetInto(chart.zoomEnd, 0);
+		y.gpuTargetInto(chart.zoomEnd, 3);
+		return chart.zoomEnd;
 	}
 
 	/** The chart's image not shown from this frame: the layer drawn live. */
@@ -4286,7 +4599,11 @@ export class GPUCoordinator {
 		chart.imageActive = false;
 		chart.pressKnown = false;
 		chart.imageStretched = false;
-		if (chart.image) chart.image.next = -1;
+		if (chart.image) {
+			chart.image.next = -1;
+			chart.image.back = null;
+			chart.image.landing = null;
+		}
 	}
 
 	/** The gesture's reach, fixed at its first frame (#reachBoxFor). */
@@ -4325,7 +4642,8 @@ export class GPUCoordinator {
 		face: ImageFace | null,
 		now: Float32Array,
 		dx: number,
-		dy: number
+		dy: number,
+		gesture = false
 	): ImageFace {
 		const device = this.#device!;
 		const vp = chart.viewport;
@@ -4337,7 +4655,22 @@ export class GPUCoordinator {
 		base[1] += dx;
 		base[4] += dy;
 		base[5] += dy;
-		const rect = imageRect(vp.width, vp.height, this.#marginsFor(chart, base));
+		// A pan's renewal (`gesture`): what the gesture can reach (fixed at its
+		// start), which is what it is asked to hold. Else what the pointer can
+		// reach: a zoom's image is of more than the view it is drawn for, since
+		// it is shown while the view is wider than it (a zoom out leaves it
+		// behind), and an image short of the view shows where it ends.
+		const margins =
+			gesture && chart.pressKnown
+				? boxMargins(
+						this.#reachBoxFor(chart, base),
+						vp.width,
+						vp.height,
+						this.#maxTextureSize(),
+						chart.margins
+					)
+				: this.#marginsFor(chart, base);
+		const rect = imageRect(vp.width, vp.height, margins);
 		if (!face || face.texture.width < rect.texW || face.texture.height < rect.texH) {
 			// Grown, never shrunk (rounded up a little): a size that moves with
 			// the pointer does not make a texture a frame.
@@ -4390,7 +4723,9 @@ export class GPUCoordinator {
 				shared: -1,
 				drawn: false,
 				typeX: '',
-				typeY: ''
+				typeY: '',
+				serial: 0,
+				forTime: 0
 			};
 		}
 		face.rect = rect;
@@ -4562,6 +4897,7 @@ export class GPUCoordinator {
 		if (!drew) {
 			this.#count('renew:stopped');
 			image.next = -1;
+			image.back = null;
 			return;
 		}
 		this.#count('slice');
@@ -4569,14 +4905,14 @@ export class GPUCoordinator {
 			image.next = slice + 1;
 			return;
 		}
-		// Whole: the front from this frame, crossfaded in over the one it
-		// replaces (IMAGE_FADE_FRAMES).
+		// Whole: in the mix from the next frame (#mixWeights), by where the
+		// view is among the faces, brought in over IMAGE_FADE_FRAMES.
 		back.drawn = true;
-		image.before = image.front;
-		image.back = image.front;
-		image.front = back;
+		back.serial = ++image.serial;
+		image.landing = back;
+		image.admit = 0;
+		image.back = null;
 		image.next = -1;
-		image.swapFrame = this.#frameId;
 	}
 
 	/** A pass drawing into a face, under its frame and widened scales; cleared, or onto what it holds. */
@@ -4613,8 +4949,7 @@ export class GPUCoordinator {
 		chart.image = null;
 		chart.imageUse = null;
 		chart.imageCull = null;
-		if (image.front) this.#dropFace(image.front);
-		if (image.back) this.#dropFace(image.back);
+		for (const face of image.faces) this.#dropFace(face);
 		if (image.fade) this.retire(image.fade);
 	}
 
@@ -4626,55 +4961,56 @@ export class GPUCoordinator {
 	}
 
 	/**
-	 * The composite's group for the image's front, over the face it replaced
-	 * while a swap crossfades (else over itself), and the fade written for
-	 * this frame: 0 at the swap, 1 IMAGE_FADE_FRAMES on. Groups are made once
-	 * for each pair of faces; the fade is written only while it moves.
+	 * The composite's group for the image's faces (a face missing stands as
+	 * the first, at no weight), and this frame's weights written: only when
+	 * they moved. The group is made again when a face is (a texture grown).
 	 */
 	#compositeGroup(image: ChartImage): GPUBindGroup {
 		const device = this.#device!;
-		const front = image.front!;
-		const before = image.before ?? front;
-		const t =
-			image.before === null
-				? 1
-				: Math.min(1, (this.#frameId - image.swapFrame) / IMAGE_FADE_FRAMES);
+		const faces = image.faces;
 		image.fade ??= device.createBuffer({
-			label: 'pan-image-fade',
+			label: 'pan-image-mix',
 			size: IMAGE_FADE_BYTES,
 			usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
 		});
-		if (t !== image.fadeT) {
-			this.#fadeScratch[0] = t;
-			device.queue.writeBuffer(image.fade, 0, this.#fadeScratch);
-			image.fadeT = t;
+		// Each face's weight; for one with none, how much it lies under the mix,
+		// as a negative weight (shown only where those in the mix do not reach).
+		const w = this.#fadeScratch;
+		for (let i = 0; i < IMAGE_FACES; i++) {
+			w[i] = image.weights[i] > 0 ? image.weights[i] : -image.floor[i];
 		}
-		const groups = image.groups;
-		for (let i = 0; i < groups.length; i++) {
-			if (groups[i].shown === front && groups[i].before === before) return groups[i].group;
+		const last = image.written;
+		if (w[0] !== last[0] || w[1] !== last[1] || w[2] !== last[2]) {
+			device.queue.writeBuffer(image.fade, 0, w);
+			last.set(w);
 		}
-		// Faces given up (a texture grown) leave their groups.
-		for (let i = groups.length - 1; i >= 0; i--) {
-			const g = groups[i];
-			const live = (f: ImageFace) => f === image.front || f === image.back;
-			if (!live(g.shown) || !live(g.before)) groups.splice(i, 1);
+		const made = image.groupFaces;
+		let same = image.group !== null;
+		for (let i = 0; i < IMAGE_FACES; i++) {
+			const f = i < faces.length ? faces[i] : null;
+			if (made[i] !== f) same = false;
+			made[i] = f;
 		}
-		const group = device.createBindGroup({
+		if (same) return image.group!;
+		const a = faces[0];
+		const b = faces[1] ?? a;
+		const c = faces[2] ?? a;
+		image.group = device.createBindGroup({
 			label: 'pan-image-composite',
 			layout: this.#imageLayout!,
 			entries: [
-				{ binding: 0, resource: { buffer: front.params } },
-				{ binding: 1, resource: front.view },
+				{ binding: 0, resource: { buffer: a.params } },
+				{ binding: 1, resource: a.view },
 				{ binding: 2, resource: this.#imageSampler! },
-				{ binding: 3, resource: { buffer: before.params } },
-				{ binding: 4, resource: before.view },
-				{ binding: 5, resource: { buffer: image.fade } }
+				{ binding: 3, resource: { buffer: b.params } },
+				{ binding: 4, resource: b.view },
+				{ binding: 5, resource: { buffer: image.fade } },
+				{ binding: 6, resource: { buffer: c.params } },
+				{ binding: 7, resource: c.view }
 			]
 		});
-		groups.push({ shown: front, before, group });
-		return group;
+		return image.group;
 	}
-	#fadeScratch = new Float32Array(IMAGE_FADE_BYTES / 4);
 
 	#imagePipeline: GPURenderPipeline | null = null;
 	#imageLayout: GPUBindGroupLayout | null = null;
@@ -4700,7 +5036,9 @@ export class GPUCoordinator {
 				{ binding: 2, visibility: GPUShaderStage.FRAGMENT, sampler: {} },
 				{ binding: 3, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
 				{ binding: 4, visibility: GPUShaderStage.FRAGMENT, texture: {} },
-				{ binding: 5, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } }
+				{ binding: 5, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+				{ binding: 6, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
+				{ binding: 7, visibility: GPUShaderStage.FRAGMENT, texture: {} }
 			]
 		});
 		this.#imageSampler = device.createSampler({

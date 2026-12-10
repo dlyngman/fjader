@@ -7,6 +7,7 @@ import {
 	imageRect,
 	widenScales,
 	reachMargins,
+	boxMargins,
 	dataBox,
 	IMAGE_PAD_PX,
 	isTranslation,
@@ -15,6 +16,14 @@ import {
 	imageHolds,
 	isCompatible,
 	imageStretch,
+	zoomBetween,
+	imageWeights,
+	mixShare,
+	IMAGE_MIX_NEAR,
+	IMAGE_MIX_FAR,
+	zoomAhead,
+	zoomLead,
+	IMAGE_STRETCH_ZOOM,
 	marginHalfUsed,
 	renewalDue,
 	imageParams,
@@ -144,6 +153,35 @@ describe('what a drag can reach', () => {
 	});
 });
 
+describe('an image renewed in a gesture', () => {
+	it('holds what the gesture can reach, wherever a lead puts it', () => {
+		// A plot of 1000 × 500; the gesture can reach 300 left, 200 right, 50 up, 0 down.
+		const press = scales(0, 10, 0, 5);
+		const reach = { x0: -300, x1: 1200, y0: -50, y1: 500 };
+		// Drawn for a view 80 px on (a pan's lead): the reach is 80 px nearer on one side, further on the other.
+		const base = scales(0.8, 10.8, 0, 5);
+		const box = { x0: reach.x0 - 80, x1: reach.x1 - 80, y0: reach.y0, y1: reach.y1 };
+		const m = boxMargins(box, 1000, 500, 8192, { left: 0, right: 0, top: 0, bottom: 0 });
+		expect(m).toEqual({ left: 380, right: 120, top: 50, bottom: 0 });
+		const rect = imageRect(1000, 500, m);
+		const image = widenScales(new Float32Array(16), base, rect);
+		// Shown at the press view, and at the lead: the reach is within it both times.
+		expect(imageHolds(imageMap(image, press, rect), rect, reach)).toBe(true);
+		expect(imageHolds(imageMap(image, base, rect), rect, box)).toBe(true);
+	});
+
+	it('is cut back to the device’s texture size, both sides alike', () => {
+		const m = boxMargins({ x0: -6000, x1: 7000, y0: 0, y1: 500 }, 1000, 500, 4096, {
+			left: 0,
+			right: 0,
+			top: 0,
+			bottom: 0
+		});
+		expect(m.left + m.right + 1000).toBeLessThanOrEqual(4096);
+		expect(m.left / m.right).toBeCloseTo(1, 6);
+	});
+});
+
 describe('a pan frame', () => {
 	const rect = imageRect(1600, 1000, { left: 400, right: 400, top: 250, bottom: 250 });
 	const base = scales(10, 20, 35, 65);
@@ -249,6 +287,120 @@ describe('a pan frame', () => {
 		const q = imageParams(new Float32Array(12), image, rect, 60, 20, 4096, 2048);
 		expect([p[8], p[9]]).toEqual([2400, 1500]);
 		expect([q[8], q[9], q[10], q[11]]).toEqual([4096, 2048, 2400, 1500]);
+	});
+});
+
+describe('a zoom', () => {
+	// A zoom in about x = 14 (0.4 across) and y = 50 (0.5 up).
+	const about = (r: number) => scales(14 - 4 * r, 14 + 6 * r, 50 - 15 * r, 50 + 15 * r);
+	const now = about(1);
+	const endOf = (s: Float32Array) => Float64Array.of(s[0], s[1], s[2], s[4], s[5], s[6]);
+
+	it('is measured in logs of the span, positive zoomed in', () => {
+		expect(zoomBetween(now, about(0.5))).toBeCloseTo(Math.log(2), 5);
+		expect(zoomBetween(now, about(2))).toBeCloseTo(-Math.log(2), 5);
+		expect(zoomBetween(now, scales(11, 21, 36, 66))).toBe(0);
+		// One axis alone: that axis.
+		expect(zoomBetween(now, scales(10, 20, 42.5, 57.5))).toBeCloseTo(Math.log(2), 5);
+	});
+
+	it('shows the images either side of the view, by where it is between them', () => {
+		const w = new Float32Array(4);
+		const serial = [1, 2, 3];
+		// Half way (in logs) between one zoomed out and one zoomed in; the third, further in, not shown.
+		expect(Array.from(imageWeights(w, [-0.1, 0.1, 0.3], serial, -1))).toEqual([0.5, 0.5, 0, 0]);
+		// A quarter of the way.
+		imageWeights(w, [-0.05, 0.15, NaN], serial, -1);
+		expect(w[0]).toBeCloseTo(0.75, 6);
+		expect(w[1]).toBeCloseTo(0.25, 6);
+		// At an image: that one alone, whatever is either side.
+		expect(Array.from(imageWeights(w, [-0.2, 0, 0.2], serial, -1))).toEqual([0, 1, 0, 0]);
+		// Two at the view (a pan's renewal): the newer.
+		expect(Array.from(imageWeights(w, [0, 0, NaN], serial, -1))).toEqual([0, 1, 0, 0]);
+		// Past them all: the nearest, stretched.
+		expect(Array.from(imageWeights(w, [-0.3, -0.1, NaN], serial, -1))).toEqual([0, 1, 0, 0]);
+		// One left out: as if it were not there.
+		expect(Array.from(imageWeights(w, [-0.1, 0.1, 0.3], serial, 1))).toEqual([0.75, 0, 0.25, 0]);
+		// None.
+		expect(Array.from(imageWeights(w, [NaN, NaN, NaN], serial, -1))).toEqual([0, 0, 0, 0]);
+	});
+
+	it('gives a far image less of the mix, none when very far', () => {
+		const w = new Float32Array(4);
+		const serial = [1, 2, 3];
+		// The one ahead at 3× (a zoom's end drawn first): the one behind alone.
+		expect(Array.from(imageWeights(w, [-0.1, Math.log(3), NaN], serial, -1))).toEqual([1, 0, 0, 0]);
+		// At 2×: some, less than its place between them alone would give.
+		imageWeights(w, [-0.2, Math.log(2), NaN], serial, -1);
+		const t = 0.2 / (0.2 + Math.log(2));
+		expect(w[1]).toBeGreaterThan(0);
+		expect(w[1]).toBeLessThan(t);
+		expect(w[0] + w[1]).toBeCloseTo(1, 6);
+		expect(mixShare(IMAGE_MIX_NEAR)).toBe(1);
+		expect(mixShare(IMAGE_MIX_FAR)).toBe(0);
+		// Both very far: the nearer alone.
+		expect(Array.from(imageWeights(w, [-1.2, 1, NaN], serial, -1))).toEqual([0, 1, 0, 0]);
+	});
+
+	it('keeps the dots their size between two images, to first order', () => {
+		// One image shown 1 + u·c too large, the other 1 − (1 − u)·c too small, mixed by u.
+		const w = new Float32Array(4);
+		const c = 0.1;
+		for (const u of [0.1, 0.5, 0.8]) {
+			imageWeights(w, [-u * c, (1 - u) * c, NaN], [1, 2, 3], -1);
+			const size = w[0] * Math.exp(u * c) + w[1] * Math.exp(-(1 - u) * c);
+			expect(Math.abs(size - 1)).toBeLessThan(c * c);
+		}
+	});
+
+	it('draws the next image at its end when the whole way is the lead', () => {
+		const end = about(0.8);
+		const out = zoomAhead(new Float32Array(16), now, endOf(end), Math.log(1 / 0.8));
+		expect(Array.from(out.subarray(0, 8))).toEqual(Array.from(end.subarray(0, 8)));
+	});
+
+	it('draws it part of the way, the point zoomed about where it is', () => {
+		const end = about(0.25);
+		const lead = Math.log(IMAGE_STRETCH_ZOOM);
+		const out = zoomAhead(new Float32Array(16), now, endOf(end), lead);
+		expect(zoomBetween(now, out)).toBeCloseTo(lead, 5);
+		// The anchor's place across the plot is the same.
+		expect(plotX(out, 14, 1000)).toBeCloseTo(plotX(now, 14, 1000), 1);
+		expect(plotY(out, 50, 1000)).toBeCloseTo(plotY(now, 50, 1000), 1);
+		expect(out[1] - out[0]).toBeCloseTo(1 / out[2], 4);
+	});
+
+	it('draws it past an end that is still moving, along the same way', () => {
+		const end = about(0.95);
+		const lead = Math.log(1 / 0.8);
+		const out = zoomAhead(new Float32Array(16), now, endOf(end), lead);
+		expect(zoomBetween(now, out)).toBeCloseTo(lead, 4);
+		expect(plotX(out, 14, 1000)).toBeCloseTo(plotX(now, 14, 1000), 0);
+	});
+
+	it('zooms out too, and leaves a pan-only axis short of its end', () => {
+		const end = scales(8, 28, 37, 67);
+		const out = zoomAhead(new Float32Array(16), now, endOf(end), Math.log(1.25));
+		expect(zoomBetween(now, out)).toBeCloseTo(-Math.log(1.25), 5);
+		// y only pans: its span kept, its start between now's and the end's.
+		expect(out[6]).toBeCloseTo(now[6], 6);
+		expect(out[4]).toBeGreaterThan(35);
+		expect(out[4]).toBeLessThanOrEqual(37);
+	});
+
+	it('leads as far as the scales predict, to a near fixed end, past a moving one', () => {
+		const near = Math.log(IMAGE_STRETCH_ZOOM);
+		const out = { lead: 0, atEnd: false };
+		// The prediction, the end far.
+		expect(zoomLead(0.2, 2, 0.5, false, out)).toEqual({ lead: 0.2, atEnd: false });
+		// The end within reach of it, fixed: the end itself.
+		expect(zoomLead(0.2, 0.2 + near / 2, 0.5, false, out).atEnd).toBe(true);
+		expect(out.lead).toBeCloseTo(0.2 + near / 2, 9);
+		// The end moving: never at it, and at least the floor.
+		expect(zoomLead(0.02, 0.03, 0.105, true, out)).toEqual({ lead: 0.105, atEnd: false });
+		expect(zoomLead(0.3, 0.31, 0.105, true, out).lead).toBeCloseTo(0.3, 9);
+		// At rest: the view as it is.
+		expect(zoomLead(0, 0, 0, false, out)).toEqual({ lead: 0, atEnd: true });
 	});
 });
 

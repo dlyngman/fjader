@@ -162,6 +162,39 @@ export function reachMargins(
 }
 
 /**
+ * The margins of an image that holds `box` (plot px, past the plot: what a
+ * gesture can reach, fixed at its start) around a plot of `w` × `h`, into
+ * `out`: an image renewed during the gesture is of what the gesture can
+ * reach, not of what the pointer can reach from where it has got to (which a
+ * pan's lead and the springs' lag put short of it on the side left behind,
+ * so that every renewal asked for the next). Cut back to `maxDim` as
+ * reachMargins does.
+ */
+export function boxMargins(
+	box: DataBox,
+	w: number,
+	h: number,
+	maxDim: number,
+	out: Margins
+): Margins {
+	out.left = Math.max(0, -box.x0);
+	out.right = Math.max(0, box.x1 - w);
+	out.top = Math.max(0, -box.y0);
+	out.bottom = Math.max(0, box.y1 - h);
+	const fit = (lo: number, hi: number, plot: number): number => {
+		const room = Math.max(0, maxDim - Math.ceil(plot) - 1);
+		return lo + hi > room ? room / (lo + hi) : 1;
+	};
+	const fx = fit(out.left, out.right, w);
+	out.left *= fx;
+	out.right *= fx;
+	const fy = fit(out.top, out.bottom, h);
+	out.top *= fy;
+	out.bottom *= fy;
+	return out;
+}
+
+/**
  * The chart's immediates (`ChartScales`: x's p1..p4, y's, then the entrance
  * and rows) with each axis widened to the image, into `out`: the domain grows
  * by each margin at its own end, in the scale's own units (p1 the start, p2
@@ -225,12 +258,186 @@ export function imageStretch(map: { ax: number; ay: number }): number {
 }
 
 /**
- * An image stretched past this during a zoom is renewed (its dots grow or
- * shrink with it until then); once the zoom stops, any stretch past
- * IMAGE_STRETCH_EXACT is: the image is exact again at rest.
+ * How near a zoom's end must be to where its next image would be drawn (as
+ * a ratio of spans) for the image to be drawn at the end instead: the last
+ * image of a zoom is then the view at rest.
  */
-export const IMAGE_STRETCH_ZOOM = 1.25;
+export const IMAGE_STRETCH_ZOOM = 1.05;
+/** An image stretched past this is not exact: renewed, so that at rest it is. */
 export const IMAGE_STRETCH_EXACT = 1 + 1e-4;
+
+/**
+ * How far `to` is zoomed from `from`, in logs of the span, on the axis where
+ * that is more: positive zoomed in. 0 for a pan.
+ */
+export function zoomBetween(from: Float32Array, to: Float32Array): number {
+	const x = Math.log(to[2] / from[2]);
+	const y = Math.log(to[6] / from[6]);
+	const z = Math.abs(x) >= Math.abs(y) ? x : y;
+	return Number.isFinite(z) ? z : 0;
+}
+
+/**
+ * How far from the view's zoom (logs of the span) an image has its full
+ * share of a mix, and where it has none: 1.5× and 2.5×.
+ */
+export const IMAGE_MIX_NEAR = Math.log(1.5);
+export const IMAGE_MIX_FAR = Math.log(2.5);
+
+/** The share of a mix an image `z` from the view's zoom keeps: all within IMAGE_MIX_NEAR, none past IMAGE_MIX_FAR. */
+export function mixShare(z: number): number {
+	const d = Math.abs(z);
+	return Math.min(1, Math.max(0, (IMAGE_MIX_FAR - d) / (IMAGE_MIX_FAR - IMAGE_MIX_NEAR)));
+}
+
+/**
+ * A zoom out to a fixed end further than this (a ratio of spans; a reset by
+ * double click is one) has its end's image drawn first, and kept: it is the
+ * image the zoom rests on, and it reaches all the zoom will show.
+ */
+export const IMAGE_END_FIRST = 1.5;
+
+/** An image within this of the view's zoom (logs of the span) is at it: exact, shown alone. */
+export const IMAGE_AT_VIEW = 1e-4;
+
+/**
+ * How much of each of a chart's images is shown, into `out` (summing to 1,
+ * or all 0 with none to show). `z[i]`: how far image i is zoomed from the
+ * view (zoomBetween(now, its scales); NaN: not to be shown); `serial[i]`:
+ * the order they became whole in; `skip`: one left out (−1: none).
+ * - One at the view's zoom: that one alone (the newest of several: a pan's
+ *   renewal replaces the image it renews).
+ * - Else the nearest zoomed out and the nearest zoomed in, by where the view
+ *   is between them in logs of the span: as mip levels are. One is a little
+ *   large and one a little small, by amounts that cancel in the mix, so the
+ *   dots keep their size through a zoom, to first order.
+ * - Only one side: that one alone, stretched.
+ * - One of the two far from the view (a fast zoom's images are far apart; a
+ *   zoom out's end, drawn first, is far until the zoom is nearly there): it
+ *   has less of the mix the further it is (mixShare), none past
+ *   IMAGE_MIX_FAR, so that an image is not shown at twice its size as a
+ *   ghost over the one beside it.
+ */
+export function imageWeights(
+	out: Float32Array,
+	z: ArrayLike<number>,
+	serial: ArrayLike<number>,
+	skip: number
+): Float32Array {
+	out.fill(0);
+	let at = -1;
+	let behind = -1;
+	let ahead = -1;
+	for (let i = 0; i < z.length; i++) {
+		const zi = z[i];
+		if (i === skip || Number.isNaN(zi)) continue;
+		if (Math.abs(zi) <= IMAGE_AT_VIEW) {
+			if (at < 0 || serial[i] > serial[at]) at = i;
+		} else if (zi < 0) {
+			if (behind < 0 || zi > z[behind]) behind = i;
+		} else if (ahead < 0 || zi < z[ahead]) {
+			ahead = i;
+		}
+	}
+	if (at >= 0) out[at] = 1;
+	else if (behind >= 0 && ahead >= 0) {
+		const t = -z[behind] / (z[ahead] - z[behind]);
+		const a = t * mixShare(z[ahead]);
+		const b = (1 - t) * mixShare(z[behind]);
+		if (a + b > 0) {
+			out[ahead] = a / (a + b);
+			out[behind] = b / (a + b);
+		} else out[t >= 0.5 ? ahead : behind] = 1;
+	} else if (behind >= 0) out[behind] = 1;
+	else if (ahead >= 0) out[ahead] = 1;
+	return out;
+}
+
+/** The most zoomAhead goes past a zoom's end, as a multiple of the way there. */
+const ZOOM_AHEAD_MOST = 16;
+
+/**
+ * The scales an image is drawn at ahead of a zoom, into `out` (`now`, with
+ * each axis's p1, p2 and p3 moved on): `lead` (logs of the span, on the axis
+ * zooming most) along the way from `now` to the zoom's `end` ([p1, p2, p3]
+ * for x then y, in the scales' units), each axis's start moved as its span
+ * changes, so the point the zoom is about stays where it is. At the end
+ * itself when `lead` is the whole way; past it when more (a zoom whose end
+ * is still moving). An axis that only pans goes toward its end, no further.
+ */
+export function zoomAhead(
+	out: Float32Array,
+	now: Float32Array,
+	end: Float64Array,
+	lead: number
+): Float32Array {
+	out.set(now);
+	const dx = Math.log(end[2] / now[2]);
+	const dy = Math.log(end[5] / now[6]);
+	const d = Math.max(Math.abs(dx), Math.abs(dy));
+	if (!Number.isFinite(d) || !Number.isFinite(lead)) return out;
+	const f = d > 1e-6 ? Math.min(lead / d, ZOOM_AHEAD_MOST) : 1;
+	for (let axis = 0; axis < 2; axis++) {
+		const at = axis * 4;
+		const e = axis * 3;
+		if (f === 1) {
+			out[at] = end[e];
+			out[at + 1] = end[e + 1];
+			out[at + 2] = end[e + 2];
+			continue;
+		}
+		const span = 1 / now[at + 2];
+		const endSpan = 1 / end[e + 2];
+		const next = span * Math.pow(endSpan / span, f);
+		const share =
+			Math.abs(endSpan - span) > Math.abs(span) * 1e-9
+				? (next - span) / (endSpan - span)
+				: Math.min(f, 1);
+		const p1 = now[at] + (end[e] - now[at]) * share;
+		out[at] = p1;
+		out[at + 1] = p1 + next;
+		out[at + 2] = 1 / next;
+	}
+	return out;
+}
+
+/** Frames after a zoom's end last moved that it counts as still moving (wheel steps come apart). */
+export const IMAGE_END_MOVING_FRAMES = 6;
+
+/**
+ * How long after the image before it a zoom's next image is drawn for, as a
+ * multiple of the frames a renewal takes: whole before the zoom reaches the
+ * one before it, so the view is always between two whole images.
+ */
+export const IMAGE_ZOOM_AHEAD = 1.5;
+/** The same while input goes on, by the zoom's speed now: more, since a zoom that has just begun is still gathering speed. */
+export const IMAGE_ZOOM_AHEAD_INPUT = 2;
+
+/**
+ * How far ahead of a zoom its next image is drawn, in logs of the span, and
+ * whether that is the zoom's end (`atEnd`, into `out`). `toAhead`: how far
+ * the scales say the zoom will have gone IMAGE_ZOOM_AHEAD renewals after it
+ * reaches the image before (the springs' own prediction, which holds while
+ * no input follows). `toEnd`: how far the zoom's end is. `floor`: how far it
+ * is at the least while the end still moves (input goes on, and the
+ * prediction falls short): the image before, and what the zoom covers at
+ * its speed now.
+ * - The end within IMAGE_STRETCH_ZOOM of that, and fixed: at the end.
+ */
+export function zoomLead(
+	toAhead: number,
+	toEnd: number,
+	floor: number,
+	endMoving: boolean,
+	out: { lead: number; atEnd: boolean }
+): { lead: number; atEnd: boolean } {
+	const d = Math.abs(toEnd);
+	let lead = Math.abs(toAhead);
+	if (endMoving) lead = Math.max(lead, floor);
+	out.atEnd = !endMoving && d <= lead + Math.log(IMAGE_STRETCH_ZOOM);
+	out.lead = out.atEnd ? d : lead;
+	return out;
+}
 
 /**
  * Where a plot pixel's texel is in the image, per axis `q = a · p + b`: x
@@ -389,24 +596,33 @@ export function imageParams<T extends Float32Array>(
 }
 
 /**
- * Frames a swap of images crossfades over (the composite's `fade`): a
- * renewal's image replaces a stretched one without a step. No renewal starts
- * while one runs (its first slice would clear the image fading out).
+ * Frames an image that became whole is brought into the mix over
+ * (imageWeights with it against without): a pan's renewal crossfades in over
+ * the image it renews, the exact image at rest over a stretched one, and a
+ * zoom's image that became whole late (the view already past the one before
+ * it) does not appear at a step.
  */
 export const IMAGE_FADE_FRAMES = 4;
 
-/** Bytes of the composite's fade uniform (IMAGE_COMPOSITE_WGSL's Fade). */
+/** The most images a chart keeps: two the view is between, and the next being drawn. */
+export const IMAGE_FACES = 3;
+
+/** Bytes of the composite's weights uniform (IMAGE_COMPOSITE_WGSL's Mix). */
 export const IMAGE_FADE_BYTES = 16;
 
 /**
  * The composite: one triangle over the plot's viewport, each fragment the
- * image's texel under it through this frame's scales (the chart's
- * immediates, set for the pass) and the image's (its uniform): imageMap, per
- * fragment. Two images, the one shown and the one it replaced, mixed by
- * `fade.t` (1: the shown alone): a mix of premultiplied colour is an exact
- * crossfade, its coverage kept. Linear sampling; past an image, nothing.
- * Premultiplied, as every layer draws, laid over what is beneath as the layer
- * would have drawn there.
+ * images' texels under it through this frame's scales (the chart's
+ * immediates, set for the pass) and each image's (its uniform): imageMap,
+ * per fragment. Up to three images, each by its weight (`mix.w`,
+ * imageWeights): a sum of premultiplied colour is an exact mix, its coverage
+ * kept. Where an image does not reach (a zoom's next image, drawn ahead, is
+ * of less than the view), the others share its weight, taking it over toward
+ * its edge. An image may lie under the mix instead (a negative weight): shown
+ * where the mix does not reach, so that a zoom out that outruns its images
+ * has its end's image around them, not an empty rim. Linear sampling; past
+ * all that are shown, nothing. Premultiplied, as every layer draws, laid
+ * over what is beneath as the layer would have drawn there.
  */
 export const IMAGE_COMPOSITE_WGSL = /* wgsl */ `
 requires immediate_address_space;
@@ -424,39 +640,76 @@ struct ImageParams {
   tex: vec2<f32>,
   bounds: vec2<f32>,
 };
-struct Fade { t: f32, _a: f32, _b: f32, _c: f32 };
-@group(0) @binding(0) var<uniform> image: ImageParams;
-@group(0) @binding(1) var imageTex: texture_2d<f32>;
+struct Mix { w: vec4<f32> };
+@group(0) @binding(0) var<uniform> imageA: ImageParams;
+@group(0) @binding(1) var texA: texture_2d<f32>;
 @group(0) @binding(2) var imageSampler: sampler;
-@group(0) @binding(3) var<uniform> before: ImageParams;
-@group(0) @binding(4) var beforeTex: texture_2d<f32>;
-@group(0) @binding(5) var<uniform> fade: Fade;
+@group(0) @binding(3) var<uniform> imageB: ImageParams;
+@group(0) @binding(4) var texB: texture_2d<f32>;
+@group(0) @binding(5) var<uniform> mixed: Mix;
+@group(0) @binding(6) var<uniform> imageC: ImageParams;
+@group(0) @binding(7) var texC: texture_2d<f32>;
 
 @vertex fn imageVertex(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
   let p = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u));
   return vec4<f32>(p * 2.0 - 1.0, 0.0, 1.0);
 }
 
-// An image's colour at plot pixel p, or nothing past it. Sampled in uniform
-// control flow (the sample is taken, then dropped), as WGSL asks.
-fn sampleImage(params: ImageParams, tex: texture_2d<f32>, p: vec2<f32>) -> vec4<f32> {
+// An image's texel coordinate under the fragment at pos (the plot's place
+// is the image's own: one of another layout has no weight).
+fn imageAt(params: ImageParams, pos: vec2<f32>) -> vec2<f32> {
+  let p = pos - params.plot.xy;
   let kx = params.scales.y * params.bounds.x;
   let ky = params.scales.w * params.bounds.y;
   let qx = (chartScales.x.p1 - params.scales.x) * kx + p.x * kx / (chartScales.x.p3 * params.plot.z);
   let qy = params.bounds.y - (chartScales.y.p1 - params.scales.z) * ky - ky / chartScales.y.p3
     + p.y * ky / (chartScales.y.p3 * params.plot.w);
-  let q = vec2<f32>(qx, qy);
-  let c = textureSampleLevel(tex, imageSampler, q / params.tex, 0.0);
-  let inside = all(q >= vec2<f32>(0.0)) && all(q <= params.bounds);
-  return select(vec4<f32>(0.0), c, inside);
+  return vec2<f32>(qx, qy);
 }
 
+// How much of an image there is at texel q: all within it, none past it,
+// less toward its edge (over an eighth of its shorter side, FEATHER texels at
+// least), so that where an image ends within the plot what is shown goes
+// over to the others without an edge.
+const FEATHER: f32 = 32.0;
+fn presence(params: ImageParams, q: vec2<f32>) -> f32 {
+  let inside = min(min(q.x, q.y), min(params.bounds.x - q.x, params.bounds.y - q.y));
+  let width = max(FEATHER, 0.125 * min(params.bounds.x, params.bounds.y));
+  return clamp(inside / width, 0.0, 1.0);
+}
+
+// All sampled in uniform control flow (the samples are taken, then mixed
+// or dropped), as WGSL asks.
+//
+// A weight above 0: the image's share of the mix. Below 0: the image lies
+// under the mix (by that much), shown where the mix does not reach. With
+// nothing under it, the mix is shares of what is there (an image shown alone
+// keeps its edge); with something, what the mix lacks toward its images'
+// edges is the image under it.
 @fragment fn imageFragment(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
-  let p = pos.xy - image.plot.xy;
-  let shown = sampleImage(image, imageTex, p);
-  let replaced = sampleImage(before, beforeTex, p);
-  let c = mix(replaced, shown, clamp(fade.t, 0.0, 1.0));
-  if (c.a <= 0.0) { discard; }
-  return c;
+  let qa = imageAt(imageA, pos.xy);
+  let qb = imageAt(imageB, pos.xy);
+  let qc = imageAt(imageC, pos.xy);
+  let a = textureSampleLevel(texA, imageSampler, qa / imageA.tex, 0.0);
+  let b = textureSampleLevel(texB, imageSampler, qb / imageB.tex, 0.0);
+  let c = textureSampleLevel(texC, imageSampler, qc / imageC.tex, 0.0);
+  let pa = presence(imageA, qa);
+  let pb = presence(imageB, qb);
+  let pc = presence(imageC, qc);
+  let wa = max(mixed.w.x, 0.0) * pa;
+  let wb = max(mixed.w.y, 0.0) * pb;
+  let wc = max(mixed.w.z, 0.0) * pc;
+  let ua = max(-mixed.w.x, 0.0) * pa;
+  let ub = max(-mixed.w.y, 0.0) * pb;
+  let uc = max(-mixed.w.z, 0.0) * pc;
+  let sum = wa + wb + wc;
+  let under = ua + ub + uc;
+  let top = a * wa + b * wb + c * wc;
+  let beneath = (a * ua + b * ub + c * uc) / max(under, 1e-6);
+  let shares = top / max(sum, 1e-6);
+  let filled = top + beneath * (1.0 - min(sum, 1.0));
+  let colour = mix(shares, filled, clamp(under, 0.0, 1.0));
+  if ((sum <= 0.0 && under <= 0.0) || colour.a <= 0.0) { discard; }
+  return colour;
 }
 `;
