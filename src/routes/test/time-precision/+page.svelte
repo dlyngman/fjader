@@ -27,11 +27,27 @@
 	 * them taking the large difference in whole seconds as integers. Saved as
 	 * time-pair-gpu.json.
 	 *
+	 * Derive at 2M: the library's kernel (time-derive.ts) that turns a time
+	 * column held exactly, as whole seconds and nanoseconds, into the f32 the
+	 * shaders read, seconds from a point g near the view. 2M rows over ten
+	 * years, derived for twenty different g in turn: every row read back and
+	 * set against the kernel's arithmetic in JS, and the pass timed (the GPU's
+	 * own clock where the device has timestamp queries, and submit to done).
+	 * What a step of g costs. Saved as time-derive.json. ?derive=N for other
+	 * row counts.
+	 *
 	 *   ?rows=N   the rows at random (default 200000)
 	 */
 	import { initFjader } from '$lib';
 	import { ChartContainer, AxisLeft, AxisBottom, DotsMark, LineMark } from '$lib/components';
 	import { onMount } from 'svelte';
+	import {
+		TIME_DERIVE_WGSL,
+		TIME_DERIVE_PARAMS_BYTES,
+		TIME_DERIVE_WORKGROUP,
+		deriveReference,
+		originFor
+	} from '$lib/gpu/time-derive';
 
 	const { queryEngine, scaleRegistry, gpuCoordinator } = initFjader();
 	const search = typeof location !== 'undefined' ? new URLSearchParams(location.search) : null;
@@ -559,6 +575,187 @@ struct O { @builtin(position) pos: vec4<f32>, @location(0) @interpolate(flat) t:
 			gpuRunning = false;
 		}
 	}
+
+	// --- The derive kernel at 2M rows --------------------------------------
+
+	const DERIVE_ROWS = Math.max(
+		1,
+		Math.round(Number(search?.get('derive') ?? 2_000_000)) || 2_000_000
+	);
+	let deriveResult = $state(null);
+	let deriveRunning = $state(false);
+	let deriveFailed = $state('');
+	const median = (xs) => {
+		const s = [...xs].sort((a, b) => a - b);
+		return s.length ? s[s.length >> 1] : null;
+	};
+
+	async function deriveCheck() {
+		deriveRunning = true;
+		deriveFailed = '';
+		try {
+			if (!(await gpuCoordinator.ready)) throw new Error('no WebGPU device');
+			const device = gpuCoordinator.device;
+			device.pushErrorScope('validation');
+			const n = DERIVE_ROWS;
+			// The column: instants over ten years, at nanoseconds. A probe's own
+			// rows, made here; the library reads a column from the database.
+			const words = new Uint32Array(n * 2);
+			const asInt = new Int32Array(words.buffer);
+			let seed = 12345;
+			const rand = () => {
+				seed = (Math.imul(seed, 1664525) + 1013904223) | 0;
+				return (seed >>> 0) / 4294967296;
+			};
+			for (let i = 0; i < n; i++) {
+				asInt[i] = Math.floor(rand() * SPAN);
+				asInt[n + i] = Math.floor(rand() * 1e9);
+			}
+			const source = device.createBuffer({
+				size: n * 8,
+				usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST
+			});
+			device.queue.writeBuffer(source, 0, words);
+			const derived = device.createBuffer({
+				size: n * 4,
+				usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC
+			});
+			const params = device.createBuffer({
+				size: TIME_DERIVE_PARAMS_BYTES,
+				usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
+			});
+			const read = device.createBuffer({
+				size: n * 4,
+				usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST
+			});
+			const pipeline = device.createComputePipeline({
+				layout: 'auto',
+				compute: { module: device.createShaderModule({ code: TIME_DERIVE_WGSL }) }
+			});
+			const group = device.createBindGroup({
+				layout: pipeline.getBindGroupLayout(0),
+				entries: [
+					{ binding: 0, resource: { buffer: source } },
+					{ binding: 1, resource: { buffer: derived } },
+					{ binding: 2, resource: { buffer: params } }
+				]
+			});
+			const timed = device.features.has('timestamp-query');
+			const querySet = timed ? device.createQuerySet({ type: 'timestamp', count: 2 }) : null;
+			const resolved = timed
+				? device.createBuffer({
+						size: 16,
+						usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC
+					})
+				: null;
+			const stamps = timed
+				? device.createBuffer({
+						size: 16,
+						usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST
+					})
+				: null;
+			const groups = Math.ceil(n / TIME_DERIVE_WORKGROUP);
+			const p = new Int32Array(4);
+			const wall = [];
+			const gpu = [];
+			let wrong = 0;
+			let worstShare = 0;
+			let checked = 0;
+			// Twenty views, each with its own g: an hour, at places across the ten years.
+			for (let run = 0; run < 20; run++) {
+				const g = originFor(((run + 0.5) / 20) * SPAN, 3600);
+				p[0] = g;
+				p[1] = 0;
+				p[2] = n;
+				device.queue.writeBuffer(params, 0, p);
+				const encoder = device.createCommandEncoder();
+				const pass = encoder.beginComputePass(
+					timed
+						? {
+								timestampWrites: {
+									querySet,
+									beginningOfPassWriteIndex: 0,
+									endOfPassWriteIndex: 1
+								}
+							}
+						: undefined
+				);
+				pass.setPipeline(pipeline);
+				pass.setBindGroup(0, group);
+				pass.dispatchWorkgroups(groups);
+				pass.end();
+				if (timed) {
+					encoder.resolveQuerySet(querySet, 0, 2, resolved, 0);
+					encoder.copyBufferToBuffer(resolved, 0, stamps, 0, 16);
+				}
+				const last = run === 19 || run === 0;
+				if (last) encoder.copyBufferToBuffer(derived, 0, read, 0, n * 4);
+				const start = performance.now();
+				device.queue.submit([encoder.finish()]);
+				await device.queue.onSubmittedWorkDone();
+				// The first run compiles and warms: not a step's cost.
+				if (run > 0) wall.push(performance.now() - start);
+				if (timed) {
+					await stamps.mapAsync(GPUMapMode.READ);
+					const t = new BigUint64Array(stamps.getMappedRange().slice(0));
+					stamps.unmap();
+					if (run > 0) gpu.push(Number(t[1] - t[0]) / 1e6);
+				}
+				if (last) {
+					const got = await readBuffer(read);
+					for (let i = 0; i < n; i++) {
+						const want = deriveReference(asInt[i], asInt[n + i], g, 0);
+						if (Object.is(got[i], want)) continue;
+						wrong++;
+						// A fused multiply-add is a last bit: how far, as a share of the value.
+						const share = Math.abs(got[i] - want) / Math.max(Math.abs(want), 1e-30);
+						if (share > worstShare) worstShare = share;
+					}
+					checked += n;
+				}
+			}
+			const error = await device.popErrorScope();
+			if (error) throw new Error(error.message);
+			for (const b of [source, derived, params, read, resolved, stamps]) b?.destroy();
+			querySet?.destroy();
+			const info = device.adapterInfo;
+			deriveResult = {
+				rows: n,
+				runs: wall.length,
+				checked,
+				differFromReference: wrong,
+				largestDifferenceShare: worstShare,
+				gpuMsMedian: median(gpu),
+				gpuMsMax: gpu.length ? Math.max(...gpu) : null,
+				submitToDoneMsMedian: median(wall),
+				submitToDoneMsMax: Math.max(...wall),
+				timestampQueries: timed
+			};
+			const blob = new Blob(
+				[
+					JSON.stringify({
+						page: 'time-precision',
+						check: 'derive kernel',
+						userAgent: navigator.userAgent,
+						adapter: info ? { vendor: info.vendor, architecture: info.architecture } : null,
+						...deriveResult,
+						gpuMs: gpu,
+						submitToDoneMs: wall
+					})
+				],
+				{ type: 'application/json' }
+			);
+			const a = document.createElement('a');
+			a.href = URL.createObjectURL(blob);
+			a.download = 'time-derive.json';
+			a.click();
+			URL.revokeObjectURL(a.href);
+		} catch (error) {
+			deriveFailed = String(error?.message ?? error);
+		} finally {
+			deriveRunning = false;
+		}
+	}
 </script>
 
 <div class="page">
@@ -576,6 +773,17 @@ struct O { @builtin(position) pos: vec4<f32>, @location(0) @interpolate(flat) t:
 			{#if saved}<span>saved time-precision.json</span>{/if}
 			<button disabled={gpuRunning} onclick={gpuCheck}>GPU check: the pair</button>
 			{#if gpuFailed}<span>GPU check failed: {gpuFailed}</span>{/if}
+			<button disabled={deriveRunning} onclick={deriveCheck}>
+				Derive at {(DERIVE_ROWS / 1e6).toFixed(1)}M
+			</button>
+			{#if deriveFailed}<span>Derive failed: {deriveFailed}</span>{/if}
+			{#if deriveResult}
+				<span>
+					{deriveResult.differFromReference} of {deriveResult.checked} differ; GPU
+					{fmt(deriveResult.gpuMsMedian, 3)} ms; submit to done
+					{fmt(deriveResult.submitToDoneMsMedian, 2)} ms
+				</span>
+			{/if}
 		</p>
 		<div class="charts" bind:this={chartEl}>
 			<div class="chart">
