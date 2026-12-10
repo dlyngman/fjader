@@ -4588,10 +4588,16 @@ export class GPUCoordinator {
 					// next.)
 					const m = this.#marginsFor(chart, now);
 					const box = chart.reachBox;
-					box.x0 = vx < 0 ? -m.left / 2 : 0;
-					box.x1 = vp.width + (vx > 0 ? m.right / 2 : 0);
-					box.y0 = vy > 0 ? -m.top / 2 : 0;
-					box.y1 = vp.height + (vy < 0 ? m.bottom / 2 : 0);
+					// The side the pan moves toward, on the screen: where the domain's
+					// start moves, by the span's sign (a span that ran the other way
+					// would put its higher values on the left, or at the bottom, as
+					// the cull's grid and isCompatible allow for too).
+					const sx = vx * now[2];
+					const sy = vy * now[6];
+					box.x0 = sx < 0 ? -m.left / 2 : 0;
+					box.x1 = vp.width + (sx > 0 ? m.right / 2 : 0);
+					box.y0 = sy > 0 ? -m.top / 2 : 0;
+					box.y1 = vp.height + (sy < 0 ? m.bottom / 2 : 0);
 					// Only where there is data (and a dot's width past it): a pan
 					// past the data's end shows nothing there, and an image cannot
 					// hold what is not drawn (it asked for a renewal every time the
