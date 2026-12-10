@@ -251,6 +251,33 @@
 			emu: (d, i) => f(f(f(d.sec[i] - d.s1) + f(d.frac[i] - d.f1)) * d.p3)
 		},
 		{
+			// Both words integers: whole seconds and nanoseconds. The seconds'
+			// difference unsigned (a span past 2^31 s does not wrap), a borrow
+			// where the view crosses a second, so the nanoseconds' difference is
+			// small whenever the view is.
+			name: 'integer seconds and nanoseconds',
+			pre: `let sec = bitcast<i32>(z[i]); let ns = bitcast<i32>(z[i + n]);
+  let di = sec - p.s1;
+  var ds = select(-f32(bitcast<u32>(p.s1) - bitcast<u32>(sec)), f32(bitcast<u32>(sec) - bitcast<u32>(p.s1)), sec >= p.s1);
+  var dn = ns - p.n1;
+  if (di == 1 && dn < 0) { ds = 0.0; dn = dn + 1000000000; }
+  if (di == -1 && dn > 0) { ds = 0.0; dn = dn - 1000000000; }`,
+			expr: '(ds + f32(dn) * 1e-9) * p.p3',
+			emu: (d, i) => {
+				const di = d.sec[i] - d.s1;
+				let ds = f(di);
+				let dn = d.ns[i] - d.n1;
+				if (di === 1 && dn < 0) {
+					ds = 0;
+					dn += 1e9;
+				} else if (di === -1 && dn > 0) {
+					ds = 0;
+					dn -= 1e9;
+				}
+				return f(f(ds + f(f(dn) * f(1e-9))) * d.p3);
+			}
+		},
+		{
 			name: 'lo alone (is it read?)',
 			pre: '',
 			expr: 'y + p.p4 * 0.0',
@@ -259,10 +286,11 @@
 		}
 	];
 	const HEAD = /* wgsl */ `
-struct P { p1: f32, p4: f32, p3: f32, n: f32, s1: i32, f1: f32, a: f32, b: f32 };
+struct P { p1: f32, p4: f32, p3: f32, n: f32, s1: i32, f1: f32, n1: i32, b: f32 };
 @group(0) @binding(0) var<storage, read> v: array<f32>;
 @group(0) @binding(1) var<uniform> p: P;
 @group(0) @binding(3) var<storage, read> w: array<u32>;
+@group(0) @binding(4) var<storage, read> z: array<u32>;
 `;
 	const computeWgsl = (form) => /* wgsl */ `${HEAD}
 @group(0) @binding(2) var<storage, read_write> out: array<f32>;
@@ -272,7 +300,7 @@ struct P { p1: f32, p4: f32, p3: f32, n: f32, s1: i32, f1: f32, a: f32, b: f32 }
   if (i >= n) { return; }
   let x = v[i];
   let y = v[i + n];
-  let keep = w[i];
+  let keep = w[i] + z[i];
   ${form.pre}
   out[i] = ${form.expr};
 }`;
@@ -282,7 +310,7 @@ struct O { @builtin(position) pos: vec4<f32>, @location(0) @interpolate(flat) t:
   let n = u32(p.n);
   let x = v[i];
   let y = v[i + n];
-  let keep = w[i];
+  let keep = w[i] + z[i];
   ${form.pre}
   var o: O;
   o.t = ${form.expr};
@@ -313,6 +341,7 @@ struct O { @builtin(position) pos: vec4<f32>, @location(0) @interpolate(flat) t:
 			const storage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST;
 			const values = device.createBuffer({ size: N * 8, usage: storage });
 			const whole = device.createBuffer({ size: N * 8, usage: storage });
+			const nanos = device.createBuffer({ size: N * 8, usage: storage });
 			const params = device.createBuffer({
 				size: 32,
 				usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
@@ -358,11 +387,13 @@ struct O { @builtin(position) pos: vec4<f32>, @location(0) @interpolate(flat) t:
 				lo: new Float32Array(N),
 				sec: new Int32Array(N),
 				frac: new Float32Array(N),
+				ns: new Int32Array(N),
 				p1: 0,
 				p4: 0,
 				p3: 0,
 				s1: 0,
-				f1: 0
+				f1: 0,
+				n1: 0
 			};
 			const exact = new Float64Array(N);
 			const one = new Float32Array(N);
@@ -370,27 +401,50 @@ struct O { @builtin(position) pos: vec4<f32>, @location(0) @interpolate(flat) t:
 			const bytes = new ArrayBuffer(32);
 			const asFloats = new Float32Array(bytes);
 			const asInts = new Int32Array(bytes);
-			for (const [name, from, span] of [...VIEWS, ['the last second', SPAN - 1, 1]]) {
+			for (const [name, from, span] of [
+				...VIEWS,
+				['the last second', SPAN - 1, 1],
+				['a millisecond across a second', SPAN - 0.0005, 0.001],
+				['100 µs across a second', SPAN - 0.00005, 0.0001],
+				['100 µs in mid second', SPAN - 0.5, 0.0001],
+				// An origin in the middle of the data: 127 years, past what an i32 difference holds.
+				['127 years around the origin', -2_000_000_000, 4_000_000_000]
+			]) {
 				[d.p1, d.p4] = split(from);
 				d.p3 = f(1 / span);
 				d.s1 = Math.floor(from);
-				d.f1 = f(from - d.s1);
-				// Instants across the view, at microseconds (what a timestamp holds).
+				d.n1 = Math.round((from - d.s1) * 1e9);
+				d.f1 = f(d.n1 / 1e9);
+				// Instants across the view, as whole seconds and nanoseconds; the
+				// same instant as one number for the float forms.
 				for (let i = 0; i < N; i++) {
-					const t = Math.round((from + ((i + 0.37) / N) * span) * 1e6) / 1e6;
+					const u = ((i + 0.37) / N) * span;
+					const offSec = Math.floor(u);
+					const offNs = Math.round((u - offSec) * 1e9);
+					let ns = d.n1 + offNs;
+					let sec = d.s1 + offSec;
+					if (ns >= 1e9) {
+						ns -= 1e9;
+						sec += 1;
+					}
+					d.sec[i] = sec;
+					d.ns[i] = ns;
+					d.frac[i] = f(ns / 1e9);
+					const t = sec + ns / 1e9;
 					[d.hi[i], d.lo[i]] = split(t);
-					d.sec[i] = Math.floor(t);
-					d.frac[i] = f(t - d.sec[i]);
-					exact[i] = (t - from) / span;
+					exact[i] = (offSec + offNs / 1e9) / span;
 					one[i] = f(f(f(t) - f(from)) * d.p3);
 				}
 				device.queue.writeBuffer(values, 0, d.hi);
 				device.queue.writeBuffer(values, N * 4, d.lo);
 				device.queue.writeBuffer(whole, 0, d.sec);
 				device.queue.writeBuffer(whole, N * 4, d.frac);
+				device.queue.writeBuffer(nanos, 0, d.sec);
+				device.queue.writeBuffer(nanos, N * 4, d.ns);
 				asFloats.set([d.p1, d.p4, d.p3, N]);
 				asInts[4] = d.s1;
 				asFloats[5] = d.f1;
+				asInts[6] = d.n1;
 				device.queue.writeBuffer(params, 0, bytes);
 				let oneErr = 0;
 				for (let i = 0; i < N; i++) oneErr = Math.max(oneErr, Math.abs(one[i] - exact[i]) * width);
@@ -399,7 +453,8 @@ struct O { @builtin(position) pos: vec4<f32>, @location(0) @interpolate(flat) t:
 					const entries = [
 						{ binding: 0, resource: { buffer: values } },
 						{ binding: 1, resource: { buffer: params } },
-						{ binding: 3, resource: { buffer: whole } }
+						{ binding: 3, resource: { buffer: whole } },
+						{ binding: 4, resource: { buffer: nanos } }
 					];
 					if (stage === 'compute') {
 						const group = device.createBindGroup({
@@ -466,7 +521,7 @@ struct O { @builtin(position) pos: vec4<f32>, @location(0) @interpolate(flat) t:
 			}
 			const error = await device.popErrorScope();
 			if (error) throw new Error(error.message);
-			for (const b of [values, whole, params, out, read]) b.destroy();
+			for (const b of [values, whole, nanos, params, out, read]) b.destroy();
 			row.destroy();
 			gpuRows = results;
 			const info = device.adapterInfo;
