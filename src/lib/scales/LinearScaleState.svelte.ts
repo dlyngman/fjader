@@ -1851,6 +1851,45 @@ export class LinearScaleState {
 		return out;
 	}
 
+	/**
+	 * The domain being moved toward in the units the GPU params are in, as
+	 * [p1, p2, p3] into `out` from `at`: where a zoom or pan under way will
+	 * rest, for a pan image drawn ahead of it (GPUCoordinator).
+	 */
+	gpuTargetInto(out: Float64Array, at: number): Float64Array {
+		this.#targetSpring(this.#springOutputScratch);
+		this.transformForGpu(
+			this.fromSpringSpace(this.#springOutputScratch[0]),
+			this.fromSpringSpace(this.#springOutputScratch[1]),
+			this.#extentGpu
+		);
+		out[at] = this.#extentGpu.domainMin;
+		out[at + 1] = this.#extentGpu.domainMax;
+		out[at + 2] = this.#extentGpu.domainScale;
+		return out;
+	}
+
+	/**
+	 * The domain as it will be drawn `seconds` from now if no input follows
+	 * (the springs' own solution, as updateRenderState extrapolates a frame),
+	 * in the units the GPU params are in, as [p1, p2, p3] into `out` from
+	 * `at`: where a zoom's next pan image is drawn for.
+	 */
+	gpuAheadInto(out: Float64Array, at: number, seconds: number): Float64Array {
+		const scratch = this.#springOutputScratch;
+		if (this.#tween) this.#fromTween(this.#tween.getRenderable(seconds), scratch);
+		else this.#springPair.getRenderableInto(seconds, scratch);
+		this.transformForGpu(
+			this.fromSpringSpace(scratch[0]),
+			this.fromSpringSpace(scratch[1]),
+			this.#extentGpu
+		);
+		out[at] = this.#extentGpu.domainMin;
+		out[at + 1] = this.#extentGpu.domainMax;
+		out[at + 2] = this.#extentGpu.domainScale;
+		return out;
+	}
+
 	#ensureAnimating(): void {
 		if (!this.#isAnimating && this.#gpuCoordinator) {
 			this.#isAnimating = true;
