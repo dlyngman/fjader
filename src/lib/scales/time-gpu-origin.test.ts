@@ -16,6 +16,8 @@ function tenYears(): TimeScaleState {
 	scale.addDatetimeExtent([new Date(T0), new Date(T0 + 10 * YEAR * 1000)], 'm', {
 		instant: true
 	});
+	// Its one mark draws a derived column: the origin may move.
+	scale.setDerived('m', undefined, true);
 	return scale;
 }
 
@@ -96,9 +98,71 @@ describe('a time scale’s GPU origin', () => {
 		show(scale, 9 * YEAR, 3600);
 		scale.setGpuOrigin(scale.gpuOriginWanted());
 		const version = scale.gpuOriginVersion;
-		// An earlier row: a new t0.
+		// An earlier row, of a mark that is derived too: a new t0.
+		scale.setDerived('n', undefined, true);
 		scale.addDatetimeExtent([new Date(T0 - YEAR * 1000), new Date(T0)], 'n', { instant: true });
 		expect(scale.gpuOrigin).toBe(0);
 		expect(scale.gpuOriginVersion).toBe(version + 1);
+	});
+
+	it('moves only while every mark on the scale draws a derived column', () => {
+		const scale = tenYears();
+		show(scale, 10 * YEAR - 60, 60);
+		expect(scale.allDerived).toBe(true);
+		expect(scale.gpuOriginDue()).toBe('hard');
+
+		// A mark on offsets from t0 joins: nothing is due, and none is wanted.
+		scale.addDatetimeExtent([new Date(T0), new Date(T0 + YEAR * 1000)], 'line', {
+			instant: true,
+			axis: 'x'
+		});
+		expect(scale.allDerived).toBe(false);
+		expect(scale.gpuOriginDue()).toBe('no');
+		expect(scale.gpuOriginWanted()).toBe(0);
+
+		// Derived on another axis is not derived on this one.
+		scale.setDerived('line', 'y', true);
+		expect(scale.gpuOriginDue()).toBe('no');
+		scale.setDerived('line', 'x', true);
+		expect(scale.gpuOriginDue()).toBe('hard');
+
+		// It goes: the marks left are all derived.
+		scale.setDerived('line', 'x', false);
+		expect(scale.gpuOriginDue()).toBe('no');
+		scale.removeDatetimeExtent('line');
+		expect(scale.gpuOriginDue()).toBe('hard');
+	});
+
+	it('is put back to 0 when a mark that is not derived joins, or one stops being', () => {
+		const scale = tenYears();
+		const from = 10 * YEAR - 60;
+		show(scale, from, 60);
+		scale.setGpuOrigin(scale.gpuOriginWanted());
+		expect(scale.gpuOrigin).not.toBe(0);
+		let version = scale.gpuOriginVersion;
+
+		scale.addDatetimeExtent([new Date(T0), new Date(T0 + YEAR * 1000)], 'line', {
+			instant: true,
+			axis: 'x'
+		});
+		expect(scale.gpuOrigin).toBe(0);
+		expect(scale.gpuOriginNow).toBe(0);
+		expect(scale.gpuOriginVersion).toBe(version + 1);
+		// The params are offsets from t0 again: what the new mark's are.
+		expect(scale.gpuState.domainMin).toBe(from);
+
+		scale.setDerived('line', 'x', true);
+		scale.setGpuOrigin(scale.gpuOriginWanted());
+		expect(scale.gpuOrigin).not.toBe(0);
+		version = scale.gpuOriginVersion;
+		scale.setDerived('m', undefined, false);
+		expect(scale.gpuOrigin).toBe(0);
+		expect(scale.gpuOriginVersion).toBe(version + 1);
+	});
+
+	it('has nothing due with no mark at all', () => {
+		const scale = new TimeScaleState('t', [0, 1], 'time', [1, 1e12], {}, null);
+		expect(scale.allDerived).toBe(false);
+		expect(scale.gpuOriginDue()).toBe('no');
 	});
 });

@@ -1847,9 +1847,14 @@ export class LinearScaleState {
 		return 0;
 	}
 
-	/** The GPU params again from the domain as drawn: for a subclass whose `transformForGpu` changed (a time scale's GPU origin). */
+	/**
+	 * The GPU params again from the domain as drawn: for a subclass whose
+	 * `transformForGpu` changed (a time scale's GPU origin). The scale joins
+	 * the loop for a frame, so its charts are drawn through the new params.
+	 */
 	protected refreshGpuState(): void {
 		this.#updateGpuState();
+		this.#ensureAnimating();
 	}
 
 	/** The domain as drawn, into `out`, read without subscribing. */

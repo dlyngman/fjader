@@ -115,6 +115,11 @@ export class TimeScaleState extends LinearScaleState {
 		return this.#gpuOriginSeen;
 	}
 
+	/** The GPU origin read without subscribing: for a frame's own code (a derived column's params). */
+	get gpuOriginNow(): number {
+		return this.#gpuOrigin;
+	}
+
 	/** Moves with every change of the GPU origin (a step, or a new t0): what a derived column is checked against. */
 	get gpuOriginVersion(): number {
 		return this.#gpuOriginVersion;
@@ -135,16 +140,67 @@ export class TimeScaleState extends LinearScaleState {
 		return true;
 	}
 
-	/** Whether the domain as drawn wants a new GPU origin: 'no', 'soft' (at the next rest) or 'hard' (now). */
+	/**
+	 * Whether the domain as drawn wants a new GPU origin: 'no', 'soft' (at the
+	 * next rest) or 'hard' (now). 'no' while any mark on the scale draws its
+	 * time channel from offsets from t0 (setDerived).
+	 */
 	gpuOriginDue(): 'no' | 'soft' | 'hard' {
+		if (!this.#allDerived) return 'no';
 		const d = this.drawnDomainInto(this.#drawnScratch);
 		return originDue(d[0], d[1] - d[0], this.#gpuOrigin);
 	}
 
-	/** The GPU origin the domain as drawn would take (originFor). */
+	/** The GPU origin the domain as drawn would take (originFor); 0 while a mark is not derived. */
 	gpuOriginWanted(): number {
+		if (!this.#allDerived) return 0;
 		const d = this.drawnDomainInto(this.#drawnScratch);
 		return originFor(d[0], d[1] - d[0]);
+	}
+
+	// --- The guard: the origin moves only when every mark is derived ---
+
+	/** The marks' extents (`extentSource`) whose time channel is drawn from a derived column. */
+	#derived = new Set<string>();
+	/** Whether every mark holding a datetime extent is one of them: kept, so a frame asks without walking the marks. */
+	#allDerived = false;
+
+	/**
+	 * A mark says whether it draws its time channel on `axis` from a column
+	 * derived for this scale (gpu/TimeColumns), under the axis it registered
+	 * its datetime extent with. Only such a column follows the GPU origin: a
+	 * mark drawing offsets from t0 through params counted from elsewhere
+	 * would be displaced by the difference. So the origin moves only while
+	 * every mark with a datetime extent here has said yes, and is put back to
+	 * 0 the moment one has not: a mark that joins, or one that goes back to
+	 * its offsets.
+	 *
+	 * Call outside a frame, and in this order: `true` once the derived
+	 * column is what the mark draws, `false` before it draws anything else.
+	 * (A derived column is right at any origin; offsets only at 0.)
+	 */
+	setDerived(markId: string, axis: ExtentOptions['axis'], derived: boolean): void {
+		const source = extentSource(markId, axis);
+		if (derived) this.#derived.add(source);
+		else this.#derived.delete(source);
+		this.#guardOrigin();
+	}
+
+	/** Whether every mark on the scale is derived, so its GPU origin may move. */
+	get allDerived(): boolean {
+		return this.#allDerived;
+	}
+
+	#guardOrigin(): void {
+		let all = this.#datetimeExtents.size > 0;
+		for (const source of this.#datetimeExtents.keys()) {
+			if (!this.#derived.has(source)) {
+				all = false;
+				break;
+			}
+		}
+		this.#allDerived = all;
+		if (!all && this.#gpuOrigin !== 0) this.setGpuOrigin(0);
 	}
 
 	/** Linear in offsets, counted from the GPU origin. */
@@ -174,6 +230,8 @@ export class TimeScaleState extends LinearScaleState {
 		const maxDate = toDate(datetimeRange[1]);
 		const source = extentSource(markId, options.axis);
 		this.#datetimeExtents.set(source, [minDate, maxDate]);
+		// A mark that has not said it is derived: the GPU origin goes back to 0.
+		this.#guardOrigin();
 
 		// Recompute t0 (marks re-query their offsets when it changes)
 		this.#recomputeT0();
@@ -242,7 +300,11 @@ export class TimeScaleState extends LinearScaleState {
 	 * (`removeMark` takes the mark's range out of the domain and leaves t0.)
 	 */
 	removeDatetimeExtent(markId: string): void {
-		for (const source of extentSources(markId)) this.#datetimeExtents.delete(source);
+		for (const source of extentSources(markId)) {
+			this.#datetimeExtents.delete(source);
+			this.#derived.delete(source);
+		}
+		this.#guardOrigin();
 
 		if (this.#datetimeExtents.size === 0) {
 			this.#t0 = null;

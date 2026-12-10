@@ -1,0 +1,337 @@
+/**
+ * Time columns on the GPU: each exact as two integers a row (a SOURCE), and
+ * what the shaders read derived from it, an f32 a row near the view (a
+ * DERIVED column, one a source and scale). See time-derive.ts for the format
+ * and the kernel.
+ *
+ * A source is a result's time channel: `[seconds × rows][nanoseconds × rows]`
+ * from the scale's origin t0, written a record batch at its row offset in
+ * each half. No row is touched in JS and the batches are never joined up.
+ * Whoever made it releases it; a result of as many rows may be written over
+ * the last (`rewrite`).
+ *
+ * A derived column has the shape of a resident `TableColumn` (`buffer`,
+ * `length`, a reactive `version`), so a driver binds it as it binds one. It
+ * is held by count (`derived`, `retain`, `release`) and holds its source.
+ *
+ * `encode` runs in every frame before anything reads a column, and derives
+ * each column whose source was written or whose scale's GPU origin moved
+ * since it was derived: one dispatch a column. At rest that is two compares a
+ * column.
+ */
+
+import type { TimeWordBatches } from '$lib/data/DataAccessor';
+import { TIME_DERIVE_PARAMS_BYTES, TIME_DERIVE_WGSL, TIME_DERIVE_WORKGROUP } from './time-derive';
+
+/** What the store needs of the GPU (`GPUCoordinator` is one). */
+export interface TimeColumnsHost {
+	readonly device: GPUDevice | null;
+	/** Give up a buffer a frame not yet submitted may still read. */
+	retire(buffer: GPUBuffer): void;
+}
+
+/** What the store and the origin's step need of a time scale (`TimeScaleState` is one). */
+export interface TimeOriginScale {
+	/** Moves with every change of the GPU origin. */
+	readonly gpuOriginVersion: number;
+	/** The GPU origin in whole seconds from t0, read without subscribing. */
+	readonly gpuOriginNow: number;
+	gpuOriginDue(): 'no' | 'soft' | 'hard';
+	gpuOriginWanted(): number;
+	setGpuOrigin(seconds: number): boolean;
+	isAtRest(): boolean;
+	/** The charts drawn through the scale. */
+	readonly _affectedChartsArray?: readonly string[];
+}
+
+/** A buffer is never empty, and a storage binding is whole elements. */
+const MIN_WORDS = 1;
+
+/** A time channel's exact values on the GPU: seconds of every row, then nanoseconds. */
+export class TimeSource {
+	/** `[seconds × rows][nanoseconds × rows]`, or null: no device yet, or given up. */
+	buffer: GPUBuffer | null = null;
+	rows = 0;
+	/** Moves when the rows are written. */
+	version = 0;
+	/** Who holds it: its maker and each column derived from it (the store's). */
+	holders = 0;
+	/** Words not yet on the GPU (no device when they came): written by the next frame. */
+	pending: TimeWordBatches | null = null;
+}
+
+/** A source's values as an f32 a row, in seconds from a scale's GPU origin. */
+export class DerivedTimeColumn {
+	readonly source: TimeSource;
+	readonly scale: TimeOriginScale;
+	/** An f32 a row, or null: no device yet, or given up. */
+	buffer: GPUBuffer | null = null;
+	/** Rows. */
+	length = 0;
+	/** Bumped when `buffer` changes (reactive: a driver's commit effect reads it and binds). */
+	version = $state(0);
+	/** How many hold it (the store's). */
+	holders = 0;
+
+	// The store's: what it was last derived from, and the kernel's bindings.
+	sourceVersion = -1;
+	originVersion = -1;
+	params: GPUBuffer | null = null;
+	group: GPUBindGroup | null = null;
+
+	constructor(source: TimeSource, scale: TimeOriginScale) {
+		this.source = source;
+		this.scale = scale;
+	}
+}
+
+export class TimeColumns {
+	/** Moves with any derivation: what a pan image of a layer drawing one depends on (GPUCoordinator). */
+	writes = 0;
+	#host: TimeColumnsHost;
+	#sources: TimeSource[] = [];
+	#derived: DerivedTimeColumn[] = [];
+	/** The scales with a derived column, each once: what the origin's step walks, every frame. */
+	#scales: TimeOriginScale[] = [];
+	#pipeline: GPUComputePipeline | null = null;
+	#paramsScratch = new Int32Array(TIME_DERIVE_PARAMS_BYTES / 4);
+	#passDescriptor: GPUComputePassDescriptor = { label: 'time-derive' };
+
+	constructor(host: TimeColumnsHost) {
+		this.#host = host;
+	}
+
+	/** A source of `words`, held by the caller. Pair with `releaseSource`. */
+	source(words: TimeWordBatches): TimeSource {
+		const source = new TimeSource();
+		source.holders = 1;
+		source.rows = words.rows;
+		source.pending = words;
+		this.#sources.push(source);
+		this.#upload(source);
+		return source;
+	}
+
+	/**
+	 * Write `words` over a source of as many rows: its buffer and the columns
+	 * derived from it stay, and are derived again by the next frame. False,
+	 * and nothing written, when the rows are not as many or it was given up.
+	 */
+	rewrite(source: TimeSource, words: TimeWordBatches): boolean {
+		if (source.holders === 0 || source.rows !== words.rows) return false;
+		source.pending = words;
+		this.#upload(source);
+		return true;
+	}
+
+	/** The source's maker lets go. With no column derived from it left, its buffer is given up. */
+	releaseSource(source: TimeSource): void {
+		if (source.holders === 0) return;
+		if (--source.holders > 0) return;
+		const at = this.#sources.indexOf(source);
+		if (at >= 0) this.#sources.splice(at, 1);
+		source.pending = null;
+		const buffer = source.buffer;
+		source.buffer = null;
+		// A frame already recorded may read it: destroyed after the next submit.
+		if (buffer) this.#host.retire(buffer);
+	}
+
+	/**
+	 * The column derived from `source` for `scale`, held by one more. Pair
+	 * every call with a `release`.
+	 */
+	derived(source: TimeSource, scale: TimeOriginScale): DerivedTimeColumn {
+		const list = this.#derived;
+		for (let i = 0; i < list.length; i++) {
+			const column = list[i];
+			if (column.source === source && column.scale === scale) {
+				column.holders++;
+				return column;
+			}
+		}
+		const column = new DerivedTimeColumn(source, scale);
+		column.holders = 1;
+		column.length = source.rows;
+		source.holders++;
+		list.push(column);
+		if (!this.#scales.includes(scale)) this.#scales.push(scale);
+		this.#allocate(column);
+		return column;
+	}
+
+	/**
+	 * One more holder of a column already held (a driver keeping what it
+	 * draws past the mark that asked for it). Pair with a `release`. False,
+	 * and nothing held, for a column the store has let go of.
+	 */
+	retain(column: DerivedTimeColumn): boolean {
+		if (column.holders === 0) return false;
+		column.holders++;
+		return true;
+	}
+
+	/** One holder lets go. At none, the column's buffers are given up, and its hold on its source. */
+	release(column: DerivedTimeColumn): void {
+		if (column.holders === 0) return;
+		if (--column.holders > 0) return;
+		const list = this.#derived;
+		const at = list.indexOf(column);
+		if (at >= 0) list.splice(at, 1);
+		const scale = column.scale;
+		if (!list.some((c) => c.scale === scale)) {
+			const s = this.#scales.indexOf(scale);
+			if (s >= 0) this.#scales.splice(s, 1);
+		}
+		this.#drop(column);
+		this.releaseSource(column.source);
+	}
+
+	/** The scales that have a derived column: a held array, for the origin's step. */
+	get scales(): readonly TimeOriginScale[] {
+		return this.#scales;
+	}
+
+	/** Sources and derived columns held, and their bytes on the GPU: for a test, and a test page's counts. */
+	stats(): { sources: number; derived: number; bytes: number } {
+		let bytes = 0;
+		for (const source of this.#sources) bytes += source.buffer?.size ?? 0;
+		for (const column of this.#derived) {
+			bytes += (column.buffer?.size ?? 0) + (column.params?.size ?? 0);
+		}
+		return { sources: this.#sources.length, derived: this.#derived.length, bytes };
+	}
+
+	/**
+	 * Derive every column that is behind its source or its scale's GPU
+	 * origin, in one compute pass. Called in each frame before anything reads
+	 * a column. Allocates nothing when nothing is behind.
+	 */
+	encode(encoder: GPUCommandEncoder): void {
+		const list = this.#derived;
+		if (list.length === 0) return;
+		const device = this.#host.device;
+		if (!device) return;
+		let pass: GPUComputePassEncoder | null = null;
+		for (let i = 0; i < list.length; i++) {
+			const column = list[i];
+			const source = column.source;
+			if (source.pending) this.#upload(source);
+			if (!column.buffer) this.#allocate(column);
+			const scale = column.scale;
+			if (
+				column.sourceVersion === source.version &&
+				column.originVersion === scale.gpuOriginVersion
+			) {
+				continue;
+			}
+			if (!source.buffer || !column.buffer || !column.params) continue;
+			column.sourceVersion = source.version;
+			column.originVersion = scale.gpuOriginVersion;
+			this.writes++;
+			if (source.rows === 0) continue;
+			const pipeline = (this.#pipeline ??= device.createComputePipeline({
+				label: 'time-derive',
+				layout: 'auto',
+				compute: {
+					module: device.createShaderModule({ label: 'time-derive', code: TIME_DERIVE_WGSL }),
+					entryPoint: 'derive'
+				}
+			}));
+			column.group ??= device.createBindGroup({
+				label: 'time-derive',
+				layout: pipeline.getBindGroupLayout(0),
+				entries: [
+					{ binding: 0, resource: { buffer: source.buffer } },
+					{ binding: 1, resource: { buffer: column.buffer } },
+					{ binding: 2, resource: { buffer: column.params } }
+				]
+			});
+			const params = this.#paramsScratch;
+			params[0] = scale.gpuOriginNow;
+			params[1] = 0;
+			params[2] = source.rows;
+			params[3] = 0;
+			device.queue.writeBuffer(column.params, 0, params);
+			pass ??= encoder.beginComputePass(this.#passDescriptor);
+			pass.setPipeline(pipeline);
+			pass.setBindGroup(0, column.group);
+			pass.dispatchWorkgroups(Math.ceil(source.rows / TIME_DERIVE_WORKGROUP));
+		}
+		pass?.end();
+	}
+
+	/** Give up everything: the coordinator is going. */
+	destroy(): void {
+		for (const column of this.#derived) {
+			column.holders = 0;
+			this.#drop(column);
+		}
+		for (const source of this.#sources) {
+			source.holders = 0;
+			source.pending = null;
+			if (source.buffer) this.#host.retire(source.buffer);
+			source.buffer = null;
+		}
+		this.#derived.length = 0;
+		this.#sources.length = 0;
+		this.#scales.length = 0;
+		this.#pipeline = null;
+	}
+
+	/** The source's pending words onto the GPU, a batch at its row offset in each half. */
+	#upload(source: TimeSource): void {
+		const words = source.pending;
+		const device = this.#host.device;
+		if (!words || !device) return;
+		const rows = source.rows;
+		source.buffer ??= device.createBuffer({
+			label: 'time-source',
+			size: Math.max(MIN_WORDS, rows * 2) * 4,
+			usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST
+		});
+		let row = 0;
+		for (let i = 0; i < words.seconds.length; i++) {
+			const seconds = words.seconds[i] as Int32Array<ArrayBuffer>;
+			const nanos = words.nanos[i] as Int32Array<ArrayBuffer>;
+			device.queue.writeBuffer(source.buffer, row * 4, seconds);
+			device.queue.writeBuffer(source.buffer, (rows + row) * 4, nanos);
+			row += seconds.length;
+		}
+		source.pending = null;
+		source.version++;
+	}
+
+	/** The column's buffers, once there is a device. */
+	#allocate(column: DerivedTimeColumn): void {
+		const device = this.#host.device;
+		if (!device || column.buffer) return;
+		column.buffer = device.createBuffer({
+			label: 'time-derived',
+			size: Math.max(MIN_WORDS, column.length) * 4,
+			// As a resident column's: VERTEX for an instance attribute,
+			// COPY_SRC for a morph that copies a column into its own buffers.
+			usage:
+				GPUBufferUsage.STORAGE |
+				GPUBufferUsage.VERTEX |
+				GPUBufferUsage.COPY_DST |
+				GPUBufferUsage.COPY_SRC
+		});
+		column.params = device.createBuffer({
+			label: 'time-derive-params',
+			size: TIME_DERIVE_PARAMS_BYTES,
+			usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
+		});
+		column.version++;
+	}
+
+	#drop(column: DerivedTimeColumn): void {
+		column.group = null;
+		// A frame already recorded may read them: destroyed after the next submit.
+		if (column.buffer) this.#host.retire(column.buffer);
+		if (column.params) this.#host.retire(column.params);
+		column.buffer = null;
+		column.params = null;
+		column.length = 0;
+	}
+}
