@@ -15,7 +15,6 @@ import {
 	imageCovers,
 	imageHolds,
 	isCompatible,
-	imageStretch,
 	zoomBetween,
 	imageWeights,
 	mixShare,
@@ -23,7 +22,7 @@ import {
 	IMAGE_MIX_FAR,
 	zoomAhead,
 	zoomLead,
-	IMAGE_STRETCH_ZOOM,
+	IMAGE_END_NEAR,
 	marginHalfUsed,
 	renewalDue,
 	imageParams,
@@ -269,14 +268,6 @@ describe('a pan frame', () => {
 		expect(isCompatible(base, scales(NaN, 20, 35, 65))).toBe(false);
 	});
 
-	it('is stretched by the larger of each axis scale and its inverse', () => {
-		expect(imageStretch(imageMap(image, base, rect))).toBeCloseTo(1, 5);
-		// Zoomed in 2x on x: the image's texels twice as far apart a pixel.
-		expect(imageStretch(imageMap(image, scales(12.5, 17.5, 35, 65), rect))).toBeCloseTo(2, 5);
-		// Zoomed out 1.25x on y.
-		expect(imageStretch(imageMap(image, scales(10, 20, 31.25, 68.75), rect))).toBeCloseTo(1.25, 5);
-	});
-
 	it('writes the composite its image scales, the plot and the texture', () => {
 		const p = imageParams(new Float32Array(12), image, rect, 60, 20);
 		expect([p[0], p[1], p[2], p[3]]).toEqual([image[0], image[2], image[4], image[6]]);
@@ -328,18 +319,21 @@ describe('a zoom', () => {
 	it('gives a far image less of the mix, none when very far', () => {
 		const w = new Float32Array(4);
 		const serial = [1, 2, 3];
-		// The one ahead at 3× (a zoom's end drawn first): the one behind alone.
-		expect(Array.from(imageWeights(w, [-0.1, Math.log(3), NaN], serial, -1))).toEqual([1, 0, 0, 0]);
-		// At 2×: some, less than its place between them alone would give.
-		imageWeights(w, [-0.2, Math.log(2), NaN], serial, -1);
-		const t = 0.2 / (0.2 + Math.log(2));
+		// The one ahead at 7× (a reset's end drawn first): the one behind alone.
+		expect(Array.from(imageWeights(w, [-0.1, Math.log(7), NaN], serial, -1))).toEqual([1, 0, 0, 0]);
+		// At 4×: some, less than its place between them alone would give.
+		imageWeights(w, [-0.2, Math.log(4), NaN], serial, -1);
+		const t = 0.2 / (0.2 + Math.log(4));
 		expect(w[1]).toBeGreaterThan(0);
 		expect(w[1]).toBeLessThan(t);
 		expect(w[0] + w[1]).toBeCloseTo(1, 6);
+		// At 2× (a fast zoom's next image): its place between them.
+		imageWeights(w, [-0.2, Math.log(2), NaN], serial, -1);
+		expect(w[1]).toBeCloseTo(0.2 / (0.2 + Math.log(2)), 6);
 		expect(mixShare(IMAGE_MIX_NEAR)).toBe(1);
 		expect(mixShare(IMAGE_MIX_FAR)).toBe(0);
 		// Both very far: the nearer alone.
-		expect(Array.from(imageWeights(w, [-1.2, 1, NaN], serial, -1))).toEqual([0, 1, 0, 0]);
+		expect(Array.from(imageWeights(w, [-2.5, 2, NaN], serial, -1))).toEqual([0, 1, 0, 0]);
 	});
 
 	it('keeps the dots their size between two images, to first order', () => {
@@ -361,7 +355,7 @@ describe('a zoom', () => {
 
 	it('draws it part of the way, the point zoomed about where it is', () => {
 		const end = about(0.25);
-		const lead = Math.log(IMAGE_STRETCH_ZOOM);
+		const lead = Math.log(IMAGE_END_NEAR);
 		const out = zoomAhead(new Float32Array(16), now, endOf(end), lead);
 		expect(zoomBetween(now, out)).toBeCloseTo(lead, 5);
 		// The anchor's place across the plot is the same.
@@ -389,7 +383,7 @@ describe('a zoom', () => {
 	});
 
 	it('leads as far as the scales predict, to a near fixed end, past a moving one', () => {
-		const near = Math.log(IMAGE_STRETCH_ZOOM);
+		const near = Math.log(IMAGE_END_NEAR);
 		const out = { lead: 0, atEnd: false };
 		// The prediction, the end far.
 		expect(zoomLead(0.2, 2, 0.5, false, out)).toEqual({ lead: 0.2, atEnd: false });

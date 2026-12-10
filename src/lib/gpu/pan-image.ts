@@ -248,23 +248,11 @@ export function isCompatible(base: Float32Array, now: Float32Array): boolean {
 }
 
 /**
- * How far an image is stretched (or shrunk) under `map`: the larger of each
- * axis's scale and its inverse; 1 for a pure pan.
- */
-export function imageStretch(map: { ax: number; ay: number }): number {
-	const a = Math.abs(map.ax);
-	const b = Math.abs(map.ay);
-	return Math.max(a, 1 / a, b, 1 / b);
-}
-
-/**
  * How near a zoom's end must be to where its next image would be drawn (as
  * a ratio of spans) for the image to be drawn at the end instead: the last
  * image of a zoom is then the view at rest.
  */
-export const IMAGE_STRETCH_ZOOM = 1.05;
-/** An image stretched past this is not exact: renewed, so that at rest it is. */
-export const IMAGE_STRETCH_EXACT = 1 + 1e-4;
+export const IMAGE_END_NEAR = 1.05;
 
 /**
  * How far `to` is zoomed from `from`, in logs of the span, on the axis where
@@ -279,10 +267,13 @@ export function zoomBetween(from: Float32Array, to: Float32Array): number {
 
 /**
  * How far from the view's zoom (logs of the span) an image has its full
- * share of a mix, and where it has none: 1.5× and 2.5×.
+ * share of a mix, and where it has none: 2.5× and 6×. A fast zoom's images
+ * are up to twice the view apart and must mix (one shown alone meanwhile
+ * grows its dots until the next is near: seen at 1.5×); a reset's end, many
+ * times the view away, must not.
  */
-export const IMAGE_MIX_NEAR = Math.log(1.5);
-export const IMAGE_MIX_FAR = Math.log(2.5);
+export const IMAGE_MIX_NEAR = Math.log(2.5);
+export const IMAGE_MIX_FAR = Math.log(6);
 
 /** The share of a mix an image `z` from the view's zoom keeps: all within IMAGE_MIX_NEAR, none past IMAGE_MIX_FAR. */
 export function mixShare(z: number): number {
@@ -315,8 +306,8 @@ export const IMAGE_AT_VIEW = 1e-4;
  * - One of the two far from the view (a fast zoom's images are far apart; a
  *   zoom out's end, drawn first, is far until the zoom is nearly there): it
  *   has less of the mix the further it is (mixShare), none past
- *   IMAGE_MIX_FAR, so that an image is not shown at twice its size as a
- *   ghost over the one beside it.
+ *   IMAGE_MIX_FAR, so that an image is not shown at many times its size as
+ *   a ghost over the one beside it.
  */
 export function imageWeights(
 	out: Float32Array,
@@ -422,7 +413,7 @@ export const IMAGE_ZOOM_AHEAD_INPUT = 2;
  * is at the least while the end still moves (input goes on, and the
  * prediction falls short): the image before, and what the zoom covers at
  * its speed now.
- * - The end within IMAGE_STRETCH_ZOOM of that, and fixed: at the end.
+ * - The end within IMAGE_END_NEAR of that, and fixed: at the end.
  */
 export function zoomLead(
 	toAhead: number,
@@ -434,7 +425,7 @@ export function zoomLead(
 	const d = Math.abs(toEnd);
 	let lead = Math.abs(toAhead);
 	if (endMoving) lead = Math.max(lead, floor);
-	out.atEnd = !endMoving && d <= lead + Math.log(IMAGE_STRETCH_ZOOM);
+	out.atEnd = !endMoving && d <= lead + Math.log(IMAGE_END_NEAR);
 	out.lead = out.atEnd ? d : lead;
 	return out;
 }

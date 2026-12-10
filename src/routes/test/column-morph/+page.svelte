@@ -77,7 +77,7 @@
 	 */
 	import { initFjader } from '$lib';
 	import { onDestroy, onMount, tick } from 'svelte';
-	import { ChartContainer, AxisLeft, AxisBottom, Grid, DotsMark } from '$lib/components';
+	import { ChartContainer, AxisLeft, AxisBottom, DotsMark } from '$lib/components';
 	import { FrameProbe } from '../dashboard-30/frame-probe';
 
 	const search = typeof location !== 'undefined' ? new URLSearchParams(location.search) : null;
@@ -804,7 +804,6 @@
 				<ChartContainer xLabel={xCol} yLabel={yCol}>
 					<AxisLeft />
 					<AxisBottom />
-					<Grid />
 					<DotsMark
 						{table}
 						x={xCol}

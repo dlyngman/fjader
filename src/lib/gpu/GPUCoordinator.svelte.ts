@@ -70,7 +70,7 @@ import {
 	IMAGE_FACES,
 	IMAGE_AT_VIEW,
 	IMAGE_END_FIRST,
-	IMAGE_STRETCH_ZOOM,
+	IMAGE_END_NEAR,
 	imageWeights,
 	zoomBetween,
 	zoomAhead,
@@ -93,6 +93,9 @@ const IMAGE_PREP_DELAY_MS = 150;
 
 /** Frames after a zoom in which no pan image is drawn whole (~250 ms at 120 Hz). */
 const IMAGE_AFTER_ZOOM_FRAMES = 30;
+
+/** The most a frame's step of a zoom's end counts toward the input's speed (logs of the span). */
+const IMAGE_INPUT_RATE_MOST = 0.08;
 
 /**
  * Bytes of a chart's frame uniforms (FrameUniforms in ScaleTemplateSystem):
@@ -235,6 +238,10 @@ interface ChartConfig {
 	zoomEnd: Float64Array;
 	lastEndP3: Float64Array;
 	endMovedFrame: number;
+	/** The time it moved before that: input goes on when it has moved twice lately, not once (a double click's reset, one wheel step). */
+	endMovedBefore: number;
+	/** How far the zoom's end moves a frame while input goes on (logs of the span, smoothed over wheel steps): the input's own speed, which the view's lags. */
+	endRate: number;
 	/** Where the scales will be when a zoom's next image has been whole a while (gpuAheadInto). */
 	zoomAhead: Float64Array;
 	/** When the chart's image was last decided, and the frames' interval since (ms, smoothed): frames into seconds. */
@@ -2736,6 +2743,8 @@ export class GPUCoordinator {
 			zoomEnd: new Float64Array(6),
 			lastEndP3: new Float64Array([NaN, NaN]),
 			endMovedFrame: -Infinity,
+			endMovedBefore: -Infinity,
+			endRate: 0,
 			zoomAhead: new Float64Array(6),
 			decidedAt: NaN,
 			frameMs: 1000 / 120,
@@ -3841,7 +3850,9 @@ export class GPUCoordinator {
 
 	/**
 	 * What #decideImage decided, counted by outcome and reason, for a test page
-	 * to save and a script to read: `shown`, `drawn:<why>`, `live:<why>`.
+	 * to save and a script to read: `shown` (and `:mixed`, `:stretched`,
+	 * `:outrun`), `drawn:<why>`, `live:<why>`, `renew` with `due:<why>`,
+	 * `wait:<why>` (a renewal held back), `end:<how far>` (what a zoom has left).
 	 * Counting assigns to existing keys after the first time: no allocation a
 	 * frame.
 	 */
@@ -4090,22 +4101,24 @@ export class GPUCoordinator {
 	 * their settling, and at rest until it is exact again; while both axes pan,
 	 * no morph moved the chart's rows and no entrance runs.
 	 *
-	 * - Shown through the frame's scales, moved and stretched (imageMap maps
-	 *   any span), while it is compatible with them (isCompatible: the same
-	 *   directions and symlog constant) and its layer and the shared resources
-	 *   are as it was drawn; the plot it does not cover is empty until renewed.
+	 * - Up to three faces, each usable while it is compatible with the frame's
+	 *   scales (isCompatible: the same directions and symlog constant) and its
+	 *   layer and the shared resources are as it was drawn. Shown through the
+	 *   frame's scales, moved and stretched (imageMap maps any span), by their
+	 *   weights (imageWeights, #mixWeights): the face at the view's zoom alone,
+	 *   else the two the view is between. The plot none covers is empty.
 	 * - Renewed in slices across frames: a frame for the cull, then a slice a
-	 *   frame into the back face, swapped in when whole. Due when stretched at
-	 *   all (so it is exact at rest); when it no longer covers the data in
-	 *   view; in a pan, when it no longer holds what a drag from the pointer
-	 *   can reach (or by margin and speed without one). A renewal goes on while
-	 *   the view moves, and stops only if its layer, the shared resources or
-	 *   its scales' kind change.
-	 * - In a zoom the renewal is drawn ahead of it: at the zoom's end when
-	 *   that is near, else a step toward it (zoomLead, zoomAhead). Once whole
-	 *   it is mixed in over the image it replaces as the zoom travels there
-	 *   (#stepMix), shown alone where it is exact; then the next is drawn. A
-	 *   zoom is a dissolve from each image to the next, with no swap to see.
+	 *   frame into a face not shown, brought into the mix over a few frames
+	 *   when whole. A renewal goes on while the view moves, and stops only if
+	 *   its layer, the shared resources or its scales' kind change.
+	 * - In a pan, a renewal is due when the image no longer covers the data in
+	 *   view, or no longer holds what the gesture can reach (or by margin and
+	 *   speed without a pointer).
+	 * - In a zoom, or when no face is exact, the next face is drawn ahead:
+	 *   where the scales say the view will be a while after it reaches the
+	 *   face already ahead, at the zoom's end when that is near, at the view
+	 *   as it is once the zoom rests (zoomLead, zoomAhead). A far zoom out to a
+	 *   fixed end has its end's face first, kept and shown under the mix.
 	 * - With no image to show: drawn whole now (a full-cost frame), or live
 	 *   during and just after a zoom (a whole image there would be stale the
 	 *   next step).
@@ -4166,8 +4179,15 @@ export class GPUCoordinator {
 				!(Math.abs(end[2] - last[0]) <= Math.abs(end[2]) * 1e-9) ||
 				!(Math.abs(end[5] - last[1]) <= Math.abs(end[5]) * 1e-9)
 			) {
+				chart.endMovedBefore = chart.endMovedFrame;
 				chart.endMovedFrame = this.#frameId;
 			}
+			// The input's speed: a step of the end counts for no more than a
+			// fast zoom's frame (a reset's jump is not a speed).
+			const ex = Math.abs(Math.log(end[2] / last[0]));
+			const ey = Math.abs(Math.log(end[5] / last[1]));
+			const moved = Math.max(Number.isFinite(ex) ? ex : 0, Number.isFinite(ey) ? ey : 0);
+			chart.endRate += (Math.min(moved, IMAGE_INPUT_RATE_MOST) - chart.endRate) * 0.25;
 			last[0] = end[2];
 			last[1] = end[5];
 		}
@@ -4357,13 +4377,30 @@ export class GPUCoordinator {
 			const zy = Math.log(end[5] / now[6]);
 			const toEnd = Math.abs(zx) >= Math.abs(zy) ? zx : zy;
 			if (!Number.isFinite(toEnd)) return;
+			// How far the zoom still has to go, for a saved log (fixed keys: no
+			// allocation a frame).
+			const left = Math.abs(toEnd);
+			this.#count(
+				left <= IMAGE_AT_VIEW
+					? 'end:at'
+					: left < Math.log(1.05)
+						? 'end:<1.05x'
+						: left < Math.log(1.5)
+							? 'end:<1.5x'
+							: left < Math.log(2.5)
+								? 'end:<2.5x'
+								: 'end:far'
+			);
 			if (Math.abs(toEnd) <= IMAGE_AT_VIEW) {
 				// The zoom is where it ends: the view as it is, unless an image is.
 				if (atView) return;
 				at = zoomAhead(this.#aheadScratch, now, end, Math.abs(toEnd));
 			} else {
 				const dir = Math.sign(toEnd);
-				const moving = this.#frameId - chart.endMovedFrame < IMAGE_END_MOVING_FRAMES;
+				// Input goes on: the end moved lately, and not for the first time.
+				const moving =
+					this.#frameId - chart.endMovedFrame < IMAGE_END_MOVING_FRAMES &&
+					chart.endMovedFrame - chart.endMovedBefore < 2 * IMAGE_END_MOVING_FRAMES;
 				// The image at the zoom's end, if there is one: kept.
 				for (let i = 0; i < faces.length; i++) {
 					if (Math.abs(z[i] - toEnd) <= IMAGE_AT_VIEW) endFace = i;
@@ -4378,33 +4415,60 @@ export class GPUCoordinator {
 					let count = 0;
 					let far = 0;
 					let farFace: ImageFace | null = null;
+					// A face past where the input can take the zoom (drawn ahead of
+					// input that then stopped, or turned): not one the view will
+					// reach, so not one to wait for, nor to keep when not shown.
+					const past = Math.abs(toEnd) + chart.endRate * ahead + IMAGE_AT_VIEW;
 					for (let i = 0; i < faces.length; i++) {
 						const zi = z[i] * dir;
 						if (i === endFace || !(zi > IMAGE_AT_VIEW)) continue;
+						if (zi > past) {
+							if (w[i] < 0.05) {
+								faces[i].drawn = false;
+								z[i] = NaN;
+								image.floor[i] = 0;
+							}
+							continue;
+						}
 						count++;
 						if (zi > far) {
 							far = zi;
 							farFace = faces[i];
 						}
 					}
-					if (count >= 2) return;
+					if (count >= 2) {
+						this.#count('wait:ahead');
+						return;
+					}
 					const ms =
 						(farFace ? Math.max(0, farFace.forTime - clock) : 0) +
 						ahead * IMAGE_ZOOM_AHEAD * chart.frameMs;
 					const to = chart.zoomAhead;
 					x.gpuAheadInto(to, 0, ms / 1000);
 					y.gpuAheadInto(to, 3, ms / 1000);
+					// While input goes on the prediction falls short: at least what
+					// the zoom covers at its speed, the view's or the input's (the
+					// view lags the input, most as a zoom begins), and no further
+					// than the input can take it while this image is drawn.
 					const lead = zoomLead(
 						this.#zoomTo(now, to),
 						toEnd,
-						far + Math.abs(chart.zoomRate) * ahead * IMAGE_ZOOM_AHEAD_INPUT,
+						Math.min(
+							far +
+								Math.max(Math.abs(chart.zoomRate), chart.endRate) * ahead * IMAGE_ZOOM_AHEAD_INPUT,
+							past
+						),
 						zooming && moving,
 						this.#leadScratch
 					);
 					// At the end, which has its image: no other.
-					if (lead.atEnd && endFace >= 0) return;
+					if (lead.atEnd && endFace >= 0) {
+						this.#count('wait:end');
+						return;
+					}
 					// Not yet far enough past the image ahead to be another: later.
-					if (farFace && !lead.atEnd && lead.lead - far < Math.log(IMAGE_STRETCH_ZOOM) / 2) {
+					if (farFace && !lead.atEnd && lead.lead - far < Math.log(IMAGE_END_NEAR) / 2) {
+						this.#count('wait:near');
 						return;
 					}
 					at = zoomAhead(this.#aheadScratch, now, lead.atEnd ? end : to, lead.lead);
@@ -4455,7 +4519,10 @@ export class GPUCoordinator {
 			}
 		}
 		// All three shown or coming in: the next frame.
-		if (!into && faces.length >= IMAGE_FACES) return;
+		if (!into && faces.length >= IMAGE_FACES) {
+			this.#count('wait:faces');
+			return;
+		}
 		this.#count('renew');
 		this.#count(reason);
 		const back = (image.back = this.#faceInto(
