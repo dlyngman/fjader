@@ -653,7 +653,9 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 			boundRows = rowsBound;
 			if (culled) {
 				bound.add(BINDINGS.ROWS);
-				renderer.setExternalBinding(BINDINGS.ROWS, () => cull.kept ?? undefined);
+				// Derived: the list is of the rows drawn, made again for each area
+				// drawn (and larger for a pan image's): a new buffer is not new content.
+				renderer.setExternalBinding(BINDINGS.ROWS, () => cull.kept ?? undefined, true);
 			} else if (masked) {
 				bound.add(BINDINGS.ROWS);
 				renderer.setExternalBinding(BINDINGS.ROWS, () => masked.buffer ?? undefined);

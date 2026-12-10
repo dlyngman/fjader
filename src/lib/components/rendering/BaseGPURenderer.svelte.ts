@@ -499,8 +499,16 @@ export class BaseGPURenderer {
 	 * Bindings whose buffer belongs to another renderer (a label reads its
 	 * host's record), each looked up through `get` when this renderer binds,
 	 * with what it was last bound to. An array, walked by index at every draw.
+	 * `derived`: the buffer is made from what the layer draws, for each draw (a
+	 * culled scatter's list of kept rows, which grows with the area drawn): a
+	 * new one is bound, and is not new content (a pan image of the layer holds).
 	 */
-	#external: { binding: number; get: () => GPUBuffer | undefined; bound: GPUBuffer | null }[] = [];
+	#external: {
+		binding: number;
+		get: () => GPUBuffer | undefined;
+		bound: GPUBuffer | null;
+		derived: boolean;
+	}[] = [];
 
 	// Placement (gpu/placement.ts): kernels writing the record the draw reads.
 	#placement: PlacementConfig | null = null;
@@ -578,6 +586,12 @@ export class BaseGPURenderer {
 	#content = 0;
 	get contentVersion(): number {
 		return this.#content;
+	}
+
+	/** What the layer draws changed; why, counted for a layer that may be shown as an image (a saved log says what made its image stale). */
+	#moved(why: string): void {
+		this.#content++;
+		if (this.imageable) this.#gpuCoordinator?.notePanImage?.(why);
 	}
 
 	/**
@@ -977,7 +991,7 @@ export class BaseGPURenderer {
 		}
 		this.#flushing = true;
 		// Staged writes change what the layer draws (a commit, a release, a landing).
-		this.#content++;
+		this.#moved('content:flush');
 		try {
 			// By index, to the count as it stands at each step: a call applied
 			// here never stages a write, but a landing may add its fade's rest
@@ -1692,9 +1706,9 @@ export class BaseGPURenderer {
 	 * Bind `binding` to another renderer's buffer, looked up through `get`
 	 * (that renderer's `bufferFor`). See `syncExternal`.
 	 */
-	setExternalBinding(binding: number, get: () => GPUBuffer | undefined): void {
+	setExternalBinding(binding: number, get: () => GPUBuffer | undefined, derived = false): void {
 		this.#external = this.#external.filter((e) => e.binding !== binding);
-		this.#external.push({ binding, get, bound: null });
+		this.#external.push({ binding, get, bound: null, derived });
 		// Rebuilt in the frame, as after any write that replaces a buffer.
 		this.#bindGroupStale = true;
 		this.#requestFlush();
@@ -1722,14 +1736,18 @@ export class BaseGPURenderer {
 	 */
 	syncExternal(): boolean {
 		let changed = false;
+		let content = false;
 		for (let i = 0; i < this.#external.length; i++) {
 			const ext = this.#external[i];
 			const buffer = ext.get();
 			if (!buffer) return false;
-			if (buffer !== ext.bound) changed = true;
+			if (buffer !== ext.bound) {
+				changed = true;
+				if (!ext.derived) content = true;
+			}
 		}
 		if (changed) {
-			this.#content++;
+			if (content) this.#moved('content:external');
 			this.#rebuildBindGroup();
 		}
 		return this.#perDataBindGroup !== null;
@@ -2310,7 +2328,7 @@ export class BaseGPURenderer {
 	 * rewritten after the mark writes its uniform (#applyUniform).
 	 */
 	#setFade(value: number, invalidate = true): void {
-		this.#content++;
+		this.#moved('content:fade');
 		this.#fadeNow = value;
 		const at = this.#binning?.seamFade;
 		const buffer = at ? this.#ownedResources.buffers.get(at.binding) : undefined;
@@ -2392,7 +2410,7 @@ export class BaseGPURenderer {
 		value: number,
 		invalidate: boolean
 	): void {
-		this.#content++;
+		this.#moved('content:slot');
 		if (!at || !this.#device) return;
 		this.#slotScratch[0] = value;
 		const owned = this.#ownedResources.buffers.get(at.binding);
@@ -2521,7 +2539,7 @@ export class BaseGPURenderer {
 	}
 
 	invalidateLayer(): void {
-		this.#content++;
+		this.#moved('content:invalidate');
 		if (!this.#gpuCoordinator) return;
 		// A flush runs in a frame that draws this renderer: asking for another
 		// would draw one frame too many per data update. The coordinator asks

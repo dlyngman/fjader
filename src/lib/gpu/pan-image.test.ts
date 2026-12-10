@@ -23,8 +23,6 @@ import {
 	zoomAhead,
 	zoomLead,
 	IMAGE_END_NEAR,
-	marginHalfUsed,
-	renewalDue,
 	imageParams,
 	IMAGE_COMPOSITE_WGSL,
 	IMAGE_MARGIN,
@@ -55,6 +53,21 @@ describe('an image', () => {
 		expect(r.right).toBeCloseTo(400.6, 9);
 		expect(r.texH).toBe(1250);
 		expect(r.bottom).toBe(0);
+	});
+
+	it('has whole left and top margins: the plot’s pixels are its texels', () => {
+		const r = imageRect(1600, 1000, { left: 392.25, right: 15.5, top: 0.2, bottom: 16 });
+		expect(r.left).toBe(393);
+		expect(r.top).toBe(1);
+		expect(r.texW).toBe(Math.ceil(1600 + 393 + 15.5));
+		expect(r.right).toBeGreaterThanOrEqual(15.5);
+		expect(r.bottom).toBeGreaterThanOrEqual(16);
+		// Shown at the view it was drawn for: each plot pixel's texel is a whole number of texels on.
+		const now = scales(10, 20, 35, 65);
+		const map = imageMap(widenScales(new Float32Array(16), now, r), now, r);
+		expect(map.ax).toBeCloseTo(1, 6);
+		expect(map.bx).toBeCloseTo(393, 3);
+		expect(map.by).toBeCloseTo(1, 3);
 	});
 
 	it('draws each value where the plot does, the margin beside it, with the widened scales', () => {
@@ -223,28 +236,6 @@ describe('a pan frame', () => {
 		expect(imageCovers(imageMap(image, scales(12.6, 22.6, 35, 65), rect), rect)).toBe(false);
 		expect(imageCovers(imageMap(image, scales(10, 20, 27.6, 57.6), rect), rect)).toBe(true);
 		expect(imageCovers(imageMap(image, scales(10, 20, 27.4, 57.4), rect), rect)).toBe(false);
-	});
-
-	it('starts a renewal once half the margin is used on a side, not before', () => {
-		// The margin is 2.5 units of x and 7.5 of y: half is 1.25 and 3.75.
-		expect(marginHalfUsed(imageMap(image, scales(11.2, 21.2, 35, 65), rect), rect)).toBe(false);
-		expect(marginHalfUsed(imageMap(image, scales(11.3, 21.3, 35, 65), rect), rect)).toBe(true);
-		expect(marginHalfUsed(imageMap(image, scales(8.7, 18.7, 35, 65), rect), rect)).toBe(true);
-		expect(marginHalfUsed(imageMap(image, scales(10, 20, 38.7, 68.7), rect), rect)).toBe(false);
-		expect(marginHalfUsed(imageMap(image, scales(10, 20, 38.8, 68.8), rect), rect)).toBe(true);
-	});
-
-	it('starts a renewal early for a fast pan, by the margin left in its direction', () => {
-		// 0.5 units in (160 px a unit): 320 texels of x margin left on the right, 480 on the left.
-		const map = imageMap(image, scales(10.5, 20.5, 35, 65), rect);
-		expect(marginHalfUsed(map, rect)).toBe(false);
-		// Still, or slow (20 a frame: 210 in 7 frames, and half again): not yet.
-		expect(renewalDue(map, rect, 0, 0, 7)).toBe(false);
-		expect(renewalDue(map, rect, 20, 0, 7)).toBe(false);
-		// 40 texels a frame to the right: 420 > 320: now.
-		expect(renewalDue(map, rect, 40, 0, 7)).toBe(true);
-		// The same speed to the left, where 480 are left: not yet.
-		expect(renewalDue(map, rect, -40, 0, 7)).toBe(false);
 	});
 
 	it('is covered where there is no data to show, past the image', () => {

@@ -1,16 +1,23 @@
 /**
- * A layer's image for panning: while a chart pans, a heavy layer that can be
- * translated is not drawn; an image of it, drawn when the pan began, is laid
- * where the layer stands, through the chart's scales as each frame draws them
- * (GPUCoordinator). A pan frame then costs a texture read a pixel, not the
- * layer's draw.
+ * A layer's image for panning and zooming: while a pan or a zoom moves a
+ * chart's scales (a gesture on the chart, or on one that shares a scale with
+ * it), a heavy layer placed only by those scales is not drawn; images of it
+ * are laid where the layer stands, through the chart's scales as each frame
+ * draws them (GPUCoordinator). Such a frame costs a texture read or three a
+ * pixel, not the layer's draw.
  *
- * The image is the plot plus what a drag can still bring into view, as far
- * as there is data (reachMargins), so a pan uncovers image, not nothing. It is drawn with the chart's scales WIDENED by
- * the margin (the plot's pixels a unit unchanged), into a frame whose range is
- * the whole image: every row lands on the pixel it would, the margin's rows
- * beside them, and a culled layer's cells span the image unchanged
- * (dots-cull.ts measures from the range's start).
+ * An image is the plot plus a margin: what a drag can still bring into view
+ * under the pointer, a share of the plot without one, as far as there is data
+ * (reachMargins), so a pan uncovers image, not nothing. It is drawn with the
+ * chart's scales WIDENED by the margin (the plot's pixels a unit unchanged),
+ * into a frame whose range is the whole image: every row lands on the pixel
+ * it would, the margin's rows beside them, and a culled layer's cells span
+ * the image unchanged (dots-cull.ts measures from the range's start).
+ *
+ * A pan shows one image, moved. A zoom shows the view between two of up to
+ * three, the nearest zoomed out and the nearest zoomed in, mixed by where it
+ * is between them (imageWeights), the next drawn ahead meanwhile (zoomLead,
+ * zoomAhead).
  *
  * Pure: sizes, the widened scales, the pan's map from plot pixels to image
  * texels (which the composite shader computes again, from the chart's scales
@@ -51,19 +58,26 @@ export interface ImageRect extends Margins {
 
 /**
  * The image for a plot of `w` × `h` device px reaching `margins` beyond it.
- * The texture is whole pixels; the right and bottom margins take what
+ * The texture is whole pixels, and so are the left and top margins (rounded
+ * up): the plot's pixels are then the image's texels, each sampled at its
+ * centre, and the image shown at the view it was drawn for is the live draw
+ * pixel for pixel. (A margin of a fraction of a pixel, as the data's extent
+ * or a pan's lead gives, put every sample between four texels: the whole
+ * image a little soft, at rest too.) The right and bottom margins take what
  * rounding up adds.
  */
 export function imageRect(w: number, h: number, margins: Margins): ImageRect {
-	const texW = Math.max(1, Math.ceil(w + margins.left + margins.right));
-	const texH = Math.max(1, Math.ceil(h + margins.top + margins.bottom));
+	const left = Math.ceil(margins.left);
+	const top = Math.ceil(margins.top);
+	const texW = Math.max(1, Math.ceil(w + left + margins.right));
+	const texH = Math.max(1, Math.ceil(h + top + margins.bottom));
 	return {
 		texW,
 		texH,
-		left: margins.left,
-		top: margins.top,
-		right: texW - w - margins.left,
-		bottom: texH - h - margins.top,
+		left,
+		top,
+		right: texW - w - left,
+		bottom: texH - h - top,
 		w,
 		h
 	};
@@ -503,54 +517,6 @@ export function imageHolds(
 		Math.min(y0, y1) >= -slack &&
 		Math.max(y0, y1) <= rect.texH + slack
 	);
-}
-
-/**
- * Whether the pan has used half the image's margin on a side (one with a
- * margin): when a renewal starts, when no pointer says how far a pan can go,
- * so the next image is whole before the pan reaches the edge.
- */
-export function marginHalfUsed(
-	map: { ax: number; bx: number; ay: number; by: number },
-	rect: ImageRect
-): boolean {
-	const left = map.bx;
-	const right = rect.texW - (map.ax * rect.w + map.bx);
-	const top = map.by;
-	const bottom = rect.texH - (map.ay * rect.h + map.by);
-	return (
-		(rect.left > 0 && left < rect.left / 2) ||
-		(rect.right > 0 && right < rect.right / 2) ||
-		(rect.top > 0 && top < rect.top / 2) ||
-		(rect.bottom > 0 && bottom < rect.bottom / 2)
-	);
-}
-
-/**
- * Whether a renewal should start now: half the margin used on a side, or
- * less margin left in the direction the pan moves than it will cover while a
- * renewal is drawn (`frames` frames at `dbx`, `dby` texels a frame: how far
- * the plot's place in the image moves), with half again to spare. A fast pan
- * starts its renewal early enough to land before the pan reaches the edge.
- */
-export function renewalDue(
-	map: { ax: number; bx: number; ay: number; by: number },
-	rect: ImageRect,
-	dbx: number,
-	dby: number,
-	frames: number
-): boolean {
-	if (marginHalfUsed(map, rect)) return true;
-	const ahead = 1.5 * frames;
-	if (rect.left + rect.right > 0 && Number.isFinite(dbx) && dbx !== 0) {
-		const left = dbx > 0 ? rect.texW - (map.ax * rect.w + map.bx) : map.bx;
-		if (left < Math.abs(dbx) * ahead) return true;
-	}
-	if (rect.top + rect.bottom > 0 && Number.isFinite(dby) && dby !== 0) {
-		const left = dby > 0 ? rect.texH - (map.ay * rect.h + map.by) : map.by;
-		if (left < Math.abs(dby) * ahead) return true;
-	}
-	return false;
 }
 
 /** Bytes of the composite's uniform (IMAGE_COMPOSITE_WGSL's ImageParams). */

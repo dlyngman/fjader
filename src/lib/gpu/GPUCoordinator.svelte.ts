@@ -83,7 +83,6 @@ import {
 	reachMargins,
 	type DataBox,
 	type Margins,
-	renewalDue,
 	widenScales,
 	type ImageRect
 } from './pan-image';
@@ -93,6 +92,9 @@ const IMAGE_PREP_DELAY_MS = 150;
 
 /** Frames after a zoom in which no pan image is drawn whole (~250 ms at 120 Hz). */
 const IMAGE_AFTER_ZOOM_FRAMES = 30;
+
+/** Frames between two whole draws of a chart's image, at least. */
+const IMAGE_WHOLE_APART_FRAMES = 30;
 
 /** The most a frame's step of a zoom's end counts toward the input's speed (logs of the span). */
 const IMAGE_INPUT_RATE_MOST = 0.08;
@@ -269,8 +271,10 @@ interface ChartConfig {
 	pressScales: Float32Array;
 	pressMargins: Margins;
 	pressKnown: boolean;
-	/** The last frame a zoom moved the chart's scales: no image is drawn whole soon after it. */
+	/** The last frame a zoom moved the chart's scales: with no slices to renew an image, none is drawn whole soon after it. */
 	zoomedFrame: number;
+	/** The last frame the chart's image was drawn whole: not again soon after (what makes its faces unusable each frame, a mask written as a scale moves, would cost a whole draw a frame). */
+	wholeFrame: number;
 	/** Whether the image shown last frame was stretched (not exact): shown on until a renewal makes it so. */
 	imageStretched: boolean;
 	/** The chart's pan image, once a pan has used one. */
@@ -505,6 +509,8 @@ interface ScaleInstance extends AnimatedSource {
 	gpuTargetInto?: (out: Float64Array, at: number) => Float64Array;
 	/** The domain as drawn `seconds` from now with no more input, [p1, p2, p3] from `at` (LinearScaleState.gpuAheadInto). */
 	gpuAheadInto?: (out: Float64Array, at: number, seconds: number) => Float64Array;
+	/** Whether its domain was last changed by a pan or a zoom (LinearScaleState.userDriven), not by its data. */
+	userDriven?: boolean;
 }
 
 /**
@@ -1306,6 +1312,7 @@ export class GPUCoordinator {
 		// Slots resolved on the GPU this frame (a selection's fade, a band's
 		// travel) change what layers read with no upload: a pan image goes stale.
 		this.#sharedVersion++;
+		this.#count('stale:resolve');
 
 		const immediates = this.#slotResolveImmediatesView;
 		const pass = encoder.beginComputePass(this.#slotResolvePassDescriptor);
@@ -1421,6 +1428,7 @@ export class GPUCoordinator {
 		const bytes = uploadStart * 4;
 		const size = uploadEnd - uploadStart;
 		this.#sharedVersion++;
+		this.#count('stale:slots');
 		queue.writeBuffer(
 			this.#identitySlotBuffer!,
 			bytes,
@@ -1960,6 +1968,15 @@ export class GPUCoordinator {
 		// PHASE 3a': PAN IMAGES. After the morphs (a chart whose rows moved shows
 		// none), before placement (a layer shown as its image skips its own, or
 		// runs it for the image).
+		// What made every pan image stale since the last frame, for a saved log.
+		if (this.tableColumns.writes !== this.#seenColumnWrites) {
+			this.#seenColumnWrites = this.tableColumns.writes;
+			this.#count('stale:columns');
+		}
+		if (this.tableMasks.writes !== this.#seenMaskWrites) {
+			this.#seenMaskWrites = this.tableMasks.writes;
+			this.#count('stale:masks');
+		}
 		for (let i = 0; i < numCharts; i++) this.#decideImage(chartsNeedingRender[i]);
 
 		// PHASE 3b: PLACEMENT. After every resolve above (slots, morphs), which
@@ -2494,6 +2511,7 @@ export class GPUCoordinator {
 
 		const byteOffset = slot * COLOR_CONFIG_BYTES;
 		this.#sharedVersion++;
+		this.#count('stale:config');
 		this.#device!.queue.writeBuffer(this.#colorConfigBuffer, byteOffset, configData);
 	}
 
@@ -2514,6 +2532,7 @@ export class GPUCoordinator {
 		}
 		this.#slotBasePatch[0] = base;
 		this.#sharedVersion++;
+		this.#count('stale:config');
 		this.#device!.queue.writeBuffer(
 			this.#colorConfigBuffer,
 			slot * COLOR_CONFIG_BYTES + COLOR_CONFIG_SLOT_BASE_OFFSET,
@@ -2541,6 +2560,7 @@ export class GPUCoordinator {
 		// Each slot = 256 colors × 4 floats × 4 bytes = 4096 bytes
 		const byteOffset = slot * this.#rampColorsPerSlot * 4 * 4;
 		this.#sharedVersion++;
+		this.#count('stale:config');
 		this.#device!.queue.writeBuffer(this.#colorRampBuffer, byteOffset, rampData);
 	}
 
@@ -2564,6 +2584,7 @@ export class GPUCoordinator {
 		// Each slot = 32 colors × 4 floats × 4 bytes = 512 bytes
 		const byteOffset = slot * this.#paletteColorsPerSlot * 4 * 4;
 		this.#sharedVersion++;
+		this.#count('stale:config');
 		this.#device!.queue.writeBuffer(this.#colorPaletteBuffer, byteOffset, paletteData);
 	}
 
@@ -2586,6 +2607,7 @@ export class GPUCoordinator {
 
 		const byteOffset = slot * 16;
 		this.#sharedVersion++;
+		this.#count('stale:config');
 		this.#device!.queue.writeBuffer(this.#sizeConfigBuffer, byteOffset, configData);
 	}
 
@@ -2759,6 +2781,7 @@ export class GPUCoordinator {
 			pressMargins: { left: 0, right: 0, top: 0, bottom: 0 },
 			pressKnown: false,
 			zoomedFrame: -Infinity,
+			wholeFrame: -Infinity,
 			imageStretched: false,
 			image: null,
 			morphedFrame: -1,
@@ -3243,6 +3266,7 @@ export class GPUCoordinator {
 		this.#device!.queue.writeBuffer(chartConfig.frameUniformsBuffer!, 0, buf);
 		chartConfig.frameUniformData = f32;
 		this.#sharedVersion++;
+		this.#count('stale:frame');
 	}
 
 	/**
@@ -3852,13 +3876,21 @@ export class GPUCoordinator {
 	 * What #decideImage decided, counted by outcome and reason, for a test page
 	 * to save and a script to read: `shown` (and `:mixed`, `:stretched`,
 	 * `:outrun`), `drawn:<why>`, `live:<why>`, `renew` with `due:<why>`,
-	 * `wait:<why>` (a renewal held back), `end:<how far>` (what a zoom has left).
+	 * `wait:<why>` (a renewal held back), `end:<how far>` (what a zoom has
+	 * left), and what could make an image stale: `stale:<what>` (shared state
+	 * written), `content:<why>` (the layer's own, from its renderer).
 	 * Counting assigns to existing keys after the first time: no allocation a
 	 * frame.
 	 */
 	readonly panImageStats: Record<string, number> = {};
+	#seenColumnWrites = 0;
+	#seenMaskWrites = 0;
 	#count(what: string): void {
 		this.panImageStats[what] = (this.panImageStats[what] ?? 0) + 1;
+	}
+	/** A layer that may be shown as an image says its content changed, and why (BaseGPURenderer): counted with the rest. */
+	notePanImage(what: string): void {
+		this.#count(what);
 	}
 
 	/**
@@ -4061,6 +4093,8 @@ export class GPUCoordinator {
 				? (layer.draw(imagePass), true)
 				: (layer.drawImageSlice?.(imagePass, prep.next) ?? false));
 		imagePass.end();
+		// As drawn: see #contentAsDrawn.
+		if (drew && (whole || prep.next === 0)) face.content = this.#contentAsDrawn(layer);
 		if (!drew) {
 			this.#count('prep:stopped');
 			this.#prep = null;
@@ -4097,9 +4131,10 @@ export class GPUCoordinator {
 	/**
 	 * What this frame does with the chart's pan image. One layer a chart: the
 	 * first in the plan that allows it (LayerConfig.image), in a run of one
-	 * sample, in the plot. Shown through a pan, a zoom (when there is an image),
-	 * their settling, and at rest until it is exact again; while both axes pan,
-	 * no morph moved the chart's rows and no entrance runs.
+	 * sample, in the plot. Shown while a pan or a zoom moves the chart's scales
+	 * (on this chart or on one that shares a scale with it), while they
+	 * settle, and at rest until it is exact again; while both axes pan, no
+	 * morph moved the chart's rows and no entrance runs.
 	 *
 	 * - Up to three faces, each usable while it is compatible with the frame's
 	 *   scales (isCompatible: the same directions and symlog constant) and its
@@ -4119,9 +4154,10 @@ export class GPUCoordinator {
 	 *   face already ahead, at the zoom's end when that is near, at the view
 	 *   as it is once the zoom rests (zoomLead, zoomAhead). A far zoom out to a
 	 *   fixed end has its end's face first, kept and shown under the mix.
-	 * - With no image to show: drawn whole now (a full-cost frame), or live
-	 *   during and just after a zoom (a whole image there would be stale the
-	 *   next step).
+	 * - With no image to show: drawn whole now (a full-cost frame), then shown
+	 *   from the next; live when one was drawn whole a moment ago, or in a zoom
+	 *   with no slices to renew it.
+	 * - Given up at rest when no pointer is over the chart.
 	 */
 	#decideImage(chart: ChartConfig): void {
 		chart.imageUse = null;
@@ -4147,7 +4183,10 @@ export class GPUCoordinator {
 		if (zooming) chart.zoomedFrame = this.#frameId;
 		const x = chart.xScaleId ? this.#scaleIdToInstance.get(chart.xScaleId) : undefined;
 		const y = chart.yScaleId ? this.#scaleIdToInstance.get(chart.yScaleId) : undefined;
-		const resting = !!x && !!y && x.isAtRest() && y.isAtRest();
+		// A band scale is here too (dots on a category axis), and has no spring
+		// to rest: its chart shows no image (IMAGE_PANS, below).
+		const rests = (s: ScaleInstance) => typeof s.isAtRest !== 'function' || s.isAtRest();
+		const resting = !!x && !!y && rests(x) && rests(y);
 		const image0 = chart.image;
 		// Shown through a pan, a zoom (when there is an image to stretch), their
 		// settling, and at rest until the image is exact again (a renewal lands).
@@ -4157,11 +4196,25 @@ export class GPUCoordinator {
 				chart.imageStretched ||
 				(image0?.next ?? -1) >= 0 ||
 				(image0?.landing ?? null) !== null);
-		const active = chart.panning || settling || (zooming && !!image0?.front?.drawn);
+		// Its scales moved by a pan or a zoom, whoever makes it: a gesture on
+		// the chart, or on another chart that shares a scale with it (a linked
+		// chart pans and zooms as its image too). Not a scale moved by its data
+		// (a column switch, a new extent): its rows are moving with it.
+		const moving = !!x && !!y && !resting && (x.userDriven === true || y.userDriven === true);
+		const active =
+			chart.panning ||
+			settling ||
+			moving ||
+			(zooming && !!image0?.front?.drawn) ||
+			this.panImageAtRest;
 		if (!active) {
 			chart.imageActive = false;
 			chart.pressKnown = false;
 			chart.imageStretched = false;
+			// At rest with no pointer over it (a linked chart, or one the pointer
+			// left while it moved): its image is given up. The hovered chart's
+			// goes when the pointer leaves (clearPointer).
+			if (image0 && !chart.reachKnown && this.#prep?.chart !== chart) this.#dropImage(chart);
 			return;
 		}
 		// The image drawn ahead (at rest) stops here; what is whole of it is the front.
@@ -4267,13 +4320,26 @@ export class GPUCoordinator {
 						? 'drawn:content'
 						: 'drawn:shared';
 			for (let i = 0; i < faces.length; i++) faces[i].drawn = false;
-			// No image to show. During or just after a zoom: drawn live (a whole
-			// image there is stale the next step). Else drawn whole, now.
-			if (zooming || this.#frameId - chart.zoomedFrame < IMAGE_AFTER_ZOOM_FRAMES) {
+			// No image to show: drawn whole, now (a full-cost frame, as a live
+			// frame is; from the next the image is shown, and a zoom's are drawn
+			// ahead of it). Not when one was drawn whole a moment ago (what makes
+			// the faces unusable may do so each frame), and not in or just after
+			// a zoom with no slices to renew it: drawn live.
+			if (
+				slices === 0 &&
+				(zooming ||
+					(!this.panImageAtRest && this.#frameId - chart.zoomedFrame < IMAGE_AFTER_ZOOM_FRAMES))
+			) {
 				this.#count(zooming ? 'live:zoom' : 'live:afterzoom');
 				this.#endImage(chart);
 				return;
 			}
+			if (!this.panImageAtRest && this.#frameId - chart.wholeFrame < IMAGE_WHOLE_APART_FRAMES) {
+				this.#count('live:again');
+				this.#endImage(chart);
+				return;
+			}
+			chart.wholeFrame = this.#frameId;
 			this.#count(why);
 			this.#setPress(chart, now);
 			this.#drawWhole(chart, image, layer, now, clock, content, shared, x.type, y.type);
@@ -4313,12 +4379,18 @@ export class GPUCoordinator {
 			this.#drawWhole(chart, image, layer, now, clock, content, shared, x.type, y.type);
 			return;
 		}
-		if (slices === 0 && !atView && !zooming) {
-			// Stretched, and no slices to renew it with: drawn live (exact) once
-			// the zoom stops.
-			this.#count('live:stretched');
-			this.#endImage(chart);
-			this.invalidateChart(chart.chartId);
+		if (slices === 0 && !atView) {
+			// Not exact, and no slices to renew it with. In a zoom and just
+			// after: drawn live (stretched, its dots would grow without end, and
+			// a whole image is stale the next step). Else drawn whole, now.
+			if (zooming || this.#frameId - chart.zoomedFrame < IMAGE_AFTER_ZOOM_FRAMES) {
+				this.#count(zooming ? 'live:zoom' : 'live:afterzoom');
+				this.#endImage(chart);
+				if (!zooming) this.invalidateChart(chart.chartId);
+				return;
+			}
+			this.#count('drawn:stretched');
+			this.#drawWhole(chart, image, layer, now, clock, content, shared, x.type, y.type);
 			return;
 		}
 		// A zoom is not a drag: what a drag can reach is from where the zoom leaves the view.
@@ -4497,11 +4569,22 @@ export class GPUCoordinator {
 			let due = !covered;
 			if (due) reason = 'due:cover';
 			else {
-				const dbx = vx * front.scales[2] * front.rect.texW;
-				const dby = -vy * front.scales[6] * front.rect.texH;
-				due = chart.reachKnown
-					? !imageHolds(map, front.rect, this.#reachBoxFor(chart, now))
-					: renewalDue(map, front.rect, dbx, dby, ahead);
+				if (chart.reachKnown) {
+					due = !imageHolds(map, front.rect, this.#reachBoxFor(chart, now));
+				} else {
+					// No pointer over it (a linked chart): when the image no longer
+					// holds half the margin an image drawn now would have, as far as
+					// there is data. (Not by how much of its own margin is used: where
+					// the data ends the margin is a few pixels, used at once, with
+					// nothing beyond it to draw: every renewal asked for the next.)
+					const m = this.#marginsFor(chart, now);
+					const box = chart.reachBox;
+					box.x0 = -m.left / 2;
+					box.x1 = vp.width + m.right / 2;
+					box.y0 = -m.top / 2;
+					box.y1 = vp.height + m.bottom / 2;
+					due = !imageHolds(map, front.rect, box);
+				}
 				reason = 'due:reach';
 			}
 			if (!due) return;
@@ -4722,13 +4805,15 @@ export class GPUCoordinator {
 		base[1] += dx;
 		base[4] += dy;
 		base[5] += dy;
-		// A pan's renewal (`gesture`): what the gesture can reach (fixed at its
-		// start), which is what it is asked to hold. Else what the pointer can
+		// A pan's renewal (`gesture`) with a pointer over the chart: what the
+		// gesture can reach (fixed at its start), which is what it is asked to
+		// hold. (With none, a linked chart, the pan has no such limit: a margin
+		// around where it is.) Else what the pointer can
 		// reach: a zoom's image is of more than the view it is drawn for, since
 		// it is shown while the view is wider than it (a zoom out leaves it
 		// behind), and an image short of the view shows where it ends.
 		const margins =
-			gesture && chart.pressKnown
+			gesture && chart.pressKnown && chart.reachKnown
 				? boxMargins(
 						this.#reachBoxFor(chart, base),
 						vp.width,
@@ -4948,6 +5033,7 @@ export class GPUCoordinator {
 			if (bound !== null) layer.draw(pass);
 			pass.end();
 			front.drawn = bound !== null;
+			front.content = this.#contentAsDrawn(layer);
 			// Not drawable now (a buffer given up): the layer is drawn instead.
 			if (!front.drawn) chart.imageUse = null;
 			return;
@@ -4961,6 +5047,7 @@ export class GPUCoordinator {
 		const bound = bindLayerData(pass, layer.renderer, null);
 		const drew = bound !== null && (layer.drawImageSlice?.(pass, slice) ?? false);
 		pass.end();
+		if (drew && slice === 0) back.content = this.#contentAsDrawn(layer);
 		if (!drew) {
 			this.#count('renew:stopped');
 			image.next = -1;
@@ -4980,6 +5067,16 @@ export class GPUCoordinator {
 		image.admit = 0;
 		image.back = null;
 		image.next = -1;
+	}
+
+	/**
+	 * The layer's content version once an image's first draw has bound its
+	 * data: what the image is of. Taken then, not when the image was decided
+	 * on: the draw itself binds what it draws from, and a binding made new by
+	 * it is the image's own.
+	 */
+	#contentAsDrawn(layer: LayerConfig): number {
+		return (layer.renderer as { contentVersion?: number }).contentVersion ?? 0;
 	}
 
 	/** A pass drawing into a face, under its frame and widened scales; cleared, or onto what it holds. */
@@ -5248,6 +5345,12 @@ fn fragmentMain(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32
 	 * cull every scatter.
 	 */
 	cullFrom = 50_000;
+	/**
+	 * A measurement switch, not a mode: a chart at rest is shown as its pan
+	 * image too (drawn whole, exact), for a test page to compare with the live
+	 * draw pixel by pixel (/test/column-morph?capture=1).
+	 */
+	panImageAtRest = false;
 	/**
 	 * A measurement switch, not a mode: every chart renders into a texture of
 	 * its own, kept between frames, in place of its canvas's current texture,
