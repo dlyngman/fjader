@@ -15,6 +15,7 @@ import { bin, binEdgeAlias } from '$lib/sql/bin';
 import { dense, having, normalize, stackY } from '$lib/transforms';
 import { TransformCompiler } from '$lib/transforms/TransformCompiler';
 import { assembleQuery, buildQueryParts, castNumeric } from './query-builder';
+import { binLayout } from './bin-layout';
 import type { BinPadding, BinWindow, MarkConfig, Transform } from '$lib/types';
 
 interface DB {
@@ -231,6 +232,20 @@ describe('one-second bins ten years from the origin', () => {
 		// And normalized, each bin with rows is the whole of itself.
 		const shares = await rowsOf({ x1: 0, x2: 1 }, [normalize()], null, 'far', false, config);
 		expect(shares.map((r) => Number(r.y))).toEqual(shares.map(() => 100));
+	});
+
+	it('come back bin after bin, though their floats tie: the rows read at stride are a layout', async () => {
+		const config = { x: 'x1', y: 'y' } as never;
+		const window: BinWindow = [MIN_MS, MAX_MS + 1000];
+		for (const transforms of [[dense()], [dense(), stackY()]]) {
+			const rows = await rowsOf({ x1: 0, x2: 1 }, transforms, window, 'far', false, config);
+			const lower = Float64Array.from(rows, (r) => Number(r[binEdgeAlias('x1')]));
+			// In the result's own order, not sorted here.
+			expect(Array.from(lower)).toEqual(Array.from({ length: SECONDS }, (_, i) => FIRST + i));
+			expect(binLayout(lower, rows.length)).toEqual({ series: 1, bins: SECONDS, facets: 1 });
+			// By the f32 edges the same rows are no layout at all.
+			expect(new Set(rows.map((r) => Number(r.x1))).size).toBeLessThan(8);
+		}
 	});
 
 	it('are NaN for a NULL bucket: one row for every NULL', async () => {

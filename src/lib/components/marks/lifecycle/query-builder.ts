@@ -1167,7 +1167,19 @@ export function assembleQuery(opts: AssembleOptions): Query {
 		: null;
 	const order = outerOrder(orderChannels, alignment);
 	if (order) {
-		result = result.orderby(...order.map((ch) => sqlColumn(ch)));
+		// By each channel, then by its exact edge where the result carries one
+		// (a time bin's: sql/bin's BIN_EDGE_PREFIX). Far from the origin, bins
+		// narrower than an f32's step share their edges' floats, and by those
+		// alone the database returns them in its own order: the rows are then
+		// not bin after bin, which is what reads them at stride (the layout, a
+		// rebin's map, a fit) and what a path draws.
+		const exposed = new Set(selectAliases(result));
+		result = result.orderby(
+			...order.flatMap((ch) => {
+				const exact = binEdgeAlias(ch);
+				return exposed.has(exact) ? [sqlColumn(ch), sqlColumn(exact)] : [sqlColumn(ch)];
+			})
+		);
 	}
 	if (limit) {
 		result = result.limit(limit);
