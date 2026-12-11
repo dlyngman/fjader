@@ -16,6 +16,7 @@ import { dense, having, normalize, stackY } from '$lib/transforms';
 import { TransformCompiler } from '$lib/transforms/TransformCompiler';
 import { assembleQuery, buildQueryParts, castNumeric } from './query-builder';
 import { binLayout } from './bin-layout';
+import { copyFromQuery } from './tooltip-copy';
 import type { BinPadding, BinWindow, MarkConfig, Transform } from '$lib/types';
 
 interface DB {
@@ -109,8 +110,11 @@ async function rowsOf(
 		transformCompiler: compiler,
 		binWindow
 	});
-	return db.all(query.toString());
+	lastSql = query.toString();
+	return db.all(lastSql);
 }
+/** The SQL of the last `rowsOf`. */
+let lastSql = '';
 
 const counts = (rows: Record<string, unknown>[]) =>
 	rows.map((r) => Number(r.y)).sort((a, b) => a - b);
@@ -246,6 +250,31 @@ describe('one-second bins ten years from the origin', () => {
 			// By the f32 edges the same rows are no layout at all.
 			expect(new Set(rows.map((r) => Number(r.x1))).size).toBeLessThan(8);
 		}
+	});
+
+	it('are what a hover looks up and shows: the tooltip’s copy holds the exact edges', async () => {
+		await rowsOf({ x1: 0, x2: 1 }, [dense()], [MIN_MS, MAX_MS + 1000]);
+		await db.run(
+			copyFromQuery({
+				table: '_tt_far',
+				query: lastSql,
+				select: { x1: 't', x2: 't', y: count() },
+				resolved: {},
+				schema: null,
+				sorted: false,
+				gaps: false
+			})
+		);
+		const copied = await db.all(`SELECT x1, x2, typeof(x1) AS t FROM _tt_far ORDER BY x1`);
+		expect(copied.map((r) => Number(r.x1))).toEqual(
+			Array.from({ length: SECONDS }, (_, i) => FIRST + i)
+		);
+		expect(copied.map((r) => Number(r.x2) - Number(r.x1))).toEqual(copied.map(() => 1));
+		expect(copied[0].t).toBe('DOUBLE');
+		// The second a pointer is over: one bin, not the sixteen that share its float.
+		const at = FIRST + 42.5;
+		const hit = await db.all(`SELECT x1 FROM _tt_far WHERE x1 <= ${at} AND x2 > ${at}`);
+		expect(hit.map((r) => Number(r.x1))).toEqual([FIRST + 42]);
 	});
 
 	it('are NaN for a NULL bucket: one row for every NULL', async () => {

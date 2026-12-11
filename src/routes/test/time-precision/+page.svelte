@@ -10,7 +10,9 @@
 	 * and one year in, every second for the last hour, every 10 ms for the last
 	 * minute (the hour's samples stop where the minute's begin: two waves in
 	 * one minute would be joined by the line, a spike a second). The scatter
-	 * draws every row, a histogram counts them on the scatter's own scale (the
+	 * draws every row and has a brush on its time axis (it filters the
+	 * histogram: at depth, dragging an end across single dots should take
+	 * them in and out one at a time), a histogram counts them on the scatter's own scale (the
 	 * same table and column: a mark there that did not follow the GPU origin
 	 * would hold the scatter coarse), the line the wave, the area the wave again (on the
 	 * line's scale: the same table and column).
@@ -65,7 +67,8 @@
 		DotsMark,
 		LineMark,
 		AreaMarkY,
-		RectYMark
+		RectYMark,
+		IntervalX
 	} from '$lib/components';
 	import { bin } from '$lib/sql/bin';
 	import { count } from '@uwdata/mosaic-sql';
@@ -1039,6 +1042,110 @@ struct O { @builtin(position) pos: vec4<f32>, @location(0) @interpolate(flat) t:
 		}
 	}
 
+	// --- What a brush's predicate on a time axis costs --------------------
+
+	let brushResult = $state('');
+	/**
+	 * A brush on a time axis filters the other charts' rows by a range of the
+	 * time column. Four ways to write it, over 2M rows, each a count of the
+	 * rows in a brush a tenth of the extent wide and in one a thousandth
+	 * wide, nine times in turn (the first a warm-up):
+	 *
+	 *   float    as on main: the column as an f32 of seconds from the origin
+	 *   double   the same as a DOUBLE, from integer microseconds: exact
+	 *   micros   the column's microseconds against integer bounds: exact
+	 *   column   the column itself against timestamp bounds: exact, and the
+	 *            only one the database can answer from its min/max statistics
+	 *
+	 * Rows are counted too: the three exact forms must agree; the float may
+	 * differ by the rows within its rounding of a bound. Saved as
+	 * time-brush-cost.json.
+	 */
+	async function brushCost() {
+		brushResult = 'running…';
+		try {
+			const origin = Date.parse(`${BASE}T00:00:00Z`) / 1000;
+			const originUs = BigInt(origin) * 1_000_000n;
+			const median = (a) => [...a].sort((x, y) => x - y)[a.length >> 1];
+			const n = 2_000_000;
+			await queryEngine.exec(`
+				CREATE OR REPLACE TABLE tp_cost AS
+				SELECT make_timestamp(epoch_us(TIMESTAMP '${BASE}') + CAST((hash(i * 7 + 1) % 1000000) / 1000000.0 * ${SPAN} * 1e6 AS BIGINT)) AS ts,
+					CAST((hash(i * 7 + 2) % 1000000) / 10000.0 AS REAL) AS y
+				FROM range(0, ${n}) r(i)
+			`);
+			const out = [];
+			let nonce = 0;
+			for (const [name, share] of [
+				['a tenth', 0.1],
+				['a thousandth', 0.001]
+			]) {
+				// In the last year, ten years out: where the f32 is coarsest.
+				const lo = SPAN * 0.95;
+				const hi = lo + SPAN * share;
+				const loUs = originUs + BigInt(Math.ceil(lo * 1e6));
+				const hiUs = originUs + BigInt(Math.floor(hi * 1e6));
+				const variants = {
+					float: `CAST((epoch(ts) - ${origin}) AS REAL) BETWEEN ${Math.fround(lo)} AND ${Math.fround(hi)}`,
+					double: `CAST(epoch_us(ts) - ${originUs} AS DOUBLE) / 1000000 BETWEEN ${lo} AND ${hi}`,
+					micros: `epoch_us(ts) BETWEEN ${loUs} AND ${hiUs}`,
+					column: `ts BETWEEN make_timestamp(${loUs}) AND make_timestamp(${hiUs})`
+				};
+				const kinds = Object.keys(variants);
+				const ms = Object.fromEntries(kinds.map((k) => [k, []]));
+				const rows = {};
+				for (let run = 0; run < 10; run++) {
+					for (let i = 0; i < kinds.length; i++) {
+						const kind = kinds[(i + run) % kinds.length];
+						const sql = `SELECT count(*) AS c FROM tp_cost WHERE ${variants[kind]} /* ${nonce++} */`;
+						const t = performance.now();
+						const table = await queryEngine.query(sql);
+						const took = performance.now() - t;
+						rows[kind] = Number(table.toArray()[0].c);
+						if (run > 0) ms[kind].push(took);
+					}
+				}
+				out.push({
+					brush: name,
+					rows,
+					medians: Object.fromEntries(kinds.map((k) => [k, median(ms[k])])),
+					runs: ms
+				});
+			}
+			await queryEngine.exec(`DROP TABLE IF EXISTS tp_cost`);
+			const version = (await queryEngine.query(`SELECT version() AS v`)).toArray()[0].v;
+			brushResult = out
+				.map(
+					(r) =>
+						`${r.brush}: ` +
+						Object.entries(r.medians)
+							.map(([k, v]) => `${k} ${fmt(v, 1)} ms (${r.rows[k]} rows)`)
+							.join(', ')
+				)
+				.join('; ');
+			const blob = new Blob(
+				[
+					JSON.stringify({
+						page: 'time-precision',
+						check: 'brush cost',
+						duckdb: String(version),
+						userAgent: navigator.userAgent,
+						sourceRows: n,
+						results: out
+					})
+				],
+				{ type: 'application/json' }
+			);
+			const a = document.createElement('a');
+			a.href = URL.createObjectURL(blob);
+			a.download = 'time-brush-cost.json';
+			a.click();
+			URL.revokeObjectURL(a.href);
+		} catch (error) {
+			brushResult = `Brush cost failed: ${String(error?.message ?? error)}`;
+		}
+	}
+
 	async function sqlSplit() {
 		splitResult = 'running…';
 		try {
@@ -1162,6 +1269,8 @@ struct O { @builtin(position) pos: vec4<f32>, @location(0) @interpolate(flat) t:
 			<button onclick={sqlSplit}>SQL exact</button>
 			<button onclick={wordsCost}>Words cost</button>
 			{#if costResult}<span>{costResult}</span>{/if}
+			<button onclick={brushCost}>Brush cost</button>
+			{#if brushResult}<span>{brushResult}</span>{/if}
 			{#if splitResult}<span>{splitResult}</span>{/if}
 			{#if deriveResult}
 				<span>
@@ -1197,6 +1306,7 @@ struct O { @builtin(position) pos: vec4<f32>, @location(0) @interpolate(flat) t:
 					<AxisLeft />
 					<AxisBottom />
 					<DotsMark table="tp" x="ts" y="y" r={2} opacity={0.5} tooltip={false} />
+					<IntervalX />
 				</ChartContainer>
 			</div>
 			{#if histogram}

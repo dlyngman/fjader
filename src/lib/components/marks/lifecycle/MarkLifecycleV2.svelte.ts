@@ -2193,13 +2193,19 @@ export class MarkLifecycleV2 {
 	}
 
 	/**
-	 * The origin a channel's uploaded positions are made for: its axis's GPU
+	 * The origin a channel's positions on the GPU count from: its axis's GPU
 	 * origin where the result carries the channel's exact edge (so `edgeData`
-	 * took it off), else 0. What a driver puts in its commit
+	 * took it off) or the channel is a derived time column, else 0. What a driver puts in its commit
 	 * (RendererCommit.origin).
 	 */
 	edgeOriginOf(channel: string): number {
-		return this.exactEdges(channel) ? this.gpuOriginOf(channel[0] === 'y' ? 'y' : 'x') : 0;
+		const axis = channel[0] === 'y' ? 'y' : 'x';
+		if (this.exactEdges(channel)) return this.gpuOriginOf(axis);
+		// A derived time column is seconds from the same origin: derived again
+		// in place when it moves, under a transition that still holds the old
+		// values unless the commit says so.
+		const column = this.#timeChannels.column(channel);
+		return column && column !== 'pending' ? this.gpuOriginOf(axis) : 0;
 	}
 
 	/**
@@ -3380,7 +3386,8 @@ export class MarkLifecycleV2 {
 			sorted:
 				typeof this.#reactiveConfig.tooltip === 'object' &&
 				this.#reactiveConfig.tooltip.sortTable === true,
-			gaps: !!this.#transformConfig.gaps
+			gaps: !!this.#transformConfig.gaps,
+			timeOrigin: (axis) => this.#timeOrigin(axis)
 		});
 	}
 

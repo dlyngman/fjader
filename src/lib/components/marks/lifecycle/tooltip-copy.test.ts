@@ -34,6 +34,32 @@ describe('copyFromQuery', () => {
 		expect(sql).toContain('(SELECT 1)');
 	});
 
+	it('takes a time bin’s edges exactly where the query carries them', () => {
+		const sql = copy({
+			query: 'SELECT "x1", "x2", "__dplot_edge_x1", "__dplot_edge_x2", "y" FROM t',
+			select: { x1: 'ts', x2: 'ts', y: count() },
+			resolved: {}
+		});
+		expect(sql).toContain(
+			' REPLACE ("__dplot_edge_x1" AS x1, "__dplot_edge_x2" AS x2, CAST(y AS DOUBLE) AS y)'
+		);
+	});
+
+	it('takes a row’s instant from its microseconds, less the axis’s origin', () => {
+		const query = 'SELECT "x", "y", "__fj_us_x" FROM t';
+		const select = { x: 'ts', y: 'price' };
+		const sql = copy({ query, select, resolved: {}, timeOrigin: () => 1000 });
+		expect(sql).toContain(
+			`CASE WHEN "__fj_us_x" = -9223372036854775807 - 1 THEN 'NaN'::DOUBLE ELSE CAST("__fj_us_x" - 1000000000 AS DOUBLE) / 1000000 END AS x`
+		);
+		expect(sql).toContain('CAST(y AS DOUBLE) AS y');
+		// With no origin to count from, the channel's own f32.
+		expect(copy({ query, select, resolved: {} })).toContain('CAST(x AS DOUBLE) AS x');
+		expect(copy({ query, select, resolved: {}, timeOrigin: () => null })).toContain(
+			'CAST(x AS DOUBLE) AS x'
+		);
+	});
+
 	it('casts the positional channels the mark has to DOUBLE', () => {
 		expect(copy()).toContain(' REPLACE (CAST(x AS DOUBLE) AS x, CAST(y AS DOUBLE) AS y)');
 		expect(copy({ select: { x1: 'price', x2: 'price' }, resolved: {} })).toContain(

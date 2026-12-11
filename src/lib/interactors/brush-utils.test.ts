@@ -178,10 +178,20 @@ describe('intervalPredicate', () => {
 		expect(sql(0, 1e20)).toContain('BETWEEN 0 AND 100000000000000000000 ELSE');
 	});
 
-	it("rounds a time axis's bounds inwards with no CASE: its offsets are REAL by construction", () => {
+	it('asks a time axis’s range of the column itself, in whole microseconds rounded inwards', () => {
 		const offsets = buildColumnRef('ts', { originSeconds: 1000 })!;
+		// What a preagg table's brush dimension bins: the offset, exactly.
+		expect(String(offsets)).toBe(`CAST(epoch_us("ts") - 1000000000 AS DOUBLE) / 1000000`);
 		expect(String(intervalPredicate(offsets, 0.1, 0.7))).toBe(
-			`CAST((epoch("ts") - 1000) AS REAL) BETWEEN CAST('0.10000000149011612' AS REAL) AND CAST('0.699999988079071' AS REAL)`
+			`CASE WHEN typeof("ts") = 'TIMESTAMP WITH TIME ZONE' THEN epoch_us("ts") BETWEEN 1000100000 AND 1000700000 ELSE "ts" BETWEEN make_timestamp(1000100000) AND make_timestamp(1000700000) END`
+		);
+		// Inwards: a bound between two microseconds takes the one inside.
+		expect(String(intervalPredicate(offsets, 0.1000004, 0.6999996))).toContain(
+			'make_timestamp(1000100001) AND make_timestamp(1000699999)'
+		);
+		// A bound that IS a microsecond keeps its row, whatever the product rounds to.
+		expect(String(intervalPredicate(offsets, 12.37, 12.38))).toContain(
+			'make_timestamp(1012370000) AND make_timestamp(1012380000)'
 		);
 	});
 

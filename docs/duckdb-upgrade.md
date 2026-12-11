@@ -114,6 +114,34 @@ is drawn.
 `/test/time-bin-key` times two SQL texts saved with that change (`shapes.json`), not what the
 library assembles today: to time today's queries, print them again.
 
+## A brush on a time axis (`src/lib/interactors/brush-utils.ts`)
+
+A brush's range is asked of the time COLUMN against timestamp bounds
+(`col BETWEEN make_timestamp(lo) AND make_timestamp(hi)`, whole microseconds rounded inwards), and
+of a column `WITH TIME ZONE` by its microseconds (`epoch_us(col) BETWEEN lo AND hi`), chosen by a
+`CASE WHEN typeof(col) = …`. What bins a brush (a preagg table's brush dimension) bins the offset
+as a DOUBLE from the instant's integer microseconds.
+
+| Assumption                                                                                                                          | Check                                                                                                                                                           | If it fails                                                            |
+| ----------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| `typeof(col)` is known when the query is planned, so the CASE folds to one branch and the comparison is the plain one on the column | node: `mask-agreement.integration.test.ts`, "is planned as the plain comparison" (for the numeric CASE of the same shape); browser: `/test/query-load?bounds=1` | every brush frame pays a CASE a row, and loses the column's statistics |
+| `make_timestamp(µs)` is the plain TIMESTAMP of that instant, and a DATE column compares with it as its midnight                     | node: `mask-agreement.integration.test.ts`, "a time axis: exactly the rows"; "ten years from its origin"                                                        | a brush selects other rows than those drawn inside it                  |
+| A TIMESTAMPTZ's `epoch_us` does not depend on the session's zone                                                                    | node: the same test, under two zones                                                                                                                            | a brush on a zoned column is off by the zone's offset                  |
+
+`/test/time-precision`, **Brush cost**: a count of the rows in a brush, written four ways, 2M
+rows, saved as `time-brush-cost.json`. Browser, DuckDB v1.3.2, 2026-12-11 (the same for a brush a
+tenth and a thousandth of the extent wide):
+
+| Predicate                                                              | ms   |
+| ---------------------------------------------------------------------- | ---- |
+| `float`: the column as an f32 of seconds from the origin (what it was) | 19.0 |
+| `double`: the same as a DOUBLE from integer microseconds               | 16.0 |
+| `micros`: `epoch_us(col)` against integer bounds                       | 11.9 |
+| `column`: the column against timestamp bounds                          | 2.4  |
+
+The decision it made: the range is asked of the column. If `column` stopped being the cheapest, the
+DOUBLE offset already built for the brush dimension is exact too and needs no type's special case.
+
 ## The f32 channel beside it
 
 `CAST((epoch(col) - t0) AS REAL)`: `epoch()` is a DOUBLE of seconds, so a microsecond after the
