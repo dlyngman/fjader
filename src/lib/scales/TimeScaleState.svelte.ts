@@ -158,6 +158,34 @@ export class TimeScaleState extends LinearScaleState {
 		return originFor(d[0], d[1] - d[0]);
 	}
 
+	// --- Exact values are asked for only once the view has gone deep ---
+
+	#exactWanted = $state(false);
+
+	/**
+	 * Whether the scale's marks should carry their time channels' exact
+	 * words: false until the view as drawn is first far enough from t0 for
+	 * one f32 of seconds from t0 to show (originDue with the origin at 0: 64
+	 * view-widths, about a hundredth of a pixel). Until then a mark's query
+	 * is the one it always was, its channel one f32 a row, and the GPU origin
+	 * stays 0. Reactive: a mark's query parts read it, so the marks on the
+	 * scale query again, with the words, when it turns true.
+	 *
+	 * It latches: a view that came back out would otherwise ask the same
+	 * marks to query again each time it crossed.
+	 */
+	get exactWanted(): boolean {
+		return this.#exactWanted;
+	}
+
+	/** Each frame the domain is drawn: one compare until the view has gone deep, none after. */
+	override updateRenderState(extrapolationDt: number): void {
+		super.updateRenderState(extrapolationDt);
+		if (this.#exactWanted || !this.#t0) return;
+		const d = this.drawnDomainInto(this.#drawnScratch);
+		if (originDue(d[0], d[1] - d[0], 0) !== 'no') this.#exactWanted = true;
+	}
+
 	// --- The guard: the origin moves only when every mark is derived ---
 
 	/** The marks' extents (`extentSource`) whose time channel is drawn from a derived column. */
@@ -482,11 +510,11 @@ export class TimeScaleState extends LinearScaleState {
 		this.#t0 = newT0;
 		// Every offset is another instant now, the GPU origin's too: from t0 again
 		// (the marks re-query their offsets, and derive for it).
-		if (this.#gpuOrigin !== 0) {
-			this.#gpuOrigin = 0;
-			this.#gpuOriginSeen = 0;
-			this.#gpuOriginVersion++;
-		}
+		// A derived column is seconds from t0 + the GPU origin: behind now,
+		// whatever that origin was.
+		this.#gpuOrigin = 0;
+		this.#gpuOriginSeen = 0;
+		this.#gpuOriginVersion++;
 		// The same offsets are other dates now: ticks and labels kept by domain are stale.
 		this.invalidateTicks();
 	}

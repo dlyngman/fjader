@@ -30,18 +30,25 @@
 	 * time-pair-gpu.json.
 	 *
 	 * Derive at 2M: the library's kernel (time-derive.ts) that turns a time
-	 * column held exactly, as whole seconds and nanoseconds, into the f32 the
-	 * shaders read, seconds from a point g near the view. 2M rows over ten
-	 * years, derived for twenty different g in turn: every row read back and
-	 * set against the kernel's arithmetic in JS, and the pass timed (the GPU's
-	 * own clock where the device has timestamp queries, and submit to done).
-	 * What a step of g costs. Saved as time-derive.json. ?derive=N for other
+	 * column held exactly, as an i64 of microseconds since the epoch a row,
+	 * into the f32 the shaders read, seconds from a point g near the view. 2M
+	 * rows over ten years (every thousandth a NULL), derived for twenty
+	 * different g in turn: every row read back and set against the kernel's
+	 * arithmetic in JS (rows within 71 minutes of g counted apart: those are
+	 * bit for bit; further out a device may differ in a last bit), and the
+	 * pass timed (the GPU's own clock where the device has timestamp queries,
+	 * and submit to done). What a step of g costs. Saved as time-derive.json. ?derive=N for other
 	 * row counts.
 	 *
-	 * SQL split: the two integers from the database (sql/time-words.ts), on
-	 * THIS DuckDB (the browser's is older than the tests'): instants around
-	 * the origin and sixty years either side, and a NULL, set against the same
-	 * arithmetic in JS. Saved as time-words-sql.json.
+	 * SQL exact: the exact value from the database (sql/time-words.ts: the
+	 * instant's microseconds, one BIGINT), on THIS DuckDB (the browser's is
+	 * older than the tests'): instants around an origin, 150 years either
+	 * side, before 1970, and a NULL; that a result's batch holds them as a
+	 * BigInt64Array (what is uploaded); and a TIMESTAMPTZ under the session's
+	 * time zone. Saved as time-words-sql.json.
+	 *
+	 * Words cost: the row query with and without the exact value, and its
+	 * parts. Saved as time-words-cost.json.
 	 *
 	 *   ?rows=N   the rows at random (default 200000)
 	 */
@@ -53,9 +60,10 @@
 		TIME_DERIVE_PARAMS_BYTES,
 		TIME_DERIVE_WORKGROUP,
 		deriveReference,
+		TIME_NULL_MICROS,
 		originFor
 	} from '$lib/gpu/time-derive';
-	import { timeWordsSql, timeWordsOf } from '$lib/sql/time-words';
+	import { timeMicrosSql } from '$lib/sql/time-words';
 
 	const { queryEngine, scaleRegistry, gpuCoordinator } = initFjader();
 	const search = typeof location !== 'undefined' ? new URLSearchParams(location.search) : null;
@@ -137,6 +145,7 @@
 				name: s.name,
 				gpuOrigin: s.gpuOriginNow,
 				allDerived: s.allDerived,
+				exactWanted: s.exactWanted,
 				due: s.gpuOriginDue(),
 				domain: Array.from(s.domain.current),
 				guard: { ...s.guardStats }
@@ -630,24 +639,29 @@ struct O { @builtin(position) pos: vec4<f32>, @location(0) @interpolate(flat) t:
 			const device = gpuCoordinator.device;
 			device.pushErrorScope('validation');
 			const n = DERIVE_ROWS;
-			// The column: instants over ten years, at nanoseconds. A probe's own
-			// rows, made here; the library reads a column from the database.
-			const words = new Uint32Array(n * 2);
-			const asInt = new Int32Array(words.buffer);
+			// The column: instants over ten years, at microseconds, as the
+			// database holds a timestamp; every thousandth a NULL. A probe's
+			// own rows, made here; the library reads a column from the database.
+			const micros = new BigInt64Array(n);
+			const t0us = BigInt(Date.parse(`${BASE}T00:00:00Z`)) * 1000n;
 			let seed = 12345;
 			const rand = () => {
 				seed = (Math.imul(seed, 1664525) + 1013904223) | 0;
 				return (seed >>> 0) / 4294967296;
 			};
 			for (let i = 0; i < n; i++) {
-				asInt[i] = Math.floor(rand() * SPAN);
-				asInt[n + i] = Math.floor(rand() * 1e9);
+				micros[i] =
+					i % 1000 === 999
+						? TIME_NULL_MICROS
+						: t0us +
+							BigInt(Math.floor(rand() * SPAN)) * 1_000_000n +
+							BigInt(Math.floor(rand() * 1e6));
 			}
 			const source = device.createBuffer({
 				size: n * 8,
 				usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST
 			});
-			device.queue.writeBuffer(source, 0, words);
+			device.queue.writeBuffer(source, 0, micros);
 			const derived = device.createBuffer({
 				size: n * 4,
 				usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC
@@ -687,8 +701,14 @@ struct O { @builtin(position) pos: vec4<f32>, @location(0) @interpolate(flat) t:
 					})
 				: null;
 			const groups = Math.ceil(n / TIME_DERIVE_WORKGROUP);
-			const p = new Int32Array(4);
+			const p = new Uint32Array(4);
 			const wall = [];
+			// Rows within 2^32 µs of g (71 minutes) are one conversion of one
+			// word: bit for bit. Further out two floats are added, and a device
+			// that fuses the multiply may differ in the last bit.
+			let wrongNear = 0;
+			let checkedNear = 0;
+			const NEAR = 2n ** 32n;
 			const gpu = [];
 			let wrong = 0;
 			let worstShare = 0;
@@ -696,8 +716,10 @@ struct O { @builtin(position) pos: vec4<f32>, @location(0) @interpolate(flat) t:
 			// Twenty views, each with its own g: an hour, at places across the ten years.
 			for (let run = 0; run < 20; run++) {
 				const g = originFor(((run + 0.5) / 20) * SPAN, 3600);
-				p[0] = g;
-				p[1] = 0;
+				// g as its instant, in microseconds since the epoch: two words.
+				const gMicros = t0us + BigInt(g) * 1_000_000n;
+				p[0] = Number(gMicros & 0xffffffffn);
+				p[1] = Number(BigInt.asUintN(64, gMicros) >> 32n);
 				p[2] = n;
 				device.queue.writeBuffer(params, 0, p);
 				const encoder = device.createCommandEncoder();
@@ -736,9 +758,13 @@ struct O { @builtin(position) pos: vec4<f32>, @location(0) @interpolate(flat) t:
 				if (last) {
 					const got = await readBuffer(read);
 					for (let i = 0; i < n; i++) {
-						const want = deriveReference(asInt[i], asInt[n + i], g, 0);
+						const want = deriveReference(micros[i], gMicros);
+						const d = micros[i] - gMicros;
+						const near = micros[i] !== TIME_NULL_MICROS && d < NEAR && d > -NEAR;
+						if (near) checkedNear++;
 						if (Object.is(got[i], want)) continue;
 						wrong++;
+						if (near) wrongNear++;
 						// A fused multiply-add is a last bit: how far, as a share of the value.
 						const share = Math.abs(got[i] - want) / Math.max(Math.abs(want), 1e-30);
 						if (share > worstShare) worstShare = share;
@@ -756,6 +782,8 @@ struct O { @builtin(position) pos: vec4<f32>, @location(0) @interpolate(flat) t:
 				runs: wall.length,
 				checked,
 				differFromReference: wrong,
+				checkedNear,
+				differNear: wrongNear,
 				largestDifferenceShare: worstShare,
 				gpuMsMedian: median(gpu),
 				gpuMsMax: gpu.length ? Math.max(...gpu) : null,
@@ -793,60 +821,171 @@ struct O { @builtin(position) pos: vec4<f32>, @location(0) @interpolate(flat) t:
 
 	let splitResult = $state('');
 
+	// --- What the words cost a row query ----------------------------------
+
+	let costResult = $state('');
+	/**
+	 * A mark's row query with and without its time channel's exact value, on
+	 * this DuckDB, and what its parts cost (the variants below): the same
+	 * rows, in turn, seven times each at 200K and at 2M rows, from submit to
+	 * the Arrow result in JS. Each statement differs
+	 * by a comment, so none is answered from the engine's cache. Saved as
+	 * time-words-cost.json.
+	 */
+	async function wordsCost() {
+		costResult = 'running…';
+		try {
+			const origin = Date.parse(`${BASE}T00:00:00Z`) / 1000;
+			const median = (a) => [...a].sort((x, y) => x - y)[a.length >> 1];
+			const out = [];
+			let nonce = 0;
+			for (const n of [200_000, 2_000_000]) {
+				await queryEngine.exec(`
+					CREATE OR REPLACE TABLE tp_cost AS
+					SELECT make_timestamp(epoch_us(TIMESTAMP '${BASE}') + CAST((hash(i * 7 + 1) % 1000000) / 1000000.0 * ${SPAN} * 1e6 AS BIGINT)) AS ts,
+						CAST((hash(i * 7 + 2) % 1000000) / 10000.0 AS REAL) AS y
+					FROM range(0, ${n}) r(i)
+				`);
+				const x = `CAST((epoch(ts) - ${origin}) AS REAL) AS x, y`;
+				const us = `(epoch_us(ts) - CAST(${origin} AS BIGINT) * 1000000)`;
+				const variants = {
+					// The mark's query on main.
+					float: `SELECT ${x} FROM tp_cost`,
+					// With the exact value as the library selects it (sql/time-words.ts): one BIGINT, a NULL its sentinel.
+					exact: `SELECT ${x}, ${timeMicrosSql('ts')} AS u FROM tp_cost`,
+					// The same without the sentinel: what the COALESCE costs.
+					raw: `SELECT ${x}, epoch_us(ts) AS u FROM tp_cost`,
+					// Two INTEGER columns that cost nothing to compute: what carrying 8 more bytes a row costs alone.
+					carry: `SELECT ${x}, CAST(y AS INTEGER) AS s, CAST(y AS INTEGER) AS n FROM tp_cost`,
+					// Split into whole seconds and nanoseconds in SQL, as it was first built: a 64-bit division a row.
+					split: `SELECT ${x}, CAST(${us} // 1000000 AS INTEGER) AS s, CAST((${us} % 1000000) * 1000 AS INTEGER) AS n FROM tp_cost`
+				};
+				const kinds = Object.keys(variants);
+				const ms = Object.fromEntries(kinds.map((k) => [k, []]));
+				for (let run = 0; run < 8; run++) {
+					// Each in turn, the order turned each run.
+					for (let i = 0; i < kinds.length; i++) {
+						const kind = kinds[(i + run) % kinds.length];
+						const sql = `${variants[kind]} /* ${nonce++} */`;
+						const t = performance.now();
+						const table = await queryEngine.query(sql);
+						const took = performance.now() - t;
+						if (table.numRows !== n) throw new Error(`${table.numRows} rows of ${n}`);
+						// The first of each is a warm-up.
+						if (run > 0) ms[kind].push(took);
+					}
+				}
+				out.push({
+					rows: n,
+					medians: Object.fromEntries(kinds.map((k) => [k, median(ms[k])])),
+					runs: ms
+				});
+			}
+			await queryEngine.exec(`DROP TABLE IF EXISTS tp_cost`);
+			const version = (await queryEngine.query(`SELECT version() AS v`)).toArray()[0].v;
+			costResult = out
+				.map(
+					(r) =>
+						`${r.rows / 1000}K rows: ` +
+						Object.entries(r.medians)
+							.map(([k, v]) => `${k} ${fmt(v, 1)} ms`)
+							.join(', ')
+				)
+				.join('; ');
+			const blob = new Blob(
+				[
+					JSON.stringify({
+						page: 'time-precision',
+						check: 'words cost',
+						duckdb: String(version),
+						userAgent: navigator.userAgent,
+						results: out
+					})
+				],
+				{ type: 'application/json' }
+			);
+			const a = document.createElement('a');
+			a.href = URL.createObjectURL(blob);
+			a.download = 'time-words-cost.json';
+			a.click();
+			URL.revokeObjectURL(a.href);
+		} catch (error) {
+			costResult = `Words cost failed: ${String(error?.message ?? error)}`;
+		}
+	}
+
 	async function sqlSplit() {
 		splitResult = 'running…';
 		try {
-			const origin = Date.parse(`${BASE}T00:00:00Z`) / 1000;
-			const sixty = 60n * 365n * 86400n * 1_000_000n;
+			const origin = BigInt(Date.parse(`${BASE}T00:00:00Z`)) * 1000n;
+			const far = 150n * 365n * 86400n * 1_000_000n;
+			// Microseconds since the epoch: around an instant, far either side (past 32 bits of seconds), before 1970.
 			const cases = [
 				0n,
 				1n,
-				999_999n,
-				1_000_000n,
-				1_000_001n,
 				-1n,
-				-999_999n,
-				-1_000_000n,
-				-1_000_001n,
-				-2_000_000n,
-				123_456_789_012n,
-				-123_456_789_012n,
-				sixty + 250_001n,
-				-sixty - 250_001n
+				origin,
+				origin + 1n,
+				origin + 999_999n,
+				origin + 1_000_001n,
+				origin - 1n,
+				origin - 1_000_001n,
+				origin + 123_456_789_012n,
+				origin + far + 250_001n,
+				origin - far - 250_001n
 			];
-			const values = cases
-				.map((us, i) => `(${i}, make_timestamp(${BigInt(origin) * 1_000_000n + us}))`)
-				.join(', ');
+			const values = cases.map((us, i) => `(${i}, make_timestamp(${us}))`).join(', ');
 			await queryEngine.exec(
 				`CREATE OR REPLACE TABLE tp_split AS SELECT * FROM (VALUES ${values}, (${cases.length}, NULL)) v(i, ts)`
 			);
-			const w = timeWordsSql('ts', origin);
-			const rows = (
-				await queryEngine.query(
-					`SELECT i::INTEGER AS i, ${w.seconds} AS s, ${w.nanos} AS n,
-						typeof(${w.seconds}) AS ts, typeof(${w.nanos}) AS tn FROM tp_split ORDER BY i`
-				)
-			).toArray();
+			const m = timeMicrosSql('ts');
+			const table = await queryEngine.query(
+				`SELECT i::INTEGER AS i, ${m} AS m, CAST(${m} AS VARCHAR) AS text, typeof(${m}) AS type FROM tp_split ORDER BY i`
+			);
+			// What the store uploads: the batch's own values, which must be an i64 array.
+			const batch = table.getChild('m')?.data?.[0]?.values;
+			const arrow = batch?.constructor?.name ?? 'none';
 			const version = (await queryEngine.query(`SELECT version() AS v`)).toArray()[0].v;
-			const out = rows.map((r) => {
-				const i = Number(r.i);
-				const want = i < cases.length ? timeWordsOf(cases[i]) : { seconds: 0, nanos: -1 };
+			// By column, and never the i64 column as JS numbers: Arrow's reader
+			// refuses one past 2^53, which the NULL's sentinel is.
+			const texts = table.getChild('text').toArray();
+			const types = table.getChild('type').toArray();
+			const out = Array.from(texts, (text, i) => {
+				const r = { text, type: types[i] };
+				const want = String(i < cases.length ? cases[i] : TIME_NULL_MICROS);
 				return {
-					micros: i < cases.length ? String(cases[i]) : null,
-					seconds: Number(r.s),
-					nanos: Number(r.n),
-					wantSeconds: want.seconds,
-					wantNanos: want.nanos,
-					types: [r.ts, r.tn],
+					want,
+					got: String(r.text),
+					fromBatch: batch instanceof BigInt64Array ? String(batch[i]) : null,
+					type: r.type,
 					ok:
-						Number(r.s) === want.seconds &&
-						Number(r.n) === want.nanos &&
-						r.ts === 'INTEGER' &&
-						r.tn === 'INTEGER'
+						String(r.text) === want &&
+						r.type === 'BIGINT' &&
+						batch instanceof BigInt64Array &&
+						String(batch[i]) === want
 				};
 			});
+			// A TIMESTAMPTZ is its own instant whatever the session's zone (no cast to TIMESTAMP on the way).
+			// Under the session's zone as it is, not one set here: the browser's
+			// own reads back as an offset ('UTC+0100') that neither SET nor RESET
+			// takes, so a zone set for the check could not be put back. Any zone
+			// but UTC shows a shift (a cast to TIMESTAMP on the way would be one).
+			let zone = 'not run';
+			try {
+				const session = String(
+					(await queryEngine.query(`SELECT current_setting('TimeZone') AS z`)).toArray()[0].z
+				);
+				const tz = timeMicrosSql(`TIMESTAMPTZ '${BASE} 00:00:00.000001+00'`);
+				const got = String(
+					(await queryEngine.query(`SELECT CAST(${tz} AS VARCHAR) AS t`)).toArray()[0].t
+				);
+				zone = `${got === String(origin + 1n) ? 'right' : `wrong: ${got}`} (session ${session})`;
+			} catch (error) {
+				zone = `failed: ${String(error?.message ?? error)}`;
+			}
 			const wrong = out.filter((r) => !r.ok).length;
-			splitResult = `DuckDB ${version}: ${out.length - wrong} of ${out.length} right`;
+			splitResult = `DuckDB ${version}: ${out.length - wrong} of ${out.length} right, batches ${arrow}, TIMESTAMPTZ ${zone}`;
+			const w = { micros: m, arrow, zone };
 			const blob = new Blob(
 				[
 					JSON.stringify({
@@ -892,11 +1031,16 @@ struct O { @builtin(position) pos: vec4<f32>, @location(0) @interpolate(flat) t:
 			</button>
 			{#if deriveFailed}<span>Derive failed: {deriveFailed}</span>{/if}
 			<button onclick={readOrigins}>GPU origins</button>
-			<button onclick={sqlSplit}>SQL split</button>
+			<button onclick={sqlSplit}>SQL exact</button>
+			<button onclick={wordsCost}>Words cost</button>
+			{#if costResult}<span>{costResult}</span>{/if}
 			{#if splitResult}<span>{splitResult}</span>{/if}
 			{#if deriveResult}
 				<span>
-					{deriveResult.differFromReference} of {deriveResult.checked} differ; GPU
+					{deriveResult.differFromReference} of {deriveResult.checked} differ ({deriveResult.differNear}
+					of {deriveResult.checkedNear} near g, largest share {deriveResult.largestDifferenceShare.toExponential(
+						1
+					)}); GPU
 					{fmt(deriveResult.gpuMsMedian, 3)} ms; submit to done
 					{fmt(deriveResult.submitToDoneMsMedian, 2)} ms
 				</span>
@@ -906,7 +1050,9 @@ struct O { @builtin(position) pos: vec4<f32>, @location(0) @interpolate(flat) t:
 			<p class="note">
 				{#each origins.scales as o, i (i)}
 					<span
-						>{o.name}: origin {o.gpuOrigin} s, {o.allDerived ? 'derived' : 'not derived'}, due {o.due};
+						>{o.name}: origin {o.gpuOrigin} s, {o.exactWanted ? 'exact wanted' : 'floats'}, {o.allDerived
+							? 'derived'
+							: 'not derived'}, due {o.due};
 					</span>
 				{/each}
 				{#each origins.scales as o, i (i)}

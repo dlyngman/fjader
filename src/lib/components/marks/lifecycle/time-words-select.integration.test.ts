@@ -14,7 +14,8 @@ import { TimeScaleState } from '$lib/scales/TimeScaleState.svelte';
 import { LinearScaleState } from '$lib/scales/LinearScaleState.svelte';
 import { SCALE_PRIORITIES } from '$lib/scales/ScalePriorities';
 import { ArrowDataAccessor } from '$lib/data/DataAccessor';
-import { timeWordAliases } from '$lib/sql/time-words';
+import { timeMicrosAlias } from '$lib/sql/time-words';
+import { TIME_NULL_MICROS } from '$lib/gpu/time-derive';
 
 interface DB {
 	run(sql: string): Promise<void>;
@@ -65,9 +66,15 @@ afterAll(async () => {
 	await db?.close();
 });
 
-function timeChart() {
+function timeChart(deep = true) {
 	const x = new TimeScaleState('started', [0, 1], 'time', [1e-6, 1e6], {}, null);
 	x.addDatetimeExtent([T0, new Date('2025-01-01T00:00:00Z')], 'extent', { instant: true });
+	if (deep) {
+		// A minute, half a year in: the view has gone deep, and exact values are wanted.
+		x.domain.set([180 * 86400, 180 * 86400 + 60], { instant: true });
+		x.updateRenderState(0);
+		expect(x.exactWanted).toBe(true);
+	}
 	return {
 		chartId: 'chart-1',
 		xScaleState: x,
@@ -83,7 +90,7 @@ function timeChart() {
 }
 
 /** The rows a mark's query returns, by v. */
-async function rowsOf(select: Record<string, unknown>, timeWords: boolean) {
+async function rowsOf(select: Record<string, unknown>, timeWords: boolean, deep = true) {
 	const lifecycle = new MarkLifecycleV2(
 		{
 			markType: 'dot',
@@ -99,7 +106,7 @@ async function rowsOf(select: Record<string, unknown>, timeWords: boolean) {
 		} as never,
 		{} as never,
 		{ onIdentityReset: () => () => {} } as never,
-		timeChart() as never,
+		timeChart(deep) as never,
 		'dot-1',
 		{ selection: { predicate: () => null } } as never
 	);
@@ -111,10 +118,9 @@ async function rowsOf(select: Record<string, unknown>, timeWords: boolean) {
 	return rows.sort((a, b) => Number(a.y) - Number(b.y));
 }
 
-/** A row's words for `channel`, as the instant they name in microseconds from t0. */
+/** A row's exact value for `channel`, as the instant it names in microseconds from t0. */
 function instant(row: Record<string, unknown>, channel: string): bigint {
-	const alias = timeWordAliases(channel);
-	return BigInt(Number(row[alias.seconds])) * 1_000_000n + BigInt(Number(row[alias.nanos])) / 1000n;
+	return BigInt(row[timeMicrosAlias(channel)] as bigint | number) - BigInt(T0.getTime()) * 1000n;
 }
 
 describe('a mark’s exact time words', () => {
@@ -125,11 +131,11 @@ describe('a mark’s exact time words', () => {
 		// (A microsecond after t0 comes out 0.95 µs: epoch() is a DOUBLE.)
 		expect(Number(rows[0].x)).toBeCloseTo(1e-6, 6);
 		expect(Number(rows[1].x)).toBe(Math.fround(Number(micros(ROWS[1].started)) / 1e6));
-		const alias = timeWordAliases('x');
-		for (const r of rows) {
-			expect(Number(r[alias.nanos])).toBeGreaterThanOrEqual(0);
-			expect(Number(r[alias.nanos])).toBeLessThan(1e9);
-		}
+	});
+
+	it('are not selected until the axis’s view has gone deep: the query is the one it was', async () => {
+		const rows = await rowsOf({ x: 'started', y: 'v' }, true, false);
+		expect(Object.keys(rows[0]).sort()).toEqual(['x', 'y']);
 	});
 
 	it('are not selected by a mark that does not ask', async () => {
@@ -141,8 +147,8 @@ describe('a mark’s exact time words', () => {
 		const rows = await rowsOf({ x1: 'started', x2: 'ended', y: 'v' }, true);
 		expect(rows.map((r) => instant(r, 'x1'))).toEqual(ROWS.map((r) => micros(r.started)));
 		expect(instant(rows[0], 'x2')).toBe(micros(ROWS[0].ended!));
-		const alias = timeWordAliases('x2');
-		expect([Number(rows[2][alias.seconds]), Number(rows[2][alias.nanos])]).toEqual([0, -1]);
+		// The least i64: the driver hands it back as the nearest double, -2^63 itself.
+		expect(Number(rows[2][timeMicrosAlias('x2')])).toBe(Number(TIME_NULL_MICROS));
 	});
 
 	it('are not selected by a query that aggregates: its time channel is a key', async () => {
@@ -151,35 +157,27 @@ describe('a mark’s exact time words', () => {
 	});
 });
 
-describe('the words out of a result', () => {
-	const alias = timeWordAliases('x');
-	const table = (seconds: unknown, nanos: unknown) =>
-		tableFromArrays({
-			x: Float32Array.of(0, 1, 2),
-			[alias.seconds]: seconds,
-			[alias.nanos]: nanos
-		} as never);
+describe('the exact values out of a result', () => {
+	const alias = timeMicrosAlias('x');
+	const table = (micros: unknown) =>
+		tableFromArrays({ x: Float32Array.of(0, 1, 2), [alias]: micros } as never);
 
-	it('are the result’s own Int32Arrays, a batch each, not converted', () => {
-		const t = table(Int32Array.of(0, 1, -2), Int32Array.of(5, 999_999_999, -1));
-		const words = new ArrowDataAccessor(t).timeWords('x')!;
+	it('are the result’s own BigInt64Arrays, a batch each, not converted', () => {
+		const t = table(BigInt64Array.of(0n, 1_420_070_400_000_001n, TIME_NULL_MICROS));
+		const words = new ArrowDataAccessor(t).timeMicros('x')!;
 		expect(words.rows).toBe(3);
-		expect(words.seconds.length).toBe(1);
-		expect(words.seconds[0]).toBeInstanceOf(Int32Array);
-		expect(Array.from(words.seconds[0])).toEqual([0, 1, -2]);
-		expect(Array.from(words.nanos[0])).toEqual([5, 999_999_999, -1]);
+		expect(words.micros.length).toBe(1);
+		expect(words.micros[0]).toBeInstanceOf(BigInt64Array);
+		expect(Array.from(words.micros[0])).toEqual([0n, 1_420_070_400_000_001n, TIME_NULL_MICROS]);
 		// The channel itself is read as before.
 		expect(new ArrowDataAccessor(t).getColumn('x')).toBeInstanceOf(Float32Array);
 	});
 
-	it('are null when the result has none, or not as INTEGER', () => {
-		expect(new ArrowDataAccessor(tableFromArrays({ x: Float32Array.of(0) })).timeWords('x')).toBe(
+	it('are null when the result has none, or not as BIGINT', () => {
+		expect(new ArrowDataAccessor(tableFromArrays({ x: Float32Array.of(0) })).timeMicros('x')).toBe(
 			null
 		);
-		const floats = table(Float32Array.of(0, 1, 2), Int32Array.of(0, 0, 0));
-		expect(new ArrowDataAccessor(floats).timeWords('x')).toBe(null);
-		expect(
-			new ArrowDataAccessor(table(Int32Array.of(0, 1, 2), Int32Array.of(0, 0, 0))).timeWords('y')
-		).toBe(null);
+		expect(new ArrowDataAccessor(table(Int32Array.of(0, 1, 2))).timeMicros('x')).toBe(null);
+		expect(new ArrowDataAccessor(table(BigInt64Array.of(0n, 1n, 2n))).timeMicros('y')).toBe(null);
 	});
 });

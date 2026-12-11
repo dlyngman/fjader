@@ -4,9 +4,9 @@
  * DERIVED column, one a source and scale). See time-derive.ts for the format
  * and the kernel.
  *
- * A source is a result's time channel: `[seconds × rows][nanoseconds × rows]`
- * from the scale's origin t0, written a record batch at its row offset in
- * each half. No row is touched in JS and the batches are never joined up.
+ * A source is a result's time channel: an i64 of microseconds since the
+ * epoch a row, written a record batch at its row offset as the result holds
+ * it. No row is touched in JS and the batches are never joined up.
  * Whoever made it releases it; a result of as many rows may be written over
  * the last (`rewrite`).
  *
@@ -20,7 +20,7 @@
  * column.
  */
 
-import type { TimeWordBatches } from '$lib/data/DataAccessor';
+import type { TimeMicrosBatches } from '$lib/data/DataAccessor';
 import type { GpuColumn } from './gpu-column';
 import { TIME_DERIVE_PARAMS_BYTES, TIME_DERIVE_WGSL, TIME_DERIVE_WORKGROUP } from './time-derive';
 
@@ -37,6 +37,8 @@ export interface TimeOriginScale {
 	readonly gpuOriginVersion: number;
 	/** The GPU origin in whole seconds from t0, read without subscribing. */
 	readonly gpuOriginNow: number;
+	/** t0 in whole seconds since the epoch, or null before there is one. */
+	readonly originSeconds: number | null;
 	gpuOriginDue(): 'no' | 'soft' | 'hard';
 	gpuOriginWanted(): number;
 	setGpuOrigin(seconds: number): boolean;
@@ -46,11 +48,11 @@ export interface TimeOriginScale {
 }
 
 /** A buffer is never empty, and a storage binding is whole elements. */
-const MIN_WORDS = 1;
+const MIN_ROWS = 1;
 
-/** A time channel's exact values on the GPU: seconds of every row, then nanoseconds. */
+/** A time channel's exact values on the GPU: an i64 of microseconds since the epoch a row. */
 export class TimeSource {
-	/** `[seconds × rows][nanoseconds × rows]`, or null: no device yet, or given up. */
+	/** Eight bytes a row, or null: no device yet, or given up. */
 	buffer: GPUBuffer | null = null;
 	rows = 0;
 	/** Moves when the rows are written. */
@@ -58,7 +60,7 @@ export class TimeSource {
 	/** Who holds it: its maker and each column derived from it (the store's). */
 	holders = 0;
 	/** Words not yet on the GPU (no device when they came): written by the next frame. */
-	pending: TimeWordBatches | null = null;
+	pending: TimeMicrosBatches | null = null;
 }
 
 /** A source's values as an f32 a row, in seconds from a scale's GPU origin. */
@@ -115,7 +117,7 @@ export class TimeColumns {
 	/** The scales with a derived column, each once: what the origin's step walks, every frame. */
 	#scales: TimeOriginScale[] = [];
 	#pipeline: GPUComputePipeline | null = null;
-	#paramsScratch = new Int32Array(TIME_DERIVE_PARAMS_BYTES / 4);
+	#paramsScratch = new Uint32Array(TIME_DERIVE_PARAMS_BYTES / 4);
 	#passDescriptor: GPUComputePassDescriptor = { label: 'time-derive' };
 
 	constructor(host: TimeColumnsHost) {
@@ -123,7 +125,7 @@ export class TimeColumns {
 	}
 
 	/** A source of `words`, held by the caller. Pair with `releaseSource`. */
-	source(words: TimeWordBatches): TimeSource {
+	source(words: TimeMicrosBatches): TimeSource {
 		const source = new TimeSource();
 		source.holders = 1;
 		source.rows = words.rows;
@@ -138,7 +140,7 @@ export class TimeColumns {
 	 * derived from it stay, and are derived again by the next frame. False,
 	 * and nothing written, when the rows are not as many or it was given up.
 	 */
-	rewrite(source: TimeSource, words: TimeWordBatches): boolean {
+	rewrite(source: TimeSource, words: TimeMicrosBatches): boolean {
 		if (source.holders === 0 || source.rows !== words.rows) return false;
 		source.pending = words;
 		this.#upload(source);
@@ -269,9 +271,15 @@ export class TimeColumns {
 					{ binding: 2, resource: { buffer: column.params } }
 				]
 			});
+			// The origin as the instant it is: t0 and the GPU origin from it,
+			// both whole seconds, in microseconds as two words.
+			// (Whole numbers under 2^53: exact in a double. A word before
+			// 1970 wraps into the Uint32Array as two's complement.)
+			const g = ((scale.originSeconds ?? 0) + scale.gpuOriginNow) * 1e6;
 			const params = this.#paramsScratch;
-			params[0] = scale.gpuOriginNow;
-			params[1] = 0;
+			const gHi = Math.floor(g / 4294967296);
+			params[0] = g - gHi * 4294967296;
+			params[1] = gHi;
 			params[2] = source.rows;
 			params[3] = 0;
 			device.queue.writeBuffer(column.params, 0, params);
@@ -301,7 +309,7 @@ export class TimeColumns {
 		this.#pipeline = null;
 	}
 
-	/** The source's pending words onto the GPU, a batch at its row offset in each half. */
+	/** The source's pending values onto the GPU, a batch at its row offset. */
 	#upload(source: TimeSource): void {
 		const words = source.pending;
 		const device = this.#host.device;
@@ -309,16 +317,14 @@ export class TimeColumns {
 		const rows = source.rows;
 		source.buffer ??= device.createBuffer({
 			label: 'time-source',
-			size: Math.max(MIN_WORDS, rows * 2) * 4,
+			size: Math.max(MIN_ROWS, rows) * 8,
 			usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST
 		});
 		let row = 0;
-		for (let i = 0; i < words.seconds.length; i++) {
-			const seconds = words.seconds[i] as Int32Array<ArrayBuffer>;
-			const nanos = words.nanos[i] as Int32Array<ArrayBuffer>;
-			device.queue.writeBuffer(source.buffer, row * 4, seconds);
-			device.queue.writeBuffer(source.buffer, (rows + row) * 4, nanos);
-			row += seconds.length;
+		for (let i = 0; i < words.micros.length; i++) {
+			const micros = words.micros[i] as BigInt64Array<ArrayBuffer>;
+			device.queue.writeBuffer(source.buffer, row * 8, micros);
+			row += micros.length;
 		}
 		source.pending = null;
 		source.version++;
@@ -330,7 +336,7 @@ export class TimeColumns {
 		if (!device || column.buffer) return;
 		column.buffer = device.createBuffer({
 			label: 'time-derived',
-			size: Math.max(MIN_WORDS, column.length) * 4,
+			size: Math.max(MIN_ROWS, column.length) * 4,
 			// As a resident column's: VERTEX for an instance attribute,
 			// COPY_SRC for a morph that copies a column into its own buffers.
 			usage:

@@ -21,7 +21,7 @@
  * in an order that matters (see there).
  */
 
-import { timeWordsSql, type TimeWordsSql } from '$lib/sql/time-words';
+import { timeMicrosSql } from '$lib/sql/time-words';
 import { TimeChannels } from './time-channels.svelte';
 import type { DerivedTimeColumn } from '$lib/gpu/TimeColumns.svelte';
 import type { ResolvedFit } from '../utils/fit-domain';
@@ -2113,9 +2113,20 @@ export class MarkLifecycleV2 {
 		return joinsIdsAfterGrouping(this.#config.select, this.#transformCompiler.hasHaving());
 	}
 
-	/** Whether the mark's time channels are drawn from derived columns: asked for, and no JS transform remakes the rows. */
+	/**
+	 * Whether the mark's time channels are drawn from derived columns: asked
+	 * for, no JS transform remakes the rows, and a time axis's view has gone
+	 * deep enough to need them (TimeScaleState.exactWanted, read reactively:
+	 * the query parts follow it, and the mark queries again with the words).
+	 */
 	get #wantsTimeWords(): boolean {
-		return !!this.#config.timeWords && !this.#transformCompiler.hasJSTransforms();
+		if (!this.#config.timeWords || this.#transformCompiler.hasJSTransforms()) return false;
+		return this.#exactWanted('x') || this.#exactWanted('y');
+	}
+
+	#exactWanted(axis: 'x' | 'y'): boolean {
+		if (this.#scaleTypeOf(axis) !== 'time') return false;
+		return (this.#scaleOf(axis) as TimeScaleState | null)?.exactWanted === true;
 	}
 
 	/**
@@ -2131,12 +2142,12 @@ export class MarkLifecycleV2 {
 	 * Each exact time channel as its two integer words from its axis's origin
 	 * (QueryParts.timeWords).
 	 */
-	#timeWordsOf(exact: Map<string, ExprNode>): Map<string, TimeWordsSql> {
-		const words = new Map<string, TimeWordsSql>();
+	#timeWordsOf(exact: Map<string, ExprNode>): Map<string, string> {
+		const words = new Map<string, string>();
 		for (const [channel, expr] of exact) {
-			const origin = this.#timeOrigin(channel[0] === 'y' ? 'y' : 'x');
-			if (origin === null || !Number.isInteger(origin)) continue;
-			words.set(channel, timeWordsSql(String(expr), origin));
+			const axis = channel[0] === 'y' ? 'y' : 'x';
+			if (!this.#exactWanted(axis)) continue;
+			words.set(channel, timeMicrosSql(String(expr)));
 		}
 		return words;
 	}

@@ -1,4 +1,4 @@
-import { timeWordAliases, type TimeWordsSql } from '$lib/sql/time-words';
+import { timeMicrosAlias } from '$lib/sql/time-words';
 import {
 	isNode,
 	isAggregateExpression,
@@ -105,13 +105,13 @@ export interface QueryParts {
 	timeChannels?: Map<string, ExprNode>;
 	/**
 	 * The time channels whose values the mark also wants EXACT, each as its
-	 * two integer words in SQL (sql/time-words: whole seconds and nanoseconds
-	 * from the scale's origin). Selected beside the channel's own column under
-	 * `timeWordAliases`, as they are (never cast to REAL), by a query that
+	 * two words in SQL (sql/time-words: the instant's microseconds since the
+	 * epoch, one BIGINT). Selected beside the channel's own column under
+	 * `timeMicrosAlias`, as it is (never cast to REAL), by a query that
 	 * returns the table's rows: one that groups or aggregates has its time
 	 * channels as keys and bin edges, and selects none.
 	 */
-	timeWords?: Map<string, TimeWordsSql>;
+	timeWords?: Map<string, string>;
 	/**
 	 * `nulls="drop"`: the categorical channels whose NULL the mark leaves out.
 	 * Stated by CHANNEL, not by source column, so every path filters in the
@@ -257,19 +257,17 @@ export function castReal(expr: unknown): ExprNode {
 
 /**
  * `parts` with its exact time channels' words in the select (`timeWords`),
- * each two INTEGER columns as they are: after any cast to REAL, which they
- * must not have. Only for a query of the table's own rows.
+ * each one BIGINT column as it is: after any cast to REAL, which it must
+ * not have. Only for a query of the table's own rows.
  */
 export function withTimeWords(parts: QueryParts): QueryParts {
 	const words = parts.timeWords;
 	if (!words || words.size === 0) return parts;
 	if (parts.hasAggregates || parts.hasWindowAggregates || parts.groupKeys !== null) return parts;
 	const selectDef: Record<string, unknown> = { ...parts.selectDef };
-	for (const [channel, word] of words) {
+	for (const [channel, micros] of words) {
 		if (!(channel in parts.selectDef)) continue;
-		const alias = timeWordAliases(channel);
-		selectDef[alias.seconds] = sql([word.seconds] as unknown as TemplateStringsArray);
-		selectDef[alias.nanos] = sql([word.nanos] as unknown as TemplateStringsArray);
+		selectDef[timeMicrosAlias(channel)] = sql([micros] as unknown as TemplateStringsArray);
 	}
 	return { ...parts, selectDef };
 }

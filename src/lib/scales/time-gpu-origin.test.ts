@@ -185,6 +185,31 @@ describe('a time scale’s GPU origin', () => {
 		expect(scale.allDerived).toBe(false);
 	});
 
+	it('wants exact values only once its view has gone deep, and from then on', () => {
+		const scale = tenYears();
+		show(scale, 0, 10 * YEAR);
+		expect(scale.exactWanted).toBe(false);
+		// A month, three years in: 36 widths from t0.
+		show(scale, 3 * YEAR, 30 * 86400);
+		expect(scale.exactWanted).toBe(false);
+		// A week there: 156 widths.
+		show(scale, 3 * YEAR, 7 * 86400);
+		expect(scale.exactWanted).toBe(true);
+		// Back out: it stays.
+		show(scale, 0, 10 * YEAR);
+		expect(scale.exactWanted).toBe(true);
+	});
+
+	it('does not want them near t0 however deep', () => {
+		const scale = tenYears();
+		show(scale, 0, 60);
+		expect(scale.exactWanted).toBe(false);
+		show(scale, 3600, 60);
+		expect(scale.exactWanted).toBe(false);
+		show(scale, 2 * 3600, 60);
+		expect(scale.exactWanted).toBe(true);
+	});
+
 	it('has nothing due with no mark at all', () => {
 		const scale = new TimeScaleState('t', [0, 1], 'time', [1, 1e12], {}, null);
 		expect(scale.allDerived).toBe(false);

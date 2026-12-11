@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeAll } from 'vitest';
 import { TimeColumns, type TimeOriginScale } from './TimeColumns.svelte';
-import type { TimeWordBatches } from '$lib/data/DataAccessor';
+import type { TimeMicrosBatches } from '$lib/data/DataAccessor';
 import { TIME_DERIVE_WORKGROUP } from './time-derive';
 
 /**
@@ -49,8 +49,8 @@ function setup(withDevice = true) {
 			return d;
 		},
 		queue: {
-			writeBuffer(buffer: FakeBuffer, offset: number, data: Int32Array) {
-				writes.push({ buffer, offset, data: Array.from(data) });
+			writeBuffer(buffer: FakeBuffer, offset: number, data: BigInt64Array | Uint32Array) {
+				writes.push({ buffer, offset, data: Array.from(data, Number) });
 			}
 		}
 	};
@@ -100,6 +100,7 @@ function scaleAt(g = 0) {
 	const scale = {
 		gpuOriginVersion: 0,
 		gpuOriginNow: g,
+		originSeconds: 0 as number | null,
 		gpuOriginDue: () => 'no' as const,
 		gpuOriginWanted: () => 0,
 		setGpuOrigin(seconds: number) {
@@ -112,17 +113,18 @@ function scaleAt(g = 0) {
 	return scale satisfies TimeOriginScale;
 }
 
-/** Words in batches: each batch a list of [seconds, nanoseconds]. */
-function words(...batches: [number, number][][]): TimeWordBatches {
+/** Exact values in batches: each batch a list of [seconds, microseconds past them]. */
+function words(...batches: [number, number][][]): TimeMicrosBatches {
 	return {
-		seconds: batches.map((b) => Int32Array.from(b, (r) => r[0])),
-		nanos: batches.map((b) => Int32Array.from(b, (r) => r[1])),
+		micros: batches.map((b) =>
+			BigInt64Array.from(b, (r) => BigInt(r[0]) * 1_000_000n + BigInt(r[1]))
+		),
 		rows: batches.reduce((n, b) => n + b.length, 0)
 	};
 }
 
 describe('a time source', () => {
-	it('is the seconds of every row, then the nanoseconds, a batch at its row offset', () => {
+	it('is eight bytes a row as the result holds them, a batch at its row offset', () => {
 		const { store, made, writes } = setup();
 		const source = store.source(
 			words(
@@ -136,10 +138,8 @@ describe('a time source', () => {
 		expect(source.rows).toBe(3);
 		expect(made.map((b) => b.size)).toEqual([24]);
 		expect(writes.map((w) => [w.offset, w.data])).toEqual([
-			[0, [10, 11]],
-			[12, [1, 2]],
-			[8, [12]],
-			[20, [3]]
+			[0, [10_000_001, 11_000_002]],
+			[16, [12_000_003]]
 		]);
 		// The result's memory is not kept once it is on the GPU.
 		expect(source.pending).toBe(null);
@@ -152,7 +152,7 @@ describe('a time source', () => {
 		expect(store.rewrite(source, words([[5, 6]]))).toBe(true);
 		expect(source.version).toBe(version + 1);
 		expect(made.length).toBe(1);
-		expect(writes.slice(-2).map((w) => w.data)).toEqual([[5], [6]]);
+		expect(writes.slice(-1).map((w) => w.data)).toEqual([[5_000_006]]);
 
 		expect(
 			store.rewrite(
@@ -188,9 +188,31 @@ describe('a derived time column', () => {
 			column.params
 		]);
 		expect(dispatches[0].workgroups).toBe(1);
-		// The params: the scale's GPU origin in whole seconds, and the rows.
+		// The params: the scale's GPU origin as its instant in microseconds
+		// since the epoch, low word then high, and the rows.
 		const params = writes.filter((w) => w.buffer === (column.params as never));
-		expect(params.map((w) => w.data)).toEqual([[64, 0, 1, 0]]);
+		expect(params.map((w) => w.data)).toEqual([[64_000_000, 0, 1, 0]]);
+	});
+
+	it('is given its origin as t0 and the GPU origin together, in two words, before the epoch too', () => {
+		const { store, encode, writes } = setup();
+		const paramsOf = (t0: number, g: number) => {
+			const scale = scaleAt(g);
+			scale.originSeconds = t0;
+			const column = store.derived(store.source(words([[1, 0]])), scale);
+			encode();
+			return writes.filter((w) => w.buffer === (column.params as never)).at(-1)!.data;
+		};
+		const wordsOf = (seconds: number) => {
+			const micros = BigInt.asUintN(64, BigInt(seconds) * 1_000_000n);
+			return [Number(micros & 0xffffffffn), Number(micros >> 32n)];
+		};
+		// 2015 and ten years on: past 32 bits of microseconds.
+		expect(paramsOf(1_420_070_400, 315_359_872).slice(0, 2)).toEqual(
+			wordsOf(1_420_070_400 + 315_359_872)
+		);
+		// 1900: two's complement.
+		expect(paramsOf(-2_208_988_800, 3600).slice(0, 2)).toEqual(wordsOf(-2_208_988_800 + 3600));
 	});
 
 	it('is derived again when its scale’s origin moves or its source is written, and not otherwise', () => {

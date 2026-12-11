@@ -1,23 +1,22 @@
 import type { Table } from '@uwdata/flechette';
-import { timeWordAliases } from '$lib/sql/time-words';
+import { timeMicrosAlias } from '$lib/sql/time-words';
 
-/** A time channel's two words as a result holds them: a batch's seconds and its nanoseconds side by side. */
-export interface TimeWordBatches {
-	seconds: Int32Array[];
-	nanos: Int32Array[];
+/** A time channel's exact values as a result holds them: a batch's microseconds since the epoch, an i64 a row. */
+export interface TimeMicrosBatches {
+	micros: BigInt64Array[];
 	rows: number;
 }
 
-/** A column's batches as Int32Arrays, or null when it is not an INTEGER column without NULLs. */
-function int32Batches(column: unknown): Int32Array[] | null {
+/** A column's batches as BigInt64Arrays, or null when it is not a BIGINT column without NULLs. */
+function int64Batches(column: unknown): BigInt64Array[] | null {
 	const data = (
 		column as { data?: readonly { values: unknown; length: number; nullCount: number }[] } | null
 	)?.data;
 	if (!data) return null;
-	const batches: Int32Array[] = [];
+	const batches: BigInt64Array[] = [];
 	for (const batch of data) {
 		const values = batch.values;
-		if (!(values instanceof Int32Array) || batch.nullCount) return null;
+		if (!(values instanceof BigInt64Array) || batch.nullCount) return null;
 		if (batch.length) batches.push(values.subarray(0, batch.length));
 	}
 	return batches;
@@ -113,23 +112,18 @@ export class ArrowDataAccessor {
 	}
 
 	/**
-	 * A time channel's two exact words (sql/time-words), as the result holds
-	 * them: an Int32Array a record batch for each, in order, each exactly its
-	 * rows. Views of the result's own memory: nothing copied, joined up or
+	 * A time channel's exact values (sql/time-words), as the result holds
+	 * them: a BigInt64Array a record batch, in order, each exactly its rows.
+	 * Views of the result's own memory: nothing copied, joined up or
 	 * converted (getColumn would make one Float32Array of them), and no row
-	 * touched. Null when the result has no words for the channel.
+	 * touched. Null when the result has none for the channel.
 	 */
-	timeWords(channel: string): TimeWordBatches | null {
-		const alias = timeWordAliases(channel);
-		const seconds = int32Batches(this.arrowTable.getChild(alias.seconds));
-		const nanos = int32Batches(this.arrowTable.getChild(alias.nanos));
-		if (!seconds || !nanos || seconds.length !== nanos.length) return null;
+	timeMicros(channel: string): TimeMicrosBatches | null {
+		const micros = int64Batches(this.arrowTable.getChild(timeMicrosAlias(channel)));
+		if (!micros) return null;
 		let rows = 0;
-		for (let i = 0; i < seconds.length; i++) {
-			if (seconds[i].length !== nanos[i].length) return null;
-			rows += seconds[i].length;
-		}
-		return { seconds, nanos, rows };
+		for (let i = 0; i < micros.length; i++) rows += micros[i].length;
+		return { micros, rows };
 	}
 
 	withOverlays(overlays: Record<string, Float32Array>): OverlayDataAccessor {

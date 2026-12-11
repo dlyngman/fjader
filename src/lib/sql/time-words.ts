@@ -1,60 +1,27 @@
 /**
- * A time expression as the two integers the GPU holds it in (gpu/time-derive):
- * whole seconds and nanoseconds from a scale's origin, as SQL.
+ * A time expression as the exact value the GPU holds it in (gpu/time-derive):
+ * the instant's microseconds since the epoch, an i64, as SQL.
  *
- * In integers throughout, from the timestamp's microseconds: `epoch()` is a
- * DOUBLE of seconds, a quarter of a microsecond coarse at today's dates. The
- * floor to whole seconds divides non-negative numbers only, so it does not
- * rest on how `//` or `%` round a negative (which engines and versions have
- * differed on): an instant before the origin has seconds below zero and
- * nanoseconds from 0 up, as one after it has.
+ * As the database has it: `epoch_us` of the expression, with no arithmetic
+ * (a split into whole seconds and a fraction here cost a 64-bit division a
+ * row: three times the row query). Not through a cast to TIMESTAMP, which
+ * shifts a TIMESTAMPTZ by the session's time zone; not from an origin, so a
+ * result does not go stale when a scale's origin moves.
  *
- * A NULL is seconds 0 and nanoseconds -1 (TIME_NULL_NS): the columns
- * themselves are never NULL, as a resident column must not be.
+ * A NULL is the least i64 (TIME_NULL_MICROS): the column itself is never
+ * NULL, as a resident column must not be.
  */
 
-/** The SQL of a time value's two words. Both INTEGER, neither ever NULL. */
-export interface TimeWordsSql {
-	seconds: string;
-	nanos: string;
+/** `expr` (a TIMESTAMP, TIMESTAMPTZ or DATE expression, as SQL) as microseconds since the epoch: a BIGINT, never NULL. */
+export function timeMicrosSql(expr: string): string {
+	// The least BIGINT, written so that no literal past the type's range is parsed.
+	return `COALESCE(epoch_us(${expr}), -9223372036854775807 - 1)`;
 }
 
 /**
- * `expr` (a TIMESTAMP or DATE expression, as SQL) as whole seconds and
- * nanoseconds from `originSeconds` (epoch seconds, a whole number: a time
- * scale's `originSeconds`).
+ * The result column a channel's exact value is selected as: beside the
+ * channel's own column (its f32 offset), under a name no channel has.
  */
-export function timeWordsSql(expr: string, originSeconds: number): TimeWordsSql {
-	if (!Number.isInteger(originSeconds)) {
-		throw new Error(`fjader: a time origin is whole seconds, not ${originSeconds}`);
-	}
-	// Microseconds from the origin, a BIGINT.
-	const us = `(epoch_us(CAST((${expr}) AS TIMESTAMP)) - CAST(${originSeconds} AS BIGINT) * 1000000)`;
-	// Its floor to whole seconds: `//` on what is not negative, either way.
-	const whole = `(CASE WHEN ${us} >= 0 THEN ${us} // 1000000 ELSE -((999999 - ${us}) // 1000000) END)`;
-	return {
-		seconds: `COALESCE(CAST(${whole} AS INTEGER), 0)`,
-		nanos: `COALESCE(CAST((${us} - ${whole} * 1000000) * 1000 AS INTEGER), -1)`
-	};
-}
-
-/**
- * The result columns a channel's two words are selected as: beside the
- * channel's own column (its f32 offset), under names no channel has.
- */
-export function timeWordAliases(channel: string): TimeWordsSql {
-	return { seconds: `__fj_s_${channel}`, nanos: `__fj_n_${channel}` };
-}
-
-/** The two words of an instant given in microseconds from the origin: `timeWordsSql`'s arithmetic, for tests and checks. */
-export function timeWordsOf(microsFromOrigin: bigint): { seconds: number; nanos: number } {
-	const million = 1_000_000n;
-	const whole =
-		microsFromOrigin >= 0n
-			? microsFromOrigin / million
-			: -((999_999n - microsFromOrigin) / million);
-	return {
-		seconds: Number(whole),
-		nanos: Number((microsFromOrigin - whole * million) * 1000n)
-	};
+export function timeMicrosAlias(channel: string): string {
+	return `__fj_us_${channel}`;
 }

@@ -10,11 +10,11 @@ import {
 	ORIGIN_SOFT_WIDTHS,
 	ORIGIN_HARD_WIDTHS,
 	TIME_DERIVE_WGSL,
-	TIME_NULL_NS
+	TIME_NULL_MICROS
 } from './time-derive';
 
 /**
- * A time column's derivation: two integers a row to one f32 near the view.
+ * A time column's derivation: an i64 of microseconds a row to one f32 near the view.
  * The arithmetic is the kernel's, step by step in f32; the kernel's WGSL is
  * validated by naga where it is installed. That a device computes it as
  * written is /test/time-precision's GPU check.
@@ -23,23 +23,16 @@ import {
 const f = Math.fround;
 const YEAR = 365 * 86400;
 const W = 3408;
+const us = (seconds: number) => BigInt(Math.round(seconds * 1e6));
 
-/** Instants across a view, as (seconds, nanoseconds) and their exact place in it. */
+/** Instants across a view, as microseconds and their exact place in it. */
 function across(start: number, span: number, n = 257) {
-	const s1 = Math.floor(start);
-	const n1 = Math.round((start - s1) * 1e9);
 	const rows = [];
+	const first = us(start);
+	const width = us(span);
 	for (let i = 0; i < n; i++) {
-		const u = ((i + 0.37) / n) * span;
-		const offSec = Math.floor(u);
-		const offNs = Math.round((u - offSec) * 1e9);
-		let ns = n1 + offNs;
-		let sec = s1 + offSec;
-		if (ns >= 1e9) {
-			ns -= 1e9;
-			sec += 1;
-		}
-		rows.push({ sec, ns, at: (offSec + offNs / 1e9) / span });
+		const off = (width * BigInt(Math.round(((i + 0.37) / n) * 1e6))) / 1_000_000n;
+		rows.push({ micros: first + off, at: Number(off) / Number(width) });
 	}
 	return rows;
 }
@@ -50,7 +43,7 @@ function worst(start: number, span: number, g: number): number {
 	const p3 = f(1 / span);
 	let err = 0;
 	for (const r of across(start, span)) {
-		const d = deriveReference(r.sec, r.ns, g, 0);
+		const d = deriveReference(r.micros, us(g));
 		err = Math.max(err, Math.abs(f(f(d - p1) * p3) - r.at) * W);
 	}
 	return err;
@@ -79,25 +72,31 @@ describe('a time value derived for the GPU', () => {
 		expect(worst(start, span, 0)).toBeGreaterThan(10);
 	});
 
-	it('borrows across a second, so a view on a boundary is as exact as one that is not', () => {
-		// 10 ms across a second's boundary, g the second itself and the one before.
-		const start = 10 * YEAR - 0.005;
-		expect(worst(start, 0.01, 10 * YEAR)).toBeLessThan(0.01);
-		// g a second away is a hundred of these views away: the f32's own
-		// limit there (64 ns), not a carry lost.
-		expect(worst(start, 0.01, 10 * YEAR - 1)).toBeLessThan(0.05);
-		// A row 1 ns before g's second: not 1 - 0.999999999 in floats.
-		expect(deriveReference(99, 999_999_999, 100, 0)).toBe(f(-1e-9));
-		expect(deriveReference(101, 0, 100, 1)).toBe(f(f(999_999_999) * f(1e-9)));
+	it('is exact either side of g, to the microsecond next to it', () => {
+		const g = us(10 * YEAR);
+		expect(deriveReference(g, g)).toBe(0);
+		expect(deriveReference(g + 1n, g)).toBe(f(1e-6));
+		expect(deriveReference(g - 1n, g)).toBe(-f(1e-6));
+		expect(deriveReference(g + 1_500_000n, g)).toBe(1.5);
+		expect(deriveReference(g - 1_500_000n, g)).toBe(-1.5);
+		// A low word that borrows from the high: 2^32 µs, one µs either side.
+		const word = 2n ** 32n;
+		expect(deriveReference(word - 1n, 0n)).toBe(f(f(4294967295) * f(1e-6)));
+		expect(deriveReference(word, 0n)).toBe(f(4294967296 * f(1e-6)));
+		expect(deriveReference(word + 1n, word * 3n)).toBe(-f(f(2 * 4294967296 - 1) * f(1e-6)));
+		expect(deriveReference(-1n, word)).toBe(-f(f(4294967297) * f(1e-6)));
 	});
 
-	it('does not wrap past 2^31 seconds', () => {
-		expect(deriveReference(2_000_000_000, 0, -2_000_000_000, 0)).toBe(f(4_000_000_000));
-		expect(deriveReference(-2_000_000_000, 0, 2_000_000_000, 0)).toBe(f(-4_000_000_000));
+	it('reaches any date a timestamp holds: three centuries either side', () => {
+		const far = us(300 * YEAR);
+		expect(deriveReference(far, -far)).toBeCloseTo(600 * YEAR, -4);
+		expect(deriveReference(-far, far)).toBeCloseTo(-600 * YEAR, -4);
+		// Before the epoch, near g: as exact as after it.
+		expect(deriveReference(-far + 250_000n, -far)).toBe(0.25);
 	});
 
 	it('is NaN for a NULL', () => {
-		expect(deriveReference(5, TIME_NULL_NS, 0, 0)).toBeNaN();
+		expect(deriveReference(TIME_NULL_MICROS, 0n)).toBeNaN();
 	});
 });
 

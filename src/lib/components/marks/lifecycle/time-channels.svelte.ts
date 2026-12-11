@@ -24,7 +24,7 @@ import { TimeScaleState } from '$lib/scales/TimeScaleState.svelte';
 
 export interface TimeChannelsHost {
 	readonly markId: string;
-	/** Whether the mark draws its time channels from derived columns at all. */
+	/** Whether the mark draws its time channels from derived columns now: it asks, and a time axis's view has gone deep. */
 	readonly wanted: () => boolean;
 	/** The mark's result. */
 	readonly table: () => Table | null;
@@ -90,7 +90,7 @@ export class TimeChannels {
 					for (const channel of channels) {
 						const axis = axisOf(channel);
 						const scale = scales[axis];
-						const words = scale instanceof TimeScaleState ? accessor.timeWords(channel) : null;
+						const words = scale instanceof TimeScaleState ? accessor.timeMicros(channel) : null;
 						if (!words || !(scale instanceof TimeScaleState)) {
 							ok[axis] = false;
 							continue;
@@ -116,7 +116,7 @@ export class TimeChannels {
 					const scale = scales[axis];
 					if (!(scale instanceof TimeScaleState)) continue;
 					if (table) scale.setDerived(markId, axis, ok[axis] && has[axis]);
-					else if (wanted) scale.claimDerived(markId, axis);
+					else if (wanted && scale.exactWanted) scale.claimDerived(markId, axis);
 					else scale.setDerived(markId, axis, false);
 				}
 				this.#held = table ? { table, columns } : null;
