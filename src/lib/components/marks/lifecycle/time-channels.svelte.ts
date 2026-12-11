@@ -19,7 +19,7 @@
 
 import { untrack } from 'svelte';
 import type { Table } from '@uwdata/flechette';
-import { ArrowDataAccessor } from '$lib/data/DataAccessor';
+import { ArrowDataAccessor, type TimeMicrosBatches } from '$lib/data/DataAccessor';
 import type { DerivedTimeColumn, TimeColumns, TimeSource } from '$lib/gpu/TimeColumns.svelte';
 import { TimeScaleState } from '$lib/scales/TimeScaleState.svelte';
 
@@ -147,27 +147,25 @@ export class TimeChannels {
 				// no result yet, when the mark will ask for them.
 				const ok = { x: wanted, y: wanted };
 				if (wanted && table && store && channels) {
+					// Each channel's exact values first: a result with the exact
+					// values of only some of an axis's channels derives none of that
+					// axis's (its origin could not move), and holds nothing for them.
 					const accessor = new ArrowDataAccessor(table);
+					const found: [string, TimeScaleState, TimeMicrosBatches][] = [];
 					for (const channel of channels) {
 						const axis = axisOf(channel);
 						const scale = scales[axis];
 						const values = scale instanceof TimeScaleState ? accessor.timeMicros(channel) : null;
-						if (!values || !(scale instanceof TimeScaleState)) {
-							ok[axis] = false;
-							continue;
-						}
+						if (!values || !(scale instanceof TimeScaleState)) ok[axis] = false;
+						else found.push([channel, scale, values]);
+					}
+					for (const [channel, scale, values] of found) {
+						if (!ok[axisOf(channel)]) continue;
 						const source = store.source(values);
 						sources.push(source);
 						const column = store.derived(source, scale);
 						derived.push(column);
 						columns[channel] = column;
-					}
-				}
-				// A result with the exact values of only some of an axis's channels:
-				// none of that axis's is derived (its origin could not move).
-				if (table) {
-					for (const channel in columns) {
-						if (!ok[axisOf(channel)]) delete columns[channel];
 					}
 				}
 				// What follows the GPU origin: a channel drawn from a derived
