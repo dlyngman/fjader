@@ -134,17 +134,23 @@ const timeRefs = new WeakMap<object, { expr: ExprNode; originMicros: bigint }>()
  * the DOUBLE offset (buildColumnRef) has in microseconds. Not `ceil(s * 1e6)`
  * alone: the product rounds, and 12.38 s times a million is a hair under
  * 12,380,000, which would leave out the row at exactly 12.38 s.
+ *
+ * Past 2^53 µs (about 285 years from the origin) a double holds no odd
+ * integer, so `m + 1` is `m` and the steps would never end. The product is
+ * taken as it is there: the DOUBLE offset cannot tell microseconds apart either.
  */
 function microsAtLeast(seconds: number): number {
 	let m = Math.ceil(seconds * 1e6);
-	while ((m - 1) / 1e6 >= seconds) m--;
-	while (m / 1e6 < seconds) m++;
+	if (!Number.isSafeInteger(m)) return m;
+	while (Number.isSafeInteger(m - 1) && (m - 1) / 1e6 >= seconds) m--;
+	while (Number.isSafeInteger(m + 1) && m / 1e6 < seconds) m++;
 	return m;
 }
 function microsAtMost(seconds: number): number {
 	let m = Math.floor(seconds * 1e6);
-	while ((m + 1) / 1e6 <= seconds) m++;
-	while (m / 1e6 > seconds) m--;
+	if (!Number.isSafeInteger(m)) return m;
+	while (Number.isSafeInteger(m + 1) && (m + 1) / 1e6 <= seconds) m++;
+	while (Number.isSafeInteger(m - 1) && m / 1e6 > seconds) m--;
 	return m;
 }
 

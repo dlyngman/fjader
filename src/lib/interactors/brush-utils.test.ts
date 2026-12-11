@@ -195,6 +195,27 @@ describe('intervalPredicate', () => {
 		);
 	});
 
+	it('asks a range centuries from the origin too, past what a double holds to the microsecond', () => {
+		// Past 2^53 µs (about 285 years) a double holds no odd integer: stepping
+		// to the microsecond inside never ended. Data from 1700 brushed in 2020.
+		const offsets = buildColumnRef('ts', { originSeconds: 0 })!;
+		const year = 365 * 86400;
+		const far = String(intervalPredicate(offsets, 320 * year + 0.25, 320 * year + 3600.75));
+		expect(far).toContain(
+			`make_timestamp(${Math.ceil((320 * year + 0.25) * 1e6)}) AND make_timestamp(${Math.floor((320 * year + 3600.75) * 1e6)})`
+		);
+		// Either side of the limit, and on it.
+		const limit = Number.MAX_SAFE_INTEGER / 1e6;
+		for (const s of [limit - 1, limit - 1e-6, limit, limit + 1e-6, limit + 1]) {
+			expect(String(intervalPredicate(offsets, s, s + 10))).toContain('make_timestamp(');
+		}
+		// Below the limit the steps still run: a bound a double holds there
+		// exactly is its own microsecond.
+		expect(String(intervalPredicate(offsets, 280 * year + 0.5, 280 * year + 1.5))).toContain(
+			`make_timestamp(${280 * year * 1e6 + 500000}) AND make_timestamp(${280 * year * 1e6 + 1500000})`
+		);
+	});
+
 	it('is the plain comparison for a bound that is not a number', () => {
 		expect(sql(-Infinity, 1)).not.toContain('CASE');
 	});
