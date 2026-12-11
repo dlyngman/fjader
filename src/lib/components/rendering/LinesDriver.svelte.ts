@@ -7,7 +7,8 @@
 import { activityReads, connectedActivityWGSL } from './activity-reads';
 import { UNIFORM_BYTES } from './uniform-sizes';
 import { RendererHost } from './RendererHost.svelte';
-import type { BaseGPURenderer, RendererCommit } from './BaseGPURenderer.svelte';
+import type { BaseGPURenderer, ColumnData, RendererCommit } from './BaseGPURenderer.svelte';
+import type { GpuColumn } from '$lib/gpu/gpu-column';
 import { MarkColumns, type ColumnName, type CommitRows } from './MarkColumns';
 import { ONE_SERIES, PATH_BINNING, pathStoreScales, runPoints, runSeriesIds } from './path-store';
 import { untrack } from 'svelte';
@@ -66,8 +67,9 @@ const UNIFORM_OFFSETS = {
  * keeps the driver's effects tracking it.
  */
 export interface LinesInputs {
-	xData: Float32Array;
-	yData: Float32Array;
+	/** x and y: a result's rows as an array, or a column already on the GPU (a derived time column), bound where it is. */
+	xData: Float32Array | GpuColumn;
+	yData: Float32Array | GpuColumn;
 	seriesData?: Float32Array | null;
 	colorValueData?: Float32Array | null;
 	facetData?: Float32Array | null;
@@ -636,6 +638,10 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 		// what was committed last stays drawn. Series, colour and facet are
 		// left out by a mark that has none (zeros stand in for the first two).
 		if (!xData || !yData) return;
+		// A column on the GPU is there once it has a buffer: reading its
+		// `version` runs this again when it does.
+		if (!(xData instanceof Float32Array) && !(xData.version > 0 && xData.buffer)) return;
+		if (!(yData instanceof Float32Array) && !(yData.version > 0 && yData.buffer)) return;
 		const activityMode = activityColorMode ?? colorMode;
 		const activityScale = activityColorScaleIndex ?? colorScaleIndex;
 		if ((colorMode === 1 || activityMode === 1) && !colorValueData) return;
@@ -646,13 +652,19 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 		const valueBinding = alongX ? BINDINGS.Y : BINDINGS.X;
 		// Drawing from a source's buffers, the columns are not this driver's to
 		// write: its commit is its uniform and its count.
-		const columns: [number, Float32Array][] = [];
+		const columns: [number, ColumnData][] = [];
 		let morphed: RendererCommit['morphed'] = null;
 		// Once per data version, whichever branch below reads it.
 		const landing = lands(dataVersion, landsFor);
 		if (source) {
 			// Nothing: see above.
-		} else if (foldsBetweenUpdates(rowLayout)) {
+		} else if (
+			foldsBetweenUpdates(rowLayout) &&
+			// Folded rows are matched and morphed as arrays: a column on the
+			// GPU (no mark gives one on a grid) is drawn as it is.
+			dim instanceof Float32Array &&
+			value instanceof Float32Array
+		) {
 			columns.push([alongX ? BINDINGS.X : BINDINGS.Y, dim]);
 			morphed = {
 				bandAxis: dimAxis,
@@ -879,7 +891,9 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 					commandEncoder,
 					inputs,
 					store?.rowCount ?? xData?.length ?? 0,
-					renderer.morphs ? NaN : renderer.attributeVersion
+					// A column bound where it is changes under its buffer with no
+					// write (a time column derived again): its version counts too.
+					renderer.morphs ? NaN : renderer.attributeVersion + renderer.columnContentVersion
 				);
 			},
 			// Only this chart reads the decimated output; M4 is never on a facet grid.
@@ -1001,7 +1015,7 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 				writtenUniform = lastUniform;
 			}
 		}
-		if (source || store) {
+		if (source || store || renderer.bindsElsewhere) {
 			// Nothing to draw until every buffer is there (a source's, or this
 			// line's own: see `store`). Set again after the sync: a rebuild
 			// this frame replaced the bind group the coordinator set before

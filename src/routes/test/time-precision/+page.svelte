@@ -8,7 +8,9 @@
 	 * The table spans ten years. Rows at random over all of it, and a smooth
 	 * wave sampled densely in four places: every 0.1 s for an hour one month in
 	 * and one year in, every second for the last hour, every 10 ms for the last
-	 * minute. The scatter draws every row, the line the wave.
+	 * minute (the hour's samples stop where the minute's begin: two waves in
+	 * one minute would be joined by the line, a spike a second). The scatter
+	 * draws every row, the line the wave.
 	 *
 	 * The buttons set the view; the table below says, from the database, what
 	 * the view's rows are sent as: how many distinct x values, the step between
@@ -94,7 +96,7 @@
 				UNION ALL SELECT TIMESTAMP '${BASE}', 50
 				UNION ALL SELECT make_timestamp(${b} + CAST(${MONTH} AS BIGINT) * 1000000 + i * 100000), ${wave('i / 600.0')} FROM range(36000) r(i)
 				UNION ALL SELECT make_timestamp(${b} + CAST(${YEAR} AS BIGINT) * 1000000 + i * 100000), ${wave('i / 600.0')} FROM range(36000) r(i)
-				UNION ALL SELECT make_timestamp(${b} + (CAST(${SPAN} AS BIGINT) - 3600 + i) * 1000000), ${wave('i / 60.0')} FROM range(3600) r(i)
+				UNION ALL SELECT make_timestamp(${b} + (CAST(${SPAN} AS BIGINT) - 3600 + i) * 1000000), ${wave('i / 60.0')} FROM range(3540) r(i)
 				UNION ALL SELECT make_timestamp(${b} + CAST(${SPAN} AS BIGINT) * 1000000 - 60000000 + i * 10000), ${wave('i / 100.0')} FROM range(6000) r(i)
 			`);
 			// The wave alone, in time order, for the line.

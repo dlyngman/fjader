@@ -253,6 +253,10 @@
 		transforms: entry.transforms ?? [],
 		select: { ...channelSelect, ...resolvedTip.extraSelect },
 		colorChannel: 'stroke',
+		// A time x or y of the table's rows is drawn from a column derived on
+		// the GPU, exact at any zoom (a binned, aggregated or windowed line's
+		// query selects no words, and it draws its arrays as before).
+		timeWords: true,
 		// Lines read a padded grid as well as runs (PathShaderLib's row addressing).
 		_rowLayouts: READS_RUNS_AND_GRIDS,
 		// Connected topology config - ensures data is ordered for line connectivity
@@ -274,22 +278,34 @@
 
 	// --- DATA RESOLUTION ---
 
+	// A time channel's derived column (MarkLifecycleV2.timeColumn); null while
+	// one is on its way, so the driver keeps what it drew and the channel's
+	// array is never made.
+	const timeX = $derived(setup?.timeColumn('x') ?? null);
+	const timeY = $derived(setup?.timeColumn('y') ?? null);
+
 	let xData = $derived.by(() =>
-		resolveChannelData({
-			value: entry.x,
-			channel: 'x',
-			dataAccessor: setup?.data,
-			instanceCount
-		})
+		timeX === 'pending'
+			? null
+			: (timeX ??
+				resolveChannelData({
+					value: entry.x,
+					channel: 'x',
+					dataAccessor: setup?.data,
+					instanceCount
+				}))
 	);
 
 	let yData = $derived.by(() =>
-		resolveChannelData({
-			value: entry.y,
-			channel: 'y',
-			dataAccessor: setup?.data,
-			instanceCount
-		})
+		timeY === 'pending'
+			? null
+			: (timeY ??
+				resolveChannelData({
+					value: entry.y,
+					channel: 'y',
+					dataAccessor: setup?.data,
+					instanceCount
+				}))
 	);
 
 	// Series data comes from MarkSeries (uses scale infrastructure)
