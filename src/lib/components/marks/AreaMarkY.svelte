@@ -274,6 +274,11 @@
 		table: entry.table,
 		transforms: effectiveTransforms,
 		select: { ...channelSelect, ...resolvedTip.extraSelect },
+		// A time x of the table's rows is drawn from a column derived on the
+		// GPU, exact at any zoom. A SQL stack passes the exact values through (it
+		// is a window over the row query); a binned or aggregated area's query
+		// selects none, and it draws its arrays as before.
+		exactTime: true,
 		// The fill and its outline read a padded grid as well as runs (PathShaderLib).
 		_rowLayouts: READS_RUNS_AND_GRIDS,
 		// Ensures SQL ORDER BY series, dimension for consistent stacking and path rendering
@@ -296,14 +301,16 @@
 
 	// --- DATA RESOLUTION ---
 
-	let xData = $derived.by(() =>
+	// A time channel's derived column, or nothing while one is on its way
+	// (MarkLifecycleV2.positionData); else the result's rows as an array.
+	const xArray = () =>
 		resolveChannelData({
 			value: entry.x,
 			channel: 'x',
 			dataAccessor: setup?.data,
 			instanceCount
-		})
-	);
+		});
+	let xData = $derived.by(() => (setup ? setup.positionData('x', xArray) : xArray()));
 
 	// Y top (y2): Stack output 'y1' -> y2 prop -> default column
 	let yTopData = $derived.by(() =>

@@ -190,7 +190,7 @@ export interface MarkLifecycleV2Config {
 	 * (gpu/time-derive): its query selects each one's exact value (its
 	 * microseconds, one BIGINT) beside the channel's own f32 column, when it returns the table's rows and no
 	 * JS transform follows (one may reorder or remake the rows). The mark then
-	 * draws `timeColumn(channel)` where there is one.
+	 * hands its driver `positionData(channel, …)`.
 	 */
 	exactTime?: boolean;
 	constants?: Record<string, number>;
@@ -2127,15 +2127,6 @@ export class MarkLifecycleV2 {
 	#exactWanted(axis: 'x' | 'y'): boolean {
 		if (this.#scaleTypeOf(axis) !== 'time') return false;
 		return (this.#scaleOf(axis) as TimeScaleState | null)?.exactWanted === true;
-	}
-
-	/**
-	 * What the mark draws a time channel from (TimeChannels.column): a derived
-	 * column to bind in place of the channel's array; 'pending' while one is
-	 * on its way (draw what was drawn); null for the array.
-	 */
-	timeColumn(channel: string): DerivedTimeColumn | 'pending' | null {
-		return this.#timeChannels.column(channel);
 	}
 
 	/**

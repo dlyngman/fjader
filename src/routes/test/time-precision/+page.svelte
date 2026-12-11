@@ -10,7 +10,8 @@
 	 * and one year in, every second for the last hour, every 10 ms for the last
 	 * minute (the hour's samples stop where the minute's begin: two waves in
 	 * one minute would be joined by the line, a spike a second). The scatter
-	 * draws every row, the line the wave.
+	 * draws every row, the line the wave, the area the wave again (on the
+	 * line's scale: the same table and column).
 	 *
 	 * The buttons set the view; the table below says, from the database, what
 	 * the view's rows are sent as: how many distinct x values, the step between
@@ -53,7 +54,14 @@
 	 *   ?rows=N   the rows at random (default 200000)
 	 */
 	import { initFjader } from '$lib';
-	import { ChartContainer, AxisLeft, AxisBottom, DotsMark, LineMark } from '$lib/components';
+	import {
+		ChartContainer,
+		AxisLeft,
+		AxisBottom,
+		DotsMark,
+		LineMark,
+		AreaMarkY
+	} from '$lib/components';
 	import { onMount } from 'svelte';
 	import {
 		TIME_DERIVE_WGSL,
@@ -1076,6 +1084,13 @@ struct O { @builtin(position) pos: vec4<f32>, @location(0) @interpolate(flat) t:
 					<AxisLeft />
 					<AxisBottom />
 					<LineMark table="tp_wave" x="ts" y="y" strokeWidth={1.5} />
+				</ChartContainer>
+			</div>
+			<div class="chart">
+				<ChartContainer xLabel="ts" yLabel="y (the wave, an area)">
+					<AxisLeft />
+					<AxisBottom />
+					<AreaMarkY table="tp_wave" x="ts" y="y" stroke="black" strokeWidth={1.5} />
 				</ChartContainer>
 			</div>
 		</div>

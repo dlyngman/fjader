@@ -114,7 +114,7 @@ function scaleAt(g = 0) {
 }
 
 /** Exact values in batches: each batch a list of [seconds, microseconds past them]. */
-function words(...batches: [number, number][][]): TimeMicrosBatches {
+function values(...batches: [number, number][][]): TimeMicrosBatches {
 	return {
 		micros: batches.map((b) =>
 			BigInt64Array.from(b, (r) => BigInt(r[0]) * 1_000_000n + BigInt(r[1]))
@@ -127,7 +127,7 @@ describe('a time source', () => {
 	it('is eight bytes a row as the result holds them, a batch at its row offset', () => {
 		const { store, made, writes } = setup();
 		const source = store.source(
-			words(
+			values(
 				[
 					[10, 1],
 					[11, 2]
@@ -149,7 +149,7 @@ describe('a time source', () => {
 describe('a derived time column', () => {
 	it('is one a source and scale, and is derived before its first frame', () => {
 		const { store, encode, groups, dispatches, writes } = setup();
-		const source = store.source(words([[100, 5]]));
+		const source = store.source(values([[100, 5]]));
 		const a = scaleAt(64);
 		const b = scaleAt(0);
 		const column = store.derived(source, a);
@@ -178,7 +178,7 @@ describe('a derived time column', () => {
 		const paramsOf = (t0: number, g: number) => {
 			const scale = scaleAt(g);
 			scale.originSeconds = t0;
-			const column = store.derived(store.source(words([[1, 0]])), scale);
+			const column = store.derived(store.source(values([[1, 0]])), scale);
 			encode();
 			return writes.filter((w) => w.buffer === (column.params as never)).at(-1)!.data;
 		};
@@ -200,7 +200,7 @@ describe('a derived time column', () => {
 			i,
 			0
 		]);
-		const source = store.source(words(rows));
+		const source = store.source(values(rows));
 		const stepped = scaleAt();
 		const still = scaleAt();
 		store.derived(source, stepped);
@@ -226,18 +226,18 @@ describe('a derived time column', () => {
 	it('dispatches a workgroup a 256 rows, and none for no rows', () => {
 		const { store, encode, dispatches } = setup();
 		const rows: [number, number][] = Array.from({ length: 513 }, (_, i) => [i, 0]);
-		store.derived(store.source(words(rows)), scaleAt());
+		store.derived(store.source(values(rows)), scaleAt());
 		expect(encode()).toBe(1);
 		expect(dispatches[0].workgroups).toBe(3);
 
-		const empty = store.derived(store.source(words()), scaleAt());
+		const empty = store.derived(store.source(values()), scaleAt());
 		expect(encode()).toBe(0);
 		expect(empty.buffer).not.toBe(null);
 	});
 
 	it('waits for a device, and is on the GPU by the first frame with one', () => {
 		const { store, host, encode, made } = setup(false);
-		const source = store.source(words([[1, 2]]));
+		const source = store.source(values([[1, 2]]));
 		const column = store.derived(source, scaleAt());
 		expect(column.version).toBe(0);
 		expect(column.buffer).toBe(null);
@@ -256,7 +256,7 @@ describe('what the store holds', () => {
 	it('is nothing once a mark has let go: every buffer made is retired', () => {
 		const { store, encode, made, retired } = setup();
 		const scale = scaleAt();
-		const source = store.source(words([[1, 0]]));
+		const source = store.source(values([[1, 0]]));
 		const column = store.derived(source, scale);
 		encode();
 		expect(store.stats()).toEqual({ sources: 1, derived: 1, bytes: 8 + 4 + 16 });
@@ -276,13 +276,13 @@ describe('what the store holds', () => {
 	it('does not grow as results replace one another', () => {
 		const { store, encode, made, retired } = setup();
 		const scale = scaleAt();
-		let source = store.source(words([[0, 0]]));
+		let source = store.source(values([[0, 0]]));
 		let column = store.derived(source, scale);
 		encode();
 		for (let i = 1; i <= 20; i++) {
 			// A brush: a result of another size each time.
 			const rows: [number, number][] = Array.from({ length: (i % 3) + 2 }, () => [i, 0]);
-			const next = store.source(words(rows));
+			const next = store.source(values(rows));
 			const derived = store.derived(next, scale);
 			store.release(column);
 			store.releaseSource(source);
@@ -301,7 +301,7 @@ describe('what the store holds', () => {
 
 	it('keeps a column a driver retained past its mark, and cannot bring one back', () => {
 		const { store, retired } = setup();
-		const source = store.source(words([[1, 0]]));
+		const source = store.source(values([[1, 0]]));
 		const column = store.derived(source, scaleAt());
 		expect(store.retain(column)).toBe(true);
 		store.release(column);
@@ -321,9 +321,9 @@ describe('what the store holds', () => {
 
 	it('gives everything up with the coordinator', () => {
 		const { store, made, retired } = setup();
-		const source = store.source(words([[1, 0]]));
+		const source = store.source(values([[1, 0]]));
 		store.derived(source, scaleAt());
-		store.source(words([[2, 0]]));
+		store.source(values([[2, 0]]));
 		store.destroy();
 		expect(store.stats()).toEqual({ sources: 0, derived: 0, bytes: 0 });
 		expect(retired.length).toBe(made.length);

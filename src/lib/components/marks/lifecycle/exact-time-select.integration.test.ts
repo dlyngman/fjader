@@ -8,6 +8,7 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import duckdb from 'duckdb';
 import { avg } from '@uwdata/mosaic-sql';
+import { stack } from '$lib/transforms';
 import { tableFromArrays } from '@uwdata/flechette';
 import { MarkLifecycleV2 } from './MarkLifecycleV2.svelte';
 import { TimeScaleState } from '$lib/scales/TimeScaleState.svelte';
@@ -93,7 +94,8 @@ async function rowsOf(
 	select: Record<string, unknown>,
 	exactTime: boolean,
 	deep = true,
-	table = 'events'
+	table = 'events',
+	transforms: unknown[] = []
 ) {
 	const lifecycle = new MarkLifecycleV2(
 		{
@@ -104,7 +106,7 @@ async function rowsOf(
 				y: { type: 'linear', priority: SCALE_PRIORITIES.PREFER }
 			},
 			table,
-			transforms: [],
+			transforms,
 			select,
 			exactTime
 		} as never,
@@ -127,7 +129,7 @@ function instant(row: Record<string, unknown>, channel: string): bigint {
 	return BigInt(row[timeMicrosAlias(channel)] as bigint | number) - BigInt(T0.getTime()) * 1000n;
 }
 
-describe('a mark’s exact time words', () => {
+describe('a mark’s exact time values', () => {
 	it('are selected beside the channel, exact to the microsecond', async () => {
 		const rows = await rowsOf({ x: 'started', y: 'v' }, true);
 		expect(rows.map((r) => instant(r, 'x'))).toEqual(ROWS.map((r) => micros(r.started)));
@@ -170,6 +172,17 @@ describe('a mark’s exact time words', () => {
 		expect(instant(rows[0], 'x2')).toBe(micros(ROWS[0].ended!));
 		// The least i64: the driver hands it back as the nearest double, -2^63 itself.
 		expect(Number(rows[2][timeMicrosAlias('x2')])).toBe(Number(TIME_NULL_MICROS));
+	});
+
+	it('pass through a SQL stack, each row its own: the stack is a window over the row query', async () => {
+		const rows = await rowsOf({ x: 'started', y: 'v', fill: 'v' }, true, true, 'events', [stack()]);
+		expect(rows.map((r) => instant(r, 'x'))).toEqual(ROWS.map((r) => micros(r.started)));
+		// Stacked as before, beside them.
+		expect(rows.map((r) => [Number(r.y0), Number(r.y1)])).toEqual([
+			[0, 1],
+			[0, 2],
+			[0, 3]
+		]);
 	});
 
 	it('are not selected by a query that aggregates: its time channel is a key', async () => {
