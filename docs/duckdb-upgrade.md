@@ -12,8 +12,15 @@ log the test pages save.
 
 Some of what the library does rests on how the engine behaves or on what it costs, not on the SQL
 standard. This page lists those assumptions, the check that shows each still holds, and the
-decision that would be worth another look if it does not. Add to it when a change bakes in a new
-one.
+decision that would be worth another look if it does not.
+
+**Add to it, in the same change, whenever one bakes in a new assumption**: what a function returns
+for a type, how a literal parses, what a cast, a sort or an extra column costs, an order or a
+default the engine happens to give. One row is enough: the assumption, its check, what fails
+without it. Timings go in with the engine's version and the date, and with the decision they made,
+so that a later reader can tell whether a different number changes anything. The list is only
+worth running if it is complete: what was checked once by hand and not written here will not be
+checked again.
 
 ## Procedure
 
