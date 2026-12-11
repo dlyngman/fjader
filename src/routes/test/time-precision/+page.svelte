@@ -867,6 +867,10 @@ struct O { @builtin(position) pos: vec4<f32>, @location(0) @interpolate(flat) t:
 					floatOrdered: `SELECT ${x} FROM tp_cost ORDER BY x`,
 					// The same with the exact value, and ordered by it after the channel (where the f32 ties).
 					exactOrdered: `SELECT ${x}, ${timeMicrosSql('ts')} AS u FROM tp_cost ORDER BY x, u`,
+					// Ordered by the exact value ALONE (it orders as the channel does): one key, not two.
+					exactAlone: `SELECT ${x}, ${timeMicrosSql('ts')} AS u FROM tp_cost ORDER BY u`,
+					// The exact value carried but the order the f32's alone: what the longer key costs, apart from the column.
+					exactByFloat: `SELECT ${x}, ${timeMicrosSql('ts')} AS u FROM tp_cost ORDER BY x`,
 					// Two INTEGER columns that cost nothing to compute: what carrying 8 more bytes a row costs alone.
 					carry: `SELECT ${x}, CAST(y AS INTEGER) AS s, CAST(y AS INTEGER) AS n FROM tp_cost`,
 					// Split into whole seconds and nanoseconds in SQL, as it was first built: a 64-bit division a row.
