@@ -151,6 +151,16 @@ DOUBLE offset already built for the brush dimension is exact too and needs no ty
 origin comes out as 0.95 µs. `exact-time-select.integration.test.ts` asserts the channel only to
 that precision, on purpose: a version that made `epoch()` exact would still pass.
 
+## A brush's pixel bins (`buildBinExpr`, `src/lib/query-engine/sufficient-statistics.ts`)
+
+A preagg table bins a brush's axis at pixel width across a window around the view, with one edge
+bin below it and one above. The bin is compared as a DOUBLE and cast to INTEGER only in the
+`ELSE` branch: far from a deep view a row is billions of bins away.
+
+| Assumption                                                                                                          | Check                                                                                                                                                                            | If it fails                                                                                             |
+| ------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| A `CASE` branch is evaluated only for the rows that reach it: the `ELSE`'s cast never sees a row the `WHEN`s caught | node: `preagg-validity.integration.test.ts`, "bins rows far outside a deep view"; browser: `/test/time-precision`, a brush at the last minute, no `preagg failed` in the console | at a deep view every preagg build fails with an INT32 conversion error, and brushes read the base table |
+
 ## Recorded earlier, not checked again when this page was written
 
 - DuckDB 1.3 and 1.4 convert a many-digit DECIMAL literal to REAL inexactly (about one in twelve
