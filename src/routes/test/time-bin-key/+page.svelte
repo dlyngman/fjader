@@ -6,7 +6,9 @@
 	 * A time-binned mark's query in two forms, each as `assembleQuery` wrote it
 	 * (shapes.json: `main` from main, `branch` from the change that groups a
 	 * time bin by its bucket and joins its padding on the bucket; printed by a
-	 * test with the same inputs on each, not typed by hand):
+	 * test with the same inputs on each, not typed by hand). A SNAPSHOT taken
+	 * with that change: it is the two queries that were timed, and does not
+	 * follow `assembleQuery` as it changes later:
 	 *
 	 *   oneDay, oneHour        a bin drawn with ONE edge and a count: grouped by
 	 *                          the edge's f32 (main) or by the bucket (branch)

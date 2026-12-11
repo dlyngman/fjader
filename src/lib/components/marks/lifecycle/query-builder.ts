@@ -713,6 +713,18 @@ export function sharedBinKeys(parts: QueryParts): BinKey[] {
 	return shared;
 }
 
+/** The bucket (`binKeySQL`) of each time bin a query groups by, each once. */
+function timeBuckets(parts: QueryParts): string[] {
+	const { bins, groupByChannels } = parts;
+	if (!bins || !groupByChannels) return [];
+	const keys = new Set<string>();
+	for (const channel of groupByChannels) {
+		const bin = bins[channel];
+		if (bin?.kind === 'time') keys.add(binKeySQL(bin));
+	}
+	return [...keys];
+}
+
 /** The prefix of a bin key's column, in a grouped query and in a preagg table. */
 export const BIN_KEY_PREFIX = '__bin';
 
@@ -1021,7 +1033,14 @@ export function assembleQuery(opts: AssembleOptions): Query {
 	} else {
 		q = Query.from(table).select(selectDef as Record<string, ExprNode>);
 		if (hasAggregates && nonAggregateGroupBy.length > 0) {
-			q.groupby(nonAggregateGroupBy as ExprNode[]);
+			// The one-level form (a having()): grouped by every edge, and by
+			// each time bin's bucket beside them. The edges are functions of
+			// the bucket, so the groups are the buckets; by the edges alone,
+			// buckets that share an edge's f32 far from the origin would merge.
+			q.groupby([
+				...(nonAggregateGroupBy as ExprNode[]),
+				...timeBuckets(parts).map((key) => sql([key] as unknown as TemplateStringsArray))
+			]);
 		}
 		if (allFilters.length > 0) {
 			q.where(and(allFilters));

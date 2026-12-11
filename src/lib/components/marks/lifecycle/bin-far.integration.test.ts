@@ -12,7 +12,7 @@ import duckdb from 'duckdb';
 import { count, sql } from '@uwdata/mosaic-sql';
 import type { ExprNode } from '@uwdata/mosaic-sql';
 import { bin } from '$lib/sql/bin';
-import { dense } from '$lib/transforms';
+import { dense, having } from '$lib/transforms';
 import { TransformCompiler } from '$lib/transforms/TransformCompiler';
 import { assembleQuery, buildQueryParts, castNumeric } from './query-builder';
 import type { BinPadding, BinWindow, MarkConfig, Transform } from '$lib/types';
@@ -135,6 +135,27 @@ describe('one-second bins ten years from the origin', () => {
 		expect(rows.reduce((n, r) => n + Number(r.y), 0)).toBe(ROWS);
 		expect(rows.length).toBe(SECONDS);
 		expect(counts(rows)).toEqual(expected(true));
+	});
+
+	it('are a row a bucket under having(), which keeps the one-level form', async () => {
+		const rows = await rowsOf({ x1: 0, x2: 1 }, [having(sql`count(*) > 0`)]);
+		expect(rows.length).toBe(BUCKETS.length);
+		expect(counts(rows)).toEqual(expected(false));
+		// And the condition is over a bucket's rows, not over a float's.
+		const doubled = await rowsOf({ x1: 0, x2: 1 }, [having(sql`count(*) > 1`)]);
+		expect(doubled.length).toBe(BUCKETS.filter(twice).length);
+	});
+
+	// Known, not fixed here: the bucket is carried to a padding only when the
+	// padding is the first transform, so one that follows another (a having())
+	// still joins rows to slots by the edge's f32. Fails until it does not.
+	it.fails('are a row a slot when padded after another transform', async () => {
+		const rows = await rowsOf(
+			{ x1: 0, x2: 1 },
+			[having(sql`count(*) > 0`), dense()],
+			[MIN_MS, MAX_MS + 1000]
+		);
+		expect(rows.reduce((n, r) => n + Number(r.y), 0)).toBe(ROWS);
 	});
 
 	it('are a row a slot for a padded path: centre and edges', async () => {
