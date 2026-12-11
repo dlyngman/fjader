@@ -712,6 +712,21 @@ function binWindowFilter(
 }
 
 /**
+ * A band channel as what to partition by (SQL): the channel, and beside it
+ * its exact value where the query carries one. A time channel is an f32 of
+ * seconds from its scale's origin, which many instants share far from it: a
+ * row's exact microseconds (sql/time-micros) or a time bin's exact edge
+ * (sql/bin's BIN_EDGE_PREFIX) tells them apart. Rows that share the exact
+ * value share the f32, so the groups only ever split.
+ */
+function exactBandSql(band: string, aliases: readonly string[]): ExprNode {
+	const exact = [timeMicrosAlias(band), binEdgeAlias(band)].find((alias) =>
+		aliases.includes(alias)
+	);
+	return (exact ? sqlTag`${column(band)}, ${column(exact)}` : column(band)) as ExprNode;
+}
+
+/**
  * Whether the result row's edge `edge` is bin `d.k`. Numeric bins match by
  * index, recovered from the edge: the edge is a REAL in the result (and in a
  * preagg table), so comparing it to an edge computed here could miss by a
@@ -1949,10 +1964,7 @@ function stackSQL(
 			// partitioned by that too: far from its origin many instants share
 			// one f32, and series sampled at different instants would be stacked
 			// on one another though they are drawn apart.
-			const exactBand = timeMicrosAlias(band);
-			const instant = aliases.includes(exactBand)
-				? sqlTag`${bandCol}, ${column(exactBand)}`
-				: bandCol;
+			const instant = exactBandSql(band, aliases);
 			const partition = aliases.includes('__facet')
 				? sqlTag`${instant}, ${column('__facet')}`
 				: instant;
@@ -2207,9 +2219,12 @@ function normalizeSQL(options: NormalizeOptions): SqlTransform {
 			// stackSQL: a band value repeats across cells, and a percentage
 			// normalised over the pooled total does not reach 100 within any one
 			// of them.
+			// And the band's exact value where the query carries it: bands that
+			// share an f32 far from a time scale's origin are not one band.
+			const instant = exactBandSql(band, aliases);
 			const partition = aliases.includes('__facet')
-				? sqlTag`${column(band)}, ${column('__facet')}`
-				: column(band);
+				? sqlTag`${instant}, ${column('__facet')}`
+				: instant;
 
 			const outSelect = passthroughSelect(aliases);
 			outSelect[by] =

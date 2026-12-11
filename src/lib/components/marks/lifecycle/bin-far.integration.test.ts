@@ -12,7 +12,7 @@ import duckdb from 'duckdb';
 import { count, sql } from '@uwdata/mosaic-sql';
 import type { ExprNode } from '@uwdata/mosaic-sql';
 import { bin, binEdgeAlias } from '$lib/sql/bin';
-import { dense, having } from '$lib/transforms';
+import { dense, having, normalize, stackY } from '$lib/transforms';
 import { TransformCompiler } from '$lib/transforms/TransformCompiler';
 import { assembleQuery, buildQueryParts, castNumeric } from './query-builder';
 import type { BinPadding, BinWindow, MarkConfig, Transform } from '$lib/types';
@@ -77,7 +77,9 @@ async function rowsOf(
 	binWindow: BinWindow | null = null,
 	table = 'far',
 	/** The table already holds a row a bin (a padded preagg table's read). */
-	padded = false
+	padded = false,
+	/** More of the mark's config a transform reads (a stack's band and value). */
+	config: Partial<MarkConfig> = {}
 ): Promise<Record<string, unknown>[]> {
 	const select: Record<string, unknown> = {};
 	const bins: Record<string, BinPadding> = {};
@@ -89,7 +91,8 @@ async function rowsOf(
 	select.y = count();
 	const compiler = new TransformCompiler(transforms, {
 		markType: 'rectY',
-		table
+		table,
+		...config
 	} as MarkConfig);
 	const parts = buildQueryParts(select, null, compiler.hasSQLTransforms());
 	parts.bins = bins;
@@ -206,6 +209,28 @@ describe('one-second bins ten years from the origin', () => {
 		const window: BinWindow = [MIN_MS + 40_000, MIN_MS + 59_000];
 		const rows = await rowsOf({ x1: 0, x2: 1 }, [dense()], window, 'every', true);
 		expect(exactOf(rows, 'x1')).toEqual(Array.from({ length: 20 }, (_, i) => FIRST + 40 + i));
+	});
+
+	it('are each their own stack: a bar stands on zero, not on the bins that share its float', async () => {
+		// A histogram stacks by default. With no series a bin's stack is its
+		// own count from zero.
+		const config = { x: 'x1', y: 'y' } as never;
+		const rows = await rowsOf(
+			{ x1: 0, x2: 1 },
+			[dense(), stackY()],
+			[MIN_MS, MAX_MS + 1000],
+			'far',
+			false,
+			config
+		);
+		expect(rows.length).toBe(SECONDS);
+		for (const r of rows) {
+			expect(Number(r.y0)).toBe(0);
+			expect(Number(r.y1)).toBe(Number(r.y));
+		}
+		// And normalized, each bin with rows is the whole of itself.
+		const shares = await rowsOf({ x1: 0, x2: 1 }, [normalize()], null, 'far', false, config);
+		expect(shares.map((r) => Number(r.y))).toEqual(shares.map(() => 100));
 	});
 
 	it('are NaN for a NULL bucket: one row for every NULL', async () => {
