@@ -467,3 +467,52 @@ describe('a column refilled in place, with a version', () => {
 		expect(frame()).not.toContain('binding-0');
 	});
 });
+
+describe('a time bin’s edges written again for another GPU origin', () => {
+	// The rows' identity: their exact lower edges, the same array for as long
+	// as the result is, whatever f32 is uploaded for them (gpu/bin-edges).
+	const IDS = Float64Array.of(315_619_200, 315_619_201, 315_619_202);
+	const values = new Float32Array([1, 2, 3]);
+	const commit = (over: Partial<RendererCommit>): RendererCommit => ({
+		binning: null,
+		morphed: null,
+		columns: [],
+		uniforms: [[CONSTANTS, uniform()]],
+		count: 3,
+		...over
+	});
+
+	it('where the edges are columns (a histogram along x): they are uploaded, and nothing travels', async () => {
+		const { renderer, frame, morphs } = await setup();
+		const morphed = { bandAxis: 'x' as const, bandIds: IDS, channels: [[Y, values]] as const };
+		renderer.commit(commit({ morphed, columns: [[X, new Float32Array(3)]] }));
+		frame();
+		expect(morphs.length).toBe(1);
+
+		// The origin stepped: other f32 for the same edges, the same ids and values.
+		const stepped = new Float32Array([0, 1, 2]);
+		renderer.commit(commit({ morphed: { ...morphed }, columns: [[X, stepped]] }));
+		const wrote = frame();
+		expect(morphs.length).toBe(1);
+		expect(wrote).not.toContain('morph');
+		expect(wrote.length).toBe(1);
+	});
+
+	it('where the edges are morphed channels (bars along y): the driver says they land at once', async () => {
+		const { renderer, frame, morphs } = await setup();
+		const before = new Float32Array(3);
+		renderer.commit(commit({ morphed: { bandAxis: 'y', bandIds: IDS, channels: [[X, before]] } }));
+		frame();
+		expect(morphs.length).toBe(1);
+
+		// New arrays for the same edges ARE a morphed write: without `land`
+		// the rows would travel from values counted from the old origin.
+		const stepped = new Float32Array([0, 1, 2]);
+		renderer.commit(
+			commit({ morphed: { bandAxis: 'y', bandIds: IDS, channels: [[X, stepped]], land: 'all' } })
+		);
+		frame();
+		expect(morphs.length).toBe(2);
+		expect(morphs[1]).toMatchObject({ data: stepped, land: 'all', held: false });
+	});
+});

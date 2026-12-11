@@ -159,6 +159,12 @@ export interface BinningOptions {
 	seams?: number | null;
 	/** Where the seam fade's value goes: a uniform binding and byte offset. */
 	seamFade?: { binding: number; offset: number } | null;
+	/**
+	 * What the GPU counts the binned axis from, in the edges' own units (a
+	 * time scale's GPU origin), asked when a cut's edges are written: they
+	 * are uploaded less it, as the mark's own are (gpu/bin-edges). Left out: 0.
+	 */
+	edgeOrigin?: (() => number) | null;
 }
 
 /** A morph's `scaled` when nothing is: no binding folds. */
@@ -347,6 +353,8 @@ export class BaseGPURenderer {
 		seams: number | null;
 		seamFade: { binding: number; offset: number } | null;
 	} | null = null;
+	/** A commit's `binning.edgeOrigin`: asked when a cut's edges are written. */
+	#edgeOrigin: (() => number) | null = null;
 	/** Whether the seams slot holds seams (dropped with their layout). */
 	#seamsWritten = false;
 	/** The seam fade's clock (created on first use), direction and current value. */
@@ -2046,6 +2054,7 @@ export class BaseGPURenderer {
 	 * its first result has nothing committed to map from.
 	 */
 	#applyBinning(source: RebinSource | null, options: BinningOptions): void {
+		this.#edgeOrigin = options.edgeOrigin ?? null;
 		const b = this.#binning;
 		const { geometry, edges = null, seams = null, seamFade = null } = options;
 		if (
@@ -2190,12 +2199,13 @@ export class BaseGPURenderer {
 	 * version's first morphed write (#gatherInto).
 	 */
 	#startCut(cut: BinCut, [lowerBinding, upperBinding]: readonly [number, number]): void {
+		const origin = this.#edgeOrigin?.() ?? 0;
 		for (const [binding, data] of this.#lastStatic) {
 			const rows =
 				binding === lowerBinding
-					? edgesForGpu(cut.side.lower)
+					? edgesForGpu(cut.side.lower, origin)
 					: binding === upperBinding
-						? edgesForGpu(cut.side.upper)
+						? edgesForGpu(cut.side.upper, origin)
 						: cutRows(data, cut);
 			if (rows) this.#writeAttributeNow(binding, rows);
 		}

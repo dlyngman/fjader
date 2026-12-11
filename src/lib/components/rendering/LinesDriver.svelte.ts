@@ -67,6 +67,14 @@ const UNIFORM_OFFSETS = {
  * keeps the driver's effects tracking it.
  */
 export interface LinesInputs {
+	/**
+	 * What the GPU counts the position axis from, when the positions are made
+	 * from a time bin's exact edges less it (MarkLifecycleV2.gpuOriginOf): a
+	 * commit after it moved is the same rows written again, and lands at
+	 * once (what is on the GPU counts from the old one: nothing may travel
+	 * from it). Absent: 0.
+	 */
+	edgeOrigin?: number;
 	/** x and y: a result's rows as an array, or a column already on the GPU (a derived time column), bound where it is. */
 	xData: Float32Array | GpuColumn;
 	yData: Float32Array | GpuColumn;
@@ -196,6 +204,9 @@ export interface LinesDriver {
 export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDriver {
 	const { chartContext, webGPUContext, gpuCoordinator } = context;
 	// The inputs by the names the props had, each tracking its getter.
+	const edgeOrigin = $derived(inputs.edgeOrigin ?? 0);
+	/** The origin the last commit's positions were made for. */
+	let committedOrigin = 0;
 	const xData = $derived(inputs.xData);
 	const yData = $derived(inputs.yData);
 	const seriesData = $derived(inputs.seriesData ?? null);
@@ -654,8 +665,11 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 		// write: its commit is its uniform and its count.
 		const columns: [number, ColumnData][] = [];
 		let morphed: RendererCommit['morphed'] = null;
-		// Once per data version, whichever branch below reads it.
-		const landing = lands(dataVersion, landsFor);
+		// Once per data version, whichever branch below reads it. Or the same
+		// rows made again for another GPU origin.
+		const rewritten = edgeOrigin !== committedOrigin;
+		committedOrigin = edgeOrigin;
+		const landing = lands(dataVersion, landsFor) || rewritten;
 		if (source) {
 			// Nothing: see above.
 		} else if (

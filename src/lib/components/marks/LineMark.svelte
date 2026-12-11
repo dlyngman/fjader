@@ -705,6 +705,10 @@
 		get markId() {
 			return markId;
 		},
+		get edgeOrigin() {
+			if (setup?.exactEdges('x')) return setup.gpuOriginOf('x');
+			return setup?.exactEdges('y') ? setup.gpuOriginOf('y') : 0;
+		},
 		get xData() {
 			return xData!;
 		},

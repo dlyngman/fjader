@@ -27,6 +27,12 @@ export interface RectsInputs {
 	 * drawn at. Absent or null: the lower edge's own array.
 	 */
 	bandIds?: ArrayLike<number> | null;
+	/**
+	 * What the GPU counts the band axis from, when its edges are made from
+	 * exact values less it (MarkLifecycleV2.gpuOriginOf): a commit after it
+	 * moved is the same rows written again, and lands at once. Absent: 0.
+	 */
+	edgeOrigin?: number;
 	x0Data: Float32Array;
 	x1Data: Float32Array;
 	y0Data: Float32Array;
@@ -186,6 +192,9 @@ export function rectsDriver(context: RectsContext, inputs: RectsInputs): RectsDr
 	const { chartContext, webGPUContext, gpuCoordinator } = context;
 	// The inputs by the names the props had, each tracking its getter.
 	const bandIds = $derived(inputs.bandIds ?? null);
+	const edgeOrigin = $derived(inputs.edgeOrigin ?? 0);
+	/** The origin the last commit's edges were made for (plain: the commit's own, and a cut's when it asks). */
+	let committedOrigin = 0;
 	const x0Data = $derived(inputs.x0Data);
 	const x1Data = $derived(inputs.x1Data);
 	const y0Data = $derived(inputs.y0Data);
@@ -637,11 +646,15 @@ export function rectsDriver(context: RectsContext, inputs: RectsInputs): RectsDr
 		let morphed: RendererCommit['morphed'] = null;
 		if (bandAxis) {
 			const split = splitData ? ([[BINDINGS.SHARE, splitData]] as const) : [];
-			const land = lands(dataVersion, landsFor)
-				? 'all'
-				: splitData && !splitSlides
-					? [BINDINGS.SHARE]
-					: undefined;
+			// The same rows, their edges made again for another GPU origin:
+			// nothing travels (what is on the GPU counts from the old one).
+			const rewritten = edgeOrigin !== committedOrigin;
+			const land =
+				lands(dataVersion, landsFor) || rewritten
+					? 'all'
+					: splitData && !splitSlides
+						? [BINDINGS.SHARE]
+						: undefined;
 			morphed =
 				bandAxis === 'x'
 					? {
@@ -711,6 +724,7 @@ export function rectsDriver(context: RectsContext, inputs: RectsInputs): RectsDr
 
 		// The bin edges are the band axis's static pair: a cut writes the pieces'
 		// own. Seams only where the pipeline reads them, on the axis it was built for.
+		committedOrigin = edgeOrigin;
 		const edges =
 			bandAxis === 'x'
 				? ([BINDINGS.X0, BINDINGS.X1] as const)
@@ -724,6 +738,7 @@ export function rectsDriver(context: RectsContext, inputs: RectsInputs): RectsDr
 				options: {
 					geometry: 'interval',
 					edges,
+					edgeOrigin: () => committedOrigin,
 					seams,
 					seamFade:
 						seams === null

@@ -78,6 +78,14 @@ const UNIFORM_OFFSETS = {
  * keeps the driver's effects tracking it.
  */
 export interface AreasInputs {
+	/**
+	 * What the GPU counts the position axis from, when the positions are made
+	 * from a time bin's exact edges less it (MarkLifecycleV2.gpuOriginOf): a
+	 * commit after it moved is the same rows written again, and lands at
+	 * once (what is on the GPU counts from the old one: nothing may travel
+	 * from it). Absent: 0.
+	 */
+	edgeOrigin?: number;
 	/** The position along the area: a result's rows as an array, or a column already on the GPU (a derived time column), bound where it is. */
 	dimData: Float32Array | GpuColumn;
 	topData: Float32Array;
@@ -173,6 +181,9 @@ export interface AreasDriver {
 export function areasDriver(context: AreasContext, inputs: AreasInputs): AreasDriver {
 	const { chartContext, webGPUContext, gpuCoordinator } = context;
 	// The inputs by the names the props had, each tracking its getter.
+	const edgeOrigin = $derived(inputs.edgeOrigin ?? 0);
+	/** The origin the last commit's positions were made for. */
+	let committedOrigin = 0;
 	const dimData = $derived(inputs.dimData);
 	const topData = $derived(inputs.topData);
 	const bottomData = $derived(inputs.bottomData);
@@ -678,8 +689,11 @@ export function areasDriver(context: AreasContext, inputs: AreasInputs): AreasDr
 		if (colorMode === 1 && !colorValueData) return;
 
 		const columns: [number, ColumnData][] = [[AREA_BINDINGS.DIM, dimData]];
-		// Once per data version, whichever branch below reads it.
-		const landing = lands(dataVersion, landsFor);
+		// Once per data version, whichever branch below reads it. Or the same
+		// rows made again for another GPU origin.
+		const rewritten = edgeOrigin !== committedOrigin;
+		committedOrigin = edgeOrigin;
+		const landing = lands(dataVersion, landsFor) || rewritten;
 		let morphed: RendererCommit['morphed'] = null;
 		// Folded rows are matched by their positions as an array: a column on
 		// the GPU (no mark gives one on a grid) is drawn as it is.

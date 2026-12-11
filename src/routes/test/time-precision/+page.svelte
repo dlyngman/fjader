@@ -10,7 +10,9 @@
 	 * and one year in, every second for the last hour, every 10 ms for the last
 	 * minute (the hour's samples stop where the minute's begin: two waves in
 	 * one minute would be joined by the line, a spike a second). The scatter
-	 * draws every row, the line the wave, the area the wave again (on the
+	 * draws every row, a histogram counts them on the scatter's own scale (the
+	 * same table and column: a mark there that did not follow the GPU origin
+	 * would hold the scatter coarse), the line the wave, the area the wave again (on the
 	 * line's scale: the same table and column).
 	 *
 	 * The buttons set the view; the table below says, from the database, what
@@ -60,8 +62,11 @@
 		AxisBottom,
 		DotsMark,
 		LineMark,
-		AreaMarkY
+		AreaMarkY,
+		RectYMark
 	} from '$lib/components';
+	import { bin } from '$lib/sql/bin';
+	import { count } from '@uwdata/mosaic-sql';
 	import { onMount } from 'svelte';
 	import {
 		TIME_DERIVE_WGSL,
@@ -1085,6 +1090,13 @@ struct O { @builtin(position) pos: vec4<f32>, @location(0) @interpolate(flat) t:
 					<AxisLeft />
 					<AxisBottom />
 					<DotsMark table="tp" x="ts" y="y" r={2} opacity={0.5} tooltip={false} />
+				</ChartContainer>
+			</div>
+			<div class="chart">
+				<ChartContainer xLabel="ts" yLabel="rows a bin (on the scatter's scale)">
+					<AxisLeft />
+					<AxisBottom />
+					<RectYMark table="tp" x={bin('ts')} y={count()} inset={0.5} />
 				</ChartContainer>
 			</div>
 			<div class="chart">

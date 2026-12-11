@@ -7,9 +7,10 @@
  * Knows channels by name only. Takes getters, so what it reads is tracked by
  * whoever reads it.
  *
- * It also tells each time scale whether this mark draws from a derived
- * column (TimeScaleState.setDerived), which is what lets the scale's GPU
- * origin move. A mark that asks for exact values says so as it mounts, while
+ * It also tells each time scale whether what this mark draws follows the
+ * scale's GPU origin (TimeScaleState.setDerived), which is what lets that
+ * origin move: every time channel on the axis from a derived column, or a
+ * time bin's edge uploaded less the origin from its exact value. A mark that asks for exact values says so as it mounts, while
  * it has nothing to draw (claimDerived), so a chart mounting on a shared axis
  * does not put the others' origin back; it says no the moment a result
  * arrives without them (a query that came to aggregate), before that
@@ -30,6 +31,18 @@ export interface TimeChannelsHost {
 	readonly table: () => Table | null;
 	/** The channels whose exact values the mark's query selects; null before it has a query. */
 	readonly channels: () => Iterable<string> | null;
+	/**
+	 * Every time channel of the mark's query (QueryParts.timeChannels); null
+	 * before it has one. An axis is derived when each of its is.
+	 */
+	readonly timeChannels: () => readonly string[] | null;
+	/**
+	 * The time-BINNED channels the mark uploads from their exact edges less
+	 * the GPU origin (MarkLifecycleV2.edgeData), when its result carries
+	 * them; null when the mark does not (it does not ask, or a JS transform
+	 * remakes its rows).
+	 */
+	readonly edged: () => readonly string[] | null;
 	/** An axis's scale, whatever its kind. */
 	readonly scaleOf: (axis: 'x' | 'y') => unknown;
 	/** The store's owner, or none: without one nothing is derived. */
@@ -74,6 +87,8 @@ export class TimeChannels {
 			const wanted = this.#host.wanted();
 			const table = this.#host.table();
 			const channels = this.#host.channels();
+			const timeChannels = this.#host.timeChannels();
+			const edged = this.#host.edged();
 			const scales = { x: this.#host.scaleOf('x'), y: this.#host.scaleOf('y') };
 			return untrack(() => {
 				const store = this.#host.gpu()?.timeColumns;
@@ -110,14 +125,27 @@ export class TimeChannels {
 						if (!ok[axisOf(channel)]) delete columns[channel];
 					}
 				}
+				// What follows the GPU origin: a channel drawn from a derived
+				// column, or a time bin's edge uploaded less the origin from
+				// its exact value in this result.
+				const edges = table && edged?.length ? new ArrowDataAccessor(table) : null;
+				const follows = (channel: string): boolean =>
+					channel in columns || (!!edged?.includes(channel) && !!edges?.binEdges(channel));
 				// Before the columns are seen: a scale is told no before the
 				// mark draws an array, and yes with nothing else drawn.
 				for (const axis of AXES) {
 					const scale = scales[axis];
 					if (!(scale instanceof TimeScaleState)) continue;
-					if (table) scale.setDerived(markId, axis, ok[axis] && has[axis]);
-					else if (wanted && scale.exactWanted) scale.claimDerived(markId, axis);
-					else scale.setDerived(markId, axis, false);
+					if (table) {
+						// Every time channel on the axis, and at least one.
+						const on = (timeChannels ?? []).filter((channel) => axisOf(channel) === axis);
+						scale.setDerived(markId, axis, on.length > 0 && on.every(follows));
+					} else if (
+						(wanted && scale.exactWanted) ||
+						edged?.some((channel) => axisOf(channel) === axis)
+					) {
+						scale.claimDerived(markId, axis);
+					} else scale.setDerived(markId, axis, false);
 				}
 				this.#held = table ? { table, columns } : null;
 				return () => {

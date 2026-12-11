@@ -425,6 +425,9 @@
 		get markId() {
 			return markId;
 		},
+		get edgeOrigin() {
+			return setup?.exactEdges('y') ? setup.gpuOriginOf('y') : 0;
+		},
 		get dimData() {
 			return yData!;
 		},

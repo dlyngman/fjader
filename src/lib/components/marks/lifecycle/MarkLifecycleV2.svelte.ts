@@ -187,13 +187,18 @@ export interface MarkLifecycleV2Config {
 	dense?: boolean;
 	select: Record<string, unknown>;
 	/**
-	 * The mark draws its time channels from columns derived on the GPU
-	 * (gpu/time-derive): its query selects each one's exact value (its
+	 * The mark draws its time channels as what follows the scale's GPU
+	 * origin: every position it uploads goes through `positionData` or
+	 * `edgeData`. A time bin's edges are then made from their exact values
+	 * less the origin (gpu/bin-edges), and the mark counts as derived on its
+	 * scale. For the table's own rows, a channel is a column derived on the
+	 * GPU (gpu/time-derive), unless the mark says 'bins' (it binds no column:
+	 * a rect): its query selects each one's exact value (its
 	 * microseconds, one BIGINT) beside the channel's own f32 column, when it returns the table's rows and no
 	 * JS transform follows (one may reorder or remake the rows). The mark then
 	 * hands its driver `positionData(channel, …)`.
 	 */
-	exactTime?: boolean;
+	exactTime?: boolean | 'bins';
 	constants?: Record<string, number>;
 	colorChannel?: string;
 	sizeChannel?: string;
@@ -896,6 +901,19 @@ export class MarkLifecycleV2 {
 			wanted: () => this.#wantsExactTime,
 			table: () => this.#handle?.arrowTable ?? null,
 			channels: () => this.#resolvedQueryParts?.exactTime?.keys() ?? null,
+			timeChannels: () => {
+				const channels = this.#resolvedQueryParts?.timeChannels;
+				return channels ? [...channels.keys()] : null;
+			},
+			edged: () => {
+				if (!this.#config.exactTime || this.#transformCompiler.hasJSTransforms()) return null;
+				const parts = this.#resolvedQueryParts;
+				const bins = parts?.bins;
+				if (!parts || !bins) return null;
+				return Object.keys(bins).filter(
+					(channel) => bins[channel].kind === 'time' && parts.selectDef[channel] != null
+				);
+			},
 			scaleOf: (axis) => this.#scaleOf(axis),
 			gpu: () => chartContext.gpuCoordinator
 		});
@@ -2121,7 +2139,9 @@ export class MarkLifecycleV2 {
 	 * the query parts follow it, and the mark queries again with the exact values).
 	 */
 	get #wantsExactTime(): boolean {
-		if (!this.#config.exactTime || this.#transformCompiler.hasJSTransforms()) return false;
+		// 'bins': the mark follows the origin only through its time bins' edges
+		// (it takes no column on the GPU), so it asks for no row's exact value.
+		if (this.#config.exactTime !== true || this.#transformCompiler.hasJSTransforms()) return false;
 		return this.#exactWanted('x') || this.#exactWanted('y');
 	}
 
@@ -2145,12 +2165,22 @@ export class MarkLifecycleV2 {
 	/**
 	 * A channel's rows for upload: where the result carries the channel's
 	 * exact value as a time bin's edge (sql/bin's BIN_EDGE_PREFIX), the f32
-	 * made from that (gpu/bin-edges: the one place it is made); otherwise as
-	 * `array` makes them.
+	 * made from that less the axis's GPU origin (gpu/bin-edges: the one place
+	 * it is made); otherwise as `array` makes them.
 	 */
 	edgeData<T>(channel: string, array: () => T): Float32Array | T {
 		const exact = this.exactEdges(channel);
-		return exact ? edgesForGpu(exact) : array();
+		return exact ? edgesForGpu(exact, this.gpuOriginOf(channel[0] === 'y' ? 'y' : 'x')) : array();
+	}
+
+	/**
+	 * What the GPU counts an axis's values from, in the scale's own units: a
+	 * time scale's GPU origin (reactive there: what is made from it is made
+	 * again when it moves), 0 for any other scale. What `edgeData` takes off
+	 * an exact edge, and what a driver tells its renderer for a cut's edges.
+	 */
+	gpuOriginOf(axis: 'x' | 'y'): number {
+		return (this.#scaleOf(axis) as { gpuOrigin?: number } | null)?.gpuOrigin ?? 0;
 	}
 
 	/**

@@ -244,6 +244,10 @@
 		},
 		table: entry.table,
 		transforms: effectiveTransforms,
+		// A time bin's edges are uploaded from their exact values less the
+		// scale's GPU origin (edgesOr below), so the mark follows that origin
+		// where its time axis is binned. Its other extents are arrays as ever.
+		exactTime: 'bins',
 		select: { ...channelSelect, ...resolvedTip.extraSelect },
 		// Ensures SQL ORDER BY series, dimension for consistent stacking
 		...(markColor.selectField && {
@@ -391,6 +395,10 @@
 		get bandIds() {
 			const band = setup?.alignedBand;
 			return band ? (setup?.exactEdges(`${band}1`) ?? null) : null;
+		},
+		get edgeOrigin() {
+			const band = setup?.alignedBand;
+			return band && setup?.exactEdges(`${band}1`) ? setup.gpuOriginOf(band) : 0;
 		},
 		get x0Data() {
 			return x0Data;
