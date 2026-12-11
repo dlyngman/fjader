@@ -27,7 +27,7 @@ import {
 import { isWindowExpression, isVerbatimWindowExpression } from '$lib/sql/expression-utils';
 import type { TransformCompiler } from '$lib/transforms/TransformCompiler';
 import type { ColumnSchema } from '$lib/query-engine/QueryEngine';
-import { binEdgeSQL, binKeySQL, isBinExpression } from '$lib/sql/bin';
+import { BIN_BUCKET_PREFIX, binEdgeSQL, binKeySQL, isBinExpression } from '$lib/sql/bin';
 import { WINDOW_TIME_PREFIX, isWindowTimeColumn } from '$lib/sql/window-time';
 import type { BinPadding, BinWindow } from '$lib/types';
 import { binWindowSourceFilter } from '$lib/transforms';
@@ -672,8 +672,11 @@ export interface BinKey {
  * time bins.
  *
  * Channels share a bin when their padding has the same source and the same
- * bins, whatever their offsets. A bin with one channel is left as it is: its
- * edge is one expression either way. Empty when the parts do not say which
+ * bins, whatever their offsets. A NUMERIC bin with one channel is left as it
+ * is: its edge is one expression either way. A TIME bin is keyed whatever
+ * number of channels it has: its edge is an f32 of seconds from the scale's
+ * origin, and far from it many buckets share one, so grouping by the edge
+ * would merge them. Empty when the parts do not say which
  * channel each GROUP BY entry is (`groupByChannels`).
  */
 export function sharedBinKeys(parts: QueryParts): BinKey[] {
@@ -703,7 +706,9 @@ export function sharedBinKeys(parts: QueryParts): BinKey[] {
 		if (!key) byBin.set(id, (key = { alias: '', sql: binKeySQL(bin), channels: [] }));
 		key.channels.push([channel, bin]);
 	}
-	const shared = [...byBin.values()].filter((key) => key.channels.length > 1);
+	const shared = [...byBin.values()].filter(
+		(key) => key.channels.length > 1 || key.channels[0][1].kind === 'time'
+	);
 	shared.forEach((key, i) => (key.alias = `${BIN_KEY_PREFIX}${i}`));
 	return shared;
 }
@@ -737,7 +742,9 @@ function groupedBase(
 	table: string,
 	parts: QueryParts,
 	binKeys: BinKey[],
-	filters: ExprNode[]
+	filters: ExprNode[],
+	/** The keys to carry out as they are, each under its alias (`bucketsFor`). */
+	buckets: readonly { alias: string; sql: string }[] = []
 ): SelectQuery {
 	const { selectDef, nonAggregateGroupBy, groupByChannels = [], idJoins = [] } = parts;
 	const edgeOf = new Map<string, string>();
@@ -793,6 +800,11 @@ function groupedBase(
 				: (sql([
 						`CAST(COALESCE(${ID_JOIN}${join}.id, -1) AS REAL)`
 					] as unknown as TemplateStringsArray) as ExprNode);
+	}
+	// A time bin's bucket, for the padding's join: the key's own column.
+	for (const bucket of buckets) {
+		const k = keyColumn.get(bucket.sql);
+		if (k) outer[bucket.alias] = sql([k] as unknown as TemplateStringsArray) as ExprNode;
 	}
 	const grouped = Query.from(table).select(inner);
 	if (parts.hasAggregates || binKeys.length > 0) grouped.groupby(groupBy);
@@ -984,6 +996,16 @@ export function assembleQuery(opts: AssembleOptions): Query {
 	// A having() names aggregates over the source rows and is added to the query
 	// it is handed: it needs the one-level form.
 	const binKeys = transformCompiler.hasHaving() ? [] : (parts.binKeys ?? sharedBinKeys(parts));
+	// The time bins' buckets, carried to the padding when it is the first
+	// thing done to the grouped rows (it joins on them and drops them, so no
+	// other transform sees a column that is not a channel).
+	const firstTransform = transformCompiler.sqlTransforms.find((t) => t.where === undefined);
+	const buckets =
+		hasSQLTransforms && !parts.padded && firstTransform?.type === 'dense'
+			? binKeys
+					.filter((key) => key.channels[0][1].kind === 'time')
+					.map((key, i) => ({ alias: `${BIN_BUCKET_PREFIX}${i}`, sql: key.sql }))
+			: [];
 	let q: SelectQuery;
 	// The row filters are in the query already: inside, with the other filters.
 	let rowFiltersApplied = skipRowFilters;
@@ -995,7 +1017,7 @@ export function assembleQuery(opts: AssembleOptions): Query {
 		// Inside, with the other filters: the outer level has no source columns.
 		if (!skipRowFilters) allFilters.push(...transformCompiler.rowFilters());
 		rowFiltersApplied = true;
-		q = groupedBase(table, parts, binKeys, allFilters);
+		q = groupedBase(table, parts, binKeys, allFilters, buckets);
 	} else {
 		q = Query.from(table).select(selectDef as Record<string, ExprNode>);
 		if (hasAggregates && nonAggregateGroupBy.length > 0) {
@@ -1014,7 +1036,8 @@ export function assembleQuery(opts: AssembleOptions): Query {
 				groupKeys: parts.groupKeys,
 				bins: parts.bins ?? null,
 				padded: parts.padded ?? false,
-				binWindow
+				binWindow,
+				buckets
 			},
 			{ skipRowFilters: rowFiltersApplied }
 		);
