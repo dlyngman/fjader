@@ -85,6 +85,20 @@ Decisions these numbers made:
   cheaper than the two (`exactAlone` against `exactOrdered`). If that changed, ordering by the exact
   value alone needs the NULL sentinel to be the greatest BIGINT, so that NULLs still sort last.
 
+## Time bins (`src/lib/sql/bin.ts`, `dense()` in `src/lib/transforms/index.ts`)
+
+A time bin is grouped by its bucket (`time_bucket(interval, col)`), and its padding is joined on
+the bucket's instant, `epoch_us(a.bucket) = epoch_us(d.k)`, not on its edge's f32.
+
+| Assumption                                                                                                                                   | Check                                                                                                                                                                               | If it fails                                                                                                      |
+| -------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `epoch_us` of a bucket of a column `WITH TIME ZONE` and of a plain TIMESTAMP slot of the same instant are equal, whatever the session's zone | node: `preagg-value.integration.test.ts`, "a time bin WITH TIME ZONE keeps its padding at read time"                                                                                | a zoned column's padded rows come back as zeros                                                                  |
+| `range(first_bucket, last_bucket + interval, interval)` gives exactly the buckets `time_bucket` makes of the rows, months and years included | node: `bin-far.integration.test.ts`, `bin-key.integration.test.ts`                                                                                                                  | padded slots and rows do not meet: empty bins, or rows dropped                                                   |
+| Grouping by `time_bucket(…)` is no slower than grouping by a REAL computed from it                                                           | browser: `/test/time-bin-key` (2M rows, 2026-12-11, v1.3.2: one edge by day 67.6 ms by the edge, 53.7 by the bucket; by hour 87.5 and 73.8; a padded histogram the same either way) | nothing breaks: correctness needs the bucket whatever it costs, but a one-edge bin's query is slower than it was |
+
+`/test/time-bin-key` times two SQL texts saved with that change (`shapes.json`), not what the
+library assembles today: to time today's queries, print them again.
+
 ## The f32 channel beside it
 
 `CAST((epoch(col) - t0) AS REAL)`: `epoch()` is a DOUBLE of seconds, so a microsecond after the
