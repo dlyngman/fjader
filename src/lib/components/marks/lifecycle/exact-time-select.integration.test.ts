@@ -1,8 +1,8 @@
 /**
  * A mark that draws its time channels from derived columns selects each one's
- * two exact words beside the channel's own f32 offset, when its query returns
+ * exact microseconds beside the channel's own f32 offset, when its query returns
  * the table's rows. Runs the mark's assembled query in native DuckDB; the
- * accessor reads the words out of an Arrow result.
+ * accessor reads them out of an Arrow result.
  */
 
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
@@ -261,11 +261,11 @@ describe('the exact values out of a result', () => {
 
 	it('are the result’s own BigInt64Arrays, a batch each, not converted', () => {
 		const t = table(BigInt64Array.of(0n, 1_420_070_400_000_001n, TIME_NULL_MICROS));
-		const words = new ArrowDataAccessor(t).timeMicros('x')!;
-		expect(words.rows).toBe(3);
-		expect(words.micros.length).toBe(1);
-		expect(words.micros[0]).toBeInstanceOf(BigInt64Array);
-		expect(Array.from(words.micros[0])).toEqual([0n, 1_420_070_400_000_001n, TIME_NULL_MICROS]);
+		const exact = new ArrowDataAccessor(t).timeMicros('x')!;
+		expect(exact.rows).toBe(3);
+		expect(exact.micros.length).toBe(1);
+		expect(exact.micros[0]).toBeInstanceOf(BigInt64Array);
+		expect(Array.from(exact.micros[0])).toEqual([0n, 1_420_070_400_000_001n, TIME_NULL_MICROS]);
 		// The channel itself is read as before.
 		expect(new ArrowDataAccessor(t).getColumn('x')).toBeInstanceOf(Float32Array);
 	});

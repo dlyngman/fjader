@@ -57,7 +57,7 @@ JS number. The NULL sentinel is such a value, so nothing may read the exact colu
 
 ### What it costs, and the decisions that rest on it
 
-`/test/time-precision`, **Words cost**: the same row query in several forms, seven runs each at
+`/test/time-precision`, **Exact cost**: the same row query in several forms, seven runs each at
 200K and 2M rows, medians saved as `time-exact-cost.json`. Browser, DuckDB v1.3.2, 2026-12-11, 2M
 rows:
 

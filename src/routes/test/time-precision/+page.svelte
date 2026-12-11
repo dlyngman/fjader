@@ -28,7 +28,7 @@
 	 *                   on this device, and what a step costs (?derive=N)
 	 *   SQL exact       time-exact-sql.json: the exact value from THIS DuckDB,
 	 *                   the batch's type, a TIMESTAMPTZ
-	 *   Words cost      time-exact-cost.json: a row query with and without
+	 *   Exact cost      time-exact-cost.json: a row query with and without
 	 *                   the exact value, and its parts
 	 *   Brush cost      time-brush-cost.json: a brush's predicate, four ways
 	 *
@@ -504,11 +504,11 @@
 		}
 	}
 
-	// --- The two words from this DuckDB ------------------------------------
+	// --- The exact value from this DuckDB ---------------------------------
 
-	let splitResult = $state('');
+	let exactResult = $state('');
 
-	// --- What the words cost a row query ----------------------------------
+	// --- What the exact value costs a row query ---------------------------
 
 	let costResult = $state('');
 	/**
@@ -519,7 +519,7 @@
 	 * by a comment, so none is answered from the engine's cache. Saved as
 	 * time-exact-cost.json.
 	 */
-	async function wordsCost() {
+	async function exactCost() {
 		costResult = 'running…';
 		try {
 			const origin = Date.parse(`${BASE}T00:00:00Z`) / 1000;
@@ -591,7 +591,7 @@
 				[
 					JSON.stringify({
 						page: 'time-precision',
-						check: 'words cost',
+						check: 'exact cost',
 						duckdb: String(version),
 						userAgent: navigator.userAgent,
 						results: out
@@ -605,7 +605,7 @@
 			a.click();
 			URL.revokeObjectURL(a.href);
 		} catch (error) {
-			costResult = `Words cost failed: ${String(error?.message ?? error)}`;
+			costResult = `Exact cost failed: ${String(error?.message ?? error)}`;
 		}
 	}
 
@@ -713,8 +713,8 @@
 		}
 	}
 
-	async function sqlSplit() {
-		splitResult = 'running…';
+	async function sqlExact() {
+		exactResult = 'running…';
 		try {
 			const origin = BigInt(Date.parse(`${BASE}T00:00:00Z`)) * 1000n;
 			const far = 150n * 365n * 86400n * 1_000_000n;
@@ -783,7 +783,7 @@
 				zone = `failed: ${String(error?.message ?? error)}`;
 			}
 			const wrong = out.filter((r) => !r.ok).length;
-			splitResult = `DuckDB ${version}: ${out.length - wrong} of ${out.length} right, batches ${arrow}, TIMESTAMPTZ ${zone}`;
+			exactResult = `DuckDB ${version}: ${out.length - wrong} of ${out.length} right, batches ${arrow}, TIMESTAMPTZ ${zone}`;
 			const w = { micros: m, arrow, zone };
 			const blob = new Blob(
 				[
@@ -805,7 +805,7 @@
 			a.click();
 			URL.revokeObjectURL(a.href);
 		} catch (error) {
-			splitResult = `SQL split failed: ${String(error?.message ?? error)}`;
+			exactResult = `SQL exact failed: ${String(error?.message ?? error)}`;
 		}
 	}
 </script>
@@ -831,12 +831,12 @@
 			<label><input type="checkbox" bind:checked={histogram} /> histogram</label>
 			<button disabled={mountRunning} onclick={mountCheck}>Mount check</button>
 			{#if mountResult}<span>{mountResult}</span>{/if}
-			<button onclick={sqlSplit}>SQL exact</button>
-			<button onclick={wordsCost}>Words cost</button>
+			<button onclick={sqlExact}>SQL exact</button>
+			<button onclick={exactCost}>Exact cost</button>
 			{#if costResult}<span>{costResult}</span>{/if}
 			<button onclick={brushCost}>Brush cost</button>
 			{#if brushResult}<span>{brushResult}</span>{/if}
-			{#if splitResult}<span>{splitResult}</span>{/if}
+			{#if exactResult}<span>{exactResult}</span>{/if}
 			{#if deriveResult}
 				<span>
 					{deriveResult.differFromReference} of {deriveResult.checked} differ ({deriveResult.differNear}

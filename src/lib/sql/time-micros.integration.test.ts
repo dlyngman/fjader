@@ -2,7 +2,7 @@
  * A time value's exact form from SQL: the instant's microseconds since the
  * epoch, one BIGINT, for a TIMESTAMP, a TIMESTAMPTZ (whatever the session's
  * zone) and a DATE, a NULL as its sentinel. Run in the tests' DuckDB; the
- * browser's is checked on /test/time-precision (SQL split).
+ * browser's is checked on /test/time-precision (SQL exact).
  */
 import { describe, it, expect, afterAll } from 'vitest';
 import duckdb from 'duckdb';

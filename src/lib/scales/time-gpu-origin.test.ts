@@ -175,7 +175,7 @@ describe('a time scale’s GPU origin', () => {
 		expect(scale.gpuOrigin).toBe(g);
 		expect(scale.allDerived).toBe(true);
 
-		// Its result has no words after all: said before it is drawn.
+		// Its result has no exact values after all: said before it is drawn.
 		scale.setDerived('dots', 'x', false);
 		expect(scale.gpuOrigin).toBe(0);
 

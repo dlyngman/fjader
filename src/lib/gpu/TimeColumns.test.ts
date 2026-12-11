@@ -4,7 +4,7 @@ import type { TimeMicrosBatches } from '$lib/data/DataAccessor';
 import { TIME_DERIVE_WORKGROUP } from './time-derive';
 
 /**
- * Time columns on the GPU: a result's two words a row as a source, and an
+ * Time columns on the GPU: a result's exact microseconds (an i64 a row) as a source, and an
  * f32 a row derived from it for each scale. Derived again exactly when the
  * scale's GPU origin moves; nothing is left behind
  * when a result is replaced or a mark goes.
