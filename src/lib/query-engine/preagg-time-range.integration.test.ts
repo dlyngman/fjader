@@ -264,7 +264,9 @@ describe('a window over a span of time, read from a preagg table', () => {
 		parts.timeChannels = new Map([['x', sql([BUCKET] as never)]]);
 		await register(parts);
 		await activate();
-		expect(tables().at(-1)).toContain(`${WINDOW_TIME_PREFIX}x`);
+		// As the bin's key (a time bin is grouped by its bucket whatever number
+		// of edges the mark draws of it), which the window's order reads.
+		expect(tables().at(-1)).toContain('time_bucket(INTERVAL 1 day, "t") AS "__bin0"');
 		await dragAndCompare(parts, 0, HOURS);
 		await dragAndCompare(parts, 100, 500);
 	});
