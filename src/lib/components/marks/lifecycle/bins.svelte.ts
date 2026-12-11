@@ -29,7 +29,7 @@ import {
 	type RebinSource
 } from '$lib/gpu/bin-remap';
 import type { MarkHandle } from '$lib/query-engine/MarkHandle.svelte';
-import { type AutoBinNode, isBinExpression, rebinLevel } from '$lib/sql/bin';
+import { intervalWidthMs, type AutoBinNode, isBinExpression, rebinLevel } from '$lib/sql/bin';
 import { isComputedChannel } from '$lib/sql/expression-utils';
 import { binLimit } from '$lib/transforms';
 import type { BinPadding, BinWindow, ChannelIdentity } from '$lib/types';
@@ -666,12 +666,27 @@ export class Bins {
 	 * (windowPaddedBins assumes the window is snapped to its own bins). Any
 	 * other mark: the bins on screen, as the new step's is not resolved yet;
 	 * still outward, so the view is covered, and the SQL snaps exactly.
+	 *
+	 * Unless the view is narrower than one of the bins on screen: a view set
+	 * many levels down at once (a domain set by code, a detail chart driven by
+	 * a brush), not a zoom that passes each level. Snapped outward to that
+	 * grid the window is whole bins of the OLD step, thousands of views wide,
+	 * and the new bins over it are past the padding's row limit: no padding,
+	 * so every update snaps until the next re-bin sets another window. (Seen:
+	 * three-month bins on screen, a view of one minute, a window of ninety
+	 * days over one-second bins.) There, the bins the view itself resolves to.
 	 */
 	#windowBand(axis: 'x' | 'y', domain: [number, number]): BinPadding | undefined {
-		const bins = this.#host.path
-			? this.padding({ axis, domain, padsWindow: true })
-			: this.#host.parts()?.bins;
-		return bins?.[`${axis}1`];
+		if (this.#host.path) return this.padding({ axis, domain, padsWindow: true })?.[`${axis}1`];
+		const onScreen = this.#host.parts()?.bins?.[`${axis}1`];
+		if (!onScreen) return undefined;
+		// Both in the scale's units: a time scale's are seconds.
+		const step =
+			onScreen.kind === 'number'
+				? onScreen.alpha
+				: (intervalWidthMs(onScreen.interval) ?? 0) / 1000;
+		if (step > domain[1] - domain[0]) return this.padding({ axis, domain })?.[`${axis}1`];
+		return onScreen;
 	}
 
 	/**
