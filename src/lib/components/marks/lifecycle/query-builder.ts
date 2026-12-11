@@ -258,18 +258,28 @@ export function castReal(expr: unknown): ExprNode {
 /**
  * `parts` with its exact time channels' values in the select (`exactTime`),
  * each one BIGINT column as it is: after any cast to REAL, which it must
- * not have. Only for a query of the table's own rows.
+ * not have, and in the order after its channel. Only for a query of the
+ * table's own rows.
  */
 export function withExactTime(parts: QueryParts): QueryParts {
 	const exact = parts.exactTime;
 	if (!exact || exact.size === 0) return parts;
 	if (parts.hasAggregates || parts.hasWindowAggregates || parts.groupKeys !== null) return parts;
 	const selectDef: Record<string, unknown> = { ...parts.selectDef };
+	const selected = new Set<string>();
 	for (const [channel, micros] of exact) {
 		if (!(channel in parts.selectDef)) continue;
 		selectDef[timeMicrosAlias(channel)] = sql([micros] as unknown as TemplateStringsArray);
+		selected.add(channel);
 	}
-	return { ...parts, selectDef };
+	// Ordered by the channel, then by its exact value: far from the origin
+	// many instants share one f32, and rows drawn at their exact positions
+	// in whatever order the database had those ties would run backwards.
+	const orderChannels =
+		parts.orderChannels?.flatMap((channel) =>
+			selected.has(channel) ? [channel, timeMicrosAlias(channel)] : [channel]
+		) ?? null;
+	return { ...parts, selectDef, orderChannels };
 }
 
 /**

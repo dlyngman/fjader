@@ -95,7 +95,10 @@ async function rowsOf(
 	exactTime: boolean,
 	deep = true,
 	table = 'events',
-	transforms: unknown[] = []
+	transforms: unknown[] = [],
+	/** More of the mark's config; `asReturned` keeps the rows in the query's own order. */
+	extra: Record<string, unknown> = {},
+	asReturned = false
 ) {
 	const lifecycle = new MarkLifecycleV2(
 		{
@@ -108,7 +111,8 @@ async function rowsOf(
 			table,
 			transforms,
 			select,
-			exactTime
+			exactTime,
+			...extra
 		} as never,
 		{} as never,
 		{ onIdentityReset: () => () => {} } as never,
@@ -121,7 +125,7 @@ async function rowsOf(
 	lifecycle.destroy();
 	expect(query).not.toBeNull();
 	const rows = await db.all(query!);
-	return rows.sort((a, b) => Number(a.y) - Number(b.y));
+	return asReturned ? rows : rows.sort((a, b) => Number(a.y) - Number(b.y));
 }
 
 /** A row's exact value for `channel`, as the instant it names in microseconds from t0. */
@@ -183,6 +187,65 @@ describe('a mark’s exact time values', () => {
 			[0, 2],
 			[0, 3]
 		]);
+	});
+
+	it('keep a stack to its own instant where the f32 ties: two series a second apart are not stacked', async () => {
+		const base = BigInt(Date.parse('2034-01-01T00:00:00Z')) * 1000n;
+		await db.run(`CREATE OR REPLACE TABLE apart AS SELECT * FROM (VALUES
+			(make_timestamp(${base}), 1.0, 1.0),
+			(make_timestamp(${base + 1_000_000n}), 2.0, 2.0),
+			(make_timestamp(${base + 1_000_000n}), 4.0, 3.0)) v(started, v, s)`);
+		const select = { x: 'started', y: 'v', fill: 's' };
+		const rows = await rowsOf(select, true, true, 'apart', [stack()]);
+		// One f32 for all three.
+		expect(new Set(rows.map((r) => Number(r.x))).size).toBe(1);
+		// The first alone at its instant; the two that share one, stacked.
+		expect(rows.map((r) => [Number(r.y0), Number(r.y1)])).toEqual([
+			[0, 1],
+			[0, 2],
+			[2, 6]
+		]);
+		// By the f32 alone (no exact values asked for), all three are one stack: as it was.
+		const floats = await rowsOf(select, false, true, 'apart', [stack()]);
+		expect(floats.map((r) => [Number(r.y0), Number(r.y1)])).toEqual([
+			[0, 1],
+			[1, 3],
+			[3, 7]
+		]);
+	});
+
+	it('order a connected mark’s rows where the f32 ties: stored out of order, drawn in time', async () => {
+		// Ten years from the origin an f32 of seconds steps by 32 s: forty
+		// rows a second apart share two or three of them. Stored shuffled.
+		const base = BigInt(Date.parse('2034-01-01T00:00:00Z')) * 1000n;
+		const order = Array.from({ length: 40 }, (_, i) => (i * 17) % 40);
+		await db.run(`CREATE OR REPLACE TABLE shuffled AS SELECT * FROM (VALUES
+			${order.map((k) => `(make_timestamp(${base + BigInt(k) * 1_000_000n}), ${k}.0)`).join(', ')}
+			) v(started, v)`);
+		const connected = { _orderConfig: { seriesChannel: null, dimensionChannel: 'x' } };
+		const rows = await rowsOf(
+			{ x: 'started', y: 'v' },
+			true,
+			true,
+			'shuffled',
+			[],
+			connected,
+			true
+		);
+		expect(new Set(rows.map((r) => Number(r.x))).size).toBeLessThan(5);
+		expect(rows.map((r) => Number(r.y))).toEqual(Array.from({ length: 40 }, (_, i) => i));
+
+		// Without the exact values the query is the one it was: by the f32 alone.
+		const floats = await rowsOf(
+			{ x: 'started', y: 'v' },
+			false,
+			true,
+			'shuffled',
+			[],
+			connected,
+			true
+		);
+		expect(Object.keys(floats[0]).sort()).toEqual(['x', 'y']);
 	});
 
 	it('are not selected by a query that aggregates: its time channel is a key', async () => {

@@ -6,6 +6,7 @@
  * - JS: Process data via the DataAccessor interface (zero-copy on Arrow data)
  */
 
+import { timeMicrosAlias } from '$lib/sql/time-micros';
 import { Query, column, sql as sqlTag } from '@uwdata/mosaic-sql';
 import type { ExprNode, SelectQuery } from '@uwdata/mosaic-sql';
 import type {
@@ -1877,9 +1878,18 @@ function stackSQL(
 			// Invisible until now because every faceted bar chart in the repo sets
 			// x and fx to the same field, which makes each partition a single row
 			// and the pooling a no-op.
-			const partition = aliases.includes('__facet')
-				? sqlTag`${bandCol}, ${column('__facet')}`
+			//
+			// A time band whose exact value the query carries (sql/time-micros) is
+			// partitioned by that too: far from its origin many instants share
+			// one f32, and series sampled at different instants would be stacked
+			// on one another though they are drawn apart.
+			const exactBand = timeMicrosAlias(band);
+			const instant = aliases.includes(exactBand)
+				? sqlTag`${bandCol}, ${column(exactBand)}`
 				: bandCol;
+			const partition = aliases.includes('__facet')
+				? sqlTag`${instant}, ${column('__facet')}`
+				: instant;
 
 			// Cumulative sum through the current row, excluding NaN rows from the
 			// running total (they don't poison later segments). Without a series

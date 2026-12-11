@@ -863,6 +863,10 @@ struct O { @builtin(position) pos: vec4<f32>, @location(0) @interpolate(flat) t:
 					exact: `SELECT ${x}, ${timeMicrosSql('ts')} AS u FROM tp_cost`,
 					// The same without the sentinel: what the COALESCE costs.
 					raw: `SELECT ${x}, epoch_us(ts) AS u FROM tp_cost`,
+					// A connected mark's query: ordered by the channel, as on main.
+					floatOrdered: `SELECT ${x} FROM tp_cost ORDER BY x`,
+					// The same with the exact value, and ordered by it after the channel (where the f32 ties).
+					exactOrdered: `SELECT ${x}, ${timeMicrosSql('ts')} AS u FROM tp_cost ORDER BY x, u`,
 					// Two INTEGER columns that cost nothing to compute: what carrying 8 more bytes a row costs alone.
 					carry: `SELECT ${x}, CAST(y AS INTEGER) AS s, CAST(y AS INTEGER) AS n FROM tp_cost`,
 					// Split into whole seconds and nanoseconds in SQL, as it was first built: a 64-bit division a row.
