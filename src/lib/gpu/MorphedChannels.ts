@@ -290,9 +290,26 @@ export interface ResolvedColumn {
  *
  * Over the values' bits, read through a view of the same buffer: a
  * histogram's rows are keyed by bin edges, fractions a sum would truncate
- * away, so a re-bin could otherwise hash like the bins it replaced.
+ * away, so a re-bin could otherwise hash like the bins it replaced. A
+ * Float64Array (a time bin's exact edges, from the scale's origin: the bins'
+ * identity whatever the GPU counts from) is read the same way, two words a
+ * value.
  */
 export function alignmentKey(ids: ArrayLike<number>): number {
+	if (ids instanceof Float64Array) {
+		// A time bin's exact edges: both words of each, a NaN (a NULL bucket)
+		// as one pattern whatever its payload.
+		const words = new Uint32Array(ids.buffer, ids.byteOffset, ids.length * 2);
+		let hash = ids.length;
+		for (let i = 0; i < ids.length; i++) {
+			if (ids[i] !== ids[i]) hash = (Math.imul(hash, 31) + 0x7ff80000) | 0;
+			else {
+				hash = (Math.imul(hash, 31) + words[2 * i]) | 0;
+				hash = (Math.imul(hash, 31) + words[2 * i + 1]) | 0;
+			}
+		}
+		return hash;
+	}
 	const bits =
 		ids instanceof Float32Array ? new Uint32Array(ids.buffer, ids.byteOffset, ids.length) : ids;
 	let hash = bits.length;

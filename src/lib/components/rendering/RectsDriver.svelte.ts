@@ -20,6 +20,13 @@ import {
 
 /** What a rects driver draws from: the mark's state, each read through its getter. */
 export interface RectsInputs {
+	/**
+	 * The band axis's rows by identity, where that is not their lower edge as
+	 * uploaded: a time-binned axis's exact lower edges (seconds from the
+	 * scale's origin, a Float64Array), which name a bin whatever f32 it is
+	 * drawn at. Absent or null: the lower edge's own array.
+	 */
+	bandIds?: ArrayLike<number> | null;
 	x0Data: Float32Array;
 	x1Data: Float32Array;
 	y0Data: Float32Array;
@@ -178,6 +185,7 @@ export function rectsDriver(context: RectsContext, inputs: RectsInputs): RectsDr
 
 	const { chartContext, webGPUContext, gpuCoordinator } = context;
 	// The inputs by the names the props had, each tracking its getter.
+	const bandIds = $derived(inputs.bandIds ?? null);
 	const x0Data = $derived(inputs.x0Data);
 	const x1Data = $derived(inputs.x1Data);
 	const y0Data = $derived(inputs.y0Data);
@@ -638,14 +646,14 @@ export function rectsDriver(context: RectsContext, inputs: RectsInputs): RectsDr
 				bandAxis === 'x'
 					? {
 							bandAxis: 'x',
-							bandIds: x0Data,
+							bandIds: bandIds ?? x0Data,
 							channels: [[BINDINGS.Y0, y0Data], [BINDINGS.Y1, y1Data], ...split],
 							land,
 							scaled: SCALED_Y
 						}
 					: {
 							bandAxis: 'y',
-							bandIds: y0Data,
+							bandIds: bandIds ?? y0Data,
 							channels: [[BINDINGS.X0, x0Data], [BINDINGS.X1, x1Data], ...split],
 							land,
 							scaled: SCALED_X

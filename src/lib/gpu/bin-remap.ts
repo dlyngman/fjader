@@ -294,7 +294,7 @@ export function isNested(map: Uint32Array, epsilon = NEST_EPSILON): boolean {
  */
 export interface BinCut {
 	/** The pieces as a side: edges per row (as drawn), the layout (pieces as bins), ids. */
-	side: BinRemapSide & { lower: Float32Array; upper: Float32Array };
+	side: BinRemapSide & { lower: Float64Array; upper: Float64Array };
 	/** Held → pieces (RemapShader: `from` from the held rows on screen). */
 	fromHeld: Uint32Array;
 	/** New → pieces (the gather: `to` from the new rows). */
@@ -434,8 +434,11 @@ export function buildBinCut(
 	}
 
 	const rows = P * S * F;
-	const lower = new Float32Array(rows);
-	const upper = new Float32Array(rows);
+	// As the sides have them (doubles where the result's edges are exact):
+	// the pieces are a side of the next map, and compared with its edges.
+	// What is uploaded of them is made where they are written (edgesForGpu).
+	const lower = new Float64Array(rows);
+	const upper = new Float64Array(rows);
 	const seams = new Uint32Array(rows);
 	const heldRun = new Uint32Array(P * F);
 	for (let f = 0; f < F; f++) {

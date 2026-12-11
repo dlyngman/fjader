@@ -269,6 +269,11 @@
 
 	// --- DATA RESOLUTION ---
 
+	// A time bin's edge is uploaded as made from its exact value where the
+	// result carries one (MarkLifecycleV2.edgeData); else the channel's rows.
+	const edgesOr = <T,>(channel: string, array: () => T) =>
+		setup ? setup.edgeData(channel, array) : array();
+
 	// X Data: Extent channels with band/linear branching
 	let xData = $derived.by(() => {
 		const scaleType = setup?.actualXScaleType || chartContext.scaleTypes?.x;
@@ -284,18 +289,22 @@
 			});
 			return arr ? { x0Data: arr, x1Data: arr } : null;
 		}
-		const lo = resolveChannelData({
-			value: x1Expanded,
-			channel: 'x1',
-			dataAccessor: setup?.data,
-			instanceCount
-		});
-		const hi = resolveChannelData({
-			value: x2Expanded,
-			channel: 'x2',
-			dataAccessor: setup?.data,
-			instanceCount
-		});
+		const lo = edgesOr('x1', () =>
+			resolveChannelData({
+				value: x1Expanded,
+				channel: 'x1',
+				dataAccessor: setup?.data,
+				instanceCount
+			})
+		);
+		const hi = edgesOr('x2', () =>
+			resolveChannelData({
+				value: x2Expanded,
+				channel: 'x2',
+				dataAccessor: setup?.data,
+				instanceCount
+			})
+		);
 		return lo && hi ? { x0Data: lo, x1Data: hi } : null;
 	});
 
@@ -377,6 +386,12 @@
 	/** What the driver draws from: getters, so its effects track the mark's state. */
 	const rectsInputs: RectsInputs = {
 		markId,
+		// A time-binned axis's rows by their exact lower edges, where the
+		// result carries them: what tells these bins from the last ones.
+		get bandIds() {
+			const band = setup?.alignedBand;
+			return band ? (setup?.exactEdges(`${band}1`) ?? null) : null;
+		},
 		get x0Data() {
 			return x0Data;
 		},

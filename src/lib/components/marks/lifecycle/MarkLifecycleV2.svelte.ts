@@ -22,6 +22,7 @@
  */
 
 import { timeMicrosSql } from '$lib/sql/time-micros';
+import { edgesForGpu } from '$lib/gpu/bin-edges';
 import { TimeChannels } from './time-channels.svelte';
 import type { DerivedTimeColumn } from '$lib/gpu/TimeColumns.svelte';
 import type { ResolvedFit } from '../utils/fit-domain';
@@ -2135,10 +2136,31 @@ export class MarkLifecycleV2 {
 	 * driver keeps what it drew, and the channel's array is never made);
 	 * otherwise the channel's rows as `array` makes them.
 	 */
-	positionData<T>(channel: string, array: () => T): DerivedTimeColumn | T | null {
+	positionData<T>(channel: string, array: () => T): DerivedTimeColumn | Float32Array | T | null {
 		const column = this.#timeChannels.column(channel);
 		if (column === 'pending') return null;
-		return column ?? array();
+		return column ?? this.edgeData(channel, array);
+	}
+
+	/**
+	 * A channel's rows for upload: where the result carries the channel's
+	 * exact value as a time bin's edge (sql/bin's BIN_EDGE_PREFIX), the f32
+	 * made from that (gpu/bin-edges: the one place it is made); otherwise as
+	 * `array` makes them.
+	 */
+	edgeData<T>(channel: string, array: () => T): Float32Array | T {
+		const exact = this.exactEdges(channel);
+		return exact ? edgesForGpu(exact) : array();
+	}
+
+	/**
+	 * A time bin edge channel's exact values, a row each (seconds from the
+	 * scale's origin), or null: the same array for as long as the result is.
+	 * The bins' identity: what a renderer is given as the rows' ids.
+	 */
+	exactEdges(channel: string): Float64Array | null {
+		const data = this.data as { binEdges?: (channel: string) => Float64Array | null } | null;
+		return data?.binEdges?.(channel) ?? null;
 	}
 
 	/**

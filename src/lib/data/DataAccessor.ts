@@ -135,11 +135,17 @@ export class ArrowDataAccessor {
 	 * binned result is rows a bin, bounded by the screen, not by the data.
 	 */
 	binEdges(channel: string): Float64Array | null {
+		const kept = this.#binEdges.get(channel);
+		if (kept !== undefined) return kept;
 		const column = this.arrowTable.getChild(binEdgeAlias(channel));
-		if (!column || column.nullCount) return null;
-		const values = column.toArray();
-		return values instanceof Float64Array ? values : null;
+		const values = column && !column.nullCount ? column.toArray() : null;
+		const edges = values instanceof Float64Array ? values : null;
+		// The same array each time it is asked for: it is the bins' identity
+		// (what a renderer compares to tell these rows from the last).
+		this.#binEdges.set(channel, edges);
+		return edges;
 	}
+	#binEdges = new Map<string, Float64Array | null>();
 
 	withOverlays(overlays: Record<string, Float32Array>): OverlayDataAccessor {
 		return new OverlayDataAccessor(this, new Map(Object.entries(overlays)));

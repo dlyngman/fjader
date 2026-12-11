@@ -1,5 +1,6 @@
 import { untrack } from 'svelte';
 import { isGpuColumn, type GpuColumn } from '$lib/gpu/gpu-column';
+import { edgesForGpu } from '$lib/gpu/bin-edges';
 import { UNIFORM_STAND_IN_BYTES } from './uniform-sizes';
 import type { GPUCoordinator, DataBindingEntry, LayerRegistrationResult } from '$lib/gpu';
 import type { ChartContext, WebGPUCanvasContext } from '$lib/types';
@@ -180,7 +181,7 @@ interface Hold {
 	 * changes their rows to the pieces (`fromHeld`: their start, from the
 	 * held rows on screen).
 	 */
-	cut: { fromHeld: Uint32Array; rowIds: Float32Array } | null;
+	cut: { fromHeld: Uint32Array; rowIds: ArrayLike<number> } | null;
 	generation: number;
 	/**
 	 * The latest commit made during the hold, in the new layout: its morph is
@@ -2192,9 +2193,9 @@ export class BaseGPURenderer {
 		for (const [binding, data] of this.#lastStatic) {
 			const rows =
 				binding === lowerBinding
-					? cut.side.lower
+					? edgesForGpu(cut.side.lower)
 					: binding === upperBinding
-						? cut.side.upper
+						? edgesForGpu(cut.side.upper)
 						: cutRows(data, cut);
 			if (rows) this.#writeAttributeNow(binding, rows);
 		}
