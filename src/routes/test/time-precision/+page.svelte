@@ -14,7 +14,9 @@
 	 *
 	 * Charts: a scatter of every row with a brush; a histogram on the
 	 * scatter's own scale (a mark there that did not follow the origin would
-	 * hold the scatter coarse; the checkbox mounts it late); the wave as a
+	 * hold the scatter coarse; the checkbox mounts it late); a histogram on
+	 * a time scale of its own, behind a checkbox (nothing on that scale
+	 * derives a column: its origin steps for the edges alone); the wave as a
 	 * line and as an area. They may be zoomed a billion times, so the wheel
 	 * works at the views the buttons set.
 	 *
@@ -157,6 +159,8 @@
 	let origins = $state(null);
 	/** The histogram on the scatter's scale: off and on again mounts it on a scale that may have stepped. */
 	let histogram = $state(true);
+	/** A histogram on a time scale of its own (xScale={false}): nothing on it derives a column. */
+	let histogramAlone = $state(false);
 	/**
 	 * How far the charts may be zoomed into the data's extent: the default
 	 * (100 times) stops at about 36 days of these ten years, long before an
@@ -829,6 +833,7 @@
 			{#if deriveFailed}<span>Derive failed: {deriveFailed}</span>{/if}
 			<button onclick={readOrigins}>GPU origins</button>
 			<label><input type="checkbox" bind:checked={histogram} /> histogram</label>
+			<label><input type="checkbox" bind:checked={histogramAlone} /> histogram alone</label>
 			<button disabled={mountRunning} onclick={mountCheck}>Mount check</button>
 			{#if mountResult}<span>{mountResult}</span>{/if}
 			<button onclick={sqlExact}>SQL exact</button>
@@ -880,6 +885,20 @@
 						xZoomLimit={DEEP}
 						xLabel="ts"
 						yLabel="rows a bin (on the scatter's scale)"
+					>
+						<AxisLeft />
+						<AxisBottom />
+						<RectYMark table="tp" x={bin('ts')} y={count()} inset={0.5} />
+					</ChartContainer>
+				</div>
+			{/if}
+			{#if histogramAlone}
+				<div class="chart">
+					<ChartContainer
+						xScale={false}
+						xZoomLimit={DEEP}
+						xLabel="ts"
+						yLabel="rows a bin (a time scale of its own)"
 					>
 						<AxisLeft />
 						<AxisBottom />

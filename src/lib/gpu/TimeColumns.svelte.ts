@@ -113,8 +113,10 @@ export class TimeColumns {
 	#host: TimeColumnsHost;
 	#sources: TimeSource[] = [];
 	#derived: DerivedTimeColumn[] = [];
-	/** The scales with a derived column, each once: what the origin's step walks, every frame. */
+	/** The scales with a derived column or a follower, each once: what the origin's step walks, every frame. */
 	#scales: TimeOriginScale[] = [];
+	/** Scales followed without a derived column (a time bin's edges, uploaded less the origin), by count. */
+	#followers = new Map<TimeOriginScale, number>();
 	#pipeline: GPUComputePipeline | null = null;
 	#paramsScratch = new Uint32Array(TIME_DERIVE_PARAMS_BYTES / 4);
 	#passDescriptor: GPUComputePassDescriptor = { label: 'time-derive' };
@@ -188,16 +190,42 @@ export class TimeColumns {
 		const list = this.#derived;
 		const at = list.indexOf(column);
 		if (at >= 0) list.splice(at, 1);
-		const scale = column.scale;
-		if (!list.some((c) => c.scale === scale)) {
-			const s = this.#scales.indexOf(scale);
-			if (s >= 0) this.#scales.splice(s, 1);
-		}
+		this.#forgetScale(column.scale);
 		this.#drop(column);
 		this.releaseSource(column.source);
 	}
 
-	/** The scales that have a derived column: a held array, for the origin's step. */
+	/**
+	 * A mark follows `scale`'s GPU origin with no derived column: it uploads
+	 * its time bins' edges less the origin (MarkLifecycleV2.edgeData), made
+	 * again when it moves. The scale's origin is then stepped like one with a
+	 * derived column; whether it may move is still the scale's guard. Pair
+	 * every call with `unfollowScale`.
+	 */
+	followScale(scale: TimeOriginScale): void {
+		this.#followers.set(scale, (this.#followers.get(scale) ?? 0) + 1);
+		if (!this.#scales.includes(scale)) this.#scales.push(scale);
+	}
+
+	unfollowScale(scale: TimeOriginScale): void {
+		const count = this.#followers.get(scale);
+		if (count === undefined) return;
+		if (count > 1) {
+			this.#followers.set(scale, count - 1);
+			return;
+		}
+		this.#followers.delete(scale);
+		this.#forgetScale(scale);
+	}
+
+	/** Off the step's list, once nothing follows the scale: no derived column on it, no follower. */
+	#forgetScale(scale: TimeOriginScale): void {
+		if (this.#followers.has(scale) || this.#derived.some((c) => c.scale === scale)) return;
+		const s = this.#scales.indexOf(scale);
+		if (s >= 0) this.#scales.splice(s, 1);
+	}
+
+	/** The scales something follows (a derived column, or a follower): a held array, for the origin's step. */
 	get scales(): readonly TimeOriginScale[] {
 		return this.#scales;
 	}

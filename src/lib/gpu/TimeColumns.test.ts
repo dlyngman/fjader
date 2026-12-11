@@ -273,6 +273,39 @@ describe('what the store holds', () => {
 		expect(encode()).toBe(0);
 	});
 
+	it('steps a scale a mark follows without a derived column, until the last lets go', () => {
+		const { store } = setup();
+		const scale = scaleAt();
+		// A histogram: its edges follow the origin, it derives no column.
+		store.followScale(scale);
+		store.followScale(scale);
+		expect(store.scales).toEqual([scale]);
+		store.unfollowScale(scale);
+		expect(store.scales).toEqual([scale]);
+		store.unfollowScale(scale);
+		expect(store.scales).toEqual([]);
+		// Letting go of what was never followed changes nothing.
+		store.unfollowScale(scale);
+		expect(store.scales).toEqual([]);
+	});
+
+	it('keeps a scale while either a derived column or a follower is on it', () => {
+		const { store } = setup();
+		const scale = scaleAt();
+		const source = store.source(values([[1, 0]]));
+		const column = store.derived(source, scale);
+		store.followScale(scale);
+		expect(store.scales).toEqual([scale]);
+		store.release(column);
+		expect(store.scales).toEqual([scale]);
+		const again = store.derived(source, scale);
+		store.unfollowScale(scale);
+		expect(store.scales).toEqual([scale]);
+		store.release(again);
+		store.releaseSource(source);
+		expect(store.scales).toEqual([]);
+	});
+
 	it('does not grow as results replace one another', () => {
 		const { store, encode, made, retired } = setup();
 		const scale = scaleAt();

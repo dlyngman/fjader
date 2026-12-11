@@ -189,10 +189,24 @@ export class TimeChannels {
 						binsAxis: this.#host.binsAxis(axis)
 					});
 				}
+				// A time axis the mark bins follows the origin through its edges,
+				// with no derived column: its scale is stepped all the same (with
+				// nothing else on it, a histogram's would never move).
+				const followed: TimeScaleState[] = [];
+				if (store) {
+					for (const axis of AXES) {
+						const scale = scales[axis];
+						if (scale instanceof TimeScaleState && this.#host.binsAxis(axis)) {
+							store.followScale(scale);
+							followed.push(scale);
+						}
+					}
+				}
 				this.#held = table ? { table, columns } : null;
 				return () => {
 					for (const column of derived) store!.release(column);
 					for (const source of sources) store!.releaseSource(source);
+					for (const scale of followed) store!.unfollowScale(scale);
 				};
 			});
 		});
