@@ -63,6 +63,47 @@ interface Held {
 const axisOf = (channel: string): 'x' | 'y' => (channel[0] === 'y' ? 'y' : 'x');
 const AXES = ['x', 'y'] as const;
 
+/** What `tellScale` needs of a time scale (TimeScaleState's guard). */
+export interface OriginGuard {
+	setDerived(markId: string, axis: 'x' | 'y', derived: boolean): void;
+	claimDerived(markId: string, axis: 'x' | 'y'): void;
+}
+
+/**
+ * Tell an axis's time scale whether what the mark draws follows its GPU
+ * origin: the one rule, apart from the effect that applies it.
+ *
+ * - With a result: yes when EVERY time channel on the axis follows (a derived
+ *   column, or a time bin's edge uploaded less the origin from its exact
+ *   value in this result) and there is at least one; else no, said before
+ *   that result is drawn.
+ * - With none yet (the mark is mounting and draws nothing): a CLAIM, when it
+ *   will follow: its row columns are wanted and the scale has gone deep, or
+ *   it bins the axis and uploads the bins' exact edges. A claim does not
+ *   move a mark that already has an extent on the scale (it may be drawing
+ *   offsets), and lets one that has none mount on a stepped scale without
+ *   putting the origin back. Else no.
+ */
+export function tellScale(
+	scale: OriginGuard,
+	markId: string,
+	axis: 'x' | 'y',
+	facts: {
+		hasResult: boolean;
+		/** Every time channel of the mark's query; null before it has one. */
+		timeChannels: readonly string[] | null;
+		follows: (channel: string) => boolean;
+		willDerive: boolean;
+		binsAxis: boolean;
+	}
+): void {
+	if (facts.hasResult) {
+		const on = (facts.timeChannels ?? []).filter((channel) => axisOf(channel) === axis);
+		scale.setDerived(markId, axis, on.length > 0 && on.every(facts.follows));
+	} else if (facts.willDerive || facts.binsAxis) scale.claimDerived(markId, axis);
+	else scale.setDerived(markId, axis, false);
+}
+
 export class TimeChannels {
 	#host: TimeChannelsHost;
 	#held = $state.raw<Held | null>(null);
@@ -140,15 +181,13 @@ export class TimeChannels {
 				for (const axis of AXES) {
 					const scale = scales[axis];
 					if (!(scale instanceof TimeScaleState)) continue;
-					if (table) {
-						// Every time channel on the axis, and at least one.
-						const on = (timeChannels ?? []).filter((channel) => axisOf(channel) === axis);
-						scale.setDerived(markId, axis, on.length > 0 && on.every(follows));
-					} else if ((wanted && scale.exactWanted) || this.#host.binsAxis(axis)) {
-						// With nothing to draw yet, and before the mark's extent is
-						// on the scale: mounting does not put a stepped origin back.
-						scale.claimDerived(markId, axis);
-					} else scale.setDerived(markId, axis, false);
+					tellScale(scale, markId, axis, {
+						hasResult: !!table,
+						timeChannels,
+						follows,
+						willDerive: wanted && scale.exactWanted,
+						binsAxis: this.#host.binsAxis(axis)
+					});
 				}
 				this.#held = table ? { table, columns } : null;
 				return () => {
