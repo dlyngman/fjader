@@ -106,6 +106,11 @@ bucket. What reads edges on the CPU reads these.
 | The integer difference converted and divided by a million gives the SAME double for the same instant in the grouped rows, in the padding's slots and in a preagg read (a bin's upper edge equals the next bin's lower, to the bit) | node: the same file, "carry their edges exactly" and "for every slot when padded"                                       | bins stop lining up: the layout reader refuses the rows, and a rebin's map misses |
 | In the one-level form (a `having()`), an expression over `time_bucket(…)` is accepted beside `GROUP BY time_bucket(…)`                                                                                                             | node: the same file, "under having()"                                                                                   | a binder error on every such query                                                |
 
+The f32 uploaded for a time bin's edge is made in JS from the exact double (`gpu/bin-edges.ts`),
+so it no longer depends on the engine's `CAST(… AS REAL)`: a version that rounds that cast
+differently changes the f32 edge CHANNEL (which transforms and tooltips still read) and not what
+is drawn.
+
 `/test/time-bin-key` times two SQL texts saved with that change (`shapes.json`), not what the
 library assembles today: to time today's queries, print them again.
 
