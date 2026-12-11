@@ -513,9 +513,14 @@ export class TimeScaleState extends LinearScaleState {
 		// (the marks re-query their offsets, and derive for it).
 		// A derived column is seconds from t0 + the GPU origin: behind now,
 		// whatever that origin was.
+		const moved = this.#gpuOrigin !== 0;
 		this.#gpuOrigin = 0;
 		this.#gpuOriginSeen = 0;
 		this.#gpuOriginVersion++;
+		// The params were counted from the old origin. A view held from outside
+		// (setExternalDomain) is not reset by the new extent, so nothing else
+		// would write them again. Only when it moved: from 0 they are unchanged.
+		if (moved) this.refreshGpuState();
 		// The same offsets are other dates now: ticks and labels kept by domain are stale.
 		this.invalidateTicks();
 	}

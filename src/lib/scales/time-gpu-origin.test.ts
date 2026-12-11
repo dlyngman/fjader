@@ -104,6 +104,25 @@ describe('a time scale’s GPU origin', () => {
 		expect(scale.gpuOriginVersion).toBe(version + 1);
 	});
 
+	it('gives the GPU params from t0 again when t0 moves under a held view', () => {
+		const scale = tenYears();
+		const from = 9 * YEAR;
+		show(scale, from, 3600);
+		// A view held from outside (a selection's consumer): a new extent does
+		// not reset the zoom, so nothing else rewrites the params.
+		scale.setExternalDomain(from, from + 3600);
+		scale.setGpuOrigin(scale.gpuOriginWanted());
+		expect(scale.gpuOrigin).not.toBe(0);
+		expect(scale.gpuState.domainMin).not.toBe(from);
+
+		scale.setDerived('n', undefined, true);
+		scale.addDatetimeExtent([new Date(T0 - YEAR * 1000), new Date(T0)], 'n', { instant: true });
+		expect(scale.gpuOrigin).toBe(0);
+		expect(Array.from(scale.domain.current)).toEqual([from, from + 3600]);
+		expect(scale.gpuState.domainMin).toBe(from);
+		expect(scale.gpuState.domainMax).toBe(from + 3600);
+	});
+
 	it('moves only while every mark on the scale draws a derived column', () => {
 		const scale = tenYears();
 		show(scale, 10 * YEAR - 60, 60);
