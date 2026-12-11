@@ -86,6 +86,16 @@ export function copyFromQuery(copy: CopyFromQuery): string {
 	// query always selects the id column, and an axis that cannot be dimmed
 	// is reported at setup.
 	const replaceExprs: string[] = [];
+	// A time channel's exact microseconds stay out of the copy: the channel
+	// itself is replaced by its exact value below, and nothing hovers or shows
+	// them. Left in, a NULL instant (the least BIGINT) is past what the Arrow
+	// reader turns into a number, and reading the row throws. Only those the
+	// query selects: EXCLUDE refuses a column that is not there.
+	const excluded: string[] = [];
+	for (const c of ['x', 'x1', 'x2', 'y', 'y1', 'y2'] as const) {
+		const micros = timeMicrosAlias(c);
+		if (copy.query.includes(`"${micros}"`)) excluded.push(ident(micros));
+	}
 	for (const c of ['x', 'x1', 'x2', 'y', 'y1', 'y2'] as const) {
 		if (!(c in copy.select)) continue;
 		const expr = copy.resolved[c];
@@ -105,7 +115,9 @@ export function copyFromQuery(copy: CopyFromQuery): string {
 		}
 		replaceExprs.push(`${exactChannel(copy, c) ?? `CAST(${c} AS DOUBLE)`} AS ${c}`);
 	}
-	const replaceClause = replaceExprs.length > 0 ? ` REPLACE (${replaceExprs.join(', ')})` : '';
+	const replaceClause =
+		(excluded.length > 0 ? ` EXCLUDE (${excluded.join(', ')})` : '') +
+		(replaceExprs.length > 0 ? ` REPLACE (${replaceExprs.join(', ')})` : '');
 
 	// ORDER BY x, so a hover lookup's bounding box could skip row groups
 	// (zone maps): only when asked (`tooltip: { sortTable: true }`). Since

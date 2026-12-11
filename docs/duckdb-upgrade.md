@@ -43,6 +43,7 @@ microseconds since the epoch as one BIGINT, the least BIGINT for a NULL.
 | `-9223372036854775807 - 1` parses as the least BIGINT (a literal `-9223372036854775808` would be read as a HUGEINT negated) | both of the above: the NULL row                                                                                                 | the sentinel needs another spelling; the kernel tests for exactly this value (`TIME_NULL_MICROS`) |
 | A result's BIGINT column reaches JS as a `BigInt64Array` a record batch, which is uploaded as it is                         | browser: **SQL exact** reports `batches BigInt64Array`; node: `exact-time-select.integration.test.ts` (the Arrow decoder alone) | `ArrowDataAccessor.timeMicros` returns null and every mark silently stays on floats               |
 | A window over the row query as a subquery (a SQL stack) passes the exact column through, a row each                         | node: `exact-time-select.integration.test.ts`                                                                                   | stacked areas lose their exact values, or get another row's                                       |
+| `SELECT * EXCLUDE (col) REPLACE (expr AS x)` is accepted, and `expr` may read the column EXCLUDE drops (the tooltip copy)   | node: `tooltip-copy.integration.test.ts`; browser: hover a deep scatter on `/test/time-precision`                               | a deep mark's tooltip table is not written: its hover finds nothing                               |
 
 Two things that are true of the browser engine and are worked around, not relied on:
 
@@ -53,7 +54,9 @@ Two things that are true of the browser engine and are worked around, not relied
   stored in time order will look right without it.
 
 And one of the Arrow reader (flechette), not of DuckDB: it refuses to turn an i64 past 2^53 into a
-JS number. The NULL sentinel is such a value, so nothing may read the exact column row by row.
+JS number. The NULL sentinel is such a value, so nothing may read the exact column row by row: the
+tooltip copy leaves it out, since a hover reads its rows as objects (`tooltip-copy.integration.test.ts`,
+"the Arrow reader").
 
 ### What it costs, and the decisions that rest on it
 
