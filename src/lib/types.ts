@@ -298,10 +298,12 @@ export interface MarkConfig {
 	padKey?: { alias: string; sql: string } | null;
 	/**
 	 * The time bins' buckets the query carries for its padding's join
-	 * (sql/bin's BIN_BUCKET_PREFIX): each column's alias and the key's SQL,
-	 * which names the bin it is of. Per query.
+	 * (sql/bin's BIN_BUCKET_PREFIX): each column's alias, the key's SQL, and
+	 * the channels that are edges of its bin, which name the bin it is of: a
+	 * preagg read's key is the table's column, not the base read's SQL. Per
+	 * query.
 	 */
-	buckets?: readonly { alias: string; sql: string }[] | null;
+	buckets?: readonly { alias: string; sql: string; channels: readonly string[] }[] | null;
 	[key: string]: unknown;
 }
 

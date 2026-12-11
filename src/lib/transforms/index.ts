@@ -1214,9 +1214,12 @@ export function dense(options: { enabled?: boolean; stack?: 'y' | 'x' | null } =
 			const plan = densePlan(aliases, config, enabled, reported);
 			if (plan) {
 				const bandBin = plan.bins?.find(([alias]) => alias === plan.band)?.[1];
+				// By the band's channel, not the key's SQL: a preagg read's key is
+				// the table's column, and a bucket missed here pads by the edges'
+				// f32, which far from the origin many buckets share.
 				const bucket =
 					bandBin?.kind === 'time'
-						? (config?.buckets?.find((b) => b.sql === binKeySQL(bandBin))?.alias ?? null)
+						? (config?.buckets?.find((b) => b.channels.includes(plan.band))?.alias ?? null)
 						: null;
 				return finish(
 					densify(query, aliases, plan, window, gaps, null, config?.rankedSeries ?? null, bucket),

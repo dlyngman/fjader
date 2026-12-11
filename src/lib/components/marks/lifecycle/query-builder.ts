@@ -1071,7 +1071,11 @@ export function assembleQuery(opts: AssembleOptions): Query {
 		hasSQLTransforms && !parts.padded && firstTransform?.type === 'dense'
 			? binKeys
 					.filter((key) => key.channels[0][1].kind === 'time')
-					.map((key, i) => ({ alias: `${BIN_BUCKET_PREFIX}${i}`, sql: key.sql }))
+					.map((key, i) => ({
+						alias: `${BIN_BUCKET_PREFIX}${i}`,
+						sql: key.sql,
+						channels: key.channels.map(([channel]) => channel)
+					}))
 			: [];
 	let q: SelectQuery;
 	// The row filters are in the query already: inside, with the other filters.
