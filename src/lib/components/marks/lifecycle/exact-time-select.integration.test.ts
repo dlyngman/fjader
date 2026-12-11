@@ -14,7 +14,7 @@ import { TimeScaleState } from '$lib/scales/TimeScaleState.svelte';
 import { LinearScaleState } from '$lib/scales/LinearScaleState.svelte';
 import { SCALE_PRIORITIES } from '$lib/scales/ScalePriorities';
 import { ArrowDataAccessor } from '$lib/data/DataAccessor';
-import { timeMicrosAlias } from '$lib/sql/time-words';
+import { timeMicrosAlias } from '$lib/sql/time-micros';
 import { TIME_NULL_MICROS } from '$lib/gpu/time-derive';
 
 interface DB {
@@ -72,7 +72,6 @@ function timeChart(deep = true) {
 	if (deep) {
 		// A minute, half a year in: the view has gone deep, and exact values are wanted.
 		x.domain.set([180 * 86400, 180 * 86400 + 60], { instant: true });
-		x.updateRenderState(0);
 		expect(x.exactWanted).toBe(true);
 	}
 	return {
@@ -90,7 +89,12 @@ function timeChart(deep = true) {
 }
 
 /** The rows a mark's query returns, by v. */
-async function rowsOf(select: Record<string, unknown>, timeWords: boolean, deep = true) {
+async function rowsOf(
+	select: Record<string, unknown>,
+	exactTime: boolean,
+	deep = true,
+	table = 'events'
+) {
 	const lifecycle = new MarkLifecycleV2(
 		{
 			markType: 'dot',
@@ -99,10 +103,10 @@ async function rowsOf(select: Record<string, unknown>, timeWords: boolean, deep 
 				x: { type: 'time', priority: SCALE_PRIORITIES.MANDATE },
 				y: { type: 'linear', priority: SCALE_PRIORITIES.PREFER }
 			},
-			table: 'events',
+			table,
 			transforms: [],
 			select,
-			timeWords
+			exactTime
 		} as never,
 		{} as never,
 		{ onIdentityReset: () => () => {} } as never,
@@ -131,6 +135,23 @@ describe('a mark’s exact time words', () => {
 		// (A microsecond after t0 comes out 0.95 µs: epoch() is a DOUBLE.)
 		expect(Number(rows[0].x)).toBeCloseTo(1e-6, 6);
 		expect(Number(rows[1].x)).toBe(Math.fround(Number(micros(ROWS[1].started)) / 1e6));
+	});
+
+	it('are in the first query of a mark that mounts on a scale already deep', async () => {
+		// rowsOf makes the lifecycle on a scale whose view is deep before it
+		// exists, and runs the one query it builds.
+		const rows = await rowsOf({ x: 'started', y: 'v' }, true, true);
+		expect(Object.keys(rows[0]).sort()).toEqual([timeMicrosAlias('x'), 'x', 'y'].sort());
+	});
+
+	it('are exact a century from the origin: no 32 bits of seconds on the way', async () => {
+		await db.run(`CREATE OR REPLACE TABLE old AS SELECT * FROM (VALUES
+			(TIMESTAMP '1900-01-01 00:00:00.000001', 1.0),
+			(TIMESTAMP '2024-06-01 12:30:15.250001', 2.0)) v(started, v)`);
+		const rows = await rowsOf({ x: 'started', y: 'v' }, true, true, 'old');
+		const micros1900 = BigInt(Date.parse('1900-01-01T00:00:00Z')) * 1000n + 1n;
+		expect(BigInt(rows[0][timeMicrosAlias('x')] as bigint | number)).toBe(micros1900);
+		expect(instant(rows[1], 'x')).toBe(micros(ROWS[1].started));
 	});
 
 	it('are not selected until the axis’s view has gone deep: the query is the one it was', async () => {

@@ -6,7 +6,7 @@ import { TIME_DERIVE_WORKGROUP } from './time-derive';
 /**
  * Time columns on the GPU: a result's two words a row as a source, and an
  * f32 a row derived from it for each scale. Derived again exactly when the
- * source is written or the scale's GPU origin moves; nothing is left behind
+ * scale's GPU origin moves; nothing is left behind
  * when a result is replaced or a mark goes.
  */
 
@@ -144,27 +144,6 @@ describe('a time source', () => {
 		// The result's memory is not kept once it is on the GPU.
 		expect(source.pending).toBe(null);
 	});
-
-	it('is written over by a result of as many rows, and not by another', () => {
-		const { store, made, writes } = setup();
-		const source = store.source(words([[1, 0]]));
-		const version = source.version;
-		expect(store.rewrite(source, words([[5, 6]]))).toBe(true);
-		expect(source.version).toBe(version + 1);
-		expect(made.length).toBe(1);
-		expect(writes.slice(-1).map((w) => w.data)).toEqual([[5_000_006]]);
-
-		expect(
-			store.rewrite(
-				source,
-				words([
-					[1, 0],
-					[2, 0]
-				])
-			)
-		).toBe(false);
-		expect(source.version).toBe(version + 1);
-	});
 });
 
 describe('a derived time column', () => {
@@ -215,7 +194,7 @@ describe('a derived time column', () => {
 		expect(paramsOf(-2_208_988_800, 3600).slice(0, 2)).toEqual(wordsOf(-2_208_988_800 + 3600));
 	});
 
-	it('is derived again when its scale’s origin moves or its source is written, and not otherwise', () => {
+	it('is derived again when its scale’s origin moves, and not otherwise', () => {
 		const { store, encode, passes, pipelines } = setup();
 		const rows: [number, number][] = Array.from({ length: TIME_DERIVE_WORKGROUP + 1 }, (_, i) => [
 			i,
@@ -241,10 +220,6 @@ describe('a derived time column', () => {
 		expect(passes()).toBe(before + 1);
 		expect(store.writes).toBe(writes + 1);
 		expect(encode()).toBe(0);
-
-		// A result written over the source: both.
-		expect(store.rewrite(source, words(rows))).toBe(true);
-		expect(encode()).toBe(2);
 		expect(pipelines()).toBe(1);
 	});
 

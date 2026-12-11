@@ -1,5 +1,5 @@
 /**
- * Time columns on the GPU: each exact as two integers a row (a SOURCE), and
+ * Time columns on the GPU: each exact as one 64-bit integer a row (a SOURCE), and
  * what the shaders read derived from it, an f32 a row near the view (a
  * DERIVED column, one a source and scale). See time-derive.ts for the format
  * and the kernel.
@@ -7,8 +7,7 @@
  * A source is a result's time channel: an i64 of microseconds since the
  * epoch a row, written a record batch at its row offset as the result holds
  * it. No row is touched in JS and the batches are never joined up.
- * Whoever made it releases it; a result of as many rows may be written over
- * the last (`rewrite`).
+ * Whoever made it releases it.
  *
  * A derived column has the shape of a resident `TableColumn` (`buffer`,
  * `length`, a reactive `version`), so a driver binds it as it binds one. It
@@ -59,7 +58,7 @@ export class TimeSource {
 	version = 0;
 	/** Who holds it: its maker and each column derived from it (the store's). */
 	holders = 0;
-	/** Words not yet on the GPU (no device when they came): written by the next frame. */
+	/** Values not yet on the GPU (no device when they came): written by the next frame. */
 	pending: TimeMicrosBatches | null = null;
 }
 
@@ -124,27 +123,15 @@ export class TimeColumns {
 		this.#host = host;
 	}
 
-	/** A source of `words`, held by the caller. Pair with `releaseSource`. */
-	source(words: TimeMicrosBatches): TimeSource {
+	/** A source of `values`, held by the caller. Pair with `releaseSource`. */
+	source(values: TimeMicrosBatches): TimeSource {
 		const source = new TimeSource();
 		source.holders = 1;
-		source.rows = words.rows;
-		source.pending = words;
+		source.rows = values.rows;
+		source.pending = values;
 		this.#sources.push(source);
 		this.#upload(source);
 		return source;
-	}
-
-	/**
-	 * Write `words` over a source of as many rows: its buffer and the columns
-	 * derived from it stay, and are derived again by the next frame. False,
-	 * and nothing written, when the rows are not as many or it was given up.
-	 */
-	rewrite(source: TimeSource, words: TimeMicrosBatches): boolean {
-		if (source.holders === 0 || source.rows !== words.rows) return false;
-		source.pending = words;
-		this.#upload(source);
-		return true;
 	}
 
 	/** The source's maker lets go. With no column derived from it left, its buffer is given up. */
@@ -311,9 +298,9 @@ export class TimeColumns {
 
 	/** The source's pending values onto the GPU, a batch at its row offset. */
 	#upload(source: TimeSource): void {
-		const words = source.pending;
+		const values = source.pending;
 		const device = this.#host.device;
-		if (!words || !device) return;
+		if (!values || !device) return;
 		const rows = source.rows;
 		source.buffer ??= device.createBuffer({
 			label: 'time-source',
@@ -321,8 +308,8 @@ export class TimeColumns {
 			usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST
 		});
 		let row = 0;
-		for (let i = 0; i < words.micros.length; i++) {
-			const micros = words.micros[i] as BigInt64Array<ArrayBuffer>;
+		for (let i = 0; i < values.micros.length; i++) {
+			const micros = values.micros[i] as BigInt64Array<ArrayBuffer>;
 			device.queue.writeBuffer(source.buffer, row * 8, micros);
 			row += micros.length;
 		}

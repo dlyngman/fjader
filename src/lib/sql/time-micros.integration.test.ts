@@ -6,7 +6,7 @@
  */
 import { describe, it, expect, afterAll } from 'vitest';
 import duckdb from 'duckdb';
-import { timeMicrosSql } from './time-words';
+import { timeMicrosSql } from './time-micros';
 import { deriveReference, TIME_NULL_MICROS } from '$lib/gpu/time-derive';
 
 const db = new duckdb.Database(':memory:');

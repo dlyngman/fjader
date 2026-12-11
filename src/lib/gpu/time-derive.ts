@@ -104,8 +104,10 @@ export function deriveReference(micros: bigint, gMicros: bigint): number {
 /**
  * View-widths from `g` past which a new one is wanted once nothing is in
  * flight on the scale, and past which it is taken at once. An f32 a
- * view-width from `g` resolves a 2^-24th of the view: 64 widths out, 0.013
- * px of a 3400 px plot; 1000 out, 0.2 px.
+ * view-width from `g` resolves a 2^-24th of the view, and the derivation
+ * rounds more than once on the way (the conversion, the two words' sum past
+ * 71 minutes, the multiply): through the reference, the worst of a view 64
+ * widths out is 0.015 px of a 3400 px plot; 1000 out, 0.22 px.
  */
 export const ORIGIN_SOFT_WIDTHS = 64;
 export const ORIGIN_HARD_WIDTHS = 1000;

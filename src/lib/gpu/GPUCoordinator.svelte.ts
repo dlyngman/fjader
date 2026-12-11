@@ -5353,7 +5353,7 @@ fn fragmentMain(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32
 	#tableColumns: TableColumns | null = null;
 
 	/**
-	 * The time columns: each exact as two integers a row, and derived to an
+	 * The time columns: each exact as one 64-bit integer a row, and derived to an
 	 * f32 a row near the view for each scale that draws it (TimeColumns). Made
 	 * when first asked for; from then on a frame derives whichever is behind,
 	 * before anything reads a column, and steps the scales' GPU origins after

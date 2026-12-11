@@ -1,4 +1,4 @@
-import { timeMicrosAlias } from '$lib/sql/time-words';
+import { timeMicrosAlias } from '$lib/sql/time-micros';
 import {
 	isNode,
 	isAggregateExpression,
@@ -104,14 +104,14 @@ export interface QueryParts {
 	 */
 	timeChannels?: Map<string, ExprNode>;
 	/**
-	 * The time channels whose values the mark also wants EXACT, each as its
-	 * two words in SQL (sql/time-words: the instant's microseconds since the
-	 * epoch, one BIGINT). Selected beside the channel's own column under
+	 * The time channels whose values the mark also wants EXACT, each as SQL
+	 * (sql/time-micros: the instant's microseconds since the epoch, one
+	 * BIGINT). Selected beside the channel's own column under
 	 * `timeMicrosAlias`, as it is (never cast to REAL), by a query that
 	 * returns the table's rows: one that groups or aggregates has its time
 	 * channels as keys and bin edges, and selects none.
 	 */
-	timeWords?: Map<string, string>;
+	exactTime?: Map<string, string>;
 	/**
 	 * `nulls="drop"`: the categorical channels whose NULL the mark leaves out.
 	 * Stated by CHANNEL, not by source column, so every path filters in the
@@ -256,16 +256,16 @@ export function castReal(expr: unknown): ExprNode {
 }
 
 /**
- * `parts` with its exact time channels' words in the select (`timeWords`),
+ * `parts` with its exact time channels' values in the select (`exactTime`),
  * each one BIGINT column as it is: after any cast to REAL, which it must
  * not have. Only for a query of the table's own rows.
  */
-export function withTimeWords(parts: QueryParts): QueryParts {
-	const words = parts.timeWords;
-	if (!words || words.size === 0) return parts;
+export function withExactTime(parts: QueryParts): QueryParts {
+	const exact = parts.exactTime;
+	if (!exact || exact.size === 0) return parts;
 	if (parts.hasAggregates || parts.hasWindowAggregates || parts.groupKeys !== null) return parts;
 	const selectDef: Record<string, unknown> = { ...parts.selectDef };
-	for (const [channel, micros] of words) {
+	for (const [channel, micros] of exact) {
 		if (!(channel in parts.selectDef)) continue;
 		selectDef[timeMicrosAlias(channel)] = sql([micros] as unknown as TemplateStringsArray);
 	}
@@ -1362,7 +1362,7 @@ export function assembleMarkSQL(opts: MarkSQLOptions): string | null {
 		}
 		selected = { ...parts, selectDef: castSelectDef };
 	}
-	selected = withTimeWords(selected);
+	selected = withExactTime(selected);
 	return assembleQuery({
 		table,
 		parts: selected,

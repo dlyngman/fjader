@@ -26,6 +26,14 @@ export interface GpuColumn {
 	release(): void;
 }
 
+/**
+ * Whether a column's rows are on the GPU, so a commit may bind it. Reading
+ * `version` is what runs a driver's commit effect again when they land.
+ */
+export function columnReady(column: GpuColumn): boolean {
+	return column.version > 0 && column.buffer !== null;
+}
+
 /** Whether a channel's data is a column on the GPU, not an array to upload. */
 export function isGpuColumn(data: unknown): data is GpuColumn {
 	return (

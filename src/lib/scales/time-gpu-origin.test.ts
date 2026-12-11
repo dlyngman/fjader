@@ -23,7 +23,6 @@ function tenYears(): TimeScaleState {
 
 function show(scale: TimeScaleState, from: number, span: number): void {
 	scale.domain.set([from, from + span], { instant: true });
-	scale.updateRenderState(0);
 }
 
 /** How far the f32 the GPU gets for the domain's start is from the start, in px of 3408. */

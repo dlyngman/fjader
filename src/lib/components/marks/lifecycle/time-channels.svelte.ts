@@ -1,6 +1,6 @@
 /**
  * A mark's time channels as columns derived on the GPU (gpu/TimeColumns):
- * for each result that carries a channel's two exact words, a source of them
+ * for each result that carries a channel's exact values, a source of them
  * and the column derived from it for the channel's scale, held until the
  * next result or the mark's end.
  *
@@ -9,10 +9,10 @@
  *
  * It also tells each time scale whether this mark draws from a derived
  * column (TimeScaleState.setDerived), which is what lets the scale's GPU
- * origin move. A mark that asks for the words says so as it mounts, while
+ * origin move. A mark that asks for exact values says so as it mounts, while
  * it has nothing to draw (claimDerived), so a chart mounting on a shared axis
  * does not put the others' origin back; it says no the moment a result
- * arrives without the words (a query that came to aggregate), before that
+ * arrives without them (a query that came to aggregate), before that
  * result is drawn.
  */
 
@@ -28,7 +28,7 @@ export interface TimeChannelsHost {
 	readonly wanted: () => boolean;
 	/** The mark's result. */
 	readonly table: () => Table | null;
-	/** The channels whose words the mark's query selects; null before it has a query. */
+	/** The channels whose exact values the mark's query selects; null before it has a query. */
 	readonly channels: () => Iterable<string> | null;
 	/** An axis's scale, whatever its kind. */
 	readonly scaleOf: (axis: 'x' | 'y') => unknown;
@@ -90,20 +90,20 @@ export class TimeChannels {
 					for (const channel of channels) {
 						const axis = axisOf(channel);
 						const scale = scales[axis];
-						const words = scale instanceof TimeScaleState ? accessor.timeMicros(channel) : null;
-						if (!words || !(scale instanceof TimeScaleState)) {
+						const values = scale instanceof TimeScaleState ? accessor.timeMicros(channel) : null;
+						if (!values || !(scale instanceof TimeScaleState)) {
 							ok[axis] = false;
 							continue;
 						}
 						has[axis] = true;
-						const source = store.source(words);
+						const source = store.source(values);
 						sources.push(source);
 						const column = store.derived(source, scale);
 						derived.push(column);
 						columns[channel] = column;
 					}
 				}
-				// A result with the words of only some of an axis's channels:
+				// A result with the exact values of only some of an axis's channels:
 				// none of that axis's is derived (its origin could not move).
 				if (table) {
 					for (const channel in columns) {

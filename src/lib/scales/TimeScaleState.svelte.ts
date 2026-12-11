@@ -164,12 +164,12 @@ export class TimeScaleState extends LinearScaleState {
 
 	/**
 	 * Whether the scale's marks should carry their time channels' exact
-	 * words: false until the view as drawn is first far enough from t0 for
+	 * values: false until the view as drawn is first far enough from t0 for
 	 * one f32 of seconds from t0 to show (originDue with the origin at 0: 64
 	 * view-widths, about a hundredth of a pixel). Until then a mark's query
 	 * is the one it always was, its channel one f32 a row, and the GPU origin
 	 * stays 0. Reactive: a mark's query parts read it, so the marks on the
-	 * scale query again, with the words, when it turns true.
+	 * scale query again, with them, when it turns true.
 	 *
 	 * It latches: a view that came back out would otherwise ask the same
 	 * marks to query again each time it crossed.
@@ -178,12 +178,13 @@ export class TimeScaleState extends LinearScaleState {
 		return this.#exactWanted;
 	}
 
-	/** Each frame the domain is drawn: one compare until the view has gone deep, none after. */
-	override updateRenderState(extrapolationDt: number): void {
-		super.updateRenderState(extrapolationDt);
+	/**
+	 * Wherever the drawn domain is written (a frame, a domain set at once, a
+	 * reset): one compare until the view has gone deep, none after.
+	 */
+	protected override drawnDomainMoved(min: number, max: number): void {
 		if (this.#exactWanted || !this.#t0) return;
-		const d = this.drawnDomainInto(this.#drawnScratch);
-		if (originDue(d[0], d[1] - d[0], 0) !== 'no') this.#exactWanted = true;
+		if (originDue(min, max - min, 0) !== 'no') this.#exactWanted = true;
 	}
 
 	// --- The guard: the origin moves only when every mark is derived ---

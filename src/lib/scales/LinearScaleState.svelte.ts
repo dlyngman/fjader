@@ -1834,7 +1834,16 @@ export class LinearScaleState {
 
 	#updateGpuState(): void {
 		this.transformForGpu(this.#renderMin, this.#renderMax, this.gpuState);
+		this.drawnDomainMoved(this.#renderMin, this.#renderMax);
 	}
+
+	/**
+	 * The domain as drawn was written, by whatever wrote it (a frame of a
+	 * spring or a tween, a domain set at once, a reset): for a subclass that
+	 * watches where the view is. Nothing here.
+	 */
+	// eslint-disable-next-line @typescript-eslint/no-unused-vars
+	protected drawnDomainMoved(min: number, max: number): void {}
 
 	/**
 	 * What the GPU's params are counted from, in the scale's own units: a

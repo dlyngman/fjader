@@ -8,6 +8,7 @@ import type { RendererCommit } from './BaseGPURenderer.svelte';
 import type { ChannelScale } from '$lib/gpu/MorphedChannels';
 import { ColumnSwitches } from './column-switches';
 import type { TableColumn } from '$lib/gpu/TableColumns.svelte';
+import { columnReady } from '$lib/gpu/gpu-column';
 import type { DerivedTimeColumn } from '$lib/gpu/TimeColumns.svelte';
 import type { ColumnData } from './BaseGPURenderer.svelte';
 import type { TableMask } from '$lib/gpu/TableMasks.svelte';
@@ -447,7 +448,7 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 	 */
 	const has = <T extends Float32Array | TableColumn | DerivedTimeColumn>(
 		data: T | null
-	): data is T => !!data && (data instanceof Float32Array || (data.version > 0 && !!data.buffer));
+	): data is T => !!data && (data instanceof Float32Array || columnReady(data));
 	/** 0 for a constant (one element), 1 for a value a row. */
 	const strideOf = (data: Float32Array | TableColumn | DerivedTimeColumn): number =>
 		data instanceof Float32Array && data.length === 1 ? 0 : 1;

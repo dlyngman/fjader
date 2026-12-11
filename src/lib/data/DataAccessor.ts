@@ -1,5 +1,5 @@
 import type { Table } from '@uwdata/flechette';
-import { timeMicrosAlias } from '$lib/sql/time-words';
+import { timeMicrosAlias } from '$lib/sql/time-micros';
 
 /** A time channel's exact values as a result holds them: a batch's microseconds since the epoch, an i64 a row. */
 export interface TimeMicrosBatches {
@@ -112,7 +112,7 @@ export class ArrowDataAccessor {
 	}
 
 	/**
-	 * A time channel's exact values (sql/time-words), as the result holds
+	 * A time channel's exact values (sql/time-micros), as the result holds
 	 * them: a BigInt64Array a record batch, in order, each exactly its rows.
 	 * Views of the result's own memory: nothing copied, joined up or
 	 * converted (getColumn would make one Float32Array of them), and no row

@@ -244,7 +244,7 @@
 		// A time x or y is drawn from a column derived on the GPU, exact at
 		// any zoom. Not beside a band axis: the dots then travel between
 		// categories, and the morph is fed the channel as an array.
-		timeWords: !onBandAxis
+		exactTime: !onBandAxis
 	});
 
 	const reactiveConfig = buildReactiveConfig(entry, {
@@ -265,40 +265,34 @@
 
 	// --- DATA RESOLUTION --- reads from entry
 
-	// A time channel's derived column (MarkLifecycleV2.timeColumn); null while
-	// one is on its way, so the driver keeps what it drew and the channel's
-	// array is never made.
-	const timeX = $derived(resident ? null : (setup?.timeColumn('x') ?? null));
-	const timeY = $derived(resident ? null : (setup?.timeColumn('y') ?? null));
-
+	// x and y: the table's resident column; else a time channel's derived
+	// column, or nothing while one is on its way (MarkLifecycleV2.positionData);
+	// else the result's rows as an array.
+	const xArray = () =>
+		resolveChannelData({
+			value: entry.x,
+			channel: 'x',
+			dataAccessor: setup?.data,
+			instanceCount,
+			scaleState: chartContext.xScaleState,
+			scaleType: setup?.actualXScaleType || chartContext.scaleTypes?.x,
+			markId
+		});
+	const yArray = () =>
+		resolveChannelData({
+			value: entry.y,
+			channel: 'y',
+			dataAccessor: setup?.data,
+			instanceCount,
+			scaleState: chartContext.yScaleState,
+			scaleType: setup?.actualYScaleType || chartContext.scaleTypes?.y,
+			markId
+		});
 	let xData = $derived.by(
-		() =>
-			resident?.columns.x ??
-			(timeX === 'pending' ? null : timeX) ??
-			resolveChannelData({
-				value: entry.x,
-				channel: 'x',
-				dataAccessor: setup?.data,
-				instanceCount,
-				scaleState: chartContext.xScaleState,
-				scaleType: setup?.actualXScaleType || chartContext.scaleTypes?.x,
-				markId
-			})
+		() => resident?.columns.x ?? (setup ? setup.positionData('x', xArray) : xArray())
 	);
-
 	let yData = $derived.by(
-		() =>
-			resident?.columns.y ??
-			(timeY === 'pending' ? null : timeY) ??
-			resolveChannelData({
-				value: entry.y,
-				channel: 'y',
-				dataAccessor: setup?.data,
-				instanceCount,
-				scaleState: chartContext.yScaleState,
-				scaleType: setup?.actualYScaleType || chartContext.scaleTypes?.y,
-				markId
-			})
+		() => resident?.columns.y ?? (setup ? setup.positionData('y', yArray) : yArray())
 	);
 
 	// A constant radius or opacity is ONE element, read by stride 0 (DotsDriver):

@@ -40,15 +40,15 @@
 	 * and submit to done). What a step of g costs. Saved as time-derive.json. ?derive=N for other
 	 * row counts.
 	 *
-	 * SQL exact: the exact value from the database (sql/time-words.ts: the
+	 * SQL exact: the exact value from the database (sql/time-micros.ts: the
 	 * instant's microseconds, one BIGINT), on THIS DuckDB (the browser's is
 	 * older than the tests'): instants around an origin, 150 years either
 	 * side, before 1970, and a NULL; that a result's batch holds them as a
 	 * BigInt64Array (what is uploaded); and a TIMESTAMPTZ under the session's
-	 * time zone. Saved as time-words-sql.json.
+	 * time zone. Saved as time-exact-sql.json.
 	 *
 	 * Words cost: the row query with and without the exact value, and its
-	 * parts. Saved as time-words-cost.json.
+	 * parts. Saved as time-exact-cost.json.
 	 *
 	 *   ?rows=N   the rows at random (default 200000)
 	 */
@@ -63,7 +63,7 @@
 		TIME_NULL_MICROS,
 		originFor
 	} from '$lib/gpu/time-derive';
-	import { timeMicrosSql } from '$lib/sql/time-words';
+	import { timeMicrosSql } from '$lib/sql/time-micros';
 
 	const { queryEngine, scaleRegistry, gpuCoordinator } = initFjader();
 	const search = typeof location !== 'undefined' ? new URLSearchParams(location.search) : null;
@@ -830,7 +830,7 @@ struct O { @builtin(position) pos: vec4<f32>, @location(0) @interpolate(flat) t:
 	 * rows, in turn, seven times each at 200K and at 2M rows, from submit to
 	 * the Arrow result in JS. Each statement differs
 	 * by a comment, so none is answered from the engine's cache. Saved as
-	 * time-words-cost.json.
+	 * time-exact-cost.json.
 	 */
 	async function wordsCost() {
 		costResult = 'running…';
@@ -851,7 +851,7 @@ struct O { @builtin(position) pos: vec4<f32>, @location(0) @interpolate(flat) t:
 				const variants = {
 					// The mark's query on main.
 					float: `SELECT ${x} FROM tp_cost`,
-					// With the exact value as the library selects it (sql/time-words.ts): one BIGINT, a NULL its sentinel.
+					// With the exact value as the library selects it (sql/time-micros.ts): one BIGINT, a NULL its sentinel.
 					exact: `SELECT ${x}, ${timeMicrosSql('ts')} AS u FROM tp_cost`,
 					// The same without the sentinel: what the COALESCE costs.
 					raw: `SELECT ${x}, epoch_us(ts) AS u FROM tp_cost`,
@@ -906,7 +906,7 @@ struct O { @builtin(position) pos: vec4<f32>, @location(0) @interpolate(flat) t:
 			);
 			const a = document.createElement('a');
 			a.href = URL.createObjectURL(blob);
-			a.download = 'time-words-cost.json';
+			a.download = 'time-exact-cost.json';
 			a.click();
 			URL.revokeObjectURL(a.href);
 		} catch (error) {
@@ -1002,7 +1002,7 @@ struct O { @builtin(position) pos: vec4<f32>, @location(0) @interpolate(flat) t:
 			);
 			const a = document.createElement('a');
 			a.href = URL.createObjectURL(blob);
-			a.download = 'time-words-sql.json';
+			a.download = 'time-exact-sql.json';
 			a.click();
 			URL.revokeObjectURL(a.href);
 		} catch (error) {

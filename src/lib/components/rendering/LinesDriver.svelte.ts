@@ -8,7 +8,7 @@ import { activityReads, connectedActivityWGSL } from './activity-reads';
 import { UNIFORM_BYTES } from './uniform-sizes';
 import { RendererHost } from './RendererHost.svelte';
 import type { BaseGPURenderer, ColumnData, RendererCommit } from './BaseGPURenderer.svelte';
-import type { GpuColumn } from '$lib/gpu/gpu-column';
+import { columnReady, type GpuColumn } from '$lib/gpu/gpu-column';
 import { MarkColumns, type ColumnName, type CommitRows } from './MarkColumns';
 import { ONE_SERIES, PATH_BINNING, pathStoreScales, runPoints, runSeriesIds } from './path-store';
 import { untrack } from 'svelte';
@@ -640,8 +640,8 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 		if (!xData || !yData) return;
 		// A column on the GPU is there once it has a buffer: reading its
 		// `version` runs this again when it does.
-		if (!(xData instanceof Float32Array) && !(xData.version > 0 && xData.buffer)) return;
-		if (!(yData instanceof Float32Array) && !(yData.version > 0 && yData.buffer)) return;
+		if (!(xData instanceof Float32Array) && !columnReady(xData)) return;
+		if (!(yData instanceof Float32Array) && !columnReady(yData)) return;
 		const activityMode = activityColorMode ?? colorMode;
 		const activityScale = activityColorScaleIndex ?? colorScaleIndex;
 		if ((colorMode === 1 || activityMode === 1) && !colorValueData) return;

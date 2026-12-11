@@ -21,7 +21,7 @@
  * in an order that matters (see there).
  */
 
-import { timeMicrosSql } from '$lib/sql/time-words';
+import { timeMicrosSql } from '$lib/sql/time-micros';
 import { TimeChannels } from './time-channels.svelte';
 import type { DerivedTimeColumn } from '$lib/gpu/TimeColumns.svelte';
 import type { ResolvedFit } from '../utils/fit-domain';
@@ -187,12 +187,12 @@ export interface MarkLifecycleV2Config {
 	select: Record<string, unknown>;
 	/**
 	 * The mark draws its time channels from columns derived on the GPU
-	 * (gpu/time-derive): its query selects each one's two exact words beside
-	 * the channel's own f32 column, when it returns the table's rows and no
+	 * (gpu/time-derive): its query selects each one's exact value (its
+	 * microseconds, one BIGINT) beside the channel's own f32 column, when it returns the table's rows and no
 	 * JS transform follows (one may reorder or remake the rows). The mark then
 	 * draws `timeColumn(channel)` where there is one.
 	 */
-	timeWords?: boolean;
+	exactTime?: boolean;
 	constants?: Record<string, number>;
 	colorChannel?: string;
 	sizeChannel?: string;
@@ -711,9 +711,9 @@ export class MarkLifecycleV2 {
 		const binColumns = binColumnsOf(this.#config.select);
 		if (binColumns.size > 0) parts.binColumns = binColumns;
 		if (timeChannels.size > 0) parts.timeChannels = timeChannels;
-		if (this.#wantsTimeWords && timeChannels.size > 0) {
-			const words = this.#timeWordsOf(timeChannels);
-			if (words.size > 0) parts.timeWords = words;
+		if (this.#wantsExactTime && timeChannels.size > 0) {
+			const exact = this.#exactTimeOf(timeChannels);
+			if (exact.size > 0) parts.exactTime = exact;
 		}
 		if (categoricalKeys.size > 0) parts.categoricalKeys = categoricalKeys;
 		if (idJoins.length > 0) parts.idJoins = idJoins;
@@ -892,9 +892,9 @@ export class MarkLifecycleV2 {
 		this.#filterGroup = filterGroup;
 		this.#timeChannels = new TimeChannels({
 			markId,
-			wanted: () => this.#wantsTimeWords,
+			wanted: () => this.#wantsExactTime,
 			table: () => this.#handle?.arrowTable ?? null,
-			channels: () => this.#resolvedQueryParts?.timeWords?.keys() ?? null,
+			channels: () => this.#resolvedQueryParts?.exactTime?.keys() ?? null,
 			scaleOf: (axis) => this.#scaleOf(axis),
 			gpu: () => chartContext.gpuCoordinator
 		});
@@ -2117,10 +2117,10 @@ export class MarkLifecycleV2 {
 	 * Whether the mark's time channels are drawn from derived columns: asked
 	 * for, no JS transform remakes the rows, and a time axis's view has gone
 	 * deep enough to need them (TimeScaleState.exactWanted, read reactively:
-	 * the query parts follow it, and the mark queries again with the words).
+	 * the query parts follow it, and the mark queries again with the exact values).
 	 */
-	get #wantsTimeWords(): boolean {
-		if (!this.#config.timeWords || this.#transformCompiler.hasJSTransforms()) return false;
+	get #wantsExactTime(): boolean {
+		if (!this.#config.exactTime || this.#transformCompiler.hasJSTransforms()) return false;
 		return this.#exactWanted('x') || this.#exactWanted('y');
 	}
 
@@ -2139,17 +2139,29 @@ export class MarkLifecycleV2 {
 	}
 
 	/**
-	 * Each exact time channel as its two integer words from its axis's origin
-	 * (QueryParts.timeWords).
+	 * What a mark hands its driver for a position channel: the channel's
+	 * derived time column where it has one; null while one is on its way (the
+	 * driver keeps what it drew, and the channel's array is never made);
+	 * otherwise the channel's rows as `array` makes them.
 	 */
-	#timeWordsOf(exact: Map<string, ExprNode>): Map<string, string> {
-		const words = new Map<string, string>();
+	positionData<T>(channel: string, array: () => T): DerivedTimeColumn | T | null {
+		const column = this.#timeChannels.column(channel);
+		if (column === 'pending') return null;
+		return column ?? array();
+	}
+
+	/**
+	 * Each exact time channel whose axis has gone deep, as its exact value in
+	 * SQL: the instant's microseconds (QueryParts.exactTime).
+	 */
+	#exactTimeOf(exact: Map<string, ExprNode>): Map<string, string> {
+		const values = new Map<string, string>();
 		for (const [channel, expr] of exact) {
 			const axis = channel[0] === 'y' ? 'y' : 'x';
 			if (!this.#exactWanted(axis)) continue;
-			words.set(channel, timeMicrosSql(String(expr)));
+			values.set(channel, timeMicrosSql(String(expr)));
 		}
-		return words;
+		return values;
 	}
 
 	/**
