@@ -2205,7 +2205,10 @@ export class BaseGPURenderer {
 			commit: null
 		};
 		// What is held was written for the GPU origin as it is: no step under it.
-		this.#holdRelease = this.#gpuCoordinator.holdLayout?.(this.#chartsToRedraw()) ?? null;
+		const generation = this.#hold.generation;
+		this.#holdRelease =
+			this.#gpuCoordinator.holdLayout?.(this.#chartsToRedraw(), () => this.#swap(generation)) ??
+			null;
 		return this.#hold;
 	}
 

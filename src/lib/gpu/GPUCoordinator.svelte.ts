@@ -5375,11 +5375,17 @@ fn fragmentMain(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32
 	 * - 'soft' (the view is some tens of its widths from the origin): once the
 	 *   scale rests, no chart on it pans, and no morph moved its charts' rows
 	 *   in this frame or the last.
-	 * - 'hard' (a zoom that never rests has outrun that margin): now, unless a
-	 *   morph moved a chart's rows this frame (what is in flight holds values
-	 *   at the old origin; it is short).
-	 * - Neither while a renderer of one of its charts holds a layout (a
-	 *   rebin: holdLayout).
+	 *   Nor while a renderer of one of its charts holds a layout (a rebin:
+	 *   holdLayout).
+	 * - 'hard' (the view has outrun that margin: a zoom that never rests, a
+	 *   view set far away at once): now, whatever is in flight. Waiting
+	 *   would leave every mark on the scale drawn from values too coarse to
+	 *   tell apart for as long as one of them morphs. What is in flight
+	 *   lands: a held layout is ended first (holdLayout's `end`), and every
+	 *   mark that follows the origin commits its positions again for the new
+	 *   one, which lands them (RendererCommit.origin) and ends a path's
+	 *   transition. A morph of values on the other axis goes on: the origin
+	 *   is not in them.
 	 *
 	 * The charts' pan images are at the old origin: given up.
 	 */
@@ -5390,19 +5396,29 @@ fn fragmentMain(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32
 			if (due === 'no') continue;
 			const charts = scale._affectedChartsArray;
 			const frameId = this.#frameId;
-			let held = due === 'soft' && !scale.isAtRest();
-			if (charts) {
+			const hard = due === 'hard';
+			let held = !hard && !scale.isAtRest();
+			if (charts && !hard) {
 				for (let c = 0; c < charts.length && !held; c++) {
 					const chart = this.#registeredCharts.get(charts[c]);
 					if (!chart) continue;
 					held =
 						this.#layoutHolds.has(chart.chartId) ||
-						(due === 'soft'
-							? chart.panning || chart.morphedFrame >= frameId - 1
-							: chart.morphedFrame === frameId);
+						chart.panning ||
+						chart.morphedFrame >= frameId - 1;
 				}
 			}
-			if (held || !scale.setGpuOrigin(scale.gpuOriginWanted())) continue;
+			if (held) continue;
+			// Hard: the held layouts land first, so nothing keeps a commit back.
+			if (hard && charts && this.#layoutHolds.size > 0) {
+				const ends: (() => void)[] = [];
+				for (let c = 0; c < charts.length; c++) {
+					const of = this.#layoutHolds.get(charts[c]);
+					if (of) for (const end of of) if (!ends.includes(end)) ends.push(end);
+				}
+				for (const end of ends) end();
+			}
+			if (!scale.setGpuOrigin(scale.gpuOriginWanted())) continue;
 			this.timeOriginSteps++;
 			if (due === 'hard') this.timeOriginHardSteps++;
 			if (!charts) continue;
@@ -5414,8 +5430,8 @@ fn fragmentMain(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32
 			}
 		}
 	}
-	/** Layouts held on the GPU (a rebin's hold), a chart: no origin step under one (holdLayout). */
-	#layoutHolds = new Map<string, number>();
+	/** Layouts held on the GPU (a rebin's hold), a chart, each by what ends it: no soft origin step under one, and a hard step ends them first (holdLayout). */
+	#layoutHolds = new Map<string, Set<() => void>>();
 
 	/**
 	 * A renderer holds a layout on the GPU for a while (a rebin: the held
@@ -5427,19 +5443,27 @@ fn fragmentMain(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32
 	 * meanwhile. A hold with nothing travelling (the fade) moves no rows, so
 	 * the step's other test (a morph this frame) does not see it.
 	 *
+	 * A step that cannot wait (hard) calls `end` first: the hold lands what it
+	 * kept, now, and its rows are then written for the new origin with every
+	 * other mark's.
+	 *
 	 * Returns the release: call once.
 	 */
-	holdLayout(chartIds: readonly string[]): () => void {
+	holdLayout(chartIds: readonly string[], end: () => void): () => void {
 		const ids = [...chartIds];
-		for (const id of ids) this.#layoutHolds.set(id, (this.#layoutHolds.get(id) ?? 0) + 1);
+		for (const id of ids) {
+			let ends = this.#layoutHolds.get(id);
+			if (!ends) this.#layoutHolds.set(id, (ends = new Set()));
+			ends.add(end);
+		}
 		let released = false;
 		return () => {
 			if (released) return;
 			released = true;
 			for (const id of ids) {
-				const left = (this.#layoutHolds.get(id) ?? 1) - 1;
-				if (left > 0) this.#layoutHolds.set(id, left);
-				else this.#layoutHolds.delete(id);
+				const ends = this.#layoutHolds.get(id);
+				ends?.delete(end);
+				if (ends?.size === 0) this.#layoutHolds.delete(id);
 			}
 			// A step that waited may go now.
 			if (ids.length > 0) this.invalidateChart(ids[0]);

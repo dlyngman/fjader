@@ -49,6 +49,7 @@ async function setup() {
 	let staged: { flush(): void } | null = null;
 	/** The layouts held (GPUCoordinator.holdLayout), each its charts; how many were let go of. */
 	const holds: string[][] = [];
+	const ends: (() => void)[] = [];
 	let released = 0;
 	const coordinator = {
 		acquirePipeline: async () => ({ pipeline: {}, dataLayout: {} }),
@@ -61,8 +62,9 @@ async function setup() {
 		retire: () => {},
 		stageWrites: (r: typeof staged) => (staged = r),
 		unstageWrites: () => (staged = null),
-		holdLayout: (charts: readonly string[]) => {
+		holdLayout: (charts: readonly string[], end: () => void) => {
 			holds.push([...charts]);
+			ends.push(end);
 			return () => void released++;
 		},
 		addAnimatedSource: () => {},
@@ -106,6 +108,8 @@ async function setup() {
 		setVersion: (v: number) => (version = v),
 		setNext: (d: RebinDecision) => (next = d),
 		holds,
+		/** End the last hold, as the coordinator does before a step that cannot wait. */
+		endHold: () => ends.at(-1)!(),
 		released: () => released
 	};
 }
@@ -570,5 +574,27 @@ describe('a time bin’s edges written again for another GPU origin', () => {
 		expect(holds.length).toBe(2);
 		renderer.destroy();
 		expect(released()).toBe(2);
+	});
+
+	it('gives way to a step that cannot wait: the hold lands what it kept, at once', async () => {
+		const { renderer, source, frame, setVersion, setNext, endHold, released } = await setup();
+		const binning = { source, options: { geometry: 'point' as const } };
+		renderer.commit(path(new Float32Array(3), { travels: true, binning }));
+		frame();
+		setVersion(2);
+		setNext({ kind: 'hold', map: new Uint32Array([4, 3, 3, 1, 0, 1, 2]) });
+		const dim2 = new Float32Array([0, 1]);
+		const kept = path(new Float32Array(2), { travels: true, binning, count: 2 });
+		renderer.commit({ ...kept, columns: [[X, dim2]] });
+		frame();
+		expect(renderer.instanceCount).toBe(3);
+
+		// The coordinator ends it: the kept commit is the layout now.
+		endHold();
+		expect(released()).toBe(1);
+		expect(renderer.instanceCount).toBe(2);
+		// Ended twice (two steps in a row): nothing more.
+		endHold();
+		expect(released()).toBe(1);
 	});
 });
