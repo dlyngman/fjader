@@ -23,9 +23,19 @@
 	 * an f32 at this range, so the two forms agree here).
 	 *
 	 * Press Run; it saves time-bin-key.json.
+	 *
+	 * Run join: the padded shapes joined to their slots on the bucket
+	 * (`bucket`: the grouped query carried `__dplot_bucket0` for the join, as
+	 * the library wrote it until 2026-12-11) against on the bin's exact edge
+	 * (`edge`, which the query selects anyway, with no bucket column: what it
+	 * writes now). join-shapes.json, a snapshot of both; its test checks that
+	 * today's query returns the bucket form's rows. Saves time-bin-join.json. A
+	 * form that returns other rows than the first (count or total) fails the
+	 * run.
 	 */
 	import { initFjader } from '$lib';
 	import shapes from './shapes.json';
+	import joinShapes from './join-shapes.json';
 
 	const { queryEngine } = initFjader();
 	const ROWS = 2_000_000;
@@ -33,13 +43,17 @@
 
 	let status = $state('');
 	let results = $state([]);
+	/** The two forms the table shows, as the last run named them. */
+	let forms = $state(['main', 'branch']);
 
 	const median = (a) => [...a].sort((x, y) => x - y)[a.length >> 1];
 	const fmt = (v) => Number(v).toFixed(1);
 
-	async function run() {
+	/** Time `a` against `b` (keys of `set`) on each shape, and save `file`. */
+	async function run(set, a, b, file) {
 		status = 'building the table…';
 		results = [];
+		forms = [a, b];
 		try {
 			await queryEngine.exec(`
 				CREATE OR REPLACE TABLE big AS
@@ -48,13 +62,13 @@
 			`);
 			const out = [];
 			let nonce = 0;
-			for (const shape of Object.keys(shapes.main)) {
+			for (const shape of Object.keys(set[a])) {
 				status = `timing ${shape}…`;
-				const ms = { main: [], branch: [] };
-				const rows = { main: 0, branch: 0 };
+				const ms = { [a]: [], [b]: [] };
+				const rows = { [a]: 0, [b]: 0 };
 				for (let i = 0; i < RUNS; i++) {
-					for (const form of i % 2 ? ['branch', 'main'] : ['main', 'branch']) {
-						const sql = `${shapes[form][shape]} /* ${nonce++} */`;
+					for (const form of i % 2 ? [b, a] : [a, b]) {
+						const sql = `${set[form][shape]} /* ${nonce++} */`;
 						const t = performance.now();
 						const table = await queryEngine.query(sql);
 						const took = performance.now() - t;
@@ -62,18 +76,29 @@
 						if (i > 0) ms[form].push(took);
 					}
 				}
-				if (rows.main !== rows.branch) {
-					throw new Error(
-						`${shape}: ${rows.main} rows on main's form, ${rows.branch} on the branch's`
-					);
+				if (rows[a] !== rows[b]) {
+					throw new Error(`${shape}: ${rows[a]} rows on ${a}'s form, ${rows[b]} on ${b}'s`);
 				}
+				// The same rows, not only as many: the total count on each, once.
+				const total = async (form) =>
+					Number(
+						(
+							await queryEngine.query(
+								`SELECT sum("y") AS n FROM (${set[form][shape]}) /* ${nonce++} */`
+							)
+						).toArray()[0].n
+					);
+				const [ta, tb] = [await total(a), await total(b)];
+				if (ta !== tb)
+					throw new Error(`${shape}: a total of ${ta} on ${a}'s form, ${tb} on ${b}'s`);
 				out.push({
 					shape,
-					rows: rows.main,
-					mainMs: median(ms.main),
-					branchMs: median(ms.branch),
-					mainRuns: ms.main,
-					branchRuns: ms.branch
+					rows: rows[a],
+					forms: [a, b],
+					aMs: median(ms[a]),
+					bMs: median(ms[b]),
+					aRuns: ms[a],
+					bRuns: ms[b]
 				});
 			}
 			await queryEngine.exec(`DROP TABLE IF EXISTS big`);
@@ -84,6 +109,7 @@
 				[
 					JSON.stringify({
 						page: 'time-bin-key',
+						forms: [a, b],
 						duckdb: version,
 						userAgent: navigator.userAgent,
 						sourceRows: ROWS,
@@ -92,11 +118,11 @@
 				],
 				{ type: 'application/json' }
 			);
-			const a = document.createElement('a');
-			a.href = URL.createObjectURL(blob);
-			a.download = 'time-bin-key.json';
-			a.click();
-			URL.revokeObjectURL(a.href);
+			const link = document.createElement('a');
+			link.href = URL.createObjectURL(blob);
+			link.download = file;
+			link.click();
+			URL.revokeObjectURL(link.href);
 		} catch (error) {
 			status = `failed: ${String(error?.message ?? error)}`;
 		}
@@ -106,21 +132,23 @@
 <main>
 	<h1>Time bins by their bucket: the cost</h1>
 	<p>
-		<button onclick={run}>Run</button>
+		<button onclick={() => run(shapes, 'main', 'branch', 'time-bin-key.json')}>Run</button>
+		<button onclick={() => run(joinShapes, 'bucket', 'edge', 'time-bin-join.json')}>Run join</button
+		>
 		<span>{status}</span>
 	</p>
 	{#if results.length}
 		<table>
 			<thead>
-				<tr><th>shape</th><th>rows</th><th>main, ms</th><th>branch, ms</th></tr>
+				<tr><th>shape</th><th>rows</th><th>{forms[0]}, ms</th><th>{forms[1]}, ms</th></tr>
 			</thead>
 			<tbody>
 				{#each results as r (r.shape)}
 					<tr>
 						<td>{r.shape}</td>
 						<td>{r.rows}</td>
-						<td>{fmt(r.mainMs)}</td>
-						<td>{fmt(r.branchMs)}</td>
+						<td>{fmt(r.aMs)}</td>
+						<td>{fmt(r.bMs)}</td>
 					</tr>
 				{/each}
 			</tbody>

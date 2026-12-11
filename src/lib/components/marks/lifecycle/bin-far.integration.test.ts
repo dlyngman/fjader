@@ -309,16 +309,17 @@ describe('one-second bins ten years from the origin', () => {
 		expect(doubled.length).toBe(BUCKETS.filter(twice).length);
 	});
 
-	// Known, not fixed here: the bucket is carried to a padding only when the
-	// padding is the first transform, so one that follows another (a having())
-	// still joins rows to slots by the edge's f32. Fails until it does not.
-	it.fails('are a row a slot when padded after another transform', async () => {
+	// The padding joins on the exact edge, which every grouped form selects: so
+	// also when it follows another transform (a having()), not only first.
+	it('are a row a slot when padded after another transform', async () => {
 		const rows = await rowsOf(
 			{ x1: 0, x2: 1 },
 			[having(sql`count(*) > 0`), dense()],
 			[MIN_MS, MAX_MS + 1000]
 		);
 		expect(rows.reduce((n, r) => n + Number(r.y), 0)).toBe(ROWS);
+		expect(rows.length).toBe(SECONDS);
+		expect(counts(rows)).toEqual(expected(true));
 	});
 
 	it('are a row a slot for a padded path: centre and edges', async () => {

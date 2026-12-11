@@ -29,7 +29,6 @@ import {
 	binEdgeExactSQL,
 	binEdgeSQL,
 	binKeySQL,
-	isBinBucketColumn,
 	isBinEdgeColumn,
 	numericBinEdgeSQL
 } from '$lib/sql/bin';
@@ -434,12 +433,7 @@ function densify(
 	 * a series of it with no row in the aggregate was left out by the topN, and
 	 * is padded as a gap, not as a line at zero.
 	 */
-	rankedSeries: string | null = null,
-	/**
-	 * The column of `inner` that holds the band's time bucket (MarkConfig.buckets),
-	 * or null: the rows are matched to their slots by it, not by their edge.
-	 */
-	bucket: string | null = null
+	rankedSeries: string | null = null
 ): SelectQuery {
 	const { band, dim, cross, bins } = plan;
 	const crossAlias = new Map(cross.map(([key], i) => [key, `k${i}`]));
@@ -554,14 +548,16 @@ function densify(
 		)
 		.join('');
 	const bandBin = binOf.get(band);
+	const bandExact = binEdgeAlias(band);
 	const bandOn = !bandBin
 		? `a.${column(band)} = d."id"`
-		: bucket && bandBin.kind === 'time'
-			? // The bucket itself: far from the origin many buckets share an edge's
-				// f32. By its instant, as the edges were compared: a bucket of a
-				// column WITH TIME ZONE beside a slot's plain TIMESTAMP would be
-				// read in the session's zone.
-				`epoch_us(a.${column(bucket)}) = epoch_us(d.k)`
+		: bandBin.kind === 'time' && aliases.includes(bandExact)
+			? // By the band's exact edge, not its f32: far from the origin many
+				// buckets share an edge's f32. The slot's edge by the same SQL as
+				// the row's (from the instant's microseconds, so a bucket of a
+				// column WITH TIME ZONE beside a slot's plain TIMESTAMP is the same
+				// instant), the same double to the bit (docs/duckdb-upgrade.md).
+				`a.${column(bandExact)} = ${binEdgeExactSQL(bandBin, 'd.k')}`
 			: binMatch(bandBin, `a.${column(band)}`);
 	const on = [bandOn, ...cross.map(([key], i) => `a.${column(key)} = k${i}."id"`)].join(' AND ');
 	// A binned axis with a window pads only the window's bins, and the LEFT JOIN
@@ -1178,9 +1174,7 @@ export function dense(options: { enabled?: boolean; stack?: 'y' | 'x' | null } =
 			// A preagg table built with padRows() below: its rows are already one
 			// per category or bin, and only the order is left, which the query's
 			// ORDER BY takes from alignment() as for any other read.
-			// Without the time bins' buckets, which are for the join below and
-			// are no channel: nothing after this sees them.
-			const aliases = getSelectAliases(query).filter((alias) => !isBinBucketColumn(alias));
+			const aliases = getSelectAliases(query);
 			const window = config?.binWindow ?? null;
 			const gaps = config?.gaps ?? [];
 			// On a path, an empty absent series is left out: on either read, so a
@@ -1213,22 +1207,10 @@ export function dense(options: { enabled?: boolean; stack?: 'y' | 'x' | null } =
 			}
 			const plan = densePlan(aliases, config, enabled, reported);
 			if (plan) {
-				const bandBin = plan.bins?.find(([alias]) => alias === plan.band)?.[1];
-				// By the band's channel, not the key's SQL: a preagg read's key is
-				// the table's column, and a bucket missed here pads by the edges'
-				// f32, which far from the origin many buckets share.
-				const bucket =
-					bandBin?.kind === 'time'
-						? (config?.buckets?.find((b) => b.channels.includes(plan.band))?.alias ?? null)
-						: null;
 				return finish(
-					densify(query, aliases, plan, window, gaps, null, config?.rankedSeries ?? null, bucket),
+					densify(query, aliases, plan, window, gaps, null, config?.rankedSeries ?? null),
 					plan
 				);
-			}
-			// Not padded after all: the buckets go, as the padding would have dropped them.
-			if (aliases.length !== getSelectAliases(query).length) {
-				query = Query.from({ __unpadded: query }).select(aliases) as SelectQuery;
 			}
 			// Neither a categorical band nor a binned one. Before a stack, the
 			// band's own values: see stackBandPlan.

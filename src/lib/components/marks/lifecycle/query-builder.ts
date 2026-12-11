@@ -29,7 +29,6 @@ import { isWindowExpression, isVerbatimWindowExpression } from '$lib/sql/express
 import type { TransformCompiler } from '$lib/transforms/TransformCompiler';
 import type { ColumnSchema } from '$lib/query-engine/QueryEngine';
 import {
-	BIN_BUCKET_PREFIX,
 	binEdgeAlias,
 	binEdgeExactSQL,
 	binEdgeSQL,
@@ -798,9 +797,7 @@ function groupedBase(
 	table: string,
 	parts: QueryParts,
 	binKeys: BinKey[],
-	filters: ExprNode[],
-	/** The keys to carry out as they are, each under its alias (`bucketsFor`). */
-	buckets: readonly { alias: string; sql: string }[] = []
+	filters: ExprNode[]
 ): SelectQuery {
 	const { selectDef, nonAggregateGroupBy, groupByChannels = [], idJoins = [] } = parts;
 	const edgeOf = new Map<string, string>();
@@ -867,11 +864,6 @@ function groupedBase(
 				binEdgeExactSQL(bin, k)
 			] as unknown as TemplateStringsArray) as ExprNode;
 		}
-	}
-	// A time bin's bucket, for the padding's join: the key's own column.
-	for (const bucket of buckets) {
-		const k = keyColumn.get(bucket.sql);
-		if (k) outer[bucket.alias] = sql([k] as unknown as TemplateStringsArray) as ExprNode;
 	}
 	const grouped = Query.from(table).select(inner);
 	if (parts.hasAggregates || binKeys.length > 0) grouped.groupby(groupBy);
@@ -1063,20 +1055,6 @@ export function assembleQuery(opts: AssembleOptions): Query {
 	// A having() names aggregates over the source rows and is added to the query
 	// it is handed: it needs the one-level form.
 	const binKeys = transformCompiler.hasHaving() ? [] : (parts.binKeys ?? sharedBinKeys(parts));
-	// The time bins' buckets, carried to the padding when it is the first
-	// thing done to the grouped rows (it joins on them and drops them, so no
-	// other transform sees a column that is not a channel).
-	const firstTransform = transformCompiler.sqlTransforms.find((t) => t.where === undefined);
-	const buckets =
-		hasSQLTransforms && !parts.padded && firstTransform?.type === 'dense'
-			? binKeys
-					.filter((key) => key.channels[0][1].kind === 'time')
-					.map((key, i) => ({
-						alias: `${BIN_BUCKET_PREFIX}${i}`,
-						sql: key.sql,
-						channels: key.channels.map(([channel]) => channel)
-					}))
-			: [];
 	let q: SelectQuery;
 	// The row filters are in the query already: inside, with the other filters.
 	let rowFiltersApplied = skipRowFilters;
@@ -1088,7 +1066,7 @@ export function assembleQuery(opts: AssembleOptions): Query {
 		// Inside, with the other filters: the outer level has no source columns.
 		if (!skipRowFilters) allFilters.push(...transformCompiler.rowFilters());
 		rowFiltersApplied = true;
-		q = groupedBase(table, parts, binKeys, allFilters, buckets);
+		q = groupedBase(table, parts, binKeys, allFilters);
 	} else {
 		// The one-level form: a time bin's exact edges are of its bucket, which
 		// the query is grouped by (below), so they are of a group's key.
@@ -1126,8 +1104,7 @@ export function assembleQuery(opts: AssembleOptions): Query {
 				groupKeys: parts.groupKeys,
 				bins: parts.bins ?? null,
 				padded: parts.padded ?? false,
-				binWindow,
-				buckets
+				binWindow
 			},
 			{ skipRowFilters: rowFiltersApplied }
 		);
