@@ -23,7 +23,7 @@ import type {
 	ScaleMap
 } from '$lib/types';
 import type { DataAccessor } from '$lib/data/DataAccessor';
-import { binEdgeSQL, binKeySQL, numericBinEdgeSQL } from '$lib/sql/bin';
+import { binEdgeSQL, binKeySQL, isBinBucketColumn, numericBinEdgeSQL } from '$lib/sql/bin';
 import { isWindowTimeColumn, windowTimeChannel } from '$lib/sql/window-time';
 import { valueAxisOf } from './value-axis';
 
@@ -425,7 +425,12 @@ function densify(
 	 * a series of it with no row in the aggregate was left out by the topN, and
 	 * is padded as a gap, not as a line at zero.
 	 */
-	rankedSeries: string | null = null
+	rankedSeries: string | null = null,
+	/**
+	 * The column of `inner` that holds the band's time bucket (MarkConfig.buckets),
+	 * or null: the rows are matched to their slots by it, not by their edge.
+	 */
+	bucket: string | null = null
 ): SelectQuery {
 	const { band, dim, cross, bins } = plan;
 	const crossAlias = new Map(cross.map(([key], i) => [key, `k${i}`]));
@@ -528,7 +533,15 @@ function densify(
 		)
 		.join('');
 	const bandBin = binOf.get(band);
-	const bandOn = bandBin ? binMatch(bandBin, `a.${column(band)}`) : `a.${column(band)} = d."id"`;
+	const bandOn = !bandBin
+		? `a.${column(band)} = d."id"`
+		: bucket && bandBin.kind === 'time'
+			? // The bucket itself: far from the origin many buckets share an edge's
+				// f32. By its instant, as the edges were compared: a bucket of a
+				// column WITH TIME ZONE beside a slot's plain TIMESTAMP would be
+				// read in the session's zone.
+				`epoch_us(a.${column(bucket)}) = epoch_us(d.k)`
+			: binMatch(bandBin, `a.${column(band)}`);
 	const on = [bandOn, ...cross.map(([key], i) => `a.${column(key)} = k${i}."id"`)].join(' AND ');
 	// A binned axis with a window pads only the window's bins, and the LEFT JOIN
 	// from them returns only those: the result is the window.
@@ -1118,7 +1131,9 @@ export function dense(options: { enabled?: boolean; stack?: 'y' | 'x' | null } =
 			// A preagg table built with padRows() below: its rows are already one
 			// per category or bin, and only the order is left, which the query's
 			// ORDER BY takes from alignment() as for any other read.
-			const aliases = getSelectAliases(query);
+			// Without the time bins' buckets, which are for the join below and
+			// are no channel: nothing after this sees them.
+			const aliases = getSelectAliases(query).filter((alias) => !isBinBucketColumn(alias));
 			const window = config?.binWindow ?? null;
 			const gaps = config?.gaps ?? [];
 			// On a path, an empty absent series is left out: on either read, so a
@@ -1141,10 +1156,19 @@ export function dense(options: { enabled?: boolean; stack?: 'y' | 'x' | null } =
 			}
 			const plan = densePlan(aliases, config, enabled, reported);
 			if (plan) {
+				const bandBin = plan.bins?.find(([alias]) => alias === plan.band)?.[1];
+				const bucket =
+					bandBin?.kind === 'time'
+						? (config?.buckets?.find((b) => b.sql === binKeySQL(bandBin))?.alias ?? null)
+						: null;
 				return finish(
-					densify(query, aliases, plan, window, gaps, null, config?.rankedSeries ?? null),
+					densify(query, aliases, plan, window, gaps, null, config?.rankedSeries ?? null, bucket),
 					plan
 				);
+			}
+			// Not padded after all: the buckets go, as the padding would have dropped them.
+			if (aliases.length !== getSelectAliases(query).length) {
+				query = Query.from({ __unpadded: query }).select(aliases) as SelectQuery;
 			}
 			// Neither a categorical band nor a binned one. Before a stack, the
 			// band's own values: see stackBandPlan.

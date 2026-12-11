@@ -82,6 +82,21 @@ export function binKeySQL(bin: BinPadding): string {
 	return `time_bucket(${bin.interval}, ${bin.source})`;
 }
 
+/**
+ * The column a grouped query carries a time bin's bucket under, beside the
+ * bin's edges, for the padding that follows (`dense()`): an edge is an f32
+ * of seconds from the scale's origin, and far from it many buckets share one
+ * (32 s apart ten years out), so a row is matched to its slot by the bucket
+ * itself. Inside a mark's query only: the padding joins on it and does not
+ * project it, and in no result.
+ */
+export const BIN_BUCKET_PREFIX = '__dplot_bucket';
+
+/** Whether a column of a query is a time bin's bucket, not a channel. */
+export function isBinBucketColumn(alias: string): boolean {
+	return alias.startsWith(BIN_BUCKET_PREFIX);
+}
+
 /** The index of the numeric bin a value of `source` falls in (SQL, a DOUBLE). */
 function numericBinIndexSQL(source: string, min: number, alpha: number): string {
 	return `floor((CAST(${source} AS DOUBLE) - ${sqlDouble(min)}) / ${sqlDouble(alpha)})`;
