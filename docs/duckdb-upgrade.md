@@ -1,0 +1,101 @@
+# Upgrading DuckDB: what to run again
+
+fjader runs SQL on two DuckDB engines, and they are not the same version:
+
+- **The browser:** `@duckdb/duckdb-wasm`, pinned in `package.json`. At 1.30.0 it is DuckDB v1.3.2
+  (`SELECT version()`).
+- **The integration tests:** the `duckdb` node package, 1.4.4 when this was written.
+
+A result from one says nothing certain about the other, and a `duckdb` CLI on the machine may be a
+third version. Read the versions again before relying on this page: `SELECT version()` is in every
+log the test pages save.
+
+Some of what the library does rests on how the engine behaves or on what it costs, not on the SQL
+standard. This page lists those assumptions, the check that shows each still holds, and the
+decision that would be worth another look if it does not. Add to it when a change bakes in a new
+one.
+
+## Procedure
+
+1. Bump the package (one engine at a time: a failure then has one cause).
+2. `npx vitest` for the node engine. The files named below are the ones that pin engine behaviour.
+3. For the browser engine, the pages below, each with a button that saves a JSON log to
+   `~/Downloads`. Compare with the numbers recorded here.
+4. Where a number moved a lot, read the decision beside it: it may no longer be the right one.
+5. Update the versions and numbers on this page.
+
+## Exact time values (`src/lib/sql/time-micros.ts`)
+
+A time channel's exact value is `COALESCE(epoch_us(expr), -9223372036854775807 - 1)`: the instant's
+microseconds since the epoch as one BIGINT, the least BIGINT for a NULL.
+
+| Assumption                                                                                                                  | Check                                                                                                                           | If it fails                                                                                       |
+| --------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| `epoch_us` takes a TIMESTAMP, a TIMESTAMPTZ and a DATE, and returns a BIGINT                                                | node: `src/lib/sql/time-micros.integration.test.ts`; browser: `/test/time-precision`, **SQL exact** (13 of 13 right)            | the expression needs a cast per type                                                              |
+| A TIMESTAMPTZ gives its own instant whatever the session's time zone (no cast to TIMESTAMP on the way)                      | node: the same file, under three zones; browser: **SQL exact** reports `TIMESTAMPTZ right` under the session's own zone         | times shift by the zone's offset                                                                  |
+| `-9223372036854775807 - 1` parses as the least BIGINT (a literal `-9223372036854775808` would be read as a HUGEINT negated) | both of the above: the NULL row                                                                                                 | the sentinel needs another spelling; the kernel tests for exactly this value (`TIME_NULL_MICROS`) |
+| A result's BIGINT column reaches JS as a `BigInt64Array` a record batch, which is uploaded as it is                         | browser: **SQL exact** reports `batches BigInt64Array`; node: `exact-time-select.integration.test.ts` (the Arrow decoder alone) | `ArrowDataAccessor.timeMicros` returns null and every mark silently stays on floats               |
+| A window over the row query as a subquery (a SQL stack) passes the exact column through, a row each                         | node: `exact-time-select.integration.test.ts`                                                                                   | stacked areas lose their exact values, or get another row's                                       |
+
+Two things that are true of the browser engine and are worked around, not relied on:
+
+- Its session `TimeZone` reads back as an offset (`UTC+0100`) that neither `SET` nor `RESET`
+  accepts. A check must not set a zone it means to put back.
+- Rows that tie in an `ORDER BY` come back in the engine's own order. A connected mark is ordered
+  by its f32 channel and then by the exact value for that reason; a page whose table happens to be
+  stored in time order will look right without it.
+
+And one of the Arrow reader (flechette), not of DuckDB: it refuses to turn an i64 past 2^53 into a
+JS number. The NULL sentinel is such a value, so nothing may read the exact column row by row.
+
+### What it costs, and the decisions that rest on it
+
+`/test/time-precision`, **Words cost**: the same row query in several forms, seven runs each at
+200K and 2M rows, medians saved as `time-exact-cost.json`. Browser, DuckDB v1.3.2, 2026-12-11, 2M
+rows:
+
+| Query                                                             | ms    |
+| ----------------------------------------------------------------- | ----- |
+| `float`: the mark's query without exact values                    | 25.7  |
+| `exact`: with the exact value                                     | 37.4  |
+| `raw`: the same without the `COALESCE`                            | 37.6  |
+| `carry`: two trivial INTEGER columns in its place                 | 39.5  |
+| `split`: whole seconds and nanoseconds computed in SQL            | 66.1  |
+| `floatOrdered`: ordered by the f32 (a line's query)               | 166.2 |
+| `exactByFloat`: the exact value carried, ordered by the f32 alone | 187.7 |
+| `exactOrdered`: ordered by the f32, then the exact value          | 232.7 |
+| `exactAlone`: ordered by the exact value alone                    | 231.7 |
+
+Decisions these numbers made:
+
+- **The exact value is raw microseconds, split on the GPU.** Splitting in SQL is a 64-bit
+  division a row (`split`); the first form of it, with a `CASE`, measured 90 ms. If `split` comes
+  down to `exact`, the choice is only about simplicity.
+- **Exact values are selected only once a scale's view has gone deep**
+  (`TimeScaleState.exactWanted`), because `exact` is 1.5 times `float`. If carrying 8 more bytes a
+  row became free, the gate and its one re-query at the crossing could go.
+- **The order is (f32, exact value), not the exact value alone**, because a single 64-bit key is no
+  cheaper than the two (`exactAlone` against `exactOrdered`). If that changed, ordering by the exact
+  value alone needs the NULL sentinel to be the greatest BIGINT, so that NULLs still sort last.
+
+## The f32 channel beside it
+
+`CAST((epoch(col) - t0) AS REAL)`: `epoch()` is a DOUBLE of seconds, so a microsecond after the
+origin comes out as 0.95 µs. `exact-time-select.integration.test.ts` asserts the channel only to
+that precision, on purpose: a version that made `epoch()` exact would still pass.
+
+## Recorded earlier, not checked again when this page was written
+
+- DuckDB 1.3 and 1.4 convert a many-digit DECIMAL literal to REAL inexactly (about one in twelve
+  lands a step off); a 2.0 CLI did not.
+- A cast-to-DOUBLE comparison on an integer column was faster than a DECIMAL one in the browser
+  engine and slower natively: a timing taken on one engine does not transfer.
+- `/test/query-slicing` holds the browser engine's facts the query engine was built on (lanes,
+  types, DDL overlap, a cancelled `CREATE`, statistics): see `docs/measuring.md`.
+
+## Not DuckDB, but run at the same time
+
+`/test/time-precision`, **Derive at 2M**: the kernel that turns exact values into the f32 the
+shaders read, against its JS reference on the device. It depends on the GPU and its shader
+compiler, not on the database; it is listed here because the page is already open. Expect
+`0 of 4000000 differ`.
