@@ -914,6 +914,15 @@ export class MarkLifecycleV2 {
 					(channel) => bins[channel].kind === 'time' && parts.selectDef[channel] != null
 				);
 			},
+			binsAxis: (axis) => {
+				// From the mark as it was written, not from its resolved query: known
+				// before any extent is registered or any column's extent is read.
+				if (!this.#config.exactTime || this.#transformCompiler.hasJSTransforms()) return false;
+				for (const channel in this.#config.select) {
+					if (channel[0] === axis && isBinExpression(this.#config.select[channel])) return true;
+				}
+				return false;
+			},
 			scaleOf: (axis) => this.#scaleOf(axis),
 			gpu: () => chartContext.gpuCoordinator
 		});
@@ -2181,6 +2190,16 @@ export class MarkLifecycleV2 {
 	 */
 	gpuOriginOf(axis: 'x' | 'y'): number {
 		return (this.#scaleOf(axis) as { gpuOrigin?: number } | null)?.gpuOrigin ?? 0;
+	}
+
+	/**
+	 * The origin a channel's uploaded positions are made for: its axis's GPU
+	 * origin where the result carries the channel's exact edge (so `edgeData`
+	 * took it off), else 0. What a driver puts in its commit
+	 * (RendererCommit.origin).
+	 */
+	edgeOriginOf(channel: string): number {
+		return this.exactEdges(channel) ? this.gpuOriginOf(channel[0] === 'y' ? 'y' : 'x') : 0;
 	}
 
 	/**

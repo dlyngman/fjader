@@ -43,6 +43,12 @@ export interface TimeChannelsHost {
 	 * remakes its rows).
 	 */
 	readonly edged: () => readonly string[] | null;
+	/**
+	 * Whether the mark bins an axis and uploads the bins' edges from their
+	 * exact values, as the mark was written: answered before it has a query,
+	 * so it can be said as the mark mounts.
+	 */
+	readonly binsAxis: (axis: 'x' | 'y') => boolean;
 	/** An axis's scale, whatever its kind. */
 	readonly scaleOf: (axis: 'x' | 'y') => unknown;
 	/** The store's owner, or none: without one nothing is derived. */
@@ -99,7 +105,6 @@ export class TimeChannels {
 				// An axis is derived when every one of its channels is; with
 				// no result yet, when the mark will ask for them.
 				const ok = { x: wanted, y: wanted };
-				const has = { x: false, y: false };
 				if (wanted && table && store && channels) {
 					const accessor = new ArrowDataAccessor(table);
 					for (const channel of channels) {
@@ -110,7 +115,6 @@ export class TimeChannels {
 							ok[axis] = false;
 							continue;
 						}
-						has[axis] = true;
 						const source = store.source(values);
 						sources.push(source);
 						const column = store.derived(source, scale);
@@ -140,10 +144,9 @@ export class TimeChannels {
 						// Every time channel on the axis, and at least one.
 						const on = (timeChannels ?? []).filter((channel) => axisOf(channel) === axis);
 						scale.setDerived(markId, axis, on.length > 0 && on.every(follows));
-					} else if (
-						(wanted && scale.exactWanted) ||
-						edged?.some((channel) => axisOf(channel) === axis)
-					) {
+					} else if ((wanted && scale.exactWanted) || this.#host.binsAxis(axis)) {
+						// With nothing to draw yet, and before the mark's extent is
+						// on the scale: mounting does not put a stepped origin back.
 						scale.claimDerived(markId, axis);
 					} else scale.setDerived(markId, axis, false);
 				}

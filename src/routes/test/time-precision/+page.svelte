@@ -56,6 +56,8 @@
 	 *   ?rows=N   the rows at random (default 200000)
 	 */
 	import { initFjader } from '$lib';
+	import { attachQueryLog } from '$lib/query-engine/debug/query-log';
+	import { observeTransitions } from '$lib/animation/transition-log';
 	import {
 		ChartContainer,
 		AxisLeft,
@@ -79,6 +81,25 @@
 	import { timeMicrosSql } from '$lib/sql/time-micros';
 
 	const { queryEngine, scaleRegistry, gpuCoordinator } = initFjader();
+	// Every statement sent: the saved log keeps the binned ones' SQL (their
+	// bins' interval and the window they are padded over are in the text).
+	const statementLog = attachQueryLog(queryEngine);
+	// Every transition a mark starts (transition-log.ts): a rebin's decision
+	// (hold, forward and why, swap), a morph, a path's steps. The saved log
+	// keeps the last of them, so a rebin that snapped says what it was given.
+	const transitions = [];
+	if (typeof window !== 'undefined') {
+		observeTransitions((record) => {
+			transitions.push({
+				t: Math.round(record.time),
+				part: record.part,
+				snap: record.snap,
+				label: record.label,
+				detail: record.detail ?? null
+			});
+			if (transitions.length > 400) transitions.splice(0, 200);
+		});
+	}
 	const search = typeof location !== 'undefined' ? new URLSearchParams(location.search) : null;
 	const rows = Math.max(1, Math.round(Number(search?.get('rows') ?? 200_000)) || 200_000);
 
@@ -119,14 +140,17 @@
 				UNION ALL SELECT make_timestamp(${b} + CAST(${YEAR} AS BIGINT) * 1000000 + i * 100000), ${wave('i / 600.0')} FROM range(36000) r(i)
 				UNION ALL SELECT make_timestamp(${b} + (CAST(${SPAN} AS BIGINT) - 3600 + i) * 1000000), ${wave('i / 60.0')} FROM range(3540) r(i)
 				UNION ALL SELECT make_timestamp(${b} + CAST(${SPAN} AS BIGINT) * 1000000 - 60000000 + i * 10000), ${wave('i / 100.0')} FROM range(6000) r(i)
+				UNION ALL SELECT make_timestamp(${b} + CAST(${SPAN} AS BIGINT) * 1000000 - 60000000
+					+ CAST(least(59.99, greatest(0, 60 * (i / 12000.0 + 0.045 * sin(18.85 * i / 12000.0)))) * 1000000 AS BIGINT)), ${RUG}
+				FROM range(12000) r(i)
 			`);
 			// The wave alone, in time order, for the line.
 			await queryEngine.exec(`
 				CREATE OR REPLACE TABLE tp_wave AS
 				SELECT ts, y FROM tp
-				WHERE (epoch(ts) - epoch(TIMESTAMP '${BASE}') BETWEEN ${MONTH} AND ${MONTH + 3600})
+				WHERE y <> ${RUG} AND ((epoch(ts) - epoch(TIMESTAMP '${BASE}') BETWEEN ${MONTH} AND ${MONTH + 3600})
 					OR (epoch(ts) - epoch(TIMESTAMP '${BASE}') BETWEEN ${YEAR} AND ${YEAR + 3600})
-					OR (epoch(ts) - epoch(TIMESTAMP '${BASE}') >= ${SPAN - 3600})
+					OR (epoch(ts) - epoch(TIMESTAMP '${BASE}') >= ${SPAN - 3600}))
 				ORDER BY ts
 			`);
 			loaded = true;
@@ -152,6 +176,23 @@
 	 * steps taken on the page, and what the time column store holds.
 	 */
 	let origins = $state(null);
+	/** The histogram on the scatter's scale: off and on again mounts it on a scale that may have stepped. */
+	let histogram = $state(true);
+	/**
+	 * How far the charts may be zoomed into the data's extent: the default
+	 * (100 times) stops at about 36 days of these ten years, long before an
+	 * f32 shows. A billion times is a third of a second, so the wheel works
+	 * at the views the buttons set.
+	 */
+	const DEEP = 1e9;
+	/**
+	 * The y of the rows that give the last minute's histogram a shape: twelve
+	 * thousand more rows there, bunched in three waves (four times as dense
+	 * at a crest as in a trough), drawn by the scatter as a line of dots along
+	 * its foot. Without them every bin of the minute counts the same, and a
+	 * rebin that morphs looks like one that does not.
+	 */
+	const RUG = 2;
 	function readOrigins() {
 		origins = {
 			scales: timeScales().map((s) => ({
@@ -168,6 +209,63 @@
 			held: gpuCoordinator.timeColumns.stats()
 		};
 		return origins;
+	}
+
+	/**
+	 * Mount check, scripted: does a histogram that mounts on the scatter's
+	 * scale AFTER the scale's GPU origin has stepped leave the origin where it
+	 * is? (It says it follows the origin as it mounts; said too late, its
+	 * extent would put the origin back to 0 until its result came.)
+	 *
+	 * The histogram is taken off, the view goes to the last minute, the
+	 * script waits for the scatter's scale to be derived with an origin, notes
+	 * the origin and how often the guard put it back, mounts the histogram,
+	 * waits for its bars, and compares.
+	 */
+	let mountResult = $state('');
+	let mountRunning = $state(false);
+	async function mountCheck() {
+		mountRunning = true;
+		mountResult = 'running…';
+		const scatter = () => timeScales().find((s) => s.name.includes('"tp"."ts"'));
+		const until = async (test, ms) => {
+			const end = performance.now() + ms;
+			while (performance.now() < end) {
+				if (test()) return true;
+				await sleep(50);
+			}
+			return test();
+		};
+		try {
+			histogram = false;
+			show('ten years (home)');
+			await sleep(1200);
+			show('the last minute');
+			const stepped = await until(() => {
+				const s = scatter();
+				return !!s && s.allDerived && s.gpuOriginNow !== 0 && s.gpuOriginDue() === 'no';
+			}, 8000);
+			if (!stepped) throw new Error('the scatter’s scale did not step (not derived, or still due)');
+			await sleep(600);
+			const before = { origin: scatter().gpuOriginNow, guard: { ...scatter().guardStats } };
+			histogram = true;
+			// Its query, its result, its bars: the scale all derived again.
+			await sleep(400);
+			const settled = await until(() => scatter().allDerived, 8000);
+			await sleep(800);
+			const after = { origin: scatter().gpuOriginNow, guard: { ...scatter().guardStats } };
+			const kept = after.origin === before.origin && after.guard.resets === before.guard.resets;
+			mountResult =
+				(kept && settled ? 'PASS' : 'FAIL') +
+				`: origin ${before.origin} → ${after.origin} s; guard resets ${before.guard.resets} → ${after.guard.resets}, off ${before.guard.offs} → ${after.guard.offs}` +
+				(after.guard.last ? ` (last: ${after.guard.last})` : '') +
+				(settled ? '' : '; the scale was not derived again within 8 s');
+			readOrigins();
+		} catch (error) {
+			mountResult = `FAIL: ${String(error?.message ?? error)}`;
+		} finally {
+			mountRunning = false;
+		}
 	}
 
 	function show(name) {
@@ -240,6 +338,12 @@
 				JSON.stringify({
 					page: 'time-precision',
 					origins: readOrigins(),
+					transitions: transitions.filter((r) => r.part !== 'domain').slice(-80),
+					// The last binned statements, oldest first: when sent (ms), and the SQL.
+					binStatements: statementLog.statements
+						.filter((st) => st.sql.includes('time_bucket'))
+						.slice(-16)
+						.map((st) => ({ start: Math.round(st.start), sql: st.sql.slice(0, 2400) })),
 					rows,
 					years: YEARS,
 					t0: scale?.t0?.toISOString() ?? null,
@@ -1052,6 +1156,9 @@ struct O { @builtin(position) pos: vec4<f32>, @location(0) @interpolate(flat) t:
 			</button>
 			{#if deriveFailed}<span>Derive failed: {deriveFailed}</span>{/if}
 			<button onclick={readOrigins}>GPU origins</button>
+			<label><input type="checkbox" bind:checked={histogram} /> histogram</label>
+			<button disabled={mountRunning} onclick={mountCheck}>Mount check</button>
+			{#if mountResult}<span>{mountResult}</span>{/if}
 			<button onclick={sqlSplit}>SQL exact</button>
 			<button onclick={wordsCost}>Words cost</button>
 			{#if costResult}<span>{costResult}</span>{/if}
@@ -1086,28 +1193,34 @@ struct O { @builtin(position) pos: vec4<f32>, @location(0) @interpolate(flat) t:
 		{/if}
 		<div class="charts" bind:this={chartEl}>
 			<div class="chart">
-				<ChartContainer xLabel="ts" yLabel="y (every row)">
+				<ChartContainer xZoomLimit={DEEP} xLabel="ts" yLabel="y (every row)">
 					<AxisLeft />
 					<AxisBottom />
 					<DotsMark table="tp" x="ts" y="y" r={2} opacity={0.5} tooltip={false} />
 				</ChartContainer>
 			</div>
+			{#if histogram}
+				<div class="chart">
+					<ChartContainer
+						xZoomLimit={DEEP}
+						xLabel="ts"
+						yLabel="rows a bin (on the scatter's scale)"
+					>
+						<AxisLeft />
+						<AxisBottom />
+						<RectYMark table="tp" x={bin('ts')} y={count()} inset={0.5} />
+					</ChartContainer>
+				</div>
+			{/if}
 			<div class="chart">
-				<ChartContainer xLabel="ts" yLabel="rows a bin (on the scatter's scale)">
-					<AxisLeft />
-					<AxisBottom />
-					<RectYMark table="tp" x={bin('ts')} y={count()} inset={0.5} />
-				</ChartContainer>
-			</div>
-			<div class="chart">
-				<ChartContainer xLabel="ts" yLabel="y (the wave)">
+				<ChartContainer xZoomLimit={DEEP} xLabel="ts" yLabel="y (the wave)">
 					<AxisLeft />
 					<AxisBottom />
 					<LineMark table="tp_wave" x="ts" y="y" strokeWidth={1.5} />
 				</ChartContainer>
 			</div>
 			<div class="chart">
-				<ChartContainer xLabel="ts" yLabel="y (the wave, an area)">
+				<ChartContainer xZoomLimit={DEEP} xLabel="ts" yLabel="y (the wave, an area)">
 					<AxisLeft />
 					<AxisBottom />
 					<AreaMarkY table="tp_wave" x="ts" y="y" stroke="black" strokeWidth={1.5} />

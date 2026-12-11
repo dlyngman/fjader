@@ -159,12 +159,6 @@ export interface BinningOptions {
 	seams?: number | null;
 	/** Where the seam fade's value goes: a uniform binding and byte offset. */
 	seamFade?: { binding: number; offset: number } | null;
-	/**
-	 * What the GPU counts the binned axis from, in the edges' own units (a
-	 * time scale's GPU origin), asked when a cut's edges are written: they
-	 * are uploaded less it, as the mark's own are (gpu/bin-edges). Left out: 0.
-	 */
-	edgeOrigin?: (() => number) | null;
 }
 
 /** A morph's `scaled` when nothing is: no binding folds. */
@@ -272,6 +266,18 @@ export interface RendererCommit {
 	 */
 	count?: number;
 	/**
+	 * What the GPU counts this commit's positions from, where they were made
+	 * less it: a time scale's GPU origin, for a mark whose time bin edges are
+	 * uploaded from their exact values (MarkLifecycleV2.edgeOriginOf). Left
+	 * out: 0.
+	 *
+	 * A commit whose origin is not the last one's is the same rows written
+	 * again: it lands at once. What is on the GPU counts from the old origin,
+	 * and nothing may travel from it. A rebin's cut writes its pieces' edges
+	 * less the same origin.
+	 */
+	origin?: number;
+	/**
 	 * The mark's own transition carries this result's rows from the ones on
 	 * screen (a path resampled: PathTransition), so the rows are simply
 	 * written: no hold, no remap, whatever the rebin source would decide. The
@@ -353,8 +359,10 @@ export class BaseGPURenderer {
 		seams: number | null;
 		seamFade: { binding: number; offset: number } | null;
 	} | null = null;
-	/** A commit's `binning.edgeOrigin`: asked when a cut's edges are written. */
-	#edgeOrigin: (() => number) | null = null;
+	/** The origin the last commit's positions were made for (RendererCommit.origin). */
+	#origin = 0;
+	/** Lets go of this renderer's hold on its charts' layouts (GPUCoordinator.holdLayout), while it holds. */
+	#holdRelease: (() => void) | null = null;
 	/** Whether the seams slot holds seams (dropped with their layout). */
 	#seamsWritten = false;
 	/** The seam fade's clock (created on first use), direction and current value. */
@@ -1128,6 +1136,15 @@ export class BaseGPURenderer {
 	}
 
 	#applyCommit(commit: RendererCommit): void {
+		// Positions made for another GPU origin than the last commit's: the
+		// same rows written again. They land at once.
+		const origin = commit.origin ?? 0;
+		if (origin !== this.#origin) {
+			this.#origin = origin;
+			if (commit.morphed && commit.morphed.land !== 'all') {
+				commit = { ...commit, morphed: { ...commit.morphed, land: 'all' } };
+			}
+		}
 		if (commit.binning) this.#applyBinning(commit.binning.source, commit.binning.options);
 		// The rebin decision, once for the commit: a hold starts, goes on or ends.
 		if (commit.resampled) this.#writeThrough();
@@ -2054,7 +2071,6 @@ export class BaseGPURenderer {
 	 * its first result has nothing committed to map from.
 	 */
 	#applyBinning(source: RebinSource | null, options: BinningOptions): void {
-		this.#edgeOrigin = options.edgeOrigin ?? null;
 		const b = this.#binning;
 		const { geometry, edges = null, seams = null, seamFade = null } = options;
 		if (
@@ -2188,6 +2204,8 @@ export class BaseGPURenderer {
 			generation: ++this.#holdGeneration,
 			commit: null
 		};
+		// What is held was written for the GPU origin as it is: no step under it.
+		this.#holdRelease = this.#gpuCoordinator.holdLayout?.(this.#chartsToRedraw()) ?? null;
 		return this.#hold;
 	}
 
@@ -2199,7 +2217,7 @@ export class BaseGPURenderer {
 	 * version's first morphed write (#gatherInto).
 	 */
 	#startCut(cut: BinCut, [lowerBinding, upperBinding]: readonly [number, number]): void {
-		const origin = this.#edgeOrigin?.() ?? 0;
+		const origin = this.#origin;
 		for (const [binding, data] of this.#lastStatic) {
 			const rows =
 				binding === lowerBinding
@@ -2334,6 +2352,8 @@ export class BaseGPURenderer {
 		const hold = this.#hold;
 		if (!hold) return null;
 		this.#hold = null;
+		this.#holdRelease?.();
+		this.#holdRelease = null;
 		this.#morphed?.whenLanding(null);
 		this.#stopFade();
 		this.#dropSeams();
@@ -2700,6 +2720,8 @@ export class BaseGPURenderer {
 		}
 
 		this.#hold = null;
+		this.#holdRelease?.();
+		this.#holdRelease = null;
 		this.#fadeClock?.stop();
 		this.#fadeClock = null;
 		this.#getCommitRest = null;

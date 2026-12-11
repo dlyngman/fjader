@@ -5378,6 +5378,8 @@ fn fragmentMain(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32
 	 * - 'hard' (a zoom that never rests has outrun that margin): now, unless a
 	 *   morph moved a chart's rows this frame (what is in flight holds values
 	 *   at the old origin; it is short).
+	 * - Neither while a renderer of one of its charts holds a layout (a
+	 *   rebin: holdLayout).
 	 *
 	 * The charts' pan images are at the old origin: given up.
 	 */
@@ -5394,9 +5396,10 @@ fn fragmentMain(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32
 					const chart = this.#registeredCharts.get(charts[c]);
 					if (!chart) continue;
 					held =
-						due === 'soft'
+						this.#layoutHolds.has(chart.chartId) ||
+						(due === 'soft'
 							? chart.panning || chart.morphedFrame >= frameId - 1
-							: chart.morphedFrame === frameId;
+							: chart.morphedFrame === frameId);
 				}
 			}
 			if (held || !scale.setGpuOrigin(scale.gpuOriginWanted())) continue;
@@ -5411,6 +5414,38 @@ fn fragmentMain(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32
 			}
 		}
 	}
+	/** Layouts held on the GPU (a rebin's hold), a chart: no origin step under one (holdLayout). */
+	#layoutHolds = new Map<string, number>();
+
+	/**
+	 * A renderer holds a layout on the GPU for a while (a rebin: the held
+	 * rows, or a cut's pieces, drawn until the new rows land and through the
+	 * seam fade after). What it holds was written for the GPU origin as it
+	 * is: a time scale of these charts does not step until it lets go, since
+	 * the commit that would write the rows again for the new origin waits
+	 * for the hold's end, and the held rows would be drawn displaced
+	 * meanwhile. A hold with nothing travelling (the fade) moves no rows, so
+	 * the step's other test (a morph this frame) does not see it.
+	 *
+	 * Returns the release: call once.
+	 */
+	holdLayout(chartIds: readonly string[]): () => void {
+		const ids = [...chartIds];
+		for (const id of ids) this.#layoutHolds.set(id, (this.#layoutHolds.get(id) ?? 0) + 1);
+		let released = false;
+		return () => {
+			if (released) return;
+			released = true;
+			for (const id of ids) {
+				const left = (this.#layoutHolds.get(id) ?? 1) - 1;
+				if (left > 0) this.#layoutHolds.set(id, left);
+				else this.#layoutHolds.delete(id);
+			}
+			// A step that waited may go now.
+			if (ids.length > 0) this.invalidateChart(ids[0]);
+		};
+	}
+
 	/** GPU origin steps taken: for a test page's count. */
 	timeOriginSteps = 0;
 	/** Those of them taken at once (a zoom that never rested). */

@@ -381,7 +381,7 @@
 		},
 		get edgeOrigin() {
 			const band = setup?.alignedBand;
-			return band && setup?.exactEdges(`${band}1`) ? setup.gpuOriginOf(band) : 0;
+			return band ? (setup?.edgeOriginOf(`${band}1`) ?? 0) : 0;
 		},
 		get x0Data() {
 			return x0Data;
