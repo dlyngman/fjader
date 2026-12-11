@@ -75,7 +75,9 @@ async function rowsOf(
 	edges: Record<string, number>,
 	transforms: Transform[] = [],
 	binWindow: BinWindow | null = null,
-	table = 'far'
+	table = 'far',
+	/** The table already holds a row a bin (a padded preagg table's read). */
+	padded = false
 ): Promise<Record<string, unknown>[]> {
 	const select: Record<string, unknown> = {};
 	const bins: Record<string, BinPadding> = {};
@@ -91,6 +93,7 @@ async function rowsOf(
 	} as MarkConfig);
 	const parts = buildQueryParts(select, null, compiler.hasSQLTransforms());
 	parts.bins = bins;
+	if (padded) parts.padded = true;
 	const selectDef: Record<string, unknown> = {};
 	for (const [channel, expr] of Object.entries(parts.selectDef)) {
 		selectDef[channel] = castNumeric(expr, null);
@@ -193,6 +196,16 @@ describe('one-second bins ten years from the origin', () => {
 			expect(exactOf(rows, 'x1'), zone).toEqual(BUCKETS.map((i) => FIRST + i));
 		}
 		await db.run(`SET TimeZone = 'UTC'`);
+	});
+
+	it('are kept to a window by their exact edges when the rows are already padded', async () => {
+		// A table that holds every bin (a padded preagg table's read): a window
+		// of twenty seconds keeps its twenty, not those that share its ends' floats.
+		await db.run(`CREATE OR REPLACE TABLE every AS
+			SELECT TIMESTAMP '2034-01-01' + INTERVAL (i) SECOND AS t FROM range(${SECONDS}) r(i)`);
+		const window: BinWindow = [MIN_MS + 40_000, MIN_MS + 59_000];
+		const rows = await rowsOf({ x1: 0, x2: 1 }, [dense()], window, 'every', true);
+		expect(exactOf(rows, 'x1')).toEqual(Array.from({ length: 20 }, (_, i) => FIRST + 40 + i));
 	});
 
 	it('are NaN for a NULL bucket: one row for every NULL', async () => {

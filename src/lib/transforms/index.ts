@@ -24,6 +24,7 @@ import type {
 } from '$lib/types';
 import type { DataAccessor } from '$lib/data/DataAccessor';
 import {
+	binEdgeAlias,
 	binEdgeChannel,
 	binEdgeExactSQL,
 	binEdgeSQL,
@@ -687,16 +688,27 @@ export function binWindowSourceFilter(
  * buckets, computed by the same expression as the rows', so the REALs compare
  * exactly.
  */
-function binWindowFilter(bin: BinPadding, edge: string, window: BinWindow): string {
+function binWindowFilter(
+	bin: BinPadding,
+	edge: string,
+	window: BinWindow,
+	/** The row's exact edge (sql/bin's BIN_EDGE_PREFIX), where the table's read has it. */
+	exactEdge: string | null = null
+): string {
 	if (bin.kind === 'number') {
 		const [k0, k1] = numericWindowBins(bin, window);
 		const k = `round((CAST(${edge} AS DOUBLE) - ${sqlNumber(bin.min)}) / ${sqlNumber(bin.alpha)}) - ${bin.offset}`;
 		return `${k} BETWEEN ${k0} AND ${k1}`;
 	}
 	const [lo, hi] = timeWindowMs(bin, window);
-	const first = binEdgeSQL(bin, `time_bucket(${bin.interval}, epoch_ms(${lo}))`);
-	const last = binEdgeSQL(bin, `time_bucket(${bin.interval}, epoch_ms(${hi}))`);
-	return `${edge} BETWEEN ${first} AND ${last}`;
+	const firstBucket = `time_bucket(${bin.interval}, epoch_ms(${lo}))`;
+	const lastBucket = `time_bucket(${bin.interval}, epoch_ms(${hi}))`;
+	if (exactEdge) {
+		// By the exact edges: far from the origin the buckets either side of
+		// the window share its ends' f32, and would be kept with it.
+		return `${exactEdge} BETWEEN ${binEdgeExactSQL(bin, firstBucket)} AND ${binEdgeExactSQL(bin, lastBucket)}`;
+	}
+	return `${edge} BETWEEN ${binEdgeSQL(bin, firstBucket)} AND ${binEdgeSQL(bin, lastBucket)}`;
 }
 
 /**
@@ -1169,9 +1181,19 @@ export function dense(options: { enabled?: boolean; stack?: 'y' | 'x' | null } =
 				const bandBin = window ? plan?.bins?.[0] : undefined;
 				if (!bandBin) return finish(query, plan);
 				const [alias, bin] = bandBin;
+				const exact = binEdgeAlias(alias);
 				const windowed = Query.from({ __window: query })
 					.select(aliases)
-					.where(rawSql(binWindowFilter(bin, column(alias).toString(), window!))) as SelectQuery;
+					.where(
+						rawSql(
+							binWindowFilter(
+								bin,
+								column(alias).toString(),
+								window!,
+								aliases.includes(exact) ? column(exact).toString() : null
+							)
+						)
+					) as SelectQuery;
 				return finish(windowed, plan);
 			}
 			const plan = densePlan(aliases, config, enabled, reported);
