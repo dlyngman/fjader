@@ -32,10 +32,17 @@
 	 * today's query returns the bucket form's rows. Saves time-bin-join.json. A
 	 * form that returns other rows than the first (count or total) fails the
 	 * run.
+	 *
+	 * Run edges: the four shapes as main writes them (`main`) against with the
+	 * exact time values (`edges`: each edge also selected exactly, ordered by
+	 * and padded by it), which every time-binned query pays at any zoom.
+	 * edge-shapes.json, each form printed on its own build by
+	 * edge-shapes.integration.test.ts. Saves time-bin-edges.json.
 	 */
 	import { initFjader } from '$lib';
 	import shapes from './shapes.json';
 	import joinShapes from './join-shapes.json';
+	import edgeShapes from './edge-shapes.json';
 
 	const { queryEngine } = initFjader();
 	const ROWS = 2_000_000;
@@ -133,6 +140,9 @@
 	<h1>Time bins by their bucket: the cost</h1>
 	<p>
 		<button onclick={() => run(shapes, 'main', 'branch', 'time-bin-key.json')}>Run</button>
+		<button onclick={() => run(edgeShapes, 'main', 'edges', 'time-bin-edges.json')}
+			>Run edges</button
+		>
 		<button onclick={() => run(joinShapes, 'bucket', 'edge', 'time-bin-join.json')}>Run join</button
 		>
 		<span>{status}</span>

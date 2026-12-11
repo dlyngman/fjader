@@ -115,6 +115,24 @@ bucket. What reads edges on the CPU reads these.
 | The integer difference converted and divided by a million gives the SAME double for the same instant in the grouped rows, in the padding's slots and in a preagg read (a bin's upper edge equals the next bin's lower, to the bit) | node: the same file, "carry their edges exactly", "for every slot when padded" and "padded after another transform"; `preagg-deep-time.integration.test.ts`; `/test/time-bin-key/join-shapes.integration.test.ts` | bins stop lining up: the layout reader refuses the rows, a rebin's map misses, and the padding's join (on this double) leaves every slot at zero |
 | In the one-level form (a `having()`), an expression over `time_bucket(…)` is accepted beside `GROUP BY time_bucket(…)`                                                                                                             | node: the same file, "under having()"                                                                                                                                                                             | a binder error on every such query                                                                                                               |
 
+The exact edges are selected, ordered by and padded by at ANY zoom, not only far from the origin:
+every time-binned query pays for them. What that costs, against main's query without them
+(`/test/time-bin-key`, **Run edges**, 2M rows, 2026-12-11, v1.3.2, medians of seven; each form
+printed on its own build by `edge-shapes.integration.test.ts`):
+
+| Shape                                | Bins   | main, ms | with exact edges, ms |
+| ------------------------------------ | ------ | -------- | -------------------- |
+| one edge, by day                     | 3,650  | 53.2     | 53.9 (+1 %)          |
+| one edge, by hour                    | 87,600 | 74.1     | 76.0 (+3 %)          |
+| two edges padded over a year, by day | 366    | 53.9     | 54.5 (+1 %)          |
+| the same by hour                     | 8,761  | 74.7     | 77.8 (+4 %)          |
+
+The cost is per bin (two DOUBLEs from `epoch_us`, one more sort key), not per source row. Decided:
+kept at every zoom. Selecting them only once a scale has gone deep, as row queries select their
+exact value, would save these few milliseconds but put the deep-view latch, and a re-query at
+its crossing, into every binned mark. If a version makes this cost a large share of the query,
+that is the decision to look at again.
+
 The f32 uploaded for a time bin's edge is made in JS from the exact double (`gpu/bin-edges.ts`),
 so it no longer depends on the engine's `CAST(… AS REAL)`: a version that rounds that cast
 differently changes the f32 edge CHANNEL (which transforms and tooltips still read) and not what
