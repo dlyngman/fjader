@@ -11,7 +11,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import duckdb from 'duckdb';
 import { count, sql } from '@uwdata/mosaic-sql';
 import type { ExprNode } from '@uwdata/mosaic-sql';
-import { bin } from '$lib/sql/bin';
+import { bin, binEdgeAlias } from '$lib/sql/bin';
 import { dense, having } from '$lib/transforms';
 import { TransformCompiler } from '$lib/transforms/TransformCompiler';
 import { assembleQuery, buildQueryParts, castNumeric } from './query-builder';
@@ -74,7 +74,8 @@ function edge(offset: number): { expr: ExprNode; pad: BinPadding } {
 async function rowsOf(
 	edges: Record<string, number>,
 	transforms: Transform[] = [],
-	binWindow: BinWindow | null = null
+	binWindow: BinWindow | null = null,
+	table = 'far'
 ): Promise<Record<string, unknown>[]> {
 	const select: Record<string, unknown> = {};
 	const bins: Record<string, BinPadding> = {};
@@ -86,7 +87,7 @@ async function rowsOf(
 	select.y = count();
 	const compiler = new TransformCompiler(transforms, {
 		markType: 'rectY',
-		table: 'far'
+		table
 	} as MarkConfig);
 	const parts = buildQueryParts(select, null, compiler.hasSQLTransforms());
 	parts.bins = bins;
@@ -95,7 +96,7 @@ async function rowsOf(
 		selectDef[channel] = castNumeric(expr, null);
 	}
 	const query = assembleQuery({
-		table: 'far',
+		table,
 		parts: { ...parts, selectDef },
 		filter: [],
 		transformCompiler: compiler,
@@ -112,6 +113,11 @@ const expected = (padded: boolean) =>
 		.map((i) => (present(i) ? (twice(i) ? 2 : 1) : 0))
 		.sort((a, b) => a - b);
 
+/** The exact lower edge of second `i`, in seconds from the origin: a whole number, held exactly by a double. */
+const FIRST = MIN_MS / 1000 - T0;
+const exactOf = (rows: Record<string, unknown>[], channel: string) =>
+	rows.map((r) => Number(r[binEdgeAlias(channel)])).sort((a, b) => a - b);
+
 describe('one-second bins ten years from the origin', () => {
 	it('share their edges’ floats: what makes this a test', async () => {
 		const rows = await rowsOf({ x1: 0, x2: 1 });
@@ -122,6 +128,81 @@ describe('one-second bins ten years from the origin', () => {
 		const rows = await rowsOf({ x1: 0, x2: 1 });
 		expect(rows.length).toBe(BUCKETS.length);
 		expect(counts(rows)).toEqual(expected(false));
+	});
+
+	it('carry their edges exactly beside the floats: a double of seconds from the origin', async () => {
+		const rows = await rowsOf({ x1: 0, x2: 1 });
+		expect(exactOf(rows, 'x1')).toEqual(BUCKETS.map((i) => FIRST + i));
+		expect(exactOf(rows, 'x2')).toEqual(BUCKETS.map((i) => FIRST + i + 1));
+		// A bin's upper edge is the next bin's lower, to the bit.
+		const lower = new Set(exactOf(rows, 'x1'));
+		expect(exactOf(rows, 'x2').filter((e) => lower.has(e)).length).toBeGreaterThan(90);
+		// And each is its own float's exact value: the float is its rounding.
+		for (const r of rows) {
+			expect(Math.fround(Number(r[binEdgeAlias('x1')]))).toBe(Number(r.x1));
+		}
+	});
+
+	it('carry them with one edge, under having(), and for a centre', async () => {
+		expect(exactOf(await rowsOf({ x: 0 }), 'x')).toEqual(BUCKETS.map((i) => FIRST + i));
+		const filtered = await rowsOf({ x1: 0, x2: 1 }, [having(sql`count(*) > 0`)]);
+		expect(exactOf(filtered, 'x1')).toEqual(BUCKETS.map((i) => FIRST + i));
+		const path = await rowsOf({ x: 0.5, x1: 0, x2: 1 });
+		expect(exactOf(path, 'x')).toEqual(BUCKETS.map((i) => FIRST + i + 0.5));
+	});
+
+	it('carry them for every slot when padded, real row and padded alike', async () => {
+		const rows = await rowsOf({ x1: 0, x2: 1 }, [dense()], [MIN_MS, MAX_MS + 1000]);
+		const all = Array.from({ length: SECONDS }, (_, i) => i);
+		expect(exactOf(rows, 'x1')).toEqual(all.map((i) => FIRST + i));
+		expect(exactOf(rows, 'x2')).toEqual(all.map((i) => FIRST + i + 1));
+	});
+
+	it('are exact for a DATE column and for one WITH TIME ZONE, whatever the session’s zone', async () => {
+		await db.run(`CREATE OR REPLACE TABLE dated AS
+			SELECT CAST(t AS DATE) + CAST(i AS INTEGER) AS t FROM (SELECT TIMESTAMP '2034-01-01' AS t), range(5) r(i)`);
+		await db.run(`CREATE OR REPLACE TABLE zoned AS SELECT t AT TIME ZONE 'UTC' AS t FROM far`);
+		const day = async (table: string) => {
+			const node = bin('t', { interval: 'day' as never, offset: 0 });
+			const info = { t: { min: MIN_MS, max: MIN_MS + 4 * 86_400_000, type: 'date' } };
+			const pad = node.padding(info, 'time', null, 1, T0)!;
+			const select = {
+				x: sql`CAST((epoch(${node.resolve(info, 'time')}) - ${T0}) AS REAL)`,
+				y: count()
+			};
+			const compiler = new TransformCompiler([], { markType: 'rectY', table } as MarkConfig);
+			const parts = buildQueryParts(select, null, false);
+			parts.bins = { x: pad };
+			const selectDef: Record<string, unknown> = {};
+			for (const [channel, expr] of Object.entries(parts.selectDef)) {
+				selectDef[channel] = castNumeric(expr, null);
+			}
+			const query = assembleQuery({
+				table,
+				parts: { ...parts, selectDef },
+				filter: [],
+				transformCompiler: compiler,
+				binWindow: null
+			});
+			return db.all(query.toString());
+		};
+		expect(exactOf(await day('dated'), 'x')).toEqual([0, 1, 2, 3, 4].map((d) => FIRST + d * 86400));
+		for (const zone of ['UTC', 'Asia/Tokyo']) {
+			await db.run(`SET TimeZone = '${zone}'`);
+			const rows = await rowsOf({ x1: 0, x2: 1 }, [], null, 'zoned');
+			expect(exactOf(rows, 'x1'), zone).toEqual(BUCKETS.map((i) => FIRST + i));
+		}
+		await db.run(`SET TimeZone = 'UTC'`);
+	});
+
+	it('are NaN for a NULL bucket: one row for every NULL', async () => {
+		await db.run(
+			`CREATE OR REPLACE TABLE gaps AS SELECT t FROM far UNION ALL SELECT NULL UNION ALL SELECT NULL`
+		);
+		const rows = await rowsOf({ x1: 0, x2: 1 }, [], null, 'gaps');
+		const nulls = rows.filter((r) => Number.isNaN(Number(r[binEdgeAlias('x1')])));
+		expect(nulls.length).toBe(1);
+		expect(Number(nulls[0].y)).toBe(2);
 	});
 
 	it('are a row a bucket for a mark with one edge of the bin', async () => {

@@ -9,7 +9,7 @@ import {
 	timeInterval
 } from '@uwdata/mosaic-sql';
 import { isTemporalScale } from '$lib/scales/scale-categories';
-import type { BinPadding } from '$lib/types';
+import type { TimeBinPadding, BinPadding } from '$lib/types';
 import type { ChannelRecipe } from './expression-utils';
 
 type BinOptions = BinHistogramOptions & BinDateOptions;
@@ -80,6 +80,45 @@ export function numericBinEdgeSQL(
 export function binKeySQL(bin: BinPadding): string {
 	if (bin.kind === 'number') return numericBinIndexSQL(bin.source, bin.min, bin.alpha);
 	return `time_bucket(${bin.interval}, ${bin.source})`;
+}
+
+/**
+ * The column a time bin's EXACT edge is selected under, beside the edge's own
+ * channel (`x1` → this of `x1`): the edge as a DOUBLE of seconds from the
+ * scale's origin, where the channel is an f32 of them. An f32 steps by 32 s
+ * ten years from the origin, so bins narrower than that share their edges;
+ * a double is good to tens of nanoseconds there. What reads edges on the
+ * CPU (the layout, a rebin's map and cut, a fit) reads these, and what is
+ * uploaded is made from them.
+ */
+export const BIN_EDGE_PREFIX = '__dplot_edge_';
+
+/** The column of `channel`'s exact edge. */
+export function binEdgeAlias(channel: string): string {
+	return `${BIN_EDGE_PREFIX}${channel}`;
+}
+
+/** Whether a column of a query is a time bin's exact edge, not a channel. */
+export function isBinEdgeColumn(alias: string): boolean {
+	return alias.startsWith(BIN_EDGE_PREFIX);
+}
+
+/** The channel an exact edge stands beside. */
+export function binEdgeChannel(alias: string): string {
+	return alias.slice(BIN_EDGE_PREFIX.length);
+}
+
+/**
+ * A time bin's edge, exactly (SQL): seconds from the origin as a DOUBLE,
+ * NaN for a NULL bucket. From the edge's integer microseconds, the origin
+ * taken off as an integer before anything is a float: `epoch()` is already a
+ * DOUBLE of seconds since 1970, a quarter of a microsecond coarse today.
+ * `k` is the bin's key (`binKeySQL`), as for `binEdgeSQL`.
+ */
+export function binEdgeExactSQL(bin: TimeBinPadding, k: string): string {
+	const edge = timeBinEdgeSQL(k, bin.interval, bin.offset);
+	const originMicros = BigInt(Math.round(bin.t0 * 1e6));
+	return `coalesce(CAST(epoch_us(${edge}) - ${originMicros} AS DOUBLE) / 1000000, 'NaN'::DOUBLE)`;
 }
 
 /**

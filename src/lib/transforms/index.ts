@@ -23,7 +23,15 @@ import type {
 	ScaleMap
 } from '$lib/types';
 import type { DataAccessor } from '$lib/data/DataAccessor';
-import { binEdgeSQL, binKeySQL, isBinBucketColumn, numericBinEdgeSQL } from '$lib/sql/bin';
+import {
+	binEdgeChannel,
+	binEdgeExactSQL,
+	binEdgeSQL,
+	binKeySQL,
+	isBinBucketColumn,
+	isBinEdgeColumn,
+	numericBinEdgeSQL
+} from '$lib/sql/bin';
 import { isWindowTimeColumn, windowTimeChannel } from '$lib/sql/window-time';
 import { valueAxisOf } from './value-axis';
 
@@ -454,6 +462,18 @@ function densify(
 			select[alias] = (
 				of?.kind === 'time' && padded?.kind === 'time' && binKeySQL(of) === binKeySQL(padded)
 					? rawSql('d.k')
+					: rawSql(`a.${column(alias)}`)
+			) as ExprNode;
+		} else if (isBinEdgeColumn(alias)) {
+			// A time bin's exact edge (sql/bin's BIN_EDGE_PREFIX): of the slot's
+			// bucket, real row and padded alike, as the edge beside it. Of
+			// another bin than the padded one, no row is padded along it: as the
+			// row has it. Never a measure coalesced to 0.
+			const of = binOf.get(binEdgeChannel(alias));
+			const padded = binOf.get(band);
+			select[alias] = (
+				of?.kind === 'time' && padded?.kind === 'time' && binKeySQL(of) === binKeySQL(padded)
+					? rawSql(binEdgeExactSQL(of, 'd.k'))
 					: rawSql(`a.${column(alias)}`)
 			) as ExprNode;
 		} else if (bin) {

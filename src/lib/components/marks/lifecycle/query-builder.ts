@@ -28,7 +28,14 @@ import {
 import { isWindowExpression, isVerbatimWindowExpression } from '$lib/sql/expression-utils';
 import type { TransformCompiler } from '$lib/transforms/TransformCompiler';
 import type { ColumnSchema } from '$lib/query-engine/QueryEngine';
-import { BIN_BUCKET_PREFIX, binEdgeSQL, binKeySQL, isBinExpression } from '$lib/sql/bin';
+import {
+	BIN_BUCKET_PREFIX,
+	binEdgeAlias,
+	binEdgeExactSQL,
+	binEdgeSQL,
+	binKeySQL,
+	isBinExpression
+} from '$lib/sql/bin';
 import { WINDOW_TIME_PREFIX, isWindowTimeColumn } from '$lib/sql/window-time';
 import type { BinPadding, BinWindow } from '$lib/types';
 import { binWindowSourceFilter } from '$lib/transforms';
@@ -850,6 +857,17 @@ function groupedBase(
 						`CAST(COALESCE(${ID_JOIN}${join}.id, -1) AS REAL)`
 					] as unknown as TemplateStringsArray) as ExprNode);
 	}
+	// Each time bin's edges exactly, beside their channels (sql/bin's
+	// BIN_EDGE_PREFIX): of the key, as the edges are.
+	for (const key of binKeys) {
+		const k = sqlColumn(key.alias).toString();
+		for (const [channel, bin] of key.channels) {
+			if (bin.kind !== 'time' || !(channel in outer)) continue;
+			outer[binEdgeAlias(channel)] = sql([
+				binEdgeExactSQL(bin, k)
+			] as unknown as TemplateStringsArray) as ExprNode;
+		}
+	}
 	// A time bin's bucket, for the padding's join: the key's own column.
 	for (const bucket of buckets) {
 		const k = keyColumn.get(bucket.sql);
@@ -1068,7 +1086,19 @@ export function assembleQuery(opts: AssembleOptions): Query {
 		rowFiltersApplied = true;
 		q = groupedBase(table, parts, binKeys, allFilters, buckets);
 	} else {
-		q = Query.from(table).select(selectDef as Record<string, ExprNode>);
+		// The one-level form: a time bin's exact edges are of its bucket, which
+		// the query is grouped by (below), so they are of a group's key.
+		const exactEdges: Record<string, ExprNode> = {};
+		if (hasAggregates && nonAggregateGroupBy.length > 0) {
+			for (const channel of parts.groupByChannels ?? []) {
+				const bin = parts.bins?.[channel];
+				if (bin?.kind !== 'time' || selectDef[channel] == null) continue;
+				exactEdges[binEdgeAlias(channel)] = sql([
+					binEdgeExactSQL(bin, binKeySQL(bin))
+				] as unknown as TemplateStringsArray) as ExprNode;
+			}
+		}
+		q = Query.from(table).select({ ...(selectDef as Record<string, ExprNode>), ...exactEdges });
 		if (hasAggregates && nonAggregateGroupBy.length > 0) {
 			// The one-level form (a having()): grouped by every edge, and by
 			// each time bin's bucket beside them. The edges are functions of

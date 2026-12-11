@@ -11,7 +11,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import duckdb from 'duckdb';
 import { avg, column, count, sql, sum } from '@uwdata/mosaic-sql';
 import type { ExprNode } from '@uwdata/mosaic-sql';
-import { bin } from '$lib/sql/bin';
+import { bin, isBinEdgeColumn } from '$lib/sql/bin';
 import { dense, filter, having, normalize, rank, stackY, topN } from '$lib/transforms';
 import { TransformCompiler } from '$lib/transforms/TransformCompiler';
 import { assembleQuery, buildQueryParts, castNumeric, sharedBinKeys } from './query-builder';
@@ -128,13 +128,20 @@ function build(c: Case, keyed: boolean): { sql: string; parts: QueryParts } {
 	return { sql: query.toString(), parts };
 }
 
-/** Rows as comparable text: column order, then every value's float32 bits. */
+/**
+ * Rows as comparable text: column order, then every value's float32 bits.
+ * The channels only: a time bin's exact edges (sql/bin's BIN_EDGE_PREFIX)
+ * are of a query that knows which channel each group key is, which the
+ * every-edge form built here does not, and have their own test
+ * (bin-far.integration.test.ts).
+ */
 function bits(rows: Record<string, unknown>[]): string[] {
 	const f = new Float32Array(1);
 	const u = new Uint32Array(f.buffer);
 	return rows
 		.map((row) =>
 			Object.entries(row)
+				.filter(([name]) => !isBinEdgeColumn(name))
 				.map(([name, value]) => {
 					if (typeof value !== 'number') return `${name}=${String(value)}`;
 					f[0] = value;
