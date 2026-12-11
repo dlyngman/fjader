@@ -7,22 +7,20 @@
  * a timestamp: its low 32 bits, then its high), and what the shaders read is
  * DERIVED from it: seconds from a point `g` near the view, an f32, which is
  * exact enough there (a 2^-24th of how far the view is from `g`). Every
- * reader of a time value is as it was: it reads an f32, and the scale hands
- * the GPU its domain less `g`.
+ * reader of a time value reads an f32, and the scale hands the GPU its
+ * domain less `g`.
  *
- * The derivation is integer arithmetic until its last step, which is why it
- * is exact: a float sum `(hi - a) + (lo - b)` is rearranged by a compiler
- * (measured on an Apple GPU: every value came out the one-f32 result), an
- * integer difference is not a float operation and cannot be. WGSL has no
- * 64-bit integer, so the difference is taken in two 32-bit words with a
- * borrow, and its magnitude converted: within 2^32 µs of `g` (71 minutes)
- * that is one conversion of one word; further out, two words' floats are
- * added (the high word times 2^32 is exact, so fusing that multiply with
- * the add changes nothing). Then one multiply, to seconds.
+ * The derivation is integer arithmetic until its last step: a compiler may
+ * rearrange a float sum `(hi - a) + (lo - b)` into the one-f32 result, and
+ * cannot rearrange an integer difference. WGSL has no 64-bit integer, so
+ * the difference is taken in two 32-bit words with a borrow, and its
+ * magnitude converted: within 2^32 µs of `g` (71 minutes) one conversion of
+ * one word; further out two words' floats are added (the high word times
+ * 2^32 is exact, so fusing that multiply changes nothing). Then one
+ * multiply, to seconds.
  *
- * The database does no arithmetic for it (`epoch_us(ts)`, as it is): a split
- * into seconds and a fraction there cost a 64-bit division a row, three
- * times the row query (measured: 2M rows, 26 ms to 90; this form 40).
+ * The database does no arithmetic for it (`epoch_us(ts)`, as it is): see
+ * docs/duckdb-upgrade.md for what a split there costs.
  *
  * `g` moves in steps (originDue, originFor): one dispatch a column, no
  * query. Whole seconds, on a grid of a power of two of them, so a grid of
@@ -74,9 +72,9 @@ fn derive(@builtin(global_invocation_id) id: vec3<u32>) {
   }
   var micros = f32(dLo);
   if (dHi != 0u) { micros = f32(dHi) * 4294967296.0 + micros; }
-  // One multiply by the f32 nearest a millionth (2.5e-9 off, relatively):
-  // a division is what a device replaces with a multiply of its own
-  // choosing (measured: 3 % of rows a last bit off the same division in JS).
+  // One multiply by the f32 nearest a millionth (2.5e-9 off, relatively),
+  // not a division: a device replaces that with a multiply of its own
+  // choosing, a last bit off the same division in JS.
   let seconds = micros * 1e-6;
   derived[i] = bitcast<u32>(select(seconds, -seconds, negative));
 }

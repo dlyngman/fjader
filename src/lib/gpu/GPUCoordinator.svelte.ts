@@ -5378,14 +5378,12 @@ fn fragmentMain(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32
 	 *   Nor while a renderer of one of its charts holds a layout (a rebin:
 	 *   holdLayout).
 	 * - 'hard' (the view has outrun that margin: a zoom that never rests, a
-	 *   view set far away at once): now, whatever is in flight. Waiting
-	 *   would leave every mark on the scale drawn from values too coarse to
-	 *   tell apart for as long as one of them morphs. What is in flight
-	 *   lands: a held layout is ended first (holdLayout's `end`), and every
-	 *   mark that follows the origin commits its positions again for the new
-	 *   one, which lands them (RendererCommit.origin) and ends a path's
-	 *   transition. A morph of values on the other axis goes on: the origin
-	 *   is not in them.
+	 *   view set far away at once): now. Waiting would leave every mark on
+	 *   the scale too coarse to read for as long as one of them morphs. What
+	 *   is in flight lands: a held layout is ended first (holdLayout's
+	 *   `end`), and every mark that follows the origin commits its positions
+	 *   again for the new one (RendererCommit.origin), which lands them. A
+	 *   morph of values on the other axis goes on.
 	 *
 	 * The charts' pan images are at the old origin: given up.
 	 */
@@ -5435,17 +5433,11 @@ fn fragmentMain(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32
 
 	/**
 	 * A renderer holds a layout on the GPU for a while (a rebin: the held
-	 * rows, or a cut's pieces, drawn until the new rows land and through the
-	 * seam fade after). What it holds was written for the GPU origin as it
-	 * is: a time scale of these charts does not step until it lets go, since
-	 * the commit that would write the rows again for the new origin waits
-	 * for the hold's end, and the held rows would be drawn displaced
-	 * meanwhile. A hold with nothing travelling (the fade) moves no rows, so
-	 * the step's other test (a morph this frame) does not see it.
-	 *
-	 * A step that cannot wait (hard) calls `end` first: the hold lands what it
-	 * kept, now, and its rows are then written for the new origin with every
-	 * other mark's.
+	 * rows, or a cut's pieces, until the new rows land and through the seam
+	 * fade). It was written for the GPU origin as it is, and a commit for a
+	 * new origin waits for the hold's end: the held rows would be drawn
+	 * displaced meanwhile. So a soft step waits for the hold, and a hard one
+	 * calls `end` first (the hold lands what it kept).
 	 *
 	 * Returns the release: call once.
 	 */

@@ -153,10 +153,8 @@ function microsAtMost(seconds: number): number {
  * [min, max] seconds from the origin, both ends included, exactly.
  *
  * Asked of the COLUMN against timestamp bounds, not of its offset: no
- * function runs a row, and the database may use the column's statistics.
- * Measured in DuckDB-WASM 1.3.2 over 2M rows (/test/time-precision, Brush
- * cost): 2.4 ms, where the f32 offset this replaced took 19, the DOUBLE
- * offset 16 and the column's microseconds against integers 12.
+ * function runs a row, and the database may use the column's statistics
+ * (timings: docs/duckdb-upgrade.md).
  *
  * The bounds are whole microseconds, rounded inwards. A column WITH TIME
  * ZONE is compared by its microseconds: beside a plain TIMESTAMP bound it

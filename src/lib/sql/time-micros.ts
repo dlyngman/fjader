@@ -3,8 +3,8 @@
  * the instant's microseconds since the epoch, an i64, as SQL.
  *
  * As the database has it: `epoch_us` of the expression, with no arithmetic
- * (a split into whole seconds and a fraction here cost a 64-bit division a
- * row: three times the row query). Not through a cast to TIMESTAMP, which
+ * (a split into seconds and a fraction here is a 64-bit division a row:
+ * docs/duckdb-upgrade.md). Not through a cast to TIMESTAMP, which
  * shifts a TIMESTAMPTZ by the session's time zone; not from an origin, so a
  * result does not go stale when a scale's origin moves.
  *

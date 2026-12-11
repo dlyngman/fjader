@@ -672,9 +672,8 @@ export class Bins {
 	 * a brush), not a zoom that passes each level. Snapped outward to that
 	 * grid the window is whole bins of the OLD step, thousands of views wide,
 	 * and the new bins over it are past the padding's row limit: no padding,
-	 * so every update snaps until the next re-bin sets another window. (Seen:
-	 * three-month bins on screen, a view of one minute, a window of ninety
-	 * days over one-second bins.) There, the bins the view itself resolves to.
+	 * so every update snaps until the next re-bin sets another window. There,
+	 * the bins the view itself resolves to.
 	 */
 	#windowBand(axis: 'x' | 'y', domain: [number, number]): BinPadding | undefined {
 		if (this.#host.path) return this.padding({ axis, domain, padsWindow: true })?.[`${axis}1`];

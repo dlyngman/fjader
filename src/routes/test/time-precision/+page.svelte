@@ -1,59 +1,36 @@
 <script>
 	/**
-	 * What a time axis resolves, far from its origin. A time channel reaches
-	 * the GPU as one f32, seconds from the scale's origin t0 (the earliest
-	 * row's whole second): `CAST((epoch(ts) - t0) AS REAL)`. An f32 has 24
-	 * bits, so ten years from t0 its step is 32 s.
+	 * Time far from a scale's origin: what is drawn, and the checks behind it.
 	 *
-	 * The table spans ten years. Rows at random over all of it, and a smooth
-	 * wave sampled densely in four places: every 0.1 s for an hour one month in
-	 * and one year in, every second for the last hour, every 10 ms for the last
-	 * minute (the hour's samples stop where the minute's begin: two waves in
-	 * one minute would be joined by the line, a spike a second). The scatter
-	 * draws every row and has a brush on its time axis (it filters the
-	 * histogram: at depth, dragging an end across single dots should take
-	 * them in and out one at a time), a histogram counts them on the scatter's own scale (the
-	 * same table and column: a mark there that did not follow the GPU origin
-	 * would hold the scatter coarse), the line the wave, the area the wave again (on the
-	 * line's scale: the same table and column).
+	 * One f32 of seconds from the origin steps by 32 s ten years out. Marks
+	 * on a time axis draw from exact values instead once a view goes deep
+	 * (gpu/TimeColumns, gpu/bin-edges), counted from a GPU origin that steps
+	 * to stay near the view.
 	 *
-	 * The buttons set the view; the table below says, from the database, what
-	 * the view's rows are sent as: how many distinct x values, the step between
-	 * them in seconds and in device px of this plot. Save log writes every
-	 * view's numbers to time-precision.json.
+	 * Data: ten years. Rows at random over all of it, and a wave sampled
+	 * densely in four places (an hour one month in and one year in at 0.1 s,
+	 * the last hour at 1 s, the last minute at 10 ms), plus rows bunched in
+	 * three waves in the last minute so its histogram has a shape.
 	 *
-	 * GPU check: the same views with a time value held as a PAIR of f32
-	 * (`hi = f32(t)`, `lo = f32(t - hi)`, the two in one buffer, hi first) and
-	 * the domain start as a pair in the scale's p1 and p4:
-	 * `((hi - p1) + (lo - p4)) * p3`. 4096 instants a view, computed on this
-	 * device in a compute pass and in a vertex stage (a point an instant into
-	 * an r32float row), read back, and set against the exact position and
-	 * against the same arithmetic step by step in f32 in JS. A compiler that
-	 * rearranges the sum loses the pair's precision (the control is that
-	 * rearrangement written out), so several forms are tried (FORMS), one of
-	 * them taking the large difference in whole seconds as integers. Saved as
-	 * time-pair-gpu.json.
+	 * Charts: a scatter of every row with a brush; a histogram on the
+	 * scatter's own scale (a mark there that did not follow the origin would
+	 * hold the scatter coarse; the checkbox mounts it late); the wave as a
+	 * line and as an area. They may be zoomed a billion times, so the wheel
+	 * works at the views the buttons set.
 	 *
-	 * Derive at 2M: the library's kernel (time-derive.ts) that turns a time
-	 * column held exactly, as an i64 of microseconds since the epoch a row,
-	 * into the f32 the shaders read, seconds from a point g near the view. 2M
-	 * rows over ten years (every thousandth a NULL), derived for twenty
-	 * different g in turn: every row read back and set against the kernel's
-	 * arithmetic in JS (rows within 71 minutes of g counted apart: those are
-	 * bit for bit; further out a device may differ in a last bit), and the
-	 * pass timed (the GPU's own clock where the device has timestamp queries,
-	 * and submit to done). What a step of g costs. Saved as time-derive.json. ?derive=N for other
-	 * row counts.
-	 *
-	 * SQL exact: the exact value from the database (sql/time-micros.ts: the
-	 * instant's microseconds, one BIGINT), on THIS DuckDB (the browser's is
-	 * older than the tests'): instants around an origin, 150 years either
-	 * side, before 1970, and a NULL; that a result's batch holds them as a
-	 * BigInt64Array (what is uploaded); and a TIMESTAMPTZ under the session's
-	 * time zone. Saved as time-exact-sql.json.
-	 *
-	 * Words cost: the row query with and without the exact value, and its
-	 * parts. Saved as time-exact-cost.json.
+	 * Buttons, each saving a JSON file where it says:
+	 *   a view          sets every time scale's domain
+	 *   Save log        time-precision.json: origins, the marks' transition
+	 *                   records, the binned statements' SQL
+	 *   GPU origins     each time scale's origin, its guard, the steps taken
+	 *   Mount check     a histogram mounting on a stepped scale keeps the origin
+	 *   Derive at 2M    time-derive.json: the kernel against its JS reference
+	 *                   on this device, and what a step costs (?derive=N)
+	 *   SQL exact       time-exact-sql.json: the exact value from THIS DuckDB,
+	 *                   the batch's type, a TIMESTAMPTZ
+	 *   Words cost      time-exact-cost.json: a row query with and without
+	 *                   the exact value, and its parts
+	 *   Brush cost      time-brush-cost.json: a brush's predicate, four ways
 	 *
 	 *   ?rows=N   the rows at random (default 200000)
 	 */
@@ -124,7 +101,6 @@
 	let loaded = $state(false);
 	let failed = $state('');
 	let view = $state(VIEWS[0][0]);
-	let measured = $state([]);
 	let chartEl = $state(null);
 	let saved = $state(false);
 
@@ -288,53 +264,7 @@
 		return svg ? svg.getBoundingClientRect().width * devicePixelRatio : 2000;
 	}
 
-	/**
-	 * A view's rows as the database sends them: the mark's own select
-	 * (MarkLifecycleV2: `CAST((epoch(col) - t0) AS REAL)`), t0 the scale's.
-	 */
-	async function measure(v) {
-		const scale = timeScales()[0];
-		if (!scale) return null;
-		const t0 = scale.originSeconds;
-		const shift = Date.parse(`${BASE}T00:00:00Z`) / 1000 - t0;
-		const sent = `CAST((epoch(ts) - ${t0}) AS REAL)`;
-		const exact = `(epoch(ts) - ${t0})`;
-		const where = `${exact} >= ${v[1] + shift} AND ${exact} <= ${v[1] + shift + v[2]}`;
-		const a = (
-			await queryEngine.query(
-				`SELECT count(*)::DOUBLE AS n, count(DISTINCT ${sent})::DOUBLE AS d,
-					max(abs(${sent}::DOUBLE - ${exact})) AS err FROM tp WHERE ${where}`
-			)
-		).toArray()[0];
-		const s = (
-			await queryEngine.query(
-				`WITH o AS (SELECT DISTINCT ${sent} AS o FROM tp WHERE ${where}),
-					g AS (SELECT o - lag(o) OVER (ORDER BY o) AS d FROM o)
-				SELECT min(d)::DOUBLE AS step FROM g WHERE d > 0`
-			)
-		).toArray()[0];
-		const w = plotWidth();
-		const step = s?.step == null ? null : Number(s.step);
-		return {
-			view: v[0],
-			seconds: v[2],
-			rows: Number(a.n),
-			distinctX: Number(a.d),
-			stepSeconds: step,
-			stepPx: step == null ? null : (step / v[2]) * w,
-			maxErrorSeconds: Number(a.err),
-			maxErrorPx: (Number(a.err) / v[2]) * w
-		};
-	}
-
-	async function measureAll() {
-		const out = [];
-		for (const v of VIEWS) out.push(await measure(v));
-		measured = out.filter(Boolean);
-	}
-
 	async function save() {
-		await measureAll();
 		const scale = timeScales()[0];
 		const blob = new Blob(
 			[
@@ -352,8 +282,7 @@
 					t0: scale?.t0?.toISOString() ?? null,
 					plotWidthPx: plotWidth(),
 					viewport: { w: innerWidth, h: innerHeight, dpr: devicePixelRatio },
-					userAgent: navigator.userAgent,
-					views: measured
+					userAgent: navigator.userAgent
 				})
 			],
 			{ type: 'application/json' }
@@ -366,375 +295,13 @@
 		saved = true;
 	}
 
-	async function go(name) {
-		show(name);
-		await sleep(900);
-		await measureAll();
-	}
-
 	const fmt = (v, digits = 2) => (v == null ? '' : Number(v).toFixed(digits));
-
-	// --- The pair on this device ------------------------------------------
-
-	const N = 4096;
-	const f = Math.fround;
-	/** A value as a pair: the nearest f32, and what it left out. */
-	const split = (x) => {
-		const hi = f(x);
-		return [hi, f(x - hi)];
-	};
-	/**
-	 * The forms tried, each with the statements before its expression and the
-	 * same arithmetic step by step in f32 (`emu`, of row i of the arrays `d`).
-	 * `x`, `y`: the pair. `w`: the same instant as whole seconds (an i32's
-	 * bits) and the fraction of a second (an f32's), for the form that takes
-	 * the large difference in integers, which no float rule can rearrange.
-	 */
-	const FORMS = [
-		{
-			name: 'as written',
-			pre: '',
-			expr: '((x - p.p1) + (y - p.p4)) * p.p3',
-			emu: (d, i) => f(f(f(d.hi[i] - d.p1) + f(d.lo[i] - d.p4)) * d.p3)
-		},
-		{
-			name: 'rearranged (control)',
-			pre: '',
-			expr: '((x + y) - (p.p1 + p.p4)) * p.p3',
-			emu: (d, i) => f(f(f(d.hi[i] + d.lo[i]) - f(d.p1 + d.p4)) * d.p3)
-		},
-		{
-			name: 'two statements',
-			pre: 'let dx = x - p.p1; let dy = y - p.p4;',
-			expr: '(dx + dy) * p.p3',
-			emu: (d, i) => f(f(f(d.hi[i] - d.p1) + f(d.lo[i] - d.p4)) * d.p3)
-		},
-		{
-			name: 'through bits',
-			pre: 'let dx = bitcast<f32>(bitcast<u32>(x - p.p1)); let dy = bitcast<f32>(bitcast<u32>(y - p.p4));',
-			expr: '(dx + dy) * p.p3',
-			emu: (d, i) => f(f(f(d.hi[i] - d.p1) + f(d.lo[i] - d.p4)) * d.p3)
-		},
-		{
-			name: 'two products',
-			pre: '',
-			expr: '(x - p.p1) * p.p3 + (y - p.p4) * p.p3',
-			emu: (d, i) => f(f(f(d.hi[i] - d.p1) * d.p3) + f(f(d.lo[i] - d.p4) * d.p3))
-		},
-		{
-			name: 'integer seconds',
-			pre: 'let ds = bitcast<i32>(w[i]) - p.s1; let fr = bitcast<f32>(w[i + n]);',
-			expr: '(f32(ds) + (fr - p.f1)) * p.p3',
-			emu: (d, i) => f(f(f(d.sec[i] - d.s1) + f(d.frac[i] - d.f1)) * d.p3)
-		},
-		{
-			// Both words integers: whole seconds and nanoseconds. The seconds'
-			// difference unsigned (a span past 2^31 s does not wrap), a borrow
-			// where the view crosses a second, so the nanoseconds' difference is
-			// small whenever the view is.
-			name: 'integer seconds and nanoseconds',
-			pre: `let sec = bitcast<i32>(z[i]); let ns = bitcast<i32>(z[i + n]);
-  let di = sec - p.s1;
-  var ds = select(-f32(bitcast<u32>(p.s1) - bitcast<u32>(sec)), f32(bitcast<u32>(sec) - bitcast<u32>(p.s1)), sec >= p.s1);
-  var dn = ns - p.n1;
-  if (di == 1 && dn < 0) { ds = 0.0; dn = dn + 1000000000; }
-  if (di == -1 && dn > 0) { ds = 0.0; dn = dn - 1000000000; }`,
-			expr: '(ds + f32(dn) * 1e-9) * p.p3',
-			emu: (d, i) => {
-				const di = d.sec[i] - d.s1;
-				let ds = f(di);
-				let dn = d.ns[i] - d.n1;
-				if (di === 1 && dn < 0) {
-					ds = 0;
-					dn += 1e9;
-				} else if (di === -1 && dn > 0) {
-					ds = 0;
-					dn -= 1e9;
-				}
-				return f(f(ds + f(f(dn) * f(1e-9))) * d.p3);
-			}
-		},
-		{
-			name: 'lo alone (is it read?)',
-			pre: '',
-			expr: 'y + p.p4 * 0.0',
-			emu: (d, i) => d.lo[i],
-			diagnostic: true
-		}
-	];
-	const HEAD = /* wgsl */ `
-struct P { p1: f32, p4: f32, p3: f32, n: f32, s1: i32, f1: f32, n1: i32, b: f32 };
-@group(0) @binding(0) var<storage, read> v: array<f32>;
-@group(0) @binding(1) var<uniform> p: P;
-@group(0) @binding(3) var<storage, read> w: array<u32>;
-@group(0) @binding(4) var<storage, read> z: array<u32>;
-`;
-	const computeWgsl = (form) => /* wgsl */ `${HEAD}
-@group(0) @binding(2) var<storage, read_write> out: array<f32>;
-@compute @workgroup_size(64) fn main(@builtin(global_invocation_id) id: vec3<u32>) {
-  let n = u32(p.n);
-  let i = id.x;
-  if (i >= n) { return; }
-  let x = v[i];
-  let y = v[i + n];
-  let keep = w[i] + z[i];
-  ${form.pre}
-  out[i] = ${form.expr};
-}`;
-	const renderWgsl = (form) => /* wgsl */ `${HEAD}
-struct O { @builtin(position) pos: vec4<f32>, @location(0) @interpolate(flat) t: f32 };
-@vertex fn vs(@builtin(vertex_index) i: u32) -> O {
-  let n = u32(p.n);
-  let x = v[i];
-  let y = v[i + n];
-  let keep = w[i] + z[i];
-  ${form.pre}
-  var o: O;
-  o.t = ${form.expr};
-  o.pos = vec4<f32>((f32(i) + 0.5) / p.n * 2.0 - 1.0, 0.0, 0.0, 1.0);
-  return o;
-}
-@fragment fn fs(o: O) -> @location(0) vec4<f32> { return vec4<f32>(o.t, 0.0, 0.0, 1.0); }`;
-
-	let gpuRows = $state([]);
-	let gpuRunning = $state(false);
-	let gpuFailed = $state('');
 
 	async function readBuffer(buffer) {
 		await buffer.mapAsync(GPUMapMode.READ);
 		const copy = new Float32Array(buffer.getMappedRange().slice(0));
 		buffer.unmap();
 		return copy;
-	}
-
-	async function gpuCheck() {
-		gpuRunning = true;
-		gpuFailed = '';
-		try {
-			if (!(await gpuCoordinator.ready)) throw new Error('no WebGPU device');
-			const device = gpuCoordinator.device;
-			device.pushErrorScope('validation');
-			const width = plotWidth();
-			const storage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST;
-			const values = device.createBuffer({ size: N * 8, usage: storage });
-			const whole = device.createBuffer({ size: N * 8, usage: storage });
-			const nanos = device.createBuffer({ size: N * 8, usage: storage });
-			const params = device.createBuffer({
-				size: 32,
-				usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
-			});
-			const out = device.createBuffer({
-				size: N * 4,
-				usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC
-			});
-			const read = device.createBuffer({
-				size: N * 4,
-				usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST
-			});
-			const row = device.createTexture({
-				size: [N, 1],
-				format: 'r32float',
-				usage: GPUTextureUsage.RENDER_ATTACHMENT | GPUTextureUsage.COPY_SRC
-			});
-			const stages = [];
-			for (const form of FORMS) {
-				stages.push({
-					form,
-					stage: 'compute',
-					pipeline: device.createComputePipeline({
-						layout: 'auto',
-						compute: { module: device.createShaderModule({ code: computeWgsl(form) }) }
-					})
-				});
-				const module = device.createShaderModule({ code: renderWgsl(form) });
-				stages.push({
-					form,
-					stage: 'vertex',
-					pipeline: device.createRenderPipeline({
-						layout: 'auto',
-						vertex: { module },
-						fragment: { module, targets: [{ format: 'r32float' }] },
-						primitive: { topology: 'point-list' }
-					})
-				});
-			}
-			const results = [];
-			const d = {
-				hi: new Float32Array(N),
-				lo: new Float32Array(N),
-				sec: new Int32Array(N),
-				frac: new Float32Array(N),
-				ns: new Int32Array(N),
-				p1: 0,
-				p4: 0,
-				p3: 0,
-				s1: 0,
-				f1: 0,
-				n1: 0
-			};
-			const exact = new Float64Array(N);
-			const one = new Float32Array(N);
-			// The uniform, as bytes: floats and one integer side by side.
-			const bytes = new ArrayBuffer(32);
-			const asFloats = new Float32Array(bytes);
-			const asInts = new Int32Array(bytes);
-			for (const [name, from, span] of [
-				...VIEWS,
-				['the last second', SPAN - 1, 1],
-				['a millisecond across a second', SPAN - 0.0005, 0.001],
-				['100 µs across a second', SPAN - 0.00005, 0.0001],
-				['100 µs in mid second', SPAN - 0.5, 0.0001],
-				// An origin in the middle of the data: 127 years, past what an i32 difference holds.
-				['127 years around the origin', -2_000_000_000, 4_000_000_000]
-			]) {
-				[d.p1, d.p4] = split(from);
-				d.p3 = f(1 / span);
-				d.s1 = Math.floor(from);
-				d.n1 = Math.round((from - d.s1) * 1e9);
-				d.f1 = f(d.n1 / 1e9);
-				// Instants across the view, as whole seconds and nanoseconds; the
-				// same instant as one number for the float forms.
-				for (let i = 0; i < N; i++) {
-					const u = ((i + 0.37) / N) * span;
-					const offSec = Math.floor(u);
-					const offNs = Math.round((u - offSec) * 1e9);
-					let ns = d.n1 + offNs;
-					let sec = d.s1 + offSec;
-					if (ns >= 1e9) {
-						ns -= 1e9;
-						sec += 1;
-					}
-					d.sec[i] = sec;
-					d.ns[i] = ns;
-					d.frac[i] = f(ns / 1e9);
-					const t = sec + ns / 1e9;
-					[d.hi[i], d.lo[i]] = split(t);
-					exact[i] = (offSec + offNs / 1e9) / span;
-					one[i] = f(f(f(t) - f(from)) * d.p3);
-				}
-				device.queue.writeBuffer(values, 0, d.hi);
-				device.queue.writeBuffer(values, N * 4, d.lo);
-				device.queue.writeBuffer(whole, 0, d.sec);
-				device.queue.writeBuffer(whole, N * 4, d.frac);
-				device.queue.writeBuffer(nanos, 0, d.sec);
-				device.queue.writeBuffer(nanos, N * 4, d.ns);
-				asFloats.set([d.p1, d.p4, d.p3, N]);
-				asInts[4] = d.s1;
-				asFloats[5] = d.f1;
-				asInts[6] = d.n1;
-				device.queue.writeBuffer(params, 0, bytes);
-				let oneErr = 0;
-				for (let i = 0; i < N; i++) oneErr = Math.max(oneErr, Math.abs(one[i] - exact[i]) * width);
-				for (const { form, stage, pipeline } of stages) {
-					const encoder = device.createCommandEncoder();
-					const entries = [
-						{ binding: 0, resource: { buffer: values } },
-						{ binding: 1, resource: { buffer: params } },
-						{ binding: 3, resource: { buffer: whole } },
-						{ binding: 4, resource: { buffer: nanos } }
-					];
-					if (stage === 'compute') {
-						const group = device.createBindGroup({
-							layout: pipeline.getBindGroupLayout(0),
-							entries: [...entries, { binding: 2, resource: { buffer: out } }]
-						});
-						const pass = encoder.beginComputePass();
-						pass.setPipeline(pipeline);
-						pass.setBindGroup(0, group);
-						pass.dispatchWorkgroups(N / 64);
-						pass.end();
-						encoder.copyBufferToBuffer(out, 0, read, 0, N * 4);
-					} else {
-						const group = device.createBindGroup({
-							layout: pipeline.getBindGroupLayout(0),
-							entries
-						});
-						const pass = encoder.beginRenderPass({
-							colorAttachments: [
-								{
-									view: row.createView(),
-									clearValue: { r: -1, g: 0, b: 0, a: 0 },
-									loadOp: 'clear',
-									storeOp: 'store'
-								}
-							]
-						});
-						pass.setPipeline(pipeline);
-						pass.setBindGroup(0, group);
-						pass.draw(N);
-						pass.end();
-						encoder.copyTextureToBuffer({ texture: row }, { buffer: read, bytesPerRow: N * 4 }, [
-							N,
-							1
-						]);
-					}
-					device.queue.submit([encoder.finish()]);
-					const got = await readBuffer(read);
-					let err = 0;
-					let emuErr = 0;
-					let differ = 0;
-					let asOne = 0;
-					for (let i = 0; i < N; i++) {
-						const emu = form.emu(d, i);
-						if (!form.diagnostic) {
-							err = Math.max(err, Math.abs(got[i] - exact[i]) * width);
-							emuErr = Math.max(emuErr, Math.abs(emu - exact[i]) * width);
-						}
-						if (!Object.is(got[i], emu)) differ++;
-						if (Object.is(got[i], one[i])) asOne++;
-					}
-					results.push({
-						view: name,
-						seconds: span,
-						stage,
-						form: form.name,
-						maxErrorPx: form.diagnostic ? null : err,
-						differFromEmulation: differ,
-						sameAsOneFloat: form.diagnostic ? null : asOne,
-						emulationErrorPx: form.diagnostic ? null : emuErr,
-						oneFloatErrorPx: oneErr
-					});
-				}
-			}
-			const error = await device.popErrorScope();
-			if (error) throw new Error(error.message);
-			for (const b of [values, whole, nanos, params, out, read]) b.destroy();
-			row.destroy();
-			gpuRows = results;
-			const info = device.adapterInfo;
-			const blob = new Blob(
-				[
-					JSON.stringify({
-						page: 'time-precision',
-						check: 'pair on the GPU',
-						instants: N,
-						plotWidthPx: width,
-						viewport: { w: innerWidth, h: innerHeight, dpr: devicePixelRatio },
-						userAgent: navigator.userAgent,
-						adapter: info
-							? {
-									vendor: info.vendor,
-									architecture: info.architecture,
-									device: info.device,
-									description: info.description
-								}
-							: null,
-						forms: FORMS.map((x) => ({ name: x.name, pre: x.pre, expr: x.expr })),
-						results
-					})
-				],
-				{ type: 'application/json' }
-			);
-			const a = document.createElement('a');
-			a.href = URL.createObjectURL(blob);
-			a.download = 'time-pair-gpu.json';
-			a.click();
-			URL.revokeObjectURL(a.href);
-		} catch (error) {
-			gpuFailed = String(error?.message ?? error);
-		} finally {
-			gpuRunning = false;
-		}
 	}
 
 	// --- The derive kernel at 2M rows --------------------------------------
@@ -1244,7 +811,7 @@ struct O { @builtin(position) pos: vec4<f32>, @location(0) @interpolate(flat) t:
 </script>
 
 <div class="page">
-	<h2>Time precision: ten years, one f32 a value</h2>
+	<h2>Time precision: ten years, exact at any zoom</h2>
 	{#if failed}
 		<p>Failed: {failed}</p>
 	{:else if !loaded}
@@ -1252,12 +819,10 @@ struct O { @builtin(position) pos: vec4<f32>, @location(0) @interpolate(flat) t:
 	{:else}
 		<p class="controls">
 			{#each VIEWS as v (v[0])}
-				<button class:on={view === v[0]} onclick={() => go(v[0])}>{v[0]}</button>
+				<button class:on={view === v[0]} onclick={() => show(v[0])}>{v[0]}</button>
 			{/each}
 			<button onclick={save}>Save log</button>
 			{#if saved}<span>saved time-precision.json</span>{/if}
-			<button disabled={gpuRunning} onclick={gpuCheck}>GPU check: the pair</button>
-			{#if gpuFailed}<span>GPU check failed: {gpuFailed}</span>{/if}
 			<button disabled={deriveRunning} onclick={deriveCheck}>
 				Derive at {(DERIVE_ROWS / 1e6).toFixed(1)}M
 			</button>
@@ -1337,46 +902,6 @@ struct O { @builtin(position) pos: vec4<f32>, @location(0) @interpolate(flat) t:
 				</ChartContainer>
 			</div>
 		</div>
-		{#if measured.length}
-			<table>
-				<thead>
-					<tr>
-						<th>view</th><th>rows</th><th>distinct x sent</th><th>step, s</th><th>step, px</th>
-						<th>largest error, s</th><th>largest error, px</th>
-					</tr>
-				</thead>
-				<tbody>
-					{#each measured as m (m.view)}
-						<tr class:on={m.view === view}>
-							<td>{m.view}</td><td>{m.rows}</td><td>{m.distinctX}</td>
-							<td>{fmt(m.stepSeconds, 4)}</td><td>{fmt(m.stepPx)}</td>
-							<td>{fmt(m.maxErrorSeconds, 3)}</td><td>{fmt(m.maxErrorPx)}</td>
-						</tr>
-					{/each}
-				</tbody>
-			</table>
-		{/if}
-		{#if gpuRows.length}
-			<table>
-				<thead>
-					<tr>
-						<th>view</th><th>stage</th><th>form</th><th>largest error, px</th>
-						<th>differ from f32 in JS</th><th>same as one f32</th><th>f32 in JS, px</th>
-						<th>one f32 today, px</th>
-					</tr>
-				</thead>
-				<tbody>
-					{#each gpuRows as g (g.view + g.stage + g.form)}
-						<tr>
-							<td>{g.view}</td><td>{g.stage}</td><td>{g.form}</td>
-							<td>{fmt(g.maxErrorPx, 4)}</td><td>{g.differFromEmulation} of {N}</td>
-							<td>{g.sameAsOneFloat ?? ''}</td><td>{fmt(g.emulationErrorPx, 4)}</td>
-							<td>{fmt(g.oneFloatErrorPx)}</td>
-						</tr>
-					{/each}
-				</tbody>
-			</table>
-		{/if}
 	{/if}
 </div>
 
@@ -1401,22 +926,5 @@ struct O { @builtin(position) pos: vec4<f32>, @location(0) @interpolate(flat) t:
 	.chart {
 		width: 100%;
 		height: 300px;
-	}
-	table {
-		margin-top: 16px;
-		border-collapse: collapse;
-		font-variant-numeric: tabular-nums;
-	}
-	th,
-	td {
-		padding: 3px 12px;
-		text-align: right;
-	}
-	th:first-child,
-	td:first-child {
-		text-align: left;
-	}
-	tr.on td {
-		font-weight: 700;
 	}
 </style>
