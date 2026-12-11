@@ -81,7 +81,8 @@ describe('the bins of a result', () => {
 		expect(grid.bins).toEqual({
 			lower: HISTOGRAM.x1,
 			upper: HISTOGRAM.x2,
-			layout: { series: 2, bins: 3, facets: 1 }
+			layout: { series: 2, bins: 3, facets: 1 },
+			exact: false
 		});
 	});
 
@@ -126,5 +127,45 @@ describe('the bins of a result', () => {
 	it('do not need the result’s parts', () => {
 		const grid = new ResultGrid(rows(HISTOGRAM), null, null, 'x', aligned);
 		expect(grid.bins?.layout).toEqual({ series: 2, bins: 3, facets: 1 });
+	});
+});
+
+describe('the bins of a result far from its scale’s origin', () => {
+	// One-second bins ten years out, two series: every f32 edge is the same.
+	const FIRST = 315_619_200;
+	const exact1 = Float64Array.of(FIRST, FIRST, FIRST + 1, FIRST + 1, FIRST + 2, FIRST + 2);
+	const exact2 = exact1.map((e) => e + 1);
+	const far = {
+		x1: Array.from(exact1, Math.fround),
+		x2: Array.from(exact2, Math.fround),
+		y: [1, 2, 3, 4, 5, 6],
+		fill: [0, 1, 0, 1, 0, 1]
+	};
+	const withExact = (edges: Record<string, Float64Array>): DataAccessor =>
+		({
+			...(rows(far) as object),
+			binEdges: (channel: string) => edges[channel] ?? null
+		}) as unknown as DataAccessor;
+
+	it('share their f32 edges: by those alone the rows are one bin of six', () => {
+		expect(new Set(far.x1).size).toBe(1);
+		const grid = new ResultGrid(rows(far), parts(['x1', 'x2', 'y', 'fill']), null, 'x', aligned);
+		expect(grid.bins?.layout).toEqual({ series: 6, bins: 1, facets: 1 });
+		expect(grid.bins?.exact).toBe(false);
+	});
+
+	it('are read from the exact edges where the result has them: three bins of two', () => {
+		const data = withExact({ x1: exact1, x2: exact2 });
+		const grid = new ResultGrid(data, parts(['x1', 'x2', 'y', 'fill']), null, 'x', aligned);
+		expect(grid.bins?.layout).toEqual({ series: 2, bins: 3, facets: 1 });
+		expect(grid.bins?.exact).toBe(true);
+		expect(grid.bins?.lower).toBe(exact1);
+		expect(grid.bins?.upper).toBe(exact2);
+	});
+
+	it('are read from the f32 edges when only one edge has an exact column', () => {
+		const data = withExact({ x1: exact1 });
+		const grid = new ResultGrid(data, parts(['x1', 'x2', 'y', 'fill']), null, 'x', aligned);
+		expect(grid.bins?.exact).toBe(false);
 	});
 });

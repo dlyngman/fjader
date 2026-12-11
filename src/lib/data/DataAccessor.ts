@@ -1,5 +1,6 @@
 import type { Table } from '@uwdata/flechette';
 import { timeMicrosAlias } from '$lib/sql/time-micros';
+import { binEdgeAlias } from '$lib/sql/bin';
 
 /** A time channel's exact values as a result holds them: a batch's microseconds since the epoch, an i64 a row. */
 export interface TimeMicrosBatches {
@@ -126,6 +127,20 @@ export class ArrowDataAccessor {
 		return { micros, rows };
 	}
 
+	/**
+	 * A time bin edge channel's exact values (sql/bin's BIN_EDGE_PREFIX): a
+	 * DOUBLE of seconds from the scale's origin a row, as the result holds
+	 * them (getColumn would round each to an f32, which is what they are
+	 * here to avoid). Null when the result has none for the channel. A
+	 * binned result is rows a bin, bounded by the screen, not by the data.
+	 */
+	binEdges(channel: string): Float64Array | null {
+		const column = this.arrowTable.getChild(binEdgeAlias(channel));
+		if (!column || column.nullCount) return null;
+		const values = column.toArray();
+		return values instanceof Float64Array ? values : null;
+	}
+
 	withOverlays(overlays: Record<string, Float32Array>): OverlayDataAccessor {
 		return new OverlayDataAccessor(this, new Map(Object.entries(overlays)));
 	}
@@ -157,6 +172,12 @@ export class OverlayDataAccessor {
 
 	getColumn(name: string): Float32Array | ArrayLike<unknown> | null {
 		return this.#overlays.get(name) ?? this.#base.getColumn(name);
+	}
+
+	/** The base's exact bin edges: an overlay adds channels and leaves the rows as they are. */
+	binEdges(channel: string): Float64Array | null {
+		const base = this.#base as { binEdges?: (channel: string) => Float64Array | null };
+		return base.binEdges?.(channel) ?? null;
 	}
 
 	/** Merge new overlays with existing ones, keeping the same base. */
