@@ -5380,12 +5380,13 @@ fn fragmentMain(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32
 	 * - 'hard' (the view has outrun that margin: a zoom that never rests, a
 	 *   view set far away at once): now. Waiting would leave every mark on
 	 *   the scale too coarse to read for as long as one of them morphs. What
-	 *   is in flight lands: a held layout is ended first (holdLayout's
-	 *   `end`), and every mark that follows the origin commits its positions
-	 *   again for the new one (RendererCommit.origin), which lands them. A
-	 *   morph of values on the other axis goes on.
+	 *   is in flight lands: every mark that follows the origin commits its
+	 *   positions again for the new one (RendererCommit.origin), and its
+	 *   renderer lands them, a held layout with them. A morph of values on the
+	 *   other axis goes on.
 	 *
-	 * The charts' pan images are at the old origin: given up.
+	 * A pan image made at the old origin is not shown again: the derived
+	 * columns and the re-made edges change what it was drawn from.
 	 */
 	#stepTimeOrigins(scales: readonly TimeOriginScale[]): void {
 		for (let i = 0; i < scales.length; i++) {
@@ -5416,55 +5417,37 @@ fn fragmentMain(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32
 				}
 			}
 			if (held) continue;
-			// Hard: the held layouts land first, so nothing keeps a commit back.
-			if (hard && charts && this.#layoutHolds.size > 0) {
-				const ends: (() => void)[] = [];
-				for (let c = 0; c < charts.length; c++) {
-					const of = this.#layoutHolds.get(charts[c]);
-					if (of) for (const end of of) if (!ends.includes(end)) ends.push(end);
-				}
-				for (const end of ends) end();
-			}
 			if (!scale.setGpuOrigin(scale.gpuOriginWanted())) continue;
 			this.timeOriginSteps++;
-			if (due === 'hard') this.timeOriginHardSteps++;
+			if (hard) this.timeOriginHardSteps++;
 			if (!charts) continue;
-			for (let c = 0; c < charts.length; c++) {
-				const chart = this.#registeredCharts.get(charts[c]);
-				if (!chart) continue;
-				this.#dropImage(chart);
-				this.invalidateChart(chart.chartId);
-			}
+			for (let c = 0; c < charts.length; c++) this.invalidateChart(charts[c]);
 		}
 	}
-	/** Layouts held on the GPU (a rebin's hold), a chart, each by what ends it: no soft origin step under one, and a hard step ends them first (holdLayout). */
-	#layoutHolds = new Map<string, Set<() => void>>();
+	/** Layouts held on the GPU (a rebin's hold), by chart, counted: no soft origin step under one (holdLayout). */
+	#layoutHolds = new Map<string, number>();
 
 	/**
 	 * A renderer holds a layout on the GPU for a while (a rebin: the held
 	 * rows, or a cut's pieces, until the new rows land and through the seam
-	 * fade). It was written for the GPU origin as it is, and a commit for a
-	 * new origin waits for the hold's end: the held rows would be drawn
-	 * displaced meanwhile. So a soft step waits for the hold, and a hard one
-	 * calls `end` first (the hold lands what it kept).
+	 * fade). It was written for the GPU origin as it is: a step under it would
+	 * end it, the renderer landing what it held (BaseGPURenderer: a commit for
+	 * a new origin). So a soft step waits for the hold, and its fade plays; a
+	 * hard one does not wait.
 	 *
 	 * Returns the release: call once.
 	 */
-	holdLayout(chartIds: readonly string[], end: () => void): () => void {
+	holdLayout(chartIds: readonly string[]): () => void {
 		const ids = [...chartIds];
-		for (const id of ids) {
-			let ends = this.#layoutHolds.get(id);
-			if (!ends) this.#layoutHolds.set(id, (ends = new Set()));
-			ends.add(end);
-		}
+		for (const id of ids) this.#layoutHolds.set(id, (this.#layoutHolds.get(id) ?? 0) + 1);
 		let released = false;
 		return () => {
 			if (released) return;
 			released = true;
 			for (const id of ids) {
-				const ends = this.#layoutHolds.get(id);
-				ends?.delete(end);
-				if (ends?.size === 0) this.#layoutHolds.delete(id);
+				const count = (this.#layoutHolds.get(id) ?? 1) - 1;
+				if (count > 0) this.#layoutHolds.set(id, count);
+				else this.#layoutHolds.delete(id);
 			}
 			// A step that waited may go now.
 			if (ids.length > 0) this.invalidateChart(ids[0]);

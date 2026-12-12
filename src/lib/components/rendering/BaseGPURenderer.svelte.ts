@@ -1152,6 +1152,12 @@ export class BaseGPURenderer {
 		if (origin !== this.#origin || crossOrigin !== this.#crossOrigin) {
 			this.#origin = origin;
 			this.#crossOrigin = crossOrigin;
+			// A held layout (a rebin's) was written at the old origin too, and
+			// would be drawn displaced under the new params: it ends, and this
+			// commit, the newer state, lands whole. Whatever moved the origin (a
+			// step, the scale's guard, a new t0): every mark that follows it
+			// commits again for the new one before the next frame.
+			if (this.#hold) this.#endHoldNow();
 			if (commit.morphed && commit.morphed.land !== 'all') {
 				commit = { ...commit, morphed: { ...commit.morphed, land: 'all' } };
 			}
@@ -2215,11 +2221,9 @@ export class BaseGPURenderer {
 			generation: ++this.#holdGeneration,
 			commit: null
 		};
-		// What is held was written for the GPU origin as it is: no step under it.
-		const generation = this.#hold.generation;
-		this.#holdRelease =
-			this.#gpuCoordinator.holdLayout?.(this.#chartsToRedraw(), () => this.#swap(generation)) ??
-			null;
+		// What is held was written for the GPU origin as it is: no soft step
+		// under it (a step that cannot wait ends it, in #applyCommit).
+		this.#holdRelease = this.#gpuCoordinator.holdLayout?.(this.#chartsToRedraw()) ?? null;
 		return this.#hold;
 	}
 
