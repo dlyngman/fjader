@@ -16,7 +16,10 @@
 	 * scatter's own scale (a mark there that did not follow the origin would
 	 * hold the scatter coarse; the checkbox mounts it late); a histogram on
 	 * a time scale of its own, behind a checkbox (nothing on that scale
-	 * derives a column: its origin steps for the edges alone); the wave as a
+	 * derives a column: its origin steps for the edges alone); the bins'
+	 * counts as dots on the scatter's scale (aligned on the binned axis: the
+	 * dots are matched by their exact edges, and hold still through an origin
+	 * step); the wave as a
 	 * line and as an area. They may be zoomed a billion times, so the wheel
 	 * works at the views the buttons set.
 	 *
@@ -892,6 +895,13 @@
 					</ChartContainer>
 				</div>
 			{/if}
+			<div class="chart">
+				<ChartContainer xZoomLimit={DEEP} xLabel="ts" yLabel="rows a bin, as dots">
+					<AxisLeft />
+					<AxisBottom />
+					<DotsMark table="tp" x={bin('ts')} y={count()} r={3} tooltip={false} />
+				</ChartContainer>
+			</div>
 			{#if histogramAlone}
 				<div class="chart">
 					<ChartContainer
