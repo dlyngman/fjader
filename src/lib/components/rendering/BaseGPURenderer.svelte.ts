@@ -1107,7 +1107,9 @@ export class BaseGPURenderer {
 	 * One data version, whole: staged as a unit and applied in the frame's
 	 * flush in one order (the binning, the channels that travel, the columns,
 	 * the uniforms, the count). A commit made before the last one reached a
-	 * frame takes its place.
+	 * frame takes its place. A mark's time channels rely on that: a commit
+	 * made while one is still being derived is replaced within the same
+	 * flush (TimeChannels.column, its invariant).
 	 *
 	 * A column, a morphed write or a uniform the GPU already holds is skipped
 	 * (by the arrays' identity; a uniform by its bytes), so the caller hands

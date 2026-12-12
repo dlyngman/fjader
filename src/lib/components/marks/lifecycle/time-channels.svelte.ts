@@ -118,6 +118,15 @@ export class TimeChannels {
 	 * - 'pending': one is on its way for the result that just arrived (or
 	 *   there is no result yet): draw what was drawn, not the array;
 	 * - null: the channel's array, as ever.
+	 *
+	 * INVARIANT: 'pending' never lasts past the Svelte flush its result
+	 * arrived in. The effect below holds, uploads and derives synchronously,
+	 * so a driver's commit made while a channel is pending is replaced by
+	 * the whole one before any frame (BaseGPURenderer.commit). A driver may
+	 * then skip a commit while pending, and a pending channel's origin may be
+	 * read off its last column (MarkLifecycleV2: the origin of a channel).
+	 * Making derivation asynchronous (a worker, a mapped buffer) breaks both:
+	 * a frame could then draw a mark at an origin it did not commit for.
 	 */
 	column(channel: string): DerivedTimeColumn | 'pending' | null {
 		if (!this.#host.wanted()) return null;
