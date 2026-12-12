@@ -147,11 +147,11 @@ export interface DotsInputs {
 	 */
 	bandIds?: ArrayLike<number> | null;
 	/**
-	 * What the GPU counts the band axis from, when its positions are made from
-	 * exact edges less it (MarkLifecycleV2.edgeOriginOf): a commit after it
-	 * moved is the same rows written again, and lands at once. Absent: 0.
+	 * What the GPU counts the positions on each axis from, where they were
+	 * made less it (MarkLifecycleV2.gpuOrigins): put in the commit as it is
+	 * (RendererCommit.originX, originY). Absent: 0 on both.
 	 */
-	edgeOrigin?: number;
+	origins?: { readonly x: number; readonly y: number };
 }
 
 /** What a driver is handed in place of a component's context. */
@@ -209,7 +209,8 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 	const sizeScaleIndex = $derived(inputs.sizeScaleIndex ?? 0);
 	const bandAxis = $derived(inputs.bandAxis ?? null);
 	const bandIds = $derived(inputs.bandIds ?? null);
-	const edgeOrigin = $derived(inputs.edgeOrigin ?? 0);
+	const originX = $derived(inputs.origins?.x ?? 0);
+	const originY = $derived(inputs.origins?.y ?? 0);
 	const ready = $derived(inputs.ready ?? true);
 	// Read once: the renderer is made with them.
 	const markId = inputs.markId ?? '';
@@ -721,11 +722,10 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 			binning: null,
 			morphed,
 			columns,
-			// What the band axis's positions were made less (a time bin's edge):
-			// a commit after it moved is the same rows again, and the renderer
-			// lands it. Whether or not this commit morphs: one that does not
-			// would otherwise make the next one look like a step, and land it.
-			origin: edgeOrigin,
+			// What each axis's positions were made less (MarkLifecycleV2.gpuOrigins):
+			// a commit after either moved is the same rows again, and lands.
+			originX,
+			originY,
 			vertex: facetRows ? [[FACET_VERTEX_SLOT, facetRows]] : undefined,
 			uniforms: [[BINDINGS.CONSTANTS, new Uint8Array(buffer)]],
 			count: xData.length

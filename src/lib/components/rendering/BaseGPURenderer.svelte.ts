@@ -266,24 +266,18 @@ export interface RendererCommit {
 	 */
 	count?: number;
 	/**
-	 * What the GPU counts this commit's positions from, where they were made
-	 * less it: a time scale's GPU origin, for a mark whose time bin edges are
-	 * uploaded from their exact values (MarkLifecycleV2.edgeOriginOf). Left
-	 * out: 0.
+	 * What the GPU counts this commit's positions on each axis from, where
+	 * they were made less it: a time scale's GPU origin, for a channel drawn
+	 * from a derived time column or a time bin's exact edges
+	 * (MarkLifecycleV2.gpuOrigins). Left out: 0.
 	 *
-	 * A commit whose origin is not the last one's is the same rows written
-	 * again: it lands at once. What is on the GPU counts from the old origin,
-	 * and nothing may travel from it. A rebin's cut writes its pieces' edges
-	 * less the same origin.
+	 * A commit whose origins are not the last one's is the same rows written
+	 * again: it lands at once, a held layout with it. What is on the GPU
+	 * counts from the old origin, and nothing may travel from it. A rebin's
+	 * cut writes its pieces' edges less its band axis's.
 	 */
-	origin?: number;
-	/**
-	 * The other axis's origin, where its positions were made less one too (a
-	 * line or an area with time on both axes, each drawn from a derived
-	 * column). Compared as `origin` is, so a step of either axis lands; no
-	 * edge is made less it. Left out: 0.
-	 */
-	crossOrigin?: number;
+	originX?: number;
+	originY?: number;
 	/**
 	 * The mark's own transition carries this result's rows from the ones on
 	 * screen (a path resampled: PathTransition), so the rows are simply
@@ -366,10 +360,11 @@ export class BaseGPURenderer {
 		seams: number | null;
 		seamFade: { binding: number; offset: number } | null;
 	} | null = null;
-	/** The origin the last commit's positions were made for (RendererCommit.origin). */
-	#origin = 0;
-	/** The other axis's, likewise (RendererCommit.crossOrigin). */
-	#crossOrigin = 0;
+	/** The origins the last commit's positions were made for (RendererCommit.originX, originY). */
+	#originX = 0;
+	#originY = 0;
+	/** Its band axis's: what a rebin's cut makes its pieces' edges less. */
+	#bandOrigin = 0;
 	/** Lets go of this renderer's hold on its charts' layouts (GPUCoordinator.holdLayout), while it holds. */
 	#holdRelease: (() => void) | null = null;
 	/** Whether the seams slot holds seams (dropped with their layout). */
@@ -1147,11 +1142,12 @@ export class BaseGPURenderer {
 	#applyCommit(commit: RendererCommit): void {
 		// Positions made for another GPU origin than the last commit's: the
 		// same rows written again. They land at once.
-		const origin = commit.origin ?? 0;
-		const crossOrigin = commit.crossOrigin ?? 0;
-		if (origin !== this.#origin || crossOrigin !== this.#crossOrigin) {
-			this.#origin = origin;
-			this.#crossOrigin = crossOrigin;
+		const originX = commit.originX ?? 0;
+		const originY = commit.originY ?? 0;
+		this.#bandOrigin = commit.morphed?.bandAxis === 'y' ? originY : originX;
+		if (originX !== this.#originX || originY !== this.#originY) {
+			this.#originX = originX;
+			this.#originY = originY;
 			if (commit.morphed && commit.morphed.land !== 'all') {
 				commit = { ...commit, morphed: { ...commit.morphed, land: 'all' } };
 			}
@@ -2231,7 +2227,7 @@ export class BaseGPURenderer {
 	 * version's first morphed write (#gatherInto).
 	 */
 	#startCut(cut: BinCut, [lowerBinding, upperBinding]: readonly [number, number]): void {
-		const origin = this.#origin;
+		const origin = this.#bandOrigin;
 		for (const [binding, data] of this.#lastStatic) {
 			const rows =
 				binding === lowerBinding

@@ -522,7 +522,7 @@ describe('a time bin’s edges written again for another GPU origin', () => {
 		// the rows would travel from values counted from the old origin.
 		const stepped = new Float32Array([0, 1, 2]);
 		renderer.commit(
-			commit({ morphed: { bandAxis: 'y', bandIds: IDS, channels: [[X, stepped]] }, origin: 4096 })
+			commit({ morphed: { bandAxis: 'y', bandIds: IDS, channels: [[X, stepped]] }, originY: 4096 })
 		);
 		frame();
 		expect(morphs.length).toBe(2);
@@ -531,7 +531,7 @@ describe('a time bin’s edges written again for another GPU origin', () => {
 		// The same origin again, other rows: an ordinary update, which travels.
 		const next = new Float32Array([1, 2, 3]);
 		renderer.commit(
-			commit({ morphed: { bandAxis: 'y', bandIds: IDS, channels: [[X, next]] }, origin: 4096 })
+			commit({ morphed: { bandAxis: 'y', bandIds: IDS, channels: [[X, next]] }, originY: 4096 })
 		);
 		frame();
 		expect(morphs[2]).toMatchObject({ data: next, held: false });
@@ -544,8 +544,8 @@ describe('a time bin’s edges written again for another GPU origin', () => {
 		renderer.commit(
 			commit({
 				morphed: { bandAxis: 'y', bandIds: IDS, channels: [[X, before]] },
-				origin: 4096,
-				crossOrigin: 0
+				originY: 4096,
+				originX: 0
 			})
 		);
 		frame();
@@ -553,8 +553,8 @@ describe('a time bin’s edges written again for another GPU origin', () => {
 		renderer.commit(
 			commit({
 				morphed: { bandAxis: 'y', bandIds: IDS, channels: [[X, stepped]] },
-				origin: 4096,
-				crossOrigin: 8192
+				originY: 4096,
+				originX: 8192
 			})
 		);
 		frame();

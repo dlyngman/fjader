@@ -79,11 +79,11 @@ const UNIFORM_OFFSETS = {
  */
 export interface AreasInputs {
 	/**
-	 * What the GPU counts the position axis from, when the positions are made
-	 * from a time bin's exact edges less it (MarkLifecycleV2.gpuOriginOf): it
-	 * goes in the commit (RendererCommit.origin). Absent: 0.
+	 * What the GPU counts the positions on each axis from, where they were
+	 * made less it (MarkLifecycleV2.gpuOrigins): put in the commit as it is
+	 * (RendererCommit.originX, originY). Absent: 0 on both.
 	 */
-	edgeOrigin?: number;
+	origins?: { readonly x: number; readonly y: number };
 	/** The position along the area: a result's rows as an array, or a column already on the GPU (a derived time column), bound where it is. */
 	dimData: Float32Array | GpuColumn;
 	topData: Float32Array;
@@ -179,7 +179,8 @@ export interface AreasDriver {
 export function areasDriver(context: AreasContext, inputs: AreasInputs): AreasDriver {
 	const { chartContext, webGPUContext, gpuCoordinator } = context;
 	// The inputs by the names the props had, each tracking its getter.
-	const edgeOrigin = $derived(inputs.edgeOrigin ?? 0);
+	const originX = $derived(inputs.origins?.x ?? 0);
+	const originY = $derived(inputs.origins?.y ?? 0);
 	const dimData = $derived(inputs.dimData);
 	const topData = $derived(inputs.topData);
 	const bottomData = $derived(inputs.bottomData);
@@ -760,9 +761,10 @@ export function areasDriver(context: AreasContext, inputs: AreasInputs): AreasDr
 			},
 			morphed,
 			columns,
-			// What the positions were made less (a time bin's): a commit after
-			// it moved is the same rows again, and lands (the renderer, the store).
-			origin: edgeOrigin,
+			// What each axis's positions were made less (MarkLifecycleV2.gpuOrigins):
+			// a commit after either moved is the same rows again, and lands.
+			originX,
+			originY,
 			uniforms: [[AREA_BINDINGS.CONSTANTS, new Uint8Array(buffer)]],
 			count: drawable ? dimData.length : 0
 		};
