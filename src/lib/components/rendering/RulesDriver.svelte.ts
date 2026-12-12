@@ -321,9 +321,11 @@ export function rulesDriver(
 	// when one input changes and uploads only that. Nothing travels.
 	$effect(() => {
 		if (!renderer?.resourcesCreated || !position) return;
-		// Whole or not made: a colour by value whose column has not arrived would
-		// draw from a buffer never written.
+		// Whole or not made: a colour by value, or an extent, whose column has not
+		// arrived (a derived one on its way) would draw from a buffer never
+		// written, or from the last version's rows.
 		if (colorMode === 1 && !colorValueData) return;
+		if (hasExtent && (!extent0 || !extent1)) return;
 
 		const columns: RendererCommit['columns'][number][] = [[BINDINGS.POSITION, position]];
 		if (hasExtent && extent0) columns.push([BINDINGS.EXTENT0, extent0]);

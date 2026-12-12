@@ -128,6 +128,15 @@ export class TimeChannels {
 		return held.columns[channel] ?? null;
 	}
 
+	/**
+	 * The column held for the last result `channel` was derived for, even
+	 * while a newer result's are on their way ('pending'): what the mark
+	 * still draws then, derived again in place whenever the origin moves.
+	 */
+	lastColumn(channel: string): DerivedTimeColumn | null {
+		return this.#held?.columns[channel] ?? null;
+	}
+
 	/** Create the effect that holds the columns. Called once, by the owner. */
 	effects(): void {
 		$effect(() => {
