@@ -723,8 +723,9 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 			columns,
 			// What the band axis's positions were made less (a time bin's edge):
 			// a commit after it moved is the same rows again, and the renderer
-			// lands it.
-			origin: morphed ? edgeOrigin : 0,
+			// lands it. Whether or not this commit morphs: one that does not
+			// would otherwise make the next one look like a step, and land it.
+			origin: edgeOrigin,
 			vertex: facetRows ? [[FACET_VERTEX_SLOT, facetRows]] : undefined,
 			uniforms: [[BINDINGS.CONSTANTS, new Uint8Array(buffer)]],
 			count: xData.length
