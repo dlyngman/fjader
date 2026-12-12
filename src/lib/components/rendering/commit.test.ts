@@ -97,9 +97,11 @@ async function setup() {
 	let version = 1;
 	let next: RebinDecision = null;
 	const taken: number[] = [];
+	/** What each ask was told of holding. */
+	const canHolds: boolean[] = [];
 	const source: RebinSource = {
 		dataVersion: () => version,
-		takeRebin: () => (taken.push(version), next),
+		takeRebin: (canHold) => (taken.push(version), canHolds.push(canHold), next),
 		commitLayout: () => {},
 		layout: () => ({ kind: 'runs' })
 	};
@@ -108,6 +110,7 @@ async function setup() {
 		source,
 		morphs,
 		taken,
+		canHolds,
 		/** The frame's flush, as the coordinator calls it; what it wrote, in order. */
 		frame: () => {
 			gpu.length = 0;
@@ -638,6 +641,27 @@ describe('a time bin’s edges written again for another GPU origin', () => {
 		await Promise.resolve();
 		expect(seen).toHaveLength(1);
 		stop();
+	});
+
+	it('does not start a hold on a new version at a new origin: what it would keep was written at the old one', async () => {
+		const { renderer, source, frame, setVersion, setNext, holds, canHolds } = await setup();
+		const binning = { source, options: { geometry: 'interval' as const, edges: [X, Y] as const } };
+		renderer.commit(path(new Float32Array(3), { travels: true, binning }));
+		frame();
+
+		// A rebinned result and a step in one commit (a hard step as a result lands).
+		setVersion(2);
+		setNext({ kind: 'hold', map: new Uint32Array([4, 3, 3, 1, 0, 1, 2]) });
+		renderer.commit(path(new Float32Array(3), { travels: true, binning, originX: 4096 }));
+		frame();
+		expect(canHolds.at(-1)).toBe(false);
+
+		// At the origin it was committed for, a rebin holds as ever.
+		setVersion(3);
+		renderer.commit(path(new Float32Array(3), { travels: true, binning, originX: 4096 }));
+		frame();
+		expect(canHolds.at(-1)).toBe(true);
+		expect(holds.length).toBe(1);
 	});
 
 	it('ends at a commit for another GPU origin: that commit lands whole, and no hold starts again', async () => {

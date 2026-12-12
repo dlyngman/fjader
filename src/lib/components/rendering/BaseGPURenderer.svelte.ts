@@ -1148,7 +1148,8 @@ export class BaseGPURenderer {
 		const originY = commit.originY ?? 0;
 		this.#originsSaid = commit.originX !== undefined || commit.originY !== undefined;
 		this.#bandOrigin = commit.morphed?.bandAxis === 'y' ? originY : originX;
-		if (originX !== this.#originX || originY !== this.#originY) {
+		const rebased = originX !== this.#originX || originY !== this.#originY;
+		if (rebased) {
 			this.#originX = originX;
 			this.#originY = originY;
 			// A held layout (a rebin's) was written at the old origin too, and
@@ -1163,8 +1164,10 @@ export class BaseGPURenderer {
 		}
 		if (commit.binning) this.#applyBinning(commit.binning.source, commit.binning.options);
 		// The rebin decision, once for the commit: a hold starts, goes on or ends.
+		// At a new origin, a new version does not hold either: what the GPU
+		// would keep is the layout written at the old one.
 		if (commit.resampled) this.#writeThrough();
-		else this.#beginWrite();
+		else this.#beginWrite(!rebased);
 
 		const morphed = commit.morphed;
 		if (!morphed) {
@@ -2115,9 +2118,10 @@ export class BaseGPURenderer {
 	 * Before a commit's writes: on the first commit of a new data version, ask
 	 * the source what the result is and commit its layout. Keyed by version: a
 	 * version is committed again (its labels painted a frame later, a style),
-	 * and every commit of it must see the same decision.
+	 * and every commit of it must see the same decision. `mayHold` false: a
+	 * commit at a new origin, which lands whatever it decides.
 	 */
-	#beginWrite(): void {
+	#beginWrite(mayHold = true): void {
 		const binning = this.#binning;
 		if (!binning) return;
 		// Untracked, here and wherever the source is asked: a write runs inside
@@ -2132,7 +2136,8 @@ export class BaseGPURenderer {
 		this.#landMoved = false;
 		// Intervals hold, with their edge bindings (a cut writes them). A path
 		// does not: its store resamples the shape drawn.
-		const canHold = binning.edges !== null && this.#morphed !== null && MorphedChannels.supported;
+		const canHold =
+			mayHold && binning.edges !== null && this.#morphed !== null && MorphedChannels.supported;
 		const decision = this.#take(canHold);
 		this.#noteRebin(decision);
 		if (decision?.kind === 'moved') {
