@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeAll, afterEach, vi } from 'vitest';
 import { BaseGPURenderer, type RendererCommit } from './BaseGPURenderer.svelte';
 import { MorphedChannels } from '$lib/gpu/MorphedChannels';
+import { observeTransitions } from '$lib/animation/transition-log';
 import type { RebinDecision, RebinSource } from '$lib/gpu/bin-remap';
 
 /**
@@ -50,11 +51,16 @@ async function setup() {
 	/** The layouts held (GPUCoordinator.holdLayout), each its charts; how many were let go of. */
 	const holds: string[][] = [];
 	let released = 0;
+	/** The draws registered (registerLayer), as the coordinator would call them. */
+	const draws: ((pass: unknown) => void)[] = [];
 	const coordinator = {
 		acquirePipeline: async () => ({ pipeline: {}, dataLayout: {} }),
 		releaseRenderer: () => {},
 		rebuildRenderPlan: () => {},
-		registerLayer: () => ({ remove: () => {} }),
+		registerLayer: (_chart: string, layer: { draw: (pass: unknown) => void }) => {
+			draws.push(layer.draw);
+			return { remove: () => {} };
+		},
 		invalidateChart: () => {},
 		registerMorphWork: () => {},
 		removeMorphWork: () => {},
@@ -68,11 +74,18 @@ async function setup() {
 		addAnimatedSource: () => {},
 		removeAnimatedSource: () => {}
 	};
+	/** The chart's scales, as the draw-time origin check reads them. */
+	const chart = {
+		chartId: 'chart-1',
+		scaleTypes: {},
+		xScaleState: { gpuOriginNow: 0 },
+		yScaleState: { gpuOriginNow: 0 }
+	};
 	const renderer = new BaseGPURenderer(
 		'lines',
 		{ getDevice: () => device } as never,
 		coordinator as never,
-		{ chartId: 'chart-1', scaleTypes: {} } as never
+		chart as never
 	);
 	await renderer.initialize({
 		dataBindingConfig: [],
@@ -106,7 +119,9 @@ async function setup() {
 		setVersion: (v: number) => (version = v),
 		setNext: (d: RebinDecision) => (next = d),
 		holds,
-		released: () => released
+		released: () => released,
+		chart,
+		draws
 	};
 }
 
@@ -593,6 +608,36 @@ describe('a time bin’s edges written again for another GPU origin', () => {
 		expect(holds.length).toBe(2);
 		renderer.destroy();
 		expect(released()).toBe(2);
+	});
+
+	it('says, while a page listens, each frame it is drawn at another origin than it committed', async () => {
+		const { renderer, frame, chart, draws } = await setup();
+		renderer.registerLayer(() => {});
+		const draw = draws.at(-1)!;
+		const seen: string[] = [];
+		const stop = observeTransitions((r) => {
+			if (r.part === 'origin') seen.push(r.detail ?? '');
+		});
+		renderer.commit(path(new Float32Array(3), { travels: false, originX: 4096 }));
+		frame();
+		chart.xScaleState.gpuOriginNow = 4096;
+		draw({});
+		await Promise.resolve();
+		expect(seen).toEqual([]);
+
+		// The scale stepped, and no commit for the new origin came: displaced.
+		chart.xScaleState.gpuOriginNow = 8192;
+		draw({});
+		await Promise.resolve();
+		expect(seen).toEqual(['drawn at another origin: committed 4096, 0; scales 8192, 0']);
+
+		// Its commit for the new origin: drawn where it belongs again.
+		renderer.commit(path(new Float32Array(3), { travels: false, originX: 8192 }));
+		frame();
+		draw({});
+		await Promise.resolve();
+		expect(seen).toHaveLength(1);
+		stop();
 	});
 
 	it('ends at a commit for another GPU origin: that commit lands whole, and no hold starts again', async () => {

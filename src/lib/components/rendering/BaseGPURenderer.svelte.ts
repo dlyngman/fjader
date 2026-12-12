@@ -365,6 +365,8 @@ export class BaseGPURenderer {
 	#originY = 0;
 	/** Its band axis's: what a rebin's cut makes its pieces' edges less. */
 	#bandOrigin = 0;
+	/** Whether the last commit said its origins (a mark's does, a guide's not): what the draw-time check compares. */
+	#originsSaid = false;
 	/** Lets go of this renderer's hold on its charts' layouts (GPUCoordinator.holdLayout), while it holds. */
 	#holdRelease: (() => void) | null = null;
 	/** Whether the seams slot holds seams (dropped with their layout). */
@@ -1144,6 +1146,7 @@ export class BaseGPURenderer {
 		// same rows written again. They land at once.
 		const originX = commit.originX ?? 0;
 		const originY = commit.originY ?? 0;
+		this.#originsSaid = commit.originX !== undefined || commit.originY !== undefined;
 		this.#bandOrigin = commit.morphed?.bandAxis === 'y' ? originY : originX;
 		if (originX !== this.#originX || originY !== this.#originY) {
 			this.#originX = originX;
@@ -2643,12 +2646,42 @@ export class BaseGPURenderer {
 		return this.#dummyBuffer;
 	}
 
+	/**
+	 * `draw`, checked while a page listens (transition-log.ts): a mark's
+	 * positions drawn through params at another origin than the one they
+	 * were committed for are displaced, and every mark that follows an
+	 * origin is to commit again for a new one before the next frame. One
+	 * that has not (its derived column still on its way, say) is recorded as
+	 * `origin` / `drawn at another origin`, each frame it is. The frame is
+	 * drawn all the same. Nothing is compared while nothing listens.
+	 */
+	#checked(draw: (passEncoder: GPURenderPassEncoder) => void) {
+		return (passEncoder: GPURenderPassEncoder) => {
+			if (this.#originsSaid && transitionsObserved()) this.#checkOrigins();
+			draw(passEncoder);
+		};
+	}
+
+	#checkOrigins(): void {
+		type Origin = { gpuOriginNow?: number } | null | undefined;
+		const x = (this.#chartContext.xScaleState as Origin)?.gpuOriginNow ?? 0;
+		const y = (this.#chartContext.yScaleState as Origin)?.gpuOriginNow ?? 0;
+		if (x === this.#originX && y === this.#originY) return;
+		noteTransition(
+			'origin',
+			false,
+			() => this.#chartsToRedraw(),
+			this.#rendererId,
+			`drawn at another origin: committed ${this.#originX}, ${this.#originY}; scales ${x}, ${y}`
+		);
+	}
+
 	registerLayer(
 		drawFunction: (passEncoder: GPURenderPassEncoder) => void
 	): LayerRegistrationResult {
 		const chartId = this.#chartContext.chartId;
 		this.#ownedResources.layerControl = this.#gpuCoordinator.registerLayer(chartId, {
-			draw: drawFunction,
+			draw: this.#checked(drawFunction),
 			markType: this.#markType,
 			renderer: this,
 			componentId: this.#rendererId,
@@ -2680,9 +2713,10 @@ export class BaseGPURenderer {
 		this.#facetLayerControls = [];
 		this.#facetChartIds = [];
 
+		const draw = this.#checked(drawFunction);
 		for (const chartId of chartIds) {
 			const control = this.#gpuCoordinator.registerLayer(chartId, {
-				draw: drawFunction,
+				draw,
 				markType: this.#markType,
 				renderer: this,
 				componentId: this.#rendererId,

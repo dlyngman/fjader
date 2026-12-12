@@ -84,7 +84,7 @@
 	 * hard, and each scale's guard (turned off, a moved origin put back, and
 	 * what turned it off last).
 	 */
-	const originTally = { steps: 0, hardSteps: 0, scales: new Map() };
+	const originTally = { steps: 0, hardSteps: 0, scales: new Map(), stale: 0, staleLast: '' };
 	function guardOf(name) {
 		let guard = originTally.scales.get(name);
 		if (!guard) originTally.scales.set(name, (guard = { offs: 0, resets: 0, last: '' }));
@@ -100,6 +100,12 @@
 			guard.offs++;
 			guard.last = detail.slice('guard off: '.length);
 		} else if (detail.startsWith('reset: ')) guardOf(record.label).resets++;
+		else if (detail.startsWith('drawn at another origin')) {
+			// A frame a mark was drawn through params at another origin than its
+			// positions were committed for: should never be (BaseGPURenderer).
+			originTally.stale++;
+			originTally.staleLast = `${record.label}: ${detail}`;
+		}
 	}
 	if (typeof window !== 'undefined') {
 		observeTransitions((record) => {
@@ -234,6 +240,8 @@
 			})),
 			hardSteps: originTally.hardSteps,
 			steps: originTally.steps,
+			stale: originTally.stale,
+			staleLast: originTally.staleLast,
 			held: gpuCoordinator.timeColumns.stats()
 		};
 		return origins;
@@ -338,7 +346,11 @@
 			if (!stepped) throw new Error('the scatter’s scale did not step (not derived, or still due)');
 			await sleep(800);
 			const s = scatter();
-			const before = { origin: s.gpuOriginNow, resets: guardOf(s.name).resets };
+			const before = {
+				origin: s.gpuOriginNow,
+				resets: guardOf(s.name).resets,
+				stale: originTally.stale
+			};
 			// Half the view, about its middle: the histogram rebins and holds.
 			const [a, b] = s.domain.current;
 			const q = (b - a) / 4;
@@ -347,11 +359,19 @@
 			pinned = true;
 			const reset = await until(() => s.gpuOriginNow === 0, 4000);
 			await sleep(1200);
-			const after = { origin: s.gpuOriginNow, resets: guardOf(s.name).resets };
-			const ok = reset && after.origin === 0 && after.resets === before.resets + 1;
+			const after = {
+				origin: s.gpuOriginNow,
+				resets: guardOf(s.name).resets,
+				stale: originTally.stale
+			};
+			const ok =
+				reset &&
+				after.origin === 0 &&
+				after.resets === before.resets + 1 &&
+				after.stale === before.stale;
 			resetResult =
 				(ok ? 'PASS' : 'FAIL') +
-				`: origin ${before.origin} → ${after.origin} s; guard resets ${before.resets} → ${after.resets}` +
+				`: origin ${before.origin} → ${after.origin} s; guard resets ${before.resets} → ${after.resets}; frames drawn at another origin ${after.stale - before.stale}` +
 				(guardOf(s.name).last ? ` (last: ${guardOf(s.name).last})` : '') +
 				'. Watch the histogram: no slide or jump as the red line appears.';
 			readOrigins();
@@ -978,8 +998,9 @@
 				{#each origins.scales as o, i (i)}
 					<span>guard off {o.guard.offs}×, reset {o.guard.resets}×, last “{o.guard.last}”; </span>
 				{/each}
-				steps {origins.steps} ({origins.hardSteps} hard); held {origins.held.sources} sources, {origins
-					.held.derived} derived,
+				steps {origins.steps} ({origins.hardSteps} hard); frames drawn at another origin {origins.stale}{origins.staleLast
+					? ` (last: ${origins.staleLast})`
+					: ''}; held {origins.held.sources} sources, {origins.held.derived} derived,
 				{origins.held.bytes} bytes
 			</p>
 		{/if}

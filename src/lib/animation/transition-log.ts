@@ -17,7 +17,9 @@
  * - `origin`: a time scale's GPU origin (`label`: the scale; `detail`:
  *   `step soft`, `step hard`, `guard off: <why>` when a mark that does not
  *   follow the origin holds the scale at 0, `reset: <why>` when that puts
- *   a moved origin back)
+ *   a moved origin back; `label` a renderer's, `drawn at another origin`
+ *   for each frame a mark is drawn through params at another origin than
+ *   its positions were committed for, which should never be)
  *
  * The cause is not recorded: the emitters do not know it, and the page does
  * (it knows what it just did).
