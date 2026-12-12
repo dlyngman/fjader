@@ -5400,10 +5400,15 @@ fn fragmentMain(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32
 				for (let c = 0; c < charts.length && !held; c++) {
 					const chart = this.#registeredCharts.get(charts[c]);
 					if (!chart) continue;
-					held =
-						this.#layoutHolds.has(chart.chartId) ||
-						chart.panning ||
-						chart.morphedFrame >= frameId - 1;
+					if (this.#layoutHolds.has(chart.chartId) || chart.panning) held = true;
+					else if (chart.morphedFrame >= frameId - 1) {
+						held = true;
+						// A morph's last frames may be the loop's last: one more
+						// frame, so the step is tried again once they are past.
+						// (A held layout asks on its release; a pan and an
+						// unrested scale keep frames coming while they last.)
+						this.invalidateChart(chart.chartId);
+					}
 				}
 			}
 			if (held) continue;
