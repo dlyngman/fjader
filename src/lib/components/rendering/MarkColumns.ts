@@ -348,6 +348,10 @@ export class MarkColumns {
 		this.#sayRest();
 	}
 
+	/** The origins the last commit's positions were made for, each axis's (RendererCommit.origin, crossOrigin). */
+	#origin = 0;
+	#crossOrigin = 0;
+
 	/** A commit arrived whose rest has not been said (MarkColumnsOptions.onRest). */
 	#restOwed = false;
 
@@ -363,7 +367,15 @@ export class MarkColumns {
 	#commit(renderer: BaseGPURenderer, commit: RendererCommit, said: CommitRows | null): void {
 		const rows = rowsOf(said, commit);
 		const last = this.#rows;
-		const eligible = rows !== null && !said!.lands && this.#options.scales() !== null;
+		// Positions made for another GPU origin than the last commit's
+		// on either axis (RendererCommit.origin, crossOrigin): the same rows
+		// written again, which land.
+		const origin = commit.origin ?? 0;
+		const crossOrigin = commit.crossOrigin ?? 0;
+		const rewritten = origin !== this.#origin || crossOrigin !== this.#crossOrigin;
+		this.#origin = origin;
+		this.#crossOrigin = crossOrigin;
+		const eligible = rows !== null && !said!.lands && !rewritten && this.#options.scales() !== null;
 		// Another shape than the rows on screen: resampled below, or landed.
 		const reshaped =
 			rows !== null &&
@@ -373,8 +385,10 @@ export class MarkColumns {
 
 		if (this.#transition.running) {
 			// The same rows again (a style changed): the samples keep travelling,
-			// in the new style.
-			if (last && sameRows(last.commit, commit)) {
+			// in the new style. Not for a new origin: a derived column is derived
+			// again in place, so its commit has the same columns, but the samples
+			// were taken at the old origin. It lands, below.
+			if (!rewritten && last && sameRows(last.commit, commit)) {
 				this.#pending = null;
 				renderer.commit(commit);
 				this.#rows = rows ? { ...rows } : last;

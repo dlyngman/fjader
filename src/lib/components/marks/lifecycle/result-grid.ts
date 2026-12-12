@@ -17,9 +17,15 @@ import type { QueryParts } from './query-builder';
 
 /** The bins of a dense result on its binned axis. */
 export interface GridBins {
-	/** The bins' lower and upper edges, a row each. */
+	/**
+	 * The bins' lower and upper edges, a row each: exactly (a Float64Array of
+	 * seconds from the scale's origin) where the result carries a time bin's
+	 * exact edges, else the edge channels' f32.
+	 */
 	readonly lower: ArrayLike<number>;
 	readonly upper: ArrayLike<number>;
+	/** Whether the edges are the exact ones. */
+	readonly exact: boolean;
 	/** Facets × bins × series, checked against the rows at stride. */
 	readonly layout: BinLayout;
 }
@@ -99,10 +105,20 @@ export class ResultGrid {
 		if (this.#bins !== undefined) return this.#bins;
 		const axis = this.#axis;
 		if (!axis) return (this.#bins = null);
-		const lower = this.data.getColumn(`${axis}1`) as ArrayLike<number> | null;
-		const upper = this.data.getColumn(`${axis}2`) as ArrayLike<number> | null;
+		// Exactly where the result has them: far from the origin, bins narrower
+		// than an f32's step share their f32 edges, and would read as one bin.
+		const exactOf = (this.data as { binEdges?: (channel: string) => Float64Array | null }).binEdges;
+		const exactLower = exactOf?.call(this.data, `${axis}1`) ?? null;
+		const exactUpper = exactOf?.call(this.data, `${axis}2`) ?? null;
+		const exact = !!exactLower && !!exactUpper;
+		const lower = exact
+			? exactLower
+			: (this.data.getColumn(`${axis}1`) as ArrayLike<number> | null);
+		const upper = exact
+			? exactUpper
+			: (this.data.getColumn(`${axis}2`) as ArrayLike<number> | null);
 		if (!lower || !upper) return (this.#bins = null);
 		const layout = binLayout(lower, this.data.length);
-		return (this.#bins = layout ? { lower, upper, layout } : null);
+		return (this.#bins = layout ? { lower, upper, layout, exact } : null);
 	}
 }

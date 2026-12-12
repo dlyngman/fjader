@@ -1834,6 +1834,53 @@ export class LinearScaleState {
 
 	#updateGpuState(): void {
 		this.transformForGpu(this.#renderMin, this.#renderMax, this.gpuState);
+		this.drawnDomainMoved(this.#renderMin, this.#renderMax);
+	}
+
+	/**
+	 * The domain as drawn was written, by whatever wrote it (a frame of a
+	 * spring or a tween, a domain set at once, a reset): for a subclass that
+	 * watches where the view is. Nothing here.
+	 */
+	// eslint-disable-next-line @typescript-eslint/no-unused-vars
+	protected drawnDomainMoved(min: number, max: number): void {}
+
+	/**
+	 * What the GPU's params are counted from, in the scale's own units: a
+	 * value sent to the GPU to be placed by this scale is sent less this. 0
+	 * for every scale but a time scale, whose GPU origin it is (reactive
+	 * there: what writes such values reads it, and writes them again when it
+	 * moves).
+	 */
+	get gpuOrigin(): number {
+		return 0;
+	}
+
+	/**
+	 * The GPU params again from the domain as drawn: for a subclass whose
+	 * `transformForGpu` changed (a time scale's GPU origin). The scale joins
+	 * the loop for a frame, so its charts are drawn through the new params.
+	 * A running tween's target too: marks riding it mix toward it every frame,
+	 * and it was made under the old transform when its segment began.
+	 */
+	protected refreshGpuState(): void {
+		this.#updateGpuState();
+		if (this.#tween) {
+			const c = this.#tweenPivot;
+			this.transformForGpu(
+				this.fromSpringSpace(c),
+				this.fromSpringSpace(c + this.#tweenWidth),
+				this.#published.targetParams
+			);
+		}
+		this.#ensureAnimating();
+	}
+
+	/** The domain as drawn, into `out`, read without subscribing. */
+	protected drawnDomainInto(out: Float64Array): Float64Array {
+		out[0] = this.#renderMin;
+		out[1] = this.#renderMax;
+		return out;
 	}
 
 	/** gpuExtentInto's scratch: no object a call. */

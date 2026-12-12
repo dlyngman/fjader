@@ -661,6 +661,27 @@ describe('preagg validity: filter changes without a re-hover', () => {
 		}
 	});
 
+	it('bins rows far outside a deep view into the edge bins, not past INTEGER', async () => {
+		// Ten years of seconds, viewed a minute wide: a row years away is
+		// billions of pixels from the window, past what an INTEGER holds.
+		// The window's edge bins take it; only a bin inside it is cast.
+		const year = 365 * 86400;
+		await conn.all(
+			`CREATE TABLE far AS SELECT * FROM (VALUES (0.0), (${10 * year - 30}.5), (${10 * year}.0), (NULL)) v(v)`
+		);
+		const view: [number, number] = [10 * year - 60, 10 * year - 0];
+		const { expr, d0, scaleFactor, bins } = buildBinExpr(column('v'), view, 1500);
+		const result = await conn.all(`SELECT v, ${expr} AS b FROM far ORDER BY v NULLS LAST`);
+		expect(result.map((r) => (r.b === null ? null : Number(r.b)))).toEqual([
+			-1,
+			Math.floor((10 * year - 29.5 - d0) * scaleFactor),
+			Math.floor((10 * year - d0) * scaleFactor),
+			null
+		]);
+		expect(Number(result[1].b)).toBeGreaterThan(0);
+		expect(Number(result[1].b)).toBeLessThan(bins);
+	});
+
 	describe('bin resolution', () => {
 		// The brush's current view, as Interval1D reports it: [d0, d1, pixel extent].
 		let view: [number, number, number];

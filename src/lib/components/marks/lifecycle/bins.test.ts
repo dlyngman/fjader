@@ -90,6 +90,47 @@ describe('the plan of a histogram', () => {
 		expect(JSON.stringify(plan.padding())).not.toBe(whole);
 	});
 
+	it('sets its window around a view many levels down by that view’s own bins, not the bins on screen', () => {
+		// A histogram that pads a window (it fits y), at its whole extent: bins
+		// some tens wide. Its view is set to under one unit at once.
+		const windows: ([number, number] | null)[] = [];
+		const handle = {
+			params: {} as { binWindow?: [number, number] | null },
+			setBinWindow(window: [number, number] | null) {
+				handle.params.binWindow = window;
+				windows.push(window);
+			}
+		};
+		const plan: Bins = bins(HISTOGRAM, {
+			fit: () => ({ axis: 'y', mode: 'settle' }) as never,
+			handle: () => handle as never,
+			parts: () => ({ bins: plan.padding() }) as never
+		});
+		const onScreen = plan.padding()!.x1;
+		expect(onScreen.kind === 'number' && onScreen.alpha).toBeGreaterThan(10);
+
+		plan.rebinTo('x', [500, 500.6]);
+		const [lo, hi] = windows.at(-1)!;
+		// The view and its margin: a few views wide, not a bin of the old step.
+		expect(lo).toBeLessThanOrEqual(500);
+		expect(hi).toBeGreaterThanOrEqual(500.6);
+		expect(hi - lo).toBeLessThan(6);
+
+		// One level down (a zoom that passes each level): the bins on screen, as before.
+		const gradual: ([number, number] | null)[] = [];
+		const other = { params: {}, setBinWindow: (w: [number, number] | null) => gradual.push(w) };
+		const wide: Bins = bins(HISTOGRAM, {
+			fit: () => ({ axis: 'y', mode: 'settle' }) as never,
+			handle: () => other as never,
+			parts: () => ({ bins: wide.padding() }) as never
+		});
+		const step = (wide.padding()!.x1 as { alpha: number }).alpha;
+		wide.rebinTo('x', [200, 800]);
+		const [glo, ghi] = gradual.at(-1)!;
+		expect(Math.abs(glo % step)).toBe(0);
+		expect(Math.abs(ghi % step)).toBe(0);
+	});
+
 	it('seeds initial bins from initialView when seedInitialView runs after setup domains', () => {
 		const viewX: [number, number] = [100, 140];
 		const viewY: [number, number] = [2, 3];

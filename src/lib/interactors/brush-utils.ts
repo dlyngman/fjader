@@ -107,19 +107,76 @@ export function buildColumnRef(
 	scaleState: { originSeconds?: number | null } | null
 ): ExprNode | null {
 	if (!field) return null;
-	// A time scale with an origin: the column as offsets from it, as the marks draw it.
+	// A time scale with an origin: the column as offsets from it, in the
+	// scale's own units (seconds), EXACTLY: a DOUBLE from the instant's
+	// integer microseconds. An f32 of them steps by 32 s ten years from the
+	// origin, and a brush would select on that grid while the marks are drawn
+	// at their exact positions. What bins it (a preagg table's brush
+	// dimension) bins this; a range of it is asked of the column itself
+	// (intervalPredicate, through `timeRefs`).
 	const origin = scaleState?.originSeconds;
 	if (origin != null) {
 		const expr = typeof field === 'string' ? column(field) : field;
-		const offset = sql`CAST((epoch(${expr}) - ${origin}) AS REAL)`;
-		knownReal.add(offset);
+		const originMicros = BigInt(Math.round(origin * 1e6));
+		const offset = sql`CAST(epoch_us(${expr}) - ${raw(String(originMicros))} AS DOUBLE) / 1000000`;
+		timeRefs.set(offset, { expr: expr as ExprNode, originMicros });
 		return offset;
 	}
 	return typeof field === 'string' ? column(field) : field;
 }
 
-/** Expressions this module made that are REAL whatever the table: a time axis's offsets. */
-const knownReal = new WeakSet<object>();
+/** The time axis offsets this module made: each one's column and its origin, for a range asked of the column. */
+const timeRefs = new WeakMap<object, { expr: ExprNode; originMicros: bigint }>();
+
+/**
+ * The least whole number of microseconds that, as seconds in a double, is at
+ * least `seconds`, and the greatest that is at most: the bounds a range of
+ * the DOUBLE offset (buildColumnRef) has in microseconds. Not `ceil(s * 1e6)`
+ * alone: the product rounds, and 12.38 s times a million is a hair under
+ * 12,380,000, which would leave out the row at exactly 12.38 s.
+ *
+ * Past 2^53 µs (about 285 years from the origin) a double holds no odd
+ * integer, so `m + 1` is `m` and the steps would never end. The product is
+ * taken as it is there: the DOUBLE offset cannot tell microseconds apart either.
+ */
+function microsAtLeast(seconds: number): number {
+	let m = Math.ceil(seconds * 1e6);
+	if (!Number.isSafeInteger(m)) return m;
+	while (Number.isSafeInteger(m - 1) && (m - 1) / 1e6 >= seconds) m--;
+	while (Number.isSafeInteger(m + 1) && m / 1e6 < seconds) m++;
+	return m;
+}
+function microsAtMost(seconds: number): number {
+	let m = Math.floor(seconds * 1e6);
+	if (!Number.isSafeInteger(m)) return m;
+	while (Number.isSafeInteger(m + 1) && (m + 1) / 1e6 <= seconds) m++;
+	while (Number.isSafeInteger(m - 1) && m / 1e6 > seconds) m--;
+	return m;
+}
+
+/**
+ * A brush's predicate on a time axis: the rows whose instant is in
+ * [min, max] seconds from the origin, both ends included, exactly.
+ *
+ * Asked of the COLUMN against timestamp bounds, not of its offset: no
+ * function runs a row, and the database may use the column's statistics
+ * (timings: docs/duckdb-upgrade.md).
+ *
+ * The bounds are whole microseconds, rounded inwards. A column WITH TIME
+ * ZONE is compared by its microseconds: beside a plain TIMESTAMP bound it
+ * would be read in the session's zone. `typeof` is known when the query is
+ * planned, so the CASE folds to its one branch, as in intervalPredicate.
+ */
+function timeIntervalPredicate(
+	time: { expr: ExprNode; originMicros: bigint },
+	min: number,
+	max: number
+): ExprNode {
+	const lo = time.originMicros + BigInt(microsAtLeast(min));
+	const hi = time.originMicros + BigInt(microsAtMost(max));
+	const col = time.expr;
+	return sql`CASE WHEN typeof(${col}) = 'TIMESTAMP WITH TIME ZONE' THEN epoch_us(${col}) BETWEEN ${raw(String(lo))} AND ${raw(String(hi))} ELSE ${col} BETWEEN make_timestamp(${raw(String(lo))}) AND make_timestamp(${raw(String(hi))}) END`;
+}
 
 const raw = (text: string): ExprNode => sql([text] as unknown as TemplateStringsArray) as ExprNode;
 
@@ -167,14 +224,15 @@ const raw = (text: string): ExprNode => sql([text] as unknown as TemplateStrings
  * two-sided comparison on the column, pushed into the scan. Checked in
  * DuckDB-WASM by `/test/query-load?bounds=1` (docs/measuring.md).
  *
- * A time axis's offsets are REAL by construction (buildColumnRef), and take
- * the inward bounds with no CASE.
+ * A time axis's offsets (buildColumnRef) are asked of their column, exactly:
+ * timeIntervalPredicate.
  */
 export function intervalPredicate(ref: ExprNode, min: number, max: number): ExprNode {
 	const plain = isBetween(ref, [min, max]) as ExprNode;
 	if (!Number.isFinite(min) || !Number.isFinite(max)) return plain;
+	const time = timeRefs.get(ref);
+	if (time) return timeIntervalPredicate(time, min, max);
 	const real = sql`${ref} BETWEEN ${raw(realLiteral(f32AtLeast(min)))} AND ${raw(realLiteral(f32AtMost(max)))}`;
-	if (knownReal.has(ref)) return real;
 
 	const lo = Math.ceil(min);
 	const hi = Math.floor(max);

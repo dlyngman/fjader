@@ -115,6 +115,15 @@
 		inferMarkScaleType(entry.y, entry.table, entry.preferredYScaleType)
 	);
 
+	/** Whether either axis is a band or point axis, as the mark infers it or the chart resolved it. */
+	const BAND_AXES = new Set(['band', 'point']);
+	const onBandAxis = $derived(
+		BAND_AXES.has(effectiveXScaleType ?? '') ||
+			BAND_AXES.has(effectiveYScaleType ?? '') ||
+			BAND_AXES.has(chartContext.scaleTypes?.x ?? '') ||
+			BAND_AXES.has(chartContext.scaleTypes?.y ?? '')
+	);
+
 	const presence = createMarkPresence({
 		markId,
 		chartContext,
@@ -231,7 +240,11 @@
 		},
 		table: entry.table,
 		transforms: entry.transforms ?? [],
-		select: { ...channelSelect, ...resolvedTip.extraSelect }
+		select: { ...channelSelect, ...resolvedTip.extraSelect },
+		// A time x or y is drawn from a column derived on the GPU, exact at
+		// any zoom. Not beside a band axis: the dots then travel between
+		// categories, and the morph is fed the channel as an array.
+		exactTime: !onBandAxis
 	});
 
 	const reactiveConfig = buildReactiveConfig(entry, {
@@ -252,32 +265,34 @@
 
 	// --- DATA RESOLUTION --- reads from entry
 
+	// x and y: the table's resident column; else a time channel's derived
+	// column, or nothing while one is on its way (MarkLifecycleV2.positionData);
+	// else the result's rows as an array.
+	const xArray = () =>
+		resolveChannelData({
+			value: entry.x,
+			channel: 'x',
+			dataAccessor: setup?.data,
+			instanceCount,
+			scaleState: chartContext.xScaleState,
+			scaleType: setup?.actualXScaleType || chartContext.scaleTypes?.x,
+			markId
+		});
+	const yArray = () =>
+		resolveChannelData({
+			value: entry.y,
+			channel: 'y',
+			dataAccessor: setup?.data,
+			instanceCount,
+			scaleState: chartContext.yScaleState,
+			scaleType: setup?.actualYScaleType || chartContext.scaleTypes?.y,
+			markId
+		});
 	let xData = $derived.by(
-		() =>
-			resident?.columns.x ??
-			resolveChannelData({
-				value: entry.x,
-				channel: 'x',
-				dataAccessor: setup?.data,
-				instanceCount,
-				scaleState: chartContext.xScaleState,
-				scaleType: setup?.actualXScaleType || chartContext.scaleTypes?.x,
-				markId
-			})
+		() => resident?.columns.x ?? (setup ? setup.positionData('x', xArray) : xArray())
 	);
-
 	let yData = $derived.by(
-		() =>
-			resident?.columns.y ??
-			resolveChannelData({
-				value: entry.y,
-				channel: 'y',
-				dataAccessor: setup?.data,
-				instanceCount,
-				scaleState: chartContext.yScaleState,
-				scaleType: setup?.actualYScaleType || chartContext.scaleTypes?.y,
-				markId
-			})
+		() => resident?.columns.y ?? (setup ? setup.positionData('y', yArray) : yArray())
 	);
 
 	// A constant radius or opacity is ONE element, read by stride 0 (DotsDriver):
@@ -490,6 +505,16 @@
 		},
 		get bandAxis() {
 			return setup?.alignedBand ?? null;
+		},
+		// A time-binned band's rows by their exact edges, where the result
+		// carries them: what tells these bins from the last ones.
+		get bandIds() {
+			const band = setup?.alignedBand;
+			return band ? (setup?.exactEdges(band) ?? null) : null;
+		},
+		get edgeOrigin() {
+			const band = setup?.alignedBand;
+			return band ? (setup?.edgeOriginOf(band) ?? 0) : 0;
 		},
 		get onRest() {
 			return chartContext.config.hasRestListener(markId) ? reportRest : null;

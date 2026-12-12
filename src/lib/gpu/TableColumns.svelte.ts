@@ -13,6 +13,8 @@
  * batches are never joined up.
  */
 
+import type { GpuColumn } from './gpu-column';
+
 /** Which column: the contract's `ColumnKey` of kind `'table'`. */
 export interface TableColumnKey {
 	table: string;
@@ -45,7 +47,8 @@ const MIN_BYTES = 4;
  * are on the GPU; `version` moves when they are (reactive: a driver's commit
  * effect reads it and binds).
  */
-export class TableColumn {
+export class TableColumn implements GpuColumn {
+	readonly resident = true;
 	readonly key: TableColumnKey;
 	/** Its rows on the GPU, or null: not yet, failed, or given up. */
 	buffer: GPUBuffer | null = null;
@@ -63,9 +66,25 @@ export class TableColumn {
 	/** Stops the read when the last holder lets go first (the store's). */
 	readonly abort = new AbortController();
 
-	constructor(key: TableColumnKey, ready: (column: TableColumn) => Promise<void>) {
+	#store: Pick<TableColumns, 'retain' | 'release'>;
+
+	constructor(
+		key: TableColumnKey,
+		ready: (column: TableColumn) => Promise<void>,
+		store: Pick<TableColumns, 'retain' | 'release'>
+	) {
 		this.key = key;
+		this.#store = store;
 		this.ready = ready(this);
+	}
+
+	/** One more holder, through its store (TableColumns.retain). */
+	hold(): boolean {
+		return this.#store.retain(this);
+	}
+
+	release(): void {
+		this.#store.release(this);
 	}
 }
 
@@ -87,7 +106,7 @@ export class TableColumns {
 		const id = keyOf(key);
 		let column = this.#columns.get(id);
 		if (!column) {
-			column = new TableColumn(key, (c) => this.#load(c, read));
+			column = new TableColumn(key, (c) => this.#load(c, read), this);
 			this.#columns.set(id, column);
 		}
 		column.holders++;

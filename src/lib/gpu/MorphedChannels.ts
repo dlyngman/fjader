@@ -278,6 +278,10 @@ export interface ResolvedColumn {
 	version: number;
 }
 
+/** alignmentKey's f32 bits, read without an array a call. */
+const F32_SCRATCH = new Float32Array(1);
+const U32_SCRATCH = new Uint32Array(F32_SCRATCH.buffer);
+
 /**
  * A cheap fingerprint of the band ids, per update.
  *
@@ -290,9 +294,40 @@ export interface ResolvedColumn {
  *
  * Over the values' bits, read through a view of the same buffer: a
  * histogram's rows are keyed by bin edges, fractions a sum would truncate
- * away, so a re-bin could otherwise hash like the bins it replaced.
+ * away, so a re-bin could otherwise hash like the bins it replaced. A
+ * Float64Array (a time bin's exact edges, from the scale's origin: the bins'
+ * identity whatever the GPU counts from) is read the same way, two words a
+ * value. One whose every value is an f32 hashes as those f32s: a rebin's cut
+ * keeps its pieces' edges as doubles, and a numeric histogram's next rows,
+ * the same bins, come as a Float32Array.
  */
 export function alignmentKey(ids: ArrayLike<number>): number {
+	if (ids instanceof Float64Array) {
+		// A time bin's exact edges: both words of each, a NaN (a NULL bucket)
+		// as one pattern whatever its payload. Beside it, the hash as f32s,
+		// while every value is one.
+		const words = new Uint32Array(ids.buffer, ids.byteOffset, ids.length * 2);
+		let hash = ids.length;
+		let single = ids.length;
+		let singles = true;
+		for (let i = 0; i < ids.length; i++) {
+			const v = ids[i];
+			if (v !== v) {
+				hash = (Math.imul(hash, 31) + 0x7ff80000) | 0;
+				singles = false;
+			} else {
+				hash = (Math.imul(hash, 31) + words[2 * i]) | 0;
+				hash = (Math.imul(hash, 31) + words[2 * i + 1]) | 0;
+				if (singles) {
+					if (Math.fround(v) === v) {
+						F32_SCRATCH[0] = v;
+						single = (Math.imul(single, 31) + U32_SCRATCH[0]) | 0;
+					} else singles = false;
+				}
+			}
+		}
+		return singles ? single : hash;
+	}
 	const bits =
 		ids instanceof Float32Array ? new Uint32Array(ids.buffer, ids.byteOffset, ids.length) : ids;
 	let hash = bits.length;

@@ -133,6 +133,11 @@ describe("a brush's predicate at the f32 values around its bounds", () => {
 			`CREATE TABLE times AS SELECT to_timestamp(${ORIGIN} + d) AS ts FROM edges ` +
 				`UNION ALL SELECT to_timestamp(${ORIGIN} + r * 1000) FROM t WHERE r IS NOT NULL`
 		);
+		// The same instants as a plain TIMESTAMP (UTC wall time).
+		await all(`SET TimeZone = 'UTC'`);
+		await all(
+			`CREATE TABLE times_plain AS SELECT CAST(ts AT TIME ZONE 'UTC' AS TIMESTAMP) AS ts FROM times`
+		);
 	});
 
 	it.each(BOUNDS)('a REAL column: exactly the rows in [%f, %f]', async (lo, hi) => {
@@ -199,13 +204,46 @@ describe("a brush's predicate at the f32 values around its bounds", () => {
 		}
 	);
 
-	it.each(BOUNDS)('a time axis, whose offsets are REAL: [%f, %f]', async (lo, hi) => {
+	it.each(BOUNDS)(
+		'a time axis: exactly the rows in [%f, %f], asked of the column',
+		async (lo, hi) => {
+			// Its offsets are exact (a DOUBLE from the instant's microseconds), and
+			// the range is asked of the column against timestamp bounds: for a
+			// TIMESTAMP, and for one WITH TIME ZONE (what to_timestamp makes) by its
+			// microseconds, whatever the session's zone. No mask on the GPU holds a
+			// time column today; when one does, it has this to agree with.
+			const offsets = buildColumnRef('ts', { originSeconds: ORIGIN })!;
+			const predicate = String(intervalPredicate(offsets, lo, hi));
+			expect(predicate).toContain('make_timestamp');
+			for (const table of ['times', 'times_plain']) {
+				for (const zone of ['UTC', 'Asia/Tokyo']) {
+					await all(`SET TimeZone = '${zone}'`);
+					const n = await one(`SELECT count(*)::DOUBLE AS n FROM ${table} WHERE ${predicate}`);
+					expect(n, `${table} in ${zone}`).toBe(await exact(String(offsets), lo, hi, table));
+				}
+			}
+			await all(`SET TimeZone = 'UTC'`);
+		}
+	);
+
+	it('a time axis ten years from its origin: the rows inside, where an f32 of the offset steps by 32 s', async () => {
+		const TEN_YEARS = 10 * 365 * 86400;
+		await all(
+			`CREATE OR REPLACE TABLE far AS SELECT to_timestamp(${ORIGIN + TEN_YEARS} + i) AS ts, i FROM range(60) r(i)`
+		);
 		const offsets = buildColumnRef('ts', { originSeconds: ORIGIN })!;
-		const predicate = String(intervalPredicate(offsets, lo, hi));
-		// Known to be REAL where it is built: nothing left for the database to choose.
-		expect(predicate).not.toContain('CASE');
-		const n = await one(`SELECT count(*)::DOUBLE AS n FROM times WHERE ${predicate}`);
-		expect(n).toBe(await exact(String(offsets), lo, hi, 'times'));
+		// Between rows: seconds 11 to 20 are inside.
+		const predicate = String(intervalPredicate(offsets, TEN_YEARS + 10.2, TEN_YEARS + 20.7));
+		const inside = await all(`SELECT i FROM far WHERE ${predicate} ORDER BY i`);
+		expect(inside.map((r) => Number(r.i))).toEqual([11, 12, 13, 14, 15, 16, 17, 18, 19, 20]);
+		// A brush narrower than a second, on one row.
+		const one = String(intervalPredicate(offsets, TEN_YEARS + 29.9999, TEN_YEARS + 30.0001));
+		expect((await all(`SELECT i FROM far WHERE ${one}`)).map((r) => Number(r.i))).toEqual([30]);
+		// By the f32 offset, as it was: every row of the minute shares two or three values.
+		const floats = await all(
+			`SELECT count(DISTINCT CAST((epoch(ts) - ${ORIGIN}) AS REAL)) AS n FROM far`
+		);
+		expect(Number(floats[0].n)).toBeLessThan(4);
 	});
 
 	it('is planned as the plain comparison: the choice by type is made once, not per row', async () => {

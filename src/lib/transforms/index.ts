@@ -6,6 +6,7 @@
  * - JS: Process data via the DataAccessor interface (zero-copy on Arrow data)
  */
 
+import { timeMicrosAlias } from '$lib/sql/time-micros';
 import { Query, column, sql as sqlTag } from '@uwdata/mosaic-sql';
 import type { ExprNode, SelectQuery } from '@uwdata/mosaic-sql';
 import type {
@@ -22,7 +23,15 @@ import type {
 	ScaleMap
 } from '$lib/types';
 import type { DataAccessor } from '$lib/data/DataAccessor';
-import { binEdgeSQL, binKeySQL, isBinBucketColumn, numericBinEdgeSQL } from '$lib/sql/bin';
+import {
+	binEdgeAlias,
+	binEdgeChannel,
+	binEdgeExactSQL,
+	binEdgeSQL,
+	binKeySQL,
+	isBinEdgeColumn,
+	numericBinEdgeSQL
+} from '$lib/sql/bin';
 import { isWindowTimeColumn, windowTimeChannel } from '$lib/sql/window-time';
 import { valueAxisOf } from './value-axis';
 
@@ -424,12 +433,7 @@ function densify(
 	 * a series of it with no row in the aggregate was left out by the topN, and
 	 * is padded as a gap, not as a line at zero.
 	 */
-	rankedSeries: string | null = null,
-	/**
-	 * The column of `inner` that holds the band's time bucket (MarkConfig.buckets),
-	 * or null: the rows are matched to their slots by it, not by their edge.
-	 */
-	bucket: string | null = null
+	rankedSeries: string | null = null
 ): SelectQuery {
 	const { band, dim, cross, bins } = plan;
 	const crossAlias = new Map(cross.map(([key], i) => [key, `k${i}`]));
@@ -453,6 +457,18 @@ function densify(
 			select[alias] = (
 				of?.kind === 'time' && padded?.kind === 'time' && binKeySQL(of) === binKeySQL(padded)
 					? rawSql('d.k')
+					: rawSql(`a.${column(alias)}`)
+			) as ExprNode;
+		} else if (isBinEdgeColumn(alias)) {
+			// A time bin's exact edge (sql/bin's BIN_EDGE_PREFIX): of the slot's
+			// bucket, real row and padded alike, as the edge beside it. Of
+			// another bin than the padded one, no row is padded along it: as the
+			// row has it. Never a measure coalesced to 0.
+			const of = binOf.get(binEdgeChannel(alias));
+			const padded = binOf.get(band);
+			select[alias] = (
+				of?.kind === 'time' && padded?.kind === 'time' && binKeySQL(of) === binKeySQL(padded)
+					? rawSql(binEdgeExactSQL(of, 'd.k'))
 					: rawSql(`a.${column(alias)}`)
 			) as ExprNode;
 		} else if (bin) {
@@ -532,14 +548,16 @@ function densify(
 		)
 		.join('');
 	const bandBin = binOf.get(band);
+	const bandExact = binEdgeAlias(band);
 	const bandOn = !bandBin
 		? `a.${column(band)} = d."id"`
-		: bucket && bandBin.kind === 'time'
-			? // The bucket itself: far from the origin many buckets share an edge's
-				// f32. By its instant, as the edges were compared: a bucket of a
-				// column WITH TIME ZONE beside a slot's plain TIMESTAMP would be
-				// read in the session's zone.
-				`epoch_us(a.${column(bucket)}) = epoch_us(d.k)`
+		: bandBin.kind === 'time' && aliases.includes(bandExact)
+			? // By the band's exact edge, not its f32: far from the origin many
+				// buckets share an edge's f32. The slot's edge by the same SQL as
+				// the row's (from the instant's microseconds, so a bucket of a
+				// column WITH TIME ZONE beside a slot's plain TIMESTAMP is the same
+				// instant), the same double to the bit (docs/duckdb-upgrade.md).
+				`a.${column(bandExact)} = ${binEdgeExactSQL(bandBin, 'd.k')}`
 			: binMatch(bandBin, `a.${column(band)}`);
 	const on = [bandOn, ...cross.map(([key], i) => `a.${column(key)} = k${i}."id"`)].join(' AND ');
 	// A binned axis with a window pads only the window's bins, and the LEFT JOIN
@@ -666,16 +684,42 @@ export function binWindowSourceFilter(
  * buckets, computed by the same expression as the rows', so the REALs compare
  * exactly.
  */
-function binWindowFilter(bin: BinPadding, edge: string, window: BinWindow): string {
+function binWindowFilter(
+	bin: BinPadding,
+	edge: string,
+	window: BinWindow,
+	/** The row's exact edge (sql/bin's BIN_EDGE_PREFIX), where the table's read has it. */
+	exactEdge: string | null = null
+): string {
 	if (bin.kind === 'number') {
 		const [k0, k1] = numericWindowBins(bin, window);
 		const k = `round((CAST(${edge} AS DOUBLE) - ${sqlNumber(bin.min)}) / ${sqlNumber(bin.alpha)}) - ${bin.offset}`;
 		return `${k} BETWEEN ${k0} AND ${k1}`;
 	}
 	const [lo, hi] = timeWindowMs(bin, window);
-	const first = binEdgeSQL(bin, `time_bucket(${bin.interval}, epoch_ms(${lo}))`);
-	const last = binEdgeSQL(bin, `time_bucket(${bin.interval}, epoch_ms(${hi}))`);
-	return `${edge} BETWEEN ${first} AND ${last}`;
+	const firstBucket = `time_bucket(${bin.interval}, epoch_ms(${lo}))`;
+	const lastBucket = `time_bucket(${bin.interval}, epoch_ms(${hi}))`;
+	if (exactEdge) {
+		// By the exact edges: far from the origin the buckets either side of
+		// the window share its ends' f32, and would be kept with it.
+		return `${exactEdge} BETWEEN ${binEdgeExactSQL(bin, firstBucket)} AND ${binEdgeExactSQL(bin, lastBucket)}`;
+	}
+	return `${edge} BETWEEN ${binEdgeSQL(bin, firstBucket)} AND ${binEdgeSQL(bin, lastBucket)}`;
+}
+
+/**
+ * A band channel as what to partition by (SQL): the channel, and beside it
+ * its exact value where the query carries one. A time channel is an f32 of
+ * seconds from its scale's origin, which many instants share far from it: a
+ * row's exact microseconds (sql/time-micros) or a time bin's exact edge
+ * (sql/bin's BIN_EDGE_PREFIX) tells them apart. Rows that share the exact
+ * value share the f32, so the groups only ever split.
+ */
+function exactBandSql(band: string, aliases: readonly string[]): ExprNode {
+	const exact = [timeMicrosAlias(band), binEdgeAlias(band)].find((alias) =>
+		aliases.includes(alias)
+	);
+	return (exact ? sqlTag`${column(band)}, ${column(exact)}` : column(band)) as ExprNode;
 }
 
 /**
@@ -1130,9 +1174,7 @@ export function dense(options: { enabled?: boolean; stack?: 'y' | 'x' | null } =
 			// A preagg table built with padRows() below: its rows are already one
 			// per category or bin, and only the order is left, which the query's
 			// ORDER BY takes from alignment() as for any other read.
-			// Without the time bins' buckets, which are for the join below and
-			// are no channel: nothing after this sees them.
-			const aliases = getSelectAliases(query).filter((alias) => !isBinBucketColumn(alias));
+			const aliases = getSelectAliases(query);
 			const window = config?.binWindow ?? null;
 			const gaps = config?.gaps ?? [];
 			// On a path, an empty absent series is left out: on either read, so a
@@ -1148,26 +1190,27 @@ export function dense(options: { enabled?: boolean; stack?: 'y' | 'x' | null } =
 				const bandBin = window ? plan?.bins?.[0] : undefined;
 				if (!bandBin) return finish(query, plan);
 				const [alias, bin] = bandBin;
+				const exact = binEdgeAlias(alias);
 				const windowed = Query.from({ __window: query })
 					.select(aliases)
-					.where(rawSql(binWindowFilter(bin, column(alias).toString(), window!))) as SelectQuery;
+					.where(
+						rawSql(
+							binWindowFilter(
+								bin,
+								column(alias).toString(),
+								window!,
+								aliases.includes(exact) ? column(exact).toString() : null
+							)
+						)
+					) as SelectQuery;
 				return finish(windowed, plan);
 			}
 			const plan = densePlan(aliases, config, enabled, reported);
 			if (plan) {
-				const bandBin = plan.bins?.find(([alias]) => alias === plan.band)?.[1];
-				const bucket =
-					bandBin?.kind === 'time'
-						? (config?.buckets?.find((b) => b.sql === binKeySQL(bandBin))?.alias ?? null)
-						: null;
 				return finish(
-					densify(query, aliases, plan, window, gaps, null, config?.rankedSeries ?? null, bucket),
+					densify(query, aliases, plan, window, gaps, null, config?.rankedSeries ?? null),
 					plan
 				);
-			}
-			// Not padded after all: the buckets go, as the padding would have dropped them.
-			if (aliases.length !== getSelectAliases(query).length) {
-				query = Query.from({ __unpadded: query }).select(aliases) as SelectQuery;
 			}
 			// Neither a categorical band nor a binned one. Before a stack, the
 			// band's own values: see stackBandPlan.
@@ -1901,9 +1944,15 @@ function stackSQL(
 			// Invisible until now because every faceted bar chart in the repo sets
 			// x and fx to the same field, which makes each partition a single row
 			// and the pooling a no-op.
+			//
+			// A time band whose exact value the query carries (sql/time-micros) is
+			// partitioned by that too: far from its origin many instants share
+			// one f32, and series sampled at different instants would be stacked
+			// on one another though they are drawn apart.
+			const instant = exactBandSql(band, aliases);
 			const partition = aliases.includes('__facet')
-				? sqlTag`${bandCol}, ${column('__facet')}`
-				: bandCol;
+				? sqlTag`${instant}, ${column('__facet')}`
+				: instant;
 
 			// Cumulative sum through the current row, excluding NaN rows from the
 			// running total (they don't poison later segments). Without a series
@@ -2155,9 +2204,12 @@ function normalizeSQL(options: NormalizeOptions): SqlTransform {
 			// stackSQL: a band value repeats across cells, and a percentage
 			// normalised over the pooled total does not reach 100 within any one
 			// of them.
+			// And the band's exact value where the query carries it: bands that
+			// share an f32 far from a time scale's origin are not one band.
+			const instant = exactBandSql(band, aliases);
 			const partition = aliases.includes('__facet')
-				? sqlTag`${column(band)}, ${column('__facet')}`
-				: column(band);
+				? sqlTag`${instant}, ${column('__facet')}`
+				: instant;
 
 			const outSelect = passthroughSelect(aliases);
 			outSelect[by] =

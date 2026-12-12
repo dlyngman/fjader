@@ -7,7 +7,8 @@
 import { activityReads, connectedActivityWGSL } from './activity-reads';
 import { UNIFORM_BYTES } from './uniform-sizes';
 import { RendererHost } from './RendererHost.svelte';
-import type { BaseGPURenderer, RendererCommit } from './BaseGPURenderer.svelte';
+import type { BaseGPURenderer, ColumnData, RendererCommit } from './BaseGPURenderer.svelte';
+import { columnReady, type GpuColumn } from '$lib/gpu/gpu-column';
 import { MarkColumns, type ColumnName, type CommitRows } from './MarkColumns';
 import {
 	gridExtents,
@@ -77,7 +78,14 @@ const UNIFORM_OFFSETS = {
  * keeps the driver's effects tracking it.
  */
 export interface AreasInputs {
-	dimData: Float32Array;
+	/**
+	 * What the GPU counts the position axis from, when the positions are made
+	 * from a time bin's exact edges less it (MarkLifecycleV2.gpuOriginOf): it
+	 * goes in the commit (RendererCommit.origin). Absent: 0.
+	 */
+	edgeOrigin?: number;
+	/** The position along the area: a result's rows as an array, or a column already on the GPU (a derived time column), bound where it is. */
+	dimData: Float32Array | GpuColumn;
 	topData: Float32Array;
 	bottomData: Float32Array;
 	seriesData?: Float32Array | null;
@@ -171,6 +179,7 @@ export interface AreasDriver {
 export function areasDriver(context: AreasContext, inputs: AreasInputs): AreasDriver {
 	const { chartContext, webGPUContext, gpuCoordinator } = context;
 	// The inputs by the names the props had, each tracking its getter.
+	const edgeOrigin = $derived(inputs.edgeOrigin ?? 0);
 	const dimData = $derived(inputs.dimData);
 	const topData = $derived(inputs.topData);
 	const bottomData = $derived(inputs.bottomData);
@@ -670,13 +679,18 @@ export function areasDriver(context: AreasContext, inputs: AreasInputs): AreasDr
 		// what was committed last stays drawn. Series, colour and facet are
 		// left out by a mark that has none (zeros stand in for the first two).
 		if (!dimData || !topData || !bottomData) return;
+		// A column on the GPU is there once it has a buffer: reading its
+		// `version` runs this again when it does.
+		if (!(dimData instanceof Float32Array) && !columnReady(dimData)) return;
 		if (colorMode === 1 && !colorValueData) return;
 
-		const columns: [number, Float32Array][] = [[AREA_BINDINGS.DIM, dimData]];
+		const columns: [number, ColumnData][] = [[AREA_BINDINGS.DIM, dimData]];
 		// Once per data version, whichever branch below reads it.
 		const landing = lands(dataVersion, landsFor);
 		let morphed: RendererCommit['morphed'] = null;
-		if (foldsBetweenUpdates(rowLayout)) {
+		// Folded rows are matched by their positions as an array: a column on
+		// the GPU (no mark gives one on a grid) is drawn as it is.
+		if (foldsBetweenUpdates(rowLayout) && dimData instanceof Float32Array) {
 			morphed = {
 				bandAxis: orientation === 'horizontal' ? 'y' : 'x',
 				bandIds: dimData,
@@ -746,6 +760,9 @@ export function areasDriver(context: AreasContext, inputs: AreasInputs): AreasDr
 			},
 			morphed,
 			columns,
+			// What the positions were made less (a time bin's): a commit after
+			// it moved is the same rows again, and lands (the renderer, the store).
+			origin: edgeOrigin,
 			uniforms: [[AREA_BINDINGS.CONSTANTS, new Uint8Array(buffer)]],
 			count: drawable ? dimData.length : 0
 		};
@@ -855,7 +872,7 @@ export function areasDriver(context: AreasContext, inputs: AreasInputs): AreasDr
 		const samples = store?.drawing ? store : null;
 		const count = samples ? samples.count : renderer.instanceCount;
 		if (!areaGeometryBuffer || count === 0) return;
-		if (store) {
+		if (store || renderer.bindsElsewhere) {
 			// Nothing to draw until every buffer is there. Set again after the
 			// sync: a rebuild this frame replaced the bind group the coordinator
 			// set before calling this.
