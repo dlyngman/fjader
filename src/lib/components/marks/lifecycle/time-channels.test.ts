@@ -34,7 +34,6 @@ describe('a mark mounting on a scale whose origin has stepped', () => {
 		tellScale(scale, 'hist', 'x', { ...none, willDerive: false, binsAxis: true });
 		scale.addDatetimeExtent(extent, 'hist', { instant: true, axis: 'x' });
 		expect(scale.gpuOrigin).toBe(g);
-		expect(scale.guardStats.resets).toBe(0);
 		expect(scale.allDerived).toBe(true);
 
 		// Its result, with the exact edges of both its channels.
@@ -46,7 +45,6 @@ describe('a mark mounting on a scale whose origin has stepped', () => {
 			binsAxis: true
 		});
 		expect(scale.gpuOrigin).toBe(g);
-		expect(scale.guardStats.resets).toBe(0);
 	});
 
 	it('that will draw derived columns on a deep scale leaves it too', () => {
@@ -62,7 +60,6 @@ describe('a mark mounting on a scale whose origin has stepped', () => {
 		tellScale(scale, 'text', 'x', { ...none, willDerive: false, binsAxis: false });
 		scale.addDatetimeExtent(extent, 'text', { instant: true, axis: 'x' });
 		expect(scale.gpuOrigin).toBe(0);
-		expect(scale.guardStats.resets).toBe(1);
 	});
 
 	it('whose claim comes after its extent is not believed: the origin went back', () => {

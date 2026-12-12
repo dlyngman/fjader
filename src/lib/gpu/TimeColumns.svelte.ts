@@ -44,6 +44,8 @@ export interface TimeOriginScale {
 	isAtRest(): boolean;
 	/** The charts drawn through the scale. */
 	readonly _affectedChartsArray?: readonly string[];
+	/** The scale's name, for a diagnostic record. */
+	readonly name?: string;
 }
 
 /** WebGPU's default limits that bound a source: what a device asked for with no others has. */

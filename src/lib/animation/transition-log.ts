@@ -14,6 +14,10 @@
  * - `path`: a line's or an area's shape travelling (`detail`: arm, start,
  *   restart, a start snapped before the last one ran, land, disarm), as its
  *   PathTransition takes each step
+ * - `origin`: a time scale's GPU origin (`label`: the scale; `detail`:
+ *   `step soft`, `step hard`, `guard off: <why>` when a mark that does not
+ *   follow the origin holds the scale at 0, `reset: <why>` when that puts
+ *   a moved origin back)
  *
  * The cause is not recorded: the emitters do not know it, and the page does
  * (it knows what it just did).
@@ -28,7 +32,7 @@
 
 import { untrack } from 'svelte';
 
-export type TransitionPart = 'domain' | 'morph' | 'slots' | 'rebin' | 'path';
+export type TransitionPart = 'domain' | 'morph' | 'slots' | 'rebin' | 'path' | 'origin';
 
 export interface TransitionRecord {
 	part: TransitionPart;

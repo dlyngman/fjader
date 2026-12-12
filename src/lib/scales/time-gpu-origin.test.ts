@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { TimeScaleState } from './TimeScaleState.svelte';
+import { observeTransitions } from '$lib/animation/transition-log';
 
 /**
  * A time scale's GPU origin: the GPU's params are the domain less it, so far
@@ -203,6 +204,26 @@ describe('a time scale’s GPU origin', () => {
 		scale.setDerived('m', undefined, false);
 		expect(scale.gpuOrigin).toBe(0);
 		expect(scale.gpuOriginVersion).toBe(version + 1);
+	});
+
+	it('says to a page listening when its guard turns off and puts a moved origin back', async () => {
+		const scale = tenYears();
+		show(scale, 10 * YEAR - 60, 60);
+		scale.setGpuOrigin(scale.gpuOriginWanted());
+		const records: string[] = [];
+		const stop = observeTransitions((r) => {
+			if (r.part === 'origin') records.push(`${r.label}: ${r.detail}`);
+		});
+		scale.addDatetimeExtent([new Date(T0), new Date(T0 + YEAR * 1000)], 'line', {
+			instant: true,
+			axis: 'x'
+		});
+		await Promise.resolve();
+		stop();
+		expect(records).toEqual([
+			`${scale.name}: guard off: extent: line@x`,
+			`${scale.name}: reset: extent: line@x`
+		]);
 	});
 
 	it('stays where it is when a mark that claimed to be derived joins', () => {

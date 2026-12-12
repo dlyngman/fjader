@@ -2,6 +2,7 @@
 // TimeScaleState.svelte.ts - Time scale drawn as offsets from an origin t0
 // =============================================================================
 
+import { noteTransition, transitionsObserved } from '$lib/animation/transition-log';
 import { scaleUtc } from 'd3-scale';
 import { LinearScaleState, extentSource, extentSources } from './LinearScaleState.svelte';
 import type { ExtentOptions, LinearScaleOptions } from './LinearScaleState.svelte';
@@ -233,12 +234,7 @@ export class TimeScaleState extends LinearScaleState {
 		return this.#allDerived;
 	}
 
-	/**
-	 * For a test page: how often the guard stopped the origin from moving
-	 * (a mark not derived joined, or one stopped being), how often that put
-	 * it back to 0, and what did so last.
-	 */
-	guardStats = { offs: 0, resets: 0, last: '' };
+	#charts = (): readonly string[] => this._affectedChartsArray ?? [];
 
 	#guardOrigin(why = ''): void {
 		const was = this.#allDerived;
@@ -250,12 +246,15 @@ export class TimeScaleState extends LinearScaleState {
 			}
 		}
 		this.#allDerived = all;
-		if (was && !all) {
-			this.guardStats.offs++;
-			this.guardStats.last = why;
+		// For a test page (transition-log.ts): the guard turning off, and the
+		// origin it puts back.
+		if (was && !all && transitionsObserved()) {
+			noteTransition('origin', true, this.#charts, this.name, `guard off: ${why}`);
 		}
 		if (!all && this.#gpuOrigin !== 0) {
-			this.guardStats.resets++;
+			if (transitionsObserved()) {
+				noteTransition('origin', true, this.#charts, this.name, `reset: ${why}`);
+			}
 			this.setGpuOrigin(0);
 		}
 	}

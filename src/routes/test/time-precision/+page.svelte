@@ -79,8 +79,31 @@
 	// (hold, forward and why, swap), a morph, a path's steps. The saved log
 	// keeps the last of them, so a rebin that snapped says what it was given.
 	const transitions = [];
+	/**
+	 * The `origin` records (transition-log.ts), counted: every step, soft or
+	 * hard, and each scale's guard (turned off, a moved origin put back, and
+	 * what turned it off last).
+	 */
+	const originTally = { steps: 0, hardSteps: 0, scales: new Map() };
+	function guardOf(name) {
+		let guard = originTally.scales.get(name);
+		if (!guard) originTally.scales.set(name, (guard = { offs: 0, resets: 0, last: '' }));
+		return guard;
+	}
+	function tallyOrigin(record) {
+		const detail = record.detail ?? '';
+		if (detail.startsWith('step ')) {
+			originTally.steps++;
+			if (detail === 'step hard') originTally.hardSteps++;
+		} else if (detail.startsWith('guard off: ')) {
+			const guard = guardOf(record.label);
+			guard.offs++;
+			guard.last = detail.slice('guard off: '.length);
+		} else if (detail.startsWith('reset: ')) guardOf(record.label).resets++;
+	}
 	if (typeof window !== 'undefined') {
 		observeTransitions((record) => {
+			if (record.part === 'origin') tallyOrigin(record);
 			transitions.push({
 				t: Math.round(record.time),
 				part: record.part,
@@ -207,10 +230,10 @@
 				exactWanted: s.exactWanted,
 				due: s.gpuOriginDue(),
 				domain: Array.from(s.domain.current),
-				guard: { ...s.guardStats }
+				guard: { ...guardOf(s.name) }
 			})),
-			hardSteps: gpuCoordinator.timeOriginHardSteps,
-			steps: gpuCoordinator.timeOriginSteps,
+			hardSteps: originTally.hardSteps,
+			steps: originTally.steps,
 			held: gpuCoordinator.timeColumns.stats()
 		};
 		return origins;
@@ -252,13 +275,13 @@
 			}, 8000);
 			if (!stepped) throw new Error('the scatter’s scale did not step (not derived, or still due)');
 			await sleep(600);
-			const before = { origin: scatter().gpuOriginNow, guard: { ...scatter().guardStats } };
+			const before = { origin: scatter().gpuOriginNow, guard: { ...guardOf(scatter().name) } };
 			histogram = true;
 			// Its query, its result, its bars: the scale all derived again.
 			await sleep(400);
 			const settled = await until(() => scatter().allDerived, 8000);
 			await sleep(800);
-			const after = { origin: scatter().gpuOriginNow, guard: { ...scatter().guardStats } };
+			const after = { origin: scatter().gpuOriginNow, guard: { ...guardOf(scatter().name) } };
 			const kept = after.origin === before.origin && after.guard.resets === before.guard.resets;
 			mountResult =
 				(kept && settled ? 'PASS' : 'FAIL') +
@@ -315,7 +338,7 @@
 			if (!stepped) throw new Error('the scatter’s scale did not step (not derived, or still due)');
 			await sleep(800);
 			const s = scatter();
-			const before = { origin: s.gpuOriginNow, resets: s.guardStats.resets };
+			const before = { origin: s.gpuOriginNow, resets: guardOf(s.name).resets };
 			// Half the view, about its middle: the histogram rebins and holds.
 			const [a, b] = s.domain.current;
 			const q = (b - a) / 4;
@@ -324,12 +347,12 @@
 			pinned = true;
 			const reset = await until(() => s.gpuOriginNow === 0, 4000);
 			await sleep(1200);
-			const after = { origin: s.gpuOriginNow, resets: s.guardStats.resets };
+			const after = { origin: s.gpuOriginNow, resets: guardOf(s.name).resets };
 			const ok = reset && after.origin === 0 && after.resets === before.resets + 1;
 			resetResult =
 				(ok ? 'PASS' : 'FAIL') +
 				`: origin ${before.origin} → ${after.origin} s; guard resets ${before.resets} → ${after.resets}` +
-				(s.guardStats.last ? ` (last: ${s.guardStats.last})` : '') +
+				(guardOf(s.name).last ? ` (last: ${guardOf(s.name).last})` : '') +
 				'. Watch the histogram: no slide or jump as the red line appears.';
 			readOrigins();
 		} catch (error) {

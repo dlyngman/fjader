@@ -1,4 +1,9 @@
-import { observeTransitions, type TransitionRecord } from '$lib/animation/transition-log';
+import {
+	noteTransition,
+	observeTransitions,
+	transitionsObserved,
+	type TransitionRecord
+} from '$lib/animation/transition-log';
 import { setContext, getContext } from 'svelte';
 import { AnimationLoop } from '$lib/animation';
 import {
@@ -5418,8 +5423,16 @@ fn fragmentMain(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32
 			}
 			if (held) continue;
 			if (!scale.setGpuOrigin(scale.gpuOriginWanted())) continue;
-			this.timeOriginSteps++;
-			if (hard) this.timeOriginHardSteps++;
+			// For a test page (transition-log.ts): each step, soft or hard.
+			if (transitionsObserved()) {
+				noteTransition(
+					'origin',
+					true,
+					() => charts ?? [],
+					scale.name ?? '',
+					hard ? 'step hard' : 'step soft'
+				);
+			}
 			if (!charts) continue;
 			for (let c = 0; c < charts.length; c++) this.invalidateChart(charts[c]);
 		}
@@ -5453,11 +5466,6 @@ fn fragmentMain(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32
 			if (ids.length > 0) this.invalidateChart(ids[0]);
 		};
 	}
-
-	/** GPU origin steps taken: for a test page's count. */
-	timeOriginSteps = 0;
-	/** Those of them taken at once (a zoom that never rested). */
-	timeOriginHardSteps = 0;
 
 	/**
 	 * The masks over the tables' resident rows: a bit a row a set of clauses,
