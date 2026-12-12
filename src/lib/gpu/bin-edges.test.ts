@@ -59,6 +59,14 @@ describe('the bins’ identity from exact edges', () => {
 		expect(alignmentKey(a)).not.toBe(alignmentKey(b));
 	});
 
+	it('is the same for doubles that are all f32s as for those f32s: a cut’s pieces, then the bins', () => {
+		const f32 = Float32Array.of(0, 2.5, 5, 7.5, 0.1);
+		expect(alignmentKey(Float64Array.from(f32))).toBe(alignmentKey(f32));
+		// One that is not an f32 keeps the doubles' own hash.
+		const exact = Float64Array.of(0, 2.5, 5, 7.5, 0.1);
+		expect(alignmentKey(exact)).not.toBe(alignmentKey(Float32Array.from(exact)));
+	});
+
 	it('is the same for the same bins from another query, and whatever the GPU counts from', () => {
 		expect(alignmentKey(far(5))).toBe(alignmentKey(far(5)));
 		// The ids are from the scale's origin: an origin step uploads other
