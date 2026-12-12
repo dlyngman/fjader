@@ -5392,6 +5392,10 @@ fn fragmentMain(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32
 			const scale = scales[i];
 			const due = scale.gpuOriginDue();
 			if (due === 'no') continue;
+			// Due, with nowhere to go: under about a millisecond of view, the
+			// origin stays on a whole second up to half a second away, which
+			// reads as far. Nothing is ended or asked for then.
+			if (scale.gpuOriginWanted() === scale.gpuOriginNow) continue;
 			const charts = scale._affectedChartsArray;
 			const frameId = this.#frameId;
 			const hard = due === 'hard';

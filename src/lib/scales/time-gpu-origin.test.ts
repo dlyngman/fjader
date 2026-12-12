@@ -74,6 +74,18 @@ describe('a time scale’s GPU origin', () => {
 		expect(extent[0]).toBeLessThanOrEqual(-g);
 	});
 
+	it('under a millisecond of view, reads as due where it wants the origin it has', () => {
+		// A whole-second origin up to half a second from the view: more than a
+		// thousand widths of 0.3 ms. The coordinator skips such a step
+		// (#stepTimeOrigins): it would end the holds for nothing every frame.
+		const scale = tenYears();
+		const from = 9 * YEAR + 0.4;
+		show(scale, from, 0.0003);
+		scale.setGpuOrigin(scale.gpuOriginWanted());
+		expect(scale.gpuOriginDue()).toBe('hard');
+		expect(scale.gpuOriginWanted()).toBe(scale.gpuOriginNow);
+	});
+
 	it('moves a running tween’s target with it: marks riding it mix toward the new params', () => {
 		const scale = tenYears();
 		show(scale, 9 * YEAR, 7200);
