@@ -115,6 +115,15 @@
 	const effectiveXScaleType = $derived.by(() => inferMarkScaleType(x, table, preferredXScaleType));
 	const effectiveYScaleType = $derived.by(() => inferMarkScaleType(y, table, preferredYScaleType));
 
+	/** Whether either axis is a band or point axis, as the mark infers it or the chart resolved it. */
+	const BAND_AXES = new Set(['band', 'point']);
+	const onBandAxis = $derived(
+		BAND_AXES.has(effectiveXScaleType ?? '') ||
+			BAND_AXES.has(effectiveYScaleType ?? '') ||
+			BAND_AXES.has(chartContext.scaleTypes?.x ?? '') ||
+			BAND_AXES.has(chartContext.scaleTypes?.y ?? '')
+	);
+
 	const presence = createMarkPresence({
 		markId,
 		chartContext,
@@ -192,7 +201,11 @@
 		inferredScaleColumns: { x, y },
 		table,
 		transforms,
-		select: { ...channelSelect, ...resolvedTip.extraSelect }
+		select: { ...channelSelect, ...resolvedTip.extraSelect },
+		// A time x or y is drawn from a column derived on the GPU, exact at any
+		// zoom (on time bins, from their exact edges). Not beside a band axis:
+		// the labels then travel between categories, the morph fed arrays.
+		exactTime: !onBandAxis
 	});
 
 	const reactiveConfig = buildReactiveConfig({
@@ -232,7 +245,10 @@
 
 	// --- Positions, as the GPU reads them (band channels as identity ids) ---
 
-	const xData = $derived.by(() =>
+	// A time channel: the column derived on the GPU once its scale has gone
+	// deep, or nothing while one is on its way (MarkLifecycleV2.positionData);
+	// a time bin's exact edges less the origin; else the rows as an array.
+	const xArray = () =>
 		resolveChannelData({
 			value: x,
 			channel: 'x',
@@ -241,9 +257,8 @@
 			scaleState: chartContext.xScaleState,
 			scaleType: setup?.actualXScaleType || chartContext.scaleTypes?.x,
 			markId
-		})
-	);
-	const yData = $derived.by(() =>
+		});
+	const yArray = () =>
 		resolveChannelData({
 			value: y,
 			channel: 'y',
@@ -252,8 +267,9 @@
 			scaleState: chartContext.yScaleState,
 			scaleType: setup?.actualYScaleType || chartContext.scaleTypes?.y,
 			markId
-		})
-	);
+		});
+	const xData = $derived.by(() => (setup ? setup.positionData('x', xArray) : xArray()));
+	const yData = $derived.by(() => (setup ? setup.positionData('y', yArray) : yArray()));
 
 	// --- Strings → atlas slots, per data change ---
 
@@ -290,11 +306,13 @@
 	$effect(() => {
 		const rows = labels;
 		const s = style;
-		// A row's key: its category's id on the band axis it is aligned on, if any,
-		// and in a facet grid its facet too (withFacetKeys).
+		// A row's key: its category's id on the band axis it is aligned on, if any
+		// (a time bin's by its exact edge, the same whatever the GPU origin), and
+		// in a facet grid its facet too (withFacetKeys). Never a column on the GPU.
 		const band = setup?.alignedBand;
+		const ids = setup?.bandIds ?? (band === 'x' ? xData : band === 'y' ? yData : null);
 		const keys = withFacetKeys(
-			band === 'x' ? xData : band === 'y' ? yData : null,
+			ids instanceof Float32Array || ids instanceof Float64Array ? ids : null,
 			setup?.facetData
 		);
 		untrack(() => {
@@ -391,6 +409,14 @@
 		},
 		get bandAxis() {
 			return setup?.alignedBand ?? null;
+		},
+		// A time-binned band's rows by their exact edges, and each axis's GPU
+		// origin: the lifecycle's, for every mark alike.
+		get bandIds() {
+			return setup?.bandIds ?? null;
+		},
+		get origins() {
+			return setup?.gpuOrigins;
 		},
 		get facetData() {
 			return setup?.facetData ?? null;

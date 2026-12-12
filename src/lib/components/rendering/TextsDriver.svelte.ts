@@ -4,6 +4,7 @@ import { UNIFORM_BYTES } from './uniform-sizes';
 import { RendererHost } from './RendererHost.svelte';
 import type { GPUCoordinator } from '$lib/gpu';
 import type { RendererCommit } from './BaseGPURenderer.svelte';
+import type { DerivedTimeColumn } from '$lib/gpu/TimeColumns.svelte';
 import { ATLAS_WGSL } from '$lib/gpu/text/atlas-bindings';
 import { DEFAULT_STROKE_COLOR } from '$lib/scales/color-utils';
 import type { ChartContext, WebGPUCanvasContext } from '$lib/types';
@@ -11,8 +12,12 @@ import { activityReads, markActivityWGSL } from './activity-reads';
 
 /** What a texts driver draws from: the mark's state, each read through its getter. */
 export interface TextsInputs {
-	xData: Float32Array;
-	yData: Float32Array;
+	/**
+	 * Each row's position: an array, or on a time axis gone deep a column
+	 * derived on the GPU (TimeColumns), bound where it is.
+	 */
+	xData: Float32Array | DerivedTimeColumn;
+	yData: Float32Array | DerivedTimeColumn;
 	/** Each row's atlas slot; negative draws nothing (no text, no position, atlas full). */
 	slotData: Float32Array;
 	colorValueData: Float32Array | null;
@@ -35,6 +40,19 @@ export interface TextsInputs {
 	markId?: string;
 	/** The band axis when rows are one per category, so the other axis morphs (see Dots). */
 	bandAxis?: 'x' | 'y' | null;
+	/**
+	 * The band's rows by identity, where that is not their position as
+	 * uploaded: a time bin's exact edges (MarkLifecycleV2.bandIds). Absent or
+	 * null: the band channel's own array.
+	 */
+	bandIds?: ArrayLike<number> | null;
+	/**
+	 * What the GPU counts the positions on each axis from, where they were
+	 * made less it (MarkLifecycleV2.gpuOrigins): put in the commit as it is
+	 * (RendererCommit.originX, originY). Absent: 0 on both.
+	 */
+	origins?: { readonly x: number; readonly y: number };
+
 	/** In a facet grid, each row's facet index: a cell draws its own rows (see Dots). */
 	facetData?: Float32Array | null;
 	/**
@@ -130,6 +148,9 @@ export function textsDriver(context: TextsContext, inputs: TextsInputs): TextsDr
 	const dy = $derived(inputs.dy ?? 0);
 	const rotate = $derived(inputs.rotate ?? 0);
 	const bandAxis = $derived(inputs.bandAxis ?? null);
+	const bandIds = $derived(inputs.bandIds ?? null);
+	const originX = $derived(inputs.origins?.x ?? 0);
+	const originY = $derived(inputs.origins?.y ?? 0);
 	const facetData = $derived(inputs.facetData ?? null);
 	// Read once: the renderer and its pipeline are made with them.
 	const markId = inputs.markId ?? '';
@@ -322,20 +343,21 @@ export function textsDriver(context: TextsContext, inputs: TextsInputs): TextsDr
 
 		const columns: RendererCommit['columns'][number][] = [];
 		let morphed: RendererCommit['morphed'] = null;
-		if (bandAxis) {
+		// Only a result's arrays travel: a derived column is never on a band.
+		if (bandAxis && xData instanceof Float32Array && yData instanceof Float32Array) {
 			const land = lands(dataVersion, landsFor) ? 'all' : undefined;
 			morphed =
 				bandAxis === 'x'
 					? {
 							bandAxis: 'x',
-							bandIds: xData,
+							bandIds: bandIds ?? xData,
 							channels: [[BINDINGS.Y, yData]],
 							land,
 							scaled: SCALED_Y
 						}
 					: {
 							bandAxis: 'y',
-							bandIds: yData,
+							bandIds: bandIds ?? yData,
 							channels: [[BINDINGS.X, xData]],
 							land,
 							scaled: SCALED_X
@@ -369,6 +391,9 @@ export function textsDriver(context: TextsContext, inputs: TextsInputs): TextsDr
 			binning: null,
 			morphed,
 			columns,
+			// What each axis's positions were made less (MarkLifecycleV2.gpuOrigins).
+			originX,
+			originY,
 			vertex: filtered && facetData ? [[FACET_VERTEX_SLOT, facetData]] : undefined,
 			uniforms: [[BINDINGS.CONSTANTS, new Uint8Array(buffer)]],
 			// A row a slot: a result with no rows still draws one (TextSlots keeps one).
