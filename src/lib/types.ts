@@ -296,12 +296,6 @@ export interface MarkConfig {
 	 * which names the bin it is of. Per query.
 	 */
 	padKey?: { alias: string; sql: string } | null;
-	/**
-	 * The time bins' buckets the query carries for its padding's join
-	 * (sql/bin's BIN_BUCKET_PREFIX): each column's alias and the key's SQL,
-	 * which names the bin it is of. Per query.
-	 */
-	buckets?: readonly { alias: string; sql: string }[] | null;
 	[key: string]: unknown;
 }
 

@@ -253,6 +253,10 @@
 		transforms: entry.transforms ?? [],
 		select: { ...channelSelect, ...resolvedTip.extraSelect },
 		colorChannel: 'stroke',
+		// A time x or y of the table's rows is drawn from a column derived on
+		// the GPU, exact at any zoom (a binned, aggregated or windowed line's
+		// query selects none, and it draws its arrays as before).
+		exactTime: true,
 		// Lines read a padded grid as well as runs (PathShaderLib's row addressing).
 		_rowLayouts: READS_RUNS_AND_GRIDS,
 		// Connected topology config - ensures data is ordered for line connectivity
@@ -274,23 +278,24 @@
 
 	// --- DATA RESOLUTION ---
 
-	let xData = $derived.by(() =>
+	// x and y: a time channel's derived column, or nothing while one is on
+	// its way (MarkLifecycleV2.positionData); else the result's rows as an array.
+	const xArray = () =>
 		resolveChannelData({
 			value: entry.x,
 			channel: 'x',
 			dataAccessor: setup?.data,
 			instanceCount
-		})
-	);
-
-	let yData = $derived.by(() =>
+		});
+	const yArray = () =>
 		resolveChannelData({
 			value: entry.y,
 			channel: 'y',
 			dataAccessor: setup?.data,
 			instanceCount
-		})
-	);
+		});
+	let xData = $derived.by(() => (setup ? setup.positionData('x', xArray) : xArray()));
+	let yData = $derived.by(() => (setup ? setup.positionData('y', yArray) : yArray()));
 
 	// Series data comes from MarkSeries (uses scale infrastructure)
 	let seriesData = $derived(markSeries.data);
@@ -699,6 +704,9 @@
 	const lineInputs: LinesInputs = {
 		get markId() {
 			return markId;
+		},
+		get edgeOrigin() {
+			return setup?.edgeOriginOf('x') || setup?.edgeOriginOf('y') || 0;
 		},
 		get xData() {
 			return xData!;

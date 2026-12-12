@@ -218,6 +218,21 @@ describe('a path mark’s columns, at rest', () => {
 		expect(t.calls.map((c) => c.how)).toEqual(['commit', 'commit']);
 	});
 
+	it('hand on rows made for another GPU origin: they land, nothing is resampled', () => {
+		const t = atRest();
+		// Another shape of moved rows: a transition by every other measure
+		// (the test after next). Its positions count from another origin.
+		const [commit, said] = moved(16);
+		t.columns.commit({ ...commit, origin: 4096 }, said);
+		expect(t.calls.map((c) => c.how)).toEqual(['commit']);
+		expect(t.isStaged()).toBe(false);
+		expect(t.columns.drawing).toBe(false);
+		// At that origin from here on, moved rows travel as ever.
+		const [next, saidNext] = moved(8);
+		t.columns.commit({ ...next, origin: 4096 }, saidNext);
+		expect(t.isStaged()).toBe(true);
+	});
+
 	it('hand on the rows already on screen, though the rebin source still says "moved"', () => {
 		// The source answers per data version: after a rebin has landed, a style
 		// changed on the same result comes with rowsMoved still true.

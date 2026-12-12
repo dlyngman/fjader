@@ -4,6 +4,9 @@ How fjader's performance is measured: on test pages with built-in instruments, d
 scripted interactions, with logs and traces saved as files and analysed offline. The same
 method serves a person at the keyboard and a coding agent that can only read files.
 
+What rests on DuckDB's own behaviour and timings, and is to be run again when it is upgraded, is
+in `docs/duckdb-upgrade.md`: a measurement that decides something about the engine goes there too.
+
 ## Principles
 
 - **Measure, don't reason.** A performance fix starts from a measurement, not from reading the

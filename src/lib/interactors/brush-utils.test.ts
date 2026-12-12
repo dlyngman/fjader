@@ -178,10 +178,41 @@ describe('intervalPredicate', () => {
 		expect(sql(0, 1e20)).toContain('BETWEEN 0 AND 100000000000000000000 ELSE');
 	});
 
-	it("rounds a time axis's bounds inwards with no CASE: its offsets are REAL by construction", () => {
+	it('asks a time axis’s range of the column itself, in whole microseconds rounded inwards', () => {
 		const offsets = buildColumnRef('ts', { originSeconds: 1000 })!;
+		// What a preagg table's brush dimension bins: the offset, exactly.
+		expect(String(offsets)).toBe(`CAST(epoch_us("ts") - 1000000000 AS DOUBLE) / 1000000`);
 		expect(String(intervalPredicate(offsets, 0.1, 0.7))).toBe(
-			`CAST((epoch("ts") - 1000) AS REAL) BETWEEN CAST('0.10000000149011612' AS REAL) AND CAST('0.699999988079071' AS REAL)`
+			`CASE WHEN typeof("ts") = 'TIMESTAMP WITH TIME ZONE' THEN epoch_us("ts") BETWEEN 1000100000 AND 1000700000 ELSE "ts" BETWEEN make_timestamp(1000100000) AND make_timestamp(1000700000) END`
+		);
+		// Inwards: a bound between two microseconds takes the one inside.
+		expect(String(intervalPredicate(offsets, 0.1000004, 0.6999996))).toContain(
+			'make_timestamp(1000100001) AND make_timestamp(1000699999)'
+		);
+		// A bound that IS a microsecond keeps its row, whatever the product rounds to.
+		expect(String(intervalPredicate(offsets, 12.37, 12.38))).toContain(
+			'make_timestamp(1012370000) AND make_timestamp(1012380000)'
+		);
+	});
+
+	it('asks a range centuries from the origin too, past what a double holds to the microsecond', () => {
+		// Past 2^53 µs (about 285 years) a double holds no odd integer: stepping
+		// to the microsecond inside never ended. Data from 1700 brushed in 2020.
+		const offsets = buildColumnRef('ts', { originSeconds: 0 })!;
+		const year = 365 * 86400;
+		const far = String(intervalPredicate(offsets, 320 * year + 0.25, 320 * year + 3600.75));
+		expect(far).toContain(
+			`make_timestamp(${Math.ceil((320 * year + 0.25) * 1e6)}) AND make_timestamp(${Math.floor((320 * year + 3600.75) * 1e6)})`
+		);
+		// Either side of the limit, and on it.
+		const limit = Number.MAX_SAFE_INTEGER / 1e6;
+		for (const s of [limit - 1, limit - 1e-6, limit, limit + 1e-6, limit + 1]) {
+			expect(String(intervalPredicate(offsets, s, s + 10))).toContain('make_timestamp(');
+		}
+		// Below the limit the steps still run: a bound a double holds there
+		// exactly is its own microsecond.
+		expect(String(intervalPredicate(offsets, 280 * year + 0.5, 280 * year + 1.5))).toContain(
+			`make_timestamp(${280 * year * 1e6 + 500000}) AND make_timestamp(${280 * year * 1e6 + 1500000})`
 		);
 	});
 

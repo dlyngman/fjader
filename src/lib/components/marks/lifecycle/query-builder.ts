@@ -1,3 +1,4 @@
+import { timeMicrosAlias } from '$lib/sql/time-micros';
 import {
 	isNode,
 	isAggregateExpression,
@@ -27,7 +28,13 @@ import {
 import { isWindowExpression, isVerbatimWindowExpression } from '$lib/sql/expression-utils';
 import type { TransformCompiler } from '$lib/transforms/TransformCompiler';
 import type { ColumnSchema } from '$lib/query-engine/QueryEngine';
-import { BIN_BUCKET_PREFIX, binEdgeSQL, binKeySQL, isBinExpression } from '$lib/sql/bin';
+import {
+	binEdgeAlias,
+	binEdgeExactSQL,
+	binEdgeSQL,
+	binKeySQL,
+	isBinExpression
+} from '$lib/sql/bin';
 import { WINDOW_TIME_PREFIX, isWindowTimeColumn } from '$lib/sql/window-time';
 import type { BinPadding, BinWindow } from '$lib/types';
 import { binWindowSourceFilter } from '$lib/transforms';
@@ -102,6 +109,15 @@ export interface QueryParts {
 	 * holds. Read only for a window that needs the exact value (`exactOrder`).
 	 */
 	timeChannels?: Map<string, ExprNode>;
+	/**
+	 * The time channels whose values the mark also wants EXACT, each as SQL
+	 * (sql/time-micros: the instant's microseconds since the epoch, one
+	 * BIGINT). Selected beside the channel's own column under
+	 * `timeMicrosAlias`, as it is (never cast to REAL), by a query that
+	 * returns the table's rows: one that groups or aggregates has its time
+	 * channels as keys and bin edges, and selects none.
+	 */
+	exactTime?: Map<string, string>;
 	/**
 	 * `nulls="drop"`: the categorical channels whose NULL the mark leaves out.
 	 * Stated by CHANNEL, not by source column, so every path filters in the
@@ -243,6 +259,33 @@ export interface AssembleOptions {
  */
 export function castReal(expr: unknown): ExprNode {
 	return coalesce(cast(expr as ExprNode, 'REAL'), sql`'NaN'::REAL`) as ExprNode;
+}
+
+/**
+ * `parts` with its exact time channels' values in the select (`exactTime`),
+ * each one BIGINT column as it is: after any cast to REAL, which it must
+ * not have, and in the order after its channel. Only for a query of the
+ * table's own rows.
+ */
+export function withExactTime(parts: QueryParts): QueryParts {
+	const exact = parts.exactTime;
+	if (!exact || exact.size === 0) return parts;
+	if (parts.hasAggregates || parts.hasWindowAggregates || parts.groupKeys !== null) return parts;
+	const selectDef: Record<string, unknown> = { ...parts.selectDef };
+	const selected = new Set<string>();
+	for (const [channel, micros] of exact) {
+		if (!(channel in parts.selectDef)) continue;
+		selectDef[timeMicrosAlias(channel)] = sql([micros] as unknown as TemplateStringsArray);
+		selected.add(channel);
+	}
+	// Ordered by the channel, then by its exact value: far from the origin
+	// many instants share one f32, and rows drawn at their exact positions
+	// in whatever order the database had those ties would run backwards.
+	const orderChannels =
+		parts.orderChannels?.flatMap((channel) =>
+			selected.has(channel) ? [channel, timeMicrosAlias(channel)] : [channel]
+		) ?? null;
+	return { ...parts, selectDef, orderChannels };
 }
 
 /**
@@ -754,9 +797,7 @@ function groupedBase(
 	table: string,
 	parts: QueryParts,
 	binKeys: BinKey[],
-	filters: ExprNode[],
-	/** The keys to carry out as they are, each under its alias (`bucketsFor`). */
-	buckets: readonly { alias: string; sql: string }[] = []
+	filters: ExprNode[]
 ): SelectQuery {
 	const { selectDef, nonAggregateGroupBy, groupByChannels = [], idJoins = [] } = parts;
 	const edgeOf = new Map<string, string>();
@@ -813,10 +854,16 @@ function groupedBase(
 						`CAST(COALESCE(${ID_JOIN}${join}.id, -1) AS REAL)`
 					] as unknown as TemplateStringsArray) as ExprNode);
 	}
-	// A time bin's bucket, for the padding's join: the key's own column.
-	for (const bucket of buckets) {
-		const k = keyColumn.get(bucket.sql);
-		if (k) outer[bucket.alias] = sql([k] as unknown as TemplateStringsArray) as ExprNode;
+	// Each time bin's edges exactly, beside their channels (sql/bin's
+	// BIN_EDGE_PREFIX): of the key, as the edges are.
+	for (const key of binKeys) {
+		const k = sqlColumn(key.alias).toString();
+		for (const [channel, bin] of key.channels) {
+			if (bin.kind !== 'time' || !(channel in outer)) continue;
+			outer[binEdgeAlias(channel)] = sql([
+				binEdgeExactSQL(bin, k)
+			] as unknown as TemplateStringsArray) as ExprNode;
+		}
 	}
 	const grouped = Query.from(table).select(inner);
 	if (parts.hasAggregates || binKeys.length > 0) grouped.groupby(groupBy);
@@ -1008,16 +1055,6 @@ export function assembleQuery(opts: AssembleOptions): Query {
 	// A having() names aggregates over the source rows and is added to the query
 	// it is handed: it needs the one-level form.
 	const binKeys = transformCompiler.hasHaving() ? [] : (parts.binKeys ?? sharedBinKeys(parts));
-	// The time bins' buckets, carried to the padding when it is the first
-	// thing done to the grouped rows (it joins on them and drops them, so no
-	// other transform sees a column that is not a channel).
-	const firstTransform = transformCompiler.sqlTransforms.find((t) => t.where === undefined);
-	const buckets =
-		hasSQLTransforms && !parts.padded && firstTransform?.type === 'dense'
-			? binKeys
-					.filter((key) => key.channels[0][1].kind === 'time')
-					.map((key, i) => ({ alias: `${BIN_BUCKET_PREFIX}${i}`, sql: key.sql }))
-			: [];
 	let q: SelectQuery;
 	// The row filters are in the query already: inside, with the other filters.
 	let rowFiltersApplied = skipRowFilters;
@@ -1029,9 +1066,21 @@ export function assembleQuery(opts: AssembleOptions): Query {
 		// Inside, with the other filters: the outer level has no source columns.
 		if (!skipRowFilters) allFilters.push(...transformCompiler.rowFilters());
 		rowFiltersApplied = true;
-		q = groupedBase(table, parts, binKeys, allFilters, buckets);
+		q = groupedBase(table, parts, binKeys, allFilters);
 	} else {
-		q = Query.from(table).select(selectDef as Record<string, ExprNode>);
+		// The one-level form: a time bin's exact edges are of its bucket, which
+		// the query is grouped by (below), so they are of a group's key.
+		const exactEdges: Record<string, ExprNode> = {};
+		if (hasAggregates && nonAggregateGroupBy.length > 0) {
+			for (const channel of parts.groupByChannels ?? []) {
+				const bin = parts.bins?.[channel];
+				if (bin?.kind !== 'time' || selectDef[channel] == null) continue;
+				exactEdges[binEdgeAlias(channel)] = sql([
+					binEdgeExactSQL(bin, binKeySQL(bin))
+				] as unknown as TemplateStringsArray) as ExprNode;
+			}
+		}
+		q = Query.from(table).select({ ...(selectDef as Record<string, ExprNode>), ...exactEdges });
 		if (hasAggregates && nonAggregateGroupBy.length > 0) {
 			// The one-level form (a having()): grouped by every edge, and by
 			// each time bin's bucket beside them. The edges are functions of
@@ -1055,8 +1104,7 @@ export function assembleQuery(opts: AssembleOptions): Query {
 				groupKeys: parts.groupKeys,
 				bins: parts.bins ?? null,
 				padded: parts.padded ?? false,
-				binWindow,
-				buckets
+				binWindow
 			},
 			{ skipRowFilters: rowFiltersApplied }
 		);
@@ -1100,7 +1148,19 @@ export function assembleQuery(opts: AssembleOptions): Query {
 		: null;
 	const order = outerOrder(orderChannels, alignment);
 	if (order) {
-		result = result.orderby(...order.map((ch) => sqlColumn(ch)));
+		// By each channel, then by its exact edge where the result carries one
+		// (a time bin's: sql/bin's BIN_EDGE_PREFIX). Far from the origin, bins
+		// narrower than an f32's step share their edges' floats, and by those
+		// alone the database returns them in its own order: the rows are then
+		// not bin after bin, which is what reads them at stride (the layout, a
+		// rebin's map, a fit) and what a path draws.
+		const exposed = new Set(selectAliases(result));
+		result = result.orderby(
+			...order.flatMap((ch) => {
+				const exact = binEdgeAlias(ch);
+				return exposed.has(exact) ? [sqlColumn(ch), sqlColumn(exact)] : [sqlColumn(ch)];
+			})
+		);
 	}
 	if (limit) {
 		result = result.limit(limit);
@@ -1377,6 +1437,7 @@ export function assembleMarkSQL(opts: MarkSQLOptions): string | null {
 		}
 		selected = { ...parts, selectDef: castSelectDef };
 	}
+	selected = withExactTime(selected);
 	return assembleQuery({
 		table,
 		parts: selected,

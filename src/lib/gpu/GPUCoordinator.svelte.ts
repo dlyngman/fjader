@@ -38,6 +38,7 @@ import {
 import { trackScalesById } from './tracked-scales';
 import { TableColumns } from './TableColumns.svelte';
 import { TableMasks } from './TableMasks.svelte';
+import { TimeColumns, type TimeOriginScale } from './TimeColumns.svelte';
 import { BitsetCompactor, ScratchBuffer } from './BitsetCompactor';
 import { layerSamples, type MsaaPreference } from './layer-msaa';
 import {
@@ -1948,6 +1949,9 @@ export class GPUCoordinator {
 		// The slot resolve goes first: registered compute work may read a band
 		// scale, and everything in the render passes below reads `resolved`.
 		this.#encodeSlotResolve(commandEncoder);
+		// The time columns behind their source or their scale's GPU origin,
+		// before anything reads a column (the work below, morphs, placement).
+		this.#timeColumns?.encode(commandEncoder);
 
 		// Work tied to a chart runs only when that chart is in this frame's draw
 		// list, which stamped it with this frame's id. Its output buffers keep the
@@ -2057,6 +2061,9 @@ export class GPUCoordinator {
 		this.#device!.queue.submit(this.#submitArray as [GPUCommandBuffer]);
 		// What was retired may go: the commands that could read it are submitted.
 		if (this.#retiredBuffers.length > 0) this.#destroyRetired();
+		// Between frames: what follows a GPU origin (the guides' values, the
+		// derived columns, the params) is all at the new one in the next.
+		if (this.#timeColumns) this.#stepTimeOrigins(this.#timeColumns.scales);
 
 		if (capture) {
 			this.#captureRequest = null;
@@ -3873,7 +3880,12 @@ export class GPUCoordinator {
 	#sharedVersion = 0;
 
 	get #shared(): number {
-		return this.#sharedVersion + this.tableColumns.writes + this.tableMasks.writes;
+		return (
+			this.#sharedVersion +
+			this.tableColumns.writes +
+			this.tableMasks.writes +
+			(this.#timeColumns?.writes ?? 0)
+		);
 	}
 
 	/**
@@ -5341,6 +5353,126 @@ fn fragmentMain(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32
 	#tableColumns: TableColumns | null = null;
 
 	/**
+	 * The time columns: each exact as one 64-bit integer a row, and derived to an
+	 * f32 a row near the view for each scale that draws it (TimeColumns). Made
+	 * when first asked for; from then on a frame derives whichever is behind,
+	 * before anything reads a column, and steps the scales' GPU origins after
+	 * its submit (#stepTimeOrigins).
+	 */
+	get timeColumns(): TimeColumns {
+		return (this.#timeColumns ??= new TimeColumns(this));
+	}
+	#timeColumns: TimeColumns | null = null;
+
+	/**
+	 * Move the GPU origin of each time scale that is due one (TimeScaleState:
+	 * only a scale whose every mark draws a derived column is). After the
+	 * frame's submit, never inside a frame: the guides send their values less
+	 * the origin from Svelte, the params are the domain less it, and the
+	 * derived columns are seconds from it, and a frame must see all three at
+	 * one origin. The scale joins the loop, so the next frame draws its charts.
+	 *
+	 * - 'soft' (the view is some tens of its widths from the origin): once the
+	 *   scale rests, no chart on it pans, and no morph moved its charts' rows
+	 *   in this frame or the last.
+	 *   Nor while a renderer of one of its charts holds a layout (a rebin:
+	 *   holdLayout).
+	 * - 'hard' (the view has outrun that margin: a zoom that never rests, a
+	 *   view set far away at once): now. Waiting would leave every mark on
+	 *   the scale too coarse to read for as long as one of them morphs. What
+	 *   is in flight lands: a held layout is ended first (holdLayout's
+	 *   `end`), and every mark that follows the origin commits its positions
+	 *   again for the new one (RendererCommit.origin), which lands them. A
+	 *   morph of values on the other axis goes on.
+	 *
+	 * The charts' pan images are at the old origin: given up.
+	 */
+	#stepTimeOrigins(scales: readonly TimeOriginScale[]): void {
+		for (let i = 0; i < scales.length; i++) {
+			const scale = scales[i];
+			const due = scale.gpuOriginDue();
+			if (due === 'no') continue;
+			const charts = scale._affectedChartsArray;
+			const frameId = this.#frameId;
+			const hard = due === 'hard';
+			let held = !hard && !scale.isAtRest();
+			if (charts && !hard) {
+				for (let c = 0; c < charts.length && !held; c++) {
+					const chart = this.#registeredCharts.get(charts[c]);
+					if (!chart) continue;
+					if (this.#layoutHolds.has(chart.chartId) || chart.panning) held = true;
+					else if (chart.morphedFrame >= frameId - 1) {
+						held = true;
+						// A morph's last frames may be the loop's last: one more
+						// frame, so the step is tried again once they are past.
+						// (A held layout asks on its release; a pan and an
+						// unrested scale keep frames coming while they last.)
+						this.invalidateChart(chart.chartId);
+					}
+				}
+			}
+			if (held) continue;
+			// Hard: the held layouts land first, so nothing keeps a commit back.
+			if (hard && charts && this.#layoutHolds.size > 0) {
+				const ends: (() => void)[] = [];
+				for (let c = 0; c < charts.length; c++) {
+					const of = this.#layoutHolds.get(charts[c]);
+					if (of) for (const end of of) if (!ends.includes(end)) ends.push(end);
+				}
+				for (const end of ends) end();
+			}
+			if (!scale.setGpuOrigin(scale.gpuOriginWanted())) continue;
+			this.timeOriginSteps++;
+			if (due === 'hard') this.timeOriginHardSteps++;
+			if (!charts) continue;
+			for (let c = 0; c < charts.length; c++) {
+				const chart = this.#registeredCharts.get(charts[c]);
+				if (!chart) continue;
+				this.#dropImage(chart);
+				this.invalidateChart(chart.chartId);
+			}
+		}
+	}
+	/** Layouts held on the GPU (a rebin's hold), a chart, each by what ends it: no soft origin step under one, and a hard step ends them first (holdLayout). */
+	#layoutHolds = new Map<string, Set<() => void>>();
+
+	/**
+	 * A renderer holds a layout on the GPU for a while (a rebin: the held
+	 * rows, or a cut's pieces, until the new rows land and through the seam
+	 * fade). It was written for the GPU origin as it is, and a commit for a
+	 * new origin waits for the hold's end: the held rows would be drawn
+	 * displaced meanwhile. So a soft step waits for the hold, and a hard one
+	 * calls `end` first (the hold lands what it kept).
+	 *
+	 * Returns the release: call once.
+	 */
+	holdLayout(chartIds: readonly string[], end: () => void): () => void {
+		const ids = [...chartIds];
+		for (const id of ids) {
+			let ends = this.#layoutHolds.get(id);
+			if (!ends) this.#layoutHolds.set(id, (ends = new Set()));
+			ends.add(end);
+		}
+		let released = false;
+		return () => {
+			if (released) return;
+			released = true;
+			for (const id of ids) {
+				const ends = this.#layoutHolds.get(id);
+				ends?.delete(end);
+				if (ends?.size === 0) this.#layoutHolds.delete(id);
+			}
+			// A step that waited may go now.
+			if (ids.length > 0) this.invalidateChart(ids[0]);
+		};
+	}
+
+	/** GPU origin steps taken: for a test page's count. */
+	timeOriginSteps = 0;
+	/** Those of them taken at once (a zoom that never rested). */
+	timeOriginHardSteps = 0;
+
+	/**
 	 * The masks over the tables' resident rows: a bit a row a set of clauses,
 	 * shared by the marks under that set (TableMasks). Made when first asked
 	 * for; from then on a frame computes whichever of them changed, in one
@@ -5816,6 +5948,8 @@ fn fragmentMain(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32
 		this.#tableMasks = null;
 		this.#tableColumns?.destroy();
 		this.#tableColumns = null;
+		this.#timeColumns?.destroy();
+		this.#timeColumns = null;
 		this.#bitsetCompactor?.destroy();
 		this.#bitsetCompactor = null;
 		this.#cullGrid?.destroy();

@@ -348,6 +348,9 @@ export class MarkColumns {
 		this.#sayRest();
 	}
 
+	/** The origin the last commit's positions were made for. */
+	#origin = 0;
+
 	/** A commit arrived whose rest has not been said (MarkColumnsOptions.onRest). */
 	#restOwed = false;
 
@@ -363,7 +366,12 @@ export class MarkColumns {
 	#commit(renderer: BaseGPURenderer, commit: RendererCommit, said: CommitRows | null): void {
 		const rows = rowsOf(said, commit);
 		const last = this.#rows;
-		const eligible = rows !== null && !said!.lands && this.#options.scales() !== null;
+		// Positions made for another GPU origin than the last commit's
+		// (RendererCommit.origin): the same rows written again, which land.
+		const origin = commit.origin ?? 0;
+		const rewritten = origin !== this.#origin;
+		this.#origin = origin;
+		const eligible = rows !== null && !said!.lands && !rewritten && this.#options.scales() !== null;
 		// Another shape than the rows on screen: resampled below, or landed.
 		const reshaped =
 			rows !== null &&

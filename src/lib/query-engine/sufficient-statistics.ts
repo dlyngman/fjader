@@ -276,8 +276,8 @@ export function rewriteForPreagg(
  * exactly by bin index; the edge bins are never selected, so a brush reaching
  * past the window reads the base table instead.
  *
- * Produces, with idx = CAST(FLOOR((columnRef - d0) * scaleFactor) AS INTEGER):
- * CASE WHEN idx < 0 THEN -1 WHEN idx >= bins THEN bins ELSE idx END
+ * Produces, with fine = FLOOR((columnRef - d0) * scaleFactor), a DOUBLE:
+ * CASE WHEN fine < 0 THEN -1 WHEN fine >= bins THEN bins ELSE CAST(fine AS INTEGER) END
  * (a NULL value stays NULL).
  */
 export function buildBinExpr(
@@ -294,12 +294,13 @@ export function buildBinExpr(
 	// such as 1.4107142857142858 is a DECIMAL to DuckDB, and an integer column
 	// minus a whole d0 stays an integer: their product overflowed DECIMAL(18).
 	const value = cast(columnRef, 'DOUBLE');
-	const idx = cast(
-		floor(mul(sub(value, literal(d0)), literal(scaleFactor))),
-		'INTEGER'
-	) as ExprNode;
+	// Compared as a DOUBLE, and cast only inside the window: a row far from a
+	// deep view (years from a minute wide one) is billions of bins away, past
+	// what an INTEGER holds, and the cast would fail the whole query.
+	const fine = floor(mul(sub(value, literal(d0)), literal(scaleFactor))) as ExprNode;
+	const idx = cast(fine, 'INTEGER') as ExprNode;
 	const expr =
-		sql`CASE WHEN ${idx} < 0 THEN -1 WHEN ${idx} >= ${bins} THEN ${bins} ELSE ${idx} END` as ExprNode;
+		sql`CASE WHEN ${fine} < 0 THEN -1 WHEN ${fine} >= ${bins} THEN ${bins} ELSE ${idx} END` as ExprNode;
 
 	return { expr, d0, scaleFactor, bins };
 }

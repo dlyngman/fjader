@@ -331,6 +331,15 @@ describe('a binned time axis, padded by dense()', () => {
 		expect(Number(rows[27].y)).toBe(0);
 		expect(Number(rows[30].y)).toBe(24);
 		expect(rows.map((r) => Number(r.n)).slice(18, 22)).toEqual([24, 24, 0, 0]);
-		expect(Object.keys(rows[0]).sort()).toEqual(['n', 'x1', 'x2', 'y']);
+		// The channels, and beside each time bin edge its exact value: no
+		// window's order column, which is the query's own.
+		expect(Object.keys(rows[0]).sort()).toEqual([
+			'__dplot_edge_x1',
+			'__dplot_edge_x2',
+			'n',
+			'x1',
+			'x2',
+			'y'
+		]);
 	});
 });

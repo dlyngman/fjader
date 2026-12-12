@@ -1,4 +1,27 @@
 import type { Table } from '@uwdata/flechette';
+import { timeMicrosAlias } from '$lib/sql/time-micros';
+import { binEdgeAlias } from '$lib/sql/bin';
+
+/** A time channel's exact values as a result holds them: a batch's microseconds since the epoch, an i64 a row. */
+export interface TimeMicrosBatches {
+	micros: BigInt64Array[];
+	rows: number;
+}
+
+/** A column's batches as BigInt64Arrays, or null when it is not a BIGINT column without NULLs. */
+function int64Batches(column: unknown): BigInt64Array[] | null {
+	const data = (
+		column as { data?: readonly { values: unknown; length: number; nullCount: number }[] } | null
+	)?.data;
+	if (!data) return null;
+	const batches: BigInt64Array[] = [];
+	for (const batch of data) {
+		const values = batch.values;
+		if (!(values instanceof BigInt64Array) || batch.nullCount) return null;
+		if (batch.length) batches.push(values.subarray(0, batch.length));
+	}
+	return batches;
+}
 
 export class ArrowDataAccessor {
 	arrowTable: Table;
@@ -89,6 +112,41 @@ export class ArrowDataAccessor {
 		return arr;
 	}
 
+	/**
+	 * A time channel's exact values (sql/time-micros), as the result holds
+	 * them: a BigInt64Array a record batch, in order, each exactly its rows.
+	 * Views of the result's own memory: nothing copied, joined up or
+	 * converted (getColumn would make one Float32Array of them), and no row
+	 * touched. Null when the result has none for the channel.
+	 */
+	timeMicros(channel: string): TimeMicrosBatches | null {
+		const micros = int64Batches(this.arrowTable.getChild(timeMicrosAlias(channel)));
+		if (!micros) return null;
+		let rows = 0;
+		for (let i = 0; i < micros.length; i++) rows += micros[i].length;
+		return { micros, rows };
+	}
+
+	/**
+	 * A time bin edge channel's exact values (sql/bin's BIN_EDGE_PREFIX): a
+	 * DOUBLE of seconds from the scale's origin a row, as the result holds
+	 * them (getColumn would round each to an f32, which is what they are
+	 * here to avoid). Null when the result has none for the channel. A
+	 * binned result is rows a bin, bounded by the screen, not by the data.
+	 */
+	binEdges(channel: string): Float64Array | null {
+		const kept = this.#binEdges.get(channel);
+		if (kept !== undefined) return kept;
+		const column = this.arrowTable.getChild(binEdgeAlias(channel));
+		const values = column && !column.nullCount ? column.toArray() : null;
+		const edges = values instanceof Float64Array ? values : null;
+		// The same array each time it is asked for: it is the bins' identity
+		// (what a renderer compares to tell these rows from the last).
+		this.#binEdges.set(channel, edges);
+		return edges;
+	}
+	#binEdges = new Map<string, Float64Array | null>();
+
 	withOverlays(overlays: Record<string, Float32Array>): OverlayDataAccessor {
 		return new OverlayDataAccessor(this, new Map(Object.entries(overlays)));
 	}
@@ -120,6 +178,12 @@ export class OverlayDataAccessor {
 
 	getColumn(name: string): Float32Array | ArrayLike<unknown> | null {
 		return this.#overlays.get(name) ?? this.#base.getColumn(name);
+	}
+
+	/** The base's exact bin edges: an overlay adds channels and leaves the rows as they are. */
+	binEdges(channel: string): Float64Array | null {
+		const base = this.#base as { binEdges?: (channel: string) => Float64Array | null };
+		return base.binEdges?.(channel) ?? null;
 	}
 
 	/** Merge new overlays with existing ones, keeping the same base. */

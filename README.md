@@ -20,11 +20,12 @@ pip install "fjader[streamlit]"    # Python: Streamlit
 
 fjader needs Chrome 157 or later, or another Chromium browser on that version. It relies on three recent features other browsers don't ship yet: WebGPU's `immediate_address_space`, through which every chart passes its scales to the shaders (so every zoom and pan uses it); HTML-in-Canvas (`GPUQueue.drawElementImageToTexture`), through which all of a chart's text, axis labels included, is drawn on the GPU; and the `Temporal` API, used for calendar offsets. There is no fallback renderer: without immediates or HTML-in-Canvas, fjader stops at startup with a message naming what is missing.
 
-Three things to know before using it in a deployed app:
+Four things to know before using it in a deployed app:
 
 - **Data goes to the browser in full.** The Python widget and the Streamlit component send every column of a DataFrame to the browser, where DuckDB-WASM queries it. Anyone viewing the app can extract it, so pass only the columns you mean to show. In Jupyter, saved widget state can also store the data in the notebook file.
 - **DuckDB-WASM loads from jsDelivr at runtime by default.** A Svelte app can serve the files itself with `initFjader({ bundles })`, or pass a DuckDB instance it already has with `initFjader(connectionFrom(conn))`. `Fjader.render()`, the Python widget and Streamlit always load from the CDN, so locked-down networks that block it cannot render charts with them.
 - **Specs are trusted input.** A spec's `{ "sql": "…" }` field runs as raw SQL in the viewer's DuckDB-WASM. Don't build specs from untrusted input.
+- **A mark that draws every row is supported up to about 16 million rows.** Aggregated and binned marks are sized by the chart, not by the data, so the table itself can be larger; the limit is for marks that draw each row, such as a scatter or a raw line. It follows from WebGPU's default buffer limits. Past it, such a mark on a time axis is still drawn, but zoomed in to seconds over a span of years its points snap to coarse steps.
 
 ## Svelte
 

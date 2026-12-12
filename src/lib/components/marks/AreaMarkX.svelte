@@ -274,6 +274,11 @@
 		table: entry.table,
 		transforms: effectiveTransforms,
 		select: { ...channelSelect, ...resolvedTip.extraSelect },
+		// A time y of the table's rows is drawn from a column derived on the
+		// GPU, exact at any zoom. A SQL stack passes the exact values through (it
+		// is a window over the row query); a binned or aggregated area's query
+		// selects none, and it draws its arrays as before.
+		exactTime: true,
 		// The fill and its outline read a padded grid as well as runs (PathShaderLib).
 		_rowLayouts: READS_RUNS_AND_GRIDS,
 		// Connected topology - ordered by dimension (y)
@@ -297,14 +302,16 @@
 	// --- DATA RESOLUTION ---
 
 	// Y data: the independent dimension
-	let yData = $derived.by(() =>
+	// A time channel's derived column, or nothing while one is on its way
+	// (MarkLifecycleV2.positionData); else the result's rows as an array.
+	const yArray = () =>
 		resolveChannelData({
 			value: entry.y,
 			channel: 'y',
 			dataAccessor: setup?.data,
 			instanceCount
-		})
-	);
+		});
+	let yData = $derived.by(() => (setup ? setup.positionData('y', yArray) : yArray()));
 
 	// X right (x2): Stack output 'x1' -> x2 prop -> default column
 	let xRightData = $derived.by(() =>
@@ -417,6 +424,9 @@
 	const fillInputs: AreasInputs = {
 		get markId() {
 			return markId;
+		},
+		get edgeOrigin() {
+			return setup?.edgeOriginOf('y') ?? 0;
 		},
 		get dimData() {
 			return yData!;

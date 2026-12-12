@@ -47,6 +47,10 @@ async function setup() {
 		}
 	};
 	let staged: { flush(): void } | null = null;
+	/** The layouts held (GPUCoordinator.holdLayout), each its charts; how many were let go of. */
+	const holds: string[][] = [];
+	const ends: (() => void)[] = [];
+	let released = 0;
 	const coordinator = {
 		acquirePipeline: async () => ({ pipeline: {}, dataLayout: {} }),
 		releaseRenderer: () => {},
@@ -58,6 +62,11 @@ async function setup() {
 		retire: () => {},
 		stageWrites: (r: typeof staged) => (staged = r),
 		unstageWrites: () => (staged = null),
+		holdLayout: (charts: readonly string[], end: () => void) => {
+			holds.push([...charts]);
+			ends.push(end);
+			return () => void released++;
+		},
 		addAnimatedSource: () => {},
 		removeAnimatedSource: () => {}
 	};
@@ -97,7 +106,11 @@ async function setup() {
 			return [...gpu];
 		},
 		setVersion: (v: number) => (version = v),
-		setNext: (d: RebinDecision) => (next = d)
+		setNext: (d: RebinDecision) => (next = d),
+		holds,
+		/** End the last hold, as the coordinator does before a step that cannot wait. */
+		endHold: () => ends.at(-1)!(),
+		released: () => released
 	};
 }
 
@@ -465,5 +478,123 @@ describe('a column refilled in place, with a version', () => {
 		frame();
 		renderer.commit(commitOf(ticks, 1));
 		expect(frame()).not.toContain('binding-0');
+	});
+});
+
+describe('a time bin’s edges written again for another GPU origin', () => {
+	// The rows' identity: their exact lower edges, the same array for as long
+	// as the result is, whatever f32 is uploaded for them (gpu/bin-edges).
+	const IDS = Float64Array.of(315_619_200, 315_619_201, 315_619_202);
+	const values = new Float32Array([1, 2, 3]);
+	const commit = (over: Partial<RendererCommit>): RendererCommit => ({
+		binning: null,
+		morphed: null,
+		columns: [],
+		uniforms: [[CONSTANTS, uniform()]],
+		count: 3,
+		...over
+	});
+
+	it('where the edges are columns (a histogram along x): they are uploaded, and nothing travels', async () => {
+		const { renderer, frame, morphs } = await setup();
+		const morphed = { bandAxis: 'x' as const, bandIds: IDS, channels: [[Y, values]] as const };
+		renderer.commit(commit({ morphed, columns: [[X, new Float32Array(3)]] }));
+		frame();
+		expect(morphs.length).toBe(1);
+
+		// The origin stepped: other f32 for the same edges, the same ids and values.
+		const stepped = new Float32Array([0, 1, 2]);
+		renderer.commit(commit({ morphed: { ...morphed }, columns: [[X, stepped]] }));
+		const wrote = frame();
+		expect(morphs.length).toBe(1);
+		expect(wrote).not.toContain('morph');
+		expect(wrote.length).toBe(1);
+	});
+
+	it('where the edges are morphed channels (bars along y): a commit for another origin lands at once', async () => {
+		const { renderer, frame, morphs } = await setup();
+		const before = new Float32Array(3);
+		renderer.commit(commit({ morphed: { bandAxis: 'y', bandIds: IDS, channels: [[X, before]] } }));
+		frame();
+		expect(morphs.length).toBe(1);
+
+		// New arrays for the same edges ARE a morphed write: without `land`
+		// the rows would travel from values counted from the old origin.
+		const stepped = new Float32Array([0, 1, 2]);
+		renderer.commit(
+			commit({ morphed: { bandAxis: 'y', bandIds: IDS, channels: [[X, stepped]] }, origin: 4096 })
+		);
+		frame();
+		expect(morphs.length).toBe(2);
+		expect(morphs[1]).toMatchObject({ data: stepped, land: 'all', held: false });
+
+		// The same origin again, other rows: an ordinary update, which travels.
+		const next = new Float32Array([1, 2, 3]);
+		renderer.commit(
+			commit({ morphed: { bandAxis: 'y', bandIds: IDS, channels: [[X, next]] }, origin: 4096 })
+		);
+		frame();
+		expect(morphs[2]).toMatchObject({ data: next, held: false });
+		expect(morphs[2].land).toBeUndefined();
+	});
+
+	it('is not made while a layout is held: the renderer tells the coordinator for as long as it holds', async () => {
+		const { renderer, source, frame, setVersion, setNext, holds, released } = await setup();
+		const binning = { source, options: { geometry: 'point' as const } };
+		renderer.commit(path(new Float32Array(3), { travels: true, binning }));
+		frame();
+		expect(holds).toEqual([]);
+
+		// A merge holds the layout drawn: no GPU origin step under it.
+		setVersion(2);
+		setNext({ kind: 'hold', map: new Uint32Array([4, 3, 3, 1, 0, 1, 2]) });
+		renderer.commit(path(new Float32Array(2), { travels: true, binning, count: 2 }));
+		frame();
+		expect(holds).toEqual([['chart-1']]);
+		expect(released()).toBe(0);
+
+		// Another result during the hold: the same hold, told once.
+		setVersion(3);
+		renderer.commit(path(new Float32Array(2), { travels: true, binning, count: 2 }));
+		frame();
+		expect(holds.length).toBe(1);
+
+		// The hold ends: let go of, once.
+		setVersion(4);
+		setNext(null);
+		renderer.commit(path(new Float32Array(3), { travels: true, binning }));
+		frame();
+		expect(released()).toBe(1);
+
+		// A renderer destroyed while holding lets go too.
+		setVersion(5);
+		setNext({ kind: 'hold', map: new Uint32Array([4, 3, 3, 1, 0, 1, 2]) });
+		renderer.commit(path(new Float32Array(2), { travels: true, binning, count: 2 }));
+		frame();
+		expect(holds.length).toBe(2);
+		renderer.destroy();
+		expect(released()).toBe(2);
+	});
+
+	it('gives way to a step that cannot wait: the hold lands what it kept, at once', async () => {
+		const { renderer, source, frame, setVersion, setNext, endHold, released } = await setup();
+		const binning = { source, options: { geometry: 'point' as const } };
+		renderer.commit(path(new Float32Array(3), { travels: true, binning }));
+		frame();
+		setVersion(2);
+		setNext({ kind: 'hold', map: new Uint32Array([4, 3, 3, 1, 0, 1, 2]) });
+		const dim2 = new Float32Array([0, 1]);
+		const kept = path(new Float32Array(2), { travels: true, binning, count: 2 });
+		renderer.commit({ ...kept, columns: [[X, dim2]] });
+		frame();
+		expect(renderer.instanceCount).toBe(3);
+
+		// The coordinator ends it: the kept commit is the layout now.
+		endHold();
+		expect(released()).toBe(1);
+		expect(renderer.instanceCount).toBe(2);
+		// Ended twice (two steps in a row): nothing more.
+		endHold();
+		expect(released()).toBe(1);
 	});
 });

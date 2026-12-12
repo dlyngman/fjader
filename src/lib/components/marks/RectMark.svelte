@@ -266,6 +266,10 @@
 		},
 		table: entry.table,
 		transforms: entry.transforms ?? [],
+		// A time bin's edges are uploaded from their exact values less the
+		// scale's GPU origin (edgesOr below), so the mark follows that origin
+		// where its time axis is binned. Its other extents are arrays as ever.
+		exactTime: 'bins',
 		select: { ...channelSelect, ...resolvedTip.extraSelect }
 	});
 
@@ -279,6 +283,11 @@
 	let instanceCount = $derived(computeInstanceCount(setup?.data));
 
 	// --- DATA RESOLUTION ---
+
+	// A time bin's edge is uploaded as made from its exact value where the
+	// result carries one (MarkLifecycleV2.edgeData); else the channel's rows.
+	const edgesOr = <T,>(channel: string, array: () => T) =>
+		setup ? setup.edgeData(channel, array) : array();
 
 	// X Data: Extent channels with band/linear branching
 	let xData = $derived.by(() => {
@@ -295,18 +304,12 @@
 			});
 			return arr ? { x0Data: arr, x1Data: arr } : null;
 		}
-		const x0 = resolveChannelData({
-			value: ex1,
-			channel: 'x1',
-			dataAccessor: setup?.data,
-			instanceCount
-		});
-		const x1 = resolveChannelData({
-			value: ex2,
-			channel: 'x2',
-			dataAccessor: setup?.data,
-			instanceCount
-		});
+		const x0 = edgesOr('x1', () =>
+			resolveChannelData({ value: ex1, channel: 'x1', dataAccessor: setup?.data, instanceCount })
+		);
+		const x1 = edgesOr('x2', () =>
+			resolveChannelData({ value: ex2, channel: 'x2', dataAccessor: setup?.data, instanceCount })
+		);
 		return x0 && x1 ? { x0Data: x0, x1Data: x1 } : null;
 	});
 
@@ -328,18 +331,12 @@
 			});
 			return arr ? { y0Data: arr, y1Data: arr } : null;
 		}
-		const y0 = resolveChannelData({
-			value: ey1,
-			channel: 'y1',
-			dataAccessor: setup?.data,
-			instanceCount
-		});
-		const y1 = resolveChannelData({
-			value: ey2,
-			channel: 'y2',
-			dataAccessor: setup?.data,
-			instanceCount
-		});
+		const y0 = edgesOr('y1', () =>
+			resolveChannelData({ value: ey1, channel: 'y1', dataAccessor: setup?.data, instanceCount })
+		);
+		const y1 = edgesOr('y2', () =>
+			resolveChannelData({ value: ey2, channel: 'y2', dataAccessor: setup?.data, instanceCount })
+		);
 		return y0 && y1 ? { y0Data: y0, y1Data: y1 } : null;
 	});
 
@@ -398,6 +395,16 @@
 	/** What the driver draws from: getters, so its effects track the mark's state. */
 	const rectsInputs: RectsInputs = {
 		markId,
+		// A time-binned axis's rows by their exact lower edges, where the
+		// result carries them: what tells these bins from the last ones.
+		get bandIds() {
+			const band = setup?.alignedBand;
+			return band ? (setup?.exactEdges(`${band}1`) ?? null) : null;
+		},
+		get edgeOrigin() {
+			const band = setup?.alignedBand;
+			return band ? (setup?.edgeOriginOf(`${band}1`) ?? 0) : 0;
+		},
 		get x0Data() {
 			return x0Data;
 		},

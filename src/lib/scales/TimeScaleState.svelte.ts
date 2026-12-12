@@ -7,6 +7,8 @@ import { LinearScaleState, extentSource, extentSources } from './LinearScaleStat
 import type { ExtentOptions, LinearScaleOptions } from './LinearScaleState.svelte';
 import type { GPUCoordinator } from '$lib/gpu/GPUCoordinator.svelte';
 import { formatDate } from './format-date';
+import { originDue, originFor } from '$lib/gpu/time-derive';
+import type { GpuScaleState } from './LinearScaleState.svelte';
 
 /**
  * TimeScaleState extends LinearScaleState with datetime awareness.
@@ -81,6 +83,194 @@ export class TimeScaleState extends LinearScaleState {
 	}
 
 	// ===========================================================================
+	// GPU ORIGIN
+	// ===========================================================================
+
+	/**
+	 * The point the GPU counts this scale's time from, in seconds from t0: a
+	 * whole number. An f32 of seconds from t0 is too coarse far from it (32 s
+	 * ten years out), so the GPU's params are the domain less this, and a
+	 * time column is derived for it (gpu/time-derive.ts): numbers near the
+	 * view, which an f32 holds exactly enough. 0 until something derives its
+	 * columns for the scale and moves it (setGpuOrigin): until then the GPU
+	 * sees offsets from t0, as it always has.
+	 *
+	 * The GPU's alone: t0, the domain, ticks, labels, brushes and bins are in
+	 * seconds from t0 and do not know of it.
+	 */
+	#gpuOrigin = 0;
+	#gpuOriginVersion = 0;
+	#drawnScratch = new Float64Array(2);
+	/**
+	 * The same number as state, for what sends VALUES on this scale to the
+	 * GPU from Svelte (an axis's ticks, a grid's lines, a constant rule): they
+	 * send a value less the origin, and write it again when the origin moves.
+	 * Apart from the plain field, which the frame's own code reads (packing
+	 * the params, whether a step is due) without subscribing whatever effect
+	 * it runs in.
+	 */
+	#gpuOriginSeen = $state(0);
+
+	override get gpuOrigin(): number {
+		return this.#gpuOriginSeen;
+	}
+
+	/** The GPU origin read without subscribing: for a frame's own code (a derived column's params). */
+	get gpuOriginNow(): number {
+		return this.#gpuOrigin;
+	}
+
+	/** Moves with every change of the GPU origin (a step, or a new t0): what a derived column is checked against. */
+	get gpuOriginVersion(): number {
+		return this.#gpuOriginVersion;
+	}
+
+	/**
+	 * Move the GPU origin: the caller derives every time column on the scale
+	 * for it in the same frame (what is drawn through the new params from
+	 * columns at the old origin is displaced by the difference). Returns
+	 * whether it moved.
+	 */
+	setGpuOrigin(seconds: number): boolean {
+		if (!Number.isFinite(seconds) || seconds === this.#gpuOrigin) return false;
+		this.#gpuOrigin = seconds;
+		this.#gpuOriginSeen = seconds;
+		this.#gpuOriginVersion++;
+		this.refreshGpuState();
+		return true;
+	}
+
+	/**
+	 * Whether the domain as drawn wants a new GPU origin: 'no', 'soft' (at the
+	 * next rest) or 'hard' (now). 'no' while any mark on the scale draws its
+	 * time channel from offsets from t0 (setDerived).
+	 */
+	gpuOriginDue(): 'no' | 'soft' | 'hard' {
+		if (!this.#allDerived) return 'no';
+		const d = this.drawnDomainInto(this.#drawnScratch);
+		return originDue(d[0], d[1] - d[0], this.#gpuOrigin);
+	}
+
+	/** The GPU origin the domain as drawn would take (originFor); 0 while a mark is not derived. */
+	gpuOriginWanted(): number {
+		if (!this.#allDerived) return 0;
+		const d = this.drawnDomainInto(this.#drawnScratch);
+		return originFor(d[0], d[1] - d[0]);
+	}
+
+	// --- Exact values are asked for only once the view has gone deep ---
+
+	#exactWanted = $state(false);
+
+	/**
+	 * Whether the scale's marks should carry their time channels' exact
+	 * values: false until the view as drawn is first far enough from t0 for
+	 * one f32 of seconds from t0 to show (originDue with the origin at 0: 64
+	 * view-widths, about a hundredth of a pixel). Until then a mark's query
+	 * is the one it always was, its channel one f32 a row, and the GPU origin
+	 * stays 0. Reactive: a mark's query parts read it, so the marks on the
+	 * scale query again, with them, when it turns true.
+	 *
+	 * It latches: a view that came back out would otherwise ask the same
+	 * marks to query again each time it crossed.
+	 */
+	get exactWanted(): boolean {
+		return this.#exactWanted;
+	}
+
+	/**
+	 * Wherever the drawn domain is written (a frame, a domain set at once, a
+	 * reset): one compare until the view has gone deep, none after.
+	 */
+	protected override drawnDomainMoved(min: number, max: number): void {
+		if (this.#exactWanted || !this.#t0) return;
+		if (originDue(min, max - min, 0) !== 'no') this.#exactWanted = true;
+	}
+
+	// --- The guard: the origin moves only when every mark is derived ---
+
+	/** The marks' extents (`extentSource`) whose time channel is drawn from a derived column. */
+	#derived = new Set<string>();
+	/** Whether every mark holding a datetime extent is one of them: kept, so a frame asks without walking the marks. */
+	#allDerived = false;
+
+	/**
+	 * A mark says whether it draws its time channel on `axis` from a column
+	 * derived for this scale (gpu/TimeColumns), under the axis it registered
+	 * its datetime extent with. Only such a column follows the GPU origin: a
+	 * mark drawing offsets from t0 through params counted from elsewhere
+	 * would be displaced by the difference. So the origin moves only while
+	 * every mark with a datetime extent here has said yes, and is put back to
+	 * 0 the moment one has not: a mark that joins, or one that goes back to
+	 * its offsets.
+	 *
+	 * Call outside a frame, and in this order: `true` once the derived
+	 * column is what the mark draws, `false` before it draws anything else.
+	 * (A derived column is right at any origin; offsets only at 0.)
+	 */
+	setDerived(markId: string, axis: ExtentOptions['axis'], derived: boolean): void {
+		const source = extentSource(markId, axis);
+		if (derived) this.#derived.add(source);
+		else this.#derived.delete(source);
+		this.#guardOrigin(derived ? '' : `not derived: ${source}`);
+	}
+
+	/**
+	 * A mark that will draw its time channel from a derived column says so as
+	 * it mounts, before it has an extent here or anything to draw: its extent
+	 * then does not put the origin of a scale shared with derived marks back
+	 * to 0 while its first result is read. Nothing changes for a mark that
+	 * already has an extent: it may be drawing offsets, and says yes with
+	 * `setDerived` once it draws a column.
+	 */
+	claimDerived(markId: string, axis: ExtentOptions['axis']): void {
+		const source = extentSource(markId, axis);
+		if (!this.#datetimeExtents.has(source)) this.#derived.add(source);
+	}
+
+	/** Whether every mark on the scale is derived, so its GPU origin may move. */
+	get allDerived(): boolean {
+		return this.#allDerived;
+	}
+
+	/**
+	 * For a test page: how often the guard stopped the origin from moving
+	 * (a mark not derived joined, or one stopped being), how often that put
+	 * it back to 0, and what did so last.
+	 */
+	guardStats = { offs: 0, resets: 0, last: '' };
+
+	#guardOrigin(why = ''): void {
+		const was = this.#allDerived;
+		let all = this.#datetimeExtents.size > 0;
+		for (const source of this.#datetimeExtents.keys()) {
+			if (!this.#derived.has(source)) {
+				all = false;
+				break;
+			}
+		}
+		this.#allDerived = all;
+		if (was && !all) {
+			this.guardStats.offs++;
+			this.guardStats.last = why;
+		}
+		if (!all && this.#gpuOrigin !== 0) {
+			this.guardStats.resets++;
+			this.setGpuOrigin(0);
+		}
+	}
+
+	/** Linear in offsets, counted from the GPU origin. */
+	protected override transformForGpu(min: number, max: number, out: GpuScaleState): void {
+		const g = this.#gpuOrigin;
+		const range = max - min;
+		out.domainMin = min - g;
+		out.domainMax = max - g;
+		out.domainScale = range === 0 ? 0 : 1 / range;
+		out.p4 = 0;
+	}
+
+	// ===========================================================================
 	// DATETIME EXTENT MANAGEMENT
 	// ===========================================================================
 
@@ -97,6 +287,8 @@ export class TimeScaleState extends LinearScaleState {
 		const maxDate = toDate(datetimeRange[1]);
 		const source = extentSource(markId, options.axis);
 		this.#datetimeExtents.set(source, [minDate, maxDate]);
+		// A mark that has not said it is derived: the GPU origin goes back to 0.
+		this.#guardOrigin(`extent: ${source}`);
 
 		// Recompute t0 (marks re-query their offsets when it changes)
 		this.#recomputeT0();
@@ -165,7 +357,11 @@ export class TimeScaleState extends LinearScaleState {
 	 * (`removeMark` takes the mark's range out of the domain and leaves t0.)
 	 */
 	removeDatetimeExtent(markId: string): void {
-		for (const source of extentSources(markId)) this.#datetimeExtents.delete(source);
+		for (const source of extentSources(markId)) {
+			this.#datetimeExtents.delete(source);
+			this.#derived.delete(source);
+		}
+		this.#guardOrigin(`removed: ${markId}`);
 
 		if (this.#datetimeExtents.size === 0) {
 			this.#t0 = null;
@@ -313,6 +509,18 @@ export class TimeScaleState extends LinearScaleState {
 		if (this.#t0 && this.#t0.getTime() === newT0.getTime()) return;
 
 		this.#t0 = newT0;
+		// Every offset is another instant now, the GPU origin's too: from t0 again
+		// (the marks re-query their offsets, and derive for it).
+		// A derived column is seconds from t0 + the GPU origin: behind now,
+		// whatever that origin was.
+		const moved = this.#gpuOrigin !== 0;
+		this.#gpuOrigin = 0;
+		this.#gpuOriginSeen = 0;
+		this.#gpuOriginVersion++;
+		// The params were counted from the old origin. A view held from outside
+		// (setExternalDomain) is not reset by the new extent, so nothing else
+		// would write them again. Only when it moved: from 0 they are unchanged.
+		if (moved) this.refreshGpuState();
 		// The same offsets are other dates now: ticks and labels kept by domain are stale.
 		this.invalidateTicks();
 	}
