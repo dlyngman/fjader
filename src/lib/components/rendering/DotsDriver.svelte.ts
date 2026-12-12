@@ -139,6 +139,19 @@ export interface DotsInputs {
 	 * landed whole.
 	 */
 	bandAxis?: 'x' | 'y' | null;
+	/**
+	 * The band axis's rows by identity, where that is not their position as
+	 * uploaded: a time-binned axis's exact edges (seconds from the scale's
+	 * origin, a Float64Array), which name a bin whatever f32 it is drawn at.
+	 * Absent or null: the band channel's own array.
+	 */
+	bandIds?: ArrayLike<number> | null;
+	/**
+	 * What the GPU counts the band axis from, when its positions are made from
+	 * exact edges less it (MarkLifecycleV2.edgeOriginOf): a commit after it
+	 * moved is the same rows written again, and lands at once. Absent: 0.
+	 */
+	edgeOrigin?: number;
 }
 
 /** What a driver is handed in place of a component's context. */
@@ -195,6 +208,8 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 	const sizeMode = $derived(inputs.sizeMode ?? 0);
 	const sizeScaleIndex = $derived(inputs.sizeScaleIndex ?? 0);
 	const bandAxis = $derived(inputs.bandAxis ?? null);
+	const bandIds = $derived(inputs.bandIds ?? null);
+	const edgeOrigin = $derived(inputs.edgeOrigin ?? 0);
 	const ready = $derived(inputs.ready ?? true);
 	// Read once: the renderer is made with them.
 	const markId = inputs.markId ?? '';
@@ -595,14 +610,14 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 				bandAxis === 'x'
 					? {
 							bandAxis: 'x',
-							bandIds: xData,
+							bandIds: bandIds ?? xData,
 							channels: [[BINDINGS.Y, yData]],
 							land,
 							scaled: SCALED_Y
 						}
 					: {
 							bandAxis: 'y',
-							bandIds: yData,
+							bandIds: bandIds ?? yData,
 							channels: [[BINDINGS.X, xData]],
 							land,
 							scaled: SCALED_X
@@ -706,6 +721,10 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 			binning: null,
 			morphed,
 			columns,
+			// What the band axis's positions were made less (a time bin's edge):
+			// a commit after it moved is the same rows again, and the renderer
+			// lands it.
+			origin: morphed ? edgeOrigin : 0,
 			vertex: facetRows ? [[FACET_VERTEX_SLOT, facetRows]] : undefined,
 			uniforms: [[BINDINGS.CONSTANTS, new Uint8Array(buffer)]],
 			count: xData.length

@@ -506,6 +506,16 @@
 		get bandAxis() {
 			return setup?.alignedBand ?? null;
 		},
+		// A time-binned band's rows by their exact edges, where the result
+		// carries them: what tells these bins from the last ones.
+		get bandIds() {
+			const band = setup?.alignedBand;
+			return band ? (setup?.exactEdges(band) ?? null) : null;
+		},
+		get edgeOrigin() {
+			const band = setup?.alignedBand;
+			return band ? (setup?.edgeOriginOf(band) ?? 0) : 0;
+		},
 		get onRest() {
 			return chartContext.config.hasRestListener(markId) ? reportRest : null;
 		}
