@@ -73,6 +73,11 @@ export interface LinesInputs {
 	 * goes in the commit (RendererCommit.origin). Absent: 0.
 	 */
 	edgeOrigin?: number;
+	/**
+	 * The y axis's, when its positions are a derived time column too (a line
+	 * with time on both axes): RendererCommit.crossOrigin. Absent: 0.
+	 */
+	crossOrigin?: number;
 	/** x and y: a result's rows as an array, or a column already on the GPU (a derived time column), bound where it is. */
 	xData: Float32Array | GpuColumn;
 	yData: Float32Array | GpuColumn;
@@ -203,6 +208,7 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 	const { chartContext, webGPUContext, gpuCoordinator } = context;
 	// The inputs by the names the props had, each tracking its getter.
 	const edgeOrigin = $derived(inputs.edgeOrigin ?? 0);
+	const crossOrigin = $derived(inputs.crossOrigin ?? 0);
 	const xData = $derived(inputs.xData);
 	const yData = $derived(inputs.yData);
 	const seriesData = $derived(inputs.seriesData ?? null);
@@ -749,6 +755,7 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 			// What the positions were made less (a time bin's): a commit after
 			// it moved is the same rows again, and lands (the renderer, the store).
 			origin: edgeOrigin,
+			crossOrigin,
 			uniforms: [[BINDINGS.CONSTANTS, uniform]],
 			count
 		};

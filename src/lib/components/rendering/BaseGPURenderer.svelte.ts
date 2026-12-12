@@ -278,6 +278,13 @@ export interface RendererCommit {
 	 */
 	origin?: number;
 	/**
+	 * The other axis's origin, where its positions were made less one too (a
+	 * line or an area with time on both axes, each drawn from a derived
+	 * column). Compared as `origin` is, so a step of either axis lands; no
+	 * edge is made less it. Left out: 0.
+	 */
+	crossOrigin?: number;
+	/**
 	 * The mark's own transition carries this result's rows from the ones on
 	 * screen (a path resampled: PathTransition), so the rows are simply
 	 * written: no hold, no remap, whatever the rebin source would decide. The
@@ -361,6 +368,8 @@ export class BaseGPURenderer {
 	} | null = null;
 	/** The origin the last commit's positions were made for (RendererCommit.origin). */
 	#origin = 0;
+	/** The other axis's, likewise (RendererCommit.crossOrigin). */
+	#crossOrigin = 0;
 	/** Lets go of this renderer's hold on its charts' layouts (GPUCoordinator.holdLayout), while it holds. */
 	#holdRelease: (() => void) | null = null;
 	/** Whether the seams slot holds seams (dropped with their layout). */
@@ -1139,8 +1148,10 @@ export class BaseGPURenderer {
 		// Positions made for another GPU origin than the last commit's: the
 		// same rows written again. They land at once.
 		const origin = commit.origin ?? 0;
-		if (origin !== this.#origin) {
+		const crossOrigin = commit.crossOrigin ?? 0;
+		if (origin !== this.#origin || crossOrigin !== this.#crossOrigin) {
 			this.#origin = origin;
+			this.#crossOrigin = crossOrigin;
 			if (commit.morphed && commit.morphed.land !== 'all') {
 				commit = { ...commit, morphed: { ...commit.morphed, land: 'all' } };
 			}

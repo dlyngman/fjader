@@ -395,6 +395,19 @@ describe('while the samples travel', () => {
 		expect(t.columns.drawing).toBe(false);
 	});
 
+	it('the same rows with the other axis at another origin land too', () => {
+		const t = atRest(8);
+		const [commit, said] = moved(16);
+		t.columns.commit(commit, said);
+		t.frame();
+		t.frame();
+		t.calls.length = 0;
+		// A line with time on both axes: y stepped, x did not.
+		t.columns.commit({ ...commit, crossOrigin: 4096 }, said);
+		expect(t.calls.map((c) => c.how)).toEqual(['commit']);
+		expect(t.columns.drawing).toBe(false);
+	});
+
 	it('the same rows in another style go straight through, and nothing restarts', () => {
 		const t = atRest(8);
 		const [commit, said] = moved(16);

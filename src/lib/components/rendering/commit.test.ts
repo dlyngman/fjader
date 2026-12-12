@@ -538,6 +538,29 @@ describe('a time bin’s edges written again for another GPU origin', () => {
 		expect(morphs[2].land).toBeUndefined();
 	});
 
+	it('lands a commit whose other axis stepped, its own origin unchanged', async () => {
+		const { renderer, frame, morphs } = await setup();
+		const before = new Float32Array(3);
+		renderer.commit(
+			commit({
+				morphed: { bandAxis: 'y', bandIds: IDS, channels: [[X, before]] },
+				origin: 4096,
+				crossOrigin: 0
+			})
+		);
+		frame();
+		const stepped = new Float32Array([0, 1, 2]);
+		renderer.commit(
+			commit({
+				morphed: { bandAxis: 'y', bandIds: IDS, channels: [[X, stepped]] },
+				origin: 4096,
+				crossOrigin: 8192
+			})
+		);
+		frame();
+		expect(morphs.at(-1)).toMatchObject({ data: stepped, land: 'all' });
+	});
+
 	it('is not made while a layout is held: the renderer tells the coordinator for as long as it holds', async () => {
 		const { renderer, source, frame, setVersion, setNext, holds, released } = await setup();
 		const binning = { source, options: { geometry: 'point' as const } };
