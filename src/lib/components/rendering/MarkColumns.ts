@@ -381,8 +381,10 @@ export class MarkColumns {
 
 		if (this.#transition.running) {
 			// The same rows again (a style changed): the samples keep travelling,
-			// in the new style.
-			if (last && sameRows(last.commit, commit)) {
+			// in the new style. Not for a new origin: a derived column is derived
+			// again in place, so its commit has the same columns, but the samples
+			// were taken at the old origin. It lands, below.
+			if (!rewritten && last && sameRows(last.commit, commit)) {
 				this.#pending = null;
 				renderer.commit(commit);
 				this.#rows = rows ? { ...rows } : last;

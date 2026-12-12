@@ -379,6 +379,22 @@ describe('while the samples travel', () => {
 		expect(t.frame()).toEqual(['pack', 'extract', 'merge', 'merge', 'resolve', 'resolve']);
 	});
 
+	it('the same rows at another GPU origin land: the samples were taken at the old one', () => {
+		const t = atRest(8);
+		const [commit, said] = moved(16);
+		t.columns.commit(commit, said);
+		t.frame();
+		t.frame();
+		expect(t.columns.drawing).toBe(true);
+		t.calls.length = 0;
+		// A derived column derived again in place: the same columns, a new origin.
+		const rebased: RendererCommit = { ...commit, origin: 4096 };
+		t.columns.commit(rebased, said);
+		expect(t.calls.map((c) => c.how)).toEqual(['commit']);
+		expect(t.isStaged()).toBe(false);
+		expect(t.columns.drawing).toBe(false);
+	});
+
 	it('the same rows in another style go straight through, and nothing restarts', () => {
 		const t = atRest(8);
 		const [commit, said] = moved(16);
