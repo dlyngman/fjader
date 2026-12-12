@@ -74,6 +74,21 @@ describe('a time scale’s GPU origin', () => {
 		expect(extent[0]).toBeLessThanOrEqual(-g);
 	});
 
+	it('moves a running tween’s target with it: marks riding it mix toward the new params', () => {
+		const scale = tenYears();
+		show(scale, 9 * YEAR, 7200);
+		scale.discrete(() => scale.domain.set([9 * YEAR, 9 * YEAR + 3600], { instant: true }));
+		const before = scale.tween!.targetParams;
+		expect(before.domainMin).toBeCloseTo(9 * YEAR, 3);
+
+		scale.setGpuOrigin(scale.gpuOriginWanted());
+		const g = scale.gpuOrigin;
+		expect(g).not.toBe(0);
+		const after = scale.tween!.targetParams;
+		expect(after.domainMin).toBeCloseTo(9 * YEAR - g, 3);
+		expect(after.domainMax).toBeCloseTo(9 * YEAR + 3600 - g, 3);
+	});
+
 	it('changes no tick, label or date', () => {
 		const scale = tenYears();
 		const from = 7 * YEAR + 1800;

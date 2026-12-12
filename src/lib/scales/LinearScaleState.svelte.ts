@@ -1860,9 +1860,19 @@ export class LinearScaleState {
 	 * The GPU params again from the domain as drawn: for a subclass whose
 	 * `transformForGpu` changed (a time scale's GPU origin). The scale joins
 	 * the loop for a frame, so its charts are drawn through the new params.
+	 * A running tween's target too: marks riding it mix toward it every frame,
+	 * and it was made under the old transform when its segment began.
 	 */
 	protected refreshGpuState(): void {
 		this.#updateGpuState();
+		if (this.#tween) {
+			const c = this.#tweenPivot;
+			this.transformForGpu(
+				this.fromSpringSpace(c),
+				this.fromSpringSpace(c + this.#tweenWidth),
+				this.#published.targetParams
+			);
+		}
 		this.#ensureAnimating();
 	}
 
