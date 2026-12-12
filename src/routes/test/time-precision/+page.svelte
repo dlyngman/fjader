@@ -29,6 +29,8 @@
 	 *                   records, the binned statements' SQL
 	 *   GPU origins     each time scale's origin, its guard, the steps taken
 	 *   Mount check     a histogram mounting on a stepped scale keeps the origin
+	 *   Reset check     rules from data joining a stepped scale mid-rebin put the
+	 *                   origin back as a step does (the held bars land first)
 	 *   Derive at 2M    time-derive.json: the kernel against its JS reference
 	 *                   on this device, and what a step costs (?derive=N)
 	 *   SQL exact       time-exact-sql.json: the exact value from THIS DuckDB,
@@ -50,10 +52,12 @@
 		LineMark,
 		AreaMarkY,
 		RectYMark,
-		IntervalX
+		IntervalX,
+		RuleMarkX
 	} from '$lib/components';
 	import { bin } from '$lib/sql/bin';
-	import { count } from '@uwdata/mosaic-sql';
+	import { count, sql } from '@uwdata/mosaic-sql';
+	import { filter } from '$lib/transforms';
 	import { onMount } from 'svelte';
 	import {
 		TIME_DERIVE_WGSL,
@@ -91,6 +95,17 @@
 	const BASE = '2015-01-01';
 	const YEARS = 10;
 	const SPAN = YEARS * 365 * 86400;
+	/**
+	 * Three rows of `tp` in the last minute (its wave, at 15, 30 and 45 s), for
+	 * rules from data: a mark that does not follow the origin (Reset check).
+	 * From `tp` itself: a mark on another table would make the axis another
+	 * scale (its key is the tables and the column), not join this one.
+	 */
+	const RULES = [
+		filter(
+			sql`epoch_us(ts) - epoch_us(TIMESTAMP '${BASE}') IN (${[45, 30, 15].map((s) => `${(SPAN - s) * 1e6}`).join(', ')})`
+		)
+	];
 	const MONTH = 30 * 86400;
 	const YEAR = 365 * 86400;
 	/** Each view: its name, its start in seconds from BASE and its length. */
@@ -251,6 +266,71 @@
 			mountResult = `FAIL: ${String(error?.message ?? error)}`;
 		} finally {
 			mountRunning = false;
+		}
+	}
+
+	/**
+	 * Reset check, scripted: a mark that does not follow the origin (rules
+	 * from data) joins the scatter's scale after it has stepped, while the
+	 * histogram on it holds a rebin. The scale's guard puts the origin back to
+	 * 0, and the histogram commits its edges again for it: its renderer ends
+	 * the held layout and lands that commit, so the bars are not drawn under
+	 * the new params from values at the old one.
+	 *
+	 * The rules are taken off, the view goes to the last minute, the script
+	 * waits for the step, halves the view (a rebin: the histogram holds its
+	 * layout), and mounts the rules a frame later. Watch the histogram: the
+	 * bars land where they belong, with no slide or jump sideways.
+	 */
+	let pinned = $state(false);
+	let resetResult = $state('');
+	let resetRunning = $state(false);
+	async function resetCheck() {
+		resetRunning = true;
+		resetResult = 'running…';
+		const scatter = () => timeScales().find((s) => s.name.includes('"tp"."ts"'));
+		const until = async (test, ms) => {
+			const end = performance.now() + ms;
+			while (performance.now() < end) {
+				if (test()) return true;
+				await sleep(50);
+			}
+			return test();
+		};
+		try {
+			pinned = false;
+			histogram = true;
+			show('ten years (home)');
+			await sleep(1200);
+			show('the last minute');
+			const stepped = await until(() => {
+				const s = scatter();
+				return !!s && s.allDerived && s.gpuOriginNow !== 0 && s.gpuOriginDue() === 'no';
+			}, 8000);
+			if (!stepped) throw new Error('the scatter’s scale did not step (not derived, or still due)');
+			await sleep(800);
+			const s = scatter();
+			const before = { origin: s.gpuOriginNow, resets: s.guardStats.resets };
+			// Half the view, about its middle: the histogram rebins and holds.
+			const [a, b] = s.domain.current;
+			const q = (b - a) / 4;
+			s.domain.set([a + q, b - q]);
+			await new Promise((r) => requestAnimationFrame(() => r()));
+			pinned = true;
+			const reset = await until(() => s.gpuOriginNow === 0, 4000);
+			await sleep(1200);
+			const after = { origin: s.gpuOriginNow, resets: s.guardStats.resets };
+			const ok = reset && after.origin === 0 && after.resets === before.resets + 1;
+			resetResult =
+				(ok ? 'PASS' : 'FAIL') +
+				`: origin ${before.origin} → ${after.origin} s; guard resets ${before.resets} → ${after.resets}` +
+				(s.guardStats.last ? ` (last: ${s.guardStats.last})` : '') +
+				'. Watch the histogram: no slide or jump as the rules appear.';
+			readOrigins();
+		} catch (error) {
+			resetResult = `FAIL: ${String(error?.message ?? error)}`;
+		} finally {
+			resetRunning = false;
 		}
 	}
 
@@ -839,6 +919,8 @@
 			<label><input type="checkbox" bind:checked={histogramAlone} /> histogram alone</label>
 			<button disabled={mountRunning} onclick={mountCheck}>Mount check</button>
 			{#if mountResult}<span>{mountResult}</span>{/if}
+			<button disabled={resetRunning} onclick={resetCheck}>Reset check</button>
+			{#if resetResult}<span>{resetResult}</span>{/if}
 			<button onclick={sqlExact}>SQL exact</button>
 			<button onclick={exactCost}>Exact cost</button>
 			{#if costResult}<span>{costResult}</span>{/if}
@@ -880,6 +962,7 @@
 					<AxisBottom />
 					<DotsMark table="tp" x="ts" y="y" r={2} opacity={0.5} tooltip={false} />
 					<IntervalX />
+					{#if pinned}<RuleMarkX table="tp" x="ts" transforms={RULES} stroke="#dc2626" />{/if}
 				</ChartContainer>
 			</div>
 			{#if histogram}
