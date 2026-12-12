@@ -125,6 +125,24 @@ export class TimeColumns {
 		this.#host = host;
 	}
 
+	/**
+	 * The most rows a source may have on this device: its eight bytes a row
+	 * bound whole as one storage binding, and one workgroup of the derive
+	 * kernel a TIME_DERIVE_WORKGROUP rows, in one dimension. On the default
+	 * limits both come to about 16.7M rows. A result with more is not
+	 * derived: its channels stay arrays (TimeChannels). With no device yet,
+	 * no limit: the device is not read reactively, so a refusal then would
+	 * hold until the mark's next result.
+	 */
+	get maxRows(): number {
+		const limits = this.#host.device?.limits;
+		if (!limits) return Infinity;
+		return Math.min(
+			Math.floor(Math.min(limits.maxBufferSize, limits.maxStorageBufferBindingSize) / 8),
+			limits.maxComputeWorkgroupsPerDimension * TIME_DERIVE_WORKGROUP
+		);
+	}
+
 	/** A source of `values`, held by the caller. Pair with `releaseSource`. */
 	source(values: TimeMicrosBatches): TimeSource {
 		const source = new TimeSource();

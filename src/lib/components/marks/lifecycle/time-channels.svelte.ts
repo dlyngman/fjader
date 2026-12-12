@@ -152,10 +152,14 @@ export class TimeChannels {
 					// axis's (its origin could not move), and holds nothing for them.
 					const accessor = new ArrowDataAccessor(table);
 					const found: [string, TimeScaleState, TimeMicrosBatches][] = [];
+					// More rows than the device can derive in one binding and one
+					// dispatch: the channels stay arrays, and the scale's origin at 0.
+					const fits = table.numRows <= store.maxRows;
 					for (const channel of channels) {
 						const axis = axisOf(channel);
 						const scale = scales[axis];
-						const values = scale instanceof TimeScaleState ? accessor.timeMicros(channel) : null;
+						const values =
+							fits && scale instanceof TimeScaleState ? accessor.timeMicros(channel) : null;
 						if (!values || !(scale instanceof TimeScaleState)) ok[axis] = false;
 						else found.push([channel, scale, values]);
 					}

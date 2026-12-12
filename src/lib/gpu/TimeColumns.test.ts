@@ -34,6 +34,11 @@ function setup(withDevice = true) {
 	let passes = 0;
 	let pipelines = 0;
 	const gpu = {
+		limits: {
+			maxBufferSize: 268_435_456,
+			maxStorageBufferBindingSize: 134_217_728,
+			maxComputeWorkgroupsPerDimension: 65_535
+		},
 		createBuffer(d: { label: string; size: number }) {
 			const buffer = { ...d };
 			made.push(buffer);
@@ -85,6 +90,7 @@ function setup(withDevice = true) {
 	return {
 		store,
 		host,
+		gpu,
 		writes,
 		made,
 		retired,
@@ -233,6 +239,17 @@ describe('a derived time column', () => {
 		const empty = store.derived(store.source(values()), scaleAt());
 		expect(encode()).toBe(0);
 		expect(empty.buffer).not.toBe(null);
+	});
+
+	it('takes at most the rows one binding and one dispatch hold, and has no limit without a device', () => {
+		const { store, host, gpu } = setup();
+		// The default limits: 128 MiB a binding at eight bytes a row, and
+		// 65 535 workgroups of 256 rows.
+		expect(store.maxRows).toBe(16_776_960);
+		gpu.limits.maxComputeWorkgroupsPerDimension = 1 << 20;
+		expect(store.maxRows).toBe(16_777_216);
+		host.has = false;
+		expect(store.maxRows).toBe(Infinity);
 	});
 
 	it('waits for a device, and is on the GPU by the first frame with one', () => {
