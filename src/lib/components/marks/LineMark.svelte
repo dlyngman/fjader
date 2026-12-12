@@ -705,12 +705,8 @@
 		get markId() {
 			return markId;
 		},
-		// Each axis's own: with time on both, a step of either lands.
-		get edgeOrigin() {
-			return setup?.edgeOriginOf('x') ?? 0;
-		},
-		get crossOrigin() {
-			return setup?.edgeOriginOf('y') ?? 0;
+		get origins() {
+			return setup?.gpuOrigins;
 		},
 		get xData() {
 			return xData!;

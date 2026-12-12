@@ -506,15 +506,13 @@
 		get bandAxis() {
 			return setup?.alignedBand ?? null;
 		},
-		// A time-binned band's rows by their exact edges, where the result
-		// carries them: what tells these bins from the last ones.
+		// A time-binned band's rows by their exact edges, and each axis's GPU
+		// origin: the lifecycle's, for every mark alike.
 		get bandIds() {
-			const band = setup?.alignedBand;
-			return band ? (setup?.exactEdges(band) ?? null) : null;
+			return setup?.bandIds ?? null;
 		},
-		get edgeOrigin() {
-			const band = setup?.alignedBand;
-			return band ? (setup?.edgeOriginOf(band) ?? 0) : 0;
+		get origins() {
+			return setup?.gpuOrigins;
 		},
 		get onRest() {
 			return chartContext.config.hasRestListener(markId) ? reportRest : null;

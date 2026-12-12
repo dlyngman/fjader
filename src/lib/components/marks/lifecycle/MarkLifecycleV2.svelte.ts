@@ -161,6 +161,9 @@ import { transformScaleKey } from './transform-scale-key';
 import { OtherRows, type SplitPlan } from './other-rows.svelte';
 import type { PlaceExtent, PlaceColumnExtent } from '$lib/components/charts/MarkContributions';
 
+/** A mark's position channels on each axis: what follows a time scale's GPU origin (gpuOrigins). */
+const POSITION_CHANNELS = { x: ['x', 'x1', 'x2'], y: ['y', 'y1', 'y2'] } as const;
+
 // ---------------------------------------------------------------------------
 // Config
 // ---------------------------------------------------------------------------
@@ -2193,12 +2196,42 @@ export class MarkLifecycleV2 {
 	}
 
 	/**
+	 * What the GPU counts the mark's positions on each axis from: the axis's
+	 * GPU origin where any of its position channels follows it (a derived
+	 * time column, or a time bin's exact edges less it), else 0. One answer
+	 * for every mark: a driver puts it in its commit as it is
+	 * (RendererCommit.originX, originY), so a move of either axis's origin
+	 * lands what is in flight.
+	 */
+	gpuOrigins: { readonly x: number; readonly y: number } = $derived.by(() => ({
+		x: this.#axisOrigin('x'),
+		y: this.#axisOrigin('y')
+	}));
+
+	#axisOrigin(axis: 'x' | 'y'): number {
+		for (const channel of POSITION_CHANNELS[axis]) {
+			const origin = this.#channelOrigin(channel);
+			if (origin !== 0) return origin;
+		}
+		return 0;
+	}
+
+	/**
+	 * The aligned band's rows by their exact edges, where the result carries
+	 * them (a time bin's): what tells these bins from the last ones whatever
+	 * f32 they are drawn at. null: the band channel's own array.
+	 */
+	bandIds: Float64Array | null = $derived.by(() => {
+		const band = this.alignedBand;
+		return band ? (this.exactEdges(band) ?? this.exactEdges(`${band}1`)) : null;
+	});
+
+	/**
 	 * The origin a channel's positions on the GPU count from: its axis's GPU
 	 * origin where the result carries the channel's exact edge (so `edgeData`
-	 * took it off) or the channel is a derived time column, else 0. What a driver puts in its commit
-	 * (RendererCommit.origin).
+	 * took it off) or the channel is a derived time column, else 0.
 	 */
-	edgeOriginOf(channel: string): number {
+	#channelOrigin(channel: string): number {
 		const axis = channel[0] === 'y' ? 'y' : 'x';
 		if (this.exactEdges(channel)) return this.gpuOriginOf(axis);
 		// A derived time column is seconds from the same origin: derived again

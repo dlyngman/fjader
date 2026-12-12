@@ -518,7 +518,7 @@ describe('a time bin’s edges written again for another GPU origin', () => {
 		// the rows would travel from values counted from the old origin.
 		const stepped = new Float32Array([0, 1, 2]);
 		renderer.commit(
-			commit({ morphed: { bandAxis: 'y', bandIds: IDS, channels: [[X, stepped]] }, origin: 4096 })
+			commit({ morphed: { bandAxis: 'y', bandIds: IDS, channels: [[X, stepped]] }, originY: 4096 })
 		);
 		frame();
 		expect(morphs.length).toBe(2);
@@ -527,7 +527,7 @@ describe('a time bin’s edges written again for another GPU origin', () => {
 		// The same origin again, other rows: an ordinary update, which travels.
 		const next = new Float32Array([1, 2, 3]);
 		renderer.commit(
-			commit({ morphed: { bandAxis: 'y', bandIds: IDS, channels: [[X, next]] }, origin: 4096 })
+			commit({ morphed: { bandAxis: 'y', bandIds: IDS, channels: [[X, next]] }, originY: 4096 })
 		);
 		frame();
 		expect(morphs[2]).toMatchObject({ data: next, held: false });
@@ -540,8 +540,8 @@ describe('a time bin’s edges written again for another GPU origin', () => {
 		renderer.commit(
 			commit({
 				morphed: { bandAxis: 'y', bandIds: IDS, channels: [[X, before]] },
-				origin: 4096,
-				crossOrigin: 0
+				originY: 4096,
+				originX: 0
 			})
 		);
 		frame();
@@ -549,8 +549,8 @@ describe('a time bin’s edges written again for another GPU origin', () => {
 		renderer.commit(
 			commit({
 				morphed: { bandAxis: 'y', bandIds: IDS, channels: [[X, stepped]] },
-				origin: 4096,
-				crossOrigin: 8192
+				originY: 4096,
+				originX: 8192
 			})
 		);
 		frame();
@@ -610,7 +610,7 @@ describe('a time bin’s edges written again for another GPU origin', () => {
 
 		// The origin moved (a step, the scale's guard, a new t0): the same
 		// version, its positions made again for the new origin.
-		renderer.commit({ ...kept, columns: [[X, new Float32Array([5, 6])]], origin: 4096 });
+		renderer.commit({ ...kept, columns: [[X, new Float32Array([5, 6])]], originX: 4096 });
 		frame();
 		expect(released()).toBe(1);
 		expect(renderer.instanceCount).toBe(2);
