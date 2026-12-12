@@ -46,6 +46,13 @@ export interface TimeOriginScale {
 	readonly _affectedChartsArray?: readonly string[];
 }
 
+/** WebGPU's default limits that bound a source: what a device asked for with no others has. */
+const DEFAULT_LIMITS = {
+	maxBufferSize: 268_435_456,
+	maxStorageBufferBindingSize: 134_217_728,
+	maxComputeWorkgroupsPerDimension: 65_535
+};
+
 /** A buffer is never empty, and a storage binding is whole elements. */
 const MIN_ROWS = 1;
 
@@ -131,12 +138,11 @@ export class TimeColumns {
 	 * kernel a TIME_DERIVE_WORKGROUP rows, in one dimension. On the default
 	 * limits both come to about 16.7M rows. A result with more is not
 	 * derived: its channels stay arrays (TimeChannels). With no device yet,
-	 * no limit: the device is not read reactively, so a refusal then would
-	 * hold until the mark's next result.
+	 * WebGPU's default limits, which are what the coordinator's device has:
+	 * it asks for no others.
 	 */
 	get maxRows(): number {
-		const limits = this.#host.device?.limits;
-		if (!limits) return Infinity;
+		const limits = this.#host.device?.limits ?? DEFAULT_LIMITS;
 		return Math.min(
 			Math.floor(Math.min(limits.maxBufferSize, limits.maxStorageBufferBindingSize) / 8),
 			limits.maxComputeWorkgroupsPerDimension * TIME_DERIVE_WORKGROUP

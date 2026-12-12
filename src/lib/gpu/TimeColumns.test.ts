@@ -241,7 +241,7 @@ describe('a derived time column', () => {
 		expect(empty.buffer).not.toBe(null);
 	});
 
-	it('takes at most the rows one binding and one dispatch hold, and has no limit without a device', () => {
+	it('takes at most the rows one binding and one dispatch hold, and the default limits without a device', () => {
 		const { store, host, gpu } = setup();
 		// The default limits: 128 MiB a binding at eight bytes a row, and
 		// 65 535 workgroups of 256 rows.
@@ -249,7 +249,7 @@ describe('a derived time column', () => {
 		gpu.limits.maxComputeWorkgroupsPerDimension = 1 << 20;
 		expect(store.maxRows).toBe(16_777_216);
 		host.has = false;
-		expect(store.maxRows).toBe(Infinity);
+		expect(store.maxRows).toBe(16_776_960);
 	});
 
 	it('waits for a device, and is on the GPU by the first frame with one', () => {
