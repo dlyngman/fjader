@@ -19,8 +19,9 @@
 	 * derives a column: its origin steps for the edges alone); the bins'
 	 * counts as dots on the scatter's scale (aligned on the binned axis: the
 	 * dots are matched by their exact edges, and hold still through an origin
-	 * step); the wave as a
-	 * line and as an area. They may be zoomed a billion times, so the wheel
+	 * step); rules and labels from data on three of the scatter's dots
+	 * (drawn from derived columns: each sits exactly on its dot at any depth);
+	 * the wave as a line and as an area. They may be zoomed a billion times, so the wheel
 	 * works at the views the buttons set.
 	 *
 	 * Buttons, each saving a JSON file where it says:
@@ -29,8 +30,8 @@
 	 *                   records, the binned statements' SQL
 	 *   GPU origins     each time scale's origin, its guard, the steps taken
 	 *   Mount check     a histogram mounting on a stepped scale keeps the origin
-	 *   Reset check     rules from data joining a stepped scale mid-rebin put the
-	 *                   origin back as a step does (the held bars land first)
+	 *   Reset check     a line that aggregates, joining a stepped scale mid-rebin,
+	 *                   puts the origin back (the held bars land with it)
 	 *   Derive at 2M    time-derive.json: the kernel against its JS reference
 	 *                   on this device, and what a step costs (?derive=N)
 	 *   SQL exact       time-exact-sql.json: the exact value from THIS DuckDB,
@@ -53,7 +54,8 @@
 		AreaMarkY,
 		RectYMark,
 		IntervalX,
-		RuleMarkX
+		RuleMarkX,
+		TextMark
 	} from '$lib/components';
 	import { bin } from '$lib/sql/bin';
 	import { count, sql } from '@uwdata/mosaic-sql';
@@ -96,10 +98,12 @@
 	const YEARS = 10;
 	const SPAN = YEARS * 365 * 86400;
 	/**
-	 * Three rows of `tp` in the last minute (its wave, at 15, 30 and 45 s), for
-	 * rules from data: a mark that does not follow the origin (Reset check).
-	 * From `tp` itself: a mark on another table would make the axis another
-	 * scale (its key is the tables and the column), not join this one.
+	 * Three rows of `tp` in the last minute (its wave, at 15, 30 and 45 s): the
+	 * scatter's rules and labels, which sit exactly on their dots at any
+	 * depth; and the Reset check's line, whose query aggregates (a mark that
+	 * does not follow the origin). From `tp` itself: a mark on another table
+	 * would make the axis another scale (its key is the tables and the
+	 * column), not join this one.
 	 */
 	const RULES = [
 		filter(
@@ -270,16 +274,17 @@
 	}
 
 	/**
-	 * Reset check, scripted: a mark that does not follow the origin (rules
-	 * from data) joins the scatter's scale after it has stepped, while the
+	 * Reset check, scripted: a mark that does not follow the origin (a line
+	 * whose query aggregates, so it has no exact values) joins the scatter's
+	 * scale after it has stepped, while the
 	 * histogram on it holds a rebin. The scale's guard puts the origin back to
 	 * 0, and the histogram commits its edges again for it: its renderer ends
 	 * the held layout and lands that commit, so the bars are not drawn under
 	 * the new params from values at the old one.
 	 *
-	 * The rules are taken off, the view goes to the last minute, the script
+	 * The line is taken off, the view goes to the last minute, the script
 	 * waits for the step, halves the view (a rebin: the histogram holds its
-	 * layout), and mounts the rules a frame later. Watch the histogram: the
+	 * layout), and mounts the line a frame later. Watch the histogram: the
 	 * bars land where they belong, with no slide or jump sideways.
 	 */
 	let pinned = $state(false);
@@ -325,7 +330,7 @@
 				(ok ? 'PASS' : 'FAIL') +
 				`: origin ${before.origin} → ${after.origin} s; guard resets ${before.resets} → ${after.resets}` +
 				(s.guardStats.last ? ` (last: ${s.guardStats.last})` : '') +
-				'. Watch the histogram: no slide or jump as the rules appear.';
+				'. Watch the histogram: no slide or jump as the red line appears.';
 			readOrigins();
 		} catch (error) {
 			resetResult = `FAIL: ${String(error?.message ?? error)}`;
@@ -962,7 +967,11 @@
 					<AxisBottom />
 					<DotsMark table="tp" x="ts" y="y" r={2} opacity={0.5} tooltip={false} />
 					<IntervalX />
-					{#if pinned}<RuleMarkX table="tp" x="ts" transforms={RULES} stroke="#dc2626" />{/if}
+					<RuleMarkX table="tp" x="ts" transforms={RULES} stroke="#16a34a" />
+					<TextMark table="tp" x="ts" y="y" text="y" transforms={RULES} dy={-8} />
+					{#if pinned}
+						<LineMark table="tp" x="ts" y={count()} transforms={RULES} stroke="#dc2626" />
+					{/if}
 				</ChartContainer>
 			</div>
 			{#if histogram}
