@@ -84,7 +84,7 @@ export interface AreasInputs {
 	 * (RendererCommit.originX, originY). Absent: 0 on both.
 	 */
 	origins?: { readonly x: number; readonly y: number };
-	/** The position along the area: a result's rows as an array, or a column already on the GPU (a derived time column), bound where it is. */
+	/** The position along the area: a result's rows as an array, or a column already on the GPU bound where it is. */
 	dimData: Float32Array | GpuColumn;
 	topData: Float32Array;
 	bottomData: Float32Array;

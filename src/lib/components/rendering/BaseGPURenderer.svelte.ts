@@ -267,9 +267,10 @@ export interface RendererCommit {
 	count?: number;
 	/**
 	 * What the GPU counts this commit's positions on each axis from, where
-	 * they were made less it: a time scale's GPU origin, for a channel drawn
-	 * from a derived time column or a time bin's exact edges
-	 * (MarkLifecycleV2.gpuOrigins). Left out: 0.
+	 * they were made less it: a time channel's query origin, or a time
+	 * scale's GPU origin for a time bin's exact edges
+	 * (MarkLifecycleV2.gpuOrigins). Left out: 0. The layer is drawn, placed,
+	 * decimated and morphed through params counted from the same.
 	 *
 	 * A commit whose origins are not the last one's is the same rows written
 	 * again: it lands at once, a held layout with it. What is on the GPU
@@ -1346,8 +1347,8 @@ export class BaseGPURenderer {
 	}
 
 	/**
-	 * Moves when the rows of a column bound here change under its buffer (a
-	 * time column derived again): with `attributeVersion`, what a reader that
+	 * Moves when the rows of a column bound here change under its buffer:
+	 * with `attributeVersion`, what a reader that
 	 * caches what it derived from the channels goes by. A sum, read in the frame.
 	 */
 	get columnContentVersion(): number {

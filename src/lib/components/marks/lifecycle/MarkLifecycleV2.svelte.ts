@@ -2124,12 +2124,12 @@ export class MarkLifecycleV2 {
 	}
 
 	/**
-	 * What the GPU counts the mark's positions on each axis from: the axis's
-	 * GPU origin where any of its position channels follows it (a derived
-	 * time column, or a time bin's exact edges less it), else 0. One answer
+	 * What the GPU counts the mark's positions on each axis from: the query
+	 * origin its result counted the axis's time channels from, or the axis's
+	 * GPU origin for a time bin's exact edges less it, else 0. One answer
 	 * for every mark: a driver puts it in its commit as it is
-	 * (RendererCommit.originX, originY), so a move of either axis's origin
-	 * lands what is in flight.
+	 * (RendererCommit.originX, originY), and the layer is drawn through
+	 * params counted from it.
 	 */
 	gpuOrigins: { readonly x: number; readonly y: number } = $derived.by(() => ({
 		x: this.#axisOrigin('x'),
@@ -2157,7 +2157,7 @@ export class MarkLifecycleV2 {
 	/**
 	 * The origin a channel's positions on the GPU count from: its axis's GPU
 	 * origin where the result carries the channel's exact edge (so `edgeData`
-	 * took it off) or the channel is a derived time column, else 0.
+	 * took it off), else the query origin the result counted it from, else 0.
 	 */
 	#channelOrigin(channel: string): number {
 		const axis = channel[0] === 'y' ? 'y' : 'x';

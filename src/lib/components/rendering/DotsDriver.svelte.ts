@@ -466,8 +466,7 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 		data instanceof Float32Array && data.length === 1 ? 0 : 1;
 	/**
 	 * Whether a channel is a table's own column: what is culled, and what a
-	 * column switch travels between. A result's column on the GPU (a derived
-	 * time column) is neither.
+	 * column switch travels between.
 	 */
 	const isResident = (data: Float32Array | TableColumn | null | undefined): data is TableColumn =>
 		!!data && !(data instanceof Float32Array) && data.resident;
@@ -581,7 +580,7 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 
 		const columns: [number, ColumnData][] = [];
 		// An array is written to this renderer's own buffer; a column on the
-		// GPU (a table's, a derived time column) is bound where it is and held
+		// GPU (a table's) is bound where it is and held
 		// by the renderer while it is: both go in the commit.
 		const column = (binding: number, data: Float32Array | TableColumn) => {
 			if (!isResident(data)) {

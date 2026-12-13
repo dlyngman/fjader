@@ -73,7 +73,7 @@ export interface LinesInputs {
 	 * (RendererCommit.originX, originY). Absent: 0 on both.
 	 */
 	origins?: { readonly x: number; readonly y: number };
-	/** x and y: a result's rows as an array, or a column already on the GPU (a derived time column), bound where it is. */
+	/** x and y: a result's rows as an array, or a column already on the GPU bound where it is. */
 	xData: Float32Array | GpuColumn;
 	yData: Float32Array | GpuColumn;
 	seriesData?: Float32Array | null;
@@ -903,8 +903,8 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 					commandEncoder,
 					inputs,
 					store?.rowCount ?? xData?.length ?? 0,
-					// A column bound where it is changes under its buffer with no
-					// write (a time column derived again): its version counts too.
+					// A column bound where it is may change under its buffer with
+					// no write: its version counts too.
 					renderer.morphs ? NaN : renderer.attributeVersion + renderer.columnContentVersion,
 					// x as the line's rows count it (its commit's origin).
 					renderer.originX
