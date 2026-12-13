@@ -1168,8 +1168,10 @@ export class BaseGPURenderer {
 	}
 
 	#applyCommit(commit: RendererCommit): void {
-		// Positions made for another GPU origin than the last commit's: the
-		// same rows written again. They land at once.
+		// Positions counted from another origin than the last commit's land at
+		// once. Keep it: a plain (unscaled) resolve mixes values, which would
+		// then mix offsets from two origins; only a value-axis channel resolved
+		// through each side's own params (fromP, toP) could travel across one.
 		const originX = commit.originX ?? 0;
 		const originY = commit.originY ?? 0;
 		if (originX !== this.#committedX || originY !== this.#committedY) {

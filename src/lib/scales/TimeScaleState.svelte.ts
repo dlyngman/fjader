@@ -202,6 +202,11 @@ export class TimeScaleState extends LinearScaleState {
 		return this.#queryOrigin;
 	}
 
+	/** The query origin read without subscribing: for a frame's own code (the GPU origin follows it). */
+	get queryOriginNow(): number {
+		return this.#queryOriginNow;
+	}
+
 	/**
 	 * Wherever the drawn domain is written (a frame, a domain set at once, a
 	 * reset): a compare or two; state is written only when an origin moves.

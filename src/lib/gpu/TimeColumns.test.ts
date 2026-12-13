@@ -109,6 +109,7 @@ function scaleAt(g = 0) {
 		originSeconds: 0 as number | null,
 		gpuOriginDue: () => 'no' as const,
 		gpuOriginWanted: () => 0,
+		queryOriginNow: 0,
 		setGpuOrigin(seconds: number) {
 			scale.gpuOriginNow = seconds;
 			scale.gpuOriginVersion++;

@@ -5415,69 +5415,26 @@ fn fragmentMain(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32
 	#timeColumns: TimeColumns | null = null;
 
 	/**
-	 * Move the GPU origin of each time scale that is due one (TimeScaleState:
-	 * only a scale whose every mark draws a derived column is). After the
-	 * frame's submit, never inside a frame: the guides send their values less
-	 * the origin from Svelte, the params are the domain less it, and the
-	 * derived columns are seconds from it, and a frame must see all three at
-	 * one origin. The scale joins the loop, so the next frame draws its charts.
+	 * Move each time scale's GPU origin to where its marks count from
+	 * (TimeScaleState.queryOrigin, which moves when the view is 64 of its
+	 * widths away). What it is is the chart's: its params are the domain less
+	 * it, and the guides send their values less it. Every mark layer says the
+	 * origins of its own positions (RendererCommit.originX) and is drawn
+	 * through params counted from those, so nothing waits for anything: the
+	 * origin moves at once, and a mark re-based later draws right meanwhile.
 	 *
-	 * - 'soft' (the view is some tens of its widths from the origin): once the
-	 *   scale rests, no chart on it pans, and no morph moved its charts' rows
-	 *   in this frame or the last.
-	 *   Nor while a renderer of one of its charts holds a layout (a rebin:
-	 *   holdLayout).
-	 * - 'hard' (the view has outrun that margin: a zoom that never rests, a
-	 *   view set far away at once): now. Waiting would leave every mark on
-	 *   the scale too coarse to read for as long as one of them morphs. What
-	 *   is in flight lands: a held layout is ended first (holdLayout's
-	 *   `end`), and every mark that follows the origin commits its positions
-	 *   again for the new one (RendererCommit.origin), which lands them. A
-	 *   morph of values on the other axis goes on.
-	 *
-	 * The charts' pan images are at the old origin: given up.
+	 * After the frame's submit, never inside a frame: the guides write their
+	 * values from Svelte, and a frame must see them and the params at one
+	 * origin. The scale joins the loop, so the next frame draws its charts.
+	 * A pan image made at the old origin is given up: the composite compares
+	 * its params with the chart's.
 	 */
 	#stepTimeOrigins(scales: readonly TimeOriginScale[]): void {
 		for (let i = 0; i < scales.length; i++) {
 			const scale = scales[i];
-			const due = scale.gpuOriginDue();
-			if (due === 'no') continue;
-			// Due, with nowhere to go: under about a millisecond of view, the
-			// origin stays on a whole second up to half a second away, which
-			// reads as far. Nothing is ended or asked for then.
-			if (scale.gpuOriginWanted() === scale.gpuOriginNow) continue;
-			const charts = scale._affectedChartsArray;
-			const frameId = this.#frameId;
-			const hard = due === 'hard';
-			let held = !hard && !scale.isAtRest();
-			if (charts && !hard) {
-				for (let c = 0; c < charts.length && !held; c++) {
-					const chart = this.#registeredCharts.get(charts[c]);
-					if (!chart) continue;
-					if (this.#layoutHolds.has(chart.chartId) || chart.panning) held = true;
-					else if (chart.morphedFrame >= frameId - 1) {
-						held = true;
-						// A morph's last frames may be the loop's last: one more
-						// frame, so the step is tried again once they are past.
-						// (A held layout asks on its release; a pan and an
-						// unrested scale keep frames coming while they last.)
-						this.invalidateChart(chart.chartId);
-					}
-				}
-			}
-			if (held) continue;
-			// Hard: the held layouts land first, so nothing keeps a commit back.
-			if (hard && charts && this.#layoutHolds.size > 0) {
-				const ends: (() => void)[] = [];
-				for (let c = 0; c < charts.length; c++) {
-					const of = this.#layoutHolds.get(charts[c]);
-					if (of) for (const end of of) if (!ends.includes(end)) ends.push(end);
-				}
-				for (const end of ends) end();
-			}
-			if (!scale.setGpuOrigin(scale.gpuOriginWanted())) continue;
+			if (!scale.setGpuOrigin(scale.queryOriginNow)) continue;
 			this.timeOriginSteps++;
-			if (due === 'hard') this.timeOriginHardSteps++;
+			const charts = scale._affectedChartsArray;
 			if (!charts) continue;
 			for (let c = 0; c < charts.length; c++) {
 				const chart = this.#registeredCharts.get(charts[c]);

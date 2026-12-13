@@ -371,9 +371,11 @@ export class MarkColumns {
 	#commit(renderer: BaseGPURenderer, commit: RendererCommit, said: CommitRows | null): void {
 		const rows = rowsOf(said, commit);
 		const last = this.#rows;
-		// Positions made for another GPU origin than the last commit's
-		// on either axis (RendererCommit.originX, originY): the same rows
-		// written again, which land.
+		// Positions counted from another origin than the last commit's on
+		// either axis (RendererCommit.originX, originY) land. Keep it: a path
+		// transition's extract writes each side's dims through that side's own
+		// scale and its merge mixes them as values, so two origins would mix
+		// offsets from both.
 		const originX = commit.originX ?? 0;
 		const originY = commit.originY ?? 0;
 		const rewritten = originX !== this.#originX || originY !== this.#originY;

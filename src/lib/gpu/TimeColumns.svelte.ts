@@ -40,6 +40,8 @@ export interface TimeOriginScale {
 	readonly originSeconds: number | null;
 	gpuOriginDue(): 'no' | 'soft' | 'hard';
 	gpuOriginWanted(): number;
+	/** Where the scale's marks count their time channels from (TimeScaleState.queryOriginNow): what the GPU origin follows. */
+	readonly queryOriginNow: number;
 	setGpuOrigin(seconds: number): boolean;
 	isAtRest(): boolean;
 	/** The charts drawn through the scale. */
