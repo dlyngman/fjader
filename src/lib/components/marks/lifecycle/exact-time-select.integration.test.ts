@@ -1,8 +1,8 @@
 /**
- * A mark that draws its time channels from derived columns selects each one's
- * exact microseconds beside the channel's own f32 offset, when its query returns
- * the table's rows. Runs the mark's assembled query in native DuckDB; the
- * accessor reads them out of an Arrow result.
+ * A mark that says the origins of its positions counts a time channel from
+ * the scale's query origin, near the view, and its f32 is exact there. Runs
+ * the mark's assembled query in native DuckDB. Also the exact microseconds
+ * out of an Arrow result (ArrowDataAccessor.timeMicros).
  */
 
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
@@ -67,14 +67,19 @@ afterAll(async () => {
 	await db?.close();
 });
 
-function timeChart(deep = true) {
+/** Ten years on from T0: where an f32 of seconds from T0 steps by 32 s. */
+const LATER = Date.parse('2034-01-01T00:00:00Z');
+const LATER_S = (LATER - T0.getTime()) / 1000;
+
+/**
+ * A chart over ten years from T0, its x view `view` (seconds from T0): by
+ * default the minute at LATER, deep enough for the scale's query origin to
+ * move near it.
+ */
+function timeChart(view: [number, number] | null = [LATER_S, LATER_S + 60]) {
 	const x = new TimeScaleState('started', [0, 1], 'time', [1e-6, 1e6], {}, null);
-	x.addDatetimeExtent([T0, new Date('2025-01-01T00:00:00Z')], 'extent', { instant: true });
-	if (deep) {
-		// A minute, half a year in: the view has gone deep, and exact values are wanted.
-		x.domain.set([180 * 86400, 180 * 86400 + 60], { instant: true });
-		expect(x.exactWanted).toBe(true);
-	}
+	x.addDatetimeExtent([T0, new Date('2035-01-01T00:00:00Z')], 'extent', { instant: true });
+	if (view) x.domain.set(view, { instant: true });
 	return {
 		chartId: 'chart-1',
 		xScaleState: x,
@@ -89,17 +94,18 @@ function timeChart(deep = true) {
 	};
 }
 
-/** The rows a mark's query returns, by v. */
+/** The rows a mark's query returns (by v unless `asReturned`), and the scale's query origin. */
 async function rowsOf(
 	select: Record<string, unknown>,
 	exactTime: boolean,
-	deep = true,
+	view: [number, number] | null = [LATER_S, LATER_S + 60],
 	table = 'events',
 	transforms: unknown[] = [],
 	/** More of the mark's config; `asReturned` keeps the rows in the query's own order. */
 	extra: Record<string, unknown> = {},
 	asReturned = false
 ) {
+	const chart = timeChart(view);
 	const lifecycle = new MarkLifecycleV2(
 		{
 			markType: 'dot',
@@ -116,7 +122,7 @@ async function rowsOf(
 		} as never,
 		{} as never,
 		{ onIdentityReset: () => () => {} } as never,
-		timeChart(deep) as never,
+		chart as never,
 		'dot-1',
 		{ selection: { predicate: () => null } } as never
 	);
@@ -125,132 +131,90 @@ async function rowsOf(
 	lifecycle.destroy();
 	expect(query).not.toBeNull();
 	const rows = await db.all(query!);
-	return asReturned ? rows : rows.sort((a, b) => Number(a.y) - Number(b.y));
+	return {
+		rows: asReturned ? rows : rows.sort((a, b) => Number(a.y) - Number(b.y)),
+		origin: chart.xScaleState.queryOrigin
+	};
 }
 
-/** A row's exact value for `channel`, as the instant it names in microseconds from t0. */
-function instant(row: Record<string, unknown>, channel: string): bigint {
-	return BigInt(row[timeMicrosAlias(channel)] as bigint | number) - BigInt(T0.getTime()) * 1000n;
+/** Rows a second apart from LATER, `k` seconds each, with v and a series s. */
+async function laterTable(name: string, rows: [k: number, v: number, s: number][]) {
+	const base = BigInt(LATER) * 1000n;
+	await db.run(`CREATE OR REPLACE TABLE ${name} AS SELECT * FROM (VALUES
+		${rows.map(([k, v, s]) => `(make_timestamp(${base + BigInt(k) * 1_000_000n}), ${v}.0, ${s}.0)`).join(', ')}
+		) v(started, v, s)`);
 }
 
-describe('a mark’s exact time values', () => {
-	it('are selected beside the channel, exact to the microsecond', async () => {
-		const rows = await rowsOf({ x: 'started', y: 'v' }, true);
-		expect(rows.map((r) => instant(r, 'x'))).toEqual(ROWS.map((r) => micros(r.started)));
-		// The channel's own column is as it was: an f32 of seconds.
-		// (A microsecond after t0 comes out 0.95 µs: epoch() is a DOUBLE.)
-		expect(Number(rows[0].x)).toBeCloseTo(1e-6, 6);
+describe('a row mark’s time channel, counted from an origin near the view', () => {
+	it('is counted from the scale’s query origin once the view is deep: exact near it', async () => {
+		await laterTable('later', [
+			[0, 1, 1],
+			[1, 2, 1],
+			[45, 3, 1]
+		]);
+		const { rows, origin } = await rowsOf({ x: 'started', y: 'v' }, true, undefined, 'later');
+		// Near the view: within a view of its middle, a whole second.
+		expect(Math.abs(origin - (LATER_S + 30))).toBeLessThanOrEqual(60);
+		expect(Number.isInteger(origin)).toBe(true);
+		expect(rows.map((r) => Number(r.x) + origin)).toEqual([LATER_S, LATER_S + 1, LATER_S + 45]);
+		// One f32 a row, as ever: no exact value beside it.
+		expect(Object.keys(rows[0]).sort()).toEqual(['x', 'y']);
+	});
+
+	it('is counted from t0 while the view is not deep: the query is the one it always was', async () => {
+		const { rows, origin } = await rowsOf({ x: 'started', y: 'v' }, true, [0, 366 * 86400]);
+		expect(origin).toBe(0);
 		expect(Number(rows[1].x)).toBe(Math.fround(Number(micros(ROWS[1].started)) / 1e6));
 	});
 
-	it('are in the first query of a mark that mounts on a scale already deep', async () => {
-		// rowsOf makes the lifecycle on a scale whose view is deep before it
-		// exists, and runs the one query it builds.
-		const rows = await rowsOf({ x: 'started', y: 'v' }, true, true);
-		expect(Object.keys(rows[0]).sort()).toEqual([timeMicrosAlias('x'), 'x', 'y'].sort());
+	it('is counted from t0 by a mark that does not say its origins', async () => {
+		await laterTable('later', [[1, 1, 1]]);
+		const { rows } = await rowsOf({ x: 'started', y: 'v' }, false, undefined, 'later');
+		expect(Number(rows[0].x)).toBe(Math.fround(LATER_S + 1));
 	});
 
-	it('are exact a century from the origin: no 32 bits of seconds on the way', async () => {
-		await db.run(`CREATE OR REPLACE TABLE old AS SELECT * FROM (VALUES
-			(TIMESTAMP '1900-01-01 00:00:00.000001', 1.0),
-			(TIMESTAMP '2024-06-01 12:30:15.250001', 2.0)) v(started, v)`);
-		const rows = await rowsOf({ x: 'started', y: 'v' }, true, true, 'old');
-		const micros1900 = BigInt(Date.parse('1900-01-01T00:00:00Z')) * 1000n + 1n;
-		expect(BigInt(rows[0][timeMicrosAlias('x')] as bigint | number)).toBe(micros1900);
-		expect(instant(rows[1], 'x')).toBe(micros(ROWS[1].started));
-	});
-
-	it('are not selected until the axis’s view has gone deep: the query is the one it was', async () => {
-		const rows = await rowsOf({ x: 'started', y: 'v' }, true, false);
-		expect(Object.keys(rows[0]).sort()).toEqual(['x', 'y']);
-	});
-
-	it('are not selected by a mark that does not ask', async () => {
-		const rows = await rowsOf({ x: 'started', y: 'v' }, false);
-		expect(Object.keys(rows[0]).sort()).toEqual(['x', 'y']);
-	});
-
-	it('are each channel’s own, a NULL as its sentinel', async () => {
-		const rows = await rowsOf({ x1: 'started', x2: 'ended', y: 'v' }, true);
-		expect(rows.map((r) => instant(r, 'x1'))).toEqual(ROWS.map((r) => micros(r.started)));
-		expect(instant(rows[0], 'x2')).toBe(micros(ROWS[0].ended!));
-		// The least i64: the driver hands it back as the nearest double, -2^63 itself.
-		expect(Number(rows[2][timeMicrosAlias('x2')])).toBe(Number(TIME_NULL_MICROS));
-	});
-
-	it('pass through a SQL stack, each row its own: the stack is a window over the row query', async () => {
-		const rows = await rowsOf({ x: 'started', y: 'v', fill: 'v' }, true, true, 'events', [stack()]);
-		expect(rows.map((r) => instant(r, 'x'))).toEqual(ROWS.map((r) => micros(r.started)));
-		// Stacked as before, beside them.
-		expect(rows.map((r) => [Number(r.y0), Number(r.y1)])).toEqual([
-			[0, 1],
-			[0, 2],
-			[0, 3]
+	it('keeps a stack to its own instant: two series a second apart are not stacked', async () => {
+		await laterTable('apart', [
+			[0, 1, 1],
+			[1, 2, 2],
+			[1, 4, 3]
 		]);
-	});
-
-	it('keep a stack to its own instant where the f32 ties: two series a second apart are not stacked', async () => {
-		const base = BigInt(Date.parse('2034-01-01T00:00:00Z')) * 1000n;
-		await db.run(`CREATE OR REPLACE TABLE apart AS SELECT * FROM (VALUES
-			(make_timestamp(${base}), 1.0, 1.0),
-			(make_timestamp(${base + 1_000_000n}), 2.0, 2.0),
-			(make_timestamp(${base + 1_000_000n}), 4.0, 3.0)) v(started, v, s)`);
-		const select = { x: 'started', y: 'v', fill: 's' };
-		const rows = await rowsOf(select, true, true, 'apart', [stack()]);
-		// One f32 for all three.
-		expect(new Set(rows.map((r) => Number(r.x))).size).toBe(1);
-		// The first alone at its instant; the two that share one, stacked.
+		const { rows } = await rowsOf({ x: 'started', y: 'v', fill: 's' }, true, undefined, 'apart', [
+			stack()
+		]);
 		expect(rows.map((r) => [Number(r.y0), Number(r.y1)])).toEqual([
 			[0, 1],
 			[0, 2],
 			[2, 6]
 		]);
-		// By the f32 alone (no exact values asked for), all three are one stack: as it was.
-		const floats = await rowsOf(select, false, true, 'apart', [stack()]);
-		expect(floats.map((r) => [Number(r.y0), Number(r.y1)])).toEqual([
-			[0, 1],
-			[1, 3],
-			[3, 7]
-		]);
 	});
 
-	it('order a connected mark’s rows where the f32 ties: stored out of order, drawn in time', async () => {
-		// Ten years from the origin an f32 of seconds steps by 32 s: forty
-		// rows a second apart share two or three of them. Stored shuffled.
-		const base = BigInt(Date.parse('2034-01-01T00:00:00Z')) * 1000n;
+	it('orders a connected mark’s rows in time: stored out of order', async () => {
 		const order = Array.from({ length: 40 }, (_, i) => (i * 17) % 40);
-		await db.run(`CREATE OR REPLACE TABLE shuffled AS SELECT * FROM (VALUES
-			${order.map((k) => `(make_timestamp(${base + BigInt(k) * 1_000_000n}), ${k}.0)`).join(', ')}
-			) v(started, v)`);
+		await laterTable(
+			'shuffled',
+			order.map((k) => [k, k, 1])
+		);
 		const connected = { _orderConfig: { seriesChannel: null, dimensionChannel: 'x' } };
-		const rows = await rowsOf(
+		const { rows } = await rowsOf(
 			{ x: 'started', y: 'v' },
 			true,
-			true,
+			undefined,
 			'shuffled',
 			[],
 			connected,
 			true
 		);
-		expect(new Set(rows.map((r) => Number(r.x))).size).toBeLessThan(5);
 		expect(rows.map((r) => Number(r.y))).toEqual(Array.from({ length: 40 }, (_, i) => i));
-
-		// Without the exact values the query is the one it was: by the f32 alone.
-		const floats = await rowsOf(
-			{ x: 'started', y: 'v' },
-			false,
-			true,
-			'shuffled',
-			[],
-			connected,
-			true
-		);
-		expect(Object.keys(floats[0]).sort()).toEqual(['x', 'y']);
 	});
 
-	it('are not selected by a query that aggregates: its time channel is a key', async () => {
-		const rows = await rowsOf({ x: 'started', y: avg('v') }, true);
-		expect(Object.keys(rows[0]).sort()).toEqual(['x', 'y']);
+	it('is counted from the same origin by a query that aggregates', async () => {
+		await laterTable('later', [
+			[2, 1, 1],
+			[2, 3, 1]
+		]);
+		const { rows, origin } = await rowsOf({ x: 'started', y: avg('v') }, true, undefined, 'later');
+		expect(rows.map((r) => [Number(r.x) + origin, Number(r.y)])).toEqual([[LATER_S + 2, 2]]);
 	});
 });
 

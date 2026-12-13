@@ -178,13 +178,43 @@ export class TimeScaleState extends LinearScaleState {
 		return this.#exactWanted;
 	}
 
+	// --- An origin near the view, for a mark's query to count from ---
+
+	#queryOriginNow = 0;
+	#queryOrigin = $state(0);
+
+	/**
+	 * Where a mark that counts its time channels from an origin of its own
+	 * (QueryParts.timeOrigins) counts them from, in seconds from t0: 0 while
+	 * the view as drawn is within 64 view-widths of t0 (an f32 is then good to
+	 * a hundredth of a pixel, and the query is the one it always was), else a
+	 * multiple of a power of two seconds near the view's middle (originFor).
+	 * It moves only when the view has gone more than 64 widths from it, back
+	 * to 0 where that is near enough: a zoom from ten years to a minute moves
+	 * it a few times, a pan at that depth once every 64 screens.
+	 *
+	 * Reactive: a mark's query parts read it, and the mark queries again when
+	 * it moves. Each result says the origin it was counted from, and is drawn
+	 * through params counted from the same one (RendererCommit.originX), so
+	 * marks re-based one by one need not wait for each other.
+	 */
+	get queryOrigin(): number {
+		return this.#queryOrigin;
+	}
+
 	/**
 	 * Wherever the drawn domain is written (a frame, a domain set at once, a
-	 * reset): one compare until the view has gone deep, none after.
+	 * reset): a compare or two; state is written only when an origin moves.
 	 */
 	protected override drawnDomainMoved(min: number, max: number): void {
-		if (this.#exactWanted || !this.#t0) return;
-		if (originDue(min, max - min, 0) !== 'no') this.#exactWanted = true;
+		if (!this.#t0) return;
+		const span = max - min;
+		if (!this.#exactWanted && originDue(min, span, 0) !== 'no') this.#exactWanted = true;
+		if (originDue(min, span, this.#queryOriginNow) === 'no') return;
+		const next = originDue(min, span, 0) === 'no' ? 0 : originFor(min, span);
+		if (next === this.#queryOriginNow) return;
+		this.#queryOriginNow = next;
+		this.#queryOrigin = next;
 	}
 
 	// --- The guard: the origin moves only when every mark is derived ---
@@ -513,13 +543,18 @@ export class TimeScaleState extends LinearScaleState {
 		// (the marks re-query their offsets, and derive for it).
 		// A derived column is seconds from t0 + the GPU origin: behind now,
 		// whatever that origin was.
-		const moved = this.#gpuOrigin !== 0;
+		const moved = this.#gpuOrigin !== 0 || this.#queryOriginNow !== 0;
+		// The query origin likewise: from t0, until the view as drawn says
+		// otherwise (drawnDomainMoved, which writing the params again asks).
+		this.#queryOriginNow = 0;
+		this.#queryOrigin = 0;
 		this.#gpuOrigin = 0;
 		this.#gpuOriginSeen = 0;
 		this.#gpuOriginVersion++;
 		// The params were counted from the old origin. A view held from outside
 		// (setExternalDomain) is not reset by the new extent, so nothing else
-		// would write them again. Only when it moved: from 0 they are unchanged.
+		// would write them again. Only when an origin moved: from 0 they are
+		// unchanged.
 		if (moved) this.refreshGpuState();
 		// The same offsets are other dates now: ticks and labels kept by domain are stale.
 		this.invalidateTicks();

@@ -19,6 +19,9 @@ export function tooltipTableName(markId: string): string {
 	return `_tt_${markId.replace(/-/g, '_')}`;
 }
 
+/** The position channels: what a query's time origin is added back to. */
+const POSITION_COLUMNS = new Set(['x', 'x1', 'x2', 'y', 'y1', 'y2']);
+
 export interface CopyFromQuery {
 	/** The tooltip table. */
 	table: string;
@@ -45,6 +48,17 @@ export interface CopyFromQuery {
 	 * scale's own seconds. Left out: no channel is taken from its microseconds.
 	 */
 	timeOrigin?: (axis: 'x' | 'y') => number | null;
+	/**
+	 * What the query counted each axis's time channels from, in the scale's
+	 * own seconds (QueryParts.timeOrigins): added back, so the copy holds the
+	 * scale's seconds. An axis absent: 0.
+	 */
+	timeOrigins?: { x?: number; y?: number };
+}
+
+/** A channel's value as the scale's own seconds: its column, cast, less nothing or plus its query's origin. */
+function plainChannel(c: string, origin: number | undefined): string {
+	return origin ? `CAST(${c} AS DOUBLE) + ${origin}` : `CAST(${c} AS DOUBLE)`;
 }
 
 /**
@@ -113,7 +127,8 @@ export function copyFromQuery(copy: CopyFromQuery): string {
 			// something the tooltip can measure distance on. Left as-is.
 			continue;
 		}
-		replaceExprs.push(`${exactChannel(copy, c) ?? `CAST(${c} AS DOUBLE)`} AS ${c}`);
+		const origin = copy.timeOrigins?.[c[0] === 'y' ? 'y' : 'x'];
+		replaceExprs.push(`${exactChannel(copy, c) ?? plainChannel(c, origin)} AS ${c}`);
 	}
 	const replaceClause =
 		(excluded.length > 0 ? ` EXCLUDE (${excluded.join(', ')})` : '') +
@@ -158,7 +173,12 @@ export function copyFromQuery(copy: CopyFromQuery): string {
  * columns to write. Band axis columns are numeric identity ids on every
  * path, so nothing is converted.
  */
-export function copyFromRows(table: string, data: DataAccessor): string[] | null {
+export function copyFromRows(
+	table: string,
+	data: DataAccessor,
+	/** As CopyFromQuery.timeOrigins: added to each position channel on its axis. */
+	timeOrigins?: { x?: number; y?: number }
+): string[] | null {
 	const columns = data.columnNames.filter((c) => !c.startsWith('__dplot_'));
 	if (columns.length === 0) return null;
 
@@ -177,13 +197,16 @@ export function copyFromRows(table: string, data: DataAccessor): string[] | null
 		})
 		.join(', ');
 
+	const originOf = (col: string): number =>
+		POSITION_COLUMNS.has(col) ? (timeOrigins?.[col[0] === 'y' ? 'y' : 'x'] ?? 0) : 0;
+
 	// Build VALUES rows
 	const valueRows: string[] = [];
 	for (let i = 0; i < data.length; i++) {
 		const vals = columns.map((col) => {
 			const v = columnArrays[col]?.[i];
 			if (v == null || (typeof v === 'number' && isNaN(v))) return 'NULL';
-			if (typeof v === 'number') return v.toString();
+			if (typeof v === 'number') return (v + originOf(col)).toString();
 			return `'${String(v).replace(/'/g, "''")}'`;
 		});
 		valueRows.push(`(${vals.join(', ')})`);

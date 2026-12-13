@@ -261,3 +261,46 @@ describe('a time scale’s GPU origin', () => {
 		expect(scale.gpuOriginDue()).toBe('no');
 	});
 });
+
+describe('a time scale’s query origin', () => {
+	it('is 0 while the view is within 64 widths of t0', () => {
+		const scale = tenYears();
+		show(scale, 0, 10 * YEAR);
+		expect(scale.queryOrigin).toBe(0);
+		// Two months in, a day wide: 60 widths out.
+		show(scale, 60 * 86400, 86400);
+		expect(scale.queryOrigin).toBe(0);
+	});
+
+	it('moves near the view once it is further, to a whole second within a view of its middle', () => {
+		const scale = tenYears();
+		show(scale, 3 * YEAR, 3600);
+		const origin = scale.queryOrigin;
+		expect(origin).not.toBe(0);
+		expect(Number.isInteger(origin)).toBe(true);
+		expect(Math.abs(origin - (3 * YEAR + 1800))).toBeLessThanOrEqual(3600);
+	});
+
+	it('stays while the view is within 64 widths of it: a pan of a few screens queries nothing', () => {
+		const scale = tenYears();
+		show(scale, 3 * YEAR, 3600);
+		const origin = scale.queryOrigin;
+		show(scale, 3 * YEAR + 20 * 3600, 3600);
+		expect(scale.queryOrigin).toBe(origin);
+		// 100 screens on, it moves.
+		show(scale, 3 * YEAR + 100 * 3600, 3600);
+		expect(scale.queryOrigin).not.toBe(origin);
+	});
+
+	it('goes back to 0 when the view does not need it, once it has moved away from it', () => {
+		const scale = tenYears();
+		show(scale, 3 * YEAR, 60);
+		expect(scale.queryOrigin).not.toBe(0);
+		// Zoomed out to the whole: within 64 widths of the origin and of t0; kept.
+		show(scale, 0, 10 * YEAR);
+		expect(scale.queryOrigin).not.toBe(0);
+		// A view near t0, far from it in its own widths: back to t0.
+		show(scale, 86400, 3600);
+		expect(scale.queryOrigin).toBe(0);
+	});
+});

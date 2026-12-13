@@ -110,6 +110,16 @@ export interface QueryParts {
 	 */
 	timeChannels?: Map<string, ExprNode>;
 	/**
+	 * What each axis's time channels are counted from, in seconds from the
+	 * scale's origin t0, where the mark counts them from an origin of its own
+	 * near the view (TimeScaleState.queryOrigin): the channel holds
+	 * `epoch(value) - (t0 + origin)` as f32. An axis absent counts from t0.
+	 * Read with the result it produced (MarkHandle.resultParts): what the
+	 * mark's positions on that axis are counted from on the GPU, and what is
+	 * added back wherever its values are read as the scale's own seconds.
+	 */
+	timeOrigins?: { x?: number; y?: number };
+	/**
 	 * The time channels whose values the mark also wants EXACT, each as SQL
 	 * (sql/time-micros: the instant's microseconds since the epoch, one
 	 * BIGINT). Selected beside the channel's own column under

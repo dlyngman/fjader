@@ -49,6 +49,15 @@ export interface TimeChannelsHost {
 	 * so it can be said as the mark mounts.
 	 */
 	readonly binsAxis: (axis: 'x' | 'y') => boolean;
+	/**
+	 * Whether the mark counts an axis's time channels from an origin of its
+	 * own (QueryParts.timeOrigins), as the mark was written: known before it
+	 * has a query. Such a mark is drawn through params counted from its own
+	 * origin, whatever the scale's GPU origin is: it never holds that back.
+	 */
+	readonly countsOwn: (axis: 'x' | 'y') => boolean;
+	/** Whether the result held counted the axis's time channels from the mark's own origin. */
+	readonly countedOwn: (axis: 'x' | 'y') => boolean;
 	/** An axis's scale, whatever its kind. */
 	readonly scaleOf: (axis: 'x' | 'y') => unknown;
 	/** The store's owner, or none: without one nothing is derived. */
@@ -186,7 +195,9 @@ export class TimeChannels {
 				// its exact value in this result.
 				const edges = table && edged?.length ? new ArrowDataAccessor(table) : null;
 				const follows = (channel: string): boolean =>
-					channel in columns || (!!edged?.includes(channel) && !!edges?.binEdges(channel));
+					channel in columns ||
+					(!!edged?.includes(channel) && !!edges?.binEdges(channel)) ||
+					(!!table && this.#host.countedOwn(axisOf(channel)));
 				// Before the columns are seen: a scale is told no before the
 				// mark draws an array, and yes with nothing else drawn.
 				for (const axis of AXES) {
@@ -197,7 +208,7 @@ export class TimeChannels {
 						timeChannels,
 						follows,
 						willDerive: wanted && scale.exactWanted,
-						binsAxis: this.#host.binsAxis(axis)
+						binsAxis: this.#host.binsAxis(axis) || this.#host.countsOwn(axis)
 					});
 				}
 				// A time axis the mark bins follows the origin through its edges,
@@ -207,7 +218,8 @@ export class TimeChannels {
 				if (store) {
 					for (const axis of AXES) {
 						const scale = scales[axis];
-						if (scale instanceof TimeScaleState && this.#host.binsAxis(axis)) {
+						const steps = this.#host.binsAxis(axis) || this.#host.countsOwn(axis);
+						if (scale instanceof TimeScaleState && steps) {
 							store.followScale(scale);
 							followed.push(scale);
 						}
