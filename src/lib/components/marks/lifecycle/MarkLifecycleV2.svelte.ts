@@ -2237,8 +2237,12 @@ export class MarkLifecycleV2 {
 		// A derived time column is seconds from the same origin: derived again
 		// in place when it moves, under a transition that still holds the old
 		// values unless the commit says so.
+		// While a new result's column is on its way, the mark draws the last
+		// one, which follows the origin as well.
 		const column = this.#timeChannels.column(channel);
-		return column && column !== 'pending' ? this.gpuOriginOf(axis) : 0;
+		if (column === 'pending')
+			return this.#timeChannels.lastColumn(channel) ? this.gpuOriginOf(axis) : 0;
+		return column ? this.gpuOriginOf(axis) : 0;
 	}
 
 	/**
