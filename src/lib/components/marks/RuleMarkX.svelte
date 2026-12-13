@@ -259,8 +259,7 @@
 
 	// --- DATA RESOLUTION ---
 
-	// A time position: the column derived on the GPU once the scale has gone
-	// deep, or nothing while one is on its way (MarkLifecycleV2.positionData);
+	// A time bin's exact edges less the origin (MarkLifecycleV2.edgeData);
 	// else the rows as an array.
 	let xData = $derived.by(() => {
 		const array = () =>
@@ -270,7 +269,7 @@
 				dataAccessor: setup?.data,
 				instanceCount
 			});
-		return setup ? setup.positionData('x', array) : array();
+		return setup ? setup.edgeData('x', array) : array();
 	});
 
 	let y0Data = $derived.by(() => {
@@ -283,7 +282,7 @@
 				instanceCount,
 				fallback: 0
 			});
-		return setup ? setup.positionData('y1', array) : array();
+		return setup ? setup.edgeData('y1', array) : array();
 	});
 
 	let y1Data = $derived.by(() => {
@@ -295,7 +294,7 @@
 				dataAccessor: setup?.data,
 				instanceCount
 			});
-		return setup ? setup.positionData('y2', array) : array();
+		return setup ? setup.edgeData('y2', array) : array();
 	});
 
 	let opacityData = $derived(

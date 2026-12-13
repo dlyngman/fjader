@@ -1,16 +1,13 @@
 /**
  * Integration test: a mark's tooltip copy (copyFromQuery) of a query that
- * carries a time channel's exact microseconds, against native DuckDB. The
- * channel is replaced by its exact value from them, and they themselves stay
- * out of the copy: a NULL instant's (the least BIGINT) would make reading the
- * row through the Arrow reader throw.
+ * counts a time channel from an origin near the view (QueryParts.timeOrigins),
+ * against native DuckDB. The copy holds the scale's own seconds: the origin
+ * added back to the channel, in DOUBLE.
  */
 
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import duckdb from 'duckdb';
-import { tableFromArrays } from '@uwdata/flechette';
 import { copyFromQuery } from './tooltip-copy';
-import { timeMicrosSql } from '$lib/sql/time-micros';
 
 let db: duckdb.Database;
 const all = (q: string) =>
@@ -18,9 +15,11 @@ const all = (q: string) =>
 		db.all(q, (e: Error | null, rows: Record<string, unknown>[]) => (e ? rej(e) : res(rows)))
 	);
 
-// The scale's origin, in whole epoch seconds, and rows ten years after it.
+// The scale's origin t0, in whole epoch seconds; rows ten years after it,
+// and an origin near them (seconds from t0).
 const T0 = Date.UTC(2024, 0, 1) / 1000;
 const FAR = Date.UTC(2034, 0, 1) / 1000;
+const ORIGIN = FAR - T0 - 30;
 
 beforeAll(async () => {
 	db = new duckdb.Database(':memory:');
@@ -35,57 +34,32 @@ beforeAll(async () => {
 
 afterAll(() => new Promise<void>((res) => db.close(() => res())));
 
-/** A raw-row mark's query shape: the f32 offset, the measure, the exact microseconds. */
-const QUERY =
-	`SELECT CAST(epoch(ts) - ${T0} AS REAL) AS "x", y AS "y", ` +
-	`${timeMicrosSql('ts')} AS "__fj_us_x" FROM ev`;
+/** A raw-row mark's query shape, its time channel counted from ORIGIN. */
+const QUERY = `SELECT CAST(epoch(ts) - ${T0 + ORIGIN} AS REAL) AS "x", y AS "y" FROM ev`;
 
-describe('a tooltip copy of a query with exact time values', () => {
-	it('takes x exactly from the microseconds, and leaves them out', async () => {
-		await all(
-			copyFromQuery({
-				table: '_tt_ev',
-				query: QUERY,
-				select: { x: 'ts', y: 'y' },
-				resolved: {},
-				schema: null,
-				sorted: false,
-				gaps: false,
-				timeOrigin: () => T0
-			})
-		);
-		const columns = await all(`SELECT column_name FROM (DESCRIBE _tt_ev)`);
-		expect(columns.map((c) => c.column_name)).toEqual(['x', 'y']);
+const copy = (table: string, timeOrigins?: { x?: number }) =>
+	copyFromQuery({
+		table,
+		query: QUERY,
+		select: { x: 'ts', y: 'y' },
+		resolved: {},
+		schema: null,
+		sorted: false,
+		gaps: false,
+		timeOrigins
+	});
+
+describe('a tooltip copy of a query counted from a time origin', () => {
+	it('holds x as the scale’s own seconds, exact near the origin', async () => {
+		await all(copy('_tt_ev', { x: ORIGIN }));
 		const rows = await all(`SELECT x, y FROM _tt_ev ORDER BY y`);
 		const ten = FAR - T0;
-		expect(rows.map((r) => r.x)).toEqual([ten, ten + 1.25, NaN]);
+		expect(rows.map((r) => r.x)).toEqual([ten, ten + 1.25, null]);
 	});
 
-	it('is left as it was without an origin: no microseconds, the f32 cast', async () => {
-		await all(
-			copyFromQuery({
-				table: '_tt_ev2',
-				query: QUERY,
-				select: { x: 'ts', y: 'y' },
-				resolved: {},
-				schema: null,
-				sorted: false,
-				gaps: false
-			})
-		);
-		const columns = await all(`SELECT column_name FROM (DESCRIBE _tt_ev2)`);
-		expect(columns.map((c) => c.column_name)).toEqual(['x', 'y']);
-	});
-});
-
-describe('the Arrow reader', () => {
-	// Why the microseconds stay out: without BigInt, a row's int64 becomes a
-	// number, and the least BIGINT is past what one holds exactly.
-	it('throws reading a row whose int64 is the least BIGINT', () => {
-		const table = tableFromArrays({
-			us: BigInt64Array.from([1_800_000_000_000_000n, -(2n ** 63n)])
-		});
-		expect(table.at(0).us).toBe(1_800_000_000_000_000);
-		expect(() => table.at(1)).toThrow(/exceeds/);
+	it('holds the offsets as they are without one', async () => {
+		await all(copy('_tt_ev2'));
+		const rows = await all(`SELECT x FROM _tt_ev2 ORDER BY y`);
+		expect(rows.slice(0, 2).map((r) => r.x)).toEqual([30, 31.25]);
 	});
 });

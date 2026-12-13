@@ -265,9 +265,9 @@
 
 	// --- DATA RESOLUTION --- reads from entry
 
-	// x and y: the table's resident column; else a time channel's derived
-	// column, or nothing while one is on its way (MarkLifecycleV2.positionData);
-	// else the result's rows as an array.
+	// x and y: the table's resident column; else a time bin's exact edges
+	// less the origin (MarkLifecycleV2.edgeData); else the result's rows as an
+	// array.
 	const xArray = () =>
 		resolveChannelData({
 			value: entry.x,
@@ -289,10 +289,10 @@
 			markId
 		});
 	let xData = $derived.by(
-		() => resident?.columns.x ?? (setup ? setup.positionData('x', xArray) : xArray())
+		() => resident?.columns.x ?? (setup ? setup.edgeData('x', xArray) : xArray())
 	);
 	let yData = $derived.by(
-		() => resident?.columns.y ?? (setup ? setup.positionData('y', yArray) : yArray())
+		() => resident?.columns.y ?? (setup ? setup.edgeData('y', yArray) : yArray())
 	);
 
 	// A constant radius or opacity is ONE element, read by stride 0 (DotsDriver):

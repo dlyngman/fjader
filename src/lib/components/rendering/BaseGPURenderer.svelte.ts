@@ -376,8 +376,6 @@ export class BaseGPURenderer {
 	#originsSaid = false;
 	/** Its band axis's: what a rebin's cut makes its pieces' edges less (the held layout's). */
 	#bandOrigin = 0;
-	/** Lets go of this renderer's hold on its charts' layouts (GPUCoordinator.holdLayout), while it holds. */
-	#holdRelease: (() => void) | null = null;
 	/** Whether the seams slot holds seams (dropped with their layout). */
 	#seamsWritten = false;
 	/** The seam fade's clock (created on first use), direction and current value. */
@@ -2266,11 +2264,6 @@ export class BaseGPURenderer {
 			generation: ++this.#holdGeneration,
 			commit: null
 		};
-		// What is held was written for the GPU origin as it is: no step under it.
-		const generation = this.#hold.generation;
-		this.#holdRelease =
-			this.#gpuCoordinator.holdLayout?.(this.#chartsToRedraw(), () => this.#swap(generation)) ??
-			null;
 		return this.#hold;
 	}
 
@@ -2417,8 +2410,6 @@ export class BaseGPURenderer {
 		const hold = this.#hold;
 		if (!hold) return null;
 		this.#hold = null;
-		this.#holdRelease?.();
-		this.#holdRelease = null;
 		this.#morphed?.whenLanding(null);
 		this.#stopFade();
 		this.#dropSeams();
@@ -2785,8 +2776,6 @@ export class BaseGPURenderer {
 		}
 
 		this.#hold = null;
-		this.#holdRelease?.();
-		this.#holdRelease = null;
 		this.#fadeClock?.stop();
 		this.#fadeClock = null;
 		this.#getCommitRest = null;

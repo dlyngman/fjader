@@ -3,7 +3,6 @@ import { UNIFORM_BYTES } from './uniform-sizes';
 import { RendererHost } from './RendererHost.svelte';
 import type { GPUCoordinator } from '$lib/gpu';
 import type { RendererCommit } from './BaseGPURenderer.svelte';
-import type { DerivedTimeColumn } from '$lib/gpu/TimeColumns.svelte';
 import { DEFAULT_FILL_COLOR } from '$lib/scales/color-utils';
 import type { ChartContext, WebGPUCanvasContext } from '$lib/types';
 import { activityReads, markActivityWGSL } from './activity-reads';
@@ -55,20 +54,17 @@ const MARK_CONSTANTS_WGSL = `
 
 /** What a rules driver draws from: the mark's state, each read through its getter. */
 export interface RulesInputs {
-	/**
-	 * Each row's position on the rule's axis: an array, or on a time axis gone
-	 * deep a column derived on the GPU (TimeColumns), bound where it is.
-	 */
-	position: Float32Array | DerivedTimeColumn;
+	/** Each row's position on the rule's axis. */
+	position: Float32Array;
 	/**
 	 * Whether the rules have an extent on the other axis. Read once, when the
 	 * driver is made: it picks the pipeline. Absent: whether `extent0` is
-	 * there then (a derived extent may still be on its way: say it).
+	 * there then.
 	 */
 	hasExtent?: boolean;
 	/** Each row's extent on the other axis, both ends; null to span the plot. */
-	extent0?: Float32Array | DerivedTimeColumn | null;
-	extent1?: Float32Array | DerivedTimeColumn | null;
+	extent0?: Float32Array | null;
+	extent1?: Float32Array | null;
 	colorValueData: Float32Array | null;
 	alphaData: Float32Array | null;
 	facetData?: Float32Array | null;

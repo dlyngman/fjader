@@ -1,27 +1,5 @@
 import type { Table } from '@uwdata/flechette';
-import { timeMicrosAlias } from '$lib/sql/time-micros';
 import { binEdgeAlias } from '$lib/sql/bin';
-
-/** A time channel's exact values as a result holds them: a batch's microseconds since the epoch, an i64 a row. */
-export interface TimeMicrosBatches {
-	micros: BigInt64Array[];
-	rows: number;
-}
-
-/** A column's batches as BigInt64Arrays, or null when it is not a BIGINT column without NULLs. */
-function int64Batches(column: unknown): BigInt64Array[] | null {
-	const data = (
-		column as { data?: readonly { values: unknown; length: number; nullCount: number }[] } | null
-	)?.data;
-	if (!data) return null;
-	const batches: BigInt64Array[] = [];
-	for (const batch of data) {
-		const values = batch.values;
-		if (!(values instanceof BigInt64Array) || batch.nullCount) return null;
-		if (batch.length) batches.push(values.subarray(0, batch.length));
-	}
-	return batches;
-}
 
 export class ArrowDataAccessor {
 	arrowTable: Table;
@@ -110,21 +88,6 @@ export class ArrowDataAccessor {
 
 		// Non-numeric (strings, dates) - return as-is
 		return arr;
-	}
-
-	/**
-	 * A time channel's exact values (sql/time-micros), as the result holds
-	 * them: a BigInt64Array a record batch, in order, each exactly its rows.
-	 * Views of the result's own memory: nothing copied, joined up or
-	 * converted (getColumn would make one Float32Array of them), and no row
-	 * touched. Null when the result has none for the channel.
-	 */
-	timeMicros(channel: string): TimeMicrosBatches | null {
-		const micros = int64Batches(this.arrowTable.getChild(timeMicrosAlias(channel)));
-		if (!micros) return null;
-		let rows = 0;
-		for (let i = 0; i < micros.length; i++) rows += micros[i].length;
-		return { micros, rows };
 	}
 
 	/**

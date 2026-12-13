@@ -245,9 +245,8 @@
 
 	// --- Positions, as the GPU reads them (band channels as identity ids) ---
 
-	// A time channel: the column derived on the GPU once its scale has gone
-	// deep, or nothing while one is on its way (MarkLifecycleV2.positionData);
-	// a time bin's exact edges less the origin; else the rows as an array.
+	// A time bin's exact edges less the origin (MarkLifecycleV2.edgeData);
+	// else the rows as an array.
 	const xArray = () =>
 		resolveChannelData({
 			value: x,
@@ -268,8 +267,8 @@
 			scaleType: setup?.actualYScaleType || chartContext.scaleTypes?.y,
 			markId
 		});
-	const xData = $derived.by(() => (setup ? setup.positionData('x', xArray) : xArray()));
-	const yData = $derived.by(() => (setup ? setup.positionData('y', yArray) : yArray()));
+	const xData = $derived.by(() => (setup ? setup.edgeData('x', xArray) : xArray()));
+	const yData = $derived.by(() => (setup ? setup.edgeData('y', yArray) : yArray()));
 
 	// --- Strings → atlas slots, per data change ---
 

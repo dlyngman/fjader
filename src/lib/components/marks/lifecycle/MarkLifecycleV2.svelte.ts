@@ -21,10 +21,7 @@
  * in an order that matters (see there).
  */
 
-import { timeMicrosSql } from '$lib/sql/time-micros';
 import { edgesForGpu } from '$lib/gpu/bin-edges';
-import { TimeChannels } from './time-channels.svelte';
-import type { DerivedTimeColumn } from '$lib/gpu/TimeColumns.svelte';
 import type { ResolvedFit } from '../utils/fit-domain';
 import type { EntranceGate } from '$lib/animation/EntranceGate';
 import { untrack } from 'svelte';
@@ -190,16 +187,13 @@ export interface MarkLifecycleV2Config {
 	dense?: boolean;
 	select: Record<string, unknown>;
 	/**
-	 * The mark draws its time channels as what follows the scale's GPU
-	 * origin: every position it uploads goes through `positionData` or
-	 * `edgeData`. A time bin's edges are then made from their exact values
-	 * less the origin (gpu/bin-edges), and the mark counts as derived on its
-	 * scale. For the table's own rows, a channel is a column derived on the
-	 * GPU (gpu/time-derive), unless the mark says 'bins' (it binds no column:
-	 * a rect): its query selects each one's exact value (its
-	 * microseconds, one BIGINT) beside the channel's own f32 column, when it returns the table's rows and no
-	 * JS transform follows (one may reorder or remake the rows). The mark then
-	 * hands its driver `positionData(channel, …)`.
+	 * The mark's driver says the origins its positions are counted from
+	 * (`gpuOrigins`, RendererCommit.originX/originY), and every position it
+	 * uploads goes through `edgeData`. A time bin's edges are then made from
+	 * their exact values less the scale's GPU origin (gpu/bin-edges), and on
+	 * an axis it does not bin, its time channels count from the scale's
+	 * query origin, near the view (QueryParts.timeOrigins). 'bins' as true:
+	 * the rect marks say it.
 	 */
 	exactTime?: boolean | 'bins';
 	constants?: Record<string, number>;
@@ -398,7 +392,6 @@ export class MarkLifecycleV2 {
 	#tableRows = $state.raw<TableRows | null>(null);
 	/** The table's columns the mark holds on the GPU, and whether it may (rawRowPath). */
 	readonly #columns: ResidentColumns;
-	readonly #timeChannels: TimeChannels;
 	/** Moves when the columns become what is drawn: a result's stand-in. */
 	#residentVersion = $state(0);
 	/** The versions of handles let go, so `dataVersion` only grows. */
@@ -721,10 +714,6 @@ export class MarkLifecycleV2 {
 		if (binColumns.size > 0) parts.binColumns = binColumns;
 		if (timeChannels.size > 0) parts.timeChannels = timeChannels;
 		if (timeOrigins.x !== undefined || timeOrigins.y !== undefined) parts.timeOrigins = timeOrigins;
-		if (this.#wantsExactTime && timeChannels.size > 0) {
-			const exact = this.#exactTimeOf(timeChannels);
-			if (exact.size > 0) parts.exactTime = exact;
-		}
 		if (categoricalKeys.size > 0) parts.categoricalKeys = categoricalKeys;
 		if (idJoins.length > 0) parts.idJoins = idJoins;
 		const nullDrops = this.#nullDrops(semanticSelect, categoricalKeys);
@@ -900,41 +889,6 @@ export class MarkLifecycleV2 {
 		this.#chartContext = chartContext;
 		this.#markId = markId;
 		this.#filterGroup = filterGroup;
-		this.#timeChannels = new TimeChannels({
-			markId,
-			wanted: () => this.#wantsExactTime,
-			table: () => this.#handle?.arrowTable ?? null,
-			channels: () => this.#resolvedQueryParts?.exactTime?.keys() ?? null,
-			timeChannels: () => {
-				const channels = this.#resolvedQueryParts?.timeChannels;
-				return channels ? [...channels.keys()] : null;
-			},
-			edged: () => {
-				if (!this.#config.exactTime || this.#transformCompiler.hasJSTransforms()) return null;
-				const parts = this.#resolvedQueryParts;
-				const bins = parts?.bins;
-				if (!parts || !bins) return null;
-				return Object.keys(bins).filter(
-					(channel) => bins[channel].kind === 'time' && parts.selectDef[channel] != null
-				);
-			},
-			binsAxis: (axis) => {
-				// From the mark as it was written, not from its resolved query: known
-				// before any extent is registered or any column's extent is read.
-				if (!this.#config.exactTime || this.#transformCompiler.hasJSTransforms()) return false;
-				for (const channel in this.#config.select) {
-					if (channel[0] === axis && isBinExpression(this.#config.select[channel])) return true;
-				}
-				return false;
-			},
-			countsOwn: (axis) =>
-				!!this.#config.exactTime &&
-				!this.#bindsTimeBins(axis) &&
-				this.#scaleTypeOf(axis) === 'time',
-			countedOwn: (axis) => this.#heldTimeOrigin(axis) !== null,
-			scaleOf: (axis) => this.#scaleOf(axis),
-			gpu: () => chartContext.gpuCoordinator
-		});
 		this.#columns = new ResidentColumns({
 			markId,
 			table: config.table,
@@ -1495,8 +1449,6 @@ export class MarkLifecycleV2 {
 		// The columns': held while the mark is statically eligible, and a
 		// table's refusal said.
 		this.#columns.effects();
-		// The time channels': a source and a derived column a result.
-		this.#timeChannels.effects();
 
 		// Every other reason a mark that could draw resident rows does not, at
 		// debug level (hidden unless asked for), once a reason: for a page
@@ -2151,35 +2103,6 @@ export class MarkLifecycleV2 {
 	}
 
 	/**
-	 * Whether the mark's time channels are drawn from derived columns: asked
-	 * for, no JS transform remakes the rows, and a time axis's view has gone
-	 * deep enough to need them (TimeScaleState.exactWanted, read reactively:
-	 * the query parts follow it, and the mark queries again with the exact values).
-	 */
-	get #wantsExactTime(): boolean {
-		// A row's time channel counts from the mark's own origin near the view
-		// (#ownTimeOrigin) and is exact enough as one f32: no derived column.
-		return false;
-	}
-
-	#exactWanted(axis: 'x' | 'y'): boolean {
-		if (this.#scaleTypeOf(axis) !== 'time') return false;
-		return (this.#scaleOf(axis) as TimeScaleState | null)?.exactWanted === true;
-	}
-
-	/**
-	 * What a mark hands its driver for a position channel: the channel's
-	 * derived time column where it has one; null while one is on its way (the
-	 * driver keeps what it drew, and the channel's array is never made);
-	 * otherwise the channel's rows as `array` makes them.
-	 */
-	positionData<T>(channel: string, array: () => T): DerivedTimeColumn | Float32Array | T | null {
-		const column = this.#timeChannels.column(channel);
-		if (column === 'pending') return null;
-		return column ?? this.edgeData(channel, array);
-	}
-
-	/**
 	 * A channel's rows for upload: where the result carries the channel's
 	 * exact value as a time bin's edge (sql/bin's BIN_EDGE_PREFIX), the f32
 	 * made from that less the axis's GPU origin (gpu/bin-edges: the one place
@@ -2240,17 +2163,7 @@ export class MarkLifecycleV2 {
 		const axis = channel[0] === 'y' ? 'y' : 'x';
 		if (this.exactEdges(channel)) return this.gpuOriginOf(axis);
 		// Counted from the mark's own origin: the one its result was queried at.
-		const own = this.#heldTimeOrigin(axis);
-		if (own !== null) return own;
-		// A derived time column is seconds from the same origin: derived again
-		// in place when it moves, under a transition that still holds the old
-		// values unless the commit says so.
-		// While a new result's column is on its way, the mark draws the last
-		// one, which follows the origin as well.
-		const column = this.#timeChannels.column(channel);
-		if (column === 'pending')
-			return this.#timeChannels.lastColumn(channel) ? this.gpuOriginOf(axis) : 0;
-		return column ? this.gpuOriginOf(axis) : 0;
+		return this.#heldTimeOrigin(axis) ?? 0;
 	}
 
 	/**
@@ -2272,20 +2185,6 @@ export class MarkLifecycleV2 {
 	exactEdges(channel: string): Float64Array | null {
 		const data = this.data as { binEdges?: (channel: string) => Float64Array | null } | null;
 		return data?.binEdges?.(channel) ?? null;
-	}
-
-	/**
-	 * Each exact time channel whose axis has gone deep, as its exact value in
-	 * SQL: the instant's microseconds (QueryParts.exactTime).
-	 */
-	#exactTimeOf(exact: Map<string, ExprNode>): Map<string, string> {
-		const values = new Map<string, string>();
-		for (const [channel, expr] of exact) {
-			const axis = channel[0] === 'y' ? 'y' : 'x';
-			if (!this.#exactWanted(axis)) continue;
-			values.set(channel, timeMicrosSql(String(expr)));
-		}
-		return values;
 	}
 
 	/**
@@ -3490,7 +3389,6 @@ export class MarkLifecycleV2 {
 				typeof this.#reactiveConfig.tooltip === 'object' &&
 				this.#reactiveConfig.tooltip.sortTable === true,
 			gaps: !!this.#transformConfig.gaps,
-			timeOrigin: (axis) => this.#timeOrigin(axis),
 			timeOrigins: this.#heldQuery()?.parts.timeOrigins
 		});
 	}

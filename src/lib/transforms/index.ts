@@ -6,7 +6,6 @@
  * - JS: Process data via the DataAccessor interface (zero-copy on Arrow data)
  */
 
-import { timeMicrosAlias } from '$lib/sql/time-micros';
 import { Query, column, sql as sqlTag } from '@uwdata/mosaic-sql';
 import type { ExprNode, SelectQuery } from '@uwdata/mosaic-sql';
 import type {
@@ -709,17 +708,16 @@ function binWindowFilter(
 
 /**
  * A band channel as what to partition by (SQL): the channel, and beside it
- * its exact value where the query carries one. A time channel is an f32 of
- * seconds from its scale's origin, which many instants share far from it: a
- * row's exact microseconds (sql/time-micros) or a time bin's exact edge
- * (sql/bin's BIN_EDGE_PREFIX) tells them apart. Rows that share the exact
- * value share the f32, so the groups only ever split.
+ * its exact value where the query carries one. A time bin's edge is an f32
+ * of seconds from its scale's origin, which many instants share far from
+ * it: its exact edge (sql/bin's BIN_EDGE_PREFIX) tells them apart. Rows that
+ * share the exact value share the f32, so the groups only ever split.
  */
 function exactBandSql(band: string, aliases: readonly string[]): ExprNode {
-	const exact = [timeMicrosAlias(band), binEdgeAlias(band)].find((alias) =>
-		aliases.includes(alias)
-	);
-	return (exact ? sqlTag`${column(band)}, ${column(exact)}` : column(band)) as ExprNode;
+	const exact = binEdgeAlias(band);
+	return (
+		aliases.includes(exact) ? sqlTag`${column(band)}, ${column(exact)}` : column(band)
+	) as ExprNode;
 }
 
 /**
@@ -1945,10 +1943,10 @@ function stackSQL(
 			// x and fx to the same field, which makes each partition a single row
 			// and the pooling a no-op.
 			//
-			// A time band whose exact value the query carries (sql/time-micros) is
-			// partitioned by that too: far from its origin many instants share
-			// one f32, and series sampled at different instants would be stacked
-			// on one another though they are drawn apart.
+			// A time bin whose exact edge the query carries is partitioned by
+			// that too: far from its origin many edges share one f32, and series
+			// in different bins would be stacked on one another though they are
+			// drawn apart.
 			const instant = exactBandSql(band, aliases);
 			const partition = aliases.includes('__facet')
 				? sqlTag`${instant}, ${column('__facet')}`

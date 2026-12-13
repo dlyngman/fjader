@@ -387,7 +387,7 @@ describe('while the samples travel', () => {
 		t.frame();
 		expect(t.columns.drawing).toBe(true);
 		t.calls.length = 0;
-		// A derived column derived again in place: the same columns, a new origin.
+		// The same columns written again at a new origin.
 		const rebased: RendererCommit = { ...commit, originX: 4096 };
 		t.columns.commit(rebased, said);
 		expect(t.calls.map((c) => c.how)).toEqual(['commit']);

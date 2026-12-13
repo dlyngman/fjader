@@ -278,8 +278,8 @@
 
 	// --- DATA RESOLUTION ---
 
-	// x and y: a time channel's derived column, or nothing while one is on
-	// its way (MarkLifecycleV2.positionData); else the result's rows as an array.
+	// x and y: a time bin's exact edges less the origin
+	// (MarkLifecycleV2.edgeData); else the result's rows as an array.
 	const xArray = () =>
 		resolveChannelData({
 			value: entry.x,
@@ -294,8 +294,8 @@
 			dataAccessor: setup?.data,
 			instanceCount
 		});
-	let xData = $derived.by(() => (setup ? setup.positionData('x', xArray) : xArray()));
-	let yData = $derived.by(() => (setup ? setup.positionData('y', yArray) : yArray()));
+	let xData = $derived.by(() => (setup ? setup.edgeData('x', xArray) : xArray()));
+	let yData = $derived.by(() => (setup ? setup.edgeData('y', yArray) : yArray()));
 
 	// Series data comes from MarkSeries (uses scale infrastructure)
 	let seriesData = $derived(markSeries.data);

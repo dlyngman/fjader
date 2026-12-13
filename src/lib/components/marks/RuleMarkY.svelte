@@ -266,7 +266,7 @@
 				dataAccessor: setup?.data,
 				instanceCount
 			});
-		return setup ? setup.positionData('y', array) : array();
+		return setup ? setup.edgeData('y', array) : array();
 	});
 
 	let x0Data = $derived.by(() => {
@@ -279,7 +279,7 @@
 				instanceCount,
 				fallback: 0
 			});
-		return setup ? setup.positionData('x1', array) : array();
+		return setup ? setup.edgeData('x1', array) : array();
 	});
 
 	let x1Data = $derived.by(() => {
@@ -291,7 +291,7 @@
 				dataAccessor: setup?.data,
 				instanceCount
 			});
-		return setup ? setup.positionData('x2', array) : array();
+		return setup ? setup.edgeData('x2', array) : array();
 	});
 
 	let opacityData = $derived(

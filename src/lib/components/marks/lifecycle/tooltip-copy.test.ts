@@ -45,19 +45,11 @@ describe('copyFromQuery', () => {
 		);
 	});
 
-	it('takes a row’s instant from its microseconds, less the axis’s origin', () => {
-		const query = 'SELECT "x", "y", "__fj_us_x" FROM t';
+	it('adds the query’s time origin back to a channel on its axis', () => {
 		const select = { x: 'ts', y: 'price' };
-		const sql = copy({ query, select, resolved: {}, timeOrigin: () => 1000 });
-		expect(sql).toContain(
-			`CASE WHEN "__fj_us_x" = -9223372036854775807 - 1 THEN 'NaN'::DOUBLE ELSE CAST("__fj_us_x" - 1000000000 AS DOUBLE) / 1000000 END AS x`
-		);
+		const sql = copy({ select, resolved: {}, timeOrigins: { x: 1000 } });
+		expect(sql).toContain('CAST(x AS DOUBLE) + 1000 AS x');
 		expect(sql).toContain('CAST(y AS DOUBLE) AS y');
-		// With no origin to count from, the channel's own f32.
-		expect(copy({ query, select, resolved: {} })).toContain('CAST(x AS DOUBLE) AS x');
-		expect(copy({ query, select, resolved: {}, timeOrigin: () => null })).toContain(
-			'CAST(x AS DOUBLE) AS x'
-		);
 	});
 
 	it('casts the positional channels the mark has to DOUBLE', () => {

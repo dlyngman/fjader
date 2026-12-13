@@ -9,7 +9,6 @@ import type { ChannelScale } from '$lib/gpu/MorphedChannels';
 import { ColumnSwitches } from './column-switches';
 import type { TableColumn } from '$lib/gpu/TableColumns.svelte';
 import { columnReady } from '$lib/gpu/gpu-column';
-import type { DerivedTimeColumn } from '$lib/gpu/TimeColumns.svelte';
 import type { ColumnData } from './BaseGPURenderer.svelte';
 import type { TableMask } from '$lib/gpu/TableMasks.svelte';
 import { DEFAULT_STROKE_COLOR } from '$lib/scales/color-utils';
@@ -72,12 +71,10 @@ export interface DotsInputs {
 	/**
 	 * Each channel is a query result's rows (an array, written to this
 	 * renderer's own buffer) or a table's resident column (bound where it is,
-	 * shared with every mark that draws it: TableColumns). A time x or y of a
-	 * result may be a column derived on the GPU from its exact values
-	 * (TimeColumns): bound where it is too, but a result's, not the table's.
+	 * shared with every mark that draws it: TableColumns).
 	 */
-	xData: Float32Array | TableColumn | DerivedTimeColumn | null;
-	yData: Float32Array | TableColumn | DerivedTimeColumn | null;
+	xData: Float32Array | TableColumn | null;
+	yData: Float32Array | TableColumn | null;
 	colorValueData: Float32Array | TableColumn | null;
 	/**
 	 * Radius and alpha: a value a row, or ONE element for a constant, which the
@@ -462,20 +459,18 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 	 * are on the GPU. Reading a column's `version` is what runs the commit
 	 * again when they land.
 	 */
-	const has = <T extends Float32Array | TableColumn | DerivedTimeColumn>(
-		data: T | null
-	): data is T => !!data && (data instanceof Float32Array || columnReady(data));
+	const has = <T extends Float32Array | TableColumn>(data: T | null): data is T =>
+		!!data && (data instanceof Float32Array || columnReady(data));
 	/** 0 for a constant (one element), 1 for a value a row. */
-	const strideOf = (data: Float32Array | TableColumn | DerivedTimeColumn): number =>
+	const strideOf = (data: Float32Array | TableColumn): number =>
 		data instanceof Float32Array && data.length === 1 ? 0 : 1;
 	/**
 	 * Whether a channel is a table's own column: what is culled, and what a
 	 * column switch travels between. A result's column on the GPU (a derived
 	 * time column) is neither.
 	 */
-	const isResident = (
-		data: Float32Array | TableColumn | DerivedTimeColumn | null | undefined
-	): data is TableColumn => !!data && !(data instanceof Float32Array) && data.resident;
+	const isResident = (data: Float32Array | TableColumn | null | undefined): data is TableColumn =>
+		!!data && !(data instanceof Float32Array) && data.resident;
 	/** To the column switches a result's column is what an array is: not a table's. */
 	const NOT_RESIDENT = new Float32Array(0);
 	/**
@@ -588,7 +583,7 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 		// An array is written to this renderer's own buffer; a column on the
 		// GPU (a table's, a derived time column) is bound where it is and held
 		// by the renderer while it is: both go in the commit.
-		const column = (binding: number, data: Float32Array | TableColumn | DerivedTimeColumn) => {
+		const column = (binding: number, data: Float32Array | TableColumn) => {
 			if (!isResident(data)) {
 				// No table column here: no switch, nothing held for one.
 				switches.letGo(binding, renderer);

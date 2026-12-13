@@ -1,4 +1,3 @@
-import { timeMicrosAlias } from '$lib/sql/time-micros';
 import {
 	isNode,
 	isAggregateExpression,
@@ -119,15 +118,6 @@ export interface QueryParts {
 	 * added back wherever its values are read as the scale's own seconds.
 	 */
 	timeOrigins?: { x?: number; y?: number };
-	/**
-	 * The time channels whose values the mark also wants EXACT, each as SQL
-	 * (sql/time-micros: the instant's microseconds since the epoch, one
-	 * BIGINT). Selected beside the channel's own column under
-	 * `timeMicrosAlias`, as it is (never cast to REAL), by a query that
-	 * returns the table's rows: one that groups or aggregates has its time
-	 * channels as keys and bin edges, and selects none.
-	 */
-	exactTime?: Map<string, string>;
 	/**
 	 * `nulls="drop"`: the categorical channels whose NULL the mark leaves out.
 	 * Stated by CHANNEL, not by source column, so every path filters in the
@@ -269,33 +259,6 @@ export interface AssembleOptions {
  */
 export function castReal(expr: unknown): ExprNode {
 	return coalesce(cast(expr as ExprNode, 'REAL'), sql`'NaN'::REAL`) as ExprNode;
-}
-
-/**
- * `parts` with its exact time channels' values in the select (`exactTime`),
- * each one BIGINT column as it is: after any cast to REAL, which it must
- * not have, and in the order after its channel. Only for a query of the
- * table's own rows.
- */
-export function withExactTime(parts: QueryParts): QueryParts {
-	const exact = parts.exactTime;
-	if (!exact || exact.size === 0) return parts;
-	if (parts.hasAggregates || parts.hasWindowAggregates || parts.groupKeys !== null) return parts;
-	const selectDef: Record<string, unknown> = { ...parts.selectDef };
-	const selected = new Set<string>();
-	for (const [channel, micros] of exact) {
-		if (!(channel in parts.selectDef)) continue;
-		selectDef[timeMicrosAlias(channel)] = sql([micros] as unknown as TemplateStringsArray);
-		selected.add(channel);
-	}
-	// Ordered by the channel, then by its exact value: far from the origin
-	// many instants share one f32, and rows drawn at their exact positions
-	// in whatever order the database had those ties would run backwards.
-	const orderChannels =
-		parts.orderChannels?.flatMap((channel) =>
-			selected.has(channel) ? [channel, timeMicrosAlias(channel)] : [channel]
-		) ?? null;
-	return { ...parts, selectDef, orderChannels };
 }
 
 /**
@@ -1457,7 +1420,6 @@ export function assembleMarkSQL(opts: MarkSQLOptions): string | null {
 		}
 		selected = { ...parts, selectDef: castSelectDef };
 	}
-	selected = withExactTime(selected);
 	return assembleQuery({
 		table,
 		parts: selected,

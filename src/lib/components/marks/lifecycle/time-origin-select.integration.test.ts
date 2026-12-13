@@ -1,22 +1,17 @@
 /**
  * A mark that says the origins of its positions counts a time channel from
  * the scale's query origin, near the view, and its f32 is exact there. Runs
- * the mark's assembled query in native DuckDB. Also the exact microseconds
- * out of an Arrow result (ArrowDataAccessor.timeMicros).
+ * the mark's assembled query in native DuckDB.
  */
 
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import duckdb from 'duckdb';
 import { avg } from '@uwdata/mosaic-sql';
 import { stack } from '$lib/transforms';
-import { tableFromArrays } from '@uwdata/flechette';
 import { MarkLifecycleV2 } from './MarkLifecycleV2.svelte';
 import { TimeScaleState } from '$lib/scales/TimeScaleState.svelte';
 import { LinearScaleState } from '$lib/scales/LinearScaleState.svelte';
 import { SCALE_PRIORITIES } from '$lib/scales/ScalePriorities';
-import { ArrowDataAccessor } from '$lib/data/DataAccessor';
-import { timeMicrosAlias } from '$lib/sql/time-micros';
-import { TIME_NULL_MICROS } from '$lib/gpu/time-derive';
 
 interface DB {
 	run(sql: string): Promise<void>;
@@ -248,30 +243,5 @@ describe('a row mark’s time channel, counted from an origin near the view', ()
 		]);
 		const { rows, origin } = await rowsOf({ x: 'started', y: avg('v') }, true, undefined, 'later');
 		expect(rows.map((r) => [Number(r.x) + origin, Number(r.y)])).toEqual([[LATER_S + 2, 2]]);
-	});
-});
-
-describe('the exact values out of a result', () => {
-	const alias = timeMicrosAlias('x');
-	const table = (micros: unknown) =>
-		tableFromArrays({ x: Float32Array.of(0, 1, 2), [alias]: micros } as never);
-
-	it('are the result’s own BigInt64Arrays, a batch each, not converted', () => {
-		const t = table(BigInt64Array.of(0n, 1_420_070_400_000_001n, TIME_NULL_MICROS));
-		const exact = new ArrowDataAccessor(t).timeMicros('x')!;
-		expect(exact.rows).toBe(3);
-		expect(exact.micros.length).toBe(1);
-		expect(exact.micros[0]).toBeInstanceOf(BigInt64Array);
-		expect(Array.from(exact.micros[0])).toEqual([0n, 1_420_070_400_000_001n, TIME_NULL_MICROS]);
-		// The channel itself is read as before.
-		expect(new ArrowDataAccessor(t).getColumn('x')).toBeInstanceOf(Float32Array);
-	});
-
-	it('are null when the result has none, or not as BIGINT', () => {
-		expect(new ArrowDataAccessor(tableFromArrays({ x: Float32Array.of(0) })).timeMicros('x')).toBe(
-			null
-		);
-		expect(new ArrowDataAccessor(table(Int32Array.of(0, 1, 2))).timeMicros('x')).toBe(null);
-		expect(new ArrowDataAccessor(table(BigInt64Array.of(0n, 1n, 2n))).timeMicros('y')).toBe(null);
 	});
 });

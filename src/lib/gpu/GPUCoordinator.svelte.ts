@@ -39,7 +39,6 @@ import {
 import { trackScalesById } from './tracked-scales';
 import { TableColumns } from './TableColumns.svelte';
 import { TableMasks } from './TableMasks.svelte';
-import { TimeColumns, type TimeOriginScale } from './TimeColumns.svelte';
 import { BitsetCompactor, ScratchBuffer } from './BitsetCompactor';
 import { layerSamples, type MsaaPreference } from './layer-msaa';
 import {
@@ -531,6 +530,16 @@ export interface ScaleBlock {
 	buffer: () => GPUBuffer | undefined;
 }
 
+/** What the coordinator moves of a time scale (TimeScaleState): its GPU origin, to its query origin. */
+interface TimeOriginScale {
+	/** Where its marks count their time channels from, read without subscribing. */
+	readonly queryOriginNow: number;
+	/** Move the GPU origin; whether it moved. */
+	setGpuOrigin(seconds: number): boolean;
+	/** The charts drawn through the scale. */
+	readonly _affectedChartsArray?: readonly string[];
+}
+
 interface ScaleBlockEntry extends ScaleBlock {
 	/** This frame's params, four floats per scale. */
 	view: Float32Array;
@@ -880,6 +889,8 @@ export class GPUCoordinator {
 	#scaleIdToInstance = new Map<string, ScaleInstance>(); // scaleId -> scale instance
 	/** The same scales as a flat array, for loops that run every frame. */
 	#scales: ScaleInstance[] = [];
+	/** The time scales among them (#stepTimeOrigins). */
+	#timeScales: (ScaleInstance & TimeOriginScale)[] = [];
 
 	#frameId = 0;
 
@@ -1984,9 +1995,6 @@ export class GPUCoordinator {
 		// The slot resolve goes first: registered compute work may read a band
 		// scale, and everything in the render passes below reads `resolved`.
 		this.#encodeSlotResolve(commandEncoder);
-		// The time columns behind their source or their scale's GPU origin,
-		// before anything reads a column (the work below, morphs, placement).
-		this.#timeColumns?.encode(commandEncoder);
 
 		// Work tied to a chart runs only when that chart is in this frame's draw
 		// list, which stamped it with this frame's id. Its output buffers keep the
@@ -2097,8 +2105,8 @@ export class GPUCoordinator {
 		// What was retired may go: the commands that could read it are submitted.
 		if (this.#retiredBuffers.length > 0) this.#destroyRetired();
 		// Between frames: what follows a GPU origin (the guides' values, the
-		// derived columns, the params) is all at the new one in the next.
-		if (this.#timeColumns) this.#stepTimeOrigins(this.#timeColumns.scales);
+		// params) is all at the new one in the next.
+		this.#stepTimeOrigins();
 
 		if (capture) {
 			this.#captureRequest = null;
@@ -2530,6 +2538,11 @@ export class GPUCoordinator {
 		trackScalesById(usageMap.keys() as unknown as Iterable<ScaleInstance>, this.#scaleIdToInstance);
 
 		this.#scales = [...this.#scaleIdToInstance.values()];
+		// The time scales, whose GPU origin follows their query origin (#stepTimeOrigins).
+		this.#timeScales = this.#scales.filter(
+			(scale): scale is ScaleInstance & TimeOriginScale =>
+				typeof (scale as Partial<TimeOriginScale>).queryOriginNow === 'number'
+		);
 	}
 
 	// =========================================================================
@@ -3927,12 +3940,7 @@ export class GPUCoordinator {
 	#sharedVersion = 0;
 
 	get #shared(): number {
-		return (
-			this.#sharedVersion +
-			this.tableColumns.writes +
-			this.tableMasks.writes +
-			(this.#timeColumns?.writes ?? 0)
-		);
+		return this.#sharedVersion + this.tableColumns.writes + this.tableMasks.writes;
 	}
 
 	/**
@@ -5403,18 +5411,6 @@ fn fragmentMain(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32
 	#tableColumns: TableColumns | null = null;
 
 	/**
-	 * The time columns: each exact as one 64-bit integer a row, and derived to an
-	 * f32 a row near the view for each scale that draws it (TimeColumns). Made
-	 * when first asked for; from then on a frame derives whichever is behind,
-	 * before anything reads a column, and steps the scales' GPU origins after
-	 * its submit (#stepTimeOrigins).
-	 */
-	get timeColumns(): TimeColumns {
-		return (this.#timeColumns ??= new TimeColumns(this));
-	}
-	#timeColumns: TimeColumns | null = null;
-
-	/**
 	 * Move each time scale's GPU origin to where its marks count from
 	 * (TimeScaleState.queryOrigin, which moves when the view is 64 of its
 	 * widths away). What it is is the chart's: its params are the domain less
@@ -5429,7 +5425,8 @@ fn fragmentMain(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32
 	 * A pan image made at the old origin is given up: the composite compares
 	 * its params with the chart's.
 	 */
-	#stepTimeOrigins(scales: readonly TimeOriginScale[]): void {
+	#stepTimeOrigins(): void {
+		const scales = this.#timeScales;
 		for (let i = 0; i < scales.length; i++) {
 			const scale = scales[i];
 			if (!scale.setGpuOrigin(scale.queryOriginNow)) continue;
@@ -5444,44 +5441,8 @@ fn fragmentMain(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32
 			}
 		}
 	}
-	/** Layouts held on the GPU (a rebin's hold), a chart, each by what ends it: no soft origin step under one, and a hard step ends them first (holdLayout). */
-	#layoutHolds = new Map<string, Set<() => void>>();
-
-	/**
-	 * A renderer holds a layout on the GPU for a while (a rebin: the held
-	 * rows, or a cut's pieces, until the new rows land and through the seam
-	 * fade). It was written for the GPU origin as it is, and a commit for a
-	 * new origin waits for the hold's end: the held rows would be drawn
-	 * displaced meanwhile. So a soft step waits for the hold, and a hard one
-	 * calls `end` first (the hold lands what it kept).
-	 *
-	 * Returns the release: call once.
-	 */
-	holdLayout(chartIds: readonly string[], end: () => void): () => void {
-		const ids = [...chartIds];
-		for (const id of ids) {
-			let ends = this.#layoutHolds.get(id);
-			if (!ends) this.#layoutHolds.set(id, (ends = new Set()));
-			ends.add(end);
-		}
-		let released = false;
-		return () => {
-			if (released) return;
-			released = true;
-			for (const id of ids) {
-				const ends = this.#layoutHolds.get(id);
-				ends?.delete(end);
-				if (ends?.size === 0) this.#layoutHolds.delete(id);
-			}
-			// A step that waited may go now.
-			if (ids.length > 0) this.invalidateChart(ids[0]);
-		};
-	}
-
 	/** GPU origin steps taken: for a test page's count. */
 	timeOriginSteps = 0;
-	/** Those of them taken at once (a zoom that never rested). */
-	timeOriginHardSteps = 0;
 
 	/**
 	 * The masks over the tables' resident rows: a bit a row a set of clauses,
@@ -5966,8 +5927,6 @@ fn fragmentMain(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32
 		this.#tableMasks = null;
 		this.#tableColumns?.destroy();
 		this.#tableColumns = null;
-		this.#timeColumns?.destroy();
-		this.#timeColumns = null;
 		this.#bitsetCompactor?.destroy();
 		this.#bitsetCompactor = null;
 		this.#cullGrid?.destroy();
