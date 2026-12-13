@@ -548,6 +548,25 @@ describe('a time bin’s edges written again for another GPU origin', () => {
 		expect(morphs.at(-1)).toMatchObject({ data: stepped, land: 'all' });
 	});
 
+	it('takes the origins of the renderer whose buffers it draws, not its own', async () => {
+		const { renderer: fill, frame } = await setup();
+		let up: BaseGPURenderer | null = null;
+		// An area's outline: it draws its fill's buffers.
+		const outline = new BaseGPURenderer(
+			'lines',
+			{ getDevice: () => null } as never,
+			{} as never,
+			{ chartId: 'chart-1', scaleTypes: {} } as never,
+			{ originsFrom: () => up }
+		);
+		// Its fill not up yet: its own (nothing said).
+		expect([outline.originsSaid, outline.originX]).toEqual([false, 0]);
+		up = fill;
+		fill.commit({ ...path(new Float32Array(3)), originX: 4096, originY: 0 });
+		frame();
+		expect([outline.originsSaid, outline.originX, outline.originY]).toEqual([true, 4096, 0]);
+	});
+
 	it('draws a held layout at the origins it was written at, until its swap', async () => {
 		const { renderer, source, frame, setVersion, setNext } = await setup();
 		const binning = { source, options: { geometry: 'point' as const } };

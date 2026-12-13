@@ -263,6 +263,9 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 		zIndex,
 		label: 'Lines',
 		layerAlpha: { binding: BINDINGS.CONSTANTS, offset: UNIFORM_OFFSETS.LAYER_ALPHA },
+		// Drawing a source's buffers: drawn through params counted from the
+		// origins that source's positions count from, not this line's.
+		originsFrom: inputs.source ? () => inputs.source!.renderer : undefined,
 		// Destroyed by this driver's destroy, not with a component.
 		detached: true
 	});

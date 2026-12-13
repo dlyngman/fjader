@@ -58,6 +58,17 @@ export interface RendererOptions {
 	 * bail out without allocating closures or registering a landing callback.
 	 */
 	getCommitRest?: () => (() => void) | null | undefined;
+	/**
+	 * Another renderer whose buffers this one draws (an area's outline draws
+	 * its fill's): the origins its positions count from are that one's, read
+	 * when asked, whatever this renderer's own commits say. Null while that
+	 * one is not up: its own.
+	 */
+	originsFrom?: () => {
+		readonly originsSaid: boolean;
+		readonly originX: number;
+		readonly originY: number;
+	} | null;
 }
 
 export interface InitConfig {
@@ -601,6 +612,7 @@ export class BaseGPURenderer {
 		this.#layerAlphaSlot = options.layerAlpha ?? null;
 		this.#opacitySlot = options.opacity ?? null;
 		this.#getCommitRest = options.getCommitRest ?? null;
+		this.#originsFrom = options.originsFrom ?? null;
 		const eased = {
 			loop: gpuCoordinator,
 			stiffness: layerFadeTuning.stiffness,
@@ -635,16 +647,17 @@ export class BaseGPURenderer {
 	 * last applied commit said (RendererCommit.originX, originY): the
 	 * coordinator draws and places the layer through its scales' params
 	 * counted from the same origins. Not said (a guide): its chart's params
-	 * as they are.
+	 * as they are. Drawing another renderer's buffers (`originsFrom`): that
+	 * one's.
 	 */
 	get originsSaid(): boolean {
-		return this.#originsSaid;
+		return this.#originsFrom?.()?.originsSaid ?? this.#originsSaid;
 	}
 	get originX(): number {
-		return this.#originX;
+		return this.#originsFrom?.()?.originX ?? this.#originX;
 	}
 	get originY(): number {
-		return this.#originY;
+		return this.#originsFrom?.()?.originY ?? this.#originY;
 	}
 
 	/** What the layer draws changed; why, counted for a layer that may be shown as an image (a saved log says what made its image stale). */
@@ -669,6 +682,13 @@ export class BaseGPURenderer {
 
 	#onError: ((error: unknown) => void) | null;
 	#getCommitRest: (() => (() => void) | null | undefined) | null;
+	#originsFrom:
+		| (() => {
+				readonly originsSaid: boolean;
+				readonly originX: number;
+				readonly originY: number;
+		  } | null)
+		| null;
 
 	// ... Getters (resourcesCreated, etc.) ...
 	get resourcesCreated(): boolean {
@@ -1628,7 +1648,7 @@ export class BaseGPURenderer {
 			},
 			// What the binding's values are counted from: its axis's commit origin.
 			originOf: (binding) => {
-				if (!this.#originsSaid) {
+				if (!this.originsSaid) {
 					const axis = this.#measuredAxis(binding);
 					const scale =
 						axis === 'x'
@@ -1638,7 +1658,7 @@ export class BaseGPURenderer {
 								: null;
 					return (scale as ChannelScale | null)?.gpuOriginNow ?? 0;
 				}
-				return this.#measuredAxis(binding) === 'y' ? this.#originY : this.#originX;
+				return this.#measuredAxis(binding) === 'y' ? this.originY : this.originX;
 			}
 		}));
 	}

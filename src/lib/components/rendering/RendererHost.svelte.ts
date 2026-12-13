@@ -72,6 +72,12 @@ export interface RendererHostOptions {
 	opacity?: { binding: number; offset: number } | null;
 	/** Optional lookup for a commit-rest callback; null/undefined skips rest work. */
 	getCommitRest?: () => (() => void) | null | undefined;
+	/** Another renderer whose buffers this one draws: its origins (BaseGPURenderer `originsFrom`). */
+	originsFrom?: () => {
+		readonly originsSaid: boolean;
+		readonly originX: number;
+		readonly originY: number;
+	} | null;
 }
 
 export interface RendererMount {
@@ -208,7 +214,8 @@ export class RendererHost {
 			space,
 			layerAlpha,
 			opacity,
-			getCommitRest
+			getCommitRest,
+			originsFrom
 		} = this.#options;
 		try {
 			const renderer = new BaseGPURenderer(markType, ctx, gpuCoordinator, chartContext, {
@@ -221,6 +228,7 @@ export class RendererHost {
 				layerAlpha,
 				opacity,
 				getCommitRest,
+				originsFrom,
 				// A recompile for changed scale types: recorded as a failed mount is.
 				onError: (error) => {
 					console.error(`${this.#options.label ?? markType} renderer recompile failed:`, error);
