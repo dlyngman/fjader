@@ -122,6 +122,8 @@ export interface ChannelScale {
 		readonly p4: number;
 	};
 	readonly scaleType?: string;
+	/** What `gpuState`'s domain is counted from (TimeScaleState.gpuOriginNow); absent: 0. */
+	readonly gpuOriginNow?: number;
 	/**
 	 * The scale's unit-change tween while one runs (`LinearScaleState.tween`):
 	 * its segment, the progress `f` this frame was drawn at, and the target
@@ -158,6 +160,12 @@ export interface MorphedChannelsOptions {
 	 * Absent: every binding resolves as a plain mix.
 	 */
 	scaleFor?(binding: number): ChannelScale | null;
+	/**
+	 * What a binding's values are counted from, where not its scale's origin
+	 * (a commit's, RendererCommit.originX/originY): its params are counted
+	 * from the same. Absent: the scale's.
+	 */
+	originOf?(binding: number): number;
 }
 
 interface Channel {
@@ -342,6 +350,7 @@ export class MorphedChannels implements MorphWork {
 	#clockHostFor: () => ClockHost | null;
 	#affectedCharts: () => string[];
 	#scaleFor: ((binding: number) => ChannelScale | null) | null;
+	#originOf: ((binding: number) => number) | null;
 
 	#channels = new Map<number, Channel>();
 	/**
@@ -435,6 +444,7 @@ export class MorphedChannels implements MorphWork {
 		this.#clockHostFor = options.clockHost;
 		this.#affectedCharts = options.affectedCharts;
 		this.#scaleFor = options.scaleFor ?? null;
+		this.#originOf = options.originOf ?? null;
 	}
 
 	/** Whether `binding` morphs: a hold can gather only into channels it has. */
@@ -1257,9 +1267,13 @@ export class MorphedChannels implements MorphWork {
 				scaledResolvePipelineFor(this.#device, kind);
 			}
 			const g = scale.gpuState;
+			// The domain counted from the origin the channel's values are.
+			const shift = this.#originOf
+				? (scale.gpuOriginNow ?? 0) - this.#originOf(channel.binding)
+				: 0;
 			const current = channel.current;
-			current[0] = g.domainMin;
-			current[1] = g.domainMax;
+			current[0] = g.domainMin + shift;
+			current[1] = g.domainMax + shift;
 			current[2] = g.domainScale;
 			current[3] = g.p4;
 			// A channel that has not drawn yet holds values under these params.
@@ -1272,8 +1286,8 @@ export class MorphedChannels implements MorphWork {
 				channel.tweenF = tween.f;
 				const p = tween.targetParams;
 				const target = channel.target;
-				target[0] = p.domainMin;
-				target[1] = p.domainMax;
+				target[0] = p.domainMin + shift;
+				target[1] = p.domainMax + shift;
 				target[2] = p.domainScale;
 				target[3] = p.p4;
 			} else {

@@ -10,13 +10,23 @@ import type { DrawnScales, MarkColumnsOptions } from './MarkColumns';
  * scale for the resolve, and the band axis's clock.
  */
 
-/** A scale state as a side is drawn under it, over `pxLen` pixels from `px0`. */
-function pathScale(state: unknown, px0: number, pxLen: number): PathScale | null {
+/**
+ * A scale state as a side is drawn under it, over `pxLen` pixels from `px0`,
+ * its domain counted from `origin` (what the side's positions are counted
+ * from: RendererCommit.originX, originY).
+ */
+function pathScale(state: unknown, px0: number, pxLen: number, origin: number): PathScale | null {
 	const scale = state as ChannelScale | null | undefined;
 	const kind = scale ? foldScaleKind(scale.scaleType) : null;
 	if (!scale || !kind) return null;
 	const g = scale.gpuState;
-	return { kind, p: [g.domainMin, g.domainMax, g.domainScale, g.p4], px0, pxLen };
+	const shift = (scale.gpuOriginNow ?? 0) - origin;
+	return {
+		kind,
+		p: [g.domainMin + shift, g.domainMax + shift, g.domainScale, g.p4],
+		px0,
+		pxLen
+	};
 }
 
 /**
@@ -34,10 +44,10 @@ export function pathStoreScales(
 			| null
 			| undefined;
 	return {
-		scales: (): DrawnScales | null => {
+		scales: (originX, originY): DrawnScales | null => {
 			const { innerWidth, innerHeight } = chartContext;
-			const x = pathScale(chartContext.xScaleState, 0, innerWidth);
-			const y = pathScale(chartContext.yScaleState, innerHeight, -innerHeight);
+			const x = pathScale(chartContext.xScaleState, 0, innerWidth, originX);
+			const y = pathScale(chartContext.yScaleState, innerHeight, -innerHeight, originY);
 			if (!x || !y) return null;
 			const tween = valueState()?.tween;
 			return {

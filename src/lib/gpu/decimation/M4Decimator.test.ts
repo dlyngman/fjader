@@ -61,9 +61,12 @@ function setup(opts: { split?: boolean; features?: string[] } = {}) {
 	const retired: GPUBuffer[] = [];
 	/** The x scale as the coordinator would write it; a test moves it. */
 	const scale = [0, 100, 0.01, 0];
+	/** The origin each frame's params were asked for. */
+	const origins: (number | undefined)[] = [];
 	const m4 = new M4Decimator(device, {
-		writeScaleParams(_id, view, offset) {
+		writeScaleParams(_id, view, offset, origin) {
 			view.set(scale, offset);
+			origins.push(origin);
 			return true;
 		},
 		retire: (old) => retired.push(old),
@@ -72,12 +75,12 @@ function setup(opts: { split?: boolean; features?: string[] } = {}) {
 	m4.configure(800, 3, 'x');
 	const inputs = { x: buffer('x'), y: buffer('y'), series: buffer('s'), color: buffer('c') };
 	/** One frame's encode, and what it issued. */
-	const frame = (points = 5000, version = 1, buffers = inputs) => {
+	const frame = (points = 5000, version = 1, buffers = inputs, originX?: number) => {
 		log.length = 0;
-		m4.encode(encoder, buffers, points, version);
+		m4.encode(encoder, buffers, points, version, originX);
 		return [...log];
 	};
-	return { m4, scale, inputs, buffer, frame, retired, destroyed, gpu, shaders };
+	return { m4, scale, origins, inputs, buffer, frame, retired, destroyed, gpu, shaders };
 }
 
 describe('M4Decimator.outputFor', () => {
@@ -159,6 +162,14 @@ describe('M4Decimator.encode', () => {
 		expect(issued.filter((c) => c.startsWith('pass'))).toEqual(['pass m4']);
 		expect(issued.filter((c) => c === 'dispatch')).toHaveLength(10);
 		expect(issued.at(-1)).toBe('end');
+	});
+
+	it('asks for its x scale counted from the rows’ origin', () => {
+		const { frame, origins } = setup();
+		frame(5000, 1, undefined, 4096);
+		frame(5000, 2);
+		// Left out: the rows count from 0.
+		expect(origins).toEqual([4096, 0]);
 	});
 
 	it('split for timing (m4SplitPasses), is ten passes of one dispatch each, named for it', () => {

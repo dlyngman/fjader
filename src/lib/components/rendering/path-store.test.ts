@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { TRANSITION_TOTAL_MAX } from '$lib/gpu/PathTransitionShader';
-import { gridExtents, maxSeriesRun, runPoints, runSeriesIds } from './path-store';
+import { gridExtents, maxSeriesRun, pathStoreScales, runPoints, runSeriesIds } from './path-store';
+import type { ChartContext } from '$lib/types';
 
 /** A padded grid's values, row `(f · B + b) · S + s`, from `value(f, b, s)`. */
 function grid(
@@ -143,5 +144,28 @@ describe('faceted runs, as a driver says them', () => {
 
 	it('the data’s own rows are not read: the count bounds them', () => {
 		expect(runPoints(series, series.length, false, facet)()).toBe(series.length);
+	});
+});
+
+describe('pathStoreScales', () => {
+	it('counts each axis’s domain from the origin its positions are counted from', () => {
+		const time = {
+			scaleType: 'time',
+			gpuState: { domainMin: 5, domainMax: 65, domainScale: 1 / 60, p4: 0 },
+			gpuOriginNow: 1000
+		};
+		const value = {
+			scaleType: 'linear',
+			gpuState: { domainMin: 0, domainMax: 10, domainScale: 0.1, p4: 0 }
+		};
+		const chart = {
+			xScaleState: time,
+			yScaleState: value,
+			innerWidth: 600,
+			innerHeight: 400
+		} as unknown as ChartContext;
+		const scales = pathStoreScales(chart, true).scales(990, 0)!;
+		expect(scales.dim.p).toEqual([15, 75, 1 / 60, 0]);
+		expect(scales.value.p).toEqual([0, 10, 0.1, 0]);
 	});
 });

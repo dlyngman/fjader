@@ -27,6 +27,7 @@ import {
 } from './identity-slot-packing';
 import { frameUniformIsStale } from './frame-uniform-sync';
 import { immediatesSupported, IMMEDIATES_MISSING_MESSAGE } from './immediates';
+import { layerImmediates, shiftDomain, type LayerOrigins } from './layer-origins';
 import type { MorphWork } from './MorphedChannels';
 import { drawsThisFrame } from './morph-gate';
 import { htmlInCanvasSupported, HTML_IN_CANVAS_MISSING_MESSAGE } from './text/TextAtlas.svelte';
@@ -505,6 +506,8 @@ interface ScaleInstance extends AnimatedSource {
 	type: string;
 	constructor: { name: string };
 	gpuState?: { domainMin: number; domainMax: number; domainScale: number; p4: number };
+	/** What `gpuState`'s domain is counted from (TimeScaleState.gpuOriginNow); absent: 0. */
+	gpuOriginNow?: number;
 	getConfig?: () => { categoryCount: number; paddingInner: number; paddingOuter: number };
 	/** The data's extent in the GPU params' units (LinearScaleState.gpuExtentInto): how far a pan image need reach. */
 	gpuExtentInto?: (out: Float64Array) => Float64Array;
@@ -1515,13 +1518,45 @@ export class GPUCoordinator {
 	 * chart's draw pass fills its immediates through this, and so does compute
 	 * work that pushes a scale of its own — M4 binning by the x scale its chart
 	 * draws through. False for a scale that is not registered, and `view` is
-	 * left alone.
+	 * left alone. `origin`: the domain counted from it (what the reader's
+	 * values are counted from, RendererCommit.originX), not from the scale's.
 	 */
-	writeScaleParams(scaleId: string, view: Float32Array, offset: number): boolean {
+	writeScaleParams(scaleId: string, view: Float32Array, offset: number, origin?: number): boolean {
 		const scale = this.#scaleIdToInstance.get(scaleId);
 		if (!scale) return false;
 		this.#writeScaleParam(scale, view, offset);
+		if (origin !== undefined && scale.gpuState) {
+			const delta = (scale.gpuOriginNow ?? 0) - origin;
+			if (delta !== 0) shiftDomain(view, offset, scale.gpuState, delta);
+		}
 		return true;
+	}
+
+	/** A layer's immediates when they are not its chart's (#immediatesFor); its rows over the same bytes. */
+	#layerImmediates = new Float32Array(CHART_SCALE_IMMEDIATE_SIZE / 4);
+	#layerImmediateRows = new Uint32Array(this.#layerImmediates.buffer);
+
+	/**
+	 * The immediates a layer is drawn or placed with (layer-origins.ts): `given`
+	 * as they are, or the scratch, filled again for each layer at other
+	 * origins than its scales'. `exact`: `given` are the chart's own.
+	 */
+	#immediatesFor(
+		chart: ChartConfig,
+		owner: unknown,
+		given: Float32Array<ArrayBuffer>,
+		exact: boolean
+	): Float32Array<ArrayBuffer> {
+		const said = owner as Partial<LayerOrigins> | null;
+		if (!said?.originsSaid) return given;
+		return layerImmediates(
+			given,
+			this.#layerImmediates,
+			said,
+			chart.xScaleId ? this.#scaleIdToInstance.get(chart.xScaleId) : undefined,
+			chart.yScaleId ? this.#scaleIdToInstance.get(chart.yScaleId) : undefined,
+			exact
+		);
 	}
 
 	/**
@@ -3520,6 +3555,9 @@ export class GPUCoordinator {
 		}
 		passEncoder.setImmediates(0, chartConfig.immediates);
 		if (!chartConfig.perFrameBindGroup || !vp.drawable) return;
+		// What the pass holds: the chart's immediates, or a layer's own (one at
+		// another origin than its scales', #immediatesFor).
+		let ownPushed = false;
 		passEncoder.setBindGroup(0, chartConfig.perFrameBindGroup);
 		passEncoder.setBindGroup(2, this.#scaleResourcesBindGroup!);
 
@@ -3553,6 +3591,7 @@ export class GPUCoordinator {
 				passEncoder.setPipeline(this.#ensureImagePipeline());
 				passEncoder.setBindGroup(0, this.#compositeGroup(chartConfig.image!));
 				passEncoder.setImmediates(0, chartConfig.immediates);
+				ownPushed = false;
 				passEncoder.draw(3);
 				currentPipeline = null;
 				currentPerDataBindGroup = null;
@@ -3572,6 +3611,14 @@ export class GPUCoordinator {
 			if (bound === null) continue;
 			currentPerDataBindGroup = bound;
 
+			const immediates = this.#immediatesFor(chartConfig, renderer, chartConfig.immediates, true);
+			if (immediates !== chartConfig.immediates) {
+				passEncoder.setImmediates(0, immediates);
+				ownPushed = true;
+			} else if (ownPushed) {
+				passEncoder.setImmediates(0, chartConfig.immediates);
+				ownPushed = false;
+			}
 			layer.draw(passEncoder);
 		}
 	}
@@ -5149,7 +5196,10 @@ export class GPUCoordinator {
 		});
 		pass.setViewport(0, 0, face.rect.texW, face.rect.texH, 0, 1);
 		pass.setScissorRect(0, 0, face.rect.texW, face.rect.texH);
-		pass.setImmediates(0, face.scales);
+		pass.setImmediates(
+			0,
+			this.#immediatesFor(chart, chart.image!.layer.renderer, face.scales, false)
+		);
 		pass.setBindGroup(0, face.frameGroup);
 		pass.setBindGroup(2, this.#scaleResourcesBindGroup!);
 		pass.setPipeline(chart.image!.layer.cachedPipeline!);
@@ -5881,8 +5931,15 @@ fn fragmentMain(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32
 				// Before each work: one that ran other pipelines (a compactor's, with
 				// groups of their own) leaves the next its chart's groups all the same.
 				this.rebindPlacement(pass);
-				if (image) work.fn(pass, image.scales, image.scalesRows, this.#imageViewport(image));
-				else work.fn(pass, chart.immediates, chart.immediateRows, chart.viewport);
+				const given = image ? image.scales : chart.immediates;
+				const immediates = this.#immediatesFor(chart, work.owner, given, !image);
+				const rows =
+					immediates !== given
+						? this.#layerImmediateRows
+						: image
+							? image.scalesRows
+							: chart.immediateRows;
+				work.fn(pass, immediates, rows, image ? this.#imageViewport(image) : chart.viewport);
 			}
 		}
 		this.#placementFrameGroup = null;

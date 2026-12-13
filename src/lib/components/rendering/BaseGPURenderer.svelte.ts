@@ -363,6 +363,8 @@ export class BaseGPURenderer {
 	/** The origins the last commit's positions were made for (RendererCommit.originX, originY). */
 	#originX = 0;
 	#originY = 0;
+	/** Whether the last commit said them (a mark's does; a guide's does not). */
+	#originsSaid = false;
 	/** Its band axis's: what a rebin's cut makes its pieces' edges less. */
 	#bandOrigin = 0;
 	/** Lets go of this renderer's hold on its charts' layouts (GPUCoordinator.holdLayout), while it holds. */
@@ -618,6 +620,23 @@ export class BaseGPURenderer {
 	#content = 0;
 	get contentVersion(): number {
 		return this.#content;
+	}
+
+	/**
+	 * What the positions on the GPU are counted from on each axis, as the
+	 * last applied commit said (RendererCommit.originX, originY): the
+	 * coordinator draws and places the layer through its scales' params
+	 * counted from the same origins. Not said (a guide): its chart's params
+	 * as they are.
+	 */
+	get originsSaid(): boolean {
+		return this.#originsSaid;
+	}
+	get originX(): number {
+		return this.#originX;
+	}
+	get originY(): number {
+		return this.#originY;
 	}
 
 	/** What the layer draws changed; why, counted for a layer that may be shown as an image (a saved log says what made its image stale). */
@@ -1144,6 +1163,7 @@ export class BaseGPURenderer {
 		// same rows written again. They land at once.
 		const originX = commit.originX ?? 0;
 		const originY = commit.originY ?? 0;
+		this.#originsSaid = commit.originX !== undefined || commit.originY !== undefined;
 		this.#bandOrigin = commit.morphed?.bandAxis === 'y' ? originY : originX;
 		if (originX !== this.#originX || originY !== this.#originY) {
 			this.#originX = originX;
@@ -1584,23 +1604,44 @@ export class BaseGPURenderer {
 			// switch's, each binding's own axis. Runs on every encode: an array
 			// scan of two, no allocation.
 			scaleFor: (binding) => {
-				const own = this.#alignedAxes.get(binding);
-				if (own) {
-					const scale =
-						own === 'x' ? this.#chartContext.xScaleState : this.#chartContext.yScaleState;
-					return (scale as ChannelScale | null) ?? null;
-				}
-				if (!this.#scaledBindings.includes(binding)) return null;
-				const axis = this.#morphAxis;
+				const axis = this.#measuredAxis(binding);
 				const scale =
 					axis === 'x'
-						? this.#chartContext.yScaleState
+						? this.#chartContext.xScaleState
 						: axis === 'y'
-							? this.#chartContext.xScaleState
+							? this.#chartContext.yScaleState
 							: null;
 				return (scale as ChannelScale | null) ?? null;
+			},
+			// What the binding's values are counted from: its axis's commit origin.
+			originOf: (binding) => {
+				if (!this.#originsSaid) {
+					const axis = this.#measuredAxis(binding);
+					const scale =
+						axis === 'x'
+							? this.#chartContext.xScaleState
+							: axis === 'y'
+								? this.#chartContext.yScaleState
+								: null;
+					return (scale as ChannelScale | null)?.gpuOriginNow ?? 0;
+				}
+				return this.#measuredAxis(binding) === 'y' ? this.#originY : this.#originX;
 			}
 		}));
+	}
+
+	/**
+	 * The axis a morphed binding's values are measured on: a column switch's
+	 * own axis, else the value axis (the one across the band axis) for the
+	 * bindings measured on it. Null: not measured on a scale. Runs on every
+	 * encode: an array scan of two, no allocation.
+	 */
+	#measuredAxis(binding: number): 'x' | 'y' | null {
+		const own = this.#alignedAxes.get(binding);
+		if (own) return own;
+		if (!this.#scaledBindings.includes(binding)) return null;
+		const axis = this.#morphAxis;
+		return axis === 'x' ? 'y' : axis === 'y' ? 'x' : null;
 	}
 
 	/**

@@ -140,8 +140,12 @@ export interface MarkColumnsOptions {
 	};
 	clockHost(): ClockHost | null;
 	valueScale(): ChannelScale | null;
-	/** The scales as drawn now, or null when a path cannot be resampled under them (a band axis). */
-	scales(): DrawnScales | null;
+	/**
+	 * The scales as drawn now, each domain counted from the origin given for
+	 * its axis (the commit's), or null when a path cannot be resampled under
+	 * them (a band axis).
+	 */
+	scales(originX: number, originY: number): DrawnScales | null;
 	/** The driver's uniform for `count` samples drawn as runs. A new array. */
 	constantsFor(uniform: Uint8Array, count: number): Uint8Array;
 	/**
@@ -375,7 +379,11 @@ export class MarkColumns {
 		const rewritten = originX !== this.#originX || originY !== this.#originY;
 		this.#originX = originX;
 		this.#originY = originY;
-		const eligible = rows !== null && !said!.lands && !rewritten && this.#options.scales() !== null;
+		const eligible =
+			rows !== null &&
+			!said!.lands &&
+			!rewritten &&
+			this.#options.scales(originX, originY) !== null;
 		// Another shape than the rows on screen: resampled below, or landed.
 		const reshaped =
 			rows !== null &&
@@ -622,7 +630,7 @@ export class MarkColumns {
 		const pending = this.#pending;
 		if (!pending) return;
 		const renderer = this.#options.renderer();
-		const scales = this.#options.scales();
+		const scales = this.#options.scales(this.#originX, this.#originY);
 		const last = this.#rows;
 		const t = this.#transition;
 		if (!renderer || !scales || !last) {

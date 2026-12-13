@@ -905,7 +905,9 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 					store?.rowCount ?? xData?.length ?? 0,
 					// A column bound where it is changes under its buffer with no
 					// write (a time column derived again): its version counts too.
-					renderer.morphs ? NaN : renderer.attributeVersion + renderer.columnContentVersion
+					renderer.morphs ? NaN : renderer.attributeVersion + renderer.columnContentVersion,
+					// x as the line's rows count it (its commit's origin).
+					renderer.originX
 				);
 			},
 			// Only this chart reads the decimated output; M4 is never on a facet grid.
