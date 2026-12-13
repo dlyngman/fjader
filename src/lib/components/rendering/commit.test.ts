@@ -599,6 +599,26 @@ describe('a time bin’s edges written again for another GPU origin', () => {
 		expect(released()).toBe(2);
 	});
 
+	it('draws a held layout at the origins it was written at, until its swap', async () => {
+		const { renderer, source, frame, setVersion, setNext, endHold } = await setup();
+		const binning = { source, options: { geometry: 'point' as const } };
+		renderer.commit({ ...path(new Float32Array(3), { travels: true, binning }), originX: 0 });
+		frame();
+		expect([renderer.originsSaid, renderer.originX]).toEqual([true, 0]);
+		setVersion(2);
+		setNext({ kind: 'hold', map: new Uint32Array([4, 3, 3, 1, 0, 1, 2]) });
+		const kept = path(new Float32Array(2), { travels: true, binning, count: 2 });
+		renderer.commit({ ...kept, columns: [[X, new Float32Array([5, 6])]], originX: 4096 });
+		frame();
+		// Held: the old rows are on the GPU, counted from the old origin.
+		expect(renderer.instanceCount).toBe(3);
+		expect(renderer.originX).toBe(0);
+		// The swap writes the kept commit, and its origin with it.
+		endHold();
+		expect(renderer.instanceCount).toBe(2);
+		expect(renderer.originX).toBe(4096);
+	});
+
 	it('gives way to a step that cannot wait: the hold lands what it kept, at once', async () => {
 		const { renderer, source, frame, setVersion, setNext, endHold, released } = await setup();
 		const binning = { source, options: { geometry: 'point' as const } };

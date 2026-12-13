@@ -360,12 +360,21 @@ export class BaseGPURenderer {
 		seams: number | null;
 		seamFade: { binding: number; offset: number } | null;
 	} | null = null;
-	/** The origins the last commit's positions were made for (RendererCommit.originX, originY). */
+	/** The origins the last commit applied was made for (RendererCommit.originX, originY): what a new one is compared with. */
+	#committedX = 0;
+	#committedY = 0;
+	/**
+	 * The origins of the positions on the GPU: the last written commit's
+	 * (#writeRest). A held layout (a rebin's) keeps the ones it was written
+	 * at until its swap, and is drawn and placed through them. Its morphed
+	 * channels, gathered onto it meanwhile, are on the value axis, which a
+	 * hold does not re-base.
+	 */
 	#originX = 0;
 	#originY = 0;
-	/** Whether the last commit said them (a mark's does; a guide's does not). */
+	/** Whether the last written commit said them (a mark's does; a guide's does not). */
 	#originsSaid = false;
-	/** Its band axis's: what a rebin's cut makes its pieces' edges less. */
+	/** Its band axis's: what a rebin's cut makes its pieces' edges less (the held layout's). */
 	#bandOrigin = 0;
 	/** Lets go of this renderer's hold on its charts' layouts (GPUCoordinator.holdLayout), while it holds. */
 	#holdRelease: (() => void) | null = null;
@@ -1163,11 +1172,9 @@ export class BaseGPURenderer {
 		// same rows written again. They land at once.
 		const originX = commit.originX ?? 0;
 		const originY = commit.originY ?? 0;
-		this.#originsSaid = commit.originX !== undefined || commit.originY !== undefined;
-		this.#bandOrigin = commit.morphed?.bandAxis === 'y' ? originY : originX;
-		if (originX !== this.#originX || originY !== this.#originY) {
-			this.#originX = originX;
-			this.#originY = originY;
+		if (originX !== this.#committedX || originY !== this.#committedY) {
+			this.#committedX = originX;
+			this.#committedY = originY;
 			if (commit.morphed && commit.morphed.land !== 'all') {
 				commit = { ...commit, morphed: { ...commit.morphed, land: 'all' } };
 			}
@@ -1233,6 +1240,11 @@ export class BaseGPURenderer {
 	 * its bytes, a vertex slot by its array).
 	 */
 	#writeRest(commit: RendererCommit): void {
+		// Its positions are what the GPU draws from now: their origins with them.
+		this.#originX = commit.originX ?? 0;
+		this.#originY = commit.originY ?? 0;
+		this.#originsSaid = commit.originX !== undefined || commit.originY !== undefined;
+		this.#bandOrigin = commit.morphed?.bandAxis === 'y' ? this.#originY : this.#originX;
 		for (const column of commit.columns) {
 			const binding = column[0];
 			const given = column[1];
@@ -2069,7 +2081,7 @@ export class BaseGPURenderer {
 		if (!this.#placement) return;
 		for (const chartId of chartIds) {
 			const key = `${this.#rendererId}@${chartId}`;
-			this.#gpuCoordinator.registerPlacement(key, chartId, this.#place);
+			this.#gpuCoordinator.registerPlacement(key, chartId, this.#place, this);
 			this.#placementKeys.push(key);
 		}
 	}
