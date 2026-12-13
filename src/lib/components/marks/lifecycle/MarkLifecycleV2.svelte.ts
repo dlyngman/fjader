@@ -2167,6 +2167,15 @@ export class MarkLifecycleV2 {
 	}
 
 	/**
+	 * What to add to the held result's values on an axis to read them as the
+	 * scale's own (seconds from t0 on a time scale): the origin its query
+	 * counted them from, else 0. Reactive, with the result.
+	 */
+	timeOriginOf(axis: 'x' | 'y'): number {
+		return this.#heldTimeOrigin(axis) ?? 0;
+	}
+
+	/**
 	 * The origin the held result counted an axis's time channels from
 	 * (QueryParts.timeOrigins), in seconds from t0, or null where it counted
 	 * them from t0. Read with the result: what is on the GPU is that result's.

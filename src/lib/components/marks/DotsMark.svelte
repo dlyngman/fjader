@@ -241,9 +241,10 @@
 		table: entry.table,
 		transforms: entry.transforms ?? [],
 		select: { ...channelSelect, ...resolvedTip.extraSelect },
-		// A time x or y is drawn from a column derived on the GPU, exact at
-		// any zoom. Not beside a band axis: the dots then travel between
-		// categories, and the morph is fed the channel as an array.
+		// A time x or y counts from an origin near the view (exact at any
+		// zoom), and the commit says it. Not beside a band axis: the dots then
+		// travel between categories, and a morph across two origins would
+		// mix them.
 		exactTime: !onBandAxis
 	});
 
@@ -339,9 +340,14 @@
 			const yArr = setup?.data?.getColumn('y');
 			if (!xArr || !yArr) return null;
 			const rFn = entry.r;
+			// As the scale's own values: a time channel counted from its query's
+			// origin has it added back, so what the callback sees does not move
+			// with the view.
+			const ox = setup?.timeOriginOf('x') ?? 0;
+			const oy = setup?.timeOriginOf('y') ?? 0;
 			const radii = new Float32Array(instanceCount);
 			for (let i = 0; i < instanceCount; i++)
-				radii[i] = rFn({ x: xArr[i] as number, y: yArr[i] as number });
+				radii[i] = rFn({ x: (xArr[i] as number) + ox, y: (yArr[i] as number) + oy });
 			return radii;
 		}
 		// Constant or column name

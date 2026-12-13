@@ -202,9 +202,10 @@
 		table,
 		transforms,
 		select: { ...channelSelect, ...resolvedTip.extraSelect },
-		// A time x or y is drawn from a column derived on the GPU, exact at any
-		// zoom (on time bins, from their exact edges). Not beside a band axis:
-		// the labels then travel between categories, the morph fed arrays.
+		// A time x or y counts from an origin near the view, exact at any zoom
+		// (on time bins, from their exact edges), and the commit says it. Not
+		// beside a band axis: the labels then travel between categories, and a
+		// morph across two origins would mix them.
 		exactTime: !onBandAxis
 	});
 

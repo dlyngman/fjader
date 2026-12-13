@@ -238,8 +238,8 @@
 			ruleExtent: hasExtent,
 			// Coloured by stroke: the lifecycle requests that channel's identity.
 			colorChannel: 'stroke',
-			// A time position or extent is drawn from a column derived on the GPU,
-			// exact at any zoom, so the rules follow the scale's GPU origin.
+			// A time position or extent counts from an origin near the view,
+			// exact at any zoom, and the commit says it.
 			exactTime: true
 		};
 	});
@@ -255,8 +255,7 @@
 
 	// --- DATA RESOLUTION ---
 
-	// A time position: the column derived on the GPU once the scale has gone
-	// deep, or nothing while one is on its way (MarkLifecycleV2.positionData);
+	// A time bin's exact edges less the origin (MarkLifecycleV2.edgeData);
 	// else the rows as an array.
 	let yData = $derived.by(() => {
 		const array = () =>
