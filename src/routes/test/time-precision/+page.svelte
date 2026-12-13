@@ -427,7 +427,7 @@
 				<ChartContainer xZoomLimit={DEEP} xLabel="ts" yLabel="y (the wave, an area)">
 					<AxisLeft />
 					<AxisBottom />
-					<AreaMarkY table="tp_wave" x="ts" y="y" stroke="black" strokeWidth={1.5} />
+					<AreaMarkY table="tp_wave" x="ts" y="y" stroke="#e8590c" strokeWidth={1.5} />
 				</ChartContainer>
 			</div>
 		</div>
