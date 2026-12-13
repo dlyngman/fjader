@@ -2778,6 +2778,12 @@ export class MarkLifecycleV2 {
 	// PUBLIC API (consumed by mark components)
 	// ===========================================================================
 
+	/** The parts `buildQuery(opts)` assembles from: the held result's, else (or `current`) the mark's now. */
+	#builtParts(opts: { current?: boolean } = {}): QueryParts | null {
+		if (!opts.current && this.#handle?.resultParts) return this.#handle.resultParts;
+		return this.#resolvedQueryParts;
+	}
+
 	/**
 	 * The mark's query for the rows on screen, as SQL: the parts, bin window
 	 * and selection filter of the result it holds (before its first, the
@@ -2937,13 +2943,19 @@ export class MarkLifecycleV2 {
 	 * Filters on `x`, so only for a mark with one (LineMark).
 	 */
 	buildViewportCountQuery(xLo: number, xHi: number, yLo: number, yHi: number): string | null {
-		const sqlStr = this.#rawRowsInViewSource() ?? this.buildQuery();
+		const raw = this.#rawRowsInViewSource();
+		const sqlStr = raw ?? this.buildQuery();
 		if (!sqlStr) return null;
+		// The view less what the rows' time channels count from: the current
+		// parts' (the raw read), else the ones buildQuery took.
+		const origins = (raw ? this.#resolvedQueryParts : this.#builtParts())?.timeOrigins;
+		const ox = origins?.x ?? 0;
+		const oy = origins?.y ?? 0;
 
 		const parts: string[] = [`SELECT COUNT(*) AS cnt FROM (${sqlStr}) AS _vp`];
-		const conditions: string[] = [`_vp.x BETWEEN ${xLo} AND ${xHi}`];
+		const conditions: string[] = [`_vp.x BETWEEN ${xLo - ox} AND ${xHi - ox}`];
 		if (isFinite(yLo) && isFinite(yHi)) {
-			conditions.push(`_vp.y BETWEEN ${yLo} AND ${yHi}`);
+			conditions.push(`_vp.y BETWEEN ${yLo - oy} AND ${yHi - oy}`);
 		}
 		parts.push(`WHERE ${conditions.join(' AND ')}`);
 		return parts.join(' ');
@@ -3600,7 +3612,9 @@ export class MarkLifecycleV2 {
 			if (!lo || !hi) return undefined;
 			// No rows (a filter that matches none): nothing to fit, and nothing to ask.
 			if (data.length === 0) return null;
-			const extent: [number, number] = [Number(lo[0]), Number(hi[0])];
+			// Counted from the result's time origin on the fitted axis, if any.
+			const origin = this.#heldTimeOrigin(fittedAxis) ?? 0;
+			const extent: [number, number] = [Number(lo[0]) + origin, Number(hi[0]) + origin];
 			return Number.isFinite(extent[0]) && Number.isFinite(extent[1]) ? extent : null;
 		}
 		if (data.length === 0) return undefined;
@@ -3632,7 +3646,9 @@ export class MarkLifecycleV2 {
 			if (values) fitted.push(values as ArrayLike<number>);
 		}
 		if (fitted.length === 0) return undefined;
-		return windowedFit(lower, upper, layout, fitted, drivingDomain);
+		const fit = windowedFit(lower, upper, layout, fitted, drivingDomain);
+		const origin = this.#heldTimeOrigin(fittedAxis) ?? 0;
+		return fit && origin ? [fit[0] + origin, fit[1] + origin] : fit;
 	}
 
 	/**
@@ -3691,13 +3707,17 @@ export class MarkLifecycleV2 {
 
 		const fittedChannels = this.#getFitDomainChannels(fittedAxis, includeTransformChannels);
 		if (fittedChannels.length === 0) return null;
-		const outerSelect = fitSelect(fittedChannels);
+		// The mark's query counts time channels from its parts' origins (the
+		// sidecar wraps it as it is now); the tooltip table holds the scale's
+		// own seconds.
+		const origins = useTooltipTable ? undefined : this.#builtParts({ current: true })?.timeOrigins;
+		const drivingAxis = fittedAxis === 'y' ? 'x' : 'y';
+		const outerSelect = fitSelect(fittedChannels, origins?.[fittedAxis] ?? 0);
 
 		let whereClause: FilterExpr | undefined = undefined;
 		if (drivingDomain) {
-			const drivingAxis = fittedAxis === 'y' ? 'x' : 'y';
 			const drivingChannels = this.#getFitDomainChannels(drivingAxis, includeTransformChannels);
-			whereClause = fitWindowWhere(drivingChannels, drivingDomain);
+			whereClause = fitWindowWhere(drivingChannels, drivingDomain, origins?.[drivingAxis] ?? 0);
 		}
 
 		if (useTooltipTable) {

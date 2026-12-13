@@ -52,11 +52,15 @@ export function windowEdges(
 }
 
 /** MIN/MAX of each fitted channel, as `min_<ch>`/`max_<ch>`. */
-export function fitSelect(fitted: readonly string[]): Record<string, ExprValue> {
+export function fitSelect(fitted: readonly string[], origin = 0): Record<string, ExprValue> {
 	const select: Record<string, ExprValue> = {};
 	for (const ch of fitted) {
-		select[`min_${ch}`] = sql`${min(column(ch))} FILTER (WHERE NOT isnan(${column(ch)}))`;
-		select[`max_${ch}`] = sql`${max(column(ch))} FILTER (WHERE NOT isnan(${column(ch)}))`;
+		const lo = sql`${min(column(ch))} FILTER (WHERE NOT isnan(${column(ch)}))`;
+		const hi = sql`${max(column(ch))} FILTER (WHERE NOT isnan(${column(ch)}))`;
+		// Channels counted from a query's time origin: the scale's own seconds,
+		// as a DOUBLE (a REAL plus the origin stays a REAL, as coarse as t0's).
+		select[`min_${ch}`] = origin ? sql`CAST(${lo} AS DOUBLE) + ${origin}` : lo;
+		select[`max_${ch}`] = origin ? sql`CAST(${hi} AS DOUBLE) + ${origin}` : hi;
 	}
 	return select;
 }
@@ -72,8 +76,12 @@ export function fitSelect(fitted: readonly string[]): Record<string, ExprValue> 
  */
 export function fitWindowWhere(
 	drivingChannels: readonly string[],
-	[lo, hi]: readonly [number, number]
+	[viewLo, viewHi]: readonly [number, number],
+	/** What the channels are counted from (QueryParts.timeOrigins): the view less it. */
+	origin = 0
 ): FilterExpr | undefined {
+	const lo = viewLo - origin;
+	const hi = viewHi - origin;
 	const edges = windowEdges(drivingChannels);
 	if (!edges) return undefined;
 	const exact = (ch: string) => cast(column(ch), 'DOUBLE');

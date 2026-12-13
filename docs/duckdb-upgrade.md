@@ -88,6 +88,18 @@ Decisions these numbers made:
   cheaper than the two (`exactAlone` against `exactOrdered`). If that changed, ordering by the exact
   value alone needs the NULL sentinel to be the greatest BIGINT, so that NULLs still sort last.
 
+## A query's time origin (`QueryParts.timeOrigins`)
+
+A row mark counts a time channel from an origin near the view: the channel is
+`CAST((epoch(col) - (t0 + origin)) AS REAL)`, small and exact near the view. Wherever SQL reads it
+back as the scale's own seconds, the origin is added in DOUBLE.
+
+| Assumption                                                                                                                                                          | Check                                                                                                                                                          | If it fails                                                          |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------- |
+| A REAL plus a numeric constant stays a REAL: the fit's `MIN`/`MAX` and the tooltip copy cast the channel to DOUBLE before the origin is added                       | node: `fit-domain.integration.test.ts`, "a fit over channels counted from a query's time origin" (without the cast the extent comes back as the origin itself) | nothing, if the engine widens on its own; the cast is then redundant |
+| `CAST(x AS DOUBLE) + origin` gives the same double for the same REAL wherever it is computed: the tip extras join the tooltip copy to their sidecar on it           | node: `tip-extras.integration.test.ts`, "on a time channel counted from a query's origin"                                                                      | a deep mark's tip extras show NULL                                   |
+| A REAL column compared `BETWEEN` two DOUBLE constants (the count in view, the fit's window less the origin) is right near the origin, where the constants are small | node: `exact-time-select.integration.test.ts`, "counts the rows in a view in the scale's own seconds"; `fit-domain.integration.test.ts` as above               | a density mark counts none of its rows at depth; a fit sees no rows  |
+
 ## Time bins (`src/lib/sql/bin.ts`, `dense()` in `src/lib/transforms/index.ts`)
 
 A time bin is grouped by its bucket (`time_bucket(interval, col)`), and its padding is joined on

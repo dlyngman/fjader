@@ -1198,6 +1198,9 @@ export function ident(name: string): string {
 	return `"${name.replace(/"/g, '""')}"`;
 }
 
+/** The position channels: what a query's time origin (QueryParts.timeOrigins) counts. */
+const POSITION_CHANNELS = new Set(['x', 'x1', 'x2', 'y', 'y1', 'y2']);
+
 /**
  * The statement that writes a mark's tip expressions (aggregates, windows) into
  * its tooltip table: the table rebuilt with a column per expression, joined from
@@ -1252,8 +1255,15 @@ export function tipExtrasStatement(opts: TipExtrasOptions): string | null {
 	const extras = Object.keys(tipExtras)
 		.map((col) => `_s.${ident(col)}`)
 		.join(', ');
+	// The copy holds a time channel as the scale's own seconds: its query's
+	// origin added back (tooltip-copy.ts). The sidecar's, the same way.
+	const origins = parts.timeOrigins;
+	const sidecarSide = (ch: string): string => {
+		const origin = POSITION_CHANNELS.has(ch) ? origins?.[ch[0] === 'y' ? 'y' : 'x'] : undefined;
+		return origin ? `(CAST(_s.${ident(ch)} AS DOUBLE) + ${origin})` : `_s.${ident(ch)}`;
+	};
 	const on = joinCols
-		.map((ch) => `${target}.${ident(ch)} IS NOT DISTINCT FROM _s.${ident(ch)}`)
+		.map((ch) => `${target}.${ident(ch)} IS NOT DISTINCT FROM ${sidecarSide(ch)}`)
 		.join(' AND ');
 	return (
 		`CREATE OR REPLACE TEMP TABLE ${target} AS SELECT ${target}.*, ${extras} ` +

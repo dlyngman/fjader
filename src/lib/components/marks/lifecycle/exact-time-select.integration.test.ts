@@ -208,6 +208,39 @@ describe('a row mark’s time channel, counted from an origin near the view', ()
 		expect(rows.map((r) => Number(r.y))).toEqual(Array.from({ length: 40 }, (_, i) => i));
 	});
 
+	it('counts the rows in a view in the scale’s own seconds', async () => {
+		await laterTable('later', [
+			[0, 1, 1],
+			[10, 2, 1],
+			[50, 3, 1]
+		]);
+		const lifecycle = new MarkLifecycleV2(
+			{
+				markType: 'line',
+				supportedScaleTypes: { x: ['time'], y: ['linear'] },
+				scaleRequirements: {
+					x: { type: 'time', priority: SCALE_PRIORITIES.MANDATE },
+					y: { type: 'linear', priority: SCALE_PRIORITIES.PREFER }
+				},
+				table: 'later',
+				transforms: [],
+				select: { x: 'started', y: 'v' },
+				exactTime: true
+			} as never,
+			{} as never,
+			{ onIdentityReset: () => () => {} } as never,
+			timeChart() as never,
+			'line-1',
+			{ selection: { predicate: () => null } } as never
+		);
+		lifecycle.setupComplete = true;
+		// The view's first 20 seconds: two of the three rows.
+		const query = lifecycle.buildViewportCountQuery(LATER_S, LATER_S + 20, -Infinity, Infinity);
+		lifecycle.destroy();
+		const [row] = await db.all(query!);
+		expect(Number(row.cnt)).toBe(2);
+	});
+
 	it('is counted from the same origin by a query that aggregates', async () => {
 		await laterTable('later', [
 			[2, 1, 1],
