@@ -42,6 +42,7 @@
 		RectYMark,
 		IntervalX
 	} from '$lib/components';
+	import { Grid } from '$lib/components/guides';
 	import { bin } from '$lib/sql/bin';
 	import { count } from '@uwdata/mosaic-sql';
 	import { onMount } from 'svelte';
@@ -142,6 +143,22 @@
 	let histogram = $state(true);
 	/** A histogram on a time scale of its own (xScale={false}). */
 	let histogramAlone = $state(false);
+
+	/**
+	 * Mounted, the histogram on a scale of its own starts at the whole ten
+	 * years: the view buttons set the scales there were. The view is set on
+	 * its scale once it has one (a t0: its extent registered), within 5 s.
+	 */
+	async function alone(event) {
+		histogramAlone = event.currentTarget.checked;
+		if (!histogramAlone) return;
+		const before = new Set(timeScales());
+		const end = performance.now() + 5000;
+		while (performance.now() < end) {
+			await new Promise((r) => setTimeout(r, 50));
+			if (timeScales().some((s) => !before.has(s))) return show(view);
+		}
+	}
 	/**
 	 * How far the charts may be zoomed into the data's extent: the default
 	 * (100 times) stops at about 36 days of these ten years, long before an
@@ -219,11 +236,6 @@
 	}
 
 	const fmt = (v, digits = 2) => (v == null ? '' : Number(v).toFixed(digits));
-
-	const median = (xs) => {
-		const s = [...xs].sort((a, b) => a - b);
-		return s.length ? s[s.length >> 1] : null;
-	};
 
 	// --- What a brush's predicate on a time axis costs --------------------
 
@@ -345,7 +357,9 @@
 			{#if saved}<span>saved time-precision.json</span>{/if}
 			<button onclick={readOrigins}>GPU origins</button>
 			<label><input type="checkbox" bind:checked={histogram} /> histogram</label>
-			<label><input type="checkbox" bind:checked={histogramAlone} /> histogram alone</label>
+			<label
+				><input type="checkbox" checked={histogramAlone} onchange={alone} /> histogram alone</label
+			>
 			<button onclick={brushCost}>Brush cost</button>
 			{#if brushResult}<span>{brushResult}</span>{/if}
 		</p>
@@ -360,6 +374,7 @@
 		<div class="charts" bind:this={chartEl}>
 			<div class="chart">
 				<ChartContainer xZoomLimit={DEEP} xLabel="ts" yLabel="y (every row)">
+					<Grid />
 					<AxisLeft />
 					<AxisBottom />
 					<DotsMark table="tp" x="ts" y="y" r={2} opacity={0.5} tooltip={false} />
@@ -394,6 +409,7 @@
 						xLabel="ts"
 						yLabel="rows a bin (a time scale of its own)"
 					>
+						<Grid />
 						<AxisLeft />
 						<AxisBottom />
 						<RectYMark table="tp" x={bin('ts')} y={count()} inset={0.5} />
