@@ -302,8 +302,8 @@
 	// --- DATA RESOLUTION ---
 
 	// Y data: the independent dimension
-	// A time channel's derived column, or nothing while one is on its way
-	// (MarkLifecycleV2.positionData); else the result's rows as an array.
+	// A time bin's exact edges less the origin (MarkLifecycleV2.edgeData);
+	// else the result's rows as an array.
 	const yArray = () =>
 		resolveChannelData({
 			value: entry.y,
@@ -311,7 +311,7 @@
 			dataAccessor: setup?.data,
 			instanceCount
 		});
-	let yData = $derived.by(() => (setup ? setup.positionData('y', yArray) : yArray()));
+	let yData = $derived.by(() => (setup ? setup.edgeData('y', yArray) : yArray()));
 
 	// X right (x2): Stack output 'x1' -> x2 prop -> default column
 	let xRightData = $derived.by(() =>
@@ -425,8 +425,8 @@
 		get markId() {
 			return markId;
 		},
-		get edgeOrigin() {
-			return setup?.edgeOriginOf('y') ?? 0;
+		get origins() {
+			return setup?.gpuOrigins;
 		},
 		get dimData() {
 			return yData!;

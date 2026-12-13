@@ -140,8 +140,12 @@ export interface MarkColumnsOptions {
 	};
 	clockHost(): ClockHost | null;
 	valueScale(): ChannelScale | null;
-	/** The scales as drawn now, or null when a path cannot be resampled under them (a band axis). */
-	scales(): DrawnScales | null;
+	/**
+	 * The scales as drawn now, each domain counted from the origin given for
+	 * its axis (the commit's), or null when a path cannot be resampled under
+	 * them (a band axis).
+	 */
+	scales(originX: number, originY: number): DrawnScales | null;
 	/** The driver's uniform for `count` samples drawn as runs. A new array. */
 	constantsFor(uniform: Uint8Array, count: number): Uint8Array;
 	/**
@@ -348,9 +352,9 @@ export class MarkColumns {
 		this.#sayRest();
 	}
 
-	/** The origins the last commit's positions were made for, each axis's (RendererCommit.origin, crossOrigin). */
-	#origin = 0;
-	#crossOrigin = 0;
+	/** The origins the last commit's positions were made for (RendererCommit.originX, originY). */
+	#originX = 0;
+	#originY = 0;
 
 	/** A commit arrived whose rest has not been said (MarkColumnsOptions.onRest). */
 	#restOwed = false;
@@ -367,15 +371,21 @@ export class MarkColumns {
 	#commit(renderer: BaseGPURenderer, commit: RendererCommit, said: CommitRows | null): void {
 		const rows = rowsOf(said, commit);
 		const last = this.#rows;
-		// Positions made for another GPU origin than the last commit's
-		// on either axis (RendererCommit.origin, crossOrigin): the same rows
-		// written again, which land.
-		const origin = commit.origin ?? 0;
-		const crossOrigin = commit.crossOrigin ?? 0;
-		const rewritten = origin !== this.#origin || crossOrigin !== this.#crossOrigin;
-		this.#origin = origin;
-		this.#crossOrigin = crossOrigin;
-		const eligible = rows !== null && !said!.lands && !rewritten && this.#options.scales() !== null;
+		// Positions counted from another origin than the last commit's on
+		// either axis (RendererCommit.originX, originY) land. Keep it: a path
+		// transition's extract writes each side's dims through that side's own
+		// scale and its merge mixes them as values, so two origins would mix
+		// offsets from both.
+		const originX = commit.originX ?? 0;
+		const originY = commit.originY ?? 0;
+		const rewritten = originX !== this.#originX || originY !== this.#originY;
+		this.#originX = originX;
+		this.#originY = originY;
+		const eligible =
+			rows !== null &&
+			!said!.lands &&
+			!rewritten &&
+			this.#options.scales(originX, originY) !== null;
 		// Another shape than the rows on screen: resampled below, or landed.
 		const reshaped =
 			rows !== null &&
@@ -385,9 +395,8 @@ export class MarkColumns {
 
 		if (this.#transition.running) {
 			// The same rows again (a style changed): the samples keep travelling,
-			// in the new style. Not for a new origin: a derived column is derived
-			// again in place, so its commit has the same columns, but the samples
-			// were taken at the old origin. It lands, below.
+			// in the new style. Not for a new origin: the samples were taken at
+			// the old one. It lands, below.
 			if (!rewritten && last && sameRows(last.commit, commit)) {
 				this.#pending = null;
 				renderer.commit(commit);
@@ -622,7 +631,7 @@ export class MarkColumns {
 		const pending = this.#pending;
 		if (!pending) return;
 		const renderer = this.#options.renderer();
-		const scales = this.#options.scales();
+		const scales = this.#options.scales(this.#originX, this.#originY);
 		const last = this.#rows;
 		const t = this.#transition;
 		if (!renderer || !scales || !last) {

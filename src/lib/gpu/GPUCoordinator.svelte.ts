@@ -27,6 +27,7 @@ import {
 } from './identity-slot-packing';
 import { frameUniformIsStale } from './frame-uniform-sync';
 import { immediatesSupported, IMMEDIATES_MISSING_MESSAGE } from './immediates';
+import { layerImmediates, shiftDomain, type LayerOrigins } from './layer-origins';
 import type { MorphWork } from './MorphedChannels';
 import { drawsThisFrame } from './morph-gate';
 import { htmlInCanvasSupported, HTML_IN_CANVAS_MISSING_MESSAGE } from './text/TextAtlas.svelte';
@@ -38,7 +39,6 @@ import {
 import { trackScalesById } from './tracked-scales';
 import { TableColumns } from './TableColumns.svelte';
 import { TableMasks } from './TableMasks.svelte';
-import { TimeColumns, type TimeOriginScale } from './TimeColumns.svelte';
 import { BitsetCompactor, ScratchBuffer } from './BitsetCompactor';
 import { layerSamples, type MsaaPreference } from './layer-msaa';
 import {
@@ -505,6 +505,8 @@ interface ScaleInstance extends AnimatedSource {
 	type: string;
 	constructor: { name: string };
 	gpuState?: { domainMin: number; domainMax: number; domainScale: number; p4: number };
+	/** What `gpuState`'s domain is counted from (TimeScaleState.gpuOriginNow); absent: 0. */
+	gpuOriginNow?: number;
 	getConfig?: () => { categoryCount: number; paddingInner: number; paddingOuter: number };
 	/** The data's extent in the GPU params' units (LinearScaleState.gpuExtentInto): how far a pan image need reach. */
 	gpuExtentInto?: (out: Float64Array) => Float64Array;
@@ -526,6 +528,16 @@ export interface ScaleBlock {
 	scaleIds: readonly string[];
 	/** Read each frame, so a renderer that reallocates is followed. */
 	buffer: () => GPUBuffer | undefined;
+}
+
+/** What the coordinator moves of a time scale (TimeScaleState): its GPU origin, to its query origin. */
+interface TimeOriginScale {
+	/** Where its marks count their time channels from, read without subscribing. */
+	readonly queryOriginNow: number;
+	/** Move the GPU origin; whether it moved. */
+	setGpuOrigin(seconds: number): boolean;
+	/** The charts drawn through the scale. */
+	readonly _affectedChartsArray?: readonly string[];
 }
 
 interface ScaleBlockEntry extends ScaleBlock {
@@ -877,6 +889,8 @@ export class GPUCoordinator {
 	#scaleIdToInstance = new Map<string, ScaleInstance>(); // scaleId -> scale instance
 	/** The same scales as a flat array, for loops that run every frame. */
 	#scales: ScaleInstance[] = [];
+	/** The time scales among them (#stepTimeOrigins). */
+	#timeScales: (ScaleInstance & TimeOriginScale)[] = [];
 
 	#frameId = 0;
 
@@ -1515,13 +1529,45 @@ export class GPUCoordinator {
 	 * chart's draw pass fills its immediates through this, and so does compute
 	 * work that pushes a scale of its own — M4 binning by the x scale its chart
 	 * draws through. False for a scale that is not registered, and `view` is
-	 * left alone.
+	 * left alone. `origin`: the domain counted from it (what the reader's
+	 * values are counted from, RendererCommit.originX), not from the scale's.
 	 */
-	writeScaleParams(scaleId: string, view: Float32Array, offset: number): boolean {
+	writeScaleParams(scaleId: string, view: Float32Array, offset: number, origin?: number): boolean {
 		const scale = this.#scaleIdToInstance.get(scaleId);
 		if (!scale) return false;
 		this.#writeScaleParam(scale, view, offset);
+		if (origin !== undefined && scale.gpuState) {
+			const delta = (scale.gpuOriginNow ?? 0) - origin;
+			if (delta !== 0) shiftDomain(view, offset, scale.gpuState, delta);
+		}
 		return true;
+	}
+
+	/** A layer's immediates when they are not its chart's (#immediatesFor); its rows over the same bytes. */
+	#layerImmediates = new Float32Array(CHART_SCALE_IMMEDIATE_SIZE / 4);
+	#layerImmediateRows = new Uint32Array(this.#layerImmediates.buffer);
+
+	/**
+	 * The immediates a layer is drawn or placed with (layer-origins.ts): `given`
+	 * as they are, or the scratch, filled again for each layer at other
+	 * origins than its scales'. `exact`: `given` are the chart's own.
+	 */
+	#immediatesFor(
+		chart: ChartConfig,
+		owner: unknown,
+		given: Float32Array<ArrayBuffer>,
+		exact: boolean
+	): Float32Array<ArrayBuffer> {
+		const said = owner as Partial<LayerOrigins> | null;
+		if (!said?.originsSaid) return given;
+		return layerImmediates(
+			given,
+			this.#layerImmediates,
+			said,
+			chart.xScaleId ? this.#scaleIdToInstance.get(chart.xScaleId) : undefined,
+			chart.yScaleId ? this.#scaleIdToInstance.get(chart.yScaleId) : undefined,
+			exact
+		);
 	}
 
 	/**
@@ -1949,9 +1995,6 @@ export class GPUCoordinator {
 		// The slot resolve goes first: registered compute work may read a band
 		// scale, and everything in the render passes below reads `resolved`.
 		this.#encodeSlotResolve(commandEncoder);
-		// The time columns behind their source or their scale's GPU origin,
-		// before anything reads a column (the work below, morphs, placement).
-		this.#timeColumns?.encode(commandEncoder);
 
 		// Work tied to a chart runs only when that chart is in this frame's draw
 		// list, which stamped it with this frame's id. Its output buffers keep the
@@ -2062,8 +2105,8 @@ export class GPUCoordinator {
 		// What was retired may go: the commands that could read it are submitted.
 		if (this.#retiredBuffers.length > 0) this.#destroyRetired();
 		// Between frames: what follows a GPU origin (the guides' values, the
-		// derived columns, the params) is all at the new one in the next.
-		if (this.#timeColumns) this.#stepTimeOrigins(this.#timeColumns.scales);
+		// params) is all at the new one in the next.
+		this.#stepTimeOrigins();
 
 		if (capture) {
 			this.#captureRequest = null;
@@ -2495,6 +2538,11 @@ export class GPUCoordinator {
 		trackScalesById(usageMap.keys() as unknown as Iterable<ScaleInstance>, this.#scaleIdToInstance);
 
 		this.#scales = [...this.#scaleIdToInstance.values()];
+		// The time scales, whose GPU origin follows their query origin (#stepTimeOrigins).
+		this.#timeScales = this.#scales.filter(
+			(scale): scale is ScaleInstance & TimeOriginScale =>
+				typeof (scale as Partial<TimeOriginScale>).queryOriginNow === 'number'
+		);
 	}
 
 	// =========================================================================
@@ -3520,6 +3568,9 @@ export class GPUCoordinator {
 		}
 		passEncoder.setImmediates(0, chartConfig.immediates);
 		if (!chartConfig.perFrameBindGroup || !vp.drawable) return;
+		// What the pass holds: the chart's immediates, or a layer's own (one at
+		// another origin than its scales', #immediatesFor).
+		let ownPushed = false;
 		passEncoder.setBindGroup(0, chartConfig.perFrameBindGroup);
 		passEncoder.setBindGroup(2, this.#scaleResourcesBindGroup!);
 
@@ -3553,6 +3604,7 @@ export class GPUCoordinator {
 				passEncoder.setPipeline(this.#ensureImagePipeline());
 				passEncoder.setBindGroup(0, this.#compositeGroup(chartConfig.image!));
 				passEncoder.setImmediates(0, chartConfig.immediates);
+				ownPushed = false;
 				passEncoder.draw(3);
 				currentPipeline = null;
 				currentPerDataBindGroup = null;
@@ -3572,6 +3624,14 @@ export class GPUCoordinator {
 			if (bound === null) continue;
 			currentPerDataBindGroup = bound;
 
+			const immediates = this.#immediatesFor(chartConfig, renderer, chartConfig.immediates, true);
+			if (immediates !== chartConfig.immediates) {
+				passEncoder.setImmediates(0, immediates);
+				ownPushed = true;
+			} else if (ownPushed) {
+				passEncoder.setImmediates(0, chartConfig.immediates);
+				ownPushed = false;
+			}
 			layer.draw(passEncoder);
 		}
 	}
@@ -3880,12 +3940,7 @@ export class GPUCoordinator {
 	#sharedVersion = 0;
 
 	get #shared(): number {
-		return (
-			this.#sharedVersion +
-			this.tableColumns.writes +
-			this.tableMasks.writes +
-			(this.#timeColumns?.writes ?? 0)
-		);
+		return this.#sharedVersion + this.tableColumns.writes + this.tableMasks.writes;
 	}
 
 	/**
@@ -5149,7 +5204,10 @@ export class GPUCoordinator {
 		});
 		pass.setViewport(0, 0, face.rect.texW, face.rect.texH, 0, 1);
 		pass.setScissorRect(0, 0, face.rect.texW, face.rect.texH);
-		pass.setImmediates(0, face.scales);
+		pass.setImmediates(
+			0,
+			this.#immediatesFor(chart, chart.image!.layer.renderer, face.scales, false)
+		);
 		pass.setBindGroup(0, face.frameGroup);
 		pass.setBindGroup(2, this.#scaleResourcesBindGroup!);
 		pass.setPipeline(chart.image!.layer.cachedPipeline!);
@@ -5353,81 +5411,27 @@ fn fragmentMain(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32
 	#tableColumns: TableColumns | null = null;
 
 	/**
-	 * The time columns: each exact as one 64-bit integer a row, and derived to an
-	 * f32 a row near the view for each scale that draws it (TimeColumns). Made
-	 * when first asked for; from then on a frame derives whichever is behind,
-	 * before anything reads a column, and steps the scales' GPU origins after
-	 * its submit (#stepTimeOrigins).
-	 */
-	get timeColumns(): TimeColumns {
-		return (this.#timeColumns ??= new TimeColumns(this));
-	}
-	#timeColumns: TimeColumns | null = null;
-
-	/**
-	 * Move the GPU origin of each time scale that is due one (TimeScaleState:
-	 * only a scale whose every mark draws a derived column is). After the
-	 * frame's submit, never inside a frame: the guides send their values less
-	 * the origin from Svelte, the params are the domain less it, and the
-	 * derived columns are seconds from it, and a frame must see all three at
-	 * one origin. The scale joins the loop, so the next frame draws its charts.
+	 * Move each time scale's GPU origin to where its marks count from
+	 * (TimeScaleState.queryOrigin, which moves when the view is 64 of its
+	 * widths away). What it is is the chart's: its params are the domain less
+	 * it, and the guides send their values less it. Every mark layer says the
+	 * origins of its own positions (RendererCommit.originX) and is drawn
+	 * through params counted from those, so nothing waits for anything: the
+	 * origin moves at once, and a mark re-based later draws right meanwhile.
 	 *
-	 * - 'soft' (the view is some tens of its widths from the origin): once the
-	 *   scale rests, no chart on it pans, and no morph moved its charts' rows
-	 *   in this frame or the last.
-	 *   Nor while a renderer of one of its charts holds a layout (a rebin:
-	 *   holdLayout).
-	 * - 'hard' (the view has outrun that margin: a zoom that never rests, a
-	 *   view set far away at once): now. Waiting would leave every mark on
-	 *   the scale too coarse to read for as long as one of them morphs. What
-	 *   is in flight lands: a held layout is ended first (holdLayout's
-	 *   `end`), and every mark that follows the origin commits its positions
-	 *   again for the new one (RendererCommit.origin), which lands them. A
-	 *   morph of values on the other axis goes on.
-	 *
-	 * The charts' pan images are at the old origin: given up.
+	 * After the frame's submit, never inside a frame: the guides write their
+	 * values from Svelte, and a frame must see them and the params at one
+	 * origin. The scale joins the loop, so the next frame draws its charts.
+	 * A pan image made at the old origin is given up: the composite compares
+	 * its params with the chart's.
 	 */
-	#stepTimeOrigins(scales: readonly TimeOriginScale[]): void {
+	#stepTimeOrigins(): void {
+		const scales = this.#timeScales;
 		for (let i = 0; i < scales.length; i++) {
 			const scale = scales[i];
-			const due = scale.gpuOriginDue();
-			if (due === 'no') continue;
-			// Due, with nowhere to go: under about a millisecond of view, the
-			// origin stays on a whole second up to half a second away, which
-			// reads as far. Nothing is ended or asked for then.
-			if (scale.gpuOriginWanted() === scale.gpuOriginNow) continue;
-			const charts = scale._affectedChartsArray;
-			const frameId = this.#frameId;
-			const hard = due === 'hard';
-			let held = !hard && !scale.isAtRest();
-			if (charts && !hard) {
-				for (let c = 0; c < charts.length && !held; c++) {
-					const chart = this.#registeredCharts.get(charts[c]);
-					if (!chart) continue;
-					if (this.#layoutHolds.has(chart.chartId) || chart.panning) held = true;
-					else if (chart.morphedFrame >= frameId - 1) {
-						held = true;
-						// A morph's last frames may be the loop's last: one more
-						// frame, so the step is tried again once they are past.
-						// (A held layout asks on its release; a pan and an
-						// unrested scale keep frames coming while they last.)
-						this.invalidateChart(chart.chartId);
-					}
-				}
-			}
-			if (held) continue;
-			// Hard: the held layouts land first, so nothing keeps a commit back.
-			if (hard && charts && this.#layoutHolds.size > 0) {
-				const ends: (() => void)[] = [];
-				for (let c = 0; c < charts.length; c++) {
-					const of = this.#layoutHolds.get(charts[c]);
-					if (of) for (const end of of) if (!ends.includes(end)) ends.push(end);
-				}
-				for (const end of ends) end();
-			}
-			if (!scale.setGpuOrigin(scale.gpuOriginWanted())) continue;
+			if (!scale.setGpuOrigin(scale.queryOriginNow)) continue;
 			this.timeOriginSteps++;
-			if (due === 'hard') this.timeOriginHardSteps++;
+			const charts = scale._affectedChartsArray;
 			if (!charts) continue;
 			for (let c = 0; c < charts.length; c++) {
 				const chart = this.#registeredCharts.get(charts[c]);
@@ -5437,44 +5441,8 @@ fn fragmentMain(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32
 			}
 		}
 	}
-	/** Layouts held on the GPU (a rebin's hold), a chart, each by what ends it: no soft origin step under one, and a hard step ends them first (holdLayout). */
-	#layoutHolds = new Map<string, Set<() => void>>();
-
-	/**
-	 * A renderer holds a layout on the GPU for a while (a rebin: the held
-	 * rows, or a cut's pieces, until the new rows land and through the seam
-	 * fade). It was written for the GPU origin as it is, and a commit for a
-	 * new origin waits for the hold's end: the held rows would be drawn
-	 * displaced meanwhile. So a soft step waits for the hold, and a hard one
-	 * calls `end` first (the hold lands what it kept).
-	 *
-	 * Returns the release: call once.
-	 */
-	holdLayout(chartIds: readonly string[], end: () => void): () => void {
-		const ids = [...chartIds];
-		for (const id of ids) {
-			let ends = this.#layoutHolds.get(id);
-			if (!ends) this.#layoutHolds.set(id, (ends = new Set()));
-			ends.add(end);
-		}
-		let released = false;
-		return () => {
-			if (released) return;
-			released = true;
-			for (const id of ids) {
-				const ends = this.#layoutHolds.get(id);
-				ends?.delete(end);
-				if (ends?.size === 0) this.#layoutHolds.delete(id);
-			}
-			// A step that waited may go now.
-			if (ids.length > 0) this.invalidateChart(ids[0]);
-		};
-	}
-
 	/** GPU origin steps taken: for a test page's count. */
 	timeOriginSteps = 0;
-	/** Those of them taken at once (a zoom that never rested). */
-	timeOriginHardSteps = 0;
 
 	/**
 	 * The masks over the tables' resident rows: a bit a row a set of clauses,
@@ -5881,8 +5849,15 @@ fn fragmentMain(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32
 				// Before each work: one that ran other pipelines (a compactor's, with
 				// groups of their own) leaves the next its chart's groups all the same.
 				this.rebindPlacement(pass);
-				if (image) work.fn(pass, image.scales, image.scalesRows, this.#imageViewport(image));
-				else work.fn(pass, chart.immediates, chart.immediateRows, chart.viewport);
+				const given = image ? image.scales : chart.immediates;
+				const immediates = this.#immediatesFor(chart, work.owner, given, !image);
+				const rows =
+					immediates !== given
+						? this.#layerImmediateRows
+						: image
+							? image.scalesRows
+							: chart.immediateRows;
+				work.fn(pass, immediates, rows, image ? this.#imageViewport(image) : chart.viewport);
 			}
 		}
 		this.#placementFrameGroup = null;
@@ -5952,8 +5927,6 @@ fn fragmentMain(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32
 		this.#tableMasks = null;
 		this.#tableColumns?.destroy();
 		this.#tableColumns = null;
-		this.#timeColumns?.destroy();
-		this.#timeColumns = null;
 		this.#bitsetCompactor?.destroy();
 		this.#bitsetCompactor = null;
 		this.#cullGrid?.destroy();

@@ -1,4 +1,3 @@
-import { timeMicrosAlias } from '$lib/sql/time-micros';
 import {
 	isNode,
 	isAggregateExpression,
@@ -110,14 +109,15 @@ export interface QueryParts {
 	 */
 	timeChannels?: Map<string, ExprNode>;
 	/**
-	 * The time channels whose values the mark also wants EXACT, each as SQL
-	 * (sql/time-micros: the instant's microseconds since the epoch, one
-	 * BIGINT). Selected beside the channel's own column under
-	 * `timeMicrosAlias`, as it is (never cast to REAL), by a query that
-	 * returns the table's rows: one that groups or aggregates has its time
-	 * channels as keys and bin edges, and selects none.
+	 * What each axis's time channels are counted from, in seconds from the
+	 * scale's origin t0, where the mark counts them from an origin of its own
+	 * near the view (TimeScaleState.queryOrigin): the channel holds
+	 * `epoch(value) - (t0 + origin)` as f32. An axis absent counts from t0.
+	 * Read with the result it produced (MarkHandle.resultParts): what the
+	 * mark's positions on that axis are counted from on the GPU, and what is
+	 * added back wherever its values are read as the scale's own seconds.
 	 */
-	exactTime?: Map<string, string>;
+	timeOrigins?: { x?: number; y?: number };
 	/**
 	 * `nulls="drop"`: the categorical channels whose NULL the mark leaves out.
 	 * Stated by CHANNEL, not by source column, so every path filters in the
@@ -259,33 +259,6 @@ export interface AssembleOptions {
  */
 export function castReal(expr: unknown): ExprNode {
 	return coalesce(cast(expr as ExprNode, 'REAL'), sql`'NaN'::REAL`) as ExprNode;
-}
-
-/**
- * `parts` with its exact time channels' values in the select (`exactTime`),
- * each one BIGINT column as it is: after any cast to REAL, which it must
- * not have, and in the order after its channel. Only for a query of the
- * table's own rows.
- */
-export function withExactTime(parts: QueryParts): QueryParts {
-	const exact = parts.exactTime;
-	if (!exact || exact.size === 0) return parts;
-	if (parts.hasAggregates || parts.hasWindowAggregates || parts.groupKeys !== null) return parts;
-	const selectDef: Record<string, unknown> = { ...parts.selectDef };
-	const selected = new Set<string>();
-	for (const [channel, micros] of exact) {
-		if (!(channel in parts.selectDef)) continue;
-		selectDef[timeMicrosAlias(channel)] = sql([micros] as unknown as TemplateStringsArray);
-		selected.add(channel);
-	}
-	// Ordered by the channel, then by its exact value: far from the origin
-	// many instants share one f32, and rows drawn at their exact positions
-	// in whatever order the database had those ties would run backwards.
-	const orderChannels =
-		parts.orderChannels?.flatMap((channel) =>
-			selected.has(channel) ? [channel, timeMicrosAlias(channel)] : [channel]
-		) ?? null;
-	return { ...parts, selectDef, orderChannels };
 }
 
 /**
@@ -1188,6 +1161,9 @@ export function ident(name: string): string {
 	return `"${name.replace(/"/g, '""')}"`;
 }
 
+/** The position channels: what a query's time origin (QueryParts.timeOrigins) counts. */
+const POSITION_CHANNELS = new Set(['x', 'x1', 'x2', 'y', 'y1', 'y2']);
+
 /**
  * The statement that writes a mark's tip expressions (aggregates, windows) into
  * its tooltip table: the table rebuilt with a column per expression, joined from
@@ -1242,8 +1218,15 @@ export function tipExtrasStatement(opts: TipExtrasOptions): string | null {
 	const extras = Object.keys(tipExtras)
 		.map((col) => `_s.${ident(col)}`)
 		.join(', ');
+	// The copy holds a time channel as the scale's own seconds: its query's
+	// origin added back (tooltip-copy.ts). The sidecar's, the same way.
+	const origins = parts.timeOrigins;
+	const sidecarSide = (ch: string): string => {
+		const origin = POSITION_CHANNELS.has(ch) ? origins?.[ch[0] === 'y' ? 'y' : 'x'] : undefined;
+		return origin ? `(CAST(_s.${ident(ch)} AS DOUBLE) + ${origin})` : `_s.${ident(ch)}`;
+	};
 	const on = joinCols
-		.map((ch) => `${target}.${ident(ch)} IS NOT DISTINCT FROM _s.${ident(ch)}`)
+		.map((ch) => `${target}.${ident(ch)} IS NOT DISTINCT FROM ${sidecarSide(ch)}`)
 		.join(' AND ');
 	return (
 		`CREATE OR REPLACE TEMP TABLE ${target} AS SELECT ${target}.*, ${extras} ` +
@@ -1437,7 +1420,6 @@ export function assembleMarkSQL(opts: MarkSQLOptions): string | null {
 		}
 		selected = { ...parts, selectDef: castSelectDef };
 	}
-	selected = withExactTime(selected);
 	return assembleQuery({
 		table,
 		parts: selected,

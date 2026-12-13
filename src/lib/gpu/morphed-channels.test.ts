@@ -665,6 +665,25 @@ describe('MorphedChannels resolving in pixel space', () => {
 		const issued = f.frame();
 		expect(issued.filter((c) => c.includes('from=30 now=40'))).toHaveLength(2);
 	});
+
+	it('counts a channel’s params from the origin its values are counted from', () => {
+		const f = fakes();
+		// The scale counted from 1000: its domain [1005, 1100] is [5, 100] to the GPU.
+		const y = { ...scale(5, 100), gpuOriginNow: 1000 };
+		const m = new MorphedChannels({
+			device: f.device,
+			host: f.host,
+			label: 'm',
+			clockHost: () => null,
+			affectedCharts: () => ['chart-1'],
+			scaleFor: (binding) => (binding === 2 || binding === 3 ? y : null),
+			// The rows' values counted from 990 (their commit's origin).
+			originOf: () => 990
+		});
+		write(m, [0, 0, 0], [10, 20, 30]);
+		const issued = f.frame();
+		expect(issued.filter((c) => c === 'imm count=3 t=1 from=15 now=15 land')).toHaveLength(2);
+	});
 });
 
 describe('MorphedChannels remapping a rebin', () => {

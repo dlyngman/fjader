@@ -47,10 +47,6 @@ async function setup() {
 		}
 	};
 	let staged: { flush(): void } | null = null;
-	/** The layouts held (GPUCoordinator.holdLayout), each its charts; how many were let go of. */
-	const holds: string[][] = [];
-	const ends: (() => void)[] = [];
-	let released = 0;
 	const coordinator = {
 		acquirePipeline: async () => ({ pipeline: {}, dataLayout: {} }),
 		releaseRenderer: () => {},
@@ -62,11 +58,6 @@ async function setup() {
 		retire: () => {},
 		stageWrites: (r: typeof staged) => (staged = r),
 		unstageWrites: () => (staged = null),
-		holdLayout: (charts: readonly string[], end: () => void) => {
-			holds.push([...charts]);
-			ends.push(end);
-			return () => void released++;
-		},
 		addAnimatedSource: () => {},
 		removeAnimatedSource: () => {}
 	};
@@ -106,11 +97,7 @@ async function setup() {
 			return [...gpu];
 		},
 		setVersion: (v: number) => (version = v),
-		setNext: (d: RebinDecision) => (next = d),
-		holds,
-		/** End the last hold, as the coordinator does before a step that cannot wait. */
-		endHold: () => ends.at(-1)!(),
-		released: () => released
+		setNext: (d: RebinDecision) => (next = d)
 	};
 }
 
@@ -522,7 +509,7 @@ describe('a time bin’s edges written again for another GPU origin', () => {
 		// the rows would travel from values counted from the old origin.
 		const stepped = new Float32Array([0, 1, 2]);
 		renderer.commit(
-			commit({ morphed: { bandAxis: 'y', bandIds: IDS, channels: [[X, stepped]] }, origin: 4096 })
+			commit({ morphed: { bandAxis: 'y', bandIds: IDS, channels: [[X, stepped]] }, originY: 4096 })
 		);
 		frame();
 		expect(morphs.length).toBe(2);
@@ -531,7 +518,7 @@ describe('a time bin’s edges written again for another GPU origin', () => {
 		// The same origin again, other rows: an ordinary update, which travels.
 		const next = new Float32Array([1, 2, 3]);
 		renderer.commit(
-			commit({ morphed: { bandAxis: 'y', bandIds: IDS, channels: [[X, next]] }, origin: 4096 })
+			commit({ morphed: { bandAxis: 'y', bandIds: IDS, channels: [[X, next]] }, originY: 4096 })
 		);
 		frame();
 		expect(morphs[2]).toMatchObject({ data: next, held: false });
@@ -544,8 +531,8 @@ describe('a time bin’s edges written again for another GPU origin', () => {
 		renderer.commit(
 			commit({
 				morphed: { bandAxis: 'y', bandIds: IDS, channels: [[X, before]] },
-				origin: 4096,
-				crossOrigin: 0
+				originY: 4096,
+				originX: 0
 			})
 		);
 		frame();
@@ -553,71 +540,54 @@ describe('a time bin’s edges written again for another GPU origin', () => {
 		renderer.commit(
 			commit({
 				morphed: { bandAxis: 'y', bandIds: IDS, channels: [[X, stepped]] },
-				origin: 4096,
-				crossOrigin: 8192
+				originY: 4096,
+				originX: 8192
 			})
 		);
 		frame();
 		expect(morphs.at(-1)).toMatchObject({ data: stepped, land: 'all' });
 	});
 
-	it('is not made while a layout is held: the renderer tells the coordinator for as long as it holds', async () => {
-		const { renderer, source, frame, setVersion, setNext, holds, released } = await setup();
-		const binning = { source, options: { geometry: 'point' as const } };
-		renderer.commit(path(new Float32Array(3), { travels: true, binning }));
+	it('takes the origins of the renderer whose buffers it draws, not its own', async () => {
+		const { renderer: fill, frame } = await setup();
+		let up: BaseGPURenderer | null = null;
+		// An area's outline: it draws its fill's buffers.
+		const outline = new BaseGPURenderer(
+			'lines',
+			{ getDevice: () => null } as never,
+			{} as never,
+			{ chartId: 'chart-1', scaleTypes: {} } as never,
+			{ originsFrom: () => up }
+		);
+		// Its fill not up yet: its own (nothing said).
+		expect([outline.originsSaid, outline.originX]).toEqual([false, 0]);
+		up = fill;
+		fill.commit({ ...path(new Float32Array(3)), originX: 4096, originY: 0 });
 		frame();
-		expect(holds).toEqual([]);
-
-		// A merge holds the layout drawn: no GPU origin step under it.
-		setVersion(2);
-		setNext({ kind: 'hold', map: new Uint32Array([4, 3, 3, 1, 0, 1, 2]) });
-		renderer.commit(path(new Float32Array(2), { travels: true, binning, count: 2 }));
-		frame();
-		expect(holds).toEqual([['chart-1']]);
-		expect(released()).toBe(0);
-
-		// Another result during the hold: the same hold, told once.
-		setVersion(3);
-		renderer.commit(path(new Float32Array(2), { travels: true, binning, count: 2 }));
-		frame();
-		expect(holds.length).toBe(1);
-
-		// The hold ends: let go of, once.
-		setVersion(4);
-		setNext(null);
-		renderer.commit(path(new Float32Array(3), { travels: true, binning }));
-		frame();
-		expect(released()).toBe(1);
-
-		// A renderer destroyed while holding lets go too.
-		setVersion(5);
-		setNext({ kind: 'hold', map: new Uint32Array([4, 3, 3, 1, 0, 1, 2]) });
-		renderer.commit(path(new Float32Array(2), { travels: true, binning, count: 2 }));
-		frame();
-		expect(holds.length).toBe(2);
-		renderer.destroy();
-		expect(released()).toBe(2);
+		expect([outline.originsSaid, outline.originX, outline.originY]).toEqual([true, 4096, 0]);
 	});
 
-	it('gives way to a step that cannot wait: the hold lands what it kept, at once', async () => {
-		const { renderer, source, frame, setVersion, setNext, endHold, released } = await setup();
+	it('draws a held layout at the origins it was written at, until its swap', async () => {
+		const { renderer, source, frame, setVersion, setNext } = await setup();
 		const binning = { source, options: { geometry: 'point' as const } };
-		renderer.commit(path(new Float32Array(3), { travels: true, binning }));
+		renderer.commit({ ...path(new Float32Array(3), { travels: true, binning }), originX: 0 });
 		frame();
+		expect([renderer.originsSaid, renderer.originX]).toEqual([true, 0]);
 		setVersion(2);
 		setNext({ kind: 'hold', map: new Uint32Array([4, 3, 3, 1, 0, 1, 2]) });
-		const dim2 = new Float32Array([0, 1]);
 		const kept = path(new Float32Array(2), { travels: true, binning, count: 2 });
-		renderer.commit({ ...kept, columns: [[X, dim2]] });
+		renderer.commit({ ...kept, columns: [[X, new Float32Array([5, 6])]], originX: 4096 });
+		frame();
+		// Held: the old rows are on the GPU, counted from the old origin.
+		expect(renderer.instanceCount).toBe(3);
+		expect(renderer.originX).toBe(0);
+		// The hold ends with the next commit, which is written whole: its
+		// origin with it.
+		setVersion(3);
+		setNext(null);
+		renderer.commit({ ...path(new Float32Array(3), { travels: true, binning }), originX: 4096 });
 		frame();
 		expect(renderer.instanceCount).toBe(3);
-
-		// The coordinator ends it: the kept commit is the layout now.
-		endHold();
-		expect(released()).toBe(1);
-		expect(renderer.instanceCount).toBe(2);
-		// Ended twice (two steps in a row): nothing more.
-		endHold();
-		expect(released()).toBe(1);
+		expect(renderer.originX).toBe(4096);
 	});
 });

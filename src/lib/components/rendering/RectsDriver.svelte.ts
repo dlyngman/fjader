@@ -28,11 +28,11 @@ export interface RectsInputs {
 	 */
 	bandIds?: ArrayLike<number> | null;
 	/**
-	 * What the GPU counts the band axis from, when its edges are made from
-	 * exact values less it (MarkLifecycleV2.gpuOriginOf): a commit after it
-	 * moved is the same rows written again, and lands at once. Absent: 0.
+	 * What the GPU counts the positions on each axis from, where they were
+	 * made less it (MarkLifecycleV2.gpuOrigins): put in the commit as it is
+	 * (RendererCommit.originX, originY). Absent: 0 on both.
 	 */
-	edgeOrigin?: number;
+	origins?: { readonly x: number; readonly y: number };
 	x0Data: Float32Array;
 	x1Data: Float32Array;
 	y0Data: Float32Array;
@@ -192,7 +192,8 @@ export function rectsDriver(context: RectsContext, inputs: RectsInputs): RectsDr
 	const { chartContext, webGPUContext, gpuCoordinator } = context;
 	// The inputs by the names the props had, each tracking its getter.
 	const bandIds = $derived(inputs.bandIds ?? null);
-	const edgeOrigin = $derived(inputs.edgeOrigin ?? 0);
+	const originX = $derived(inputs.origins?.x ?? 0);
+	const originY = $derived(inputs.origins?.y ?? 0);
 	const x0Data = $derived(inputs.x0Data);
 	const x1Data = $derived(inputs.x1Data);
 	const y0Data = $derived(inputs.y0Data);
@@ -740,9 +741,10 @@ export function rectsDriver(context: RectsContext, inputs: RectsInputs): RectsDr
 			},
 			morphed,
 			columns,
-			// What the band axis's edges were made less (a time bin's): a commit
-			// after it moved is the same rows again, and the renderer lands it.
-			origin: edgeOrigin,
+			// What each axis's positions were made less (MarkLifecycleV2.gpuOrigins):
+			// a commit after either moved is the same rows again, and lands.
+			originX,
+			originY,
 			vertex: facetData ? [[FACET_VERTEX_SLOT, facetData]] : undefined,
 			uniforms: [[BINDINGS.CONSTANTS, new Uint8Array(buffer)]],
 			count: x0Data?.length ?? 0

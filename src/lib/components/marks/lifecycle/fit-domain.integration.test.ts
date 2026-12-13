@@ -178,3 +178,18 @@ describe('windowedFit against the SQL fit', () => {
 		expect(withBaseline(js, true)[0]).toBe(0);
 	});
 });
+
+describe('a fit over channels counted from a query’s time origin', () => {
+	it('windows by the view less the origin, and gives the extent in the scale’s own seconds', async () => {
+		// Positions counted from an origin 3e8 s on: x 0..3, the fitted channel too.
+		const ORIGIN = 300_000_000;
+		await db.run(`CREATE OR REPLACE TABLE shifted AS SELECT * FROM (VALUES
+			(0.0::REAL, 10.0::REAL), (1.0::REAL, 11.0::REAL), (2.5::REAL, 12.5::REAL), (3.0::REAL, 13.0::REAL)
+		) v(x, y)`);
+		const q = Query.from('shifted').select(fitSelect(['y'], ORIGIN));
+		// The view [ORIGIN + 0.5, ORIGIN + 2.5], in the scale's own seconds.
+		q.where(fitWindowWhere(['x'], [ORIGIN + 0.5, ORIGIN + 2.5], ORIGIN)!);
+		const [row] = await db.all(q.toString());
+		expect(extentFromFitRow(row)).toEqual([ORIGIN + 11, ORIGIN + 12.5]);
+	});
+});

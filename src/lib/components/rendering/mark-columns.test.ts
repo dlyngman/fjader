@@ -223,13 +223,13 @@ describe('a path mark’s columns, at rest', () => {
 		// Another shape of moved rows: a transition by every other measure
 		// (the test after next). Its positions count from another origin.
 		const [commit, said] = moved(16);
-		t.columns.commit({ ...commit, origin: 4096 }, said);
+		t.columns.commit({ ...commit, originX: 4096 }, said);
 		expect(t.calls.map((c) => c.how)).toEqual(['commit']);
 		expect(t.isStaged()).toBe(false);
 		expect(t.columns.drawing).toBe(false);
 		// At that origin from here on, moved rows travel as ever.
 		const [next, saidNext] = moved(8);
-		t.columns.commit({ ...next, origin: 4096 }, saidNext);
+		t.columns.commit({ ...next, originX: 4096 }, saidNext);
 		expect(t.isStaged()).toBe(true);
 	});
 
@@ -387,8 +387,8 @@ describe('while the samples travel', () => {
 		t.frame();
 		expect(t.columns.drawing).toBe(true);
 		t.calls.length = 0;
-		// A derived column derived again in place: the same columns, a new origin.
-		const rebased: RendererCommit = { ...commit, origin: 4096 };
+		// The same columns written again at a new origin.
+		const rebased: RendererCommit = { ...commit, originX: 4096 };
 		t.columns.commit(rebased, said);
 		expect(t.calls.map((c) => c.how)).toEqual(['commit']);
 		expect(t.isStaged()).toBe(false);
@@ -403,7 +403,7 @@ describe('while the samples travel', () => {
 		t.frame();
 		t.calls.length = 0;
 		// A line with time on both axes: y stepped, x did not.
-		t.columns.commit({ ...commit, crossOrigin: 4096 }, said);
+		t.columns.commit({ ...commit, originY: 4096 }, said);
 		expect(t.calls.map((c) => c.how)).toEqual(['commit']);
 		expect(t.columns.drawing).toBe(false);
 	});

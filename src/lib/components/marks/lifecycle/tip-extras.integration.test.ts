@@ -12,7 +12,7 @@
 
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import duckdb from 'duckdb';
-import { avg, column, count, gt, literal, max, min } from '@uwdata/mosaic-sql';
+import { avg, column, count, gt, literal, max, min, sql } from '@uwdata/mosaic-sql';
 import { filter, stackY, TransformCompiler } from '$lib/transforms';
 import {
 	assembleQuery,
@@ -208,5 +208,41 @@ describe('tipExtrasStatement', () => {
 		await writeTooltipTable('many', BARS_SELECT, compiler, { N: count() }, 'ORDER BY x DESC');
 		const keys = (await db.all(`SELECT x FROM tip`)).map((r) => Number(r.x));
 		expect(keys).toEqual(Array.from({ length: 5000 }, (_, i) => 4999 - i));
+	});
+});
+
+describe('tipExtrasStatement on a time channel counted from a query’s origin', () => {
+	it('joins the copy, which holds the scale’s own seconds, to the sidecar’s offsets', async () => {
+		const ORIGIN = 300_000_000;
+		await db.run(`CREATE OR REPLACE TABLE pts AS SELECT * FROM (VALUES
+			(TIMESTAMP '2030-01-01 00:00:01', 1.0), (TIMESTAMP '2030-01-01 00:00:02', 3.0)
+		) AS t(ts, v)`);
+		// x as the mark selects it: seconds from an origin near the rows.
+		const t0 = Date.parse('2020-06-29T00:00:00Z') / 1000;
+		const select = {
+			x: sql`CAST((epoch(ts) - ${t0 + ORIGIN}) AS REAL)`,
+			y: castReal(avg('v'))
+		};
+		const compiler = new TransformCompiler([], { markType: 'dot', table: 'pts', x: 'x', y: 'y' });
+		const parts: QueryParts = {
+			...buildQueryParts(select, undefined, false),
+			timeOrigins: { x: ORIGIN }
+		};
+		const markQuery = assembleQuery({ table: 'pts', parts, transformCompiler: compiler });
+		// The copy as tooltip-copy writes it: x as the scale's own seconds.
+		await db.run(
+			`CREATE OR REPLACE TEMP TABLE tip AS SELECT * REPLACE (CAST(x AS DOUBLE) + ${ORIGIN} AS x) FROM (${markQuery.toString()})`
+		);
+		const statement = tipExtrasStatement({
+			tooltipTable: 'tip',
+			table: 'pts',
+			parts,
+			tipExtras: { N: count() },
+			filter: [],
+			transformCompiler: compiler
+		});
+		await db.run(statement!);
+		const rows = await db.all(`SELECT "N"::INTEGER AS "N" FROM tip ORDER BY x`);
+		expect(rows).toEqual([{ N: 1 }, { N: 1 }]);
 	});
 });

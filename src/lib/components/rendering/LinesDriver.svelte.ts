@@ -68,17 +68,12 @@ const UNIFORM_OFFSETS = {
  */
 export interface LinesInputs {
 	/**
-	 * What the GPU counts the position axis from, when the positions are made
-	 * from a time bin's exact edges less it (MarkLifecycleV2.gpuOriginOf): it
-	 * goes in the commit (RendererCommit.origin). Absent: 0.
+	 * What the GPU counts the positions on each axis from, where they were
+	 * made less it (MarkLifecycleV2.gpuOrigins): put in the commit as it is
+	 * (RendererCommit.originX, originY). Absent: 0 on both.
 	 */
-	edgeOrigin?: number;
-	/**
-	 * The y axis's, when its positions are a derived time column too (a line
-	 * with time on both axes): RendererCommit.crossOrigin. Absent: 0.
-	 */
-	crossOrigin?: number;
-	/** x and y: a result's rows as an array, or a column already on the GPU (a derived time column), bound where it is. */
+	origins?: { readonly x: number; readonly y: number };
+	/** x and y: a result's rows as an array, or a column already on the GPU bound where it is. */
 	xData: Float32Array | GpuColumn;
 	yData: Float32Array | GpuColumn;
 	seriesData?: Float32Array | null;
@@ -207,8 +202,8 @@ export interface LinesDriver {
 export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDriver {
 	const { chartContext, webGPUContext, gpuCoordinator } = context;
 	// The inputs by the names the props had, each tracking its getter.
-	const edgeOrigin = $derived(inputs.edgeOrigin ?? 0);
-	const crossOrigin = $derived(inputs.crossOrigin ?? 0);
+	const originX = $derived(inputs.origins?.x ?? 0);
+	const originY = $derived(inputs.origins?.y ?? 0);
 	const xData = $derived(inputs.xData);
 	const yData = $derived(inputs.yData);
 	const seriesData = $derived(inputs.seriesData ?? null);
@@ -268,6 +263,9 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 		zIndex,
 		label: 'Lines',
 		layerAlpha: { binding: BINDINGS.CONSTANTS, offset: UNIFORM_OFFSETS.LAYER_ALPHA },
+		// Drawing a source's buffers: drawn through params counted from the
+		// origins that source's positions count from, not this line's.
+		originsFrom: inputs.source ? () => inputs.source!.renderer : undefined,
 		// Destroyed by this driver's destroy, not with a component.
 		detached: true
 	});
@@ -752,10 +750,10 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 					},
 			morphed,
 			columns,
-			// What the positions were made less (a time bin's): a commit after
-			// it moved is the same rows again, and lands (the renderer, the store).
-			origin: edgeOrigin,
-			crossOrigin,
+			// What each axis's positions were made less (MarkLifecycleV2.gpuOrigins):
+			// a commit after either moved is the same rows again, and lands.
+			originX,
+			originY,
 			uniforms: [[BINDINGS.CONSTANTS, uniform]],
 			count
 		};
@@ -908,9 +906,11 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 					commandEncoder,
 					inputs,
 					store?.rowCount ?? xData?.length ?? 0,
-					// A column bound where it is changes under its buffer with no
-					// write (a time column derived again): its version counts too.
-					renderer.morphs ? NaN : renderer.attributeVersion + renderer.columnContentVersion
+					// A column bound where it is may change under its buffer with
+					// no write: its version counts too.
+					renderer.morphs ? NaN : renderer.attributeVersion + renderer.columnContentVersion,
+					// x as the line's rows count it (its commit's origin).
+					renderer.originX
 				);
 			},
 			// Only this chart reads the decimated output; M4 is never on a facet grid.

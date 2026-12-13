@@ -57,9 +57,12 @@ export interface RulesInputs {
 	/** Each row's position on the rule's axis. */
 	position: Float32Array;
 	/**
-	 * Each row's extent on the other axis, both ends; null to span the plot.
-	 * Read once, when the driver is made: it picks the pipeline.
+	 * Whether the rules have an extent on the other axis. Read once, when the
+	 * driver is made: it picks the pipeline. Absent: whether `extent0` is
+	 * there then.
 	 */
+	hasExtent?: boolean;
+	/** Each row's extent on the other axis, both ends; null to span the plot. */
 	extent0?: Float32Array | null;
 	extent1?: Float32Array | null;
 	colorValueData: Float32Array | null;
@@ -73,6 +76,12 @@ export interface RulesInputs {
 	constantColor?: [number, number, number, number];
 	strokeWidth?: number;
 	markId?: string;
+	/**
+	 * What the GPU counts the positions on each axis from, where they were
+	 * made less it (MarkLifecycleV2.gpuOrigins): put in the commit as it is
+	 * (RendererCommit.originX, originY). Absent: 0 on both.
+	 */
+	origins?: { readonly x: number; readonly y: number };
 }
 
 /** What a driver is handed in place of a component's context. */
@@ -109,6 +118,8 @@ export function rulesDriver(
 	const position = $derived(inputs.position);
 	const extent0 = $derived(inputs.extent0 ?? null);
 	const extent1 = $derived(inputs.extent1 ?? null);
+	const originX = $derived(inputs.origins?.x ?? 0);
+	const originY = $derived(inputs.origins?.y ?? 0);
 	const colorValueData = $derived(inputs.colorValueData ?? null);
 	const alphaData = $derived(inputs.alphaData ?? null);
 	const facetData = $derived(inputs.facetData ?? null);
@@ -120,7 +131,7 @@ export function rulesDriver(
 	// Read once: the renderer and its pipeline are made with them.
 	const markId = inputs.markId ?? '';
 	const zIndex = inputs.zIndex ?? 0;
-	const hasExtent = !!inputs.extent0;
+	const hasExtent = inputs.hasExtent ?? !!inputs.extent0;
 
 	const faceted = !!chartContext.fx;
 	// The rule's own axis (P) and the other (Q): x and y for a vertical rule.
@@ -337,6 +348,9 @@ export function rulesDriver(
 			binning: null,
 			morphed: null,
 			columns,
+			// What each axis's positions were made less (MarkLifecycleV2.gpuOrigins).
+			originX,
+			originY,
 			vertex: facetData ? [[FACET_VERTEX_SLOT, facetData]] : undefined,
 			uniforms: [[BINDINGS.CONSTANTS, new Uint8Array(buffer)]],
 			count: position.length

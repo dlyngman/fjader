@@ -237,7 +237,10 @@
 			// The value the renderer's x0Data is built from: routing must agree.
 			ruleExtent: hasExtent,
 			// Coloured by stroke: the lifecycle requests that channel's identity.
-			colorChannel: 'stroke'
+			colorChannel: 'stroke',
+			// A time position or extent counts from an origin near the view,
+			// exact at any zoom, and the commit says it.
+			exactTime: true
 		};
 	});
 
@@ -252,34 +255,42 @@
 
 	// --- DATA RESOLUTION ---
 
-	let yData = $derived(
-		resolveChannelData({
-			value: entry?.y ?? y,
-			channel: 'y',
-			dataAccessor: setup?.data,
-			instanceCount
-		})
-	);
+	// A time bin's exact edges less the origin (MarkLifecycleV2.edgeData);
+	// else the rows as an array.
+	let yData = $derived.by(() => {
+		const array = () =>
+			resolveChannelData({
+				value: entry?.y ?? y,
+				channel: 'y',
+				dataAccessor: setup?.data,
+				instanceCount
+			});
+		return setup ? setup.edgeData('y', array) : array();
+	});
 
 	let x0Data = $derived.by(() => {
 		if (!hasExtent) return null;
-		return resolveChannelData({
-			value: x1,
-			channel: 'x1',
-			dataAccessor: setup?.data,
-			instanceCount,
-			fallback: 0
-		});
+		const array = () =>
+			resolveChannelData({
+				value: x1,
+				channel: 'x1',
+				dataAccessor: setup?.data,
+				instanceCount,
+				fallback: 0
+			});
+		return setup ? setup.edgeData('x1', array) : array();
 	});
 
 	let x1Data = $derived.by(() => {
 		if (!hasExtent) return null;
-		return resolveChannelData({
-			value: x2,
-			channel: 'x2',
-			dataAccessor: setup?.data,
-			instanceCount
-		});
+		const array = () =>
+			resolveChannelData({
+				value: x2,
+				channel: 'x2',
+				dataAccessor: setup?.data,
+				instanceCount
+			});
+		return setup ? setup.edgeData('x2', array) : array();
 	});
 
 	let opacityData = $derived(
@@ -331,6 +342,9 @@
 	/** What the driver draws from: getters, so its effects track the mark's state. */
 	const rulesInputs: RulesInputs = {
 		markId,
+		get hasExtent() {
+			return hasExtent;
+		},
 		get position() {
 			return yData;
 		},
@@ -363,6 +377,9 @@
 		},
 		get facetData() {
 			return setup?.facetData;
+		},
+		get origins() {
+			return setup?.gpuOrigins;
 		}
 	};
 

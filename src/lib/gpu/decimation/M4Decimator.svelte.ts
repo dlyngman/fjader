@@ -62,7 +62,7 @@ const SPLIT_PASSES: readonly GPUComputePassDescriptor[] = [
  * somewhere to leave a buffer it replaces.
  */
 export interface M4ScaleSource {
-	writeScaleParams(scaleId: string, view: Float32Array, offset: number): boolean;
+	writeScaleParams(scaleId: string, view: Float32Array, offset: number, origin?: number): boolean;
 	/** Each dispatch in a pass of its own, for timing them apart (GPUCoordinator.m4SplitPasses). */
 	readonly m4SplitPasses?: boolean;
 	/** Destroy `buffer` once the next frame is submitted (the coordinator's `retire`). */
@@ -373,15 +373,19 @@ export class M4Decimator {
 	 *   CONTENTS do. The renderer overwrites a buffer in place when the new rows
 	 *   fit, so the buffers being the same ones says nothing about what is in
 	 *   them. Left out (NaN), no frame is skipped.
+	 * @param originX — what the rows' x is counted from (their commit's
+	 *   origin): x is binned through the scale's domain counted from it.
 	 */
 	encode(
 		commandEncoder: GPUCommandEncoder,
 		inputBuffers: M4InputBuffers,
 		pointCount: number,
-		inputVersion = NaN
+		inputVersion = NaN,
+		originX = 0
 	): void {
 		if (!this.#configured || this.#numBins === 0 || pointCount === 0) return;
-		if (!this.#xScaleId || !this.#scales.writeScaleParams(this.#xScaleId, this.#xScale, 0)) return;
+		const scaleId = this.#xScaleId;
+		if (!scaleId || !this.#scales.writeScaleParams(scaleId, this.#xScale, 0, originX)) return;
 
 		this.#prepare(pointCount);
 		this.#writeConfig();

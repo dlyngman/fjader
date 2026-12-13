@@ -373,15 +373,13 @@
 	/** What the driver draws from: getters, so its effects track the mark's state. */
 	const rectsInputs: RectsInputs = {
 		markId,
-		// A time-binned axis's rows by their exact lower edges, where the
-		// result carries them: what tells these bins from the last ones.
+		// A time-binned band's rows by their exact edges, and each axis's GPU
+		// origin: the lifecycle's, for every mark alike.
 		get bandIds() {
-			const band = setup?.alignedBand;
-			return band ? (setup?.exactEdges(`${band}1`) ?? null) : null;
+			return setup?.bandIds ?? null;
 		},
-		get edgeOrigin() {
-			const band = setup?.alignedBand;
-			return band ? (setup?.edgeOriginOf(`${band}1`) ?? 0) : 0;
+		get origins() {
+			return setup?.gpuOrigins;
 		},
 		get x0Data() {
 			return x0Data;

@@ -58,6 +58,17 @@ export interface RendererOptions {
 	 * bail out without allocating closures or registering a landing callback.
 	 */
 	getCommitRest?: () => (() => void) | null | undefined;
+	/**
+	 * Another renderer whose buffers this one draws (an area's outline draws
+	 * its fill's): the origins its positions count from are that one's, read
+	 * when asked, whatever this renderer's own commits say. Null while that
+	 * one is not up: its own.
+	 */
+	originsFrom?: () => {
+		readonly originsSaid: boolean;
+		readonly originX: number;
+		readonly originY: number;
+	} | null;
 }
 
 export interface InitConfig {
@@ -266,24 +277,19 @@ export interface RendererCommit {
 	 */
 	count?: number;
 	/**
-	 * What the GPU counts this commit's positions from, where they were made
-	 * less it: a time scale's GPU origin, for a mark whose time bin edges are
-	 * uploaded from their exact values (MarkLifecycleV2.edgeOriginOf). Left
-	 * out: 0.
+	 * What the GPU counts this commit's positions on each axis from, where
+	 * they were made less it: a time channel's query origin, or a time
+	 * scale's GPU origin for a time bin's exact edges
+	 * (MarkLifecycleV2.gpuOrigins). Left out: 0. The layer is drawn, placed,
+	 * decimated and morphed through params counted from the same.
 	 *
-	 * A commit whose origin is not the last one's is the same rows written
-	 * again: it lands at once. What is on the GPU counts from the old origin,
-	 * and nothing may travel from it. A rebin's cut writes its pieces' edges
-	 * less the same origin.
+	 * A commit whose origins are not the last one's is the same rows written
+	 * again: it lands at once, a held layout with it. What is on the GPU
+	 * counts from the old origin, and nothing may travel from it. A rebin's
+	 * cut writes its pieces' edges less its band axis's.
 	 */
-	origin?: number;
-	/**
-	 * The other axis's origin, where its positions were made less one too (a
-	 * line or an area with time on both axes, each drawn from a derived
-	 * column). Compared as `origin` is, so a step of either axis lands; no
-	 * edge is made less it. Left out: 0.
-	 */
-	crossOrigin?: number;
+	originX?: number;
+	originY?: number;
 	/**
 	 * The mark's own transition carries this result's rows from the ones on
 	 * screen (a path resampled: PathTransition), so the rows are simply
@@ -366,12 +372,22 @@ export class BaseGPURenderer {
 		seams: number | null;
 		seamFade: { binding: number; offset: number } | null;
 	} | null = null;
-	/** The origin the last commit's positions were made for (RendererCommit.origin). */
-	#origin = 0;
-	/** The other axis's, likewise (RendererCommit.crossOrigin). */
-	#crossOrigin = 0;
-	/** Lets go of this renderer's hold on its charts' layouts (GPUCoordinator.holdLayout), while it holds. */
-	#holdRelease: (() => void) | null = null;
+	/** The origins the last commit applied was made for (RendererCommit.originX, originY): what a new one is compared with. */
+	#committedX = 0;
+	#committedY = 0;
+	/**
+	 * The origins of the positions on the GPU: the last written commit's
+	 * (#writeRest). A held layout (a rebin's) keeps the ones it was written
+	 * at until its swap, and is drawn and placed through them. Its morphed
+	 * channels, gathered onto it meanwhile, are on the value axis, which a
+	 * hold does not re-base.
+	 */
+	#originX = 0;
+	#originY = 0;
+	/** Whether the last written commit said them (a mark's does; a guide's does not). */
+	#originsSaid = false;
+	/** Its band axis's: what a rebin's cut makes its pieces' edges less (the held layout's). */
+	#bandOrigin = 0;
 	/** Whether the seams slot holds seams (dropped with their layout). */
 	#seamsWritten = false;
 	/** The seam fade's clock (created on first use), direction and current value. */
@@ -596,6 +612,7 @@ export class BaseGPURenderer {
 		this.#layerAlphaSlot = options.layerAlpha ?? null;
 		this.#opacitySlot = options.opacity ?? null;
 		this.#getCommitRest = options.getCommitRest ?? null;
+		this.#originsFrom = options.originsFrom ?? null;
 		const eased = {
 			loop: gpuCoordinator,
 			stiffness: layerFadeTuning.stiffness,
@@ -625,6 +642,24 @@ export class BaseGPURenderer {
 		return this.#content;
 	}
 
+	/**
+	 * What the positions on the GPU are counted from on each axis, as the
+	 * last applied commit said (RendererCommit.originX, originY): the
+	 * coordinator draws and places the layer through its scales' params
+	 * counted from the same origins. Not said (a guide): its chart's params
+	 * as they are. Drawing another renderer's buffers (`originsFrom`): that
+	 * one's.
+	 */
+	get originsSaid(): boolean {
+		return this.#originsFrom?.()?.originsSaid ?? this.#originsSaid;
+	}
+	get originX(): number {
+		return this.#originsFrom?.()?.originX ?? this.#originX;
+	}
+	get originY(): number {
+		return this.#originsFrom?.()?.originY ?? this.#originY;
+	}
+
 	/** What the layer draws changed; why, counted for a layer that may be shown as an image (a saved log says what made its image stale). */
 	#moved(why: string): void {
 		this.#content++;
@@ -647,6 +682,13 @@ export class BaseGPURenderer {
 
 	#onError: ((error: unknown) => void) | null;
 	#getCommitRest: (() => (() => void) | null | undefined) | null;
+	#originsFrom:
+		| (() => {
+				readonly originsSaid: boolean;
+				readonly originX: number;
+				readonly originY: number;
+		  } | null)
+		| null;
 
 	// ... Getters (resourcesCreated, etc.) ...
 	get resourcesCreated(): boolean {
@@ -1145,13 +1187,15 @@ export class BaseGPURenderer {
 	}
 
 	#applyCommit(commit: RendererCommit): void {
-		// Positions made for another GPU origin than the last commit's: the
-		// same rows written again. They land at once.
-		const origin = commit.origin ?? 0;
-		const crossOrigin = commit.crossOrigin ?? 0;
-		if (origin !== this.#origin || crossOrigin !== this.#crossOrigin) {
-			this.#origin = origin;
-			this.#crossOrigin = crossOrigin;
+		// Positions counted from another origin than the last commit's land at
+		// once. Keep it: a plain (unscaled) resolve mixes values, which would
+		// then mix offsets from two origins; only a value-axis channel resolved
+		// through each side's own params (fromP, toP) could travel across one.
+		const originX = commit.originX ?? 0;
+		const originY = commit.originY ?? 0;
+		if (originX !== this.#committedX || originY !== this.#committedY) {
+			this.#committedX = originX;
+			this.#committedY = originY;
 			if (commit.morphed && commit.morphed.land !== 'all') {
 				commit = { ...commit, morphed: { ...commit.morphed, land: 'all' } };
 			}
@@ -1217,6 +1261,11 @@ export class BaseGPURenderer {
 	 * its bytes, a vertex slot by its array).
 	 */
 	#writeRest(commit: RendererCommit): void {
+		// Its positions are what the GPU draws from now: their origins with them.
+		this.#originX = commit.originX ?? 0;
+		this.#originY = commit.originY ?? 0;
+		this.#originsSaid = commit.originX !== undefined || commit.originY !== undefined;
+		this.#bandOrigin = commit.morphed?.bandAxis === 'y' ? this.#originY : this.#originX;
 		for (const column of commit.columns) {
 			const binding = column[0];
 			const given = column[1];
@@ -1318,8 +1367,8 @@ export class BaseGPURenderer {
 	}
 
 	/**
-	 * Moves when the rows of a column bound here change under its buffer (a
-	 * time column derived again): with `attributeVersion`, what a reader that
+	 * Moves when the rows of a column bound here change under its buffer:
+	 * with `attributeVersion`, what a reader that
 	 * caches what it derived from the channels goes by. A sum, read in the frame.
 	 */
 	get columnContentVersion(): number {
@@ -1588,23 +1637,44 @@ export class BaseGPURenderer {
 			// switch's, each binding's own axis. Runs on every encode: an array
 			// scan of two, no allocation.
 			scaleFor: (binding) => {
-				const own = this.#alignedAxes.get(binding);
-				if (own) {
-					const scale =
-						own === 'x' ? this.#chartContext.xScaleState : this.#chartContext.yScaleState;
-					return (scale as ChannelScale | null) ?? null;
-				}
-				if (!this.#scaledBindings.includes(binding)) return null;
-				const axis = this.#morphAxis;
+				const axis = this.#measuredAxis(binding);
 				const scale =
 					axis === 'x'
-						? this.#chartContext.yScaleState
+						? this.#chartContext.xScaleState
 						: axis === 'y'
-							? this.#chartContext.xScaleState
+							? this.#chartContext.yScaleState
 							: null;
 				return (scale as ChannelScale | null) ?? null;
+			},
+			// What the binding's values are counted from: its axis's commit origin.
+			originOf: (binding) => {
+				if (!this.originsSaid) {
+					const axis = this.#measuredAxis(binding);
+					const scale =
+						axis === 'x'
+							? this.#chartContext.xScaleState
+							: axis === 'y'
+								? this.#chartContext.yScaleState
+								: null;
+					return (scale as ChannelScale | null)?.gpuOriginNow ?? 0;
+				}
+				return this.#measuredAxis(binding) === 'y' ? this.originY : this.originX;
 			}
 		}));
+	}
+
+	/**
+	 * The axis a morphed binding's values are measured on: a column switch's
+	 * own axis, else the value axis (the one across the band axis) for the
+	 * bindings measured on it. Null: not measured on a scale. Runs on every
+	 * encode: an array scan of two, no allocation.
+	 */
+	#measuredAxis(binding: number): 'x' | 'y' | null {
+		const own = this.#alignedAxes.get(binding);
+		if (own) return own;
+		if (!this.#scaledBindings.includes(binding)) return null;
+		const axis = this.#morphAxis;
+		return axis === 'x' ? 'y' : axis === 'y' ? 'x' : null;
 	}
 
 	/**
@@ -2032,7 +2102,7 @@ export class BaseGPURenderer {
 		if (!this.#placement) return;
 		for (const chartId of chartIds) {
 			const key = `${this.#rendererId}@${chartId}`;
-			this.#gpuCoordinator.registerPlacement(key, chartId, this.#place);
+			this.#gpuCoordinator.registerPlacement(key, chartId, this.#place, this);
 			this.#placementKeys.push(key);
 		}
 	}
@@ -2215,11 +2285,6 @@ export class BaseGPURenderer {
 			generation: ++this.#holdGeneration,
 			commit: null
 		};
-		// What is held was written for the GPU origin as it is: no step under it.
-		const generation = this.#hold.generation;
-		this.#holdRelease =
-			this.#gpuCoordinator.holdLayout?.(this.#chartsToRedraw(), () => this.#swap(generation)) ??
-			null;
 		return this.#hold;
 	}
 
@@ -2231,7 +2296,7 @@ export class BaseGPURenderer {
 	 * version's first morphed write (#gatherInto).
 	 */
 	#startCut(cut: BinCut, [lowerBinding, upperBinding]: readonly [number, number]): void {
-		const origin = this.#origin;
+		const origin = this.#bandOrigin;
 		for (const [binding, data] of this.#lastStatic) {
 			const rows =
 				binding === lowerBinding
@@ -2366,8 +2431,6 @@ export class BaseGPURenderer {
 		const hold = this.#hold;
 		if (!hold) return null;
 		this.#hold = null;
-		this.#holdRelease?.();
-		this.#holdRelease = null;
 		this.#morphed?.whenLanding(null);
 		this.#stopFade();
 		this.#dropSeams();
@@ -2734,8 +2797,6 @@ export class BaseGPURenderer {
 		}
 
 		this.#hold = null;
-		this.#holdRelease?.();
-		this.#holdRelease = null;
 		this.#fadeClock?.stop();
 		this.#fadeClock = null;
 		this.#getCommitRest = null;

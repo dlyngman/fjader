@@ -12,12 +12,14 @@ import type { DataAccessor } from '$lib/data/DataAccessor';
 import { withoutOtherMembers } from '$lib/transforms';
 import { ident, isPositionalChannel, measureChannels } from './query-builder';
 import { binEdgeAlias } from '$lib/sql/bin';
-import { timeMicrosAlias } from '$lib/sql/time-micros';
 
 /** The name of a mark's tooltip table. */
 export function tooltipTableName(markId: string): string {
 	return `_tt_${markId.replace(/-/g, '_')}`;
 }
+
+/** The position channels: what a query's time origin is added back to. */
+const POSITION_COLUMNS = new Set(['x', 'x1', 'x2', 'y', 'y1', 'y2']);
 
 export interface CopyFromQuery {
 	/** The tooltip table. */
@@ -40,32 +42,27 @@ export interface CopyFromQuery {
 	/** The mark's padded rows hold gaps (MarkConfig.gaps): a path of points. */
 	gaps: boolean;
 	/**
-	 * A time axis's origin in whole epoch seconds, or null: what a channel's
-	 * exact microseconds (sql/time-micros) are counted from to give the
-	 * scale's own seconds. Left out: no channel is taken from its microseconds.
+	 * What the query counted each axis's time channels from, in the scale's
+	 * own seconds (QueryParts.timeOrigins): added back, so the copy holds the
+	 * scale's seconds. An axis absent: 0.
 	 */
-	timeOrigin?: (axis: 'x' | 'y') => number | null;
+	timeOrigins?: { x?: number; y?: number };
+}
+
+/** A channel's value as the scale's own seconds: its column, cast, less nothing or plus its query's origin. */
+function plainChannel(c: string, origin: number | undefined): string {
+	return origin ? `CAST(${c} AS DOUBLE) + ${origin}` : `CAST(${c} AS DOUBLE)`;
 }
 
 /**
  * A positional channel of the copy, exactly, where the mark's query carries
  * its exact value: a time bin's edge as it is (a DOUBLE of seconds from the
- * origin), or a row's microseconds less the origin. Null: the channel's own
- * f32, cast. A hover measures distance on these and shows them: by the f32,
- * ten years from the origin, it would hit and show the nearest 32 seconds.
+ * origin). Null: the channel's own f32, cast. A hover measures distance on
+ * these and shows them.
  */
 function exactChannel(copy: CopyFromQuery, c: string): string | null {
 	const edge = binEdgeAlias(c);
-	if (copy.query.includes(`"${edge}"`)) return ident(edge);
-	const micros = timeMicrosAlias(c);
-	const origin = copy.timeOrigin?.(c[0] === 'y' ? 'y' : 'x') ?? null;
-	if (origin === null || !copy.query.includes(`"${micros}"`)) return null;
-	const m = ident(micros);
-	// A NULL instant (the least BIGINT) has no position: NaN, as its f32 is.
-	return (
-		`CASE WHEN ${m} = -9223372036854775807 - 1 THEN 'NaN'::DOUBLE ` +
-		`ELSE CAST(${m} - ${BigInt(Math.round(origin * 1e6))} AS DOUBLE) / 1000000 END`
-	);
+	return copy.query.includes(`"${edge}"`) ? ident(edge) : null;
 }
 
 /**
@@ -86,16 +83,6 @@ export function copyFromQuery(copy: CopyFromQuery): string {
 	// query always selects the id column, and an axis that cannot be dimmed
 	// is reported at setup.
 	const replaceExprs: string[] = [];
-	// A time channel's exact microseconds stay out of the copy: the channel
-	// itself is replaced by its exact value below, and nothing hovers or shows
-	// them. Left in, a NULL instant (the least BIGINT) is past what the Arrow
-	// reader turns into a number, and reading the row throws. Only those the
-	// query selects: EXCLUDE refuses a column that is not there.
-	const excluded: string[] = [];
-	for (const c of ['x', 'x1', 'x2', 'y', 'y1', 'y2'] as const) {
-		const micros = timeMicrosAlias(c);
-		if (copy.query.includes(`"${micros}"`)) excluded.push(ident(micros));
-	}
 	for (const c of ['x', 'x1', 'x2', 'y', 'y1', 'y2'] as const) {
 		if (!(c in copy.select)) continue;
 		const expr = copy.resolved[c];
@@ -113,11 +100,10 @@ export function copyFromQuery(copy: CopyFromQuery): string {
 			// something the tooltip can measure distance on. Left as-is.
 			continue;
 		}
-		replaceExprs.push(`${exactChannel(copy, c) ?? `CAST(${c} AS DOUBLE)`} AS ${c}`);
+		const origin = copy.timeOrigins?.[c[0] === 'y' ? 'y' : 'x'];
+		replaceExprs.push(`${exactChannel(copy, c) ?? plainChannel(c, origin)} AS ${c}`);
 	}
-	const replaceClause =
-		(excluded.length > 0 ? ` EXCLUDE (${excluded.join(', ')})` : '') +
-		(replaceExprs.length > 0 ? ` REPLACE (${replaceExprs.join(', ')})` : '');
+	const replaceClause = replaceExprs.length > 0 ? ` REPLACE (${replaceExprs.join(', ')})` : '';
 
 	// ORDER BY x, so a hover lookup's bounding box could skip row groups
 	// (zone maps): only when asked (`tooltip: { sortTable: true }`). Since
@@ -158,7 +144,12 @@ export function copyFromQuery(copy: CopyFromQuery): string {
  * columns to write. Band axis columns are numeric identity ids on every
  * path, so nothing is converted.
  */
-export function copyFromRows(table: string, data: DataAccessor): string[] | null {
+export function copyFromRows(
+	table: string,
+	data: DataAccessor,
+	/** As CopyFromQuery.timeOrigins: added to each position channel on its axis. */
+	timeOrigins?: { x?: number; y?: number }
+): string[] | null {
 	const columns = data.columnNames.filter((c) => !c.startsWith('__dplot_'));
 	if (columns.length === 0) return null;
 
@@ -177,13 +168,16 @@ export function copyFromRows(table: string, data: DataAccessor): string[] | null
 		})
 		.join(', ');
 
+	const originOf = (col: string): number =>
+		POSITION_COLUMNS.has(col) ? (timeOrigins?.[col[0] === 'y' ? 'y' : 'x'] ?? 0) : 0;
+
 	// Build VALUES rows
 	const valueRows: string[] = [];
 	for (let i = 0; i < data.length; i++) {
 		const vals = columns.map((col) => {
 			const v = columnArrays[col]?.[i];
 			if (v == null || (typeof v === 'number' && isNaN(v))) return 'NULL';
-			if (typeof v === 'number') return v.toString();
+			if (typeof v === 'number') return (v + originOf(col)).toString();
 			return `'${String(v).replace(/'/g, "''")}'`;
 		});
 		valueRows.push(`(${vals.join(', ')})`);

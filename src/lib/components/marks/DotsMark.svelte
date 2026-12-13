@@ -241,9 +241,10 @@
 		table: entry.table,
 		transforms: entry.transforms ?? [],
 		select: { ...channelSelect, ...resolvedTip.extraSelect },
-		// A time x or y is drawn from a column derived on the GPU, exact at
-		// any zoom. Not beside a band axis: the dots then travel between
-		// categories, and the morph is fed the channel as an array.
+		// A time x or y counts from an origin near the view (exact at any
+		// zoom), and the commit says it. Not beside a band axis: the dots then
+		// travel between categories, and a morph across two origins would
+		// mix them.
 		exactTime: !onBandAxis
 	});
 
@@ -265,9 +266,9 @@
 
 	// --- DATA RESOLUTION --- reads from entry
 
-	// x and y: the table's resident column; else a time channel's derived
-	// column, or nothing while one is on its way (MarkLifecycleV2.positionData);
-	// else the result's rows as an array.
+	// x and y: the table's resident column; else a time bin's exact edges
+	// less the origin (MarkLifecycleV2.edgeData); else the result's rows as an
+	// array.
 	const xArray = () =>
 		resolveChannelData({
 			value: entry.x,
@@ -289,10 +290,10 @@
 			markId
 		});
 	let xData = $derived.by(
-		() => resident?.columns.x ?? (setup ? setup.positionData('x', xArray) : xArray())
+		() => resident?.columns.x ?? (setup ? setup.edgeData('x', xArray) : xArray())
 	);
 	let yData = $derived.by(
-		() => resident?.columns.y ?? (setup ? setup.positionData('y', yArray) : yArray())
+		() => resident?.columns.y ?? (setup ? setup.edgeData('y', yArray) : yArray())
 	);
 
 	// A constant radius or opacity is ONE element, read by stride 0 (DotsDriver):
@@ -339,9 +340,14 @@
 			const yArr = setup?.data?.getColumn('y');
 			if (!xArr || !yArr) return null;
 			const rFn = entry.r;
+			// As the scale's own values: a time channel counted from its query's
+			// origin has it added back, so what the callback sees does not move
+			// with the view.
+			const ox = setup?.timeOriginOf('x') ?? 0;
+			const oy = setup?.timeOriginOf('y') ?? 0;
 			const radii = new Float32Array(instanceCount);
 			for (let i = 0; i < instanceCount; i++)
-				radii[i] = rFn({ x: xArr[i] as number, y: yArr[i] as number });
+				radii[i] = rFn({ x: (xArr[i] as number) + ox, y: (yArr[i] as number) + oy });
 			return radii;
 		}
 		// Constant or column name
@@ -506,15 +512,13 @@
 		get bandAxis() {
 			return setup?.alignedBand ?? null;
 		},
-		// A time-binned band's rows by their exact edges, where the result
-		// carries them: what tells these bins from the last ones.
+		// A time-binned band's rows by their exact edges, and each axis's GPU
+		// origin: the lifecycle's, for every mark alike.
 		get bandIds() {
-			const band = setup?.alignedBand;
-			return band ? (setup?.exactEdges(band) ?? null) : null;
+			return setup?.bandIds ?? null;
 		},
-		get edgeOrigin() {
-			const band = setup?.alignedBand;
-			return band ? (setup?.edgeOriginOf(band) ?? 0) : 0;
+		get origins() {
+			return setup?.gpuOrigins;
 		},
 		get onRest() {
 			return chartContext.config.hasRestListener(markId) ? reportRest : null;

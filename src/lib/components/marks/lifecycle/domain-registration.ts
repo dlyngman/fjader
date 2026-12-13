@@ -208,6 +208,14 @@ export function registersContinuousAgain(result: {
 	return !(result.path && result.windowed);
 }
 
+/** An extent read from values counted from `origin`, in the scale's own units. */
+function withOrigin(
+	extent: [number, number] | null,
+	origin: number | undefined
+): [number, number] | null {
+	return extent && origin ? [extent[0] + origin, extent[1] + origin] : extent;
+}
+
 /**
  * Register domains from query result data for channels that need data-derived domains.
  * Handles continuous scales (linear, time, log, symlog) and band scales whose
@@ -242,7 +250,12 @@ export function registerDataDerivedDomains(
 	 * The mark keeps its own subset of the band axis's categories (a topN), so
 	 * the axis checks it agrees with the other such marks (reduced-sets-check.ts).
 	 */
-	reducesCategories = false
+	reducesCategories = false,
+	/**
+	 * What the result counted each axis's time channels from, in the scale's
+	 * own seconds (QueryParts.timeOrigins): added to an extent read from it.
+	 */
+	timeOrigins?: { x?: number; y?: number }
 ): RegisterDomainsResult {
 	if (!data || data.length === 0) {
 		return { dataDerivedDomainsSet: false, skipDomainUpdateForAxis };
@@ -296,7 +309,7 @@ export function registerDataDerivedDomains(
 		xChannelsToCheck.length > 0 &&
 		isContinuousScale(actualXScaleType)
 	) {
-		let extent = computeExtentFromData(data, xChannelsToCheck);
+		let extent = withOrigin(computeExtentFromData(data, xChannelsToCheck), timeOrigins?.x);
 		if (extent) {
 			// Apply zero baseline if mark requests it
 			if (zeroBaseline?.x) {
@@ -316,7 +329,7 @@ export function registerDataDerivedDomains(
 		yChannelsToCheck.length > 0 &&
 		isContinuousScale(actualYScaleType)
 	) {
-		let extent = computeExtentFromData(data, yChannelsToCheck);
+		let extent = withOrigin(computeExtentFromData(data, yChannelsToCheck), timeOrigins?.y);
 		if (extent) {
 			// Apply zero baseline if mark requests it
 			if (zeroBaseline?.y) {

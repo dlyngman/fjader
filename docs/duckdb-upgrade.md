@@ -31,62 +31,41 @@ checked again.
 4. Where a number moved a lot, read the decision beside it: it may no longer be the right one.
 5. Update the versions and numbers on this page.
 
-## Exact time values (`src/lib/sql/time-micros.ts`)
+## A query's time origin (`QueryParts.timeOrigins`)
 
-A time channel's exact value is `COALESCE(epoch_us(expr), -9223372036854775807 - 1)`: the instant's
-microseconds since the epoch as one BIGINT, the least BIGINT for a NULL.
+A row mark counts a time channel from an origin near the view: the channel is
+`CAST((epoch(col) - (t0 + origin)) AS REAL)`, small and exact near the view. Wherever SQL reads it
+back as the scale's own seconds, the origin is added in DOUBLE.
 
-| Assumption                                                                                                                  | Check                                                                                                                           | If it fails                                                                                       |
-| --------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
-| `epoch_us` takes a TIMESTAMP, a TIMESTAMPTZ and a DATE, and returns a BIGINT                                                | node: `src/lib/sql/time-micros.integration.test.ts`; browser: `/test/time-precision`, **SQL exact** (13 of 13 right)            | the expression needs a cast per type                                                              |
-| A TIMESTAMPTZ gives its own instant whatever the session's time zone (no cast to TIMESTAMP on the way)                      | node: the same file, under three zones; browser: **SQL exact** reports `TIMESTAMPTZ right` under the session's own zone         | times shift by the zone's offset                                                                  |
-| `-9223372036854775807 - 1` parses as the least BIGINT (a literal `-9223372036854775808` would be read as a HUGEINT negated) | both of the above: the NULL row                                                                                                 | the sentinel needs another spelling; the kernel tests for exactly this value (`TIME_NULL_MICROS`) |
-| A result's BIGINT column reaches JS as a `BigInt64Array` a record batch, which is uploaded as it is                         | browser: **SQL exact** reports `batches BigInt64Array`; node: `exact-time-select.integration.test.ts` (the Arrow decoder alone) | `ArrowDataAccessor.timeMicros` returns null and every mark silently stays on floats               |
-| A window over the row query as a subquery (a SQL stack) passes the exact column through, a row each                         | node: `exact-time-select.integration.test.ts`                                                                                   | stacked areas lose their exact values, or get another row's                                       |
-| `SELECT * EXCLUDE (col) REPLACE (expr AS x)` is accepted, and `expr` may read the column EXCLUDE drops (the tooltip copy)   | node: `tooltip-copy.integration.test.ts`; browser: hover a deep scatter on `/test/time-precision`                               | a deep mark's tooltip table is not written: its hover finds nothing                               |
+What this replaced, and why: each row's exact microseconds as a BIGINT beside the f32, derived on
+the GPU. Browser, DuckDB v1.3.2, 2026-12-11, 2M rows, medians of seven runs:
 
-Two things that are true of the browser engine and are worked around, not relied on:
+| Query                                                  | ms    |
+| ------------------------------------------------------ | ----- |
+| the row query, one f32 (what a mark sends now)         | 25.7  |
+| with the exact microseconds beside it                  | 37.4  |
+| a line's query, ordered by the f32 (what it sends now) | 166.2 |
+| ordered by the f32, then the exact microseconds        | 232.7 |
 
-- Its session `TimeZone` reads back as an offset (`UTC+0100`) that neither `SET` nor `RESET`
-  accepts. A check must not set a zone it means to put back.
-- Rows that tie in an `ORDER BY` come back in the engine's own order. A connected mark is ordered
-  by its f32 channel and then by the exact value for that reason; a page whose table happens to be
-  stored in time order will look right without it.
+A query origin costs nothing a query: the select is the one it was, with another constant. It costs
+a re-query of a row mark when the view moves 64 of its widths, which the BIGINT avoided. If that
+re-query ever shows, a mark could carry the BIGINT again for itself alone; the numbers above say
+what it would cost.
 
-And one of the Arrow reader (flechette), not of DuckDB: it refuses to turn an i64 past 2^53 into a
-JS number. The NULL sentinel is such a value, so nothing may read the exact column row by row: the
-tooltip copy leaves it out, since a hover reads its rows as objects (`tooltip-copy.integration.test.ts`,
-"the Arrow reader").
+A connected mark is ordered by its f32 alone. Rows that tie in an `ORDER BY` come back in the
+engine's own order, and rows tie only far from the origin, off screen, where the mark re-queries
+before they come into view.
 
-### What it costs, and the decisions that rest on it
+Of the browser engine, worked around and not relied on: its session `TimeZone` reads back as an
+offset (`UTC+0100`) that neither `SET` nor `RESET` accepts. A check must not set a zone it means to
+put back.
 
-`/test/time-precision`, **Exact cost**: the same row query in several forms, seven runs each at
-200K and 2M rows, medians saved as `time-exact-cost.json`. Browser, DuckDB v1.3.2, 2026-12-11, 2M
-rows:
-
-| Query                                                             | ms    |
-| ----------------------------------------------------------------- | ----- |
-| `float`: the mark's query without exact values                    | 25.7  |
-| `exact`: with the exact value                                     | 37.4  |
-| `raw`: the same without the `COALESCE`                            | 37.6  |
-| `carry`: two trivial INTEGER columns in its place                 | 39.5  |
-| `split`: whole seconds and nanoseconds computed in SQL            | 66.1  |
-| `floatOrdered`: ordered by the f32 (a line's query)               | 166.2 |
-| `exactByFloat`: the exact value carried, ordered by the f32 alone | 187.7 |
-| `exactOrdered`: ordered by the f32, then the exact value          | 232.7 |
-| `exactAlone`: ordered by the exact value alone                    | 231.7 |
-
-Decisions these numbers made:
-
-- **The exact value is raw microseconds, split on the GPU.** Splitting in SQL is a 64-bit
-  division a row (`split`); the first form of it, with a `CASE`, measured 90 ms. If `split` comes
-  down to `exact`, the choice is only about simplicity.
-- **Exact values are selected only once a scale's view has gone deep**
-  (`TimeScaleState.exactWanted`), because `exact` is 1.5 times `float`. If carrying 8 more bytes a
-  row became free, the gate and its one re-query at the crossing could go.
-- **The order is (f32, exact value), not the exact value alone**, because a single 64-bit key is no
-  cheaper than the two (`exactAlone` against `exactOrdered`). If that changed, ordering by the exact
-  value alone needs the NULL sentinel to be the greatest BIGINT, so that NULLs still sort last.
+| Assumption                                                                                                                                                          | Check                                                                                                                                                          | If it fails                                                          |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------- |
+| A REAL plus a numeric constant stays a REAL: the fit's `MIN`/`MAX` and the tooltip copy cast the channel to DOUBLE before the origin is added                       | node: `fit-domain.integration.test.ts`, "a fit over channels counted from a query's time origin" (without the cast the extent comes back as the origin itself) | nothing, if the engine widens on its own; the cast is then redundant |
+| `CAST(x AS DOUBLE) + origin` gives the same double for the same REAL wherever it is computed: the tip extras join the tooltip copy to their sidecar on it           | node: `tip-extras.integration.test.ts`, "on a time channel counted from a query's origin"                                                                      | a deep mark's tip extras show NULL                                   |
+| `SELECT * REPLACE (CAST(x AS DOUBLE) + origin AS x)` is accepted over the mark's query (the tooltip copy)                                                           | node: `tooltip-copy.integration.test.ts`                                                                                                                       | a deep mark's tooltip table is not written: its hover finds nothing  |
+| A REAL column compared `BETWEEN` two DOUBLE constants (the count in view, the fit's window less the origin) is right near the origin, where the constants are small | node: `time-origin-select.integration.test.ts`, "counts the rows in a view in the scale's own seconds"; `fit-domain.integration.test.ts` as above              | a density mark counts none of its rows at depth; a fit sees no rows  |
 
 ## Time bins (`src/lib/sql/bin.ts`, `dense()` in `src/lib/transforms/index.ts`)
 
@@ -172,7 +151,7 @@ DOUBLE offset already built for the brush dimension is exact too and needs no ty
 ## The f32 channel beside it
 
 `CAST((epoch(col) - t0) AS REAL)`: `epoch()` is a DOUBLE of seconds, so a microsecond after the
-origin comes out as 0.95 µs. `exact-time-select.integration.test.ts` asserts the channel only to
+origin comes out as 0.95 µs. `time-origin-select.integration.test.ts` asserts the channel only to
 that precision, on purpose: a version that made `epoch()` exact would still pass.
 
 ## A brush's pixel bins (`buildBinExpr`, `src/lib/query-engine/sufficient-statistics.ts`)

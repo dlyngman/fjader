@@ -21,10 +21,7 @@
  * in an order that matters (see there).
  */
 
-import { timeMicrosSql } from '$lib/sql/time-micros';
 import { edgesForGpu } from '$lib/gpu/bin-edges';
-import { TimeChannels } from './time-channels.svelte';
-import type { DerivedTimeColumn } from '$lib/gpu/TimeColumns.svelte';
 import type { ResolvedFit } from '../utils/fit-domain';
 import type { EntranceGate } from '$lib/animation/EntranceGate';
 import { untrack } from 'svelte';
@@ -161,6 +158,9 @@ import { transformScaleKey } from './transform-scale-key';
 import { OtherRows, type SplitPlan } from './other-rows.svelte';
 import type { PlaceExtent, PlaceColumnExtent } from '$lib/components/charts/MarkContributions';
 
+/** A mark's position channels on each axis: what follows a time scale's GPU origin (gpuOrigins). */
+const POSITION_CHANNELS = { x: ['x', 'x1', 'x2'], y: ['y', 'y1', 'y2'] } as const;
+
 // ---------------------------------------------------------------------------
 // Config
 // ---------------------------------------------------------------------------
@@ -187,16 +187,13 @@ export interface MarkLifecycleV2Config {
 	dense?: boolean;
 	select: Record<string, unknown>;
 	/**
-	 * The mark draws its time channels as what follows the scale's GPU
-	 * origin: every position it uploads goes through `positionData` or
-	 * `edgeData`. A time bin's edges are then made from their exact values
-	 * less the origin (gpu/bin-edges), and the mark counts as derived on its
-	 * scale. For the table's own rows, a channel is a column derived on the
-	 * GPU (gpu/time-derive), unless the mark says 'bins' (it binds no column:
-	 * a rect): its query selects each one's exact value (its
-	 * microseconds, one BIGINT) beside the channel's own f32 column, when it returns the table's rows and no
-	 * JS transform follows (one may reorder or remake the rows). The mark then
-	 * hands its driver `positionData(channel, …)`.
+	 * The mark's driver says the origins its positions are counted from
+	 * (`gpuOrigins`, RendererCommit.originX/originY), and every position it
+	 * uploads goes through `edgeData`. A time bin's edges are then made from
+	 * their exact values less the scale's GPU origin (gpu/bin-edges), and on
+	 * an axis it does not bin, its time channels count from the scale's
+	 * query origin, near the view (QueryParts.timeOrigins). 'bins' as true:
+	 * the rect marks say it.
 	 */
 	exactTime?: boolean | 'bins';
 	constants?: Record<string, number>;
@@ -395,7 +392,6 @@ export class MarkLifecycleV2 {
 	#tableRows = $state.raw<TableRows | null>(null);
 	/** The table's columns the mark holds on the GPU, and whether it may (rawRowPath). */
 	readonly #columns: ResidentColumns;
-	readonly #timeChannels: TimeChannels;
 	/** Moves when the columns become what is drawn: a result's stand-in. */
 	#residentVersion = $state(0);
 	/** The versions of handles let go, so `dataVersion` only grows. */
@@ -704,7 +700,7 @@ export class MarkLifecycleV2 {
 
 		// Inline CASE expressions — reads scale states reactively
 		const { keys: categoricalKeys, joins: idJoins } = this.#inlineIdentityColumns(resolvedSelect);
-		const timeChannels = this.#inlineTimeOffsets(resolvedSelect);
+		const { exact: timeChannels, origins: timeOrigins } = this.#inlineTimeOffsets(resolvedSelect);
 
 		const parts = buildQueryParts(
 			resolvedSelect,
@@ -717,10 +713,7 @@ export class MarkLifecycleV2 {
 		const binColumns = binColumnsOf(this.#config.select);
 		if (binColumns.size > 0) parts.binColumns = binColumns;
 		if (timeChannels.size > 0) parts.timeChannels = timeChannels;
-		if (this.#wantsExactTime && timeChannels.size > 0) {
-			const exact = this.#exactTimeOf(timeChannels);
-			if (exact.size > 0) parts.exactTime = exact;
-		}
+		if (timeOrigins.x !== undefined || timeOrigins.y !== undefined) parts.timeOrigins = timeOrigins;
 		if (categoricalKeys.size > 0) parts.categoricalKeys = categoricalKeys;
 		if (idJoins.length > 0) parts.idJoins = idJoins;
 		const nullDrops = this.#nullDrops(semanticSelect, categoricalKeys);
@@ -896,36 +889,6 @@ export class MarkLifecycleV2 {
 		this.#chartContext = chartContext;
 		this.#markId = markId;
 		this.#filterGroup = filterGroup;
-		this.#timeChannels = new TimeChannels({
-			markId,
-			wanted: () => this.#wantsExactTime,
-			table: () => this.#handle?.arrowTable ?? null,
-			channels: () => this.#resolvedQueryParts?.exactTime?.keys() ?? null,
-			timeChannels: () => {
-				const channels = this.#resolvedQueryParts?.timeChannels;
-				return channels ? [...channels.keys()] : null;
-			},
-			edged: () => {
-				if (!this.#config.exactTime || this.#transformCompiler.hasJSTransforms()) return null;
-				const parts = this.#resolvedQueryParts;
-				const bins = parts?.bins;
-				if (!parts || !bins) return null;
-				return Object.keys(bins).filter(
-					(channel) => bins[channel].kind === 'time' && parts.selectDef[channel] != null
-				);
-			},
-			binsAxis: (axis) => {
-				// From the mark as it was written, not from its resolved query: known
-				// before any extent is registered or any column's extent is read.
-				if (!this.#config.exactTime || this.#transformCompiler.hasJSTransforms()) return false;
-				for (const channel in this.#config.select) {
-					if (channel[0] === axis && isBinExpression(this.#config.select[channel])) return true;
-				}
-				return false;
-			},
-			scaleOf: (axis) => this.#scaleOf(axis),
-			gpu: () => chartContext.gpuCoordinator
-		});
 		this.#columns = new ResidentColumns({
 			markId,
 			table: config.table,
@@ -1486,8 +1449,6 @@ export class MarkLifecycleV2 {
 		// The columns': held while the mark is statically eligible, and a
 		// table's refusal said.
 		this.#columns.effects();
-		// The time channels': a source and a derived column a result.
-		this.#timeChannels.effects();
 
 		// Every other reason a mark that could draw resident rows does not, at
 		// debug level (hidden unless asked for), once a reason: for a page
@@ -2142,36 +2103,6 @@ export class MarkLifecycleV2 {
 	}
 
 	/**
-	 * Whether the mark's time channels are drawn from derived columns: asked
-	 * for, no JS transform remakes the rows, and a time axis's view has gone
-	 * deep enough to need them (TimeScaleState.exactWanted, read reactively:
-	 * the query parts follow it, and the mark queries again with the exact values).
-	 */
-	get #wantsExactTime(): boolean {
-		// 'bins': the mark follows the origin only through its time bins' edges
-		// (it takes no column on the GPU), so it asks for no row's exact value.
-		if (this.#config.exactTime !== true || this.#transformCompiler.hasJSTransforms()) return false;
-		return this.#exactWanted('x') || this.#exactWanted('y');
-	}
-
-	#exactWanted(axis: 'x' | 'y'): boolean {
-		if (this.#scaleTypeOf(axis) !== 'time') return false;
-		return (this.#scaleOf(axis) as TimeScaleState | null)?.exactWanted === true;
-	}
-
-	/**
-	 * What a mark hands its driver for a position channel: the channel's
-	 * derived time column where it has one; null while one is on its way (the
-	 * driver keeps what it drew, and the channel's array is never made);
-	 * otherwise the channel's rows as `array` makes them.
-	 */
-	positionData<T>(channel: string, array: () => T): DerivedTimeColumn | Float32Array | T | null {
-		const column = this.#timeChannels.column(channel);
-		if (column === 'pending') return null;
-		return column ?? this.edgeData(channel, array);
-	}
-
-	/**
 	 * A channel's rows for upload: where the result carries the channel's
 	 * exact value as a time bin's edge (sql/bin's BIN_EDGE_PREFIX), the f32
 	 * made from that less the axis's GPU origin (gpu/bin-edges: the one place
@@ -2193,19 +2124,66 @@ export class MarkLifecycleV2 {
 	}
 
 	/**
+	 * What the GPU counts the mark's positions on each axis from: the query
+	 * origin its result counted the axis's time channels from, or the axis's
+	 * GPU origin for a time bin's exact edges less it, else 0. One answer
+	 * for every mark: a driver puts it in its commit as it is
+	 * (RendererCommit.originX, originY), and the layer is drawn through
+	 * params counted from it.
+	 */
+	gpuOrigins: { readonly x: number; readonly y: number } = $derived.by(() => ({
+		x: this.#axisOrigin('x'),
+		y: this.#axisOrigin('y')
+	}));
+
+	#axisOrigin(axis: 'x' | 'y'): number {
+		for (const channel of POSITION_CHANNELS[axis]) {
+			const origin = this.#channelOrigin(channel);
+			if (origin !== 0) return origin;
+		}
+		return 0;
+	}
+
+	/**
+	 * The aligned band's rows by their exact edges, where the result carries
+	 * them (a time bin's): what tells these bins from the last ones whatever
+	 * f32 they are drawn at. null: the band channel's own array.
+	 */
+	bandIds: Float64Array | null = $derived.by(() => {
+		const band = this.alignedBand;
+		return band ? (this.exactEdges(band) ?? this.exactEdges(`${band}1`)) : null;
+	});
+
+	/**
 	 * The origin a channel's positions on the GPU count from: its axis's GPU
 	 * origin where the result carries the channel's exact edge (so `edgeData`
-	 * took it off) or the channel is a derived time column, else 0. What a driver puts in its commit
-	 * (RendererCommit.origin).
+	 * took it off), else the query origin the result counted it from, else 0.
 	 */
-	edgeOriginOf(channel: string): number {
+	#channelOrigin(channel: string): number {
 		const axis = channel[0] === 'y' ? 'y' : 'x';
 		if (this.exactEdges(channel)) return this.gpuOriginOf(axis);
-		// A derived time column is seconds from the same origin: derived again
-		// in place when it moves, under a transition that still holds the old
-		// values unless the commit says so.
-		const column = this.#timeChannels.column(channel);
-		return column && column !== 'pending' ? this.gpuOriginOf(axis) : 0;
+		// Counted from the mark's own origin: the one its result was queried at.
+		return this.#heldTimeOrigin(axis) ?? 0;
+	}
+
+	/**
+	 * What to add to the held result's values on an axis to read them as the
+	 * scale's own (seconds from t0 on a time scale): the origin its query
+	 * counted them from, else 0. Reactive, with the result.
+	 */
+	timeOriginOf(axis: 'x' | 'y'): number {
+		return this.#heldTimeOrigin(axis) ?? 0;
+	}
+
+	/**
+	 * The origin the held result counted an axis's time channels from
+	 * (QueryParts.timeOrigins), in seconds from t0, or null where it counted
+	 * them from t0. Read with the result: what is on the GPU is that result's.
+	 */
+	#heldTimeOrigin(axis: 'x' | 'y'): number | null {
+		// The parts are the handle's plain field, stamped with the result.
+		void this.dataVersion;
+		return this.#handle?.resultParts?.timeOrigins?.[axis] ?? null;
 	}
 
 	/**
@@ -2219,34 +2197,28 @@ export class MarkLifecycleV2 {
 	}
 
 	/**
-	 * Each exact time channel whose axis has gone deep, as its exact value in
-	 * SQL: the instant's microseconds (QueryParts.exactTime).
-	 */
-	#exactTimeOf(exact: Map<string, ExprNode>): Map<string, string> {
-		const values = new Map<string, string>();
-		for (const [channel, expr] of exact) {
-			const axis = channel[0] === 'y' ? 'y' : 'x';
-			if (!this.#exactWanted(axis)) continue;
-			values.set(channel, timeMicrosSql(String(expr)));
-		}
-		return values;
-	}
-
-	/**
 	 * Rewrite a time axis's channels as seconds from the scale's origin t0, which
 	 * the GPU draws in float32. Handles base channel + extent variants (x1/x2,
 	 * y1/y2: a range, or bin expansion).
 	 */
-	#inlineTimeOffsets(select: Record<string, unknown>): Map<string, ExprNode> {
+	#inlineTimeOffsets(select: Record<string, unknown>): {
+		exact: Map<string, ExprNode>;
+		origins: { x?: number; y?: number };
+	} {
 		// Each rewritten channel's value as it was: the exact date or timestamp
 		// (QueryParts.timeChannels), for a window over a span of time.
 		const exact = new Map<string, ExprNode>();
+		const origins: { x?: number; y?: number } = {};
 		for (const [axis, channels] of [
 			['x', ['x', 'x1', 'x2']],
 			['y', ['y', 'y1', 'y2']]
 		] as const) {
 			const t0Epoch = this.#timeOrigin(axis);
 			if (t0Epoch === null) continue;
+			// Counted from an origin of the mark's own near the view, where it
+			// has one (QueryParts.timeOrigins); else from t0.
+			const own = this.#ownTimeOrigin(axis);
+			const from = own === null ? t0Epoch : t0Epoch + own;
 
 			// The scale gives the origin; each channel keeps its own column. A
 			// range's x1 and x2, or two marks on different date columns, share an
@@ -2257,10 +2229,33 @@ export class MarkLifecycleV2 {
 				const expr = typeof val === 'string' ? sqlColumn(val) : isNode(val) ? val : null;
 				if (!expr) continue;
 				exact.set(ch, expr as ExprNode);
-				select[ch] = sql`CAST((epoch(${expr}) - ${t0Epoch}) AS REAL)`;
+				select[ch] = sql`CAST((epoch(${expr}) - ${from}) AS REAL)`;
+				if (own !== null) origins[axis] = own;
 			}
 		}
-		return exact;
+		return { exact, origins };
+	}
+
+	/**
+	 * Where the mark counts an axis's time channels from, in seconds from t0
+	 * (TimeScaleState.queryOrigin, read reactively: the query parts follow
+	 * it), or null to count them from t0. Its own origin for a mark whose
+	 * driver says the origins of its positions (MarkLifecycleV2Config.exactTime)
+	 * on an axis it does not bin: a time bin's edges are made from their exact
+	 * values instead (edgeData), and the mark's other channels on that axis
+	 * must count from the same origin.
+	 */
+	#ownTimeOrigin(axis: 'x' | 'y'): number | null {
+		if (!this.#config.exactTime || this.#bindsTimeBins(axis)) return null;
+		return (this.#scaleOf(axis) as TimeScaleState | null)?.queryOrigin ?? null;
+	}
+
+	/** Whether the mark as written bins `axis` (a bin() on any of its channels). */
+	#bindsTimeBins(axis: 'x' | 'y'): boolean {
+		for (const channel in this.#config.select) {
+			if (channel[0] === axis && isBinExpression(this.#config.select[channel])) return true;
+		}
+		return false;
 	}
 
 	/**
@@ -2458,7 +2453,8 @@ export class MarkLifecycleV2 {
 					this.#placeExtent,
 					instantFor,
 					colorState,
-					this.#transformCompiler.hasCategoryReducingTransforms()
+					this.#transformCompiler.hasCategoryReducingTransforms(),
+					this.#handle?.resultParts?.timeOrigins
 				);
 			};
 			// A change of unit: inside `discrete()` the value axis tweens its
@@ -2690,6 +2686,12 @@ export class MarkLifecycleV2 {
 	// PUBLIC API (consumed by mark components)
 	// ===========================================================================
 
+	/** The parts `buildQuery(opts)` assembles from: the held result's, else (or `current`) the mark's now. */
+	#builtParts(opts: { current?: boolean } = {}): QueryParts | null {
+		if (!opts.current && this.#handle?.resultParts) return this.#handle.resultParts;
+		return this.#resolvedQueryParts;
+	}
+
 	/**
 	 * The mark's query for the rows on screen, as SQL: the parts, bin window
 	 * and selection filter of the result it holds (before its first, the
@@ -2785,7 +2787,10 @@ export class MarkLifecycleV2 {
 		const x = data?.getColumn('x') as ArrayLike<number> | null | undefined;
 		if (!data || !x) return 'ask';
 		const y = (data.getColumn('y') as ArrayLike<number> | null) ?? null;
-		return countRowsInView(x, y, xLo, xHi, yLo, yHi);
+		// The rows count their time channels from their query's origin.
+		const ox = this.#heldTimeOrigin('x') ?? 0;
+		const oy = this.#heldTimeOrigin('y') ?? 0;
+		return countRowsInView(x, y, xLo - ox, xHi - ox, yLo - oy, yHi - oy);
 	}
 
 	/**
@@ -2846,13 +2851,19 @@ export class MarkLifecycleV2 {
 	 * Filters on `x`, so only for a mark with one (LineMark).
 	 */
 	buildViewportCountQuery(xLo: number, xHi: number, yLo: number, yHi: number): string | null {
-		const sqlStr = this.#rawRowsInViewSource() ?? this.buildQuery();
+		const raw = this.#rawRowsInViewSource();
+		const sqlStr = raw ?? this.buildQuery();
 		if (!sqlStr) return null;
+		// The view less what the rows' time channels count from: the current
+		// parts' (the raw read), else the ones buildQuery took.
+		const origins = (raw ? this.#resolvedQueryParts : this.#builtParts())?.timeOrigins;
+		const ox = origins?.x ?? 0;
+		const oy = origins?.y ?? 0;
 
 		const parts: string[] = [`SELECT COUNT(*) AS cnt FROM (${sqlStr}) AS _vp`];
-		const conditions: string[] = [`_vp.x BETWEEN ${xLo} AND ${xHi}`];
+		const conditions: string[] = [`_vp.x BETWEEN ${xLo - ox} AND ${xHi - ox}`];
 		if (isFinite(yLo) && isFinite(yHi)) {
-			conditions.push(`_vp.y BETWEEN ${yLo} AND ${yHi}`);
+			conditions.push(`_vp.y BETWEEN ${yLo - oy} AND ${yHi - oy}`);
 		}
 		parts.push(`WHERE ${conditions.join(' AND ')}`);
 		return parts.join(' ');
@@ -3371,7 +3382,7 @@ export class MarkLifecycleV2 {
 	#tooltipCopy(table: string): string | string[] | null {
 		if (this.#transformCompiler.hasJSTransforms()) {
 			const data = this.data;
-			return data ? copyFromRows(table, data) : null;
+			return data ? copyFromRows(table, data, this.#handle?.resultParts?.timeOrigins) : null;
 		}
 		const query = this.buildQuery();
 		if (!query) return null;
@@ -3387,7 +3398,7 @@ export class MarkLifecycleV2 {
 				typeof this.#reactiveConfig.tooltip === 'object' &&
 				this.#reactiveConfig.tooltip.sortTable === true,
 			gaps: !!this.#transformConfig.gaps,
-			timeOrigin: (axis) => this.#timeOrigin(axis)
+			timeOrigins: this.#heldQuery()?.parts.timeOrigins
 		});
 	}
 
@@ -3508,7 +3519,9 @@ export class MarkLifecycleV2 {
 			if (!lo || !hi) return undefined;
 			// No rows (a filter that matches none): nothing to fit, and nothing to ask.
 			if (data.length === 0) return null;
-			const extent: [number, number] = [Number(lo[0]), Number(hi[0])];
+			// Counted from the result's time origin on the fitted axis, if any.
+			const origin = this.#heldTimeOrigin(fittedAxis) ?? 0;
+			const extent: [number, number] = [Number(lo[0]) + origin, Number(hi[0]) + origin];
 			return Number.isFinite(extent[0]) && Number.isFinite(extent[1]) ? extent : null;
 		}
 		if (data.length === 0) return undefined;
@@ -3540,7 +3553,9 @@ export class MarkLifecycleV2 {
 			if (values) fitted.push(values as ArrayLike<number>);
 		}
 		if (fitted.length === 0) return undefined;
-		return windowedFit(lower, upper, layout, fitted, drivingDomain);
+		const fit = windowedFit(lower, upper, layout, fitted, drivingDomain);
+		const origin = this.#heldTimeOrigin(fittedAxis) ?? 0;
+		return fit && origin ? [fit[0] + origin, fit[1] + origin] : fit;
 	}
 
 	/**
@@ -3599,13 +3614,17 @@ export class MarkLifecycleV2 {
 
 		const fittedChannels = this.#getFitDomainChannels(fittedAxis, includeTransformChannels);
 		if (fittedChannels.length === 0) return null;
-		const outerSelect = fitSelect(fittedChannels);
+		// The mark's query counts time channels from its parts' origins (the
+		// sidecar wraps it as it is now); the tooltip table holds the scale's
+		// own seconds.
+		const origins = useTooltipTable ? undefined : this.#builtParts({ current: true })?.timeOrigins;
+		const drivingAxis = fittedAxis === 'y' ? 'x' : 'y';
+		const outerSelect = fitSelect(fittedChannels, origins?.[fittedAxis] ?? 0);
 
 		let whereClause: FilterExpr | undefined = undefined;
 		if (drivingDomain) {
-			const drivingAxis = fittedAxis === 'y' ? 'x' : 'y';
 			const drivingChannels = this.#getFitDomainChannels(drivingAxis, includeTransformChannels);
-			whereClause = fitWindowWhere(drivingChannels, drivingDomain);
+			whereClause = fitWindowWhere(drivingChannels, drivingDomain, origins?.[drivingAxis] ?? 0);
 		}
 
 		if (useTooltipTable) {

@@ -1,7 +1,7 @@
 /**
  * A channel's rows already on the GPU: a buffer of one f32 a row that some
- * store owns (a table's resident column, a time column derived from its exact
- * values), which a renderer binds where it is, with no upload.
+ * store owns (a table's resident column), which a renderer binds where it
+ * is, with no upload.
  *
  * A renderer handed one in a commit holds it for as long as it is bound and
  * lets go when the channel becomes something else or the renderer goes
@@ -15,8 +15,8 @@ export interface GpuColumn {
 	/** Moves when `buffer` becomes another. */
 	readonly version: number;
 	/**
-	 * Moves when the rows change under the same buffer (a derived column
-	 * derived again). Left out: they never do.
+	 * Moves when the rows change under the same buffer. Left out: they never
+	 * do.
 	 */
 	readonly contentVersion?: number;
 	/** Whether it is a table's own rows, in the table's order: what a scatter culls and a column switch travels between. */
