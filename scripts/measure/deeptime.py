@@ -1,0 +1,231 @@
+# /// script
+# requires-python = ">=3.10"
+# dependencies = []
+# ///
+"""Tabulate /test/deep-time sessions: what a deep view costs and how origin moves land.
+
+    uv run scripts/measure/deeptime.py ~/Downloads/deeptime-200k*.json
+    uv run scripts/measure/deeptime.py main=a.json main=b.json main=c.json branch=d.json ...
+    uv run scripts/measure/deeptime.py --runs ~/Downloads/deeptime-200k*.json   # each run on its own
+
+Runs are grouped by a label you give (`label=file`, as the other scripts here), else by the log's
+`variant` (rows, `-dots`). A group's frames are medians over its runs (frame times want three);
+counts and windows come from its first run (they need one). Tables, per phase of the session:
+
+- frames: frames, dropped (% of the display's), main-thread work (p50, p95, total), GPU time per
+  submit (p50, p95), from the frame probe's summary (/test/dashboard-30/frame-probe.ts);
+- statements: how many, by mark (its caller id's prefix: `dot`, `line`, `rect`, …), with their
+  work (settled minus sent, wall time on the main thread);
+- origins: the time scales' query-origin and GPU-origin moves;
+- landings: commits applied at a new origin (the transition log's `origin` part), by mark, and
+  how many forced a travelling morph to land.
+
+And per query-origin move, its coarse window: from the move to each mark's landing at the new
+origin on that scale's charts, before the scale's next move. A mark that never landed in that
+span drew at the old origin until then (`open`).
+
+See docs/measuring.md.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import statistics
+from collections import defaultdict
+from pathlib import Path
+
+PHASES = ['idle', 'brush', 'sweep', 'zoom', 'jump', 'clear', 'idle-end']
+
+
+def load(path: Path) -> dict:
+    with path.open() as f:
+        return json.load(f)
+
+
+def phase_of(t: float, windows: dict) -> str | None:
+    for name, w in windows.items():
+        if w['start'] <= t < w['end']:
+            return name
+    return None
+
+
+def mark_kind(caller: str | None) -> str:
+    """A mark id is its prefix and 8 characters (`dot-a1b2c3d4`); a renderer id its type and a uuid."""
+    if not caller:
+        return '(none)'
+    m = re.match(r'^([a-zA-Z]+)', caller)
+    return m.group(1) if m else caller
+
+
+def frames(log: dict) -> dict[str, dict]:
+    rows = {r['phase']: dict(r) for r in (log.get('summary') or {}).get('phases', [])}
+    probe = log.get('probe') or {}
+    names = probe.get('phases') or []
+    fr = probe.get('frames') or {}
+    work = fr.get('work') or []
+    ph = fr.get('phase') or []
+    totals: dict[str, float] = defaultdict(float)
+    for i in range(1, min(len(work), len(ph))):
+        w = work[i]
+        if w is None or w != w:
+            continue
+        totals[names[ph[i]] if ph[i] < len(names) else str(ph[i])] += w
+    for name, row in rows.items():
+        row['workTotal'] = totals.get(name)
+    return rows
+
+
+def statements(log: dict) -> dict[str, dict[str, list[float]]]:
+    """Per phase, per mark kind: each statement's work (ms)."""
+    out: dict[str, dict[str, list[float]]] = defaultdict(lambda: defaultdict(list))
+    for s in log.get('statements', []):
+        p = phase_of(s.get('start', -1), log['windows'])
+        if p is None:
+            continue
+        out[p][mark_kind(s.get('caller'))].append(s['end'] - s['start'])
+    return out
+
+
+def origin_moves(log: dict) -> dict[str, dict[str, int]]:
+    out: dict[str, dict[str, int]] = defaultdict(lambda: {'query': 0, 'gpu': 0})
+    for m in log.get('originMoves', []):
+        if m['query'] != m['queryFrom']:
+            out[m['phase']]['query'] += 1
+        if m['gpu'] != m['gpuFrom']:
+            out[m['phase']]['gpu'] += 1
+    return out
+
+
+def landings(log: dict) -> dict[str, dict[str, list[int]]]:
+    """Per phase, per mark kind: [landings, forced]."""
+    out: dict[str, dict[str, list[int]]] = defaultdict(lambda: defaultdict(lambda: [0, 0]))
+    for r in log.get('landings', []):
+        k = out[r['phase']][mark_kind(r['label'])]
+        k[0] += 1
+        if 'forced' in (r.get('detail') or ''):
+            k[1] += 1
+    return out
+
+
+def coarse_windows(log: dict) -> list[dict]:
+    session = next((e for e in log.get('events', []) if e['kind'] == 'session'), None)
+    charts_of = {s['name']: set(s['charts']) for s in (session or {}).get('scales', [])}
+    moves = [m for m in log.get('originMoves', []) if m['query'] != m['queryFrom']]
+    end = max((w['end'] for w in log['windows'].values()), default=float('inf'))
+    out = []
+    for i, m in enumerate(moves):
+        nxt = next((n['t'] for n in moves[i + 1 :] if n['scale'] == m['scale']), end)
+        charts = charts_of.get(m['scale'], set())
+        first: dict[str, float] = {}
+        for r in log.get('landings', []):
+            if not (m['t'] - 50 <= r['t'] < nxt) or not charts.intersection(r['charts']):
+                continue
+            first.setdefault(r['label'], r['t'] - m['t'])
+        waits = sorted(first.values())
+        out.append(
+            {
+                'phase': m['phase'],
+                'scale': m['scale'],
+                'charts': ','.join(sorted(charts)),
+                'move': f"{m['queryFrom']:g}→{m['query']:g}",
+                'width_s': m['width'],
+                'landed': len(waits),
+                'first_ms': waits[0] if waits else None,
+                'last_ms': waits[-1] if waits else None,
+                'span_ms': nxt - m['t'],
+            }
+        )
+    return out
+
+
+def fmt(v, digits=2) -> str:
+    if v is None:
+        return ''
+    if isinstance(v, float):
+        return f'{v:.{digits}f}'
+    return str(v)
+
+
+def med(values: list) -> float | None:
+    vals = [v for v in values if v is not None]
+    return statistics.median(vals) if vals else None
+
+
+def table(head: list[str], rows: list[list]) -> str:
+    lines = ['| ' + ' | '.join(head) + ' |', '|' + '---|' * len(head)]
+    lines += ['| ' + ' | '.join(fmt(c) for c in r) + ' |' for r in rows]
+    return '\n'.join(lines)
+
+
+def ordered(names) -> list[str]:
+    return [p for p in PHASES if p in names] + sorted(n for n in names if n not in PHASES)
+
+
+def report(label: str, logs: list[dict]) -> None:
+    first = logs[0]
+    print(f'## {label}: {len(logs)} run(s), {first.get("rows")} rows, dotsOnly={first.get("dotsOnly")}')
+    vp = first.get('viewport') or {}
+    print(f'viewport {vp.get("w")}x{vp.get("h")} @{vp.get("dpr")}')
+    print()
+
+    per_run = [frames(log) for log in logs]
+    phases = ordered({p for r in per_run for p in r})
+    keys = ['frames', 'droppedPct', 'workP50', 'workP95', 'workTotal', 'gpuP50', 'gpuP95']
+    print('### Frames (median over runs)')
+    print(table(['phase'] + keys, [[p] + [med([r.get(p, {}).get(k) for r in per_run]) for k in keys] for p in phases]))
+    print()
+
+    # Counts: from the first run (they need one).
+    st = statements(first)
+    print('### Statements by mark (first run): count, work total ms')
+    kinds = sorted({k for p in st.values() for k in p})
+    rows = []
+    for p in ordered(st.keys()):
+        rows.append([p] + [f'{len(st[p][k])} / {sum(st[p][k]):.0f}' if st[p].get(k) else '' for k in kinds])
+    print(table(['phase'] + kinds, rows))
+    print()
+
+    om = origin_moves(first)
+    la = landings(first)
+    print('### Origin moves and landings (first run)')
+    lk = sorted({k for p in la.values() for k in p})
+    rows = []
+    for p in ordered(set(om) | set(la)):
+        rows.append(
+            [p, om[p]['query'] if p in om else 0, om[p]['gpu'] if p in om else 0]
+            + [f'{la[p][k][0]} ({la[p][k][1]} forced)' if k in la.get(p, {}) else '' for k in lk]
+        )
+    print(table(['phase', 'query moves', 'GPU moves'] + [f'landed: {k}' for k in lk], rows))
+    print()
+
+    cw = coarse_windows(first)
+    print('### Coarse windows (first run): per query-origin move, until each mark landed')
+    print(
+        table(
+            ['phase', 'scale', 'charts', 'move (s)', 'view (s)', 'marks landed', 'first ms', 'last ms', 'to next move ms'],
+            [[c['phase'], c['scale'], c['charts'], c['move'], c['width_s'], c['landed'], c['first_ms'], c['last_ms'], c['span_ms']] for c in cw],
+        )
+    )
+    print()
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument('logs', nargs='+', help='files, or label=file')
+    ap.add_argument('--runs', action='store_true', help='each run on its own, not grouped by variant')
+    args = ap.parse_args()
+    groups: dict[str, list[dict]] = defaultdict(list)
+    for arg in args.logs:
+        label, sep, file = arg.partition('=')
+        path = Path(file if sep else arg).expanduser()
+        log = load(path)
+        key = path.name if args.runs else (label if sep else log.get('variant', path.name))
+        groups[key].append(log)
+    for label, logs in groups.items():
+        report(label, logs)
+
+
+if __name__ == '__main__':
+    main()
