@@ -7,6 +7,8 @@ import type { ChartContext } from '$lib/types';
 import type { ScaleRegistry } from '$lib/scales/ScaleRegistry.svelte';
 import type { MarkSetupState } from './mark-types';
 import { ScaleHold } from './ScaleHold';
+import { SERIES_CHANNEL } from '../lifecycle/channel-roles';
+import { identityKeyFor } from '$lib/query-engine/identity-key';
 
 /**
  * MarkSeries - Handles series grouping for connected topology marks (Lines, Areas)
@@ -138,6 +140,13 @@ export class MarkSeries {
 		if (!this.scaleState?.ready) return null;
 		if (!setup?.data) return null;
 
+		// A continuous colour's field: its ids, not the raw values the colour
+		// channel carries for the ramp. Null until the result carries them.
+		if (this.#idsOnColor) {
+			const ids = setup.data.getColumn(SERIES_CHANNEL);
+			return ids ? this.scaleState.processDataForGPU(ids as ArrayLike<number>) : null;
+		}
+
 		const raw = resolveChannel({
 			value: field,
 			channel: this.#channel,
@@ -171,6 +180,26 @@ export class MarkSeries {
 	/** The series scale's colour config index, read when `activityMode` is 1. */
 	activityScaleIndex: number = $derived(this.scaleState?.gpuIndex ?? 0);
 
-	// Ready when: no field (single series) or scale is ready
-	ready: boolean = $derived(!this.#field || (this.scaleState?.ready ?? false));
+	/**
+	 * Whether the series ids come on a channel of their own (SERIES_CHANNEL):
+	 * the series is the colour channel (no `z`), the colour scale has
+	 * attached and is continuous (a numeric `stroke`), and its field has a
+	 * dim. Not before the colour scale attaches: an ordinal colour would read
+	 * as continuous. A computed colour (an aggregate, a window) has no dim
+	 * and reads its values as before.
+	 */
+	#idsOnColor: boolean = $derived.by(() => {
+		if (this.#channel === 'z' || !this.#field) return false;
+		const color = this.#colorScale();
+		return !!color && !color.isOrdinal && identityKeyFor(this.#field) !== null;
+	});
+
+	// Ready when: no field (single series) or scale is ready; with the ids on
+	// a channel of their own, once a result carries them, so the mark never
+	// draws its series as one while they are on the way.
+	ready: boolean = $derived.by(() => {
+		if (!this.#field) return true;
+		if (!this.scaleState?.ready) return false;
+		return !this.#idsOnColor || !!this.#setupState()?.data?.getColumn(SERIES_CHANNEL);
+	});
 }

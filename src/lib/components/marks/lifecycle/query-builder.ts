@@ -37,6 +37,7 @@ import {
 import { WINDOW_TIME_PREFIX, isWindowTimeColumn } from '$lib/sql/window-time';
 import type { BinPadding, BinWindow } from '$lib/types';
 import { binWindowSourceFilter } from '$lib/transforms';
+import { SERIES_CHANNEL } from './channel-roles';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -640,7 +641,11 @@ export function buildQueryParts(
 	if (aliasMap.has('__facet')) chans.push('__facet');
 
 	if (orderConfig) {
-		const { seriesChannel, dimensionChannel } = orderConfig;
+		const { dimensionChannel } = orderConfig;
+		// The series by its ids where it has a channel of its own for them (a
+		// continuous colour's field, SERIES_CHANNEL): the order the GPU groups
+		// rows by, NULL last as its dim has it.
+		const seriesChannel = aliasMap.has(SERIES_CHANNEL) ? SERIES_CHANNEL : orderConfig.seriesChannel;
 		if (seriesChannel && aliasMap.has(seriesChannel) && !chans.includes(seriesChannel)) {
 			chans.push(seriesChannel);
 		}

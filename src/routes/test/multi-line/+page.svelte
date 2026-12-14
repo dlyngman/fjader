@@ -28,6 +28,13 @@
 					.loadCSV('unemployment', `${window.location.origin}/data/bls-industry-unemployment.csv`)
 					.toString()
 			);
+			// The year and month of each row, for a line per year: a view, no copy.
+			// With the industry, which the page's toggles select on.
+			await queryEngine.exec(`
+				CREATE OR REPLACE VIEW unemployment_months AS
+				SELECT year("date") AS year, month("date") AS month, industry, unemployed
+				FROM unemployment
+			`);
 			isLoaded = true;
 		} catch (error) {
 			console.error('Initialization error:', error);
@@ -87,6 +94,28 @@
 					/>
 					<Crosshair />
 					<Toggle field="industry" />
+				</ChartContainer>
+			</div>
+
+			<div class="chart-wrapper">
+				<h3>stroke="year" (a number: continuous colour), a line per year</h3>
+				<p class="note">
+					Eleven lines, 2000 to 2010, coloured on a ramp. The series are the years' ids (0 to 10),
+					not the years themselves: a line per year must draw, none merged with the next.
+				</p>
+				<ChartContainer xLabel="month" yLabel="unemployed, all industries">
+					<Frame />
+					<AxisLeft />
+					<AxisBottom />
+					<Grid />
+					<LineMark
+						table="unemployment_months"
+						x="month"
+						y={msql.sum('unemployed')}
+						stroke="year"
+						strokeWidth={1.5}
+					/>
+					<Crosshair />
 				</ChartContainer>
 			</div>
 

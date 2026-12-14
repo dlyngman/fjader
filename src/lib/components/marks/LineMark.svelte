@@ -28,7 +28,8 @@
 	import { SmoothRung } from '$lib/lod/SmoothRung.svelte';
 	import { lodParamBases } from '$lib/lod/recipe-params';
 	import type { MarkLODDiagnostics, MarkParamSurface, ParamDescriptor } from '$lib/lod/param-types';
-	import { isRollingAvgExpression, type SmoothMode } from '$lib/sql/rolling-avg';
+	import type { SmoothMode } from '$lib/sql/rolling-avg';
+	import { channelExprKind } from '$lib/sql/expression-utils';
 	import type {
 		ChannelRef,
 		FieldRef,
@@ -426,7 +427,10 @@
 	});
 	const lodSmoothEnabled = $derived.by(() => {
 		if (isDerived || entryLod === false) return false;
-		if (isRollingAvgExpression(entry.y)) return false;
+		// A y that is already a window (a rolling average, ours or a field
+		// spec's `{ window: ... }`): the overlay would put an aggregate or a
+		// window around it, which SQL refuses, so there is none.
+		if (channelExprKind(entry.y) === 'window') return false;
 		// Connected scatterplots (explicit `order`) can loop back in `x`: 1D y-only
 		// smoothing distorts loops and PathTransitionShader assumes monotonic dim.
 		if (entry.order != null) return false;
@@ -564,7 +568,7 @@
 		!isDerived &&
 			presence.interactive &&
 			entryLod !== false &&
-			!isRollingAvgExpression(entry.y) &&
+			channelExprKind(entry.y) !== 'window' &&
 			entry.order != null &&
 			getSmoothWindow() > 0
 	);

@@ -264,10 +264,18 @@ export async function fetchCategoricalDomains(
 		);
 	}
 
-	// The series domain, from the dim, the same way. When the series channel is
-	// the colour channel the registry hands both the same scale, and the colour
-	// branch above has already set it.
-	if (seriesScaleState && seriesChannel && seriesChannel !== colorKey && select[seriesChannel]) {
+	// The series domain, from the dim, the same way. Skipped only when the
+	// series scale IS the colour scale (the registry hands both the same one
+	// for an ordinal colour on the series' field), which the colour branch
+	// above has set. Not by channel: a numeric stroke is a continuous colour
+	// scale, and the series it groups by is an ordinal scale of its own that
+	// nothing else gives a domain; without one the mark never drew.
+	if (
+		seriesScaleState &&
+		seriesScaleState !== colorScaleState &&
+		seriesChannel &&
+		select[seriesChannel]
+	) {
 		const seriesIdentity = identityKeyFor(select[seriesChannel]);
 		if (seriesIdentity) {
 			fetches.push(

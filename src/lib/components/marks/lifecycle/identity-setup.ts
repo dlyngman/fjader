@@ -16,7 +16,13 @@ import { identityKeyFor } from '$lib/query-engine/identity-key';
 import type { ProblemSeverity } from '$lib/config';
 import type { QueryEngine } from '$lib/query-engine/QueryEngine';
 import type { ChannelIdentity, ChartContext, NullsResponse, ScaleStateInstance } from '$lib/types';
-import { isCategoricalType, type ChannelRoles } from './channel-roles';
+import {
+	channelSource,
+	isCategoricalType,
+	seriesOnColor,
+	SERIES_CHANNEL,
+	type ChannelRoles
+} from './channel-roles';
 import { channelExprKind } from '$lib/sql/expression-utils';
 
 /** The kinds reported before the dims are asked for, one a channel. */
@@ -200,11 +206,24 @@ export async function ensureIdentityColumns(setup: IdentitySetup): Promise<void>
 		? identityKeyFor(setup.select[colorChannel])
 		: null;
 
-	// Series — a line's `z`. When no `z` is given the series channel IS the
-	// colour channel and is covered above; only a separate channel takes a
-	// dim of its own. Always ordinal: grouping is by category.
-	const seriesChannel = setup.roles.ownSeries;
-	const seriesKey = seriesChannel ? identityKeyFor(setup.select[seriesChannel]) : null;
+	// Series — a line's `z`, a dim of its own. Without one the series is the
+	// colour channel: covered above when the colour is ordinal (its ids are
+	// the series'), and when it is continuous (a numeric stroke) the colour
+	// channel keeps its raw values for the ramp, and the series takes the
+	// same field's dim on a channel of its own (SERIES_CHANNEL). Once the
+	// colour scale has attached: before, an ordinal colour would read as
+	// continuous. Always ordinal: grouping is by category.
+	// A computed colour (an aggregate, a window) has no dim: its series stays
+	// as it was, without the warning below, which is for a `z` that was asked.
+	const colorScale = setup.colorScale();
+	const idsOnColor =
+		seriesOnColor(setup.roles) && !!colorScale && !colorScale.isOrdinal
+			? identityKeyFor(channelSource(SERIES_CHANNEL, setup.roles, setup.select, setup.fx()))
+			: null;
+	const seriesChannel = setup.roles.ownSeries ?? (idsOnColor ? SERIES_CHANNEL : null);
+	const seriesKey = setup.roles.ownSeries
+		? identityKeyFor(setup.select[setup.roles.ownSeries])
+		: idsOnColor;
 
 	// Facet. `fx` is a column name or a fixed expression, so it goes through
 	// the same derivation as everything else.
@@ -380,8 +399,9 @@ export async function ensureIdentityColumns(setup: IdentitySetup): Promise<void>
 	if (colorKey) {
 		setup.colorScale()?.setIdentity(setup.queryEngine.identityFor(colorKey.key));
 	}
-	// And the series scale, whose channel now carries ids as well. Sharing a
-	// field with colour is the registry's business: the two are then one
+	// And the series scale, whose channel now carries ids as well (`z`, or the
+	// series ids of a continuous colour's field). Sharing a field with an
+	// ordinal colour is the registry's business: the two are then one
 	// instance, and the adoption above already covered it.
 	if (seriesKey) {
 		setup.seriesScale()?.setIdentity(setup.queryEngine.identityFor(seriesKey.key));
