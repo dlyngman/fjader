@@ -25,7 +25,7 @@ beforeAll(() => {
 
 afterEach(() => vi.restoreAllMocks());
 
-async function setup() {
+async function setup(options: { markId?: string } = {}) {
 	vi.spyOn(MorphedChannels, 'supported', 'get').mockReturnValue(true);
 	/** Every write that reaches the GPU or the morphed channels, in order. */
 	const gpu: string[] = [];
@@ -66,7 +66,8 @@ async function setup() {
 		'lines',
 		{ getDevice: () => device } as never,
 		coordinator as never,
-		{ chartId: 'chart-1', scaleTypes: {} } as never
+		{ chartId: 'chart-1', scaleTypes: {} } as never,
+		options
 	);
 	await renderer.initialize({
 		dataBindingConfig: [],
@@ -660,5 +661,20 @@ describe('an origin landing in the transition log', () => {
 		expect(morphs.at(-1)?.land).toBe('all');
 		// Observed only now: nothing was queued for it.
 		expect(await recorded(() => {})).toEqual([]);
+	});
+});
+
+describe('a renderer told its mark', () => {
+	it('names the mark in its transition records', async () => {
+		const { renderer, frame } = await setup({ markId: 'line-rolling' });
+		const records: TransitionRecord[] = [];
+		const stop = observeTransitions((r) => records.push(r));
+		renderer.commit({ ...path(new Float32Array(3)), originX: 0 });
+		frame();
+		renderer.commit({ ...path(new Float32Array(3)), originX: 4096 });
+		frame();
+		await Promise.resolve();
+		stop();
+		expect(records.find((r) => r.part === 'origin')?.mark).toBe('line-rolling');
 	});
 });

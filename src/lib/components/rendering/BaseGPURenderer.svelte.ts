@@ -58,6 +58,8 @@ export interface RendererOptions {
 	 * bail out without allocating closures or registering a landing callback.
 	 */
 	getCommitRest?: () => (() => void) | null | undefined;
+	/** The mark this renderer draws (its id), for the transition log's records. */
+	markId?: string;
 	/**
 	 * Another renderer whose buffers this one draws (an area's outline draws
 	 * its fill's): the origins its positions count from are that one's, read
@@ -337,6 +339,8 @@ export class BaseGPURenderer {
 
 	// Identity & Async Control
 	#rendererId: string;
+	/** The mark this renderer draws (RendererOptions.markId), for the transition log. */
+	#markId: string | undefined;
 	#initGeneration = 0;
 	#isDestroyed = false;
 
@@ -613,6 +617,7 @@ export class BaseGPURenderer {
 		this.#opacitySlot = options.opacity ?? null;
 		this.#getCommitRest = options.getCommitRest ?? null;
 		this.#originsFrom = options.originsFrom ?? null;
+		this.#markId = options.markId;
 		const eased = {
 			loop: gpuCoordinator,
 			stiffness: layerFadeTuning.stiffness,
@@ -1200,7 +1205,14 @@ export class BaseGPURenderer {
 		if (originX !== this.#committedX) moved.push(`x ${this.#committedX}→${originX}`);
 		if (originY !== this.#committedY) moved.push(`y ${this.#committedY}→${originY}`);
 		if (forced) moved.push('forced');
-		noteTransition('origin', true, () => this.#chartsToRedraw(), this.#rendererId, moved.join(' '));
+		noteTransition(
+			'origin',
+			true,
+			() => this.#chartsToRedraw(),
+			this.#rendererId,
+			moved.join(' '),
+			this.#markId
+		);
 	}
 
 	#applyCommit(commit: RendererCommit): void {
@@ -2387,7 +2399,14 @@ export class BaseGPURenderer {
 		const hold = this.#hold;
 		if (!hold || hold.generation !== generation || this.#isDestroyed) return;
 		if (transitionsObserved()) {
-			noteTransition('rebin', false, () => this.#chartsToRedraw(), this.#rendererId, 'swap');
+			noteTransition(
+				'rebin',
+				false,
+				() => this.#chartsToRedraw(),
+				this.#rendererId,
+				'swap',
+				this.#markId
+			);
 		}
 		const held = this.#endHoldNow();
 		if (!held) return;
@@ -2436,7 +2455,14 @@ export class BaseGPURenderer {
 					: decision.kind === 'moved'
 						? 'moved: lands'
 						: `forward: ${decision.why}${this.#hold ? ' (ends hold)' : ''}`;
-		noteTransition('rebin', false, () => this.#chartsToRedraw(), this.#rendererId, detail);
+		noteTransition(
+			'rebin',
+			false,
+			() => this.#chartsToRedraw(),
+			this.#rendererId,
+			detail,
+			this.#markId
+		);
 	}
 
 	/**

@@ -46,6 +46,8 @@ export interface TransitionRecord {
 	time: number;
 	/** More on what it was, where the part has more to say (`rebin`: the decision). */
 	detail?: string;
+	/** The mark it belongs to (its id), where the emitter knows it: a renderer told its mark's. */
+	mark?: string;
 }
 
 const observers = new Set<(record: TransitionRecord) => void>();
@@ -69,11 +71,12 @@ export function noteTransition(
 	/** Read untracked, now: the emitter is usually inside an effect. */
 	charts: () => readonly string[],
 	label: string,
-	detail?: string
+	detail?: string,
+	mark?: string
 ): void {
 	if (observers.size === 0) return;
 	const list = untrack(() => [...charts()]);
-	queued.push({ part, snap, charts: list, label, time: performance.now(), detail });
+	queued.push({ part, snap, charts: list, label, time: performance.now(), detail, mark });
 	// Delivered in a microtask, never in the emitter's own call: transitions
 	// start inside effects (a renderer's write, a scale update), and a
 	// listener run there that reads state makes that effect depend on it. A
