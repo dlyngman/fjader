@@ -200,7 +200,7 @@
 		let n = 0;
 		let hasAlpha = false;
 		let plot = false;
-		/** What the recorded values are less (the scale's gpuOrigin when written). */
+		/** What the recorded values are less (the grid's own origin when written, guideOrigin; 0 off a time scale). */
 		let origin = 0;
 		return {
 			handoff,
