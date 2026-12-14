@@ -1,4 +1,5 @@
 <script>
+	import { sum } from '@uwdata/mosaic-sql';
 	import { ChartContainer, Grid, Crosshair, LineMark } from '$lib/components';
 
 	let smoothWindow = $state(0);
@@ -51,6 +52,28 @@
 		<ChartContainer xLabel="time" yLabel="value" xZoomLimit={10000} yZoomLimit={10000}>
 			<Grid />
 			<LineMark table="noisy_timeseries" x="time" y="value" strokeWidth={1} lod />
+
+			<Crosshair />
+		</ChartContainer>
+	</div>
+
+	<h3>An aggregate y: sum(value), by series</h3>
+	<p class="hint">
+		One row a minute per series, so the sums are the values: the line is the one above. Its
+		smoothing is a rolling mean of the sums, and stays on the line (a rolling sum would rise to
+		2·window + 1 times it).
+	</p>
+	<div class="chart-wrapper">
+		<ChartContainer xLabel="time" yLabel="sum(value)" xZoomLimit={10000} yZoomLimit={10000}>
+			<Grid />
+			<LineMark
+				table="noisy_timeseries"
+				x="time"
+				y={sum('value')}
+				stroke="series"
+				strokeWidth={1.5}
+				lod
+			/>
 
 			<Crosshair />
 		</ChartContainer>
