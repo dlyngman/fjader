@@ -2,6 +2,7 @@ import { describe, it, expect, beforeAll, afterEach, vi } from 'vitest';
 import { BaseGPURenderer, type RendererCommit } from './BaseGPURenderer.svelte';
 import { MorphedChannels } from '$lib/gpu/MorphedChannels';
 import type { RebinDecision, RebinSource } from '$lib/gpu/bin-remap';
+import { observeTransitions, type TransitionRecord } from '$lib/animation/transition-log';
 
 /**
  * A mark hands its renderer one data version whole (`commit`): the binning,
@@ -589,5 +590,75 @@ describe('a time bin’s edges written again for another GPU origin', () => {
 		frame();
 		expect(renderer.instanceCount).toBe(3);
 		expect(renderer.originX).toBe(4096);
+	});
+});
+
+describe('an origin landing in the transition log', () => {
+	/** The `origin` records delivered while `run` goes, and after its microtask. */
+	async function recorded(run: () => void | Promise<void>) {
+		const records: TransitionRecord[] = [];
+		const stop = observeTransitions((r) => {
+			if (r.part === 'origin') records.push(r);
+		});
+		try {
+			await run();
+			await Promise.resolve();
+		} finally {
+			stop();
+		}
+		return records;
+	}
+
+	it('records a commit applied at another origin, in the frame, landing at once', async () => {
+		const { renderer, frame } = await setup();
+		const records = await recorded(() => {
+			renderer.commit({ ...path(new Float32Array(3)), originX: 0 });
+			frame();
+			renderer.commit({ ...path(new Float32Array(3)), originX: 4096 });
+			// Staged, not applied: nothing yet.
+			expect(renderer.originX).toBe(0);
+			frame();
+		});
+		expect(records).toHaveLength(1);
+		expect(records[0]).toMatchObject({ snap: true, detail: 'x 0→4096' });
+		expect(records[0].label).toMatch(/^lines-/);
+	});
+
+	it('says which axes moved, and when a travelling morph was made to land', async () => {
+		const { renderer, frame, morphs } = await setup();
+		const records = await recorded(() => {
+			renderer.commit({ ...path(new Float32Array(3), { travels: true }), originY: 0 });
+			frame();
+			renderer.commit({
+				...path(new Float32Array([1, 2, 3]), { travels: true }),
+				originX: 512,
+				originY: 4096
+			});
+			frame();
+		});
+		expect(records.map((r) => r.detail)).toEqual(['x 0→512 y 0→4096 forced']);
+		expect(morphs.at(-1)?.land).toBe('all');
+	});
+
+	it('records nothing for a commit at the same origin', async () => {
+		const { renderer, frame } = await setup();
+		renderer.commit({ ...path(new Float32Array(3)), originX: 4096 });
+		frame();
+		const records = await recorded(() => {
+			renderer.commit({ ...path(new Float32Array([1, 2, 3])), originX: 4096 });
+			frame();
+		});
+		expect(records).toEqual([]);
+	});
+
+	it('records nothing, and keeps nothing, while unobserved; the landing is unchanged', async () => {
+		const { renderer, frame, morphs } = await setup();
+		renderer.commit({ ...path(new Float32Array(3), { travels: true }), originX: 0 });
+		frame();
+		renderer.commit({ ...path(new Float32Array([1, 2, 3]), { travels: true }), originX: 4096 });
+		frame();
+		expect(morphs.at(-1)?.land).toBe('all');
+		// Observed only now: nothing was queued for it.
+		expect(await recorded(() => {})).toEqual([]);
 	});
 });

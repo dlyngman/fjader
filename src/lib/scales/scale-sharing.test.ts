@@ -20,7 +20,7 @@ function chart(
 	options: {
 		xLabel?: string;
 		xScale?: string | false;
-		useXSelection?: boolean;
+		useXSelection?: boolean | string;
 		xDomain?: [number | null, number | null] | null;
 	} = {}
 ) {
@@ -452,10 +452,76 @@ describe('the scale a following chart takes its domain from', () => {
 		expect(follower.selectionSourceScale('x')).toBeNull();
 	});
 
-	it('a following chart’s own brush is no source', () => {
+	it('a following chart’s own brush is no source for a follower by column', () => {
+		const overview = chart();
+		const written = onX(overview, 'link_g');
+		const releaseOverview = overview.registerBrushTarget('x');
+		// Registered first, so a lookup that did not leave it out would take it.
+		const range = chart({ useXSelection: true });
+		onX(range, 'link_g');
+		const releaseRange = range.registerBrushTarget('x');
+		releaseOverview?.();
 		const follower = chart({ useXSelection: true });
 		onX(follower, 'link_g');
-		expect(follower.registerBrushTarget('x')).toBeUndefined();
+		// The overview's brush gone, the column's shared scale; never the range's.
+		expect(follower.selectionSourceScale('x')).toBe(written);
+		releaseRange?.();
+	});
+});
+
+describe('a cascade: following a brush by its filter group', () => {
+	it('overview → range → detail, on one table and column', () => {
+		const overview = chart();
+		const written = onX(overview, 'cascade_a');
+		const releaseB1 = overview.registerBrushTarget('x', 'b1');
+		const range = chart({ useXSelection: 'b1' });
+		const rangeScale = onX(range, 'cascade_a');
+		const releaseB2 = range.registerBrushTarget('x', 'b2');
+		const detail = chart({ useXSelection: 'b2' });
+		const detailScale = onX(detail, 'cascade_a');
+
+		expect(range.selectionSourceScale('x')).toBe(written);
+		expect(detail.selectionSourceScale('x')).toBe(rangeScale);
+		expect(new Set([written, rangeScale, detailScale]).size).toBe(3);
+		// A follower by column still takes the overview, not the range.
+		const plain = chart({ useXSelection: true });
+		onX(plain, 'cascade_a');
+		expect(plain.selectionSourceScale('x')).toBe(written);
+
+		releaseB2?.();
+		expect(detail.selectionSourceScale('x')).toBeNull();
+		releaseB1?.();
+	});
+
+	it('across tables and columns, which a follower by column cannot cross', () => {
+		const overview = chart();
+		const written = onTable(overview, 'cascade_from', 'cascade_t1');
+		const release = overview.registerBrushTarget('x', 'b3');
+		const follower = chart({ useXSelection: 'b3' });
+		onTable(follower, 'cascade_to', 'cascade_t2');
+		expect(follower.selectionSourceScale('x')).toBe(written);
+		release?.();
+	});
+
+	it('not its own brush, and not a brush of another filter group or scale type', () => {
+		const range = chart({ useXSelection: 'b4' });
+		onX(range, 'cascade_b');
+		const releaseOwn = range.registerBrushTarget('x', 'b4');
+		expect(range.selectionSourceScale('x')).toBeNull();
+
+		const other = chart();
+		onX(other, 'cascade_b');
+		const releaseOther = other.registerBrushTarget('x', 'b5');
+		expect(range.selectionSourceScale('x')).toBeNull();
+
+		const time = chart({ xScale: false });
+		time.registerScaleType('x', 'time', SCALE_PRIORITIES.MANDATE, 'cascade-t', {}, 'cascade_ts');
+		const releaseTime = time.registerBrushTarget('x', 'b4');
+		expect(range.selectionSourceScale('x')).toBeNull();
+
+		releaseOwn?.();
+		releaseOther?.();
+		releaseTime?.();
 	});
 });
 

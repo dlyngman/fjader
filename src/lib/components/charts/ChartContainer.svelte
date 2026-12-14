@@ -156,12 +156,15 @@
 		/**
 		 * The x domain follows an IntervalX brush (a linked detail chart) on an
 		 * axis in the same named group (`xScale`, across columns or tables), else
-		 * on the same table and column, of the same scale type. Interval2D and ParallelBrushes only
-		 * filter: they can't be followed. Fixed at mount.
+		 * on the same table and column, of the same scale type. A string names
+		 * the brush instead, by its filter group (`<IntervalX selection="b2">`),
+		 * on any table or column: a chart following one brush can then carry the
+		 * next (a cascade), which `true` never follows. Interval2D and
+		 * ParallelBrushes only filter: they can't be followed. Fixed at mount.
 		 */
-		useXSelection?: boolean;
+		useXSelection?: boolean | string;
 		/** As `useXSelection`, for y: follows an IntervalY brush. Fixed at mount. */
-		useYSelection?: boolean;
+		useYSelection?: boolean | string;
 		/**
 		 * The tooltip's colours against the color-scheme the chart inherits:
 		 * `contrast` is the opposite scheme (dark on a light page), `follow` the
@@ -843,7 +846,7 @@
 		get parallelScales() {
 			return scales?.parallelScales ?? null;
 		},
-		registerBrushTarget: (axis) => scales?.registerBrushTarget(axis),
+		registerBrushTarget: (axis, selection) => scales?.registerBrushTarget(axis, selection),
 		get colorScales() {
 			return scaleRegistry.colorScalesOf(layout.chartId);
 		}

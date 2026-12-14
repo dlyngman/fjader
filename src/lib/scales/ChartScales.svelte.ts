@@ -82,8 +82,9 @@ interface ChartScalesConfig {
 	/** Fixed ends of a continuous axis (LinearScaleState.setPinnedDomain); null ends follow the data. */
 	xDomain?: AxisDomain | null;
 	yDomain?: AxisDomain | null;
-	useXSelection?: boolean;
-	useYSelection?: boolean;
+	/** Follow a brush: true finds it by table and column (or named group), a string by its filter group. */
+	useXSelection?: boolean | string;
+	useYSelection?: boolean | string;
 	/** The chart's entrance gate: its scales snap, and show no ticks, until it opens. */
 	entranceGate?: EntranceGate | null;
 	/** Reactive getter for the chart's bin step multiplier (owned by ChartConfig). */
@@ -521,22 +522,33 @@ export class ChartScales {
 	}
 
 	/**
-	 * A brush on `axis` writes its extent to this chart's scale: announce it to
-	 * the charts that follow it. Returns the release. Not for a chart that is
-	 * itself following, whose scale is no source.
+	 * A brush on `axis`, writing filter group `selection` (undefined: the
+	 * default one), writes its extent to this chart's scale: announce it to the
+	 * charts that follow it. Returns the release. A chart that itself follows a
+	 * brush is followed only by name (`useXSelection="<selection>"`, a
+	 * cascade), never by table and column, so a `true` follower keeps finding
+	 * the overview.
 	 */
-	registerBrushTarget(axis: 'x' | 'y'): (() => void) | undefined {
-		if (axis === 'x' ? this.config.useXSelection : this.config.useYSelection) return;
+	registerBrushTarget(axis: 'x' | 'y', selection?: string): (() => void) | undefined {
 		const scale = axis === 'x' ? this.#xScaleInstance : this.#yScaleInstance;
 		const config = this.scaleConfigurations?.[axis];
 		if (!(scale instanceof LinearScaleState) || !config) return;
 		const linkKey = this.#linkKey(axis, config);
-		if (linkKey)
-			return this.#scaleRegistry.addBrushTarget(scale, linkKey, config.columnName ?? null);
+		if (!linkKey && !selection) return;
+		return this.#scaleRegistry.addBrushTarget({
+			scale,
+			linkKey,
+			column: config.columnName ?? null,
+			selection: selection ?? null,
+			follows: !!(axis === 'x' ? this.config.useXSelection : this.config.useYSelection)
+		});
 	}
 
 	/**
-	 * The scale a following chart (`useXSelection`) takes its domain from:
+	 * The scale a following chart (`useXSelection`) takes its domain from.
+	 * Named (`useXSelection="b2"`): the scale of the oldest brush writing that
+	 * filter group, whatever its table, column or group, its own chart's
+	 * included only if it is not this one. Else (`true`):
 	 * 1. its named group's scale, if another chart holds one;
 	 * 2. a scale a brush writes to under the same link key (preferring the
 	 *    shared one when several do), which also finds an overview that keeps
@@ -547,6 +559,12 @@ export class ChartScales {
 	selectionSourceScale(axis: 'x' | 'y'): LinearScaleState | null {
 		const config = this.scaleConfigurations?.[axis];
 		if (!config) return null;
+		const follows = axis === 'x' ? this.config.useXSelection : this.config.useYSelection;
+		if (typeof follows === 'string' && follows) {
+			const own = axis === 'x' ? this.#xScaleInstance : this.#yScaleInstance;
+			const except = own instanceof LinearScaleState ? own : null;
+			return this.#scaleRegistry.brushTargetNamed(follows, config.type, except)?.scale ?? null;
+		}
 		// Shared scales only (a group's or a column's): an own axis is named by
 		// its chart, so a lookup here cannot return a follower's scale.
 		const sourceConfig = this.#scaleConfig(config);

@@ -112,10 +112,11 @@ export interface DeclarationChart {
 	/** A parallel coordinates chart's axes (shared scales), or null. */
 	readonly parallelScales: ChartContext['parallelScales'];
 	/**
-	 * A brush on `axis` writes to the chart's scale: announces it to the charts
-	 * following it (ChartScales.registerBrushTarget). Returns the release.
+	 * A brush on `axis`, writing filter group `selection`, writes to the
+	 * chart's scale: announces it to the charts following it
+	 * (ChartScales.registerBrushTarget). Returns the release.
 	 */
-	registerBrushTarget(axis: 'x' | 'y'): (() => void) | undefined;
+	registerBrushTarget(axis: 'x' | 'y', selection?: string): (() => void) | undefined;
 	/** The color scales the chart's marks color by, one entry per scale (reactive). */
 	readonly colorScales: readonly ColorUse[];
 }
