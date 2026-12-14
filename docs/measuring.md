@@ -238,6 +238,13 @@ is in aggregated queries, and say so with the numbers (the log's name carries `-
   - **Timing the GPU allocates per submit** (a promise; with pass timestamps, closures and a
     readback). For a run that measures garbage collection, `?gputime=0` leaves it out; the counts
     stay.
+  - **Pass times are per chart, and they overlap.** Timestamps exist only at render pass
+    boundaries and a chart draws its layers in one pass, so the probe times charts, not marks.
+    Splitting a chart into a pass per layer does not fix that on Apple GPUs (tried 2026-12-14,
+    M-series, Chrome): consecutive passes of one submit run overlapped, and each reports roughly
+    the span of its neighbours too (every pass of a chart ~5.5 ms in one frame, axes and grid lines
+    included). Per-pass times are not additive there: a long pass says which chart stands out, not
+    by how much, and a mark's share needs a run without it.
   - **`?churn=N`** is an experiment, not a setting for timing runs: N texture views of one small
     unused texture, made and dropped on every frame of the session (they show in `created` as
     `textureViews`). Wrapper garbage and nothing else, so a trace with and without it is a dose
@@ -367,8 +374,8 @@ uv run scripts/measure/m4passes.py 2m=m4-session-auto-2000000-split.json 2m-whol
 # columns on the GPU, the morph's first and last pass, frames and work inside it
 uv run scripts/measure/column_morph.py culled=switch-timing-column-morph.json
 
-# deep-time: per phase, frames, statements by mark, origin moves, landings; per query-origin
-# move, how long each mark drew at the old origin
+# deep-time: per phase, frames, GPU by pass (per chart), statements by mark, origin moves,
+# landings; per query-origin move, how long each mark drew at the old origin
 uv run scripts/measure/deeptime.py main=a.json main=b.json main=c.json branch=d.json branch=e.json branch=f.json
 
 # Chrome traces: per phase, main-thread busy, GC, GPU process; top self-time events
