@@ -226,6 +226,10 @@ is in aggregated queries, and say so with the numbers (the log's name carries `-
     a trace's main-thread busy time fell 287 → 247 ms (twice the count results, each cheap). When
     `work` rises and the change sends or receives more messages, check a trace's busy time before
     calling it a regression.
+  - **`dropped` counts rAF intervals, not presented frames:** a GPU-bound page keeps its rAF
+    cadence while its submits take longer than a frame. On `/test/deep-time?rows=2000000&only=dots`
+    every sweep submit took ~9 ms of GPU pass at 120 Hz and the probe said 0.6 % dropped. When GPU
+    time per submit is near the frame's budget, read it, not `dropped`.
   - **`created`**: per frame, the WebGPU objects the page made, by kind (command encoders, compute
     and render passes, canvas textures, texture views, bind groups, buffers, textures,
     `onSubmittedWorkDone` promises) and its `writeBuffer` uploads. Counted on the interfaces'

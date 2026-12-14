@@ -172,8 +172,12 @@ def never_landed(log: dict) -> list[list]:
     landed: dict[str, int] = defaultdict(int)
     for r in log.get('landings', []):
         landed[rec_mark(log, r)] += 1
+    # Only the marks this run mounted (?only=dots leaves some out): those that sent a statement.
+    mounted = {stmt_mark(log, s.get('caller')).removesuffix(' (lod)') for s in log.get('statements', [])}
     rows = []
     for mark, chart in marks.items():
+        if mark not in mounted:
+            continue
         n = moves.get(scale_of.get(chart, ''), 0)
         if n:
             rows.append([mark, chart, n, landed.get(mark, 0)])
