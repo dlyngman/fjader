@@ -47,11 +47,17 @@ export interface ColorUse {
 	readonly expression: boolean;
 }
 
-/** A scale a brush writes to: its link key, and the column the brushing chart draws there. */
+/**
+ * A scale a brush writes to: its link key (null when its axis has no column),
+ * the column the brushing chart draws there, the brush's filter group (null:
+ * the default one), and whether the brushing chart itself follows a brush.
+ */
 export interface BrushTarget {
 	readonly scale: LinearScaleState;
-	readonly linkKey: string;
+	readonly linkKey: string | null;
 	readonly column: string | null;
+	readonly selection: string | null;
+	readonly follows: boolean;
 }
 
 export class ScaleRegistry {
@@ -80,7 +86,8 @@ export class ScaleRegistry {
 	>();
 	/**
 	 * The scales brushes write their extent to, each under its axis's link key
-	 * (label, else column): what a `useXSelection` chart follows.
+	 * (table and column) and its filter group: what a `useXSelection` chart
+	 * follows.
 	 */
 	#brushTargets = new Set<BrushTarget>();
 	/** Bumped when `#brushTargets` changes: what `brushTargetsOf` tracks. */
@@ -644,12 +651,8 @@ export class ScaleRegistry {
 		return out;
 	}
 
-	/**
-	 * A brush writes to `scale`, on an axis linked by `linkKey`, in a chart whose
-	 * marks draw `column` there (null for an expression). Returns its release.
-	 */
-	addBrushTarget(scale: LinearScaleState, linkKey: string, column: string | null): () => void {
-		const target = { scale, linkKey, column };
+	/** A brush writes to `target.scale` (BrushTarget). Returns its release. */
+	addBrushTarget(target: BrushTarget): () => void {
 		untrack(() => {
 			this.#brushTargets.add(target);
 			this.#brushTargetsVersion++;
@@ -661,14 +664,37 @@ export class ScaleRegistry {
 		};
 	}
 
-	/** What brushes write to under `linkKey`, oldest brush first. Reactive. */
+	/**
+	 * What brushes write to under `linkKey`, oldest brush first, leaving out
+	 * brushes in charts that follow one themselves: those are followed by name
+	 * only (brushTargetNamed). Reactive.
+	 */
 	brushTargetsOf(linkKey: string): BrushTarget[] {
 		void this.#brushTargetsVersion;
 		const out: BrushTarget[] = [];
 		for (const target of this.#brushTargets) {
-			if (target.linkKey === linkKey) out.push(target);
+			if (target.linkKey === linkKey && !target.follows) out.push(target);
 		}
 		return out;
+	}
+
+	/**
+	 * The oldest brush writing filter group `selection` to a scale of `type`
+	 * other than `except`: what `useXSelection="<selection>"` follows, wherever
+	 * that brush is (a cascade: a chart following one brush may carry the
+	 * next). Reactive.
+	 */
+	brushTargetNamed(
+		selection: string,
+		type: string,
+		except: LinearScaleState | null
+	): BrushTarget | null {
+		void this.#brushTargetsVersion;
+		for (const target of this.#brushTargets) {
+			if (target.selection !== selection || target.scale === except) continue;
+			if (target.scale.type === type) return target;
+		}
+		return null;
 	}
 
 	/**

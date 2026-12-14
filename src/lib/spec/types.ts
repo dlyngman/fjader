@@ -92,8 +92,8 @@ export interface PlotSpec {
 	columns?: number;
 	marks: MarkSpec[];
 	interactors?: InteractorSpec[];
-	useXSelection?: boolean;
-	useYSelection?: boolean;
+	useXSelection?: boolean | string;
+	useYSelection?: boolean | string;
 	xZoomLimit?: number;
 	yZoomLimit?: number;
 	xPanLimit?: number;

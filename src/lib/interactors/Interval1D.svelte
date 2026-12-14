@@ -133,9 +133,11 @@
 		return true;
 	}
 
-	// The scale this brush writes, for the charts following it (useXSelection):
-	// again when the chart's scale, label or column changes.
-	$effect(() => chart.registerBrushTarget(isX ? 'x' : 'y'));
+	// The scale this brush writes, for the charts following it (useXSelection,
+	// `true` or this brush's filter group by name): again when the chart's
+	// scale, label or column changes. The group is fixed at mount, as above.
+	const brushGroup = untrack(() => selection);
+	$effect(() => chart.registerBrushTarget(isX ? 'x' : 'y', brushGroup));
 
 	// Clear the brush when the shared scale's domain no longer holds it.
 	$effect(() => {
