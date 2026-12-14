@@ -59,6 +59,23 @@ def mark_kind(caller: str | None) -> str:
     return m.group(1) if m else caller
 
 
+def stmt_mark(log: dict, caller: str | None) -> str:
+    """A statement's mark: its caller, by the page's fixed mark ids where the log has them
+    (`marks`; a level-of-detail statement's caller is `lod-<mark>`), else the caller's kind."""
+    marks = log.get('marks')
+    if not marks or not caller:
+        return mark_kind(caller)
+    base = caller[4:] if caller.startswith('lod-') else caller
+    if base in marks:
+        return f'{base} (lod)' if base != caller else base
+    return mark_kind(caller)
+
+
+def rec_mark(log: dict, record: dict) -> str:
+    """A renderer's record's mark: its `mark` where the renderer was told it, else its kind."""
+    return record.get('mark') or mark_kind(record.get('label'))
+
+
 def frames(log: dict) -> dict[str, dict]:
     rows = {r['phase']: dict(r) for r in (log.get('summary') or {}).get('phases', [])}
     probe = log.get('probe') or {}
@@ -78,13 +95,13 @@ def frames(log: dict) -> dict[str, dict]:
 
 
 def statements(log: dict) -> dict[str, dict[str, list[float]]]:
-    """Per phase, per mark kind: each statement's work (ms)."""
+    """Per phase, per mark: each statement's work (ms)."""
     out: dict[str, dict[str, list[float]]] = defaultdict(lambda: defaultdict(list))
     for s in log.get('statements', []):
         p = phase_of(s.get('start', -1), log['windows'])
         if p is None:
             continue
-        out[p][mark_kind(s.get('caller'))].append(s['end'] - s['start'])
+        out[p][stmt_mark(log, s.get('caller'))].append(s['end'] - s['start'])
     return out
 
 
@@ -99,10 +116,10 @@ def origin_moves(log: dict) -> dict[str, dict[str, int]]:
 
 
 def landings(log: dict) -> dict[str, dict[str, list[int]]]:
-    """Per phase, per mark kind: [landings, forced]."""
+    """Per phase, per mark: [landings, forced]."""
     out: dict[str, dict[str, list[int]]] = defaultdict(lambda: defaultdict(lambda: [0, 0]))
     for r in log.get('landings', []):
-        k = out[r['phase']][mark_kind(r['label'])]
+        k = out[r['phase']][rec_mark(log, r)]
         k[0] += 1
         if 'forced' in (r.get('detail') or ''):
             k[1] += 1
@@ -122,7 +139,7 @@ def coarse_windows(log: dict) -> list[dict]:
         for r in log.get('landings', []):
             if not (m['t'] - 50 <= r['t'] < nxt) or not charts.intersection(r['charts']):
                 continue
-            first.setdefault(r['label'], r['t'] - m['t'])
+            first.setdefault(rec_mark(log, r), r['t'] - m['t'])
         waits = sorted(first.values())
         out.append(
             {
@@ -132,12 +149,35 @@ def coarse_windows(log: dict) -> list[dict]:
                 'move': f"{m['queryFrom']:g}→{m['query']:g}",
                 'width_s': m['width'],
                 'landed': len(waits),
+                'marks': ' '.join(sorted(first)),
                 'first_ms': waits[0] if waits else None,
                 'last_ms': waits[-1] if waits else None,
                 'span_ms': nxt - m['t'],
             }
         )
     return out
+
+
+def never_landed(log: dict) -> list[list]:
+    """Each of the page's marks (`marks`) on a chart whose scale's query origin moved, with how
+    many times it moved and how many times the mark landed at a new origin: 0 landings means
+    the mark kept drawing from where it was counted before (origin 0: f32 from t0)."""
+    marks = log.get('marks') or {}
+    session = next((e for e in log.get('events', []) if e['kind'] == 'session'), {})
+    scale_of = {c: s['name'] for s in session.get('scales', []) for c in s['charts']}
+    moves: dict[str, int] = defaultdict(int)
+    for m in log.get('originMoves', []):
+        if m['query'] != m['queryFrom']:
+            moves[m['scale']] += 1
+    landed: dict[str, int] = defaultdict(int)
+    for r in log.get('landings', []):
+        landed[rec_mark(log, r)] += 1
+    rows = []
+    for mark, chart in marks.items():
+        n = moves.get(scale_of.get(chart, ''), 0)
+        if n:
+            rows.append([mark, chart, n, landed.get(mark, 0)])
+    return rows
 
 
 def fmt(v, digits=2) -> str:
@@ -211,11 +251,17 @@ def report(label: str, logs: list[dict]) -> None:
     print('### Coarse windows (first run): per query-origin move, until each mark landed')
     print(
         table(
-            ['phase', 'scale', 'charts', 'move (s)', 'view (s)', 'marks landed', 'first ms', 'last ms', 'to next move ms'],
-            [[c['phase'], c['scale'], c['charts'], c['move'], c['width_s'], c['landed'], c['first_ms'], c['last_ms'], c['span_ms']] for c in cw],
+            ['phase', 'charts', 'move (s)', 'view (s)', 'landed', 'marks', 'first ms', 'last ms', 'to next move ms'],
+            [[c['phase'], c['charts'], c['move'], c['width_s'], c['landed'], c['marks'], c['first_ms'], c['last_ms'], c['span_ms']] for c in cw],
         )
     )
     print()
+
+    nl = never_landed(first)
+    if nl:
+        print('### Marks on a scale whose query origin moved (first run): moves, landings')
+        print(table(['mark', 'chart', 'origin moves', 'landings'], nl))
+        print()
 
 
 def main() -> None:

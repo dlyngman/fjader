@@ -208,6 +208,22 @@
 	/** The chart's id (a canvas's `data-chart-id`), what scales and records name. */
 	const chartIdOf = (name) => chartEl(name)?.querySelector('canvas')?.dataset.chartId ?? null;
 	const CHARTS = ['overview', 'range', 'dots', 'count', 'lines', 'heatmap'];
+	/**
+	 * Each mark's id (`_markId`, fixed here so logs compare across runs and
+	 * builds) and its chart: what statements (their caller) and renderers'
+	 * records (their `mark`) are tied to a chart by.
+	 */
+	const MARKS = {
+		'line-overview': 'overview',
+		'line-range': 'range',
+		'dot-dots': 'dots',
+		'rulex-events': 'dots',
+		'text-events': 'dots',
+		'line-count': 'count',
+		'line-rolling': 'lines',
+		'line-avg': 'lines',
+		'rect-heatmap': 'heatmap'
+	};
 	/** Chart id to the page's name for it. */
 	function pageNames() {
 		const out = {};
@@ -421,6 +437,7 @@
 				phase: currentPhase,
 				label: record.label,
 				detail: record.detail ?? null,
+				mark: record.mark ?? null,
 				charts: record.charts.map((id) => names[id] ?? id)
 			};
 			if (record.part === 'origin') landings.push(entry);
@@ -559,6 +576,7 @@
 			dotsOnly,
 			params: Object.fromEntries(search ?? []),
 			chartIds: pageNames(),
+			marks: MARKS,
 			windows: phaseWindows(),
 			events,
 			originMoves,
@@ -640,7 +658,7 @@
 				<ChartContainer xLabel="ts" yLabel="rows (overview, b1)">
 					<AxisLeft />
 					<AxisBottom />
-					<LineMark table="dt" x={bin('ts')} y={count()} />
+					<LineMark _markId="line-overview" table="dt" x={bin('ts')} y={count()} />
 					<IntervalX selection="b1" />
 				</ChartContainer>
 			</div>
@@ -648,7 +666,7 @@
 				<ChartContainer xLabel="ts" yLabel="rows (range, b2)" useXSelection="b1" xZoomLimit={DEEP}>
 					<AxisLeft />
 					<AxisBottom />
-					<LineMark table="dt" x={bin('ts')} y={count()} />
+					<LineMark _markId="line-range" table="dt" x={bin('ts')} y={count()} />
 					<IntervalX selection="b2" />
 				</ChartContainer>
 			</div>
@@ -657,10 +675,26 @@
 					<Grid />
 					<AxisLeft />
 					<AxisBottom />
-					<DotsMark table="dt" x="ts" y="y" r={2} opacity={0.5} tooltip={false} />
+					<DotsMark
+						_markId="dot-dots"
+						table="dt"
+						x="ts"
+						y="y"
+						r={2}
+						opacity={0.5}
+						tooltip={false}
+					/>
 					{#if !dotsOnly}
-						<RuleMarkX table="dt_events" x="ts" stroke="#dc2626" />
-						<TextMark table="dt_events" x="ts" y="y" text="label" dy={-6} fontSize={10} />
+						<RuleMarkX _markId="rulex-events" table="dt_events" x="ts" stroke="#dc2626" />
+						<TextMark
+							_markId="text-events"
+							table="dt_events"
+							x="ts"
+							y="y"
+							text="label"
+							dy={-6}
+							fontSize={10}
+						/>
 					{/if}
 				</ChartContainer>
 			</div>
@@ -669,7 +703,7 @@
 					<ChartContainer xLabel="ts" yLabel="rows a bin" useXSelection="b2" xZoomLimit={DEEP}>
 						<AxisLeft />
 						<AxisBottom />
-						<LineMark table="dt" x={bin('ts')} y={count()} />
+						<LineMark _markId="line-count" table="dt" x={bin('ts')} y={count()} />
 					</ChartContainer>
 				</div>
 				<div class="chart" data-chart="lines">
@@ -682,15 +716,29 @@
 						<Grid />
 						<AxisLeft />
 						<AxisBottom />
-						<LineMark table="dt_dense" x="ts" y={rolling} stroke="sensor" strokeWidth={1.5} />
-						<LineMark table="dt_dense" x="ts" y={avg('y')} stroke="#111" strokeWidth={1} />
+						<LineMark
+							_markId="line-rolling"
+							table="dt_dense"
+							x="ts"
+							y={rolling}
+							stroke="sensor"
+							strokeWidth={1.5}
+						/>
+						<LineMark
+							_markId="line-avg"
+							table="dt_dense"
+							x="ts"
+							y={avg('y')}
+							stroke="#111"
+							strokeWidth={1}
+						/>
 					</ChartContainer>
 				</div>
 				<div class="chart" data-chart="heatmap">
 					<ChartContainer xLabel="ts" yLabel="y (heatmap)" useXSelection="b2" xZoomLimit={DEEP}>
 						<AxisLeft />
 						<AxisBottom />
-						<RectMark table="dt" x={bin('ts')} y={bin('y')} fill={count()} />
+						<RectMark _markId="rect-heatmap" table="dt" x={bin('ts')} y={bin('y')} fill={count()} />
 					</ChartContainer>
 				</div>
 			{/if}
