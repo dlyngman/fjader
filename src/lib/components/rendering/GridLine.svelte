@@ -65,6 +65,14 @@
 		 * of one frame and drawn under the next, trailing a tween.
 		 */
 		space?: 'value' | 'plot';
+		/**
+		 * What `positions` are counted from on a time scale (a grid's or a
+		 * constant rule's own origin): committed as the layer's origin on its
+		 * axis, so the lines are drawn through the scale's params counted from
+		 * it, exact at any depth. Null or absent: none said, drawn through the
+		 * chart's params.
+		 */
+		origin?: number | null;
 		color?: [number, number, number, number];
 		lineWidth?: number;
 		zIndex?: number;
@@ -86,6 +94,7 @@
 		landsFor = 0,
 		bandAxis = null,
 		space = 'value',
+		origin = null,
 		color = [0.8, 0.8, 0.8, 0.3],
 		lineWidth = 1,
 		zIndex = -10,
@@ -290,6 +299,9 @@ ${placement}
 			gridCommit.columns = BOTH;
 		}
 		gridCommit.count = positions.length;
+		// The lines' origin, in the same commit as the positions counted from it.
+		gridCommit.originX = origin !== null && axis === 'x' ? origin : undefined;
+		gridCommit.originY = origin !== null && axis === 'y' ? origin : undefined;
 		renderer.commit(gridCommit);
 	});
 

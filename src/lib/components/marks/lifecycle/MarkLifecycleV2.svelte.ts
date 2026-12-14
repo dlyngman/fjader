@@ -158,7 +158,7 @@ import { transformScaleKey } from './transform-scale-key';
 import { OtherRows, type SplitPlan } from './other-rows.svelte';
 import type { PlaceExtent, PlaceColumnExtent } from '$lib/components/charts/MarkContributions';
 
-/** A mark's position channels on each axis: what follows a time scale's GPU origin (gpuOrigins). */
+/** A mark's position channels on each axis: what is counted from a time origin (gpuOrigins). */
 const POSITION_CHANNELS = { x: ['x', 'x1', 'x2'], y: ['y', 'y1', 'y2'] } as const;
 
 // ---------------------------------------------------------------------------
@@ -2105,28 +2105,29 @@ export class MarkLifecycleV2 {
 	/**
 	 * A channel's rows for upload: where the result carries the channel's
 	 * exact value as a time bin's edge (sql/bin's BIN_EDGE_PREFIX), the f32
-	 * made from that less the axis's GPU origin (gpu/bin-edges: the one place
+	 * made from that less the axis's edge origin (gpu/bin-edges: the one place
 	 * it is made); otherwise as `array` makes them.
 	 */
 	edgeData<T>(channel: string, array: () => T): Float32Array | T {
 		const exact = this.exactEdges(channel);
-		return exact ? edgesForGpu(exact, this.gpuOriginOf(channel[0] === 'y' ? 'y' : 'x')) : array();
+		return exact ? edgesForGpu(exact, this.edgeOriginOf(channel[0] === 'y' ? 'y' : 'x')) : array();
 	}
 
 	/**
-	 * What the GPU counts an axis's values from, in the scale's own units: a
-	 * time scale's GPU origin (reactive there: what is made from it is made
-	 * again when it moves), 0 for any other scale. What `edgeData` takes off
-	 * an exact edge, and what a driver tells its renderer for a cut's edges.
+	 * What a time bin's exact edges are counted from on the GPU, in the
+	 * scale's own units: a time scale's query origin (TimeScaleState.queryOrigin,
+	 * reactive: the edges are made again when it moves), the origin the bins
+	 * were queried for; 0 for any other scale. What `edgeData` takes off an
+	 * exact edge, and what the layer's commit says its positions count from.
 	 */
-	gpuOriginOf(axis: 'x' | 'y'): number {
-		return (this.#scaleOf(axis) as { gpuOrigin?: number } | null)?.gpuOrigin ?? 0;
+	edgeOriginOf(axis: 'x' | 'y'): number {
+		return (this.#scaleOf(axis) as { queryOrigin?: number } | null)?.queryOrigin ?? 0;
 	}
 
 	/**
 	 * What the GPU counts the mark's positions on each axis from: the query
 	 * origin its result counted the axis's time channels from, or the axis's
-	 * GPU origin for a time bin's exact edges less it, else 0. One answer
+	 * query origin for a time bin's exact edges less it (edgeOriginOf), else 0. One answer
 	 * for every mark: a driver puts it in its commit as it is
 	 * (RendererCommit.originX, originY), and the layer is drawn through
 	 * params counted from it.
@@ -2155,13 +2156,13 @@ export class MarkLifecycleV2 {
 	});
 
 	/**
-	 * The origin a channel's positions on the GPU count from: its axis's GPU
+	 * The origin a channel's positions on the GPU count from: its axis's edge
 	 * origin where the result carries the channel's exact edge (so `edgeData`
 	 * took it off), else the query origin the result counted it from, else 0.
 	 */
 	#channelOrigin(channel: string): number {
 		const axis = channel[0] === 'y' ? 'y' : 'x';
-		if (this.exactEdges(channel)) return this.gpuOriginOf(axis);
+		if (this.exactEdges(channel)) return this.edgeOriginOf(axis);
 		// Counted from the mark's own origin: the one its result was queried at.
 		return this.#heldTimeOrigin(axis) ?? 0;
 	}

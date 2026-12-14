@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { hasEntered } from '$lib/scales/entered';
+	import { guideOrigin } from '$lib/scales/time-origin';
 	import { getContext, untrack } from 'svelte';
 	import { GuideHandoff } from './guide-handoff.svelte';
 	import { GridLine } from '../rendering';
@@ -56,12 +57,15 @@
 	let xLastPositions: Float32Array | null = null;
 	let yLastPositions: Float32Array | null = null;
 	/**
-	 * What each axis's values were written less: the scale's gpuOrigin then (a
-	 * time scale's GPU origin, else 0). A line's value is sent less it, and
-	 * again when it moves.
+	 * What each axis's values were written less: on a time scale an origin of
+	 * the grid's own near the view as drawn (guideOrigin), chosen as its lines
+	 * are written; else 0.
 	 */
 	let xOrigin = 0;
 	let yOrigin = 0;
+	/** Each axis's origin as its lines' layer says it: on a time scale its own, else none. */
+	let xOriginSaid: number | null = null;
+	let yOriginSaid: number | null = null;
 
 	function grow(buffer: Float32Array<ArrayBuffer>, n: number): Float32Array<ArrayBuffer> {
 		return buffer.length >= n ? buffer : new Float32Array(Math.max(n, buffer.length * 2));
@@ -83,7 +87,17 @@
 			const frame = continuous.tickFrame();
 			if (frame.length === 0) return null;
 			const plot = continuous.crossfading;
-			const origin = continuous.gpuOrigin;
+			// Read untracked: the lines are written again whenever the drawn view
+			// moves them (a new tick frame).
+			const time = 'queryOriginNow' in continuous;
+			const origin = time
+				? untrack(() => {
+						const [min, max] = continuous.domain.current;
+						return guideOrigin(which === 'x' ? xOrigin : yOrigin, min, max);
+					})
+				: 0;
+			if (which === 'x') xOriginSaid = time ? origin : null;
+			else yOriginSaid = time ? origin : null;
 			const last = which === 'x' ? xLastPositions : yLastPositions;
 			if (
 				!plot &&
@@ -131,10 +145,13 @@
 		const buffer = grow(which === 'x' ? xBuffer : yBuffer, ticks.length);
 		if (which === 'x') xBuffer = buffer;
 		else yBuffer = buffer;
-		const origin = (scale as { gpuOrigin?: number }).gpuOrigin ?? 0;
-		if (which === 'x') xOrigin = origin;
-		else yOrigin = origin;
-		for (let i = 0; i < ticks.length; i++) buffer[i] = ticks[i] - origin;
+		// Not a tick frame (a band axis's ids, a scale without one): the values as
+		// they are, through the chart's params.
+		if (which === 'x') xOrigin = 0;
+		else yOrigin = 0;
+		if (which === 'x') xOriginSaid = null;
+		else yOriginSaid = null;
+		for (let i = 0; i < ticks.length; i++) buffer[i] = ticks[i];
 		return buffer.subarray(0, ticks.length);
 	}
 
@@ -148,6 +165,9 @@
 	const xAlpha = $derived(xTickValues && (xBand ? visibilityOf(xScale, true) : xFrameAlpha));
 	const yAlpha = $derived(yTickValues && (yBand ? visibilityOf(yScale, true) : yFrameAlpha));
 	const xSpace = $derived(xTickValues && xPlotSpace ? 'plot' : 'value');
+	// Read after the positions, which wrote it with them.
+	const xLineOrigin = $derived(xTickValues ? xOriginSaid : null);
+	const yLineOrigin = $derived(yTickValues ? yOriginSaid : null);
 	const ySpace = $derived(yTickValues && yPlotSpace ? 'plot' : 'value');
 	// A band axis's line opacity follows its layout: when that landed at once
 	// (a catch-up result), the opacity lands with it.
@@ -180,7 +200,7 @@
 		let n = 0;
 		let hasAlpha = false;
 		let plot = false;
-		/** What the recorded values are less (the scale's gpuOrigin when written). */
+		/** What the recorded values are less (the grid's own origin when written, guideOrigin; 0 off a time scale). */
 		let origin = 0;
 		return {
 			handoff,
@@ -257,6 +277,7 @@
 			positions={layer.frozen ? layer.frozen.positions : xTickValues!}
 			alpha={layer.frozen ? layer.frozen.alpha : xAlpha}
 			space={layer.frozen ? 'plot' : xSpace}
+			origin={layer.frozen ? null : xLineOrigin}
 			landsFor={layer.frozen ? 0 : xLands}
 			bandAxis={!layer.frozen && xBand ? 'x' : null}
 			{color}
@@ -275,6 +296,7 @@
 			positions={layer.frozen ? layer.frozen.positions : yTickValues!}
 			alpha={layer.frozen ? layer.frozen.alpha : yAlpha}
 			space={layer.frozen ? 'plot' : ySpace}
+			origin={layer.frozen ? null : yLineOrigin}
 			landsFor={layer.frozen ? 0 : yLands}
 			bandAxis={!layer.frozen && yBand ? 'y' : null}
 			{color}

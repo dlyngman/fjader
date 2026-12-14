@@ -13,7 +13,8 @@
 	 * the last hour at 1 s, the last minute at 10 ms), plus rows bunched in
 	 * three waves in the last minute so its histogram has a shape.
 	 *
-	 * Charts: a scatter of every row with a brush; a histogram on the
+	 * Charts: a scatter of every row with a brush and a constant rule 30 s
+	 * before the data's end (on "the last minute", the middle of the plot); a histogram on the
 	 * scatter's own scale (the checkbox mounts it late); a histogram on a
 	 * time scale of its own, behind a checkbox; the bins' counts as dots on
 	 * the scatter's scale (aligned on the binned axis: the dots are matched
@@ -40,6 +41,7 @@
 		LineMark,
 		AreaMarkY,
 		RectYMark,
+		RuleMarkX,
 		IntervalX
 	} from '$lib/components';
 	import { Grid } from '$lib/components/guides';
@@ -378,6 +380,9 @@
 					<AxisLeft />
 					<AxisBottom />
 					<DotsMark table="tp" x="ts" y="y" r={2} opacity={0.5} tooltip={false} />
+					<!-- A constant rule 30 s before the data's end (seconds from t0, which is BASE):
+					     in the middle of the plot on "the last minute", whatever its depth. -->
+					<RuleMarkX x={SPAN - 30} stroke="#2563eb" strokeWidth={2} />
 					<IntervalX />
 				</ChartContainer>
 			</div>

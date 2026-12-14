@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { getContext, onDestroy, untrack } from 'svelte';
 	import { hasEntered } from '$lib/scales/entered';
+	import { guideOrigin } from '$lib/scales/time-origin';
 	import AxisRenderer from '../rendering/AxisRenderer.svelte';
 	import { categoryLabel } from '$lib/query-engine/categorical-identity';
 	import { dimsBySelection } from '$lib/components/rendering/activity-reads';
@@ -145,6 +146,13 @@
 	let back = new Float32Array(64);
 	let count = $state(0);
 	let plotSpace = $state(false);
+	/**
+	 * What the committed ticks' values are counted from, on a time scale (the
+	 * axis's own origin near the view, guideOrigin): its renderer draws them
+	 * through the scale's params counted from it. Null on any other scale: the
+	 * values as they are, through the chart's params.
+	 */
+	let tickOrigin = $state<number | null>(null);
 	/** Each committed tick's label string, and the next pass's: what a frozen layer re-acquires. */
 	let texts: string[] = [];
 	let backTexts: string[] = [];
@@ -155,8 +163,9 @@
 	}
 
 	/** Swap in `back` (its first n ticks) when it differs from what is drawn. */
-	function commitTicks(n: number, plot: boolean): void {
-		let same = n === count && plot === plotSpace && back.length === ticks.length;
+	function commitTicks(n: number, plot: boolean, origin: number | null): void {
+		let same =
+			n === count && plot === plotSpace && origin === tickOrigin && back.length === ticks.length;
 		for (let i = 0; same && i < n * 4; i++) {
 			const a = back[i];
 			const b = ticks[i];
@@ -168,6 +177,7 @@
 		back = drawn.length >= ticks.length ? drawn : new Float32Array(ticks.length);
 		count = n;
 		plotSpace = plot;
+		tickOrigin = origin;
 		const drawnTexts = texts;
 		texts = backTexts;
 		backTexts = drawnTexts;
@@ -267,7 +277,7 @@
 
 	/** The continuous frame and formatter the ticks were last written from. */
 	let lastFrame: unknown = null;
-	/** The origin the committed ticks' values are less (the scale's gpuOrigin when they were written). */
+	/** The origin the committed ticks' values are less (the axis's own, guideOrigin; 0 off a time scale). */
 	let lastOrigin = 0;
 	let lastFormat: unknown = null;
 
@@ -283,7 +293,7 @@
 			lastFrame = null;
 			untrack(() => {
 				sweep();
-				commitTicks(0, false);
+				commitTicks(0, false, null);
 			});
 			return;
 		}
@@ -318,7 +328,7 @@
 					backTexts.push(text);
 				}
 				sweep();
-				commitTicks(list.length, false);
+				commitTicks(list.length, false, null);
 				committedScale = s;
 			});
 			return;
@@ -327,9 +337,17 @@
 		const frame = cs.tickFrame(n);
 		const crossfading = cs.crossfading;
 		const format = formatter;
-		// What the GPU's params are counted from (a time scale's GPU origin, else
-		// 0): a tick's value is sent less it, and again when it moves.
-		const origin = cs.gpuOrigin;
+		// What a tick's value is sent less: on a time scale an origin of the
+		// axis's own near the view as drawn (guideOrigin, which keeps it within 64
+		// widths), chosen as the ticks are written; else 0. Read untracked: the
+		// ticks are written again whenever the drawn view moves them.
+		const time = 'queryOriginNow' in cs;
+		const origin = time
+			? untrack(() => {
+					const [min, max] = cs.domain.current;
+					return guideOrigin(lastOrigin, min, max);
+				})
+			: 0;
 		// At rest the same frame is the same ticks (tickFrame): nothing to do on
 		// a pan frame that keeps them. A crossfade moves opacities every frame.
 		if (!crossfading && frame === lastFrame && format === lastFormat && origin === lastOrigin) {
@@ -351,7 +369,7 @@
 				out[i * 4 + 2] = slotOf(text);
 			}
 			sweep();
-			commitTicks(frame.length, crossfading);
+			commitTicks(frame.length, crossfading, time ? origin : null);
 			committedScale = s;
 		});
 	});
@@ -448,6 +466,7 @@
 			ticks={layer.frozen ? layer.frozen.ticks : ticks}
 			count={layer.frozen ? layer.frozen.count : count}
 			plotSpace={layer.frozen ? true : plotSpace}
+			origin={layer.frozen ? null : tickOrigin}
 			title={layer.frozen ? layer.frozen.title : title}
 			color={colorWatch.rgba}
 			fadeFrom={layer.incoming ? 0 : 1}
