@@ -168,6 +168,13 @@ def report(label: str, logs: list[dict]) -> None:
     print(f'## {label}: {len(logs)} run(s), {first.get("rows")} rows, dotsOnly={first.get("dotsOnly")}')
     vp = first.get('viewport') or {}
     print(f'viewport {vp.get("w")}x{vp.get("h")} @{vp.get("dpr")}')
+    for i, log in enumerate(logs):
+        session = next((e for e in log.get('events', []) if e['kind'] == 'session'), {})
+        hidden = [n for n, v in (session.get('visible') or {}).items() if not v]
+        if hidden:
+            # Off screen, a chart draws nothing and its renderers apply no commit:
+            # its landings, GPU time and coarse windows are missing from this run.
+            print(f'WARNING run {i + 1}: not wholly on screen at the start: {", ".join(hidden)}')
     print()
 
     per_run = [frames(log) for log in logs]

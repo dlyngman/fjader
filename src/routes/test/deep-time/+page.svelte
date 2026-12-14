@@ -188,6 +188,8 @@
 	const events = [];
 	/** Each `origin` record of the transition log: a mark's result landing at a new origin. */
 	const landings = [];
+	/** Every other record of the transition log (rebin, morph, path, slots), but the scales' own. */
+	const transitions = [];
 	/** Each change of a time scale's query or GPU origin, read once a frame while the session runs. */
 	const originMoves = [];
 	let currentPhase = 'load';
@@ -413,23 +415,34 @@
 			charts: scaleRegistry.chartsUsing(scale).map((id) => names[id] ?? id)
 		}));
 		const stopLandings = observeTransitions((record) => {
-			if (record.part !== 'origin') return;
-			landings.push({
+			if (record.part === 'domain') return;
+			const entry = {
 				t: record.time,
 				phase: currentPhase,
 				label: record.label,
 				detail: record.detail ?? null,
 				charts: record.charts.map((id) => names[id] ?? id)
-			});
+			};
+			if (record.part === 'origin') landings.push(entry);
+			else transitions.push({ part: record.part, snap: record.snap, ...entry });
 		});
 		probe = new FrameProbe({ mutationRoot: null, device: GPU_TIME ? gpuCoordinator.device : null });
 		const steps0 = gpuCoordinator.timeOriginSteps;
 		try {
 			probe.start();
 			watchOrigins(scales);
+			// Whether each chart is wholly in the viewport: one outside it draws
+			// nothing, and its renderer applies no commit until it does.
+			const visible = Object.fromEntries(
+				CHARTS.flatMap((name) => {
+					const r = chartEl(name)?.getBoundingClientRect();
+					return r ? [[name, r.top >= 0 && r.bottom <= innerHeight]] : [];
+				})
+			);
 			mark('session', VARIANT, {
 				scales: scales.map(({ name, charts }) => ({ name, charts })),
-				steps: steps0
+				steps: steps0,
+				visible
 			});
 
 			phase('idle');
@@ -550,6 +563,7 @@
 			events,
 			originMoves,
 			landings,
+			transitions,
 			viewport: { w: innerWidth, h: innerHeight, dpr: devicePixelRatio },
 			userAgent: navigator.userAgent,
 			summary,
@@ -622,7 +636,7 @@
 			</p>
 		{/if}
 		<div class="charts">
-			<div class="chart short" data-chart="overview">
+			<div class="chart wide" data-chart="overview">
 				<ChartContainer xLabel="ts" yLabel="rows (overview, b1)">
 					<AxisLeft />
 					<AxisBottom />
@@ -630,7 +644,7 @@
 					<IntervalX selection="b1" />
 				</ChartContainer>
 			</div>
-			<div class="chart short" data-chart="range">
+			<div class="chart wide" data-chart="range">
 				<ChartContainer xLabel="ts" yLabel="rows (range, b2)" useXSelection="b1" xZoomLimit={DEEP}>
 					<AxisLeft />
 					<AxisBottom />
@@ -638,7 +652,7 @@
 					<IntervalX selection="b2" />
 				</ChartContainer>
 			</div>
-			<div class="chart" data-chart="dots">
+			<div class="chart" class:full={dotsOnly} data-chart="dots">
 				<ChartContainer xLabel="ts" yLabel="y (every row)" useXSelection="b2" xZoomLimit={DEEP}>
 					<Grid />
 					<AxisLeft />
@@ -651,7 +665,7 @@
 				</ChartContainer>
 			</div>
 			{#if !dotsOnly}
-				<div class="chart short" data-chart="count">
+				<div class="chart" data-chart="count">
 					<ChartContainer xLabel="ts" yLabel="rows a bin" useXSelection="b2" xZoomLimit={DEEP}>
 						<AxisLeft />
 						<AxisBottom />
@@ -694,17 +708,23 @@
 		align-items: center;
 		flex-wrap: wrap;
 	}
+	/* Every chart on screen: a chart outside the viewport draws nothing, and a
+	   renderer's staged commits wait for a frame its chart draws. */
 	.charts {
 		display: grid;
-		grid-template-columns: 1fr;
+		grid-template-columns: 1fr 1fr;
 		gap: 16px;
 	}
 	.chart {
 		width: 100%;
-		height: 280px;
+		height: 250px;
 	}
-	.chart.short {
-		height: 160px;
+	.chart.wide,
+	.chart.full {
+		grid-column: 1 / -1;
+	}
+	.chart.wide {
+		height: 120px;
 	}
 	.summary {
 		border-collapse: collapse;
