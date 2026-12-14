@@ -123,12 +123,13 @@ export class TimeScaleState extends LinearScaleState {
 	/**
 	 * Where a mark that counts its time channels from an origin of its own
 	 * (QueryParts.timeOrigins) counts them from, in seconds from t0: 0 while
-	 * the view as drawn is within 64 view-widths of t0 (an f32 is then good to
+	 * the target view is within 64 view-widths of t0 (an f32 is then good to
 	 * a hundredth of a pixel, and the query is the one it always was), else a
-	 * multiple of a power of two seconds near the view's middle (originFor).
-	 * It moves only when the view has gone more than 64 widths from it, back
-	 * to 0 where that is near enough: a zoom from ten years to a minute moves
-	 * it a few times, a pan at that depth once every 64 screens.
+	 * multiple of a power of two seconds near the target's middle (originFor).
+	 * It moves only when the target has gone more than 64 widths from it, back
+	 * to 0 where that is near enough (targetMoved): an animated jump of any
+	 * length moves it once, a drag-pan at depth once every 64 screens, a
+	 * zoom-out not at all.
 	 *
 	 * Reactive: a mark's query parts read it, and the mark queries again when
 	 * it moves. Each result says the origin it was counted from, and is drawn
@@ -145,10 +146,22 @@ export class TimeScaleState extends LinearScaleState {
 	}
 
 	/**
-	 * Wherever the drawn domain is written (a frame, a domain set at once, a
-	 * reset): a compare or two; state is written only when an origin moves.
+	 * Wherever the target is written (a pan, a zoom, a domain set, a tween
+	 * segment, a grab), not per frame of the motion toward it: the origin is
+	 * keyed to the view the scale is heading to, like every other
+	 * view-dependent query input, so an animated jump of any length moves it
+	 * once, and every mark re-queries once. A compare or two; state is
+	 * written only when the origin moves.
+	 *
+	 * In flight, the drawn view is far from this origin: a result that lands
+	 * mid-jump is counted from the target's origin, and `value − origin` is an
+	 * f32 good to about (distance in drawn view-widths) × 2⁻²⁴ × plot width:
+	 * ~15 px flying past at speed on an 8-year jump at a 1 h view, shrinking to
+	 * the 64-width bound (a hundredth of a pixel) as the spring settles. At
+	 * rest and while drag-panning (a drag writes the target as it goes),
+	 * marks are exact.
 	 */
-	protected override drawnDomainMoved(min: number, max: number): void {
+	protected override targetMoved(min: number, max: number): void {
 		if (!this.#t0) return;
 		const span = max - min;
 		if (!originFar(min, span, this.#queryOriginNow)) return;
@@ -400,22 +413,29 @@ export class TimeScaleState extends LinearScaleState {
 		// brush dates) that fraction away from the rows SQL computed.
 		const newT0 = new Date(Math.floor(minMs / 1000) * 1000);
 
-		if (this.#t0 && this.#t0.getTime() === newT0.getTime()) return;
+		const oldT0 = this.#t0;
+		if (oldT0 && oldT0.getTime() === newT0.getTime()) return;
 
 		this.#t0 = newT0;
-		// Every offset is another instant now, the GPU origin's too: from t0
-		// again (the marks re-query their offsets).
-		const moved = this.#gpuOrigin !== 0 || this.#queryOriginNow !== 0;
-		// The query origin likewise: from t0, until the view as drawn says
-		// otherwise (drawnDomainMoved, which writing the params again asks).
-		this.#queryOriginNow = 0;
-		this.#queryOrigin = 0;
-		this.#gpuOrigin = 0;
-		// The params were counted from the old origin. A view held from outside
-		// (setExternalDomain) is not reset by the new extent, so nothing else
-		// would write them again. Only when an origin moved: from 0 they are
-		// unchanged.
-		if (moved) this.refreshGpuState();
+		if (oldT0) {
+			// Every offset names another instant now. What the scale holds in
+			// offsets (the drawn and target views, the extent, the selection)
+			// moves by the change, so it stays on its instants: a view held from
+			// outside (setExternalDomain) does not sweep back across the gap, and
+			// a linked chart finds the same window and is not set again.
+			this.shiftOffsets((oldT0.getTime() - newT0.getTime()) / (this.#unit * 1000));
+			// The origins were counted from the old t0: from the new one, picked
+			// afresh from the target below (the marks re-query for the new t0
+			// anyway), the GPU's from t0 until the next submit moves it.
+			this.#gpuOrigin = 0;
+			this.#queryOriginNow = 0;
+			// The params were counted from the old t0 and the old view.
+			this.refreshGpuState();
+		}
+		// Also on the first t0: a target set before it (a domain set, an initial
+		// view) had no origin to key.
+		this.targetMovedNow();
+		if (this.#queryOrigin !== this.#queryOriginNow) this.#queryOrigin = this.#queryOriginNow;
 		// The same offsets are other dates now: ticks and labels kept by domain are stale.
 		this.invalidateTicks();
 	}

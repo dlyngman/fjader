@@ -346,26 +346,8 @@ export class ChartScales {
 		// Untracks: renderInst.domain.target (comparison-only, not a trigger)
 		$effect(() => {
 			const renderInst = axis === 'x' ? this.#xScaleInstance : this.#yScaleInstance;
-			if (!renderInst || !(renderInst instanceof LinearScaleState)) return;
-
 			const sourceScale = axis === 'x' ? this.#xSource : this.#ySource;
-			if (!sourceScale || sourceScale === renderInst) return;
-
-			const extent = sourceScale.selectionExtent; // reactive trigger
-			if (extent) {
-				// Into this scale's offsets (time scales count from their own origin).
-				// Tracked: an origin that moves later re-places the window.
-				const shift = originShift(sourceScale, renderInst);
-				if (shift === null) return;
-				const lo = extent[0] + shift;
-				const hi = extent[1] + shift;
-				const [targetMin, targetMax] = untrack(() => renderInst.domain.target);
-				if (!sameOffset(lo, targetMin) || !sameOffset(hi, targetMax)) {
-					untrack(() => renderInst.setExternalDomain(lo, hi));
-				}
-			} else {
-				untrack(() => renderInst.clearExternalDomain());
-			}
+			linkSelectionForward(sourceScale, renderInst);
 		});
 
 		// Effect B (backward): render scale domain.target → source.selectionExtent
@@ -373,30 +355,8 @@ export class ChartScales {
 		// Untracks: sourceScale.selectionExtent (comparison-only, not a trigger)
 		$effect(() => {
 			const renderInst = axis === 'x' ? this.#xScaleInstance : this.#yScaleInstance;
-			if (!renderInst || !(renderInst instanceof LinearScaleState)) return;
-
 			const sourceScale = axis === 'x' ? this.#xSource : this.#ySource;
-			if (!sourceScale || sourceScale === renderInst) return;
-
-			const [targetMin, targetMax] = renderInst.domain.target; // reactive trigger
-
-			// If detail is at full data extent, clear the selection (removes brush)
-			const [extMin, extMax] = untrack(() => renderInst.effectiveExtent);
-			if (targetMin === extMin && targetMax === extMax) {
-				untrack(() => sourceScale.clearSelectionExtent());
-				return;
-			}
-
-			// Propagate detail domain to source selection (creates or updates brush),
-			// in the source's offsets.
-			const shift = originShift(renderInst, sourceScale);
-			if (shift === null) return;
-			const lo = targetMin + shift;
-			const hi = targetMax + shift;
-			const current = untrack(() => sourceScale.selectionExtent);
-			if (!current || !sameOffset(current[0], lo) || !sameOffset(current[1], hi)) {
-				untrack(() => sourceScale.setSelectionExtent(lo, hi, 'external'));
-			}
+			linkSelectionBackward(renderInst, sourceScale);
 		});
 	}
 
@@ -1392,6 +1352,68 @@ export function resolveAxisTitle(
 ): string | null {
 	if (label != null) return label;
 	return config ? config.title : retained;
+}
+
+/**
+ * The forward link, an effect's body (ChartScales: Effect A): a source scale's
+ * selection (an overview's brush) becomes the render scale's held domain, in
+ * the render scale's offsets. Tracks the selection and both time origins.
+ */
+export function linkSelectionForward(
+	sourceScale: LinearScaleState | null,
+	renderInst: ScaleStateInstance | null
+): void {
+	if (!renderInst || !(renderInst instanceof LinearScaleState)) return;
+	if (!sourceScale || sourceScale === renderInst) return;
+
+	const extent = sourceScale.selectionExtent; // reactive trigger
+	if (extent) {
+		// Into this scale's offsets (time scales count from their own origin).
+		// Tracked: an origin that moves later re-places the window.
+		const shift = originShift(sourceScale, renderInst);
+		if (shift === null) return;
+		const lo = extent[0] + shift;
+		const hi = extent[1] + shift;
+		const [targetMin, targetMax] = untrack(() => renderInst.domain.target);
+		if (!sameOffset(lo, targetMin) || !sameOffset(hi, targetMax)) {
+			untrack(() => renderInst.setExternalDomain(lo, hi));
+		}
+	} else {
+		untrack(() => renderInst.clearExternalDomain());
+	}
+}
+
+/**
+ * The backward link, an effect's body (ChartScales: Effect B): the render
+ * scale's target (a detail chart's pan or zoom) becomes the source's selection,
+ * in the source's offsets, or clears it at the full extent. Tracks the target.
+ */
+export function linkSelectionBackward(
+	renderInst: ScaleStateInstance | null,
+	sourceScale: LinearScaleState | null
+): void {
+	if (!renderInst || !(renderInst instanceof LinearScaleState)) return;
+	if (!sourceScale || sourceScale === renderInst) return;
+
+	const [targetMin, targetMax] = renderInst.domain.target; // reactive trigger
+
+	// If detail is at full data extent, clear the selection (removes brush)
+	const [extMin, extMax] = untrack(() => renderInst.effectiveExtent);
+	if (targetMin === extMin && targetMax === extMax) {
+		untrack(() => sourceScale.clearSelectionExtent());
+		return;
+	}
+
+	// Propagate detail domain to source selection (creates or updates brush),
+	// in the source's offsets.
+	const shift = originShift(renderInst, sourceScale);
+	if (shift === null) return;
+	const lo = targetMin + shift;
+	const hi = targetMax + shift;
+	const current = untrack(() => sourceScale.selectionExtent);
+	if (!current || !sameOffset(current[0], lo) || !sameOffset(current[1], hi)) {
+		untrack(() => sourceScale.setSelectionExtent(lo, hi, 'external'));
+	}
 }
 
 /**

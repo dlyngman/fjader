@@ -111,7 +111,7 @@ describe('a time scale’s GPU origin', () => {
 		expect(scale.gpuOriginNow).toBe(0);
 	});
 
-	it('gives the GPU params from t0 again when t0 moves under a held view', () => {
+	it('keeps a held view on its instants when t0 moves, the GPU params from t0 again', () => {
 		const scale = tenYears();
 		const from = 9 * YEAR;
 		show(scale, from, 3600);
@@ -120,13 +120,18 @@ describe('a time scale’s GPU origin', () => {
 		scale.setExternalDomain(from, from + 3600);
 		scale.setGpuOrigin(scale.queryOriginNow);
 		expect(scale.gpuOriginNow).not.toBe(0);
-		expect(scale.gpuState.domainMin).not.toBe(from);
+		const instant = scale.offsetToDate(from)!.getTime();
 
+		// t0 a year earlier: the same instants are a year more of offsets.
 		scale.addDatetimeExtent([new Date(T0 - YEAR * 1000), new Date(T0)], 'n', { instant: true });
 		expect(scale.gpuOriginNow).toBe(0);
-		expect(Array.from(scale.domain.current)).toEqual([from, from + 3600]);
-		expect(scale.gpuState.domainMin).toBe(from);
-		expect(scale.gpuState.domainMax).toBe(from + 3600);
+		expect(Array.from(scale.domain.current)).toEqual([from + YEAR, from + YEAR + 3600]);
+		expect(Array.from(scale.domain.target)).toEqual([from + YEAR, from + YEAR + 3600]);
+		expect(scale.offsetToDate(scale.domain.current[0])!.getTime()).toBe(instant);
+		expect(scale.gpuState.domainMin).toBe(from + YEAR);
+		expect(scale.gpuState.domainMax).toBe(from + YEAR + 3600);
+		// The query origin picked afresh near the view, in the new offsets.
+		expect(Math.abs(scale.queryOrigin - (from + YEAR + 1800))).toBeLessThanOrEqual(3600);
 	});
 });
 

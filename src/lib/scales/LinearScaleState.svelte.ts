@@ -810,6 +810,9 @@ export class LinearScaleState {
 		pair.a.velocity = v;
 		pair.b.velocity = v;
 		pair.setTarget(pair.currentA, pair.currentB);
+		// The target is where the view is now: a grab in the middle of a long
+		// jump leaves the jump's target behind.
+		this.targetMovedNow();
 		this.#zoomAccumulator.logScale = 0;
 		this.#zoomAccumulator.hasUpdates = false;
 
@@ -1604,6 +1607,7 @@ export class LinearScaleState {
 		this.#endCrossfade();
 		this.#springPair.setTarget(this.toSpringSpace(min), this.toSpringSpace(max));
 		this._targetVersion++; // Trigger reactivity for target watchers
+		this.targetMovedNow();
 		this.#ensureAnimating();
 	}
 
@@ -1628,6 +1632,7 @@ export class LinearScaleState {
 		this._version++;
 		this.#ticksVersion++;
 		this._targetVersion++; // Trigger reactivity for target watchers
+		this.targetMovedNow();
 	}
 
 	/**
@@ -1750,6 +1755,7 @@ export class LinearScaleState {
 		);
 
 		this._targetVersion++; // Trigger reactivity for target watchers
+		this.targetMovedNow();
 		this.#ensureAnimating();
 	}
 
@@ -1808,6 +1814,7 @@ export class LinearScaleState {
 		this._version++;
 		this.#ticksVersion++;
 		this._targetVersion++;
+		this.targetMovedNow();
 	}
 
 	/**
@@ -1834,16 +1841,66 @@ export class LinearScaleState {
 
 	#updateGpuState(): void {
 		this.transformForGpu(this.#renderMin, this.#renderMax, this.gpuState);
-		this.drawnDomainMoved(this.#renderMin, this.#renderMax);
+	}
+
+	/** targetMovedNow’s scratch: no array a call. */
+	#targetScratch: Float64Array = new Float64Array(2);
+
+	/** Tell `targetMoved` where the target is now, in data units. */
+	protected targetMovedNow(): void {
+		const out = this.#targetScratch;
+		this.#targetSpring(out);
+		this.targetMoved(this.fromSpringSpace(out[0]), this.fromSpringSpace(out[1]));
 	}
 
 	/**
-	 * The domain as drawn was written, by whatever wrote it (a frame of a
-	 * spring or a tween, a domain set at once, a reset): for a subclass that
-	 * watches where the view is. Nothing here.
+	 * The target was written, by whatever wrote it (a pan, a zoom, a domain
+	 * set, a tween segment, a grab): `[min, max]`, the view the scale is
+	 * heading to, in data units. Not called per frame of the motion toward
+	 * it. For a subclass that keys something to where the view is going (a
+	 * time scale's query origin). Nothing here.
 	 */
 	// eslint-disable-next-line @typescript-eslint/no-unused-vars
-	protected drawnDomainMoved(min: number, max: number): void {}
+	protected targetMoved(min: number, max: number): void {}
+
+	/**
+	 * Every value this scale holds in data units, moved by `d`: what a time
+	 * scale does when its origin t0 moves, so the same offsets keep naming the
+	 * same instants. The drawn and target domains (velocities kept), a running
+	 * tween, a drag's start, the extent and its limits, and the selection.
+	 * For a scale whose spring space is its data units (linear, time). The
+	 * caller writes the GPU params again (`refreshGpuState`).
+	 */
+	protected shiftOffsets(d: number): void {
+		if (d === 0 || !Number.isFinite(d)) return;
+		const pair = this.#springPair;
+		pair.a.current += d;
+		pair.a.target += d;
+		pair.b.current += d;
+		pair.b.target += d;
+		this.#renderMin += d;
+		this.#renderMax += d;
+		if (this.#tween) this.#tweenPivot += d;
+		const pan = this.#panContext;
+		if (pan) {
+			pan.initialMin += d;
+			pan.initialMax += d;
+		}
+		// The extent too: refreshExtent compares a new one against it, and
+		// unshifted, a same-width extent one shift later would read as unchanged.
+		this.#extent[0] += d;
+		this.#extent[1] += d;
+		this.#resolved[0] += d;
+		this.#resolved[1] += d;
+		this.domainLimits.min += d;
+		this.domainLimits.max += d;
+		if (this.#selectionActive) {
+			this.#selectionBuffer[0] += d;
+			this.#selectionBuffer[1] += d;
+			this.#selectionVersion++;
+		}
+		this._targetVersion++;
+	}
 
 	/**
 	 * The GPU params again from the domain as drawn: for a subclass whose
