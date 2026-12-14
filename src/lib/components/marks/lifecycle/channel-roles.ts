@@ -9,6 +9,15 @@
 /** The channel the chart's facet travels on: no select holds it, the chart's `fx` is its source. */
 export const FACET_CHANNEL = '__facet';
 
+/**
+ * The channel a series' ids travel on when the series is the colour channel
+ * and the colour is continuous (a numeric `stroke`): the colour channel keeps
+ * its raw values for the ramp, and this one carries the same field's dim ids,
+ * 0..N-1, which grouping by series reads (decimation, path transitions, the
+ * series count). No select holds it: the colour channel's field is its source.
+ */
+export const SERIES_CHANNEL = '__series';
+
 export interface ChannelRoles {
 	/** The colour channel: `fill` unless the mark says otherwise (a line's `stroke`). */
 	readonly color: string;
@@ -55,6 +64,12 @@ export function categoricalChannels(
 		xScaleType: string | null | undefined;
 		yScaleType: string | null | undefined;
 		ordinalColor: boolean;
+		/**
+		 * The colour scale has attached and is continuous. Not merely "not
+		 * ordinal": before it attaches an ordinal colour would read as
+		 * continuous and ask for series ids of its own for a moment.
+		 */
+		continuousColor?: boolean;
 		faceted: boolean;
 	}
 ): string[] {
@@ -63,6 +78,28 @@ export function categoricalChannels(
 	if (isCategoricalType(facts.yScaleType)) out.push('y');
 	if (facts.ordinalColor) out.push(roles.color);
 	if (roles.ownSeries) out.push(roles.ownSeries);
+	else if (seriesOnColor(roles) && facts.continuousColor) out.push(SERIES_CHANNEL);
 	if (facts.faceted) out.push(FACET_CHANNEL);
 	return out;
+}
+
+/** Whether the series is the colour channel itself (no `z`). */
+export function seriesOnColor(roles: ChannelRoles): boolean {
+	return roles.series !== null && roles.ownSeries === null;
+}
+
+/**
+ * What a channel draws from: the select's value for it, the chart's fx for
+ * the facet, the colour channel's field for the series ids. (The select holds
+ * a colour's field already, an object colour's unwrapped: MarkColor.selectField.)
+ */
+export function channelSource(
+	channel: string,
+	roles: ChannelRoles,
+	select: Record<string, unknown>,
+	fx: unknown
+): unknown {
+	if (channel === FACET_CHANNEL) return fx;
+	if (channel === SERIES_CHANNEL) return select[roles.color];
+	return select[channel];
 }

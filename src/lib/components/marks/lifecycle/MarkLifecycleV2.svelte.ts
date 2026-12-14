@@ -91,8 +91,10 @@ import { SelectionMask } from './selection-mask.svelte';
 import {
 	categoricalChannels,
 	channelRoles,
+	channelSource,
 	FACET_CHANNEL,
 	isCategoricalType,
+	SERIES_CHANNEL,
 	type ChannelRoles
 } from './channel-roles';
 import { drawsColumns, registrationFor, type DrawnSourceState } from './drawn-source';
@@ -733,7 +735,7 @@ export class MarkLifecycleV2 {
 	#categoricalChannels(select: Record<string, unknown>): [channel: string, source: unknown][] {
 		const out: [string, unknown][] = [];
 		for (const channel of this.#categoricalChannelNames()) {
-			out.push([channel, channel === FACET_CHANNEL ? this.#chartContext.fx : select[channel]]);
+			out.push([channel, channelSource(channel, this.#roles, select, this.#chartContext.fx)]);
 		}
 		// Only row-level values: an aggregate or a window has no NULL category
 		// to drop.
@@ -752,6 +754,7 @@ export class MarkLifecycleV2 {
 			xScaleType: this.actualXScaleType,
 			yScaleType: this.actualYScaleType,
 			ordinalColor: !!this.#colorScaleState?.isOrdinal,
+			continuousColor: !!this.#colorScaleState && !this.#colorScaleState.isOrdinal,
 			faceted: !!this.#chartContext.fx
 		});
 	}
@@ -769,8 +772,9 @@ export class MarkLifecycleV2 {
 		const drops: NullDrop[] = [];
 		for (const [channel] of this.#categoricalChannels(semantic)) {
 			const key = ids.get(channel);
-			// The facet is in the select only once it has an identity.
-			if (channel === '__facet' && key === undefined) continue;
+			// The facet and the series ids are in the select only once they
+			// have an identity.
+			if ((channel === FACET_CHANNEL || channel === SERIES_CHANNEL) && key === undefined) continue;
 			const nullId = key !== undefined ? this.#queryEngine.identityFor(key).nullId : null;
 			drops.push({ channel, nullId });
 		}
@@ -1427,7 +1431,7 @@ export class MarkLifecycleV2 {
 			// yet would be handed nothing.
 			const scalesReady =
 				(!this.#config.select?.[this.#roles.color] || !!this.#colorScaleState) &&
-				(!this.#roles.ownSeries || !!this.#seriesScaleState);
+				(!this.#roles.series || !!this.#seriesScaleState);
 
 			untrack(() => {
 				// A run already in flight against these same scales would produce
@@ -2069,8 +2073,12 @@ export class MarkLifecycleV2 {
 			// The field as the mark was given it: the same derivation
 			// ensureIdentityColumns registered under, so a dimmed expression
 			// selects its id column like a dimmed column.
-			const source =
-				channel === FACET_CHANNEL ? this.#chartContext.fx : this.#config.select[channel];
+			const source = channelSource(
+				channel,
+				this.#roles,
+				this.#config.select,
+				this.#chartContext.fx
+			);
 			const key = identityKeyFor(source)?.key;
 			if (!key || !this.#identityFields.has(key)) continue;
 
