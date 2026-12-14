@@ -1846,17 +1846,6 @@ export class LinearScaleState {
 	protected drawnDomainMoved(min: number, max: number): void {}
 
 	/**
-	 * What the GPU's params are counted from, in the scale's own units: a
-	 * value sent to the GPU to be placed by this scale is sent less this. 0
-	 * for every scale but a time scale, whose GPU origin it is (reactive
-	 * there: what writes such values reads it, and writes them again when it
-	 * moves).
-	 */
-	get gpuOrigin(): number {
-		return 0;
-	}
-
-	/**
 	 * The GPU params again from the domain as drawn: for a subclass whose
 	 * `transformForGpu` changed (a time scale's GPU origin). The scale joins
 	 * the loop for a frame, so its charts are drawn through the new params.

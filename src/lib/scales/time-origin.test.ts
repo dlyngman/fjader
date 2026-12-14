@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { originFar, originFor, ORIGIN_WIDTHS } from './time-origin';
+import { guideOrigin, originFar, originFor, ORIGIN_WIDTHS } from './time-origin';
 
 const YEAR = 365 * 86400;
 
@@ -47,5 +47,38 @@ describe('a time scale’s origin near the view', () => {
 		expect(originFar(1000 - (ORIGIN_WIDTHS + 1) * span, span, 1000)).toBe(true);
 		expect(originFar(10 * YEAR, 10 * YEAR, 0)).toBe(false);
 		expect(originFar(NaN, 1, 0)).toBe(false);
+	});
+});
+
+describe('a guide’s origin', () => {
+	const TEN_YEARS = 10 * 365 * 86400;
+	const HOUR = 3600;
+
+	it('stays 0 on a shallow view: the chart’s own params draw it', () => {
+		expect(guideOrigin(0, 0, TEN_YEARS)).toBe(0);
+		expect(guideOrigin(0, 30 * HOUR, 40 * HOUR)).toBe(0);
+	});
+
+	it('moves to the view’s own origin past 64 widths, and keeps it within them', () => {
+		const here = guideOrigin(0, TEN_YEARS - HOUR, TEN_YEARS);
+		expect(here).toBe(originFor(TEN_YEARS - HOUR, HOUR));
+		// 10 widths on: the same origin, no rewrite of what was counted from it.
+		expect(guideOrigin(here, TEN_YEARS - 11 * HOUR, TEN_YEARS - 10 * HOUR)).toBe(here);
+		// 100 widths on: another.
+		const there = guideOrigin(here, TEN_YEARS - 101 * HOUR, TEN_YEARS - 100 * HOUR);
+		expect(there).not.toBe(here);
+		expect(originFar(TEN_YEARS - 101 * HOUR, HOUR, there)).toBe(false);
+	});
+
+	it('keeps a deep origin on a zoom-out, and goes back to 0 near t0', () => {
+		const deep = guideOrigin(0, TEN_YEARS - HOUR, TEN_YEARS);
+		// The whole ten years is within a width of it: kept, as the query origin is.
+		expect(guideOrigin(deep, 0, TEN_YEARS)).toBe(deep);
+		expect(guideOrigin(deep, 10 * HOUR, 11 * HOUR)).toBe(0);
+	});
+
+	it('keeps its origin for a view it cannot judge', () => {
+		expect(guideOrigin(4096, 5, 5)).toBe(4096);
+		expect(guideOrigin(4096, NaN, 10)).toBe(4096);
 	});
 });

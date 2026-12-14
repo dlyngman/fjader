@@ -78,12 +78,19 @@
 
 	const constantPositions = $derived.by(() => {
 		if (!isConstant) return null;
-		// Less what the GPU's params are counted from (a time scale's GPU origin,
-		// else 0), and again when it moves.
-		const scale = chartContext.yScaleState as { gpuOrigin?: number } | null | undefined;
-		const origin = scale?.gpuOrigin ?? 0;
-		return new Float32Array([(y as number) - origin]);
+		// On a time scale the line is counted from itself: 0 at an origin of
+		// `y` (constantOrigin), drawn through the scale's params counted from
+		// it, exact at any depth and never written again as the view moves. Not
+		// on another scale: a log or symlog scale's params are not shifted by a
+		// difference of values.
+		return new Float32Array([constantOrigin === null ? (y as number) : 0]);
 	});
+	/** The constant line's own origin on a time scale (its value), else none. */
+	const constantOrigin = $derived(
+		isConstant && chartContext.yScaleState && 'queryOriginNow' in chartContext.yScaleState
+			? (y as number)
+			: null
+	);
 
 	/**
 	 * The constant path's stroke, when it is a colour: MarkColor's, so a
@@ -424,5 +431,11 @@
 
 {#if presence.mounted && isConstant && constantPositions}
 	<!-- Constant-only path: render via GridLine -->
-	<GridLine axis="y" positions={constantPositions} color={constantColor} lineWidth={strokeWidth} />
+	<GridLine
+		axis="y"
+		positions={constantPositions}
+		origin={constantOrigin}
+		color={constantColor}
+		lineWidth={strokeWidth}
+	/>
 {/if}

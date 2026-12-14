@@ -32,3 +32,17 @@ export function originFor(start: number, span: number): number {
 	const origin = Math.round((start + span / 2) / step) * step;
 	return origin === 0 ? 0 : origin;
 }
+
+/**
+ * A guide's origin (an axis's ticks, a grid's lines) for the view as drawn
+ * `[min, max]`, given the one its values are counted from now: kept while the
+ * view is within ORIGIN_WIDTHS widths of it, else the view's own (originFor),
+ * or 0 when that is near enough. The rule the query origin follows, applied
+ * where a guide writes its values: 0 on every shallow chart, so its layer is
+ * drawn through the chart's own params (no per-layer shift).
+ */
+export function guideOrigin(current: number, min: number, max: number): number {
+	const span = max - min;
+	if (!originFar(min, span, current)) return current;
+	return originFar(min, span, 0) ? originFor(min, span) : 0;
+}

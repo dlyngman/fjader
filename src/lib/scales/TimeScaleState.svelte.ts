@@ -89,31 +89,20 @@ export class TimeScaleState extends LinearScaleState {
 	/**
 	 * The point the GPU counts this scale's charts from, in seconds from t0: a
 	 * whole number. An f32 of seconds from t0 is too coarse far from it (32 s
-	 * ten years out), so the charts' params are the domain less this, and the
-	 * guides send their values less it: numbers near the view, which an f32
-	 * holds exactly enough. It follows the query origin, after a frame's
-	 * submit (GPUCoordinator: setGpuOrigin). Each mark layer is drawn through
-	 * params counted from its own origins instead (RendererCommit.originX).
+	 * ten years out), so the charts' params are the domain less this: numbers
+	 * near the view, which an f32 holds exactly enough. It follows the query
+	 * origin, after a frame's submit (GPUCoordinator: setGpuOrigin). Every mark
+	 * and guide layer on a time scale says the origins its values count from
+	 * (RendererCommit.originX) and is drawn through params counted from those:
+	 * this is only the default for a layer that says none, and nothing in
+	 * Svelte reads it.
 	 *
 	 * The GPU's alone: t0, the domain, ticks, labels, brushes and bins are in
 	 * seconds from t0 and do not know of it.
 	 */
 	#gpuOrigin = 0;
-	/**
-	 * The same number as state, for what sends VALUES on this scale to the
-	 * GPU from Svelte (an axis's ticks, a grid's lines, a constant rule): they
-	 * send a value less the origin, and write it again when the origin moves.
-	 * Apart from the plain field, which the frame's own code reads (packing
-	 * the params, whether a step is due) without subscribing whatever effect
-	 * it runs in.
-	 */
-	#gpuOriginSeen = $state(0);
 
-	override get gpuOrigin(): number {
-		return this.#gpuOriginSeen;
-	}
-
-	/** The GPU origin read without subscribing: for a frame's own code (packing params). */
+	/** The GPU origin: for a frame's own code (packing params, layer shifts). Not reactive. */
 	get gpuOriginNow(): number {
 		return this.#gpuOrigin;
 	}
@@ -122,7 +111,6 @@ export class TimeScaleState extends LinearScaleState {
 	setGpuOrigin(seconds: number): boolean {
 		if (!Number.isFinite(seconds) || seconds === this.#gpuOrigin) return false;
 		this.#gpuOrigin = seconds;
-		this.#gpuOriginSeen = seconds;
 		this.refreshGpuState();
 		return true;
 	}
@@ -423,7 +411,6 @@ export class TimeScaleState extends LinearScaleState {
 		this.#queryOriginNow = 0;
 		this.#queryOrigin = 0;
 		this.#gpuOrigin = 0;
-		this.#gpuOriginSeen = 0;
 		// The params were counted from the old origin. A view held from outside
 		// (setExternalDomain) is not reset by the new extent, so nothing else
 		// would write them again. Only when an origin moved: from 0 they are

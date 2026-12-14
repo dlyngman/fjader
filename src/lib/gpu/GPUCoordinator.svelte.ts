@@ -5414,14 +5414,15 @@ fn fragmentMain(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32
 	 * Move each time scale's GPU origin to where its marks count from
 	 * (TimeScaleState.queryOrigin, which moves when the view is 64 of its
 	 * widths away). What it is is the chart's: its params are the domain less
-	 * it, and the guides send their values less it. Every mark layer says the
-	 * origins of its own positions (RendererCommit.originX) and is drawn
-	 * through params counted from those, so nothing waits for anything: the
-	 * origin moves at once, and a mark re-based later draws right meanwhile.
+	 * it. Every mark and guide layer on a time scale says the origins of its
+	 * own values (RendererCommit.originX) and is drawn through params counted
+	 * from those, so nothing waits for anything: the origin moves at once, and
+	 * a layer re-based later draws right meanwhile.
 	 *
-	 * After the frame's submit, never inside a frame: the guides write their
-	 * values from Svelte, and a frame must see them and the params at one
-	 * origin. The scale joins the loop, so the next frame draws its charts.
+	 * After the frame's submit, never inside a frame: a layer that says no
+	 * origin is drawn through the chart's params as they are, and a frame must
+	 * see one origin throughout. The scale joins the loop, so the next frame
+	 * draws its charts.
 	 * A pan image made at the old origin is given up: the composite compares
 	 * its params with the chart's.
 	 */

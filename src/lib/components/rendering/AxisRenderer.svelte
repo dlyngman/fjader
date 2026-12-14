@@ -32,6 +32,13 @@
 		count: number;
 		/** Whether positions are fractions of the plot (a crossfade) rather than values. */
 		plotSpace: boolean;
+		/**
+		 * What the tick values are counted from, on a time scale (GpuAxis's own
+		 * origin near the view): committed as the layer's origin on its axis, so
+		 * it is drawn through the scale's params counted from it, exact at any
+		 * depth. Null or absent: none said, drawn through the chart's params.
+		 */
+		origin?: number | null;
 		title: AxisTitle | null;
 		color: [number, number, number, number];
 		/** CSS pixels. */
@@ -56,6 +63,7 @@
 		ticks,
 		count,
 		plotSpace,
+		origin = null,
 		title,
 		color,
 		tickLength = 5,
@@ -330,6 +338,9 @@
 		} else {
 			axisCommit.columns = NO_TICKS;
 		}
+		// The ticks' origin, in the same commit as the ticks it counts them from.
+		axisCommit.originX = origin !== null && axis === 'x' ? origin : undefined;
+		axisCommit.originY = origin !== null && axis === 'y' ? origin : undefined;
 		renderer.commit(axisCommit);
 	});
 
