@@ -229,6 +229,7 @@ export class RendererHost {
 				opacity,
 				getCommitRest,
 				originsFrom,
+				markId,
 				// A recompile for changed scale types: recorded as a failed mount is.
 				onError: (error) => {
 					console.error(`${this.#options.label ?? markType} renderer recompile failed:`, error);
