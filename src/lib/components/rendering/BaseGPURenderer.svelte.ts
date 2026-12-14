@@ -1186,6 +1186,23 @@ export class BaseGPURenderer {
 		this.#stage(OP_COMMIT, 0, commit);
 	}
 
+	/**
+	 * The transition log's record of a commit applied at other origins than
+	 * the last one (`origin`): when a mark's result counted from a new origin
+	 * reaches the screen, landing at once. `detail` names each axis that moved
+	 * (`x 0→4096`) and `forced` when a travelling morph was made to land. A
+	 * path's store ends its own transition on a new origin and commits here,
+	 * so paths are recorded too. The first commit at an origin other than 0
+	 * is recorded as from 0. Only while the log is observed.
+	 */
+	#noteOrigin(originX: number, originY: number, forced: boolean): void {
+		const moved: string[] = [];
+		if (originX !== this.#committedX) moved.push(`x ${this.#committedX}→${originX}`);
+		if (originY !== this.#committedY) moved.push(`y ${this.#committedY}→${originY}`);
+		if (forced) moved.push('forced');
+		noteTransition('origin', true, () => this.#chartsToRedraw(), this.#rendererId, moved.join(' '));
+	}
+
 	#applyCommit(commit: RendererCommit): void {
 		// Positions counted from another origin than the last commit's land at
 		// once. Keep it: a plain (unscaled) resolve mixes values, which would
@@ -1194,11 +1211,11 @@ export class BaseGPURenderer {
 		const originX = commit.originX ?? 0;
 		const originY = commit.originY ?? 0;
 		if (originX !== this.#committedX || originY !== this.#committedY) {
+			const forced = !!commit.morphed && commit.morphed.land !== 'all';
+			if (transitionsObserved()) this.#noteOrigin(originX, originY, forced);
 			this.#committedX = originX;
 			this.#committedY = originY;
-			if (commit.morphed && commit.morphed.land !== 'all') {
-				commit = { ...commit, morphed: { ...commit.morphed, land: 'all' } };
-			}
+			if (forced) commit = { ...commit, morphed: { ...commit.morphed!, land: 'all' } };
 		}
 		if (commit.binning) this.#applyBinning(commit.binning.source, commit.binning.options);
 		// The rebin decision, once for the commit: a hold starts, goes on or ends.

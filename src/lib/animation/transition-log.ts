@@ -14,6 +14,10 @@
  * - `path`: a line's or an area's shape travelling (`detail`: arm, start,
  *   restart, a start snapped before the last one ran, land, disarm), as its
  *   PathTransition takes each step
+ * - `origin`: a renderer's commit at other origins than its last
+ *   (RendererCommit.originX, originY) applied, landing at once (`detail`:
+ *   each axis that moved, `x 0→4096`, and `forced` when a travelling morph
+ *   was made to land), in the frame it reaches the screen
  *
  * The cause is not recorded: the emitters do not know it, and the page does
  * (it knows what it just did).
@@ -28,7 +32,7 @@
 
 import { untrack } from 'svelte';
 
-export type TransitionPart = 'domain' | 'morph' | 'slots' | 'rebin' | 'path';
+export type TransitionPart = 'domain' | 'morph' | 'slots' | 'rebin' | 'path' | 'origin';
 
 export interface TransitionRecord {
 	part: TransitionPart;
