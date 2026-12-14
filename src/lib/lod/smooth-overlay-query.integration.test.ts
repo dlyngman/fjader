@@ -10,7 +10,17 @@
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import duckdb from 'duckdb';
-import { avg, column, isColumnParam, isColumnRef, isNode, sql } from '@uwdata/mosaic-sql';
+import {
+	avg,
+	column,
+	count,
+	isColumnParam,
+	isColumnRef,
+	isNode,
+	max,
+	sql,
+	sum
+} from '@uwdata/mosaic-sql';
 import { assembleMarkSQL, buildQueryParts } from '$lib/components/marks/lifecycle/query-builder';
 import { TransformCompiler } from '$lib/transforms/TransformCompiler';
 import { SmoothRung } from './SmoothRung.svelte';
@@ -132,4 +142,30 @@ describe('a smoothing overlay’s query', () => {
 		expect(await all(overlaySQL({ x: 'at', y: gaps }))).toHaveLength(200);
 		expect(await all(overlaySQL({ x: 'at', y: avg('v'), stroke: 'region' }))).toHaveLength(200);
 	});
+
+	// A rolling AVERAGE of the groups' values, whatever the aggregate: the
+	// split puts the aggregate per group inside and a window over the groups
+	// outside, and a sum's outer function was a sum (rolling sums, three
+	// times the line at a window of one).
+	for (const [name, agg, inner] of [
+		['sum', sum('v'), 'sum(v)'],
+		['count', count(), 'count(*)'],
+		['max', max('v'), 'max(v)']
+	] as const) {
+		it(`averages the groups' values for a ${name}, not ${name} over them`, async () => {
+			const day = sql`epoch(date_trunc('day', ${column('at')}))`;
+			const rows = await all(overlaySQL({ x: day, y: agg, stroke: 'region' }));
+			const truth = await all(`
+				SELECT stroke, x, avg(y) OVER (PARTITION BY stroke ORDER BY x ROWS BETWEEN 2 PRECEDING AND 2 FOLLOWING) AS y
+				FROM (SELECT epoch(date_trunc('day', "at")) AS x, region AS stroke, ${inner} AS y FROM t GROUP BY 1, 2)
+				ORDER BY stroke, x
+			`);
+			expect(rows.length).toBeGreaterThan(10);
+			expect(rows.map((r) => r.stroke)).toEqual(truth.map((r) => r.stroke));
+			expectSameValues(
+				rows.map((r) => Number(r.y)),
+				truth.map((r) => Number(r.y))
+			);
+		});
+	}
 });

@@ -93,8 +93,26 @@ export class RollingAvgNode implements ChannelRecipe {
 		const windowed = this.partitionByField
 			? base.partitionby(this.partitionByField).orderby(this.orderByField)
 			: base.orderby(this.orderByField);
-		return windowed.frame(frame);
+		const node = windowed.frame(frame);
+		MEANS_OF_GROUPS.add(node);
+		return node;
 	}
+}
+
+/**
+ * The window nodes a rolling average made. Over an aggregate, the query is
+ * split: the aggregate per group inside, a window over the groups outside
+ * (query-builder's buildOuterWindow). For a window that IS that aggregate
+ * (`sum(x) OVER`, a running total) the outer function follows the inner one,
+ * a sum of sums. A rolling average smooths the groups' values, so its outer
+ * function is the mean, whatever the inner one: a sum line's smoothing showed
+ * rolling sums, three times the line at a window of one.
+ */
+const MEANS_OF_GROUPS = new WeakSet<object>();
+
+/** Whether a window node averages its groups' values (a rolling average's): see MEANS_OF_GROUPS. */
+export function isMeanOfGroups(node: unknown): boolean {
+	return typeof node === 'object' && node !== null && MEANS_OF_GROUPS.has(node);
 }
 
 /**

@@ -25,6 +25,7 @@ import {
 	type SelectQuery
 } from '@uwdata/mosaic-sql';
 import { isWindowExpression, isVerbatimWindowExpression } from '$lib/sql/expression-utils';
+import { isMeanOfGroups } from '$lib/sql/rolling-avg';
 import type { TransformCompiler } from '$lib/transforms/TransformCompiler';
 import type { ColumnSchema } from '$lib/query-engine/QueryEngine';
 import {
@@ -313,7 +314,9 @@ export function buildOuterWindow(
 	rewriteMap: Map<ExprNode, ExprNode>
 ): WindowNode | null {
 	const innerFunc = windowNode.func as AggregateNode;
-	const builder = outerAggBuilders[innerFunc.name.toLowerCase()];
+	// A rolling average's window: the mean of the groups' values, whatever
+	// the inner aggregate (rolling-avg.ts, MEANS_OF_GROUPS).
+	const builder = isMeanOfGroups(windowNode) ? avg : outerAggBuilders[innerFunc.name.toLowerCase()];
 	if (!builder) return null;
 	const outerFunc = builder(sqlColumn(channel)) as AggregateNode;
 	const rewrittenDef =
