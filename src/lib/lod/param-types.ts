@@ -75,6 +75,11 @@ export interface MarkLODDiagnostics {
 		readonly history: ReadonlyArray<BinRebinEvent>;
 	};
 	readonly dotRadius?: number;
+	/**
+	 * A line's M4 mode: 'auto' lets the GPU decide each frame, 'decimate'
+	 * forces it, 'off' has no decimator.
+	 */
+	readonly decimation?: 'auto' | 'decimate' | 'off';
 }
 
 /**

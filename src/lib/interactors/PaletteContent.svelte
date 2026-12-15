@@ -206,6 +206,8 @@
 	});
 	const densityCtx: DensityContext | null = $derived(markParams?.getDensityCtx() ?? null);
 	const markParamsList: readonly ParamDescriptor[] = $derived(markParams?.getParams() ?? []);
+	/** A line's M4 mode; whether a frame decimates is the GPU's call. */
+	const decimation = $derived(markParams?.getDiagnostics?.().decimation);
 
 	/** Update a param through its descriptor (persists via ChartConfig for undo/redo + export). */
 	function setParamValue(param: ParamDescriptor, value: number | string): void {
@@ -1319,10 +1321,12 @@
 									<span class="group-label">density</span>
 									<span class="lod-readout">{densityCtx.density.toFixed(1)} pt/px</span>
 								</div>
+							{/if}
+							{#if decimation}
 								<div class="group-row">
 									<span class="group-label">M4</span>
-									<span class="lod-readout {densityCtx.shouldDecimate ? 'lod-active' : ''}"
-										>{densityCtx.shouldDecimate ? 'on' : 'off'}</span
+									<span class="lod-readout {decimation !== 'off' ? 'lod-active' : ''}"
+										>{decimation}</span
 									>
 								</div>
 							{/if}

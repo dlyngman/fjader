@@ -2823,24 +2823,20 @@ export class MarkLifecycleV2 {
 	}
 
 	/**
-	 * Ensure the lazy density host exists with `decimate` policy. Only marks
-	 * with a live density consumer (auto-dots, M4, onLODChange) call this;
-	 * marks that do not need density pay zero frame callbacks and zero queries.
+	 * Ensure the lazy density host exists. Only marks with a live density
+	 * consumer (auto-dots, onLODChange) call this; marks that do not need
+	 * density pay zero frame callbacks and zero queries.
 	 */
-	ensureDensity(decimate: boolean | 'auto' = 'auto'): DensityHost | null {
+	ensureDensity(): DensityHost | null {
 		if (this.#destroyed) return null;
 		const gpu = this.#chartContext.gpuCoordinator;
 		if (!gpu) return null;
-		if (this.#densityHost) {
-			this.#densityHost.setDecimate(decimate);
-			return this.#densityHost;
-		}
+		if (this.#densityHost) return this.#densityHost;
 		const host = new DensityHost(gpu, this.#chartContext, this.#queryEngine, {
 			callerId: this.#markId,
 			countQueryBuilder: (xLo, xHi, yLo, yHi) => this.buildViewportCountQuery(xLo, xHi, yLo, yHi),
 			countInView: (xLo, xHi, yLo, yHi) => this.countInView(xLo, xHi, yLo, yHi),
-			version: () => this.dataVersion,
-			decimate
+			version: () => this.dataVersion
 		});
 		this.#densityHost = host;
 		return host;

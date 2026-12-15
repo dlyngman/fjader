@@ -10,7 +10,6 @@ function setup(initial?: Partial<DensityContext>, threshold = 18, baseR = 3) {
 		pixelWidth: 0,
 		density: 0,
 		avgSpacing: NaN,
-		shouldDecimate: false,
 		...initial
 	};
 	const host = { ctx } as unknown as DensityHost;

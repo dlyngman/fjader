@@ -128,8 +128,9 @@ pixels show a domain moved by a hair (text shifted by a subpixel, a round end's 
 
 `/test/m4-decimation?rows=N&capture=1` is the net under the M4 decimator (it implies `?chart=auto`):
 the line at rest in five states (load at its whole extent, zoomed about 9×, panned, zoomed about
-80×, zoomed about 780×), saved as `captures-m4-auto-<rows>.json` with whether the line was
-decimating in each (`states`) and each state's drawn domains (`domains`, as marks-grid). At 80×,
+80×, zoomed about 780×), saved as `captures-m4-auto-<rows>.json` with whether the line should
+pass through in each, by the GPU's rule estimated from the drawn x domain (`states`: a series'
+rows in view and the bins), and each state's drawn domains (`domains`, as marks-grid). At 80×,
 100K rows pass through undecimated while 2M stay decimated; at 780× both pass through. A run at
 each size covers both paths: check `states` says so. A kernel change that should draw the same
 line compares a run per build, expecting identical pixels. `?curve=monotone` (or another curve)

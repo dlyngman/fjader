@@ -42,8 +42,9 @@
 	 *   ?deep=1      (implies ?chart=auto) the session runs zoomed in past the
 	 *                decimation threshold:
 	 *                before it starts (and before the probe does), x is zoomed
-	 *                in at the plot's middle until the default chart's density
-	 *                decision says passthrough, then four notches further, so
+	 *                in at the plot's middle until a series' rows in view are
+	 *                no more than four a bin (the GPU's rule: passthrough),
+	 *                then four notches further, so
 	 *                the zoom phase's way back stays under the threshold. The
 	 *                phases are the same, there. The log's `deep` says how many
 	 *                notches it took and whether passthrough was reached; saved
@@ -60,17 +61,18 @@
 	 *                panned, zoom-80x (meant to be deep enough that 100K rows
 	 *                pass through undecimated while 2M stay decimated),
 	 *                zoom-deep (about 780×: 2M rows pass through too). The
-	 *                saved `states` say whether the line was decimating in
-	 *                each; `domains` hold each state's drawn domains. Saved
+	 *                saved `states` say whether each should pass through by
+	 *                the GPU's rule, from the drawn x domain; `domains` hold
+	 *                each state's drawn domains. Saved
 	 *                as captures-m4-auto-<rows>.json, for
 	 *                scripts/measure/captures.py to compare two builds with:
 	 *                a decimator change that should draw the same pixels.
 	 * The log then also holds every statement the engine sent during the
 	 * session (`statements`, with each count query's caller: the mark),
 	 * the phases' spans (`windows`, for qlog.py --window), and each density
-	 * decision that flipped decimation or dots (`lod` events: decimating, dot
-	 * radius, rows and density in view; lod.onLODChange fires on a flip
-	 * only). A count's own decision lands as its statement ends: the count
+	 * decision that flipped dots (`lod` events: dot radius, rows and density
+	 * in view; lod.onLODChange fires on a flip only; M4's decision is the
+	 * GPU's, per frame, and not reported). A count's own decision lands as its statement ends: the count
 	 * is applied as it returns. Saved as m4-session-<chart>-<rows>[-split].json.
 	 *
 	 * The zoom phase zooms about 9× and back: at 2M rows it stays in the
@@ -153,17 +155,12 @@
 		);
 	}
 
-	/** The default chart's last density decision, for the captures' states. */
-	let lastLOD = null;
-
 	/** Each density decision of the default chart while the session runs (lod.onLODChange). */
 	function onLODChange(state) {
-		lastLOD = state;
 		if (!running) return;
 		events.push({
 			kind: 'lod',
 			t: performance.now(),
-			decimating: state.decimating,
 			dotRadius: state.dotRadius,
 			visibleCount: state.visibleCount,
 			density: state.density
@@ -341,12 +338,12 @@
 		// The wheel handler zooms only after the pointer has dwelt.
 		await sleep(400);
 		let notches = 0;
-		while (lastLOD?.decimating !== false && notches < maxNotches) {
+		while (!passThrough().passes && notches < maxNotches) {
 			await wheel(5);
 			notches += 5;
 			await sleep(800);
 		}
-		const reached = lastLOD?.decimating === false;
+		const reached = passThrough().passes;
 		if (reached) {
 			await wheel(extra);
 			notches += extra;
@@ -355,13 +352,23 @@
 		pointer(svg, 'pointerleave', r.right + 1, r.top - 1);
 		pointer(svg.closest('.chart-cell') ?? svg, 'pointerleave', r.right + 1, r.top - 1);
 		await sleep(300);
-		return {
-			notches,
-			reached,
-			decimating: lastLOD?.decimating ?? null,
-			visibleCount: lastLOD?.visibleCount ?? null,
-			density: lastLOD?.density ?? null
-		};
+		return { notches, reached, ...passThrough() };
+	}
+
+	/**
+	 * Whether the default chart should pass its rows through, by the GPU's
+	 * rule (a series' rows in view no more than four a bin, a bin a device
+	 * pixel), estimated from the x domain as drawn: the rows are even in x,
+	 * over 0 to 33.333. An estimate near the threshold: the GPU's decision is
+	 * not read back.
+	 */
+	function passThrough() {
+		const x = scaleDomains(scaleRegistry, '').find((d) => d.name === '"dense_timeseries"."x"');
+		if (!x) return { passes: false, seriesRowsInView: null, bins: null };
+		const width = Math.abs(x.current[1] - x.current[0]);
+		const seriesRowsInView = Math.round((perSeries * width) / 33.333);
+		const bins = Math.ceil(plotRect().width * devicePixelRatio);
+		return { passes: seriesRowsInView <= 4 * bins, seriesRowsInView, bins };
 	}
 
 	// --- Captures (?capture=1) -------------------------------------------------
@@ -415,7 +422,7 @@
 			// The decimation and the travel to the new view, at rest.
 			await sleep(1500);
 			await captureCases(gpuCoordinator, state, cases(), out);
-			states.push({ state, decimating: lastLOD?.decimating ?? null });
+			states.push({ state, ...passThrough() });
 			domains.push(...scaleDomains(scaleRegistry, state));
 		};
 		try {

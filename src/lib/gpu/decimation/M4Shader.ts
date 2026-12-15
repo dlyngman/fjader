@@ -5,19 +5,24 @@
  * For each pixel bin, keeps 4 representative points (First, Last, Min-Y, Max-Y)
  * to preserve visual fidelity while dramatically reducing vertex count.
  *
- * Uses 8 compute dispatches:
- *   Pass 0 (initBins): Read JS decision + init bin atomics
- *   Pass 1 (binPoints): Bin each point (if decimating); subgroup-reduced
- *     atomics where the device has `subgroups`
- *   Pass 2 (findMinMaxIndices): Find indices of min/max Y points per bin
- *   Pass 3 (plan): Each bin's unique points, deduplicated, and their count
- *   Pass 4 (scan): Each bin's offset in its series (prefix sum of the counts)
- *   Pass 5 (emit): Write each bin's points at their final place, NaN after
- *   Pass 6a (passthroughXY): Copy raw x,y → output + set indirect count
- *   Pass 6b (passthroughSC): Copy raw series,color → output
+ * Uses 10 compute dispatches, in order:
+ *   initBins: the decision where it is known now (forced, or auto without a
+ *     window) + init bin atomics
+ *   binPoints: bin each point by x (when decimating or windowed);
+ *     subgroup-reduced atomics where the device has `subgroups`
+ *   window, windowScan: each series' window of rows around the view, their
+ *     offsets and the draw's count; in auto, the decision
+ *   findMinMaxIndices: indices of each bin's min and max y (decimating)
+ *   plan: each bin's unique points and their count (decimating); a windowed
+ *     line's boundary bins keep what its window draws there
+ *   scan: each bin's offset in its series (prefix sum of the counts)
+ *   emit: each bin's points at their final place, NaN after
+ *   passthroughXY, passthroughSC: the rows (or each series' window) copied
+ *     to the output, and the count (passing through)
  *
- * JS owns the decimate/passthrough decision via DensityHost. The decision
- * is written to config.decimationMode (1=decimate, 2=passthrough) and read by INIT_BINS.
+ * The decision, decimate or pass the rows through, is the GPU's, every frame,
+ * from the view as drawn (M4_CONFIG: 'auto'): initBins for a line without a
+ * window, the window scan otherwise. JS can force either for parity checks.
  * drawIndirect lets the GPU control its own instance count.
  *
  * Passthrough is split into two sub-dispatches (XY + series/color) to stay
@@ -27,8 +32,9 @@
  *   Group 0: Input data + config + bins
  *   Group 1: Control buffer (OR output arrays)
  *
- * The x scale's params reach passes 1 and 2 as immediates, pushed before each
- * dispatch, rather than as an index into the global scale table.
+ * The x scale's params reach binPoints, findMinMaxIndices and plan as
+ * immediates, pushed before each dispatch, rather than as an index into the
+ * global scale table.
  *
  * Every pass reads and writes the data through u32 views. NaN (a null, or an
  * empty bin) is found by its bit pattern and moved as bits, never compared as
