@@ -8,7 +8,7 @@
 		queryLatencyMs: 0,
 		timeSinceLastQuery: 0,
 		dotRadius: 0,
-		shouldDecimate: false,
+		decimation: 'off',
 		density: 0,
 		frameCallbackCount: 0,
 		queriesIssued: 0
@@ -28,7 +28,7 @@
 					queryLatencyMs: host?.queryLatencyMs ?? 0,
 					timeSinceLastQuery: host?.timeSinceLastQuery ?? 0,
 					dotRadius: diag?.dotRadius ?? 0,
-					shouldDecimate: ctx?.shouldDecimate ?? false,
+					decimation: diag?.decimation ?? 'off',
 					density: ctx?.density ?? 0,
 					frameCallbackCount: host?.frameCallbackCount ?? 0,
 					queriesIssued: host?.queriesIssued ?? 0
@@ -148,9 +148,9 @@
 				<span class="value">{lodState.dotRadius.toFixed(2)}px</span>
 			</div>
 			<div class="metric">
-				<span class="label">Should Decimate</span>
-				<span class="value" class:active={lodState.shouldDecimate}>
-					{lodState.shouldDecimate ? 'YES (JS)' : 'NO (JS)'}
+				<span class="label">M4 mode</span>
+				<span class="value" class:active={lodState.decimation !== 'off'}>
+					{lodState.decimation}
 				</span>
 			</div>
 		</div>

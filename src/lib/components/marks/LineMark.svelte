@@ -412,7 +412,10 @@
 	}
 
 	function ownDiagnostics(): Partial<MarkLODDiagnostics> {
-		return dotsRung && !dotsRung.destroyed ? { dotRadius: dotsRung.dotRadius } : {};
+		const decimation = m4Decimator ? (lodDecimate === true ? 'decimate' : 'auto') : 'off';
+		return dotsRung && !dotsRung.destroyed
+			? { decimation, dotRadius: dotsRung.dotRadius }
+			: { decimation };
 	}
 
 	const faceted = !!chartContext.fx;
@@ -498,10 +501,9 @@
 	$effect(() => {
 		const s = setup;
 		const needed = needsDensity;
-		const decimate = lodDecimate;
 		untrack(() => {
 			if (!s) return;
-			if (needed) s.ensureDensity(decimate);
+			if (needed) s.ensureDensity();
 			else s.releaseDensity();
 		});
 	});
@@ -606,19 +608,17 @@
 	});
 
 	// --- onLODChange fire ---
-	let prevDecimating = false;
+	// M4's decimate-or-pass decision is the GPU's, per frame, and not
+	// reported here: the callback follows the semantic tier (dots).
 	let prevDotsVisible = false;
 	$effect(() => {
 		const onChange = lodOnChange;
 		if (!onChange || !densityHost) return;
-		const decimating = densityHost.ctx.shouldDecimate;
 		const dotsVisible = dotsRung?.active ?? false;
-		if (decimating !== prevDecimating || dotsVisible !== prevDotsVisible) {
-			prevDecimating = decimating;
+		if (dotsVisible !== prevDotsVisible) {
 			prevDotsVisible = dotsVisible;
 			const { visibleCount, density } = densityHost.ctx;
 			onChange({
-				decimating,
 				dotRadius: dotsRung?.targetRadius ?? 0,
 				visibleCount,
 				density,

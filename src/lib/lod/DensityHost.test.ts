@@ -37,16 +37,6 @@ describe('DensityHost', () => {
 		expect(host.ctx.avgSpacing).toBeGreaterThan(0);
 	});
 
-	it('updates decimation policy in place without recreating the host', () => {
-		const { host, frame } = harness(() => 100);
-		frame();
-		expect(host.ctx.shouldDecimate).toBe(false);
-		host.setDecimate(true);
-		expect(host.ctx.shouldDecimate).toBe(true);
-		host.setDecimate(false);
-		expect(host.ctx.shouldDecimate).toBe(false);
-	});
-
 	it('takes the count from a mark that holds its points, and sends nothing', () => {
 		let held = 40;
 		const { host, query, frame } = harness(() => held);

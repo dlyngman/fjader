@@ -1,16 +1,18 @@
 // =============================================================================
-// DensityHost — density measurement + decimation hysteresis
+// DensityHost — density measurement
 //
 // Owns DuckDB count queries for viewport density and publishes results as
-// reactive $state. Consumers (rung classes like DotsRung) read
-// ctx and shouldDecimate via $derived/$effect.
+// reactive $state. Consumers (rung classes like DotsRung, onLODChange, the
+// palette) read ctx via $derived/$effect. Semantic LOD only: a line's M4
+// decimation, which draws the same pixels, is decided on the GPU per frame
+// (M4Decimator), and reads nothing here.
 //
 // A mark that already holds its points (an aggregated result: a binned line's
 // grid) counts them itself (`countInView`) and no query is sent: the count
 // query runs the mark's whole query again, over the base table, to learn a
 // number the result on screen has.
 //
-// Fire-and-forget: updates ctx and shouldDecimate, then it's done.
+// Fire-and-forget: updates ctx, then it's done.
 // No callbacks, no hooks, no spring concerns.
 //
 // Frame callback: registered with GPUCoordinator for post-render query
@@ -30,7 +32,6 @@ export interface DensityContext {
 	pixelWidth: number;
 	density: number; // points per pixel
 	avgSpacing: number; // pixels per point (NaN before first count)
-	shouldDecimate: boolean;
 }
 
 /** A mark's own count of its points in a view, or why it has none (DensityHostConfig.countInView). */
@@ -49,9 +50,6 @@ export interface DensityHostConfig {
 	 */
 	countInView?: (xLo: number, xHi: number, yLo: number, yHi: number) => HeldCount;
 	version?: () => number;
-	decimate?: boolean | 'auto';
-	densityThreshold?: number; // default 4
-	hysteresis?: number; // default 0.5
 	countDebounceMs?: number; // default 150
 	domainChangeThreshold?: number; // default 2.0
 }
@@ -73,11 +71,6 @@ export class DensityHost {
 	#asksDatabase = false;
 	/** A held count put off, to be taken when the spacing allows (#countLater). */
 	#laterTimer: ReturnType<typeof setTimeout> | null = null;
-
-	// --- Decimation config ---
-	#decimate: boolean | 'auto';
-	#densityThreshold: number;
-	#hysteresis: number;
 
 	// --- Query scheduling ---
 	#countDebounceMs: number;
@@ -102,8 +95,7 @@ export class DensityHost {
 		visibleCount: 0,
 		pixelWidth: 0,
 		density: 0,
-		avgSpacing: NaN,
-		shouldDecimate: false
+		avgSpacing: NaN
 	});
 
 	// --- Diagnostics (non-reactive, polled by test pages) ---
@@ -126,9 +118,6 @@ export class DensityHost {
 		this.#countQueryBuilder = config.countQueryBuilder;
 		this.#countInView = config.countInView ?? null;
 		this.#version = config.version ?? null;
-		this.#decimate = config.decimate ?? 'auto';
-		this.#densityThreshold = config.densityThreshold ?? 4;
-		this.#hysteresis = config.hysteresis ?? 0.5;
 		this.#countDebounceMs = config.countDebounceMs ?? 150;
 		this.#domainChangeThreshold = config.domainChangeThreshold ?? 2.0;
 
@@ -272,7 +261,7 @@ export class DensityHost {
 		return true;
 	}
 
-	/** A count of the view [lo, hi]: the diagnostics, the context, the decimation. */
+	/** A count of the view [lo, hi]: the diagnostics and the context. */
 	#applyCount(count: number, lo: number, hi: number): void {
 		this.visibleCount = count;
 		this.#lastCountTime = performance.now();
@@ -288,16 +277,6 @@ export class DensityHost {
 		this.ctx.pixelWidth = pw;
 		this.ctx.density = density;
 		this.ctx.avgSpacing = avgSpacing;
-
-		// Evaluate decimation with hysteresis
-		this.#evaluateDecimation(density);
-	}
-
-	/** Update decimation policy without recreating the host. */
-	setDecimate(decimate: boolean | 'auto'): void {
-		if (this.#decimate === decimate) return;
-		this.#decimate = decimate;
-		if (this.ctx.measured) this.#evaluateDecimation(this.ctx.density);
 	}
 
 	#shouldQueryCount(lo: number, hi: number): boolean {
@@ -356,23 +335,6 @@ export class DensityHost {
 			if (seq === this.#querySequence) {
 				this.#countQueryPending = false;
 			}
-		}
-	}
-
-	// =========================================================================
-	// Decimation hysteresis
-	// =========================================================================
-
-	#evaluateDecimation(density: number): void {
-		if (this.#decimate === true) {
-			this.ctx.shouldDecimate = true;
-		} else if (this.#decimate === false) {
-			this.ctx.shouldDecimate = false;
-		} else {
-			// 'auto': hysteresis — decimate at threshold, un-decimate at threshold - margin
-			this.ctx.shouldDecimate = this.ctx.shouldDecimate
-				? density >= this.#densityThreshold - this.#hysteresis
-				: density >= this.#densityThreshold;
 		}
 	}
 

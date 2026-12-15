@@ -630,7 +630,6 @@ export interface LODDotsConfig {
 
 /** LOD state snapshot, passed to onLODChange callback. */
 export interface LODChangeState {
-	decimating: boolean;
 	dotRadius: number;
 	visibleCount: number;
 	density: number;

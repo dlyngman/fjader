@@ -238,14 +238,14 @@ describe('a mark’s one param surface', () => {
 		expect(surface.getDensityHost()).toBeNull();
 		expect(gpu.addFrameCallback).not.toHaveBeenCalled();
 
-		const host = mark.ensureDensity('auto');
+		const host = mark.ensureDensity();
 		expect(host).not.toBeNull();
 		expect(surface.getDensityHost()).toBe(host);
 		expect(surface.getDensityCtx()).toBe(host!.ctx);
 		expect(gpu.addFrameCallback).toHaveBeenCalledTimes(1);
 
 		// Calling again reuses the existing host without registering another callback.
-		expect(mark.ensureDensity(false)).toBe(host);
+		expect(mark.ensureDensity()).toBe(host);
 		expect(gpu.addFrameCallback).toHaveBeenCalledTimes(1);
 
 		mark.releaseDensity();
@@ -254,7 +254,7 @@ describe('a mark’s one param surface', () => {
 		expect(gpu.removeFrameCallback).toHaveBeenCalledTimes(1);
 
 		// Re-acquiring and destroying cleans it up automatically.
-		mark.ensureDensity(true);
+		mark.ensureDensity();
 		mark.destroy();
 		expect(mark.densityHost).toBeNull();
 		expect(gpu.removeFrameCallback).toHaveBeenCalledTimes(2);
