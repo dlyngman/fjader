@@ -16,15 +16,20 @@ function harness() {
 		removeFrameCallback: (fn: () => void) => frames.splice(frames.indexOf(fn), 1)
 	};
 	const target: [number, number] = [0, 1000];
+	/** The domain as drawn: the target's unless a test springs it apart. */
+	const current: [number, number] = [0, 1000];
 	const chart = {
-		xScaleState: { domain: { target } },
+		xScaleState: { domain: { target, current } },
 		yScaleState: null,
 		innerWidth: 400,
 		innerHeight: 300,
 		binStepMultiplier: 1
 	};
 	/** A mark: its rung, the domain its bins were last resolved at, its re-bins. */
-	const mark = (differ = true) => {
+	const mark = (
+		differ = true,
+		more: Partial<ConstructorParameters<typeof AdaptiveBinRung>[2]> = {}
+	) => {
 		const state = { domain: null as [number, number] | null, rebins: [] as number[][], asked: 0 };
 		const rung = new AdaptiveBinRung(coordinator as never, chart as never, {
 			binAxes: ['x'],
@@ -37,14 +42,17 @@ function harness() {
 			triggerReBin: (_axis, domain) => {
 				state.domain = [domain[0], domain[1]];
 				state.rebins.push([domain[0], domain[1]]);
-			}
+			},
+			...more
 		});
 		return { rung, state, bins: () => bin('v').padding(INFO, 'linear', state.domain) };
 	};
-	/** Move the view, render a frame, and let the debounce run. */
-	const view = (lo: number, hi: number) => {
+	/** Move the view (drawn at `drawn`, else at it), render a frame, and let the debounce run. */
+	const view = (lo: number, hi: number, drawn: [number, number] = [lo, hi]) => {
 		target[0] = lo;
 		target[1] = hi;
+		current[0] = drawn[0];
+		current[1] = drawn[1];
 		for (const frame of [...frames]) frame();
 		vi.advanceTimersByTime(20);
 	};
@@ -291,5 +299,50 @@ describe('the bins readout at the multiplier’s bounds', () => {
 
 	it('a path mark’s own bound first', () => {
 		expect(rungAt(4.5, 'finest').readout()).toBe('12 h bins · finest');
+	});
+
+	describe('held until its window holds the drawn domain', () => {
+		/** As Bins answers it: the target's window, 1.5 views each side. */
+		const covers = (
+			_axis: 'x' | 'y',
+			t: readonly [number, number],
+			d: readonly [number, number]
+		) => {
+			const w = t[1] - t[0];
+			return d[0] >= t[0] - 1.5 * w && d[1] <= t[1] + 1.5 * w;
+		};
+
+		it('waits on a deep zoom-in while the drawn domain is wider, then re-bins at the target', () => {
+			const { mark, view } = harness();
+			const a = mark(true, { rebinCovers: covers });
+			view(0, 1000);
+			const first = a.state.rebins.length;
+			// The target jumps to [500, 510]; the drawn domain springs in.
+			view(500, 510, [0, 1000]);
+			view(500, 510, [300, 700]);
+			expect(a.state.rebins).toHaveLength(first);
+			view(500, 510, [495, 520]);
+			expect(a.state.rebins.at(-1)).toEqual([500, 510]);
+		});
+
+		it('does not wait on a zoom-out: the wider window holds the drawn domain', () => {
+			const { mark, view } = harness();
+			const a = mark(true, { rebinCovers: covers });
+			view(500, 510);
+			const first = a.state.rebins.length;
+			view(0, 1000, [495, 515]);
+			expect(a.state.rebins).toHaveLength(first + 1);
+		});
+
+		it('passes the drawn domain beside the target to the window while no re-bin is due', () => {
+			const { mark, view } = harness();
+			const seen: number[][] = [];
+			mark(true, {
+				onViewport: (_axis, t, d) => seen.push([t[0], t[1], d[0], d[1]])
+			});
+			view(0, 1000);
+			view(100, 1100, [40, 1040]);
+			expect(seen.at(-1)).toEqual([100, 1100, 40, 1040]);
+		});
 	});
 });

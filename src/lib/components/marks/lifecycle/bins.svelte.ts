@@ -38,6 +38,7 @@ import {
 	binExtent,
 	binWindowFor,
 	binWindowNeedsMove,
+	MARGIN,
 	viewInBinUnits,
 	windowCoversRange,
 	windowPaddedBins
@@ -614,16 +615,17 @@ export class Bins {
 	 * Re-bin `axis` at the view `domain`: the window around it first, for a
 	 * mark that pads one, then the bins (#lastBinDomain), so the parts change
 	 * once and their first query carries the window. The rebin watch's
-	 * (AdaptiveBinRung.triggerReBin), and a path's first window (#onViewport).
+	 * (AdaptiveBinRung.triggerReBin), and a first window (#onViewport), which
+	 * places it `around` a view of its own (the drawn domain's centre).
 	 */
-	rebinTo(axis: string, domain: readonly number[]): void {
+	rebinTo(axis: string, domain: readonly number[], around: readonly number[] = domain): void {
 		if (axis === 'x' || axis === 'y') this.#noteView(axis, [domain[0], domain[1]]);
 		// The window around the new view, set before the parts change: the
 		// re-registration's first query reads it as it is sent.
 		if (this.#windowedAxis() === axis) {
 			const scratch = this.#viewScratch;
-			scratch[0] = domain[0];
-			scratch[1] = domain[1];
+			scratch[0] = around[0];
+			scratch[1] = around[1];
 			const view = viewInBinUnits(scratch, this.#host.timeOrigin(axis), scratch);
 			const band = this.#windowBand(axis, [domain[0], domain[1]]);
 			// A path whose window would hold the whole extent pads it without one:
@@ -651,18 +653,55 @@ export class Bins {
 	 * Allocates nothing once the field's name is known.
 	 */
 	#windowCoversField(axis: 'x' | 'y', view: readonly [number, number]): boolean {
+		const stats = this.#fieldStatsOf(axis);
+		if (!stats) return false;
+		return windowCoversRange(view, Number(stats.min), Number(stats.max));
+	}
+
+	/** The binned field's statistics on `axis` (its min and max in the bins' units), or null. */
+	#fieldStatsOf(axis: 'x' | 'y'): { min?: unknown; max?: unknown } | null {
 		let name = this.#binFieldNames.get(axis);
 		if (name === undefined) {
 			const node =
 				this.#nodes.get(`${axis}1`) ?? this.#nodes.get(`${axis}2`) ?? this.#nodes.get(axis);
-			if (!node) return false;
+			if (!node) return null;
 			name = typeof node.field === 'string' ? node.field : node.field.toString();
 			this.#binFieldNames.set(axis, name);
 		}
-		const stats = this.#host.fieldStats()?.[name];
-		if (!stats) return false;
-		return windowCoversRange(view, Number(stats.min), Number(stats.max));
+		return (this.#host.fieldStats()?.[name] as { min?: unknown; max?: unknown }) ?? null;
 	}
+
+	/**
+	 * Whether a rebin at the `target` view would set a window that holds the
+	 * domain as `drawn` (AdaptiveBinRung's rebinCovers), as far as the field
+	 * has data: the rebin waits until it does, so new bins over a window do not
+	 * leave the plot's edges empty while the drawn domain is still wider. True
+	 * for a mark that pads no window there, and where the window would hold the
+	 * whole extent (none is set). Against the window before snapping, which
+	 * only widens it. Allocates nothing: asked every frame a rebin is due.
+	 */
+	rebinCovers(
+		axis: 'x' | 'y',
+		target: readonly [number, number],
+		drawn: readonly [number, number]
+	): boolean {
+		if (this.#windowedAxis() !== axis) return true;
+		const origin = this.#host.timeOrigin(axis);
+		const t = viewInBinUnits(target, origin, this.#viewScratch);
+		if (this.#dropsCoveringWindow() && this.#windowCoversField(axis, t)) return true;
+		const width = t[1] - t[0];
+		const lo = t[0] - MARGIN * width;
+		const hi = t[1] + MARGIN * width;
+		const d = viewInBinUnits(drawn, origin, this.#drawnScratch);
+		const stats = this.#fieldStatsOf(axis);
+		const min = stats ? Number(stats.min) : -Infinity;
+		const max = stats ? Number(stats.max) : Infinity;
+		return Math.max(d[0], min) >= lo && Math.min(d[1], max) <= hi;
+	}
+	/** The drawn domain in the bins' units, for rebinCovers and #onViewport: reused. */
+	#drawnScratch: [number, number] = [0, 0];
+	/** A window's view in the scale's units (#onViewport): reused. */
+	#placedScratch: [number, number] = [0, 0];
 	/** The binned field's name per axis, for #windowCoversField. Plain: fixed per mark. */
 	#binFieldNames = new Map<string, string>();
 
@@ -699,7 +738,11 @@ export class Bins {
 	 * window when it no longer serves the view, and re-queries. A mark that
 	 * stops windowing (fitDomain off) goes back to the whole extent.
 	 */
-	onViewport(axis: 'x' | 'y', domain: [number, number]): void {
+	onViewport(
+		axis: 'x' | 'y',
+		domain: [number, number],
+		drawn: readonly [number, number] = domain
+	): void {
 		this.#noteView(axis, domain);
 		const handle = this.#host.handle();
 		if (!handle) return;
@@ -729,23 +772,37 @@ export class Bins {
 		// level without a rebin when the bins come out the same), and the cap the
 		// window lifts must be counted at the view the window is around. The
 		// parts change once, and their re-registration's query carries it.
+		//
+		// Placed at the drawn domain's centre, at the target's width: a brush
+		// dragged fast leads its drawn domain by more than the window's margin,
+		// and a window around the target cut the drawn domain's trailing edge.
+		// The target's width, as the bins (and a path's cap on them) are the
+		// target's: the drawn domain is within a level of it.
+		const placed = this.#placedScratch;
+		const half = (domain[1] - domain[0]) / 2;
+		const centre = (drawn[0] + drawn[1]) / 2;
+		placed[0] = centre - half;
+		placed[1] = centre + half;
+		const origin = this.#host.timeOrigin(axis);
 		if (!current && this.#dropsCoveringWindow()) {
 			if (!this.#host.parts()?.bins?.[`${axis}1`]) return;
-			const view = viewInBinUnits(domain, this.#host.timeOrigin(axis), this.#viewScratch);
+			const view = viewInBinUnits(placed, origin, this.#viewScratch);
 			if (this.#windowCoversField(axis, view)) return;
-			this.rebinTo(axis, domain);
+			this.rebinTo(axis, domain, placed);
 			return;
 		}
 		const band = this.#host.parts()?.bins?.[`${axis}1`];
-		const view = viewInBinUnits(domain, this.#host.timeOrigin(axis), this.#viewScratch);
-		if (!binWindowNeedsMove(current, view, band ? binExtent(band) : null)) return;
+		// Moved when it no longer serves the domain as drawn.
+		const seen = viewInBinUnits(drawn, origin, this.#drawnScratch);
+		if (!binWindowNeedsMove(current, seen, band ? binExtent(band) : null)) return;
+		const view = viewInBinUnits(placed, origin, this.#viewScratch);
 		// A path (or a heatmap) zoomed out until its window would hold the whole
 		// extent drops it,
 		// as a rebin there would (#rebinTo): its query meets the whole extent's in
 		// the cache, and its bins are capped for the extent again. Not by clearing
 		// the window alone, which would send the window's bins unwindowed.
 		if (this.#dropsCoveringWindow() && this.#windowCoversField(axis, view)) {
-			this.rebinTo(axis, domain);
+			this.rebinTo(axis, domain, placed);
 			return;
 		}
 		handle.setBinWindow(binWindowFor(view, band), true);

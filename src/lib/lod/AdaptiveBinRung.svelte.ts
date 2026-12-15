@@ -54,17 +54,42 @@ export interface AdaptiveBinRungConfig {
 	 */
 	held?: () => 'finest' | 'coarsest' | null;
 	/**
-	 * Each frame's viewport on a binned axis while no rebin is due, for the
-	 * mark's bin window (bin-window.ts). Not called while a rebin is due: the
-	 * rebin carries the window, and moving it first would query the old step.
-	 * The domain is the rung's own buffer: read it, do not keep it.
+	 * Each frame's view on a binned axis while no rebin is due, for the mark's
+	 * bin window (bin-window.ts): the target (the bins are planned at it) and
+	 * the domain as drawn, which the window must hold (a brush dragged fast
+	 * leads its drawn domain by more than the window's margin). Not called
+	 * while a rebin is due: the rebin carries the window, and moving it first
+	 * would query the old step. Both are the rung's own buffers: read them, do
+	 * not keep them.
 	 */
-	onViewport?: (axis: 'x' | 'y', domain: [number, number]) => void;
+	onViewport?: (axis: 'x' | 'y', target: [number, number], drawn: [number, number]) => void;
+	/**
+	 * Whether a rebin at the `target` view would set a window that holds the
+	 * view as `drawn`. A rebin waits until it does: zoomed in from far out,
+	 * the new bins over a window around the target would leave the plot's
+	 * edges empty while the drawn domain is still wider. Absent: always.
+	 * Called every frame a rebin is due: no allocation.
+	 */
+	rebinCovers?: (
+		axis: 'x' | 'y',
+		target: readonly [number, number],
+		drawn: readonly [number, number]
+	) => boolean;
 	/**
 	 * The bins as they are planned for the view `lo..hi` now (at the current
 	 * multiplier), in words: `1 h bins`, `bins of 2.5`. For the readout.
 	 */
 	binLabel?: (axis: 'x' | 'y', lo: number, hi: number) => string | null;
+}
+
+/** What the rung reads of a continuous scale's domain. */
+interface ScaleDomainReads {
+	/** A new array on each read. */
+	readonly target?: readonly [number, number];
+	/** The target in a reused buffer, where the scale has one. */
+	readonly targetBuffer?: ArrayLike<number>;
+	/** The domain as drawn, in a reused buffer. */
+	readonly current?: ArrayLike<number>;
 }
 
 export class AdaptiveBinRung {
@@ -80,7 +105,10 @@ export class AdaptiveBinRung {
 	#triggerReBin: (axis: string, domain: number[]) => void;
 	#held: (() => 'finest' | 'coarsest' | null) | null;
 	#binLabel: ((axis: 'x' | 'y', lo: number, hi: number) => string | null) | null;
-	#onViewport: ((axis: 'x' | 'y', domain: [number, number]) => void) | null;
+	#onViewport:
+		| ((axis: 'x' | 'y', target: [number, number], drawn: [number, number]) => void)
+		| null;
+	#rebinCovers: AdaptiveBinRungConfig['rebinCovers'] | null;
 
 	// --- Internal state ---
 	#frameCallback: ((isAnimating: boolean) => void) | null;
@@ -104,6 +132,8 @@ export class AdaptiveBinRung {
 	#seenData = false;
 	/** The view read this frame, per axis: reused, so a frame allocates nothing. */
 	#view: { x: [number, number]; y: [number, number] } = { x: [0, 0], y: [0, 0] };
+	/** The domain as drawn this frame, per axis (#readDrawn): reused. */
+	#drawn: { x: [number, number]; y: [number, number] } = { x: [0, 0], y: [0, 0] };
 	#rebinTimeout: ReturnType<typeof setTimeout> | null = null;
 
 	// --- Diagnostics (non-reactive, polled) ---
@@ -213,6 +243,7 @@ export class AdaptiveBinRung {
 		this.#held = config.held ?? null;
 		this.#binLabel = config.binLabel ?? null;
 		this.#onViewport = config.onViewport ?? null;
+		this.#rebinCovers = config.rebinCovers ?? null;
 		this.#prevMultiplier = chartContext.binStepMultiplier ?? 1.0;
 
 		// Frame callback for domain watching
@@ -279,9 +310,11 @@ export class AdaptiveBinRung {
 				this.#viewLevel[axis] = this.#levelOf(axis, view[0], view[1]);
 			}
 			if (this.#viewLevel[axis] !== this.#level[axis]) {
-				this.#debouncedReBin(axis);
+				// Held until the window it sets holds the drawn domain: the old
+				// bins stretch meanwhile, rather than the new leave edges empty.
+				if (this.#covers(axis)) this.#debouncedReBin(axis);
 			} else {
-				this.#onViewport?.(axis, view);
+				this.#onViewport?.(axis, view, this.#readDrawn(axis) ? this.#drawn[axis] : view);
 			}
 		}
 	}
@@ -290,19 +323,46 @@ export class AdaptiveBinRung {
 	// Domain reading + re-bin decision
 	// =========================================================================
 
-	/** The axis's target domain into `#view[axis]`; false when it has none. */
-	#readView(axis: 'x' | 'y'): boolean {
+	/** The axis's domain accessor, when it is a continuous scale's. */
+	#domainOf(axis: 'x' | 'y'): ScaleDomainReads | null {
 		const scaleState =
 			axis === 'x' ? this.#chartContext.xScaleState : this.#chartContext.yScaleState;
-		if (!scaleState || !('domain' in scaleState)) return false;
-		const domain = (scaleState as { domain?: { target?: [number, number] } }).domain;
-		if (!domain?.target) return false;
-		const [lo, hi] = domain.target;
+		if (!scaleState || !('domain' in scaleState)) return null;
+		return (scaleState as { domain?: ScaleDomainReads }).domain ?? null;
+	}
+
+	/** The axis's target domain into `#view[axis]`; false when it has none. */
+	#readView(axis: 'x' | 'y'): boolean {
+		const domain = this.#domainOf(axis);
+		// The reused buffer, where the scale has one: `target` is a new array.
+		const target = domain?.targetBuffer ?? domain?.target;
+		if (!target) return false;
+		const lo = target[0];
+		const hi = target[1];
 		if (!isFinite(lo) || !isFinite(hi) || lo >= hi) return false;
 		const view = this.#view[axis];
 		view[0] = lo;
 		view[1] = hi;
 		return true;
+	}
+
+	/** The axis's domain as drawn into `#drawn[axis]`; false when it has none. */
+	#readDrawn(axis: 'x' | 'y'): boolean {
+		const current = this.#domainOf(axis)?.current;
+		if (!current) return false;
+		const lo = current[0];
+		const hi = current[1];
+		if (!isFinite(lo) || !isFinite(hi) || lo >= hi) return false;
+		const drawn = this.#drawn[axis];
+		drawn[0] = lo;
+		drawn[1] = hi;
+		return true;
+	}
+
+	/** Whether a rebin at the view read now would hold the drawn domain (config.rebinCovers). */
+	#covers(axis: 'x' | 'y'): boolean {
+		if (!this.#rebinCovers || !this.#readDrawn(axis)) return true;
+		return this.#rebinCovers(axis, this.#view[axis], this.#drawn[axis]);
 	}
 
 	#debouncedReBin(axis: 'x' | 'y'): void {
@@ -316,6 +376,8 @@ export class AdaptiveBinRung {
 			const view = this.#view[axis];
 			const level = this.#levelOf(axis, view[0], view[1]);
 			if (level === this.#level[axis]) return;
+			// Still not held (the view moved on): the frame loop asks again.
+			if (!this.#covers(axis)) return;
 			// The same bins at this level (a nice step spans several): nothing to
 			// query. The level is taken, so the question is not asked every frame.
 			if (!this.#binsDiffer(axis, view[0], view[1])) {

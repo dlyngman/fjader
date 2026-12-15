@@ -227,6 +227,25 @@ describe('the window of a mark binned on both axes', () => {
 		expect(handle.params.binWindow ?? null).toBeNull();
 	});
 
+	it('is placed at the drawn domain’s centre, at the target’s width', () => {
+		// A brush dragged fast: the target leads the drawn domain by 3 views.
+		const { plan, handle } = heatmap();
+		plan.onViewport('x', [530, 540], [500, 510]);
+		const window = handle.params.binWindow!;
+		expect(window[0]).toBeLessThanOrEqual(500);
+		expect(window[1]).toBeGreaterThanOrEqual(510);
+		expect(window[1]).toBeLessThan(540);
+	});
+
+	it('moves when the drawn domain nears its edge, not the target', () => {
+		const { plan, handle } = heatmap();
+		plan.onViewport('x', [500, 510]);
+		const window = handle.params.binWindow;
+		// The target far ahead, the drawn domain still inside the window.
+		plan.onViewport('x', [600, 610], [500, 510]);
+		expect(handle.params.binWindow).toBe(window);
+	});
+
 	it('is not set at the whole extent, nor before the domains are registered', () => {
 		const whole = heatmap();
 		whole.plan.onViewport('x', [0, 1000]);
@@ -234,6 +253,28 @@ describe('the window of a mark binned on both axes', () => {
 		const early = heatmap({ domainsSet: () => false });
 		early.plan.onViewport('x', [500, 510]);
 		expect(early.handle.params.binWindow ?? null).toBeNull();
+	});
+});
+
+describe('whether a rebin’s window holds the drawn domain', () => {
+	it('does when the window would hold the whole extent: none is set', () => {
+		expect(bins(HEATMAP).rebinCovers('x', [0, 1000], [0, 1000])).toBe(true);
+	});
+
+	it('does not while a deep zoom-in’s drawn domain is wider, then does', () => {
+		const plan = bins(HEATMAP);
+		expect(plan.rebinCovers('x', [500, 510], [0, 1000])).toBe(false);
+		expect(plan.rebinCovers('x', [500, 510], [490, 520])).toBe(true);
+	});
+
+	it('only as far as the field has data', () => {
+		// The target at the field's end: the drawn domain past it holds nothing.
+		expect(bins(HEATMAP).rebinCovers('x', [990, 1000], [980, 1100])).toBe(true);
+	});
+
+	it('always for an axis the mark pads no window on', () => {
+		expect(bins(HEATMAP).rebinCovers('y', [5, 6], [0, 10])).toBe(true);
+		expect(bins(HISTOGRAM).rebinCovers('x', [500, 510], [0, 1000])).toBe(true);
 	});
 });
 

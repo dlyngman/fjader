@@ -1174,7 +1174,8 @@ export class MarkLifecycleV2 {
 							: String;
 					return binIntervalText(bins, formatValue);
 				},
-				onViewport: (axis, domain) => this.#bins.onViewport(axis, domain),
+				onViewport: (axis, target, drawn) => this.#bins.onViewport(axis, target, drawn),
+				rebinCovers: (axis, target, drawn) => this.#bins.rebinCovers(axis, target, drawn),
 				triggerReBin: (axis, domain) => this.#bins.rebinTo(axis, domain)
 			});
 		}
