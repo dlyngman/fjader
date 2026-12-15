@@ -52,6 +52,8 @@
 	 *                catmull-rom, …): with ?capture=1, a curve's tangents at
 	 *                the view's edges are in the net. Saved with -NAME in the
 	 *                captures' name.
+	 *   ?decimate=true|false  the default chart forced to decimate, or raw:
+	 *                with ?capture=1, whether the two draw the same pixels
 	 *   ?capture=1   adds "Save captures": the capture net (../capture-net.js)
 	 *                under the decimator; implies ?chart=auto. The line at
 	 *                rest in five states: load (whole extent), zoom-9x,
@@ -103,6 +105,14 @@
 	const m4split = search?.get('m4split') === '1';
 	/** ?curve=NAME: the default chart's curve (monotone, catmull-rom, …). */
 	const curve = search?.get('curve') ?? undefined;
+	/**
+	 * ?decimate=true|false: the default chart forced to decimate, or drawn
+	 * raw (no decimator): with ?capture=1, a capture of each says whether
+	 * the two draw the same pixels, which M4 choosing between them per frame
+	 * relies on. Saved with -decimate-<value> in the captures' name.
+	 */
+	const decimateParam = search?.get('decimate');
+	const decimate = decimateParam === 'true' ? true : decimateParam === 'false' ? false : undefined;
 	gpuCoordinator.m4SplitPasses = m4split;
 	/** The rows the table holds: three whole series, so up to two more than asked. */
 	const tableRows = perSeries * 3;
@@ -358,7 +368,7 @@
 
 	/** The state being captured, for the button; '' when not capturing. */
 	let capturing = $state('');
-	const capturedAs = `captures-m4-${only ?? 'all'}-${rows}${curve ? `-${curve}` : ''}.json`;
+	const capturedAs = `captures-m4-${only ?? 'all'}-${rows}${curve ? `-${curve}` : ''}${decimate === undefined ? '' : `-decimate-${decimate}`}.json`;
 
 	/**
 	 * Run `fn` with dispatched pointer events taking the place of the real one:
@@ -546,7 +556,7 @@
 			{/if}
 			{#if running}<strong>don't move the mouse</strong>{/if}
 		</p>
-		<MainView {only} rows={tableRows} {onLODChange} {curve} />
+		<MainView {only} rows={tableRows} {onLODChange} {curve} {decimate} />
 	{/if}
 </div>
 

@@ -177,12 +177,32 @@ interface Plan {
 	offset: number;
 }
 
-/** After: plan, scan (chunked as the kernel), emit at final places. */
-function planScanEmit(input: Input, bins: Bin[]): { out: Output; writes: Uint8Array } {
+/**
+ * After: plan, scan (chunked as the kernel), emit at final places.
+ * `windowed`: a line sorted along x, whose boundary bins keep what a windowed
+ * passthrough draws there (PLAN_SHADER): the row nearest the view and the
+ * next one, the nearest beside the view's bins in the block's order.
+ */
+function planScanEmit(
+	input: Input,
+	bins: Bin[],
+	windowed = false
+): { out: Output; writes: Uint8Array } {
 	const { numBins, numSeries } = input;
+	const reversed = input.domain[1] < input.domain[0];
 	// Plan: unique candidates, then drop a point equal in bits to the last kept.
-	const plan: Plan[] = bins.map((b) => {
+	const plan: Plan[] = bins.map((b, key) => {
 		if (b.firstIdx === EMPTY) return { idx: [], count: 0, offset: 0 };
+		const local = key % numBins;
+		const low = local === 0;
+		const high = local === numBins - 1;
+		if (windowed && (low || high)) {
+			const before = (low && !reversed) || (high && reversed);
+			const nearest = before ? b.lastIdx : b.firstIdx;
+			const next = before ? b.lastIdx - 1 : b.firstIdx + 1;
+			const idx = b.lastIdx === b.firstIdx ? [nearest] : low ? [next, nearest] : [nearest, next];
+			return { idx, count: idx.length, offset: 0 };
+		}
 		const idx = uniqueSorted(b);
 		const kept = [idx[0]];
 		for (let i = 1; i < idx.length; i++) {
@@ -664,5 +684,151 @@ describe('M4 windowed passthrough: draws every segment in view, from a window of
 			input.domain = [input.domain[1], input.domain[0]];
 			expectDrawsEverySegment(input);
 		}
+	});
+});
+
+/**
+ * Auto (decimationMode 0) as the window scan decides it: decimate when a
+ * series' window holds more than four rows a bin, the most a decimated series
+ * draws, else pass the window through. Modelled from the windows the window
+ * kernel makes (windowedRows), a series' count being its rows there.
+ */
+function autoDecides(input: Input): { decimate: boolean; perSeries: number[]; total: number } {
+	const rows = windowedRows(input, binPoints(input));
+	const perSeries = Array.from({ length: input.numSeries }, () => 0);
+	for (const r of rows) perSeries[Math.trunc(valueOf(input.series[r]))]++;
+	const most = Math.max(0, ...perSeries);
+	return { decimate: most > 4 * input.numBins, perSeries, total: rows.length };
+}
+
+/** `n` rows of one series evenly across the view [0, 1], none off it. */
+function evenRows(n: number, numBins: number, numSeries = 1, series = 0): Input {
+	return {
+		x: Uint32Array.from({ length: n }, (_, i) => bitsOf((i + 0.5) / n)),
+		y: Uint32Array.from({ length: n }, (_, i) => bitsOf(Math.sin(i))),
+		series: new Uint32Array(n).fill(bitsOf(series)),
+		color: new Uint32Array(n),
+		numBins,
+		numSeries,
+		domain: [0, 1]
+	};
+}
+
+describe('M4 auto: the GPU picks decimate or passthrough from the drawn view', () => {
+	it('passes a sparse view through, and decimates a dense one', () => {
+		expect(autoDecides(evenRows(200, 102)).decimate).toBe(false);
+		expect(autoDecides(evenRows(5000, 102)).decimate).toBe(true);
+	});
+
+	it('at four rows a bin passes through; one more decimates', () => {
+		expect(autoDecides(evenRows(4 * 102, 102)).decimate).toBe(false);
+		expect(autoDecides(evenRows(4 * 102 + 1, 102)).decimate).toBe(true);
+	});
+
+	it('decimates one dense series among empty ones, by the series, not the total', () => {
+		// Series 2 of 4 dense, the rest empty: the total is under the output's
+		// size, a series is not under its block.
+		const input = evenRows(4 * 102 + 50, 102, 4, 2);
+		const { decimate, total } = autoDecides(input);
+		expect(total).toBeLessThan(4 * 102 * 4);
+		expect(decimate).toBe(true);
+	});
+
+	it('passing through, no series exceeds its block and the rows fit the blocks', () => {
+		// What lets the decimator read the blocks whole in auto (outputFor).
+		let passed = 0;
+		for (let seed = 1; seed <= 40; seed++) {
+			const input = sortedInput(seed, 3000, 257, 4);
+			const { decimate, perSeries, total } = autoDecides(input);
+			if (decimate) continue;
+			passed++;
+			for (const n of perSeries) expect(n).toBeLessThanOrEqual(4 * input.numBins);
+			expect(total).toBeLessThanOrEqual(4 * input.numBins * input.numSeries);
+		}
+		// Not vacuous: some of these views pass through.
+		expect(passed).toBeGreaterThan(5);
+	});
+
+	it('a view of nothing draws nothing either way: passthrough, no rows', () => {
+		const input = evenRows(1000, 102);
+		input.domain = [5, 6];
+		expect(autoDecides(input)).toMatchObject({ decimate: false, total: 0 });
+	});
+});
+
+/** A series' points in a decimated output: its block's rows before the NaN padding, as source rows. */
+function decimatedRows(input: Input, windowed: boolean): number[][] {
+	const bins = binPoints(input);
+	// The output holds bits, not sources: map each emitted point back by the plan.
+	const { numBins, numSeries } = input;
+	const out: number[][] = Array.from({ length: numSeries }, () => []);
+	const reversed = input.domain[1] < input.domain[0];
+	bins.forEach((b, key) => {
+		if (b.firstIdx === EMPTY) return;
+		const series = Math.floor(key / numBins);
+		const local = key % numBins;
+		const low = local === 0;
+		const high = local === numBins - 1;
+		if (windowed && (low || high)) {
+			const before = (low && !reversed) || (high && reversed);
+			const nearest = before ? b.lastIdx : b.firstIdx;
+			const next = before ? b.lastIdx - 1 : b.firstIdx + 1;
+			out[series].push(
+				...(b.lastIdx === b.firstIdx ? [nearest] : low ? [next, nearest] : [nearest, next])
+			);
+		} else {
+			out[series].push(...uniqueSorted(b));
+		}
+	});
+	return out;
+}
+
+describe('M4 decimate at the view’s edges: the rows a windowed passthrough draws there', () => {
+	/** Each series' rows in the passthrough window, in order. */
+	const windowBySeries = (input: Input) => {
+		const rows = windowedRows(input, binPoints(input));
+		const by: number[][] = Array.from({ length: input.numSeries }, () => []);
+		for (const r of rows) by[Math.trunc(valueOf(input.series[r]))].push(r);
+		return by;
+	};
+
+	for (const reversed of [false, true]) {
+		it(`the same two rows each side, the nearest next to the view${reversed ? ' (x reversed)' : ''}`, () => {
+			let checked = 0;
+			for (let seed = 1; seed <= 30; seed++) {
+				const input = sortedInput(seed, 3000, 257, 3);
+				if (reversed) input.domain = [input.domain[1], input.domain[0]];
+				const window = windowBySeries(input);
+				const decimated = decimatedRows(input, true);
+				const bins = binPoints(input);
+				for (let s = 0; s < input.numSeries; s++) {
+					const w = window[s];
+					const d = decimated[s];
+					if (w.length < 2) continue;
+					// Block order is bin order: x ascending, or descending when reversed.
+					const [first, last] = [
+						bins[s * input.numBins],
+						bins[s * input.numBins + input.numBins - 1]
+					];
+					const lowRows = first.firstIdx === EMPTY ? 0 : first.lastIdx === first.firstIdx ? 1 : 2;
+					const highRows = last.firstIdx === EMPTY ? 0 : last.lastIdx === last.firstIdx ? 1 : 2;
+					const inOrder = reversed ? [...w].reverse() : w;
+					// The low bin's rows lead the block; the high bin's end it.
+					expect(d.slice(0, lowRows)).toEqual(inOrder.slice(0, lowRows));
+					if (highRows > 0) expect(d.slice(-highRows)).toEqual(inOrder.slice(-highRows));
+					checked += lowRows + highRows > 0 ? 1 : 0;
+				}
+			}
+			expect(checked).toBeGreaterThan(20);
+		});
+	}
+
+	it('unwindowed, a boundary bin keeps its four (a line in its own order can loop back in x)', () => {
+		const input = sortedInput(3, 3000, 257, 3);
+		const bins = binPoints(input);
+		const d = decimatedRows(input, false);
+		const b0 = bins[0];
+		if (b0.firstIdx !== EMPTY)
+			expect(d[0].slice(0, uniqueSorted(b0).length)).toEqual(uniqueSorted(b0));
 	});
 });

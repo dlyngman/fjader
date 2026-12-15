@@ -11,7 +11,19 @@
 	 * curve:       the default chart's curve (LineMark's own default when
 	 *              not given).
 	 */
-	let { only = null, rows = 100_000, onLODChange = undefined, curve = undefined } = $props();
+	let {
+		only = null,
+		rows = 100_000,
+		onLODChange = undefined,
+		curve = undefined,
+		/** The default chart's lod.decimate, when forced (the page's ?decimate=). */
+		decimate = undefined
+	} = $props();
+	const autoLod = $derived(
+		onLODChange || decimate !== undefined
+			? { ...(onLODChange ? { onLODChange } : {}), ...(decimate !== undefined ? { decimate } : {}) }
+			: undefined
+	);
 	const perSeries = $derived((rows / 3).toLocaleString());
 </script>
 
@@ -71,7 +83,7 @@
 					stroke="series"
 					{curve}
 					strokeWidth={1.5}
-					lod={onLODChange ? { onLODChange } : undefined}
+					lod={autoLod}
 				/>
 
 				<Crosshair />
