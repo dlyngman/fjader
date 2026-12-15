@@ -31,6 +31,8 @@
 	 *   ?gputime=0   no GPU timing in the frame probe (it allocates per submit)
 	 *   ?hide=a,b    leave out these marks (by _markId): what a chart costs without
 	 *                them, as pass times cannot be split by mark
+	 *   ?xfade=MS    a rebin crossfade (the heatmap's) about MS long to 95%;
+	 *                0: none, the cells snap as before
 	 *
 	 * Two runs, two questions. The default (200k, every chart) is for what an
 	 * origin move costs and how its results land: those depend on depth, not
@@ -59,6 +61,10 @@
 	 * `scripts/measure/deeptime.py` tabulates it (docs/measuring.md).
 	 */
 	import { initFjader } from '$lib';
+	import {
+		crossfadeTuning,
+		seamFadeStiffnessFor
+	} from '$lib/components/rendering/BaseGPURenderer.svelte';
 	import {
 		ChartContainer,
 		AxisLeft,
@@ -97,6 +103,13 @@
 			.filter(Boolean)
 	);
 	const shown = (id) => !hidden.has(id);
+	/** ?xfade=MS: the rebin crossfade's length, for tuning by eye; 0 snaps. */
+	const xfade = search?.get('xfade');
+	if (xfade != null && Number.isFinite(Number(xfade))) {
+		const ms = Number(xfade);
+		crossfadeTuning.enabled = ms > 0;
+		if (ms > 0) crossfadeTuning.stiffness = seamFadeStiffnessFor(ms);
+	}
 
 	const BASE = '2015-01-01';
 	const YEARS = 10;

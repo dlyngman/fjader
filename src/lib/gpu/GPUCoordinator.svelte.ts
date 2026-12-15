@@ -899,6 +899,16 @@ export class GPUCoordinator {
 	// =========================================================================
 	// Color scale buffers (group 2, bindings 1-3)
 	#colorConfigBuffer: GPUBuffer | null = null; // 64 configs × 48 bytes = 3KB
+	/**
+	 * The colour configs as written, and as the last submitted frame drew them
+	 * (copied at submit when one was written since): a renderer's crossfade
+	 * freezes the config its outgoing rows were drawn with
+	 * (snapshotColorConfig), which a result's domain may already have
+	 * replaced in the buffer by then.
+	 */
+	#colorWritten = new Uint8Array(MAX_COLOR_SLOTS * COLOR_CONFIG_BYTES);
+	#colorDrawn = new Uint8Array(MAX_COLOR_SLOTS * COLOR_CONFIG_BYTES);
+	#colorWrittenSinceSubmit = false;
 	#colorRampBuffer: GPUBuffer | null = null; // 64 ramps × 256 colors × 16 bytes = 256KB
 	#colorPaletteBuffer: GPUBuffer | null = null; // 64 palettes × 32 colors × 16 bytes = 32KB
 
@@ -2102,6 +2112,11 @@ export class GPUCoordinator {
 		// PHASE 4: SUBMIT
 		this.#submitArray[0] = commandEncoder.finish();
 		this.#device!.queue.submit(this.#submitArray as [GPUCommandBuffer]);
+		// The colour configs this frame drew with: a crossfade freezes from these.
+		if (this.#colorWrittenSinceSubmit) {
+			this.#colorDrawn.set(this.#colorWritten);
+			this.#colorWrittenSinceSubmit = false;
+		}
 		// What was retired may go: the commands that could read it are submitted.
 		if (this.#retiredBuffers.length > 0) this.#destroyRetired();
 		// Between frames: what follows a GPU origin (the guides' values, the
@@ -2570,6 +2585,34 @@ export class GPUCoordinator {
 		this.#sharedVersion++;
 		this.#count('stale:config');
 		this.#device!.queue.writeBuffer(this.#colorConfigBuffer, byteOffset, configData);
+		this.#colorWritten.set(
+			new Uint8Array(configData, 0, Math.min(configData.byteLength, COLOR_CONFIG_BYTES)),
+			byteOffset
+		);
+		this.#colorWrittenSinceSubmit = true;
+	}
+
+	/**
+	 * A copy of colour config `slot` as the last submitted frame drew it, in a
+	 * slot of its own (allocated from the scale registry): what a crossfade's
+	 * outgoing rows are coloured by while the scale's own config moves on.
+	 * Null when no slot is free (the caller snaps instead). The config's ramp
+	 * and palette are referenced by offset, not copied. Release it with
+	 * releaseColorSnapshot.
+	 */
+	snapshotColorConfig(slot: number): number | null {
+		if (!this.#colorConfigBuffer || slot < 0 || slot >= this.#maxColorSlots) return null;
+		const copy = this.#scaleRegistry?.tryAllocateColorSlot() ?? null;
+		if (copy === null) return null;
+		const from = slot * COLOR_CONFIG_BYTES;
+		const bytes = this.#colorDrawn.slice(from, from + COLOR_CONFIG_BYTES);
+		this.writeColorConfig(copy, bytes.buffer);
+		return copy;
+	}
+
+	/** Give back a slot snapshotColorConfig gave. */
+	releaseColorSnapshot(slot: number): void {
+		this.#scaleRegistry?.releaseColorSlot(slot);
 	}
 
 	/**
@@ -2595,6 +2638,11 @@ export class GPUCoordinator {
 			slot * COLOR_CONFIG_BYTES + COLOR_CONFIG_SLOT_BASE_OFFSET,
 			this.#slotBasePatch
 		);
+		this.#colorWritten.set(
+			new Uint8Array(this.#slotBasePatch.buffer, this.#slotBasePatch.byteOffset, 4),
+			slot * COLOR_CONFIG_BYTES + COLOR_CONFIG_SLOT_BASE_OFFSET
+		);
+		this.#colorWrittenSinceSubmit = true;
 	}
 
 	/**

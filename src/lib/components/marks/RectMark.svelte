@@ -445,6 +445,11 @@
 		get landsFor() {
 			return setup?.landsFor ?? 0;
 		},
+		// A rect binned on both axes (a heatmap) is not padded: its rebins have
+		// no map, and the renderer crossfades them (RebinDecision `fade`).
+		get rebinSource() {
+			return setup?.rebinSource ?? null;
+		},
 		get bandAxis() {
 			return null;
 		},

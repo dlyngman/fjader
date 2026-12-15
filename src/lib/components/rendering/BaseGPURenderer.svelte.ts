@@ -47,6 +47,12 @@ export interface RendererOptions {
 	/** Where this renderer's `layerAlpha` uniform lives, for presence/handoff fades. */
 	layerAlpha?: { binding: number; offset: number } | null;
 	/**
+	 * Where this renderer's colour scale index (a u32 into the colour configs)
+	 * lives: a rebin crossfade colours its outgoing rows by a frozen copy of
+	 * that config. None: an outgoing set is coloured as the live one.
+	 */
+	colorScaleIndex?: { binding: number; offset: number } | null;
+	/**
 	 * Where this renderer's `opacity` uniform lives: a mark's scrubbed constant
 	 * opacity, eased (easeOpacityTo), multiplying each row's own alpha. The
 	 * mark writes 1 there in its constants; the renderer keeps the value.
@@ -113,6 +119,19 @@ interface KernelState {
 	bound: (GPUBuffer | null)[];
 }
 
+/** A rebin crossfade's outgoing rows (BaseGPURenderer's REBIN CROSSFADE). */
+interface OutgoingSet {
+	/** Its rows, as drawn when the rebin came. */
+	count: number;
+	/** Its constants (twin of the layerAlpha slot's buffer): its share of the fade is written there. */
+	constants: GPUBuffer | null;
+	/** Its frozen colour config's slot, or null: given back when it ends. */
+	colorSlot: number | null;
+	/** The draw's group 1 over its twins, and each placement kernel's. */
+	drawGroup: GPUBindGroup;
+	kernelGroups: GPUBindGroup[];
+}
+
 /** Warned once per page, not per mark. */
 let warnedMorphUnsupported = false;
 
@@ -149,6 +168,25 @@ export function seamFadeStiffnessFor(ms: number): number {
 
 /** A seam fade ends within 2% of an inset: well under a pixel. */
 const SEAM_FADE_PRECISION = 0.02;
+
+/**
+ * A rebin with no map from the rows drawn (RebinDecision `fade`: a heatmap,
+ * bins past the padding's row limit) crossfades: the rows drawn stay as an
+ * outgoing set under the new ones while they fade in, and fade out last.
+ * Mutable for tuning on device. `enabled`: false snaps, as before.
+ * `stiffness`: the clock's, about 95% in 150 ms (seamFadeStiffnessFor). Read
+ * when a renderer's crossfade clock is made, and again when it changes.
+ */
+export const crossfadeTuning = {
+	enabled: true,
+	stiffness: seamFadeStiffnessFor(150)
+};
+
+/** The outgoing rows' alpha at the crossfade's `t`: held while the new rows come in, then out. */
+export function crossfadeOut(from: number, t: number): number {
+	const x = Math.min(1, Math.max(0, (t - 0.5) / 0.5));
+	return from * (1 - x * x * (3 - 2 * x));
+}
 
 /**
  * Layer presence/handoff fade spring (`BaseGPURenderer.fadeLayerTo`):
@@ -403,6 +441,28 @@ export class BaseGPURenderer {
 	#fadeScratch = new Float32Array(1);
 	/** Declared `layerAlpha` uniform slot and its renderer-owned fade clock. */
 	#layerAlphaSlot: { binding: number; offset: number } | null = null;
+	/** Declared colour scale index slot (options.colorScaleIndex). */
+	#colorIndexSlot: { binding: number; offset: number } | null = null;
+	/**
+	 * A rebin crossfade (#startCrossfade): the rows drawn before the rebin, as
+	 * an outgoing set drawn under the live one, fading out after the live one
+	 * has faded in. One clock drives both (`t`): the live set's share is `t`,
+	 * the outgoing set's crossfadeOut(#fromOut, t). Both are written through
+	 * `layerAlpha` (#syncLayerAlphas), times the presence alpha.
+	 */
+	#outgoing: OutgoingSet | null = null;
+	#crossfadeClock: TransitionClock | null = null;
+	#crossfadeStiffness = 0;
+	#liveFade = 1;
+	#outFade = 0;
+	#fromOut = 1;
+	/** While the layer's draw draws the outgoing set: what instanceCount says. */
+	#drawingOutgoing = false;
+	/** Whether the commit being applied is at other origins than the last (#applyCommit). */
+	#originMovedNow = false;
+	/** Buffers an outgoing set copies into, by what they twin: kept for the next crossfade. */
+	#twins = new Map<string, GPUBuffer>();
+	#alphaScratch = new Float32Array(1);
 	/** The layer's presence alpha, eased (fadeLayerTo), written at its slot. */
 	#layerAlpha: EasedValue;
 	/** The declared `opacity` uniform slot, and its value, eased (easeOpacityTo). */
@@ -614,6 +674,7 @@ export class BaseGPURenderer {
 		this.#yScaleType = options.yScaleType || 'linear';
 		this.#onError = options.onError ?? null;
 		this.#layerAlphaSlot = options.layerAlpha ?? null;
+		this.#colorIndexSlot = options.colorScaleIndex ?? null;
 		this.#opacitySlot = options.opacity ?? null;
 		this.#getCommitRest = options.getCommitRest ?? null;
 		this.#originsFrom = options.originsFrom ?? null;
@@ -626,7 +687,8 @@ export class BaseGPURenderer {
 		};
 		this.#layerAlpha = new EasedValue(1, {
 			...eased,
-			write: (value, settled) => this.#writeLayerAlpha(value, settled)
+			// Through the crossfade's share (#syncLayerAlphas): `now` is set.
+			write: (_value, settled) => this.#syncLayerAlphas(settled)
 		});
 		this.#opacity = new EasedValue(1, {
 			...eased,
@@ -700,6 +762,7 @@ export class BaseGPURenderer {
 		return this.#resourcesCreated;
 	}
 	get instanceCount(): number {
+		if (this.#drawingOutgoing) return this.#outgoing?.count ?? 0;
 		return this.#instanceCount;
 	}
 	get pipeline(): GPURenderPipeline | null {
@@ -1222,7 +1285,11 @@ export class BaseGPURenderer {
 		// through each side's own params (fromP, toP) could travel across one.
 		const originX = commit.originX ?? 0;
 		const originY = commit.originY ?? 0;
-		if (originX !== this.#committedX || originY !== this.#committedY) {
+		this.#originMovedNow = originX !== this.#committedX || originY !== this.#committedY;
+		// An outgoing set counts from the old origins, which this frame's
+		// immediates no longer say: it ends.
+		if (this.#originMovedNow && this.#outgoing) this.#endCrossfade();
+		if (this.#originMovedNow) {
 			const forced = !!commit.morphed && commit.morphed.land !== 'all';
 			if (transitionsObserved()) this.#noteOrigin(originX, originY, forced);
 			this.#committedX = originX;
@@ -1233,6 +1300,7 @@ export class BaseGPURenderer {
 		// The rebin decision, once for the commit: a hold starts, goes on or ends.
 		if (commit.resampled) this.#writeThrough();
 		else this.#beginWrite();
+		this.#originMovedNow = false;
 
 		const morphed = commit.morphed;
 		if (!morphed) {
@@ -1541,7 +1609,8 @@ export class BaseGPURenderer {
 
 			buffer = this.#device.createBuffer({
 				size,
-				usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+				// COPY_SRC: a rebin crossfade copies the rows drawn (#takeOutgoing).
+				usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC,
 				label: `${this.#markType}-binding-${binding}`
 			});
 
@@ -1780,7 +1849,7 @@ export class BaseGPURenderer {
 
 			buffer = this.#device.createBuffer({
 				size: data.byteLength,
-				usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+				usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC,
 				label: `${this.#markType}-uniform-${binding}`
 			});
 			this.#ownedResources.buffers.set(binding, buffer);
@@ -1794,8 +1863,9 @@ export class BaseGPURenderer {
 			this.#setFade(this.#fadeNow);
 		}
 		// Same for an active layer presence/handoff alpha, and an opacity, below 1.
-		if (this.#layerAlphaSlot?.binding === binding && this.#layerAlpha.now !== 1) {
-			this.#writeLayerAlpha(this.#layerAlpha.now, false);
+		// The value drawn is presence times a crossfade's share: either below 1.
+		if (this.#layerAlphaSlot?.binding === binding && this.#layerAlpha.now * this.#liveFade !== 1) {
+			this.#syncLayerAlphas(false);
 		}
 		if (this.#opacitySlot?.binding === binding && this.#opacity.now !== 1) {
 			this.#writeSlot(this.#opacitySlot, this.#opacity.now, false);
@@ -1873,7 +1943,11 @@ export class BaseGPURenderer {
 				size,
 				// STORAGE too: a placement kernel reads seams and facet indices as
 				// storage, having no vertex input.
-				usage: GPUBufferUsage.VERTEX | GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+				usage:
+					GPUBufferUsage.VERTEX |
+					GPUBufferUsage.STORAGE |
+					GPUBufferUsage.COPY_DST |
+					GPUBufferUsage.COPY_SRC,
 				label: `${this.#markType}-vertex-slot-${slot}`
 			});
 
@@ -2100,6 +2174,7 @@ export class BaseGPURenderer {
 		immediates: Float32Array<ArrayBuffer>,
 		rows: Uint32Array<ArrayBuffer>
 	): void => {
+		this.#placeOutgoing(pass, immediates, rows);
 		const count = this.#instanceCount;
 		const record = this.#record;
 		const placement = this.#placement;
@@ -2251,6 +2326,9 @@ export class BaseGPURenderer {
 			return;
 		}
 		if (this.#hold) this.#releaseHold();
+		// Other bins with no map: the rows drawn crossfade to these, before
+		// they are written (it copies them).
+		if (decision?.kind === 'fade') this.#startCrossfade();
 		this.#forward(decision);
 		this.#commit();
 	}
@@ -2454,7 +2532,11 @@ export class BaseGPURenderer {
 					? `cut${again}`
 					: decision.kind === 'moved'
 						? 'moved: lands'
-						: `forward: ${decision.why}${this.#hold ? ' (ends hold)' : ''}`;
+						: decision.kind === 'fade'
+							? this.#outgoing
+								? 'fade'
+								: 'fade: snaps'
+							: `forward: ${decision.why}${this.#hold ? ' (ends hold)' : ''}`;
 		noteTransition(
 			'rebin',
 			false,
@@ -2656,12 +2738,288 @@ export class BaseGPURenderer {
 	}
 
 	/**
-	 * Write `layerAlpha` at its declared uniform offset (4 bytes, zero alloc).
-	 * Also updates any external constants buffer currently bound (e.g. a path
-	 * transition's `sampleConstants` buffer) so hiding mid-transition fades too.
+	 * Write `layerAlpha` at its declared uniform offset (4 bytes, zero alloc):
+	 * the presence alpha times a rebin crossfade's share, for the live rows and
+	 * for an outgoing set's. The live write also updates any external constants
+	 * buffer currently bound (e.g. a path transition's `sampleConstants`
+	 * buffer) so hiding mid-transition fades too. Called by either clock.
 	 */
-	#writeLayerAlpha(value: number, invalidate = true): void {
-		this.#writeSlot(this.#layerAlphaSlot, value, invalidate);
+	#syncLayerAlphas(invalidate = true): void {
+		const presence = this.#layerAlpha.now;
+		this.#writeSlot(this.#layerAlphaSlot, presence * this.#liveFade, invalidate);
+		const out = this.#outgoing;
+		const slot = this.#layerAlphaSlot;
+		if (out?.constants && slot && this.#device) {
+			this.#alphaScratch[0] = presence * this.#outFade;
+			this.#device.queue.writeBuffer(out.constants, slot.offset, this.#alphaScratch);
+		}
+	}
+
+	// ===== REBIN CROSSFADE =====
+	//
+	// A rebin with no map from the rows drawn (RebinDecision `fade`) would
+	// snap. Instead the rows drawn are copied, before the new ones are written,
+	// into twins of the renderer's buffers (on the GPU: no JS over rows), and
+	// drawn as an outgoing set under the live one: its own bind group over the
+	// twins (a buffer a commit does not rewrite, a table column, is shared),
+	// its own record placed by the same kernels (#placeOutgoing), its own
+	// constants (its colour by a frozen copy of the config it was drawn with,
+	// GPUCoordinator.snapshotColorConfig; its share of the fade at
+	// `layerAlpha`). The live rows fade in, the outgoing ones out after them
+	// (crossfadeOut), on one clock. A rebin during a crossfade keeps whichever
+	// set shows more as the outgoing one. Not across an origin move, a hold, or
+	// facets; nothing drawn to fade from, or no colour slot free: it snaps.
+
+	/** The layer's draw, with an outgoing set drawn first (under it) while one exists. */
+	#withOutgoing(draw: (pass: GPURenderPassEncoder) => void): (pass: GPURenderPassEncoder) => void {
+		return (pass) => {
+			const out = this.#outgoing;
+			const live = this.#perDataBindGroup;
+			if (out?.drawGroup && live && out.count > 0) {
+				pass.setBindGroup(1, out.drawGroup);
+				this.#drawingOutgoing = true;
+				try {
+					draw(pass);
+				} finally {
+					this.#drawingOutgoing = false;
+				}
+				// Back to the live group: what the coordinator set, and keeps as set.
+				pass.setBindGroup(1, live);
+			}
+			draw(pass);
+		};
+	}
+
+	/** An outgoing set's placement: the renderer's kernels over its twins, into its own record. */
+	#placeOutgoing(
+		pass: GPUComputePassEncoder,
+		immediates: Float32Array<ArrayBuffer>,
+		rows: Uint32Array<ArrayBuffer>
+	): void {
+		const out = this.#outgoing;
+		const kernels = this.#kernels;
+		if (!out || out.count === 0 || out.kernelGroups.length !== kernels.length) return;
+		rows[12] = out.count;
+		rows[13] = 0;
+		const groups = Math.ceil(out.count / PLACEMENT_WORKGROUP);
+		for (let i = 0; i < kernels.length; i++) {
+			pass.setPipeline(kernels[i].pipeline);
+			pass.setBindGroup(1, out.kernelGroups[i]);
+			pass.setImmediates(0, immediates);
+			pass.dispatchWorkgroups(groups);
+		}
+	}
+
+	/**
+	 * A rebin with no map is about to be written: crossfade to it from what
+	 * is drawn. Whichever set shows more stays outgoing: the live rows (they
+	 * are copied, and fade out from their share), or an outgoing set still
+	 * mostly shown (kept, from its share). The new rows fade in from 0.
+	 */
+	#startCrossfade(): void {
+		if (!crossfadeTuning.enabled || !this.#device || !this.#layerAlphaSlot) return;
+		if (this.#originMovedNow || this.#hold || this.#facetLayerControls.length > 0) return;
+		const kept = this.#outgoing;
+		if (kept && this.#liveFade < 0.5) {
+			this.#fromOut = this.#outFade;
+		} else {
+			if (this.#instanceCount === 0) return;
+			const fromOut = kept ? this.#liveFade : 1;
+			const taken = this.#takeOutgoing();
+			if (!taken) {
+				this.#endCrossfade();
+				return;
+			}
+			if (kept?.colorSlot != null) this.#gpuCoordinator.releaseColorSnapshot(kept.colorSlot);
+			this.#outgoing = taken;
+			this.#fromOut = fromOut;
+		}
+		this.#liveFade = 0;
+		this.#outFade = this.#fromOut;
+		this.#syncLayerAlphas(false);
+		if (
+			this.#crossfadeClock &&
+			this.#crossfadeStiffness !== crossfadeTuning.stiffness &&
+			!this.#crossfadeClock.running
+		) {
+			this.#crossfadeClock.stop();
+			this.#crossfadeClock = null;
+		}
+		this.#crossfadeStiffness = crossfadeTuning.stiffness;
+		this.#crossfadeClock ??= new TransitionClock({
+			loop: this.#gpuCoordinator,
+			stiffness: crossfadeTuning.stiffness,
+			precision: layerFadeTuning.precision,
+			charts: () => this.#chartsToRedraw(),
+			onFrame: this.#onCrossfadeFrame,
+			onRest: () => this.#endCrossfade()
+		});
+		this.#crossfadeClock.restart();
+		this.invalidateLayer();
+	}
+
+	/** Each frame of a crossfade: both shares from the clock's `t`. A field: no allocation. */
+	#onCrossfadeFrame = (): void => {
+		const t = this.#crossfadeClock?.t ?? 1;
+		this.#liveFade = t;
+		this.#outFade = crossfadeOut(this.#fromOut, t);
+		// No invalidation: the running clock redraws the mark's charts.
+		this.#syncLayerAlphas(false);
+	};
+
+	/** End a crossfade: the outgoing set goes, its colour slot is given back, the live rows are whole. */
+	#endCrossfade(): void {
+		const out = this.#outgoing;
+		this.#liveFade = 1;
+		this.#outFade = 0;
+		if (!out) return;
+		this.#outgoing = null;
+		if (out.colorSlot !== null) this.#gpuCoordinator.releaseColorSnapshot(out.colorSlot);
+		if (this.#crossfadeClock?.running) this.#crossfadeClock.finish();
+		if (this.#device) this.#syncLayerAlphas(true);
+	}
+
+	/**
+	 * The rows drawn, as an outgoing set: every buffer the draw or the kernels
+	 * read that a commit may rewrite is copied into its twin (one command
+	 * buffer, submitted now: before the commit's writes, which the queue
+	 * orders after it); the rest are bound as they are. Null when there is
+	 * nothing to bind, or the colour cannot be frozen.
+	 */
+	#takeOutgoing(): OutgoingSet | null {
+		const device = this.#device;
+		const layout = this.#perDataLayout;
+		const configs = this.#dataBindingConfig;
+		if (!device || !layout || !configs) return null;
+
+		// The colour the rows were drawn with, frozen in a slot of its own.
+		let colorSlot: number | null = null;
+		const index = this.#colorIndexSlot;
+		if (index) {
+			const bytes = this.#uniformOnGpu.get(index.binding);
+			if (!bytes || bytes.length < index.offset + 4) return null;
+			const live = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(
+				index.offset,
+				true
+			);
+			colorSlot = this.#gpuCoordinator.snapshotColorConfig(live);
+			if (colorSlot === null) return null;
+		}
+
+		// Shared, not copied: what a commit does not rewrite.
+		const shared = new Set<GPUBuffer>();
+		for (const ext of this.#external) if (ext.bound) shared.add(ext.bound);
+		for (const c of this.#gpuColumns) if (c.column.buffer) shared.add(c.column.buffer);
+		if (this.#dummyBuffer) shared.add(this.#dummyBuffer);
+
+		const encoder = device.createCommandEncoder({ label: `${this.#markType}-crossfade` });
+		const copied = new Map<GPUBuffer, GPUBuffer>();
+		// A key twins one buffer a take: two read at one binding (a morph's
+		// resolved buffer for the draw, say) get a twin each.
+		const keyed = new Map<string, GPUBuffer>();
+		const twinOf = (key: string, buffer: GPUBuffer): GPUBuffer => {
+			if (shared.has(buffer)) return buffer;
+			const done = copied.get(buffer);
+			if (done) return done;
+			while (keyed.has(key)) key += "'";
+			keyed.set(key, buffer);
+			const twin = this.#twin(key, buffer.size, buffer.usage | GPUBufferUsage.COPY_DST);
+			encoder.copyBufferToBuffer(buffer, 0, twin, 0, buffer.size);
+			copied.set(buffer, twin);
+			return twin;
+		};
+
+		const count = this.#instanceCount;
+		const placement = this.#placement;
+		const record = placement
+			? this.#twin(
+					'record',
+					Math.ceil((Math.max(1, count) * placement.recordStride * 1.5) / 256) * 256,
+					GPUBufferUsage.STORAGE
+				)
+			: null;
+
+		const entries: GPUBindGroupEntry[] = [];
+		for (const config of configs) {
+			const binding = config.binding;
+			let buffer: GPUBuffer;
+			if (record && binding === placement!.recordBinding) {
+				buffer = record;
+			} else {
+				const external = this.#external.find((e) => e.binding === binding);
+				const live = external?.bound ?? this.getBuffer(binding) ?? this.#sharedDummyBuffer;
+				buffer = twinOf(`b${binding}`, live);
+			}
+			entries.push({ binding, resource: { buffer } });
+		}
+
+		const kernelGroups: GPUBindGroup[] = [];
+		for (const kernel of this.#kernels) {
+			const kernelEntries: GPUBindGroupEntry[] = [];
+			for (const b of kernel.bindings) {
+				const live = this.#placementSource(b, count);
+				if (!live) {
+					encoder.finish();
+					if (colorSlot !== null) this.#gpuCoordinator.releaseColorSnapshot(colorSlot);
+					return null;
+				}
+				const buffer =
+					b.source === 'record'
+						? (record ?? live)
+						: twinOf(b.source === 'vertex' ? `v${b.slot}` : `b${b.channel}`, live);
+				kernelEntries.push({ binding: b.binding, resource: { buffer } });
+			}
+			kernelGroups.push(
+				device.createBindGroup({
+					label: `${this.#markType}-crossfade-placement`,
+					layout: kernel.layout,
+					entries: kernelEntries
+				})
+			);
+		}
+
+		device.queue.submit([encoder.finish()]);
+
+		const constantsLive = this.#layerAlphaSlot
+			? this.#ownedResources.buffers.get(this.#layerAlphaSlot.binding)
+			: undefined;
+		const constants = constantsLive ? (copied.get(constantsLive) ?? null) : null;
+		// After the copy in queue order: the twin's colour index is the frozen config's.
+		if (
+			constants &&
+			index &&
+			colorSlot !== null &&
+			index.binding === this.#layerAlphaSlot!.binding
+		) {
+			const at = new Uint32Array([colorSlot]);
+			device.queue.writeBuffer(constants, index.offset, at);
+		}
+
+		return {
+			count,
+			constants,
+			colorSlot,
+			kernelGroups,
+			drawGroup: device.createBindGroup({
+				label: `${this.#markType}-crossfade`,
+				layout,
+				entries
+			})
+		};
+	}
+
+	/** A twin buffer for `key`, at least `size` bytes with `usage`: kept between crossfades. */
+	#twin(key: string, size: number, usage: number): GPUBuffer {
+		const kept = this.#twins.get(key);
+		if (kept && kept.size >= size && (kept.usage & usage) === usage) return kept;
+		if (kept) this.#gpuCoordinator.retire(kept);
+		const twin = this.#device!.createBuffer({
+			size,
+			usage,
+			label: `${this.#markType}-crossfade-${key}`
+		});
+		this.#twins.set(key, twin);
+		return twin;
 	}
 
 	/**
@@ -2754,7 +3112,7 @@ export class BaseGPURenderer {
 	): LayerRegistrationResult {
 		const chartId = this.#chartContext.chartId;
 		this.#ownedResources.layerControl = this.#gpuCoordinator.registerLayer(chartId, {
-			draw: drawFunction,
+			draw: this.#withOutgoing(drawFunction),
 			markType: this.#markType,
 			renderer: this,
 			componentId: this.#rendererId,
@@ -2842,6 +3200,11 @@ export class BaseGPURenderer {
 		this.#hold = null;
 		this.#fadeClock?.stop();
 		this.#fadeClock = null;
+		this.#endCrossfade();
+		this.#crossfadeClock?.stop();
+		this.#crossfadeClock = null;
+		for (const twin of this.#twins.values()) twin.destroy();
+		this.#twins.clear();
 		this.#getCommitRest = null;
 		this.#layerAlpha.stop();
 		this.#opacity.stop();

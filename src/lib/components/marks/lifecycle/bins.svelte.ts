@@ -17,6 +17,7 @@
 import type { DataAccessor } from '$lib/data/DataAccessor';
 import {
 	oncePerVersion,
+	REBIN_FADE,
 	REBIN_MOVED,
 	buildBinCut,
 	buildBinRemap,
@@ -401,6 +402,13 @@ export class Bins {
 	 * row limit.
 	 */
 	#takenSide: TakenSide | null = null;
+	/**
+	 * The bin spec of the rows last committed, and of the result last taken
+	 * (what `commitLayout` commits): for any mark, a grid or not, so a rebin
+	 * with no map can still be told from the same bins (#takeRebin's `fade`).
+	 */
+	#takenKey: string | null = null;
+	#pendingKey: string | null = null;
 	/** The side the last `takeRebin` read: what `commitLayout` commits. */
 	#pendingSide: TakenSide | null = null;
 
@@ -428,6 +436,7 @@ export class Bins {
 		),
 		commitLayout: () => {
 			this.#takenSide = this.#pendingSide;
+			this.#takenKey = this.#pendingKey;
 		},
 		// A window's values are aggregates too (a rolling sum over the rows
 		// before each): a filter or a rebin gives other values, and the path
@@ -459,7 +468,11 @@ export class Bins {
 		const side = this.#remapSide();
 		const last = this.#takenSide;
 		this.#pendingSide = side;
-		if (!side || !last) return null;
+		this.#pendingKey = this.#host.handle()?.resultParts?.binKey ?? null;
+		// Other bins with no rows to map from (a mark binned on both axes is
+		// not padded): the renderer crossfades. Not a moved window of the same
+		// bins, whose rows in common are the same.
+		if (!side || !last) return this.#otherBins() ? REBIN_FADE : null;
 		// Other bins, or the same bins over a moved window: both stamped on the
 		// results, so a pan's window moving while a query flies cannot mislead.
 		if (!binRowsMoved(last.binKey, last.window, side.binKey, side.window)) return null;
@@ -479,7 +492,16 @@ export class Bins {
 		}
 		// Forward: each new bar starts where the old bars it covers were drawn.
 		const map = buildBinRemap(last, side, 0);
-		return map ? { kind: 'forward', map, why: held } : null;
+		if (map) return { kind: 'forward', map, why: held };
+		return this.#otherBins() ? REBIN_FADE : null;
+	}
+
+	/** Whether the result last taken is at other bins than the rows committed (path marks aside). */
+	#otherBins(): boolean {
+		if (this.#host.path) return false;
+		const last = this.#takenKey;
+		const next = this.#pendingKey;
+		return last !== null && next !== null && last !== next;
 	}
 
 	/**
