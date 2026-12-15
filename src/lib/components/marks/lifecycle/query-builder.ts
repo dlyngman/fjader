@@ -408,6 +408,9 @@ function hasNumericRange(windowNode: WindowNode): boolean {
 		| undefined;
 	if (!frame || frame.frameType !== 'RANGE' || !Array.isArray(frame.extent)) return false;
 	return frame.extent.some((bound) => {
+		// mosaic-sql keeps a bound given as a bare number as it is
+		// (`frameRange([-604800, 0])`): an offset, except 0, the current row.
+		if (typeof bound === 'number') return bound !== 0;
 		const expr = (bound as { expr?: { type?: string } | number | null } | null)?.expr;
 		return expr != null && (typeof expr !== 'object' || expr.type !== 'INTERVAL');
 	});

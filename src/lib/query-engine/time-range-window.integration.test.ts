@@ -203,6 +203,13 @@ describe('a window over rows, or unbounded, on a time axis', () => {
 		});
 	}
 
+	it('a RANGE of bare numbers (mosaic-sql keeps them as they are): ordered by the channel too', async () => {
+		const frame = frameRange([-604800, 0] as never);
+		const query = read('sparse', unbinned(sum('v').partitionby('g').orderby('ts').frame(frame)));
+		expect(query).toMatch(/OVER \(PARTITION BY "stroke" ORDER BY "x" RANGE/);
+		expect(await db.all(query)).toHaveLength(20);
+	});
+
 	it('a RANGE of plain numbers: an offset in seconds, ordered by the channel, as it was', async () => {
 		const frame = frameRange([preceding(604800), currentRow()]);
 		const query = read('sparse', unbinned(sum('v').partitionby('g').orderby('ts').frame(frame)));
