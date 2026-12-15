@@ -48,7 +48,15 @@ export class IntervalDrag1D {
 	#owner: object | null = null;
 	/** The pointer that pressed (its pointerId), while a cell owns the drag. */
 	#pointer = -1;
+	/** Where the last move left the pointer: a move of the body shifts the brush by the step from it. */
 	#anchor = 0;
+	/**
+	 * Where the press was: a drag once the pointer is past the threshold from
+	 * HERE. Not from #anchor, which a move of the body follows step by step: a
+	 * slow drag, each step under the threshold, would never have counted as one,
+	 * and its release, a click, cleared the brush it had moved.
+	 */
+	#pressAt = 0;
 	#hasDragged = false;
 	/** The edge a resize keeps (data), from its first move; NaN: none yet. */
 	#fixed = NaN;
@@ -79,6 +87,7 @@ export class IntervalDrag1D {
 		this.#owner = owner;
 		this.#pointer = pointerId;
 		this.#anchor = coord;
+		this.#pressAt = coord;
 		this.#hasDragged = false;
 		if (handle === 'move') {
 			this.brush.phase = 'moving';
@@ -93,7 +102,7 @@ export class IntervalDrag1D {
 	move(owner: object, pointerId: number, coord: number, scale: DragScale): boolean {
 		if (!this.owns(owner, pointerId)) return false;
 		const brush = this.brush;
-		if (!this.#hasDragged && isDragging(this.#anchor, coord)) {
+		if (!this.#hasDragged && isDragging(this.#pressAt, coord)) {
 			this.#hasDragged = true;
 			if (brush.phase === 'idle') {
 				if (brush.active) this.clear();
@@ -215,6 +224,9 @@ export class IntervalDrag2D {
 	#pointer = -1;
 	#anchorX = 0;
 	#anchorY = 0;
+	/** Where the press was: a drag past the threshold from here (see IntervalDrag1D's #pressAt). */
+	#pressX = 0;
+	#pressY = 0;
 	#hasDragged = false;
 	/** The edges a resize keeps (data), from its first move; NaN: none yet. */
 	#fixedX = NaN;
@@ -247,6 +259,8 @@ export class IntervalDrag2D {
 		this.#pointer = pointerId;
 		this.#anchorX = x;
 		this.#anchorY = y;
+		this.#pressX = x;
+		this.#pressY = y;
 		this.#hasDragged = false;
 		if (handle === 'move') {
 			brush.phase = 'moving';
@@ -275,7 +289,7 @@ export class IntervalDrag2D {
 	): boolean {
 		if (!this.owns(owner, pointerId)) return false;
 		const { brush } = this;
-		if (!this.#hasDragged && isDragging(this.#anchorX, x, this.#anchorY, y)) {
+		if (!this.#hasDragged && isDragging(this.#pressX, x, this.#pressY, y)) {
 			this.#hasDragged = true;
 			if (brush.phase === 'idle') {
 				if (brush.active) this.clear();
