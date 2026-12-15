@@ -209,6 +209,10 @@ describe('a window over rows, or unbounded, on a time axis', () => {
 		// A timestamp refuses a numeric offset: the window orders by the seconds.
 		expect(query).toMatch(/OVER \(PARTITION BY "stroke" ORDER BY "x" RANGE/);
 		expect(await db.all(query)).toHaveLength(20);
+		await expect(
+			db.all(`SELECT sum(v) OVER (PARTITION BY g ORDER BY ts
+				RANGE BETWEEN 604800 PRECEDING AND CURRENT ROW) FROM sparse`)
+		).rejects.toThrow();
 	});
 
 	it('a mark with no window carries none either', () => {
