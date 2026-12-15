@@ -44,9 +44,11 @@ import { isWindowExpression, isVerbatimWindowExpression } from '$lib/sql/express
 import {
 	buildOuterWindow,
 	exactOrder,
+	exactTimeKey,
 	orderColumns,
 	windowColumnChannels,
-	type BinKey
+	type BinKey,
+	type ExactOrder
 } from '$lib/components/marks/lifecycle/query-builder';
 import type { BinPadding } from '$lib/types';
 
@@ -131,6 +133,26 @@ export function rewriteForPreagg(
 		for (const [channel] of key.channels) keyOf.set(channel, key);
 	}
 
+	/**
+	 * A time channel's exact value as a column of the table and a group key
+	 * (query-builder's exactTimeKey): what a window orders by, and what an
+	 * unbinned time channel is grouped by beside the f32 it is drawn as, which
+	 * merges rows far from its origin. A read groups by it too (plan.ts).
+	 * Where the channel's bin is keyed, the key is the bucket already.
+	 */
+	const keepExactTime = (exact: ExactOrder): void => {
+		if (exact.alias in outputSelect) return;
+		const key = keyOf.get(exact.channel);
+		if (key) {
+			outputSelect[exact.alias] = column(key.alias);
+			return;
+		}
+		const value = sql([exact.sql] as unknown as TemplateStringsArray) as ExprNode;
+		preaggCols[exact.alias] = value;
+		outputSelect[exact.alias] = column(exact.alias);
+		preaggGroupBy.push(value);
+	};
+
 	for (const [channel, expr] of Object.entries(selectDef)) {
 		if (expr == null || !isNode(expr)) return null;
 
@@ -172,33 +194,16 @@ export function rewriteForPreagg(
 			for (const col of collectColumns(windowNode.def as unknown as ExprNode)) {
 				const fieldName = col.column;
 
-				// A span of time, ordered by a time channel's column: by its exact
-				// value, as the base read orders it (`exactOrder`), and kept in the
-				// table for that. The table holds it already where its bins are
-				// keyed (the key is the bucket); a bucket not keyed is one more
-				// group column, a function of the groups it has; the column itself
-				// is its earliest value a group, a minimum of minimums on a read.
+				// Ordered by a time channel's column: by its exact value, as the
+				// base read orders it (`exactOrder`), and kept in the table for
+				// that. The table holds it already where its bins are keyed (the
+				// key is the bucket); otherwise it is one more group column, the
+				// bucket or the value itself (keepExactTime).
 				const exact = ordered.has(col)
 					? exactOrder(windowNode, fieldName, fieldToChannel, time?.channels, time?.bins)
 					: null;
 				if (exact) {
-					if (!(exact.alias in outputSelect)) {
-						const key = keyOf.get(exact.channel);
-						if (key) {
-							outputSelect[exact.alias] = column(key.alias);
-						} else if (exact.kind === 'bucket') {
-							const bucket = sql([exact.sql] as unknown as TemplateStringsArray) as ExprNode;
-							preaggCols[exact.alias] = bucket;
-							outputSelect[exact.alias] = column(exact.alias);
-							preaggGroupBy.push(bucket);
-						} else {
-							const earliest = min(time!.channels!.get(exact.channel)!) as AggregateNode;
-							const stat = sufficientStats(earliest, preaggCols, statCounter);
-							if (!stat) return null;
-							statCounter = stat.nextCounter;
-							outputSelect[exact.alias] = stat.outputExpr;
-						}
-					}
+					keepExactTime(exact);
 					windowRewriteMap.set(col, column(exact.alias) as ExprNode);
 					continue;
 				}
@@ -240,6 +245,8 @@ export function rewriteForPreagg(
 			preaggCols[channel] = expr as ExprNode;
 			outputSelect[channel] = column(channel);
 			preaggGroupBy.push(expr as ExprNode);
+			const exact = exactTimeKey(channel, time?.channels, time?.bins);
+			if (exact?.kind === 'exact') keepExactTime(exact);
 		} else {
 			// Contains aggregate(s) — try to decompose
 			const aggNodes = collectAggregates(expr as ExprNode);

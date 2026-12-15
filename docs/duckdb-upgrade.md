@@ -120,6 +120,30 @@ is drawn.
 `/test/time-bin-key` times two SQL texts saved with that change (`shapes.json`), not what the
 library assembles today: to time today's queries, print them again.
 
+## Unbinned time channels in a grouped query (`exactTimeKey`, `exactOrder` in `query-builder.ts`)
+
+An aggregated or windowed line on an unbinned time axis is grouped by the time's exact value
+beside the f32 it is drawn as (`epoch(ts) - origin` as REAL, which ten years from the origin
+steps 32 seconds): on the one-level form and in `groupedBase` by the column itself, unselected;
+in a window's inner level and in a preagg table as `__dplot_wt_<channel>`. A window ordered by a
+time channel orders by that column, except a RANGE of plain numbers.
+
+| Assumption                                                                                                                                                           | Check                                                                                                                    | If it fails                                                                 |
+| -------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------- |
+| A select of `CAST((epoch(ts) - o) AS REAL)` is accepted with `GROUP BY` that expression and `ts` (the select is a function of a key), and a key need not be selected | node: `time-group-key.integration.test.ts`, "an aggregated line: a group a second"                                       | a binder error on every aggregated line on a time axis                      |
+| A window `ORDER BY` a TIMESTAMP with a numeric `RANGE` offset is refused: those windows keep ordering by the f32 channel                                             | node: `time-range-window.integration.test.ts`, "a RANGE of plain numbers" (the same window by hand over `ts` is refused) | a numeric RANGE could order by the exact value too; nothing breaks as it is |
+| A brushed preagg read grouped by the timestamp column (not selected) gives the base read's rows                                                                      | node: `time-group-key.integration.test.ts`, "read from its preagg table"; `preagg-time-range.integration.test.ts`        | brushed reads merge one-second rows far from the origin again               |
+
+What it costs: every timestamp is its own group, wherever the view is (on `/test/deep-time`'s
+`dt_dense`, about 216k a query), where the f32 merged the rows far from the query origin.
+Measured on `/test/deep-time` (production builds, v1.3.2, 2026-12-15, medians of three; the
+lines' own queries, worker time): brush 441 → 270 ms (`line-avg`) and 415 → 234 (`line-rolling`);
+zoom level; sweep 332 → 699 and 295 → 450; jump 165 → 430 (`line-avg`); the home view's
+`line-rolling` 146 → 229. The LOD count queries, which wrap the mark's query, 1.3 to 1.9 times
+slower. Frames: main-thread work 3 to 10 % higher a phase, GPU within noise. Decided: correctness
+first (the rolling window spanned ±32 minutes at the home view for ±60 s); the counts are to be
+made cheaper apart, and the reads limited to the view.
+
 ## A brush on a time axis (`src/lib/interactors/brush-utils.ts`)
 
 A brush's range is asked of the time COLUMN against timestamp bounds

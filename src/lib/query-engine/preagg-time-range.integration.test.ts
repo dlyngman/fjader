@@ -271,7 +271,7 @@ describe('a window over a span of time, read from a preagg table', () => {
 		await dragAndCompare(parts, 100, 500);
 	});
 
-	it('unbinned: the earliest timestamp of each group is kept, and read as a minimum', async () => {
+	it('unbinned: each timestamp is a group of the table, and a group of the read', async () => {
 		const parts = buildQueryParts(
 			{
 				x: sql([offset('"t"')] as never),
@@ -288,7 +288,9 @@ describe('a window over a span of time, read from a preagg table', () => {
 		parts.timeChannels = new Map([['x', column('t')]]);
 		await register(parts);
 		await activate();
-		expect(tables().at(-1)).toMatch(/min\("t"\)/i);
+		// The exact value itself, grouped by: no minimum of it a group.
+		expect(tables().at(-1)).toContain('"t" AS "__dplot_wt_x"');
+		expect(tables().at(-1)).not.toMatch(/min\("t"\)/i);
 		await dragAndCompare(parts, 0, HOURS);
 		await dragAndCompare(parts, 100, 500);
 	});

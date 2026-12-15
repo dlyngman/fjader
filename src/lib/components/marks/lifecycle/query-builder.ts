@@ -395,23 +395,28 @@ export function unselectedWindowColumn(
 }
 
 /**
- * Whether a window's frame is a RANGE with an INTERVAL bound
- * (`RANGE BETWEEN INTERVAL 7 day PRECEDING AND CURRENT ROW`): a span of
- * time. Not a ROWS frame, an unbounded RANGE, or a RANGE of plain numbers,
- * which all work over a time channel as it is drawn.
+ * Whether a window's frame is a RANGE with a plain number for a bound
+ * (`RANGE BETWEEN 7 PRECEDING AND CURRENT ROW`): an offset in the units of
+ * the ORDER BY value, which only a number has. Ordered by a time channel's
+ * exact value (a timestamp), the database refuses it; ordered by the channel
+ * (seconds from an origin), it is a span of seconds.
  */
-export function hasIntervalRange(windowNode: WindowNode): boolean {
+function hasNumericRange(windowNode: WindowNode): boolean {
 	const frame = (windowNode.def as unknown as { framedef?: unknown }).framedef as
 		| { frameType?: string; extent?: unknown }
 		| null
 		| undefined;
 	if (!frame || frame.frameType !== 'RANGE' || !Array.isArray(frame.extent)) return false;
-	return frame.extent.some(
-		(bound) => (bound as { expr?: { type?: string } } | null)?.expr?.type === 'INTERVAL'
-	);
+	return frame.extent.some((bound) => {
+		// mosaic-sql keeps a bound given as a bare number as it is
+		// (`frameRange([-604800, 0])`): an offset, except 0, the current row.
+		if (typeof bound === 'number') return bound !== 0;
+		const expr = (bound as { expr?: { type?: string } | number | null } | null)?.expr;
+		return expr != null && (typeof expr !== 'object' || expr.type !== 'INTERVAL');
+	});
 }
 
-/** What a window with an interval range orders by, in place of its time channel. */
+/** What a window over a time channel orders by, in place of the channel. */
 export interface ExactOrder {
 	/** The time channel that carries the window's order column. */
 	channel: string;
@@ -421,23 +426,25 @@ export interface ExactOrder {
 	 * `bucket`: the channel is a time bin's, and the helper is its bucket's
 	 * start, `time_bucket(interval, source)`: a function of the group, so a
 	 * group key that changes no group (the bin's own key, where the query has
-	 * one). `min`: the channel is the column itself, and the helper is the
-	 * earliest value of each group, an aggregate, so the groups are as they
-	 * were.
+	 * one). `exact`: the channel is the column (or an expression) itself, and
+	 * the helper is its exact value, a group key: the group (exactTimeKeys).
 	 */
-	kind: 'bucket' | 'min';
+	kind: 'bucket' | 'exact';
 	/** The helper over the source rows (SQL). */
 	sql: string;
 }
 
 /**
- * The exact value a window must order by when its frame is a span of time
- * and its order column is drawn on a time axis: that channel holds seconds
- * in f32, which an INTERVAL cannot be subtracted from, and which is too
- * coarse to say which side of a bucket's edge a row falls on.
+ * The exact value a window orders by when its order column is drawn on a
+ * time axis: that channel holds seconds in f32 from an origin, which ten
+ * years out steps 32 seconds, so rows a second apart tie, and which an
+ * INTERVAL cannot be subtracted from. For any frame of rows, an unbounded
+ * one, or a span of time.
  *
- * Null when the window needs none: any other frame, or an order column no
- * time channel carries (it then orders by its channel as before).
+ * Null when the window needs none: a RANGE of plain numbers, an offset in
+ * seconds that only the channel can take (a timestamp refuses it); a numeric
+ * bin; an order column no time channel carries. It then orders by its
+ * channel as before.
  */
 export function exactOrder(
 	windowNode: WindowNode,
@@ -446,16 +453,51 @@ export function exactOrder(
 	timeChannels: Map<string, ExprNode> | undefined,
 	bins: Record<string, BinPadding> | null | undefined
 ): ExactOrder | null {
-	if (!timeChannels || !hasIntervalRange(windowNode)) return null;
+	if (!timeChannels || hasNumericRange(windowNode)) return null;
 	const channel = fieldToChannel.get(column);
-	const exact = channel === undefined ? undefined : timeChannels.get(channel);
-	if (channel === undefined || exact === undefined) return null;
+	if (channel === undefined) return null;
+	return exactTimeKey(channel, timeChannels, bins);
+}
+
+/**
+ * The exact value a time channel stands for, as a helper column of a
+ * grouped query (`WINDOW_TIME_PREFIX` + channel): its bin's bucket, or the
+ * value itself where it is not binned. Null for a channel on no time axis,
+ * or binned by number (no bucket to name).
+ */
+export function exactTimeKey(
+	channel: string,
+	timeChannels: Map<string, ExprNode> | undefined,
+	bins: Record<string, BinPadding> | null | undefined
+): ExactOrder | null {
+	const exact = timeChannels?.get(channel);
+	if (exact === undefined) return null;
 	const alias = `${WINDOW_TIME_PREFIX}${channel}`;
 	const bin = bins?.[channel];
 	if (bin?.kind === 'time') return { channel, alias, kind: 'bucket', sql: binKeySQL(bin) };
-	// Not for a numeric bin on a time axis, which has no bucket to name.
 	if (bin) return null;
-	return { channel, alias, kind: 'min', sql: `min(${String(exact)})` };
+	return { channel, alias, kind: 'exact', sql: String(exact) };
+}
+
+/**
+ * The exact values an aggregate query groups by beside its unbinned time
+ * channels (SQL), each once. A time channel is an f32 of seconds from an
+ * origin: ten years out it steps 32 seconds, and grouped by it alone, rows a
+ * second apart would merge. The channel is a function of its exact value,
+ * so grouped by both, a group is one instant. Binned channels have their
+ * buckets (timeBuckets, sharedBinKeys); a channel whose exact value the query
+ * carries as a column of its own (a window's helper) is grouped by that.
+ */
+function exactTimeKeys(parts: QueryParts): string[] {
+	const { timeChannels, groupByChannels } = parts;
+	if (!timeChannels || !groupByChannels) return [];
+	const keys = new Set<string>();
+	for (const channel of groupByChannels) {
+		if (groupByChannels.includes(`${WINDOW_TIME_PREFIX}${channel}`)) continue;
+		const key = exactTimeKey(channel, timeChannels, parts.bins);
+		if (key?.kind === 'exact') keys.add(key.sql);
+	}
+	return [...keys];
 }
 
 /** The columns a window ORDERs BY, as the nodes its definition holds. */
@@ -552,16 +594,19 @@ export function splitWindowSelect(
 			innerSelect[ch] = castNumeric(expr, schema);
 			innerGroupBy.push(sqlColumn(ch));
 			innerGroupChannels.push(ch);
+			// An unbinned time channel's exact value beside it, grouped by: the
+			// f32 it is drawn as merges rows far from its origin (exactTimeKeys).
+			const key = exactTimeKey(ch, time?.channels, time?.bins);
+			if (key?.kind === 'exact') exactOrders.set(key.alias, key);
 		}
 	}
 
 	for (const exact of exactOrders.values()) {
-		// As it is: a date or a timestamp, never cast to REAL.
+		// As it is: a date or a timestamp, never cast to REAL. A group key:
+		// the bucket a bin's rows are grouped by, or the value itself.
 		innerSelect[exact.alias] = sql([exact.sql] as unknown as TemplateStringsArray);
-		if (exact.kind === 'bucket') {
-			innerGroupBy.push(sqlColumn(exact.alias));
-			innerGroupChannels.push(exact.alias);
-		}
+		innerGroupBy.push(sqlColumn(exact.alias));
+		innerGroupChannels.push(exact.alias);
 	}
 
 	return { innerSelect, innerGroupBy, innerGroupChannels, windowChannels };
@@ -803,6 +848,12 @@ function groupedBase(
 			groupBy.push(expr as ExprNode);
 		}
 	});
+	// An unbinned time channel's exact value, beside the f32 it is drawn as.
+	if (parts.hasAggregates || binKeys.length > 0) {
+		for (const key of exactTimeKeys(parts)) {
+			groupBy.push(sql([key] as unknown as TemplateStringsArray) as ExprNode);
+		}
+	}
 	// With a dim joined, a channel is named through the grouped rows' alias: a
 	// dim has columns of its own (value, label, id), and a channel may be
 	// called the same.
@@ -1069,7 +1120,9 @@ export function assembleQuery(opts: AssembleOptions): Query {
 			// buckets that share an edge's f32 far from the origin would merge.
 			q.groupby([
 				...(nonAggregateGroupBy as ExprNode[]),
-				...timeBuckets(parts).map((key) => sql([key] as unknown as TemplateStringsArray))
+				...[...timeBuckets(parts), ...exactTimeKeys(parts)].map((key) =>
+					sql([key] as unknown as TemplateStringsArray)
+				)
 			]);
 		}
 		if (allFilters.length > 0) {

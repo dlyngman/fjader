@@ -658,12 +658,13 @@ export function preaggQuerySQL(
 	const preaggGroupChannels: string[] = [];
 	for (const [ch, expr] of Object.entries(outputSelect)) {
 		if (isWindowTimeColumn(ch)) {
-			// A date or a timestamp, as it is: never cast to REAL.
-			castSelect[ch] = expr;
-			if (!isAggregateExpression(expr)) {
-				preaggGroupBy.push(column(ch));
-				preaggGroupChannels.push(ch);
-			}
+			// A time channel's exact value (a date or a timestamp, never cast to
+			// REAL), grouped by: the f32 it is drawn as would merge rows far from
+			// its origin. Selected only for a window, which orders by it; no
+			// result holds it.
+			if (windowChannels) castSelect[ch] = expr;
+			preaggGroupBy.push(column(ch));
+			preaggGroupChannels.push(ch);
 			continue;
 		}
 		if (!isAggregateExpression(expr)) {
