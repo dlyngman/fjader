@@ -49,6 +49,9 @@ import {
  * drawn under (`fromParams`, taken whenever `from` is set: a snap or a landing
  * takes this frame's, a fold or a remap the previous frame's), and the resolve
  * mixes the two POSITIONS, drawn under the scale as it is now (ResolveShader).
+ * With them goes the kind of scale `from` was drawn under (`fromKind`): a
+ * channel whose scale changed kind (linear to log) travels in pixels from one
+ * to the other, the resolve placing each end by its own kind.
  * Any other channel (an Other share, a band id) resolves as a plain mix.
  *
  * THE RIDE. While the scale runs a unit-change tween (`tween`: a rebin's new
@@ -191,6 +194,8 @@ interface Channel {
 	current: Float32Array;
 	/** The params `from` holds values under: set wherever `from` is. */
 	fromParams: Float32Array;
+	/** The kind of scale `from` holds values under, set with `fromParams` (null: not yet). */
+	fromKind: FoldScaleKind | null;
 	/**
 	 * Riding the scale's tween: the channel mixes by its share of the scale's
 	 * progress, `g = (f − f0) / (1 − f0)`, with `to` under the target params.
@@ -221,9 +226,10 @@ interface Channel {
 	/** The scale `drawn` belongs to, and the kind it resolves with (null: a plain mix). */
 	scale: ChannelScale | null;
 	kind: FoldScaleKind | null;
-	/** The pixel-space resolve's bind group, and the kind its layout belongs to. */
+	/** The kind `drawn` was drawn with: `kind` as of the last encode. */
+	drawnKind: FoldScaleKind | null;
+	/** The pixel-space resolve's bind group (one layout for every pair of kinds). */
 	scaledBindGroup: GPUBindGroup | null;
-	scaledBindGroupKind: FoldScaleKind | null;
 	/**
 	 * A pending remap reads this channel's old rows from here: its `resolved`
 	 * as last drawn (a buffer kept through a reallocation, or the current one).
@@ -254,6 +260,8 @@ interface Channel {
 	 */
 	copyFrom: GPUBuffer | 'resolved' | null;
 	copyFromParams: Float32Array;
+	/** The kind those params are of (null: the channel's own when the copy runs). */
+	copyFromKind: FoldScaleKind | null;
 	/** Where `to` is copied from: a buffer (the new rows), or `from` (a hold). Null: `to` stays. */
 	copyTo: GPUBuffer | 'from' | null;
 	/**
@@ -266,14 +274,15 @@ interface Channel {
 
 /**
  * One binding of a copied write (holdCopied): where its rows start. A buffer
- * of the values on screen and the params they were drawn under (a column
- * switch from rest: the outgoing column, under the outgoing scale), or
- * `'drawn'`: this channel's own `resolved`, under the params it was drawn
- * with (a switch while it still moves).
+ * of the values on screen, the params they were drawn under and the kind of
+ * scale those are (a column switch from rest: the outgoing column, under the
+ * outgoing scale; no kind: the channel's own), or `'drawn'`: this channel's
+ * own `resolved`, under the params and kind it was drawn with (a switch while
+ * it still moves).
  */
 export interface CopiedFrom {
 	binding: number;
-	from: { buffer: GPUBuffer; params: ArrayLike<number> } | 'drawn';
+	from: { buffer: GPUBuffer; params: ArrayLike<number>; kind?: FoldScaleKind } | 'drawn';
 }
 
 /**
@@ -582,10 +591,12 @@ export class MorphedChannels implements MorphWork {
 				if (channel.copyFrom === null) {
 					channel.copyFrom = 'resolved';
 					channel.copyFromParams.set(channel.drawnSet ? channel.drawn : channel.current);
+					channel.copyFromKind = channel.drawnSet ? channel.drawnKind : channel.kind;
 				}
 			} else {
 				channel.copyFrom = from.buffer;
 				for (let k = 0; k < 4; k++) channel.copyFromParams[k] = from.params[k];
+				channel.copyFromKind = from.kind ?? null;
 			}
 			channel.copyTo = 'from';
 		}
@@ -1040,6 +1051,7 @@ export class MorphedChannels implements MorphWork {
 						bytes
 					);
 					channel.fromParams.set(channel.copyFromParams);
+					channel.fromKind = channel.copyFromKind ?? channel.kind;
 					channel.fromKept = true;
 				}
 				const to = channel.copyTo;
@@ -1063,6 +1075,7 @@ export class MorphedChannels implements MorphWork {
 				channel.filled = false;
 				if (channel.filledFromSet) {
 					channel.fromParams.set(channel.filledFrom.subarray(0, 4));
+					channel.fromKind = channel.kind;
 					channel.fromKept = false;
 					channel.drawnSegment = channel.filledFrom[4];
 					channel.drawnF = channel.filledFrom[5];
@@ -1099,6 +1112,7 @@ export class MorphedChannels implements MorphWork {
 				} else {
 					encoder.copyBufferToBuffer(channel.resolved, 0, channel.from, 0, channel.size);
 					channel.fromParams.set(channel.drawnSet ? channel.drawn : channel.current);
+					channel.fromKind = channel.drawnSet ? channel.drawnKind : channel.kind;
 					channel.fromKept = false;
 					channel.settled = false;
 				}
@@ -1150,10 +1164,14 @@ export class MorphedChannels implements MorphWork {
 			if (channel.count === 0) continue;
 			const kind = channel.kind;
 			if (kind) {
-				const { pipeline, layout } = scaledResolvePipelineFor(this.#device, kind);
+				const { pipeline, layout } = scaledResolvePipelineFor(
+					this.#device,
+					channel.fromKind ?? kind,
+					kind
+				);
 				pass.setPipeline(pipeline);
 				plainSet = false;
-				if (channel.scaledBindGroupKind !== kind) {
+				if (!channel.scaledBindGroup) {
 					channel.scaledBindGroup = this.#device.createBindGroup({
 						layout,
 						entries: [
@@ -1162,7 +1180,6 @@ export class MorphedChannels implements MorphWork {
 							{ binding: 2, resource: { buffer: channel.resolved } }
 						]
 					});
-					channel.scaledBindGroupKind = kind;
 				}
 				// Riding: its share of the scale's progress, unclamped (the axis
 				// overshoots with f, and so does the bar), `to` under the target.
@@ -1277,7 +1294,10 @@ export class MorphedChannels implements MorphWork {
 			current[2] = g.domainScale;
 			current[3] = g.p4;
 			// A channel that has not drawn yet holds values under these params.
-			if (!channel.drawnSet && !channel.fromKept) channel.fromParams.set(current);
+			if (!channel.drawnSet && !channel.fromKept) {
+				channel.fromParams.set(current);
+				channel.fromKind = kind;
+			}
 
 			const tween = scale.tween ?? null;
 			if (tween) {
@@ -1339,6 +1359,7 @@ export class MorphedChannels implements MorphWork {
 	#landChannel(encoder: GPUCommandEncoder, channel: Channel): void {
 		encoder.copyBufferToBuffer(channel.to, 0, channel.from, 0, channel.size);
 		channel.fromParams.set(channel.current);
+		channel.fromKind = channel.kind;
 		channel.fromKept = false;
 		channel.land = false;
 		channel.riding = false;
@@ -1352,6 +1373,7 @@ export class MorphedChannels implements MorphWork {
 			const channel = channels[i];
 			if (!channel.kind) continue;
 			channel.drawn.set(channel.current);
+			channel.drawnKind = channel.kind;
 			channel.drawnSet = true;
 			channel.drawnSegment = channel.tweenOn ? channel.tweenSegment : -1;
 			channel.drawnF = channel.tweenF;
@@ -1404,6 +1426,8 @@ export class MorphedChannels implements MorphWork {
 				pass.dispatchWorkgroups(Math.ceil(channel.count / RESOLVE_WORKGROUP));
 			}
 			channel.fromParams.set(drawn);
+			// The remap places `from` with the channel's kind (RemapShader).
+			channel.fromKind = channel.kind;
 			channel.fromKept = false;
 			if (source !== channel.resolved) this.#host.retire(source);
 		}
@@ -1507,6 +1531,7 @@ export class MorphedChannels implements MorphWork {
 			drawnSet: false,
 			current: new Float32Array(4),
 			fromParams: new Float32Array(4),
+			fromKind: null,
 			riding: false,
 			segment: -1,
 			f0: 0,
@@ -1521,8 +1546,8 @@ export class MorphedChannels implements MorphWork {
 			settled: false,
 			scale: null,
 			kind: null,
+			drawnKind: null,
 			scaledBindGroup: null,
-			scaledBindGroupKind: null,
 			remapSource: null,
 			gatherSource: null,
 			filled: false,
@@ -1530,6 +1555,7 @@ export class MorphedChannels implements MorphWork {
 			filledFromSet: false,
 			copyFrom: null,
 			copyFromParams: new Float32Array(4),
+			copyFromKind: null,
 			copyTo: null,
 			fromKept: false
 		};
@@ -1543,6 +1569,7 @@ export class MorphedChannels implements MorphWork {
 			channel.current.set(previous.current);
 			channel.scale = previous.scale;
 			channel.kind = previous.kind;
+			channel.drawnKind = previous.drawnKind;
 		}
 		this.#channels.set(binding, channel);
 		this.#channelList = [...this.#channels.values()];

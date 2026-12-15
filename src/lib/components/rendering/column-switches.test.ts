@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeAll } from 'vitest';
 import { ColumnSwitches, type SwitchInput, type SwitchRenderer } from './column-switches';
 import { TableColumns, type TableColumn } from '$lib/gpu/TableColumns.svelte';
-import type { ChannelScale } from '$lib/gpu/MorphedChannels';
+import type { ChannelScale, CopiedFrom } from '$lib/gpu/MorphedChannels';
 
 /**
  * A column switch's bookkeeping, against the real column store (its holds,
@@ -26,6 +26,16 @@ const linear = (min: number, max: number): ChannelScale => ({
 	scaleType: 'linear',
 	gpuState: { domainMin: min, domainMax: max, domainScale: 1 / (max - min), p4: 0 }
 });
+/** A log scale over [min, max], packed as the GPU reads it (ln of the domain). */
+const log = (min: number, max: number): ChannelScale => ({
+	scaleType: 'log',
+	gpuState: {
+		domainMin: Math.log(min),
+		domainMax: Math.log(max),
+		domainScale: 1 / (Math.log(max) - Math.log(min)),
+		p4: 0
+	}
+});
 
 function setup() {
 	const store = new TableColumns({
@@ -45,11 +55,14 @@ function setup() {
 		return c;
 	};
 	const log: string[] = [];
+	/** Every hold's entries, as the renderer was given them. */
+	const holds: CopiedFrom[] = [];
 	const resolved = new Map<number, { buffer: GPUBuffer | null; version: number }>();
 	let landing: (() => void) | null = null;
 	const renderer: SwitchRenderer = {
 		holdColumns(count, entries) {
 			for (const e of entries) {
+				holds.push(e);
 				resolved.set(e.binding, {
 					buffer: { label: `resolved-${e.binding}` } as never,
 					version: 1
@@ -77,6 +90,8 @@ function setup() {
 		invalidateLayer() {}
 	};
 	const scales: Record<'x' | 'y', ChannelScale> = { x: linear(0, 1), y: linear(35, 65) };
+	/** What the committed columns on each axis count from (the commit's origins). */
+	const origins: Record<'x' | 'y', number> = { x: 0, y: 0 };
 	const deferred: (() => void)[] = [];
 	let morphable = true;
 	const switches = new ColumnSwitches(
@@ -88,6 +103,7 @@ function setup() {
 			cullReads: (b, c) =>
 				log.push(`cull ${b} ${(c?.buffer as never as { label: string } | null)?.label ?? '-'}`),
 			scale: (axis) => scales[axis],
+			origin: (axis) => origins[axis],
 			morphable: () => morphable,
 			defer: (fn) => deferred.push(fn),
 			blank: () => log.push('blank')
@@ -133,11 +149,13 @@ function setup() {
 		switches,
 		renderer,
 		log,
+		holds,
 		input,
 		read,
 		commit,
 		land,
 		scales,
+		origins,
 		deferred,
 		noMorph: () => (morphable = false),
 		switchX,
@@ -380,7 +398,7 @@ describe('a column switch', () => {
 		expect(a.holders).toBe(2);
 	});
 
-	it('where it cannot travel, draws nothing and lets go: another table, a log axis, a band', async () => {
+	it('where it cannot travel, draws nothing and lets go: another table, a band, not morphable', async () => {
 		const blanks = ['unbind 0', 'unbind 1', 'blank'];
 		// Another table.
 		const t = await setup();
@@ -393,16 +411,10 @@ describe('a column switch', () => {
 		expect(ta.buffer).toBeNull();
 		expect(t.switches.held.size).toBe(0);
 
-		// Drawn on a log axis, or switching to one.
-		const l = await setup();
-		l.scales.x = { ...linear(1, 10), scaleType: 'log' };
-		l.commit(await l.column('a'), await l.column('n'));
-		l.switchX();
-		l.switches.detect(l.renderer, l.read);
-		expect(l.frame()).toEqual(blanks);
+		// Switching to an axis that is not continuous (a band scale).
 		const k = await setup();
 		k.commit(await k.column('a'), await k.column('n'));
-		k.switchX({ ...linear(1, 10), scaleType: 'log' });
+		k.switchX({ ...linear(0, 1), scaleType: 'band' });
 		k.switches.detect(k.renderer, k.read);
 		expect(k.frame()).toEqual(blanks);
 
@@ -481,6 +493,158 @@ describe('a column switch', () => {
 		expect(a.buffer).toBeNull();
 		// b: its lifecycle's hold only.
 		expect(b.holders).toBe(1);
+	});
+});
+
+describe('a switch across kinds of scale', () => {
+	it('a linear column to a log one travels, from the kind it was drawn with', async () => {
+		const s = await setup();
+		const a = await s.column('a');
+		s.commit(a, await s.column('n'));
+		s.store.release(a);
+		s.switchX(log(1, 100));
+		s.switches.detect(s.renderer, s.read);
+		expect(s.frame()).toEqual([
+			'hold x 4 from table-column t f32:"a" @0',
+			'unbind 0',
+			'cull 0 resolved-0'
+		]);
+		const from = s.holds[0].from;
+		expect(from !== 'drawn' && from.kind).toBe('linear');
+		const b = await s.column('b');
+		s.input[X] = b;
+		s.switches.release(s.renderer, s.read);
+		s.land();
+		expect(s.switches.held.get(X)).toBe(b);
+		expect(b.holders).toBe(2);
+		expect(a.buffer).toBeNull();
+	});
+
+	it('drawn on a log axis, a switch starts from log params, said to be log', async () => {
+		const s = await setup();
+		s.scales.x = log(1, 100);
+		s.commit(await s.column('a'), await s.column('n'));
+		s.switchX(linear(0, 1));
+		s.switches.detect(s.renderer, s.read);
+		const from = s.holds[0].from;
+		expect(from !== 'drawn' && from.kind).toBe('log');
+		expect(from !== 'drawn' && from.params[0]).toBe(0); // ln 1
+	});
+
+	it('the same column under a new scale (linear to log) travels back to it, held once', async () => {
+		// The command palette's x scale: the column stays (the store gives the
+		// new lifecycle the same one), the chart's x scale is another.
+		const s = await setup();
+		const a = await s.column('a');
+		const n = await s.column('n');
+		s.commit(a, n);
+		s.frame();
+		s.scales.x = log(1, 100);
+		s.switches.detect(s.renderer, s.read);
+		s.switches.release(s.renderer, s.read);
+		s.switches.noteDrawn(ROWS); // the commit goes on, under the new scale
+		expect(s.frame()).toEqual([
+			'hold x 4 from table-column t f32:"a" @0',
+			'unbind 0',
+			'cull 0 resolved-0',
+			'release 0 to table-column t f32:"a"'
+		]);
+		const from = s.holds[0].from;
+		expect(from !== 'drawn' && from.kind).toBe('linear');
+		expect(s.switches.moving(Y)).toBe(false);
+		// Seen again while it travels: the same switch.
+		s.switches.detect(s.renderer, s.read);
+		expect(s.frame()).toEqual([]);
+		s.land();
+		expect(s.frame()).toEqual([
+			'drop 0',
+			'bind 0 table-column t f32:"a"',
+			'cull 0 table-column t f32:"a"'
+		]);
+		// Its lifecycle's and the driver's: the switch's own hold went at the landing.
+		expect(a.holders).toBe(2);
+		expect(s.switches.held.get(X)).toBe(a);
+		// At rest under the new scale: nothing more.
+		s.switches.detect(s.renderer, s.read);
+		expect(s.frame()).toEqual([]);
+	});
+
+	it('the same column, missing for a moment while the scale changes kind, travels back to it', async () => {
+		// The lifecycle is replaced with the scale: its column is missing until
+		// the new one acquires the same column again.
+		const s = await setup();
+		const a = await s.column('a');
+		s.commit(a, await s.column('n'));
+		s.store.release(a); // the old lifecycle's hold
+		s.switchX(log(1, 100));
+		s.switches.detect(s.renderer, s.read);
+		expect(s.switches.moving(X)).toBe(true);
+		const again = s.store.acquire(a.key, async () => [new Float32Array(ROWS)]);
+		expect(again).toBe(a);
+		s.input[X] = again;
+		s.switches.detect(s.renderer, s.read);
+		s.switches.release(s.renderer, s.read);
+		s.land();
+		expect(s.frame()).toEqual([
+			'hold x 4 from table-column t f32:"a" @0',
+			'unbind 0',
+			'cull 0 resolved-0',
+			'release 0 to table-column t f32:"a"',
+			'drop 0',
+			'bind 0 table-column t f32:"a"',
+			'cull 0 table-column t f32:"a"'
+		]);
+		expect(a.holders).toBe(2);
+	});
+
+	it('the same column under the same kind but another scale object travels too', async () => {
+		const s = await setup();
+		s.commit(await s.column('a'), await s.column('n'));
+		s.scales.x = linear(10, 20);
+		s.switches.detect(s.renderer, s.read);
+		expect(s.switches.moving(X)).toBe(true);
+	});
+});
+
+describe('a switch from a time column whose scale origin moved since its commit', () => {
+	it("starts from the params counted from the column's own origin", async () => {
+		// Committed counting from 1000; the scale's GPU origin has moved to 1500
+		// (a re-read at the new origin is on its way): its domain [200, 300] is
+		// [1700, 1800], which the held column counts as [700, 800].
+		const s = await setup();
+		s.origins.x = 1000;
+		const time = (originNow: number): ChannelScale => ({
+			scaleType: 'time',
+			gpuOriginNow: originNow,
+			gpuState: { domainMin: 200, domainMax: 300, domainScale: 1 / 100, p4: 0 }
+		});
+		s.scales.x = time(1000);
+		const a = await s.column('a');
+		s.commit(a, await s.column('n'));
+		(s.scales.x as { gpuOriginNow: number }).gpuOriginNow = 1500;
+		s.store.release(a);
+		s.switchX(linear(0, 1));
+		s.switches.detect(s.renderer, s.read);
+		const from = s.holds[0].from;
+		expect(from !== 'drawn' && Array.from(from.params)).toEqual([700, 800, 1 / 100, 0]);
+		expect(from !== 'drawn' && from.kind).toBe('linear');
+	});
+
+	it("with the origins equal, the params are the scale's own", async () => {
+		const s = await setup();
+		s.origins.x = 1500;
+		s.scales.x = {
+			scaleType: 'time',
+			gpuOriginNow: 1500,
+			gpuState: { domainMin: 200, domainMax: 300, domainScale: 1 / 100, p4: 0 }
+		};
+		const a = await s.column('a');
+		s.commit(a, await s.column('n'));
+		s.store.release(a);
+		s.switchX(linear(0, 1));
+		s.switches.detect(s.renderer, s.read);
+		const from = s.holds[0].from;
+		expect(from !== 'drawn' && from.params[0]).toBe(200);
 	});
 });
 

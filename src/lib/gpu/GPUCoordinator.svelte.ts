@@ -309,6 +309,12 @@ interface LayerConfig {
 		pipelineFor?: (sampleCount: number) => GPURenderPipeline | null;
 		/** Moves on anything that changes what the layer draws (a pan image is valid while it holds). */
 		contentVersion?: number;
+		/**
+		 * The pipeline was compiled for other scale types than the chart's now,
+		 * and its rebuild has not landed (BaseGPURenderer.scaleTypesStale): the
+		 * chart is not drawn this frame (#chartWaitsForPipelines).
+		 */
+		readonly scaleTypesStale?: boolean;
 	};
 	/** Whether the layer wants multisampling (layer-msaa.ts). Unset: it requires it. */
 	msaa?: MsaaPreference;
@@ -940,6 +946,8 @@ export class GPUCoordinator {
 	// RENDER LOOP STATE (Zero-Allocation)
 	// =========================================================================
 	#chartsToRenderArray: ChartConfig[] = []; // Reused array for charts to render
+	/** Charts left out of this frame while a layer rebuilds for new scale types: dirty again after. */
+	#waitingChartsArray: ChartConfig[] = [];
 	/**
 	 * This frame's swapchain views, INDEX-ALIGNED with the charts being
 	 * rendered, and valid only within one `#coordinatedRender`.
@@ -1856,8 +1864,14 @@ export class GPUCoordinator {
 
 					if (chart && chart._lastRenderFrame !== currentRenderId) {
 						if (chart.visible && chart.contextConfigured) {
-							chart._lastRenderFrame = currentRenderId;
-							chartArray.push(chart);
+							// Waiting: not marked rendered, or with no frame rendered the
+							// frame id would not move and it would never be gathered again.
+							if (this.#chartWaitsForPipelines(chart)) {
+								this.#waitingChartsArray.push(chart);
+							} else {
+								chart._lastRenderFrame = currentRenderId;
+								chartArray.push(chart);
+							}
 						}
 					}
 				}
@@ -1874,12 +1888,27 @@ export class GPUCoordinator {
 
 			if (chart._lastRenderFrame !== currentRenderId) {
 				if (chart.visible && chart.contextConfigured) {
-					chart._lastRenderFrame = currentRenderId;
-					chartArray.push(chart);
+					if (this.#chartWaitsForPipelines(chart)) {
+						this.#waitingChartsArray.push(chart);
+					} else {
+						chart._lastRenderFrame = currentRenderId;
+						chartArray.push(chart);
+					}
 				}
 			}
 		}
 		this.#dirtyChartsArray.length = 0;
+		// Left out while a layer rebuilds: drawn in the first frame they can be,
+		// so dirty again (and the loop stays awake meanwhile).
+		const waiting = this.#waitingChartsArray;
+		for (let i = 0; i < waiting.length; i++) {
+			const chart = waiting[i];
+			if (!chart._isDirty) {
+				chart._isDirty = true;
+				this.#dirtyChartsArray.push(chart);
+			}
+		}
+		waiting.length = 0;
 
 		// 4. Remove scales that are at rest (backwards for safe removal)
 		for (let i = this.#animatedSourcesArray.length - 1; i >= 0; i--) {
@@ -1924,6 +1953,23 @@ export class GPUCoordinator {
 			this.#frameCallbacks[i](this.#isAnimating);
 		}
 	};
+
+	/**
+	 * Whether a chart waits for a layer's pipeline: one compiled for other
+	 * scale types than the chart's now (a type changed: linear to log), whose
+	 * rebuild has not landed. Drawn meanwhile, that layer would place the new
+	 * scale's params by the old type's logic, so the chart is not drawn at all
+	 * (placement, compute, its pass): the canvas keeps its last frame, and the
+	 * next frame after the last rebuild draws the new state whole. Its plan
+	 * as built: a layer added since compiled for the types it was made under.
+	 */
+	#chartWaitsForPipelines(chart: ChartConfig): boolean {
+		const plan = chart.renderPlan;
+		for (let i = 0; i < plan.length; i++) {
+			if (plan[i].renderer.scaleTypesStale) return true;
+		}
+		return false;
+	}
 
 	/**
 	 * Idle check - return true if animation should stop.
@@ -3522,9 +3568,18 @@ export class GPUCoordinator {
 				),
 				drawable: chart.viewport.drawable,
 				frameBindGroup: !!chart.perFrameBindGroup,
+				// Whether the chart waits for a layer's rebuild (#chartWaitsForPipelines).
+				waitsForPipelines: this.#chartWaitsForPipelines(chart),
 				layers: chart.renderPlan.map((layer) => ({
 					markType: layer.markType,
 					canDraw: layerCanDraw(layer, chart.scalesKnown),
+					stale: layer.renderer.scaleTypesStale ?? null,
+					scaleTypes:
+						(
+							layer.renderer as unknown as {
+								debugScaleTypes?: () => Record<string, unknown>;
+							} | null
+						)?.debugScaleTypes?.() ?? null,
 					instances:
 						(layer.renderer as unknown as { instanceCount?: number } | null)?.instanceCount ?? null,
 					// The rows' facet ids (a faceted mark's vertex slot), against facetIdWritten.
