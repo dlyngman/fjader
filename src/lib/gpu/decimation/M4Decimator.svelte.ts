@@ -2,11 +2,16 @@
  * M4Decimator - GPU compute-based M4 decimation for line charts.
  *
  * Manages compute pipelines, buffers, and bind groups for the M4 algorithm.
- * Whether to decimate or pass the raw rows through is decided in JS
- * (`setDecimationMode`, from the density host) and read from the config by
- * the first dispatch: an encode's output depends on its inputs, the config
- * and the x scale only, never on the frame before, which is what lets a frame
- * with the same be skipped.
+ * Whether to decimate or pass the raw rows through is the GPU's, every frame
+ * (`setDecimationMode('auto')`, the default): whichever draws the same line
+ * with fewer segments, by the drawn view's rows (M4Shader's M4_CONFIG). A
+ * render optimization, like DotsCull: it follows the view as drawn with no
+ * frame of lag, where a decision from JS (the density host's count of the
+ * view the scale is heading to, debounced) drew a line's every row in view for
+ * about 200 ms of a fast zoom. `'decimate'` and `'passthrough'` force one, for
+ * parity checks. An encode's output depends on its inputs, the config and the
+ * x scale only, never on the frame before, which is what lets a frame with
+ * the same be skipped.
  *
  * The decision flag is stored in an extended indirect buffer (20 bytes:
  * 4 drawIndirect args + 1 decision flag). This merges what was previously
@@ -47,9 +52,9 @@ import {
 const SPLIT_PASSES: readonly GPUComputePassDescriptor[] = [
 	'init',
 	'bin',
-	'minmax',
 	'window',
 	'window-scan',
+	'minmax',
 	'plan',
 	'scan',
 	'emit',
@@ -361,8 +366,10 @@ export class M4Decimator {
 
 	/**
 	 * Encode M4 into the provided command encoder: one compute pass of ten
-	 * dispatches, initBins → binPoints → findMinMax → window → windowScan →
-	 * plan → scan → emit → passthroughXY → passthroughSC. Dispatches in one pass run in order and
+	 * dispatches, initBins → binPoints → window → windowScan → findMinMax →
+	 * plan → scan → emit → passthroughXY → passthroughSC. The window scan
+	 * decides auto (M4Shader's M4_CONFIG), so it precedes what reads the
+	 * decision. Dispatches in one pass run in order and
 	 * see each other's writes.
 	 *
 	 * A frame whose x scale is not registered encodes nothing: the output keeps
@@ -444,29 +451,31 @@ export class M4Decimator {
 		pass.dispatchWorkgroups(pointWorkgroups);
 
 		if (split) pass = this.#nextPass(commandEncoder, pass, 2);
-		// 2: Find min/max indices (skips in passthrough mode)
+		// Windowed (a passthrough, or auto counting the rows in view): each
+		// series' window, then their offsets, the draw's count and, in auto, the
+		// decision (both return at once otherwise).
+		pass.setPipeline(this.#windowPipeline!);
+		pass.setBindGroup(0, this.#windowBindGroup!);
+		pass.dispatchWorkgroups(this.#numSeries);
+
+		if (split) pass = this.#nextPass(commandEncoder, pass, 3);
+		pass.setPipeline(this.#windowScanPipeline!);
+		pass.setBindGroup(0, this.#windowScanBindGroup!);
+		pass.dispatchWorkgroups(1);
+
+		if (split) pass = this.#nextPass(commandEncoder, pass, 4);
+		// 2: Find min/max indices (skips unless decimating: control[4])
 		pass.setPipeline(this.#findMinMaxPipeline!);
 		pass.setBindGroup(0, this.#inputBindGroups.get('findMinMax')!);
 		pass.setBindGroup(1, this.#controlBindGroup!);
 		pass.setImmediates(0, this.#xScale);
 		pass.dispatchWorkgroups(pointWorkgroups);
 
-		if (split) pass = this.#nextPass(commandEncoder, pass, 3);
-		// Windowed passthrough: each series' window, then their offsets and the
-		// draw's count (both return at once otherwise).
-		pass.setPipeline(this.#windowPipeline!);
-		pass.setBindGroup(0, this.#windowBindGroup!);
-		pass.dispatchWorkgroups(this.#numSeries);
-
-		if (split) pass = this.#nextPass(commandEncoder, pass, 4);
-		pass.setPipeline(this.#windowScanPipeline!);
-		pass.setBindGroup(0, this.#windowScanBindGroup!);
-		pass.dispatchWorkgroups(1);
-
 		if (split) pass = this.#nextPass(commandEncoder, pass, 5);
-		// 3: Plan each bin: its unique points and their count (empty in passthrough)
+		// 3: Plan each bin: its unique points and their count (empty unless decimating)
 		pass.setPipeline(this.#planPipeline!);
 		pass.setBindGroup(0, this.#inputBindGroups.get('plan')!);
+		pass.setBindGroup(1, this.#controlBindGroup!);
 		pass.dispatchWorkgroups(binWorkgroups);
 
 		if (split) pass = this.#nextPass(commandEncoder, pass, 6);
@@ -541,11 +550,33 @@ export class M4Decimator {
 	/**
 	 * The most rows a series has in the output of `pointCount` rows, in the
 	 * mode asked for: four a bin when decimating, else no more than the rows.
-	 * 0 before a mode is set.
+	 * In auto, the GPU's choice is not known here: windowed, it passes through
+	 * only while every series' window holds at most four rows a bin, so no
+	 * series has more than that either way; unwindowed, the row count decides,
+	 * as the GPU decides it.
 	 */
 	pointsFor(pointCount: number): number {
 		const mode = this.#configData[7];
-		return mode === 1 ? 4 * this.#numBins : mode === 2 ? pointCount : 0;
+		if (mode === 1) return 4 * this.#numBins;
+		if (mode === 2) return pointCount;
+		if (this.#configData[3] === 1) return Math.min(pointCount, 4 * this.#numBins);
+		return pointCount > this.outputSize ? 4 * this.#numBins : pointCount;
+	}
+
+	/**
+	 * The rows to read of the output of `pointCount` rows. Decimating, every
+	 * block whole (a series' block starts at 4·numBins·series, past
+	 * `pointCount` where other series are sparse); passing through, the rows.
+	 * In auto with a window, the blocks either way: a passthrough there holds
+	 * at most four rows a bin a series, so its rows end within them, and the
+	 * rest of them is NaN (emit pads every block).
+	 */
+	#readCount(pointCount: number): number {
+		const mode = this.#configData[7];
+		if (mode === 1) return this.outputSize;
+		if (mode === 2) return pointCount;
+		if (this.#configData[3] === 1) return this.outputSize;
+		return pointCount > this.outputSize ? this.outputSize : pointCount;
 	}
 
 	/**
@@ -565,8 +596,7 @@ export class M4Decimator {
 		this.#prepare(pointCount);
 		const { x, y, series, color } = this.#outputBuffers;
 		if (!x || !y || !series || !color) return null;
-		const decimating = this.#configData[7] === 1;
-		return { x, y, series, color, count: decimating ? this.outputSize : pointCount, points };
+		return { x, y, series, color, count: this.#readCount(pointCount), points };
 	}
 
 	/**
@@ -664,11 +694,12 @@ export class M4Decimator {
 	}
 
 	/**
-	 * Set decimation mode: the config's decimationMode field, written at the next encode:
-	 * 'decimate' (1) → M4 decimation active, 'passthrough' (2) → raw data passthrough.
+	 * The decimation mode: the config's decimationMode field, written at the
+	 * next encode. 'auto' (0, the default): the GPU picks, every frame.
+	 * 'decimate' (1) and 'passthrough' (2) force one.
 	 */
-	setDecimationMode(decision: 'decimate' | 'passthrough'): void {
-		const value = decision === 'decimate' ? 1 : 2;
+	setDecimationMode(mode: 'auto' | 'decimate' | 'passthrough'): void {
+		const value = mode === 'auto' ? 0 : mode === 'decimate' ? 1 : 2;
 		if (this.#configData[7] === value) return; // no-op if unchanged
 		this.#configData[7] = value;
 		this.#configDirty = true;
@@ -878,9 +909,10 @@ export class M4Decimator {
 			bindGroupLayouts: [this.#windowScanLayout!]
 		});
 
+		// The decision (control[4]) as group 1, which the plan reads.
 		const planLayout = this.#device.createPipelineLayout({
 			label: 'm4-plan-pipeline-layout',
-			bindGroupLayouts: [this.#planLayout!]
+			bindGroupLayouts: [this.#planLayout!, this.#controlLayout!]
 		});
 
 		// Pass 4: [scanLayout]

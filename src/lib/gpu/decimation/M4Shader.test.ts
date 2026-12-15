@@ -666,3 +666,72 @@ describe('M4 windowed passthrough: draws every segment in view, from a window of
 		}
 	});
 });
+
+/**
+ * Auto (decimationMode 0) as the window scan decides it: decimate when a
+ * series' window holds more than four rows a bin, the most a decimated series
+ * draws, else pass the window through. Modelled from the windows the window
+ * kernel makes (windowedRows), a series' count being its rows there.
+ */
+function autoDecides(input: Input): { decimate: boolean; perSeries: number[]; total: number } {
+	const rows = windowedRows(input, binPoints(input));
+	const perSeries = Array.from({ length: input.numSeries }, () => 0);
+	for (const r of rows) perSeries[Math.trunc(valueOf(input.series[r]))]++;
+	const most = Math.max(0, ...perSeries);
+	return { decimate: most > 4 * input.numBins, perSeries, total: rows.length };
+}
+
+/** `n` rows of one series evenly across the view [0, 1], none off it. */
+function evenRows(n: number, numBins: number, numSeries = 1, series = 0): Input {
+	return {
+		x: Uint32Array.from({ length: n }, (_, i) => bitsOf((i + 0.5) / n)),
+		y: Uint32Array.from({ length: n }, (_, i) => bitsOf(Math.sin(i))),
+		series: new Uint32Array(n).fill(bitsOf(series)),
+		color: new Uint32Array(n),
+		numBins,
+		numSeries,
+		domain: [0, 1]
+	};
+}
+
+describe('M4 auto: the GPU picks decimate or passthrough from the drawn view', () => {
+	it('passes a sparse view through, and decimates a dense one', () => {
+		expect(autoDecides(evenRows(200, 102)).decimate).toBe(false);
+		expect(autoDecides(evenRows(5000, 102)).decimate).toBe(true);
+	});
+
+	it('at four rows a bin passes through; one more decimates', () => {
+		expect(autoDecides(evenRows(4 * 102, 102)).decimate).toBe(false);
+		expect(autoDecides(evenRows(4 * 102 + 1, 102)).decimate).toBe(true);
+	});
+
+	it('decimates one dense series among empty ones, by the series, not the total', () => {
+		// Series 2 of 4 dense, the rest empty: the total is under the output's
+		// size, a series is not under its block.
+		const input = evenRows(4 * 102 + 50, 102, 4, 2);
+		const { decimate, total } = autoDecides(input);
+		expect(total).toBeLessThan(4 * 102 * 4);
+		expect(decimate).toBe(true);
+	});
+
+	it('passing through, no series exceeds its block and the rows fit the blocks', () => {
+		// What lets the decimator read the blocks whole in auto (outputFor).
+		let passed = 0;
+		for (let seed = 1; seed <= 40; seed++) {
+			const input = sortedInput(seed, 3000, 257, 4);
+			const { decimate, perSeries, total } = autoDecides(input);
+			if (decimate) continue;
+			passed++;
+			for (const n of perSeries) expect(n).toBeLessThanOrEqual(4 * input.numBins);
+			expect(total).toBeLessThanOrEqual(4 * input.numBins * input.numSeries);
+		}
+		// Not vacuous: some of these views pass through.
+		expect(passed).toBeGreaterThan(5);
+	});
+
+	it('a view of nothing draws nothing either way: passthrough, no rows', () => {
+		const input = evenRows(1000, 102);
+		input.domain = [5, 6];
+		expect(autoDecides(input)).toMatchObject({ decimate: false, total: 0 });
+	});
+});

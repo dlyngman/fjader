@@ -488,8 +488,10 @@
 	});
 
 	// --- DENSITY HOST (lazy on MarkLifecycleV2, only while a consumer needs it) ---
+	// Not for M4: it decides on the GPU, from the drawn view (M4Decimator).
+	// The dots tier and onLODChange read the host's count.
 	const needsDensity = $derived(
-		presence.mounted && lodEnabled && (lodDotsEnabled || m4Eligible || !!lodOnChange)
+		presence.mounted && lodEnabled && (lodDotsEnabled || !!lodOnChange)
 	);
 	const densityHost = $derived(setup?.densityHost ?? null);
 
@@ -590,11 +592,10 @@
 		}
 	});
 
-	// --- M4 SYNC (reads DensityHost.shouldDecimate directly) ---
+	// --- M4 MODE: the GPU picks, per frame ('auto'); `lod.decimate: true` forces it ---
+	// (`false` makes no decimator: m4Eligible.)
 	$effect(() => {
-		if (!m4Decimator || !densityHost) return;
-		const should = densityHost.ctx.shouldDecimate;
-		m4Decimator.setDecimationMode(should ? 'decimate' : 'passthrough');
+		m4Decimator?.setDecimationMode(lodDecimate === true ? 'decimate' : 'auto');
 	});
 
 	// A passthrough draws only each series' rows around the view, which needs

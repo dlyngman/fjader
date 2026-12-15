@@ -84,13 +84,34 @@ function setup(opts: { split?: boolean; features?: string[] } = {}) {
 }
 
 describe('M4Decimator.outputFor', () => {
-	it('is null until a mode is set, and once destroyed', () => {
+	it('is there from the start (auto, the default), and null once destroyed', () => {
 		const { m4 } = setup();
-		expect(m4.outputFor(5000)).toBeNull();
-		m4.setDecimationMode('decimate');
 		expect(m4.outputFor(5000)).not.toBeNull();
 		m4.destroy();
 		expect(m4.outputFor(5000)).toBeNull();
+	});
+
+	it('in auto with a window: every block whole, at most four rows a bin a series', () => {
+		const { m4 } = setup();
+		// The GPU picks per frame; either way no series has more than four rows a
+		// bin, and a passthrough's rows end within the blocks.
+		expect(m4.outputFor(5000)).toMatchObject({ count: 4 * 802 * 3, points: 4 * 802 });
+		// Fewer rows than one series' block: the blocks still, which a dense
+		// series after an empty one is placed in.
+		expect(m4.outputFor(1000)).toMatchObject({ count: 4 * 802 * 3, points: 1000 });
+	});
+
+	it('in auto without a window: by the row count, as the GPU decides it', () => {
+		const { m4 } = setup();
+		m4.setWindowed(false);
+		expect(m4.outputFor(5000)).toMatchObject({ count: 5000, points: 5000 });
+		expect(m4.outputFor(20_000)).toMatchObject({ count: 4 * 802 * 3, points: 4 * 802 });
+	});
+
+	it('in auto, an unchanged frame is still skipped: the choice is a function of the frame', () => {
+		const { frame } = setup();
+		expect(frame(5000)).toContain('pass m4');
+		expect(frame(5000)).toEqual([]);
 	});
 
 	it('decimating, is every series’ block whole: four rows a bin, a series', () => {
@@ -178,9 +199,9 @@ describe('M4Decimator.encode', () => {
 		expect(issued.filter((c) => c.startsWith('pass'))).toEqual([
 			'pass m4:init',
 			'pass m4:bin',
-			'pass m4:minmax',
 			'pass m4:window',
 			'pass m4:window-scan',
+			'pass m4:minmax',
 			'pass m4:plan',
 			'pass m4:scan',
 			'pass m4:emit',

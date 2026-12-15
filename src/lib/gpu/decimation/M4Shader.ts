@@ -42,10 +42,19 @@ const WORKGROUP_SIZE = 256;
 
 /**
  * The config every kernel reads (32 bytes, written by M4Decimator), and what
- * it decides. decimationMode: 1 decimate, 2 pass the rows through, 0 not set
- * yet. windowed: 1 when a passthrough is to copy and draw only each series'
- * rows around the view (the rows sorted along x in their series), 0 for every
- * row (a line drawn in its own order, which can loop back in x).
+ * it decides. decimationMode: 0 auto, 1 decimate, 2 pass the rows through.
+ * windowed: 1 when a passthrough is to copy and draw only each series' rows
+ * around the view (the rows sorted along x in their series), 0 for every row
+ * (a line drawn in its own order, which can loop back in x).
+ *
+ * Auto: the GPU picks, every frame, from the drawn view, whichever draws the
+ * same line with fewer segments. Windowed, by the rows in view (the window
+ * scan): passthrough while every series' window holds at most four rows a
+ * bin, the most a decimated series draws, else decimate. At four points a
+ * device pixel the two are not told apart. Unwindowed, by the row count
+ * alone (init). A function of the frame's inputs, config and x scale only,
+ * like every pass: an unchanged frame is still skipped (M4Decimator.encode).
+ * The decision is control[4], which the passes after the scan read.
  */
 const M4_CONFIG = /* wgsl */ `
 struct M4Config {
@@ -59,14 +68,24 @@ struct M4Config {
 	decimationMode: u32,
 };
 
-// A passthrough of the rows around the view only.
+// The output's rows when decimating: four a bin, a block a series.
+fn outputSize() -> u32 {
+	return config.numBins * config.numSeries * 4u;
+}
+
+// The window of rows around the view, for a passthrough or for auto to count.
 fn windowing() -> bool {
-	return config.decimationMode == 2u && config.windowed == 1u;
+	return config.decimationMode != 1u && config.windowed == 1u;
+}
+
+// Auto without a window: decided by the row count alone (initBins).
+fn autoDecimatesAll() -> bool {
+	return config.decimationMode == 0u && config.windowed == 0u && config.pointCount > outputSize();
 }
 
 // Whether the rows are binned: to decimate, or to find the window.
 fn binning() -> bool {
-	return config.decimationMode == 1u || windowing();
+	return config.decimationMode == 1u || windowing() || autoDecimatesAll();
 }
 `;
 
@@ -112,11 +131,11 @@ var<immediate> xScale: ScaleParam;
 `;
 
 /**
- * Pass 0: Read JS decision + initialize bins.
+ * Pass 0: the decision where it is known now + initialize bins.
  *
- * Thread 0 reads the JS-driven decimate/passthrough decision from config.decimationMode,
- * writes the decision flag to control[4], and sets instance count.
- * All threads unconditionally init bins.
+ * Thread 0 writes the decision flag to control[4] and the instance count for
+ * a forced mode and for auto without a window; auto with one is decided by
+ * the window scan, and is passthrough until then. All threads init bins.
  *
  * Control buffer layout: [vertexCount, instanceCount, firstVertex,
  * firstInstance, shouldDecimate]. drawIndirect reads first 4 u32s only.
@@ -136,13 +155,11 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 	let binKey = gid.x;
 	let totalBins = config.numSeries * config.numBins;
 
-	// Thread 0: read JS decision, set instance count
+	// Thread 0: the decision where it is known, and the instance count.
 	if (binKey == 0u) {
-		let outputSize = config.numBins * config.numSeries * 4u;
-		// JS sets _pad: 1 = decimate, 2 = passthrough
-		let shouldDec = config.decimationMode == 1u;
+		let shouldDec = config.decimationMode == 1u || autoDecimatesAll();
 		atomicStore(&control[4], select(0u, 1u, shouldDec));
-		atomicStore(&control[1], select(0u, outputSize, shouldDec));
+		atomicStore(&control[1], select(0u, outputSize(), shouldDec));
 	}
 
 	// Always init bins — cheap and ensures clean state for potential decimation.
@@ -154,6 +171,22 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 	atomicStore(&bins[binKey].maxYSortable, 0u);
 	atomicStore(&bins[binKey].minYIdx, 0xFFFFFFFFu);
 	atomicStore(&bins[binKey].maxYIdx, 0xFFFFFFFFu);
+}
+`;
+
+/**
+ * Whether this frame decimates, as initBins or the window scan decided
+ * (control[4]): read once a workgroup and shared, so the value is uniform and
+ * one atomic is read a workgroup, not one a row. Every invocation must reach
+ * it (it holds a barrier): call it before any return that is not uniform.
+ * Needs `control` bound and the local invocation index.
+ */
+const DECIDED = /* wgsl */ `
+var<workgroup> decidedShared: u32;
+
+fn decimating(local: u32) -> bool {
+	if (local == 0u) { decidedShared = atomicLoad(&control[4]); }
+	return workgroupUniformLoad(&decidedShared) == 1u;
 }
 `;
 
@@ -315,10 +348,10 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
  * Each thread re-checks if its Y value matches the bin's min/max.
  * Uses atomicMin for deterministic tie-breaking (smallest index wins).
  *
- * Only when decimating, read from the config as pass 1 does.
+ * Only when decimating: the decision (control[4]), after the window scan.
  *
  * Group 0: inputLayout (x, y, series, [color dummy], config, bins)
- * Group 1: controlLayout (bound, unread)
+ * Group 1: controlLayout (control: the decision)
  * Immediates: the x scale (ScaleParam)
  */
 const FIND_MINMAX_SHADER = /* wgsl */ `
@@ -327,10 +360,16 @@ ${SHARED_TYPES}
 ${X_SCALE_IMMEDIATE}
 ${BIN_BINDINGS}
 ${BIN_KEY_OF}
+@group(1) @binding(0) var<storage, read_write> control: array<atomic<u32>>;
+${DECIDED}
 
 @compute @workgroup_size(${WORKGROUP_SIZE})
-fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
-	if (config.decimationMode != 1u) { return; }
+fn main(
+	@builtin(global_invocation_id) gid: vec3<u32>,
+	@builtin(local_invocation_index) local: u32
+) {
+	if (config.decimationMode == 2u) { return; }
+	if (!decimating(local)) { return; }
 
 	let idx = gid.x;
 	if (idx >= config.pointCount) { return; }
@@ -378,6 +417,7 @@ struct BinPlan {
  * anything, so every count is 0.
  *
  * Group 0: planLayout (x, y, config, bins as plain u32s, plan)
+ * Group 1: controlLayout (control: the decision)
  */
 const PLAN_SHADER = /* wgsl */ `
 ${BIN_PLAN}
@@ -399,9 +439,15 @@ struct M4BinValues {
 @group(0) @binding(2) var<uniform> config: M4Config;
 @group(0) @binding(3) var<storage, read> bins: array<M4BinValues>;
 @group(0) @binding(4) var<storage, read_write> plan: array<BinPlan>;
+@group(1) @binding(0) var<storage, read_write> control: array<atomic<u32>>;
+${DECIDED}
 
 @compute @workgroup_size(${WORKGROUP_SIZE})
-fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+fn main(
+	@builtin(global_invocation_id) gid: vec3<u32>,
+	@builtin(local_invocation_index) local: u32
+) {
+	let decimates = decimating(local);
 	let binKey = gid.x;
 	if (binKey >= config.numSeries * config.numBins) { return; }
 
@@ -410,7 +456,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 	var count = 0u;
 
 	// Bins are filled in a windowed passthrough too: nothing to plan there.
-	if (bin.firstIdx != 0xFFFFFFFFu && config.decimationMode == 1u) {
+	if (bin.firstIdx != 0xFFFFFFFFu && decimates) {
 		// Insertion of up to 4 candidates in index order, skipping repeats.
 		let candidates = array<u32, 4>(bin.firstIdx, bin.lastIdx, bin.minYIdx, bin.maxYIdx);
 		for (var c = 0u; c < 4u; c++) {
@@ -734,9 +780,11 @@ fn main(
 `;
 
 /**
- * Pass 4, windowed passthrough: each window's offset in the output, an
- * exclusive prefix sum of the counts over the series, and their total as the
- * draw's instance count. One workgroup, chunked as SCAN_SHADER.
+ * Pass 4, windowed: each window's offset in the output, an exclusive prefix
+ * sum of the counts over the series, and their total as the draw's instance
+ * count. In auto, the decision too (M4_CONFIG): decimate when a series'
+ * window holds more than four rows a bin, its instance count then the
+ * output's. One workgroup, chunked as SCAN_SHADER.
  *
  * Group 0: windowScanLayout (config, windows, control)
  */
@@ -751,6 +799,7 @@ const THREADS = ${WORKGROUP_SIZE}u;
 @group(0) @binding(2) var<storage, read_write> control: array<atomic<u32>>;
 
 var<workgroup> partial: array<u32, ${WORKGROUP_SIZE}>;
+var<workgroup> partialMax: array<u32, ${WORKGROUP_SIZE}>;
 
 @compute @workgroup_size(${WORKGROUP_SIZE})
 fn main(@builtin(local_invocation_id) lid: vec3<u32>) {
@@ -763,11 +812,20 @@ fn main(@builtin(local_invocation_id) lid: vec3<u32>) {
 	let chunkEnd = min(chunkStart + chunk, n);
 
 	var sum = 0u;
+	var most = 0u;
 	for (var s = chunkStart; s < chunkEnd; s++) {
 		sum += windows[s].count;
+		most = max(most, windows[s].count);
 	}
 	partial[tid] = sum;
+	partialMax[tid] = most;
 	workgroupBarrier();
+
+	// The most rows a series' window holds (a reduction; no thread returns).
+	for (var stride = THREADS / 2u; stride > 0u; stride = stride >> 1u) {
+		if (tid < stride) { partialMax[tid] = max(partialMax[tid], partialMax[tid + stride]); }
+		workgroupBarrier();
+	}
 
 	for (var stride = 1u; stride < THREADS; stride = stride << 1u) {
 		var add = 0u;
@@ -784,7 +842,14 @@ fn main(@builtin(local_invocation_id) lid: vec3<u32>) {
 		running += windows[s].count;
 	}
 	if (tid == 0u) {
-		atomicStore(&control[1], partial[THREADS - 1u]);
+		let total = partial[THREADS - 1u];
+		if (config.decimationMode == 0u) {
+			let shouldDec = partialMax[0] > 4u * config.numBins;
+			atomicStore(&control[4], select(0u, 1u, shouldDec));
+			atomicStore(&control[1], select(total, outputSize(), shouldDec));
+		} else {
+			atomicStore(&control[1], total);
+		}
 	}
 }
 `;
@@ -828,7 +893,7 @@ fn windowSource(idx: u32) -> u32 {
  * output's CPU-side count sees), and the instance count is the total, set by
  * pass 4. Split from series/color copy to stay within 8 storage buffer limit.
  *
- * Early-exits entirely in decimate mode.
+ * Early-exits entirely when decimating (control[4]).
  *
  * Group 0: passthroughInputLayout (data0, data1, config, control, windows)
  * Group 1: halfOutputLayout (out0, out1)
@@ -848,10 +913,15 @@ ${NAN_WGSL}
 @group(1) @binding(1) var<storage, read_write> yOut: array<u32>;
 
 ${WINDOW_SOURCE}
+${DECIDED}
 
 @compute @workgroup_size(${WORKGROUP_SIZE})
-fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+fn main(
+	@builtin(global_invocation_id) gid: vec3<u32>,
+	@builtin(local_invocation_index) local: u32
+) {
 	if (config.decimationMode == 1u) { return; }
+	if (decimating(local)) { return; }
 
 	let idx = gid.x;
 	if (!windowing() && idx == 0u) {
@@ -878,7 +948,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
  *
  * Companion to pass 6a: the same rows, or NaN past the windows' total.
  *
- * Early-exits entirely in decimate mode.
+ * Early-exits entirely when decimating (control[4]).
  *
  * Group 0: passthroughInputLayout (data0, data1, config, control, windows)
  * Group 1: halfOutputLayout (out0, out1)
@@ -898,10 +968,15 @@ ${NAN_WGSL}
 @group(1) @binding(1) var<storage, read_write> colorOut: array<u32>;
 
 ${WINDOW_SOURCE}
+${DECIDED}
 
 @compute @workgroup_size(${WORKGROUP_SIZE})
-fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
+fn main(
+	@builtin(global_invocation_id) gid: vec3<u32>,
+	@builtin(local_invocation_index) local: u32
+) {
 	if (config.decimationMode == 1u) { return; }
+	if (decimating(local)) { return; }
 
 	let idx = gid.x;
 	if (idx >= config.pointCount) { return; }
