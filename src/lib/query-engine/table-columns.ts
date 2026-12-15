@@ -14,6 +14,14 @@ export type TableColumnSpec =
 	/** One row's own expression of the table's columns, as an f32 (NULL: NaN). */
 	| { encoding: 'f32'; expr: string }
 	/**
+	 * A date or a timestamp (`expr`, one row's own) as its seconds from `from`,
+	 * an origin near the view in epoch seconds, as an f32 (NULL: NaN): what
+	 * the mark's query draws on a time axis (`epoch(col) - from`). Read again
+	 * at another origin, it is another column of the same instants
+	 * (TableColumnKey.base: a swap, not a morph).
+	 */
+	| { encoding: 'time'; expr: string; from: number }
+	/**
 	 * A category's identity id (the slot table's), as an f32; -1 for a value
 	 * the dim does not hold. `keySql` is the field's value as its identity
 	 * records it (`QueryEngine.identitySqlFor`), `dim` its dim table
@@ -25,6 +33,7 @@ const quote = (name: string): string => `"${name.replace(/"/g, '""')}"`;
 
 /** The part of a column's key that says what it holds: `encoding:expression`. */
 export function tableColumnExpr(spec: TableColumnSpec): string {
+	if (spec.encoding === 'time') return `time:${spec.expr}@${spec.from}`;
 	return spec.encoding === 'f32' ? `f32:${spec.expr}` : `id:${spec.field}`;
 }
 
@@ -42,6 +51,12 @@ export function tableColumnExpr(spec: TableColumnSpec): string {
  * where only the table is in scope, as the view computes it.
  */
 export function tableColumnSql(table: string, spec: TableColumnSpec): string {
+	if (spec.encoding === 'time') {
+		return (
+			`SELECT COALESCE(CAST((epoch(${spec.expr}) - ${spec.from}) AS REAL), 'NaN'::REAL) AS v ` +
+			`FROM ${quote(table)} ORDER BY rowid`
+		);
+	}
 	if (spec.encoding === 'f32') {
 		return (
 			`SELECT COALESCE(CAST((${spec.expr}) AS REAL), 'NaN'::REAL) AS v ` +

@@ -13,6 +13,7 @@ import { column as sqlColumn, isNode } from '@uwdata/mosaic-sql';
 import { identityKeyFor } from '$lib/query-engine/identity-key';
 import { tableColumnExpr, type TableColumnSpec } from '$lib/query-engine/table-columns';
 import type { FieldRef } from '$lib/types';
+import { isTemporalScale } from '$lib/scales/scale-categories';
 
 /** One channel a mark would draw from a resident column. */
 export interface ResidentChannel {
@@ -31,6 +32,12 @@ export interface ResidentChannel {
 	readonly source: unknown;
 	/** A positional channel: its axis's scale type. A band axis is not resident. */
 	readonly scaleType?: string | null;
+	/**
+	 * On a time axis: the epoch seconds its values count from (the axis's
+	 * origin t0 and its query origin, near the view), as the mark's query
+	 * counts them. Required for a channel on a time axis.
+	 */
+	readonly from?: number;
 }
 
 /** A field's identity over the mark's table, or null: it has none there. */
@@ -46,7 +53,7 @@ export function residentSpecs(
 	identityOf: ResidentIdentity
 ): Record<string, TableColumnSpec> | string {
 	const specs: Record<string, TableColumnSpec> = {};
-	for (const { channel, kind, source, scaleType } of channels) {
+	for (const { channel, kind, source, scaleType, from } of channels) {
 		if (kind === 'id') {
 			const key = identityKeyFor(source as FieldRef)?.key;
 			const identity = key != null ? identityOf(key) : null;
@@ -56,6 +63,21 @@ export function residentSpecs(
 		}
 		// Said as what it is: a category's column is "not a number" too.
 		if (scaleType === 'band' || scaleType === 'point') return 'it is on a band axis';
+		if (isTemporalScale(scaleType)) {
+			// Seconds from an origin near the view, as the mark's query counts them
+			// (MarkLifecycleV2 #inlineTimeOffsets): a date or a timestamp, not a
+			// number. Its SQL is the column read's (tableColumnSql).
+			const expr =
+				typeof source === 'string'
+					? sqlColumn(source).toString()
+					: isNode(source)
+						? String(source)
+						: null;
+			if (expr === null) return `its ${channel} channel is not a column or an expression`;
+			if (from === undefined || !Number.isFinite(from)) return `its ${channel} axis has no origin`;
+			specs[channel] = { encoding: 'time', expr, from };
+			continue;
+		}
 		if (typeof source === 'string') {
 			if (schema.get(source)?.jsType !== 'number') return `its ${channel} channel is not a number`;
 			specs[channel] = { encoding: 'f32', expr: sqlColumn(source).toString() };
@@ -73,7 +95,7 @@ export function residentChannelSql(
 	const channels: Record<string, string> = {};
 	for (const channel in specs) {
 		const spec = specs[channel];
-		channels[channel] = spec.encoding === 'f32' ? spec.expr : spec.keySql;
+		channels[channel] = spec.encoding === 'id' ? spec.keySql : spec.expr;
 	}
 	return channels;
 }

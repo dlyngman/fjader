@@ -73,6 +73,23 @@ interface Switch {
 	incoming: TableColumn | null;
 }
 
+/**
+ * Whether `next` holds `held`'s rows at another origin: a time column read
+ * again (TableColumnKey.base), of the same table version and rows. Its
+ * values name the same instants; only what they count from moved.
+ */
+function rebased(held: TableColumn, next: TableColumn): boolean {
+	const a = held.key;
+	const b = next.key;
+	return (
+		a.base !== undefined &&
+		a.base === b.base &&
+		a.table === b.table &&
+		a.tableVersion === b.tableVersion &&
+		held.length === next.length
+	);
+}
+
 export class ColumnSwitches {
 	#host: SwitchHost;
 	#axes: readonly (readonly [binding: number, axis: 'x' | 'y'])[];
@@ -162,7 +179,10 @@ export class ColumnSwitches {
 					continue;
 				}
 				// Another column before this switch landed: a new switch, from the screen.
-			} else if (data === held) {
+			} else if (data === held || (data && rebased(held, data))) {
+				// The same column, or the same instants re-based (a time column read
+				// again at another origin): not a switch. The commit binds it in
+				// place, with the origin it counts from, and the dots stay put.
 				continue;
 			} else if (!data && this.#host.scale(axis) === this.#drawnScales.get(binding)) {
 				// Missing, under the same scale: not a change of position (yet).

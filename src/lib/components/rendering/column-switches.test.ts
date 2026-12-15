@@ -483,3 +483,58 @@ describe('a column switch', () => {
 		expect(b.holders).toBe(1);
 	});
 });
+
+describe('a time column re-based (read again at another origin)', () => {
+	/** A time column of `t` at origin `from` on the GPU: the same base, another key. */
+	const timeColumn = async (
+		s: ReturnType<typeof setup>,
+		from: number,
+		base = 'time:"ts"',
+		tableVersion = 1
+	) => {
+		const c = s.store.acquire(
+			{
+				table: 't',
+				tableVersion,
+				expr: `f32:CAST((epoch("ts") - ${from}) AS REAL)`,
+				order: 'rowid',
+				base
+			},
+			async () => [new Float32Array(ROWS)]
+		);
+		await c.ready;
+		return c;
+	};
+
+	it('is no switch: nothing held or morphed, the new column bound in its place', async () => {
+		const s = setup();
+		const a = await timeColumn(s, 1000);
+		const y = await s.column('y');
+		s.commit(a, y);
+		s.frame();
+		const b = await timeColumn(s, 2024);
+		s.input[X] = b;
+		s.switches.detect(s.renderer, s.read);
+		expect(s.frame()).toEqual([]);
+		expect(s.switches.moving(X)).toBe(false);
+		// The commit keeps it as it binds it: the old column let go, the new held.
+		s.switches.keep(X, b);
+		expect(s.switches.held.get(X)).toBe(b);
+	});
+
+	it('another column is still a switch: another base, or another table version', async () => {
+		for (const [base, version] of [
+			['time:"other"', 1],
+			['time:"ts"', 2]
+		] as const) {
+			const s = setup();
+			const a = await timeColumn(s, 1000);
+			const y = await s.column('y');
+			s.commit(a, y);
+			s.frame();
+			s.input[X] = await timeColumn(s, 2024, base, version);
+			s.switches.detect(s.renderer, s.read);
+			expect(s.switches.moving(X)).toBe(true);
+		}
+	});
+});

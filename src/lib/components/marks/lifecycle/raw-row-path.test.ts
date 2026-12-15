@@ -45,8 +45,6 @@ describe('rawRowPath', () => {
 		['a limit', { limited: true }, /limit/],
 		['a band x axis', { xScaleType: 'band' }, /band axis/],
 		['a point y axis', { yScaleType: 'point' }, /band axis/],
-		['a time axis', { xScaleType: 'time' }, /time axis/],
-		['a utc axis', { yScaleType: 'utc' }, /time axis/],
 		['a filtering selection', { filteredBySelection: true }, /selection filters/],
 		[
 			'a subquery in a channel',
@@ -60,6 +58,13 @@ describe('rawRowPath', () => {
 		]
 	])('refuses %s, and says so', (_name, over, reason) => {
 		expect(why(over)).toMatch(reason);
+	});
+
+	it.each([
+		['time', { xScaleType: 'time' }],
+		['utc', { yScaleType: 'utc' }]
+	])('takes a %s axis: its column counts from an origin near the view', (_name, over) => {
+		expect(why(over)).toBeNull();
 	});
 
 	it("refuses a table that cannot be resident, with the table's reason", () => {

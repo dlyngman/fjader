@@ -418,9 +418,26 @@ export class MarkLifecycleV2 {
 		// What the mark draws from its rows: its position, then a colour and a
 		// radius when it has them, and the chart's facet. A categorical one is
 		// its dim's id, read off the field as the mark was given it.
+		// A time axis's channel counts from an origin near the view, as the
+		// mark's query does (#inlineTimeOffsets): t0 and the query origin, in
+		// epoch seconds. Before t0 has landed the specs wait, not refuse.
+		const from = { x: this.#residentFrom('x'), y: this.#residentFrom('y') };
+		if (from.x === null || from.y === null) return null;
 		const channels: ResidentChannel[] = [
-			{ channel: 'x', kind: 'number', source: select.x, scaleType: this.actualXScaleType },
-			{ channel: 'y', kind: 'number', source: select.y, scaleType: this.actualYScaleType }
+			{
+				channel: 'x',
+				kind: 'number',
+				source: select.x,
+				scaleType: this.actualXScaleType,
+				from: from.x
+			},
+			{
+				channel: 'y',
+				kind: 'number',
+				source: select.y,
+				scaleType: this.actualYScaleType,
+				from: from.y
+			}
 		];
 		const colorChannel = this.#roles.color;
 		if (select[colorChannel] != null) {
@@ -439,6 +456,20 @@ export class MarkLifecycleV2 {
 		}
 		return residentSpecs(channels, schema, this.#residentIdentity);
 	});
+
+	/**
+	 * What a resident column on `axis` counts from, in epoch seconds: on a time
+	 * axis its origin t0 and the mark's query origin (#ownTimeOrigin), as the
+	 * query counts the axis's channels; null while the axis has no t0 yet;
+	 * undefined on any other axis (no origin: a temporal axis without one is
+	 * refused by residentSpecs, as the query would not offset it either).
+	 */
+	#residentFrom(axis: 'x' | 'y'): number | null | undefined {
+		if (this.#scaleTypeOf(axis) !== 'time') return undefined;
+		const t0 = this.#timeOrigin(axis);
+		if (t0 === null) return null;
+		return t0 + (this.#ownTimeOrigin(axis) ?? 0);
+	}
 
 	/**
 	 * A field's identity over this mark's table, for a resident id column:
@@ -2141,10 +2172,24 @@ export class MarkLifecycleV2 {
 	 * (RendererCommit.originX, originY), and the layer is drawn through
 	 * params counted from it.
 	 */
-	gpuOrigins: { readonly x: number; readonly y: number } = $derived.by(() => ({
-		x: this.#axisOrigin('x'),
-		y: this.#axisOrigin('y')
-	}));
+	gpuOrigins: { readonly x: number; readonly y: number } = $derived.by(() =>
+		this.resident
+			? { x: this.#residentOrigin('x'), y: this.#residentOrigin('y') }
+			: { x: this.#axisOrigin('x'), y: this.#axisOrigin('y') }
+	);
+
+	/**
+	 * Drawing resident rows: what the held column on `axis` counts from, in
+	 * the scale's seconds (its `from` less the axis's t0 now), so the layer is
+	 * drawn through the column it holds, not the one the next origin will
+	 * read. 0 for an axis with no time column.
+	 */
+	#residentOrigin(axis: 'x' | 'y'): number {
+		const from = this.#columns.held?.from[axis];
+		if (from === undefined) return 0;
+		const t0 = this.#timeOrigin(axis);
+		return t0 === null ? 0 : from - t0;
+	}
 
 	#axisOrigin(axis: 'x' | 'y'): number {
 		for (const channel of POSITION_CHANNELS[axis]) {
