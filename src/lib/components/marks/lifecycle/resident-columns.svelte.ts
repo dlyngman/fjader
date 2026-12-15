@@ -35,6 +35,8 @@ export interface HeldColumns {
 	 * column's own and not the mark's latest. A channel with none counts from 0.
 	 */
 	readonly from: Readonly<Record<string, number>>;
+	/** The table's version the columns were read at. */
+	readonly tableVersion: number;
 }
 
 /** What the mark's query is, for rawRowPath: all of it but the table and the channels. */
@@ -77,8 +79,16 @@ export class ResidentColumns {
 
 	/** A column's read failed: the mark is a result from then on. */
 	#failed = $state<string | null>(null);
-	/** The columns held, or null. */
+	/** The columns held, or null: what the mark draws from. */
 	#held = $state.raw<HeldColumns | null>(null);
+	/**
+	 * The next columns while they are read, the held ones still drawn: a time
+	 * column read again at a new origin (the same instants), until every one
+	 * has landed. Then they are held, together with their origins, and the
+	 * old let go. Drawn in between, the mark would fall back to its query
+	 * result for the read of the whole table, a frame or more each time.
+	 */
+	#incoming = $state.raw<HeldColumns | null>(null);
 	/** The table refusal already said (console.info), so it is said once. */
 	#refusalSaid: string | null = null;
 
@@ -137,15 +147,47 @@ export class ResidentColumns {
 	}
 
 	/**
+	 * Whether the held columns stay drawn while `next` is read: they are on
+	 * the GPU, and `next` holds the same rows of the same table version, so
+	 * the held columns are still right (another origin of the same instants,
+	 * or another channel's column) until it lands.
+	 */
+	#keepsDrawing(shown: HeldColumns, next: HeldColumns): boolean {
+		return (
+			columnsLanded(shown.columns) &&
+			shown.rows === next.rows &&
+			shown.tableVersion === next.tableVersion
+		);
+	}
+
+	#release(held: HeldColumns): void {
+		const store = this.#host.gpu()?.tableColumns;
+		if (!store) return;
+		for (const channel in held.columns) store.release(held.columns[channel]);
+	}
+
+	#releaseAll(): void {
+		if (this.#incoming) this.#release(this.#incoming);
+		this.#incoming = null;
+		if (this.#held) this.#release(this.#held);
+		this.#held = null;
+	}
+
+	/**
 	 * Create the effects that hold the columns and say a table's refusal.
 	 * Called once, by the owner, where they belong in its own effects' order.
 	 */
 	effects(): void {
 		// Resident columns: held while the mark is statically eligible, by
 		// what would be held (`key`), so a brush or a rebuilt query's parts
-		// neither lets go of them nor reads them again.
+		// neither lets go of them nor reads them again. Another key's columns
+		// replace the held ones once they have landed, where the held ones are
+		// still right meanwhile (#incoming); else at once.
 		$effect(() => {
-			if (this.key === '') return;
+			if (this.key === '') {
+				untrack(() => this.#releaseAll());
+				return;
+			}
 			return untrack(() => {
 				const specs = this.#host.specs();
 				const path = this.path;
@@ -157,11 +199,19 @@ export class ResidentColumns {
 				const acquired: TableColumn[] = [];
 				const columns: Record<string, TableColumn> = {};
 				const from: Record<string, number> = {};
-				const held: HeldColumns = { rows: path.rows, columns, from };
+				const held: HeldColumns = { rows: path.rows, columns, from, tableVersion };
 				for (const channel in specs) {
 					const spec = specs[channel];
 					const column = store.acquire(
-						{ table, tableVersion, expr: tableColumnExpr(spec), order: 'rowid' },
+						{
+							table,
+							tableVersion,
+							expr: tableColumnExpr(spec),
+							order: 'rowid',
+							...(spec.encoding === 'f32' && spec.source !== undefined
+								? { base: `time:${spec.source}` }
+								: {})
+						},
 						(signal) => engine.readTableColumn(table, spec, { signal })
 					);
 					acquired.push(column);
@@ -170,16 +220,48 @@ export class ResidentColumns {
 					// A read that fails (an expression that is not a number): the
 					// mark is a result, as it would have been.
 					void column.ready.then(() => {
-						if (column.error && this.#held === held) this.#failed = column.error;
+						if (column.error && (this.#held === held || this.#incoming === held)) {
+							this.#failed = column.error;
+						}
 					});
 				}
-				this.#held = held;
+				const shown = this.#held;
+				if (shown && this.#keepsDrawing(shown, held)) {
+					// Drawn until these land: a re-read at another origin.
+					if (this.#incoming) this.#release(this.#incoming);
+					this.#incoming = held;
+				} else {
+					if (this.#incoming) this.#release(this.#incoming);
+					this.#incoming = null;
+					if (shown) this.#release(shown);
+					this.#held = held;
+				}
 				return () => {
-					for (const column of acquired) store.release(column);
-					if (this.#held === held) this.#held = null;
+					// Superseded before it landed: let go now. Held ones stay
+					// drawn until the next replaces them, or the mark lets go.
+					if (this.#incoming === held) {
+						this.#release(held);
+						this.#incoming = null;
+					}
 				};
 			});
 		});
+
+		// The next columns landed: held, with their origins, the old let go.
+		$effect(() => {
+			const incoming = this.#incoming;
+			if (!incoming || !columnsLanded(incoming.columns)) return;
+			untrack(() => {
+				const old = this.#held;
+				this.#held = incoming;
+				this.#incoming = null;
+				if (old) this.#release(old);
+			});
+		});
+
+		// Torn down: everything held let go (an effect's cleanup with no
+		// dependencies runs only then).
+		$effect(() => () => untrack(() => this.#releaseAll()));
 
 		// A mark that would draw resident rows but for its TABLE says so,
 		// once a reason: a view, a file scan or a table deleted from is not
