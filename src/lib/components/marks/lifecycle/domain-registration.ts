@@ -210,19 +210,19 @@ export function registersContinuousAgain(result: {
 
 /**
  * Whether a result may register the mark's positional scales (x and y), when
- * it registers any (registersContinuousAgain). Not a mark binned on both axes
- * over a window (a heatmap zoomed in x): its cells are the window's, and the
- * window's x, or y as far as the window reaches, would narrow the axes its
- * zoom and the whole extent set. Its colour still registers: fitted to the
- * window's cells at each rebin, as to the whole extent's without one.
+ * it registers any (registersContinuousAgain). A mark binned on both axes (a
+ * heatmap): its first result only, which is of the whole extent. A later one
+ * re-registers for a rebin, its colour's: its x and y would be the edges of
+ * other bins (a view pulled by its own bin width, as a path's was), or a
+ * window's, narrowing the axes its zoom and the whole extent set.
  */
 export function registersPositional(result: {
-	/** The result was computed over a window of its bins. */
-	windowed: boolean;
+	/** No result of this mark has registered its domains yet. */
+	first: boolean;
 	/** The mark has bin() channels on both axes. */
 	binnedBoth: boolean;
 }): boolean {
-	return !(result.windowed && result.binnedBoth);
+	return result.first || !result.binnedBoth;
 }
 
 /** An extent read from values counted from `origin`, in the scale's own units. */

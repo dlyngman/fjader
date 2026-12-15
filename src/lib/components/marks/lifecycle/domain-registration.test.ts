@@ -127,12 +127,12 @@ describe("whether a later result registers a mark's continuous scales again", ()
 });
 
 describe("whether a result registers a mark's positional scales", () => {
-	it('a heatmap over a window does not: its cells are the window’s', () => {
-		expect(registersPositional({ windowed: true, binnedBoth: true })).toBe(false);
+	it('a heatmap’s first result does, a later one (a rebin’s, for its colour) does not', () => {
+		expect(registersPositional({ first: true, binnedBoth: true })).toBe(true);
+		expect(registersPositional({ first: false, binnedBoth: true })).toBe(false);
 	});
 
-	it('a heatmap over its whole extent does, and a mark binned on one axis', () => {
-		expect(registersPositional({ windowed: false, binnedBoth: true })).toBe(true);
-		expect(registersPositional({ windowed: true, binnedBoth: false })).toBe(true);
+	it('a mark binned on one axis leaves it to registersContinuousAgain', () => {
+		expect(registersPositional({ first: false, binnedBoth: false })).toBe(true);
 	});
 });

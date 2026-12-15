@@ -119,11 +119,6 @@ export interface BinsHost {
 	 * one that replaces the mark's own, and the rung is told what was taken.
 	 */
 	readonly initialView?: (axis: 'x' | 'y') => [number, number] | null;
-	/**
-	 * A rebin of 2D bins: the mark's data-derived domains register again from
-	 * the next result (a heatmap's continuous colour), but for `axis`.
-	 */
-	readonly resetDomains: (axis: string) => void;
 }
 
 export class Bins {
@@ -560,9 +555,14 @@ export class Bins {
 	 * between could take. Read from the parts the result was computed from (the
 	 * handle's `resultParts`, stamped by the query that produced it), whose
 	 * `binKey` was built with them: a string compare per result.
+	 *
+	 * A mark binned on both axes takes it too: its colour re-registers from each
+	 * result at other bins, in whatever order results land (brushed in and
+	 * back out quickly, the finer bins' result can land after the coarser's
+	 * rebin was asked for).
 	 */
 	takeBinStep(): boolean {
-		if (!this.binnedAxis()) return false;
+		if (!this.binnedAxis() && !this.binnedBoth()) return false;
 		// Not for a path mark yet: its renderers replace a rebin's rows, they do
 		// not ride it. The value axis tweening to the new unit under a line
 		// already at its new values would show it at the wrong height for the
@@ -573,9 +573,6 @@ export class Bins {
 		this.#lastBinSpec = key;
 		return isRebin(last, key);
 	}
-
-	/** A mark binned on both axes has had its domains registered (#windowedAxis). Plain: a latch. */
-	#registered = false;
 
 	/**
 	 * The binned axis, when this mark pads and queries a window around the
@@ -591,10 +588,10 @@ export class Bins {
 	 *   steps (PATH_MIN_STEPS).
 	 * - A mark binned on x and y (a heatmap): x, once its domains are
 	 *   registered. Its query groups the whole extent into the view's cells
-	 *   otherwise, which grows with zoom depth. A windowed result registers no
-	 *   positional scale, only its colour (MarkLifecycleV2's domain
-	 *   registration), so the colour is fitted to the window's cells at each
-	 *   rebin. y is not windowed: its zoom is rare.
+	 *   otherwise, which grows with zoom depth. Only its first result
+	 *   registers x and y (registersPositional): later ones, a rebin's
+	 *   included, register only its colour, fitted to the window's cells at
+	 *   each rebin. y is not windowed: its zoom is rare.
 	 * - Any other mark: when it fits its value axis from the visible bins
 	 *   (`fitDomain`), so the whole extent is not needed for y. Without one it
 	 *   pads its whole extent: its y is re-registered from each rebin's result.
@@ -602,10 +599,7 @@ export class Bins {
 	#windowedAxis(): 'x' | 'y' | null {
 		if (this.#host.hasJSTransforms()) return null;
 		if (this.binnedBoth()) {
-			// Latched: its own rebin resets the domains (its colour registers
-			// again from the next result), which must not drop the window.
-			if (this.#host.domainsSet() || this.#host.passiveScales) this.#registered = true;
-			return this.#registered ? 'x' : null;
+			return this.#host.domainsSet() || this.#host.passiveScales ? 'x' : null;
 		}
 		const axis = this.binnedAxis();
 		if (!axis) return null;
@@ -641,17 +635,13 @@ export class Bins {
 		}
 		this.#lastBinDomain[axis] = [domain[0], domain[1]];
 		// #lastBinDomain is $state: the query parts that resolve from it recompute.
-		// A mark binned on one axis takes the rebin from the result itself
-		// (#takeBinStep), which re-registers its value axis. Clearing the
-		// flag here as well armed it for whichever result came next: a
-		// filter result re-registered y from the whole extent over the
-		// fit, and a rebin that kept its nice step sends no result at all
-		// (the same SQL, the same cached table), which left the
-		// driving-axis fit gated off until one came. 2D bins keep the
-		// reset: a heatmap's continuous colour domain re-registers through it.
-		if (this.binnedAxis() === null) {
-			this.#host.resetDomains(axis);
-		}
+		// The rebin is taken from the result itself (#takeBinStep), which
+		// re-registers the value axis, or a heatmap's colour. Not by clearing the
+		// domains here, which armed them for whichever result came next: a
+		// filter result re-registered y from the whole extent over the fit, a
+		// rebin that kept its nice step sends no result at all (the same SQL,
+		// the same cached table), and a heatmap's colour was taken from a result
+		// at the bins before.
 	}
 
 	/**

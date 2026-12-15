@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { count } from '@uwdata/mosaic-sql';
 import { bin } from '$lib/sql/bin';
 import { RUNS } from './row-layout';
@@ -39,7 +39,6 @@ function bins(select: Record<string, unknown>, over: Partial<BinsHost> = {}) {
 		hasJSTransforms: () => false,
 		fit: () => null,
 		domainsSet: () => true,
-		resetDomains: () => {},
 		...over
 	};
 	return new Bins(host);
@@ -179,20 +178,6 @@ describe('the plan of a histogram', () => {
 	});
 });
 
-describe('a rebin of the mark’s domains', () => {
-	it('resets them for 2D bins, whose colour registers from the next result', () => {
-		const resetDomains = vi.fn();
-		bins(HEATMAP, { resetDomains }).rebinTo('x', [0, 10]);
-		expect(resetDomains).toHaveBeenCalledWith('x');
-	});
-
-	it('does not for a mark binned on one axis: its result says it is a rebin', () => {
-		const resetDomains = vi.fn();
-		bins(HISTOGRAM, { resetDomains }).rebinTo('x', [0, 10]);
-		expect(resetDomains).not.toHaveBeenCalled();
-	});
-});
-
 describe('the window of a mark binned on both axes', () => {
 	/** A handle as far as the window reads one: a requery sends the window. */
 	function windowHandle() {
@@ -242,23 +227,6 @@ describe('the window of a mark binned on both axes', () => {
 		expect(handle.params.binWindow ?? null).toBeNull();
 	});
 
-	it('is kept through its own rebin, which resets the domains for the colour', () => {
-		let registered = true;
-		const { plan, handle } = heatmap({
-			domainsSet: () => registered,
-			resetDomains: () => {
-				registered = false;
-			}
-		});
-		plan.onViewport('x', [500, 510]);
-		expect(handle.params.binWindow).toBeTruthy();
-		// The rebin reset the domains: the next frames, before its result lands.
-		expect(registered).toBe(false);
-		plan.onViewport('x', [500, 510]);
-		plan.onViewport('x', [500, 510]);
-		expect(handle.params.binWindow).toBeTruthy();
-	});
-
 	it('is not set at the whole extent, nor before the domains are registered', () => {
 		const whole = heatmap();
 		whole.plan.onViewport('x', [0, 1000]);
@@ -289,15 +257,27 @@ describe('whether a result is a rebin result', () => {
 		expect(plan.takeBinStep()).toBe(false);
 	});
 
-	it('is never for 2D bins or a mark without bins', () => {
+	it('is never for a mark without bins', () => {
 		let handle = result('a');
-		for (const select of [HEATMAP, { x: 'v', y: count() }]) {
-			const plan = bins(select, { handle: () => handle as never });
-			plan.takeBinStep();
-			handle = result('b');
-			expect(plan.takeBinStep()).toBe(false);
-			handle = result('a');
-		}
+		const plan = bins({ x: 'v', y: count() }, { handle: () => handle as never });
+		plan.takeBinStep();
+		handle = result('b');
+		expect(plan.takeBinStep()).toBe(false);
+	});
+
+	it('is, for 2D bins, each result at other bins than the last, in any order', () => {
+		// Brushed in and back out quickly: the fine bins' result lands after the
+		// coarse rebin was asked for, then the coarse result. Each re-registers
+		// the colour, so the last one drawn has it.
+		let handle = result('coarse');
+		const plan = bins(HEATMAP, { handle: () => handle as never });
+		expect(plan.takeBinStep()).toBe(false);
+		handle = result('fine');
+		expect(plan.takeBinStep()).toBe(true);
+		handle = result('coarse');
+		expect(plan.takeBinStep()).toBe(true);
+		// A window move or a filter: the same bins.
+		expect(plan.takeBinStep()).toBe(false);
 	});
 });
 

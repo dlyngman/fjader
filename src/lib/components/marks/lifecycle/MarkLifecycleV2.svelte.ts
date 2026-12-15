@@ -1074,12 +1074,6 @@ export class MarkLifecycleV2 {
 					return null;
 				}
 				return [target[0], target[1]];
-			},
-			// 2D bins keep the reset: a heatmap's continuous colour domain
-			// re-registers through it.
-			resetDomains: (axis) => {
-				this.#skipDomainUpdateForAxis = axis;
-				this.#dataDerivedDomainsSet = false;
 			}
 		});
 		this.rebinSource = this.#bins.rebinSource;
@@ -2455,7 +2449,7 @@ export class MarkLifecycleV2 {
 			}
 			if (
 				!registersPositional({
-					windowed: !!this.#handle?.resultWindow,
+					first: !this.#dataDerivedDomainsSet,
 					binnedBoth: this.#bins.binnedBoth()
 				})
 			) {
