@@ -196,7 +196,6 @@ export class ResidentColumns {
 				const table = this.#host.table;
 				const engine = this.#host.queryEngine;
 				const tableVersion = engine.tableVersion(table);
-				const acquired: TableColumn[] = [];
 				const columns: Record<string, TableColumn> = {};
 				const from: Record<string, number> = {};
 				const held: HeldColumns = { rows: path.rows, columns, from, tableVersion };
@@ -214,7 +213,6 @@ export class ResidentColumns {
 						},
 						(signal) => engine.readTableColumn(table, spec, { signal })
 					);
-					acquired.push(column);
 					columns[channel] = column;
 					if (spec.encoding === 'f32' && spec.from !== undefined) from[channel] = spec.from;
 					// A read that fails (an expression that is not a number): the
