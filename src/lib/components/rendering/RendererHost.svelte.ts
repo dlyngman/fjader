@@ -70,6 +70,8 @@ export interface RendererHostOptions {
 	initialLayerAlpha?: number;
 	/** Declared `opacity` uniform slot: the mark's opacity, eased (BaseGPURenderer.easeOpacityTo). */
 	opacity?: { binding: number; offset: number } | null;
+	/** Declared colour scale index slot: a rebin crossfade freezes its outgoing rows' colour. */
+	colorScaleIndex?: { binding: number; offset: number } | null;
 	/** Optional lookup for a commit-rest callback; null/undefined skips rest work. */
 	getCommitRest?: () => (() => void) | null | undefined;
 	/** Another renderer whose buffers this one draws: its origins (BaseGPURenderer `originsFrom`). */
@@ -214,6 +216,7 @@ export class RendererHost {
 			space,
 			layerAlpha,
 			opacity,
+			colorScaleIndex,
 			getCommitRest,
 			originsFrom
 		} = this.#options;
@@ -227,6 +230,7 @@ export class RendererHost {
 				space,
 				layerAlpha,
 				opacity,
+				colorScaleIndex,
 				getCommitRest,
 				originsFrom,
 				markId,

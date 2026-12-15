@@ -244,6 +244,13 @@ export class ScaleRegistry {
 		return this.#nextColorSlot++;
 	}
 
+	/** A colour slot, or null when all are in use (allocateColorSlot throws). */
+	tryAllocateColorSlot(): number | null {
+		if (this.#freeColorSlots.length > 0) return this.#freeColorSlots.pop()!;
+		if (this.#nextColorSlot >= this.#maxColorSlots) return null;
+		return this.#nextColorSlot++;
+	}
+
 	allocateRampSlot(): number {
 		if (this.#freeRampSlots.length > 0) {
 			return this.#freeRampSlots.pop()!;

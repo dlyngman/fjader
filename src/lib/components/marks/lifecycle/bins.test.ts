@@ -329,6 +329,45 @@ describe('the rebin source of a renderer', () => {
 		expect(plan.rebinSource.aggregated()).toBe(false);
 		expect(plan.rebinSource.layout()).toBe(RUNS);
 	});
+
+	it('says fade for a heatmap’s rebin, which has no rows to map from', () => {
+		let version = 1;
+		let handle = { params: {}, resultParts: { binKey: 'a' } };
+		const plan = bins(HEATMAP, {
+			handle: () => handle as never,
+			dataVersion: () => version
+		});
+		const take = () => {
+			const decision = plan.rebinSource.takeRebin(false);
+			plan.rebinSource.commitLayout();
+			return decision;
+		};
+		// The first result: nothing drawn to fade from.
+		expect(take()).toBeNull();
+		// The same bins again (a window moved, a filter): no fade.
+		version = 2;
+		handle = { params: {}, resultParts: { binKey: 'a' } };
+		expect(take()).toBeNull();
+		// Other bins.
+		version = 3;
+		handle = { params: {}, resultParts: { binKey: 'b' } };
+		expect(take()?.kind).toBe('fade');
+	});
+
+	it('never says fade for a path, whose store resamples the shape drawn', () => {
+		let version = 1;
+		let handle = { params: {}, resultParts: { binKey: 'a' } };
+		const plan = bins(HISTOGRAM, {
+			path: true,
+			handle: () => handle as never,
+			dataVersion: () => version
+		});
+		plan.rebinSource.takeRebin(false);
+		plan.rebinSource.commitLayout();
+		version = 2;
+		handle = { params: {}, resultParts: { binKey: 'b' } };
+		expect(plan.rebinSource.takeRebin(false)?.kind).not.toBe('fade');
+	});
 });
 
 describe('whether a result is aggregates', () => {

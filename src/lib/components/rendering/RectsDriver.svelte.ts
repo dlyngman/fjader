@@ -254,6 +254,8 @@ export function rectsDriver(context: RectsContext, inputs: RectsInputs): RectsDr
 		label: 'Rects',
 		layerAlpha: { binding: BINDINGS.CONSTANTS, offset: UNIFORM_OFFSETS.LAYER_ALPHA },
 		opacity: { binding: BINDINGS.CONSTANTS, offset: UNIFORM_OFFSETS.OPACITY },
+		// A rebin crossfade's outgoing rows keep the colour they were drawn with.
+		colorScaleIndex: { binding: BINDINGS.CONSTANTS, offset: UNIFORM_OFFSETS.COLOR_SCALE_INDEX },
 		getCommitRest: () => inputs.onRest,
 		// Destroyed by this driver's destroy, not with a component.
 		detached: true

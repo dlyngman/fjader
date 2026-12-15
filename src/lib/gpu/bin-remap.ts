@@ -47,6 +47,10 @@ export const REMAP_HEADER_WORDS = 8;
  *   store resamples the shape drawn (MarkColumns). Written without that,
  *   the rows LAND: with no map a moved window is as many rows on other
  *   bins, and a fold would take each value to the one now at its index.
+ * - `fade`: other bins, and no map from the rows drawn (a mark binned on
+ *   both axes, which is not padded; bins past the padding's row limit). The
+ *   renderer crossfades from the rows drawn to the new ones where it can
+ *   (BaseGPURenderer's outgoing set), else they snap.
  * - null for anything else: the same rows, which fold, or rows that do not
  *   correspond, which snap (MorphedChannels tells those apart by row ids).
  */
@@ -55,10 +59,14 @@ export type RebinDecision =
 	| { kind: 'hold'; map: Uint32Array }
 	| { kind: 'cut'; cut: BinCut }
 	| { kind: 'moved' }
+	| { kind: 'fade' }
 	| null;
 
 /** The one `moved` decision: it carries nothing. */
 export const REBIN_MOVED: RebinDecision = { kind: 'moved' };
+
+/** The one `fade` decision: it carries nothing. */
+export const REBIN_FADE: RebinDecision = { kind: 'fade' };
 
 /**
  * Why a rebin goes forward rather than holding, for the transition log: a
