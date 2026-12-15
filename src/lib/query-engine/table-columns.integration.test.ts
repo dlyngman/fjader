@@ -241,12 +241,7 @@ describe('a resident time column', () => {
 		await db.exec(`CREATE TABLE far AS
 			SELECT TIMESTAMP '2034-01-01' + INTERVAL (i) SECOND AS t FROM range(600) r(i)`);
 		const from = T0 + (FIRST - T0 + 256);
-		const spec = {
-			encoding: 'f32' as const,
-			expr: `CAST((epoch("t") - ${from}) AS REAL)`,
-			source: '"t"',
-			from
-		};
+		const spec = { encoding: 'time' as const, expr: '"t"', from };
 		const resident = (await db.all(tableColumnSql('far', spec))).map((r) => Number(r.v));
 		const query = (
 			await db.all(`SELECT CAST((epoch("t") - ${from}) AS REAL) AS x FROM far ORDER BY rowid`)

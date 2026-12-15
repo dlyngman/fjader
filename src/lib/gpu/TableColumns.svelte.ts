@@ -26,7 +26,7 @@ export interface TableColumnKey {
 	order: 'rowid';
 	/**
 	 * What it holds apart from the origin it counts from, for a time column
-	 * (TableColumnSpec's `source`): two columns with the same base are the
+	 * (a `time` spec's `expr`, TableColumnSpec): two columns with the same base are the
 	 * same instants re-based, which a column switch swaps rather than morphs.
 	 * Not part of the store's key: `expr` holds the origin.
 	 */

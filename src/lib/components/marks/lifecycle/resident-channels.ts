@@ -65,7 +65,8 @@ export function residentSpecs(
 		if (scaleType === 'band' || scaleType === 'point') return 'it is on a band axis';
 		if (isTemporalScale(scaleType)) {
 			// Seconds from an origin near the view, as the mark's query counts them
-			// (MarkLifecycleV2 #inlineTimeOffsets): a date or a timestamp, not a number.
+			// (MarkLifecycleV2 #inlineTimeOffsets): a date or a timestamp, not a
+			// number. Its SQL is the column read's (tableColumnSql).
 			const expr =
 				typeof source === 'string'
 					? sqlColumn(source).toString()
@@ -74,12 +75,7 @@ export function residentSpecs(
 						: null;
 			if (expr === null) return `its ${channel} channel is not a column or an expression`;
 			if (from === undefined || !Number.isFinite(from)) return `its ${channel} axis has no origin`;
-			specs[channel] = {
-				encoding: 'f32',
-				expr: `CAST((epoch(${expr}) - ${from}) AS REAL)`,
-				source: expr,
-				from
-			};
+			specs[channel] = { encoding: 'time', expr, from };
 			continue;
 		}
 		if (typeof source === 'string') {
@@ -99,7 +95,7 @@ export function residentChannelSql(
 	const channels: Record<string, string> = {};
 	for (const channel in specs) {
 		const spec = specs[channel];
-		channels[channel] = spec.encoding === 'f32' ? spec.expr : spec.keySql;
+		channels[channel] = spec.encoding === 'id' ? spec.keySql : spec.expr;
 	}
 	return channels;
 }

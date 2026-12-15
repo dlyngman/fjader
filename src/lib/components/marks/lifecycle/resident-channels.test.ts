@@ -85,12 +85,7 @@ describe('residentSpecs', () => {
 			identity
 		);
 		expect(specs).toEqual({
-			x: {
-				encoding: 'f32',
-				expr: `CAST((epoch("ts") - ${from}) AS REAL)`,
-				source: '"ts"',
-				from
-			},
+			x: { encoding: 'time', expr: '"ts"', from },
 			y: { encoding: 'f32', expr: '"weight"' }
 		});
 	});
@@ -101,11 +96,11 @@ describe('residentSpecs', () => {
 				[{ channel: 'x', kind: 'number', source: 'ts', scaleType: 'time', from }, xy[1]],
 				schema,
 				identity
-			) as Record<string, { source?: string }>;
+			) as Record<string, { expr: string }>;
 		const a = at(1_000);
 		const b = at(2_048);
 		expect(residentKey(100, a as never)).not.toBe(residentKey(100, b as never));
-		expect(a.x.source).toBe(b.x.source);
+		expect(a.x.expr).toBe(b.x.expr);
 	});
 
 	it('refuses a time axis with no origin, said as such', () => {

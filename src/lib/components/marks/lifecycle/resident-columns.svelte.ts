@@ -207,14 +207,12 @@ export class ResidentColumns {
 							tableVersion,
 							expr: tableColumnExpr(spec),
 							order: 'rowid',
-							...(spec.encoding === 'f32' && spec.source !== undefined
-								? { base: `time:${spec.source}` }
-								: {})
+							...(spec.encoding === 'time' ? { base: `time:${spec.expr}` } : {})
 						},
 						(signal) => engine.readTableColumn(table, spec, { signal })
 					);
 					columns[channel] = column;
-					if (spec.encoding === 'f32' && spec.from !== undefined) from[channel] = spec.from;
+					if (spec.encoding === 'time') from[channel] = spec.from;
 					// A read that fails (an expression that is not a number): the
 					// mark is a result, as it would have been.
 					void column.ready.then(() => {
