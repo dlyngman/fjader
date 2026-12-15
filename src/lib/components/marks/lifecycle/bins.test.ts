@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { count } from '@uwdata/mosaic-sql';
 import { bin } from '$lib/sql/bin';
 import { RUNS } from './row-layout';
@@ -39,7 +39,6 @@ function bins(select: Record<string, unknown>, over: Partial<BinsHost> = {}) {
 		hasJSTransforms: () => false,
 		fit: () => null,
 		domainsSet: () => true,
-		resetDomains: () => {},
 		...over
 	};
 	return new Bins(host);
@@ -179,17 +178,103 @@ describe('the plan of a histogram', () => {
 	});
 });
 
-describe('a rebin of the mark’s domains', () => {
-	it('resets them for 2D bins, whose colour registers from the next result', () => {
-		const resetDomains = vi.fn();
-		bins(HEATMAP, { resetDomains }).rebinTo('x', [0, 10]);
-		expect(resetDomains).toHaveBeenCalledWith('x');
+describe('the window of a mark binned on both axes', () => {
+	/** A handle as far as the window reads one: a requery sends the window. */
+	function windowHandle() {
+		const handle = {
+			params: {} as { binWindow?: [number, number] | null },
+			sentWindow: null as [number, number] | null,
+			setBinWindow(window: [number, number] | null, requery: boolean) {
+				handle.params.binWindow = window;
+				if (requery) handle.sentWindow = window;
+			}
+		};
+		return handle;
+	}
+	function heatmap(over: Partial<BinsHost> = {}) {
+		const handle = windowHandle();
+		const plan: Bins = bins(HEATMAP, {
+			handle: () => handle as never,
+			parts: () => ({ bins: plan.padding() }) as never,
+			...over
+		});
+		return { plan, handle };
+	}
+
+	it('is on x, around a view that leaves part of the extent out', () => {
+		const { plan, handle } = heatmap();
+		plan.onViewport('x', [500, 510]);
+		const window = handle.params.binWindow!;
+		expect(window[0]).toBeLessThanOrEqual(500);
+		expect(window[1]).toBeGreaterThanOrEqual(510);
+		expect(window[1] - window[0]).toBeLessThan(100);
 	});
 
-	it('does not for a mark binned on one axis: its result says it is a rebin', () => {
-		const resetDomains = vi.fn();
-		bins(HISTOGRAM, { resetDomains }).rebinTo('x', [0, 10]);
-		expect(resetDomains).not.toHaveBeenCalled();
+	it('is kept by the y axis’s view in the same frame', () => {
+		const { plan, handle } = heatmap();
+		plan.onViewport('x', [500, 510]);
+		const window = handle.params.binWindow;
+		plan.onViewport('x', [500, 510]);
+		plan.onViewport('y', [0, 10]);
+		expect(handle.params.binWindow).toBe(window);
+	});
+
+	it('is dropped zoomed out to a view whose window holds the whole extent', () => {
+		const { plan, handle } = heatmap();
+		plan.onViewport('x', [500, 510]);
+		plan.onViewport('x', [500, 510]);
+		plan.onViewport('x', [0, 1000]);
+		expect(handle.params.binWindow ?? null).toBeNull();
+	});
+
+	it('is placed at the drawn domain’s centre, at the target’s width', () => {
+		// A brush dragged fast: the target leads the drawn domain by 3 views.
+		const { plan, handle } = heatmap();
+		plan.onViewport('x', [530, 540], [500, 510]);
+		const window = handle.params.binWindow!;
+		expect(window[0]).toBeLessThanOrEqual(500);
+		expect(window[1]).toBeGreaterThanOrEqual(510);
+		expect(window[1]).toBeLessThan(540);
+	});
+
+	it('moves when the drawn domain nears its edge, not the target', () => {
+		const { plan, handle } = heatmap();
+		plan.onViewport('x', [500, 510]);
+		const window = handle.params.binWindow;
+		// The target far ahead, the drawn domain still inside the window.
+		plan.onViewport('x', [600, 610], [500, 510]);
+		expect(handle.params.binWindow).toBe(window);
+	});
+
+	it('is not set at the whole extent, nor before the domains are registered', () => {
+		const whole = heatmap();
+		whole.plan.onViewport('x', [0, 1000]);
+		expect(whole.handle.params.binWindow ?? null).toBeNull();
+		const early = heatmap({ domainsSet: () => false });
+		early.plan.onViewport('x', [500, 510]);
+		expect(early.handle.params.binWindow ?? null).toBeNull();
+	});
+});
+
+describe('whether a rebin’s window holds the drawn domain', () => {
+	it('does when the window would hold the whole extent: none is set', () => {
+		expect(bins(HEATMAP).rebinCovers('x', [0, 1000], [0, 1000])).toBe(true);
+	});
+
+	it('does not while a deep zoom-in’s drawn domain is wider, then does', () => {
+		const plan = bins(HEATMAP);
+		expect(plan.rebinCovers('x', [500, 510], [0, 1000])).toBe(false);
+		expect(plan.rebinCovers('x', [500, 510], [490, 520])).toBe(true);
+	});
+
+	it('only as far as the field has data', () => {
+		// The target at the field's end: the drawn domain past it holds nothing.
+		expect(bins(HEATMAP).rebinCovers('x', [990, 1000], [980, 1100])).toBe(true);
+	});
+
+	it('always for an axis the mark pads no window on', () => {
+		expect(bins(HEATMAP).rebinCovers('y', [5, 6], [0, 10])).toBe(true);
+		expect(bins(HISTOGRAM).rebinCovers('x', [500, 510], [0, 1000])).toBe(true);
 	});
 });
 
@@ -213,15 +298,27 @@ describe('whether a result is a rebin result', () => {
 		expect(plan.takeBinStep()).toBe(false);
 	});
 
-	it('is never for 2D bins or a mark without bins', () => {
+	it('is never for a mark without bins', () => {
 		let handle = result('a');
-		for (const select of [HEATMAP, { x: 'v', y: count() }]) {
-			const plan = bins(select, { handle: () => handle as never });
-			plan.takeBinStep();
-			handle = result('b');
-			expect(plan.takeBinStep()).toBe(false);
-			handle = result('a');
-		}
+		const plan = bins({ x: 'v', y: count() }, { handle: () => handle as never });
+		plan.takeBinStep();
+		handle = result('b');
+		expect(plan.takeBinStep()).toBe(false);
+	});
+
+	it('is, for 2D bins, each result at other bins than the last, in any order', () => {
+		// Brushed in and back out quickly: the fine bins' result lands after the
+		// coarse rebin was asked for, then the coarse result. Each re-registers
+		// the colour, so the last one drawn has it.
+		let handle = result('coarse');
+		const plan = bins(HEATMAP, { handle: () => handle as never });
+		expect(plan.takeBinStep()).toBe(false);
+		handle = result('fine');
+		expect(plan.takeBinStep()).toBe(true);
+		handle = result('coarse');
+		expect(plan.takeBinStep()).toBe(true);
+		// A window move or a filter: the same bins.
+		expect(plan.takeBinStep()).toBe(false);
 	});
 });
 

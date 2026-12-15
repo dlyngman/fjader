@@ -646,6 +646,14 @@ export function windowBinCount(bin: BinPadding, window: BinWindow | null): numbe
 }
 
 /**
+ * The bins a window is on: x's when x is binned (a mark binned on both axes
+ * windows x), else the only binned axis's.
+ */
+function windowedBin(bins: Record<string, BinPadding>): BinPadding | undefined {
+	return bins.x1 ?? bins.x2 ?? bins.x ?? Object.values(bins)[0];
+}
+
+/**
  * A row filter on the bin source for a base read over a window: aggregate only
  * the rows the window's bins can hold, rather than every row of the extent and
  * then drop the rest at the padding's join. One bin WIDER than the window on
@@ -662,7 +670,7 @@ export function binWindowSourceFilter(
 	window: BinWindow | null | undefined
 ): ExprNode | null {
 	if (!bins || !window) return null;
-	const bin = Object.values(bins)[0];
+	const bin = windowedBin(bins);
 	if (!bin) return null;
 	if (bin.kind === 'number') {
 		const [k0, k1] = numericWindowBins(bin, window);

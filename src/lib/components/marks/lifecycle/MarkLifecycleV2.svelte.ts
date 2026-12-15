@@ -154,7 +154,8 @@ import {
 	markDeferredScalesReady,
 	setInitialContinuousDomains,
 	registerDataDerivedDomains,
-	registersContinuousAgain
+	registersContinuousAgain,
+	registersPositional
 } from './domain-registration';
 import { fetchCategoricalDomains, fetchGlobalAggregates } from './domain-queries';
 import { transformScaleKey } from './transform-scale-key';
@@ -1073,12 +1074,6 @@ export class MarkLifecycleV2 {
 					return null;
 				}
 				return [target[0], target[1]];
-			},
-			// 2D bins keep the reset: a heatmap's continuous colour domain
-			// re-registers through it.
-			resetDomains: (axis) => {
-				this.#skipDomainUpdateForAxis = axis;
-				this.#dataDerivedDomainsSet = false;
 			}
 		});
 		this.rebinSource = this.#bins.rebinSource;
@@ -1179,7 +1174,8 @@ export class MarkLifecycleV2 {
 							: String;
 					return binIntervalText(bins, formatValue);
 				},
-				onViewport: (axis, domain) => this.#bins.onViewport(axis, domain),
+				onViewport: (axis, target, drawn) => this.#bins.onViewport(axis, target, drawn),
+				rebinCovers: (axis, target, drawn) => this.#bins.rebinCovers(axis, target, drawn),
 				triggerReBin: (axis, domain) => this.#bins.rebinTo(axis, domain)
 			});
 		}
@@ -2451,6 +2447,15 @@ export class MarkLifecycleV2 {
 				xState = null;
 				yState = null;
 				if (!colorState?.isOrdinal) colorState = null;
+			}
+			if (
+				!registersPositional({
+					first: !this.#dataDerivedDomainsSet,
+					binnedBoth: this.#bins.binnedBoth()
+				})
+			) {
+				xState = null;
+				yState = null;
 			}
 
 			// A rebin result: the value axis (count per bucket) changed unit, so

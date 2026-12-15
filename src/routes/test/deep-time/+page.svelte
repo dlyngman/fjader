@@ -54,7 +54,8 @@
 	 * Save log writes deeptime-<variant>.json to ~/Downloads: the statement log,
 	 * the frame probe (/test/dashboard-30), each change of a time scale's query
 	 * or GPU origin (read once a frame, recorded on a change), each landing at
-	 * a new origin (the transition log's `origin` part), the session's marks.
+	 * a new origin (the transition log's `origin` part), the heatmap's colour
+	 * domain on each change (`colorDomains`), the session's marks.
 	 * `scripts/measure/deeptime.py` tabulates it (docs/measuring.md).
 	 */
 	import { initFjader } from '$lib';
@@ -207,6 +208,8 @@
 	const transitions = [];
 	/** Each change of a time scale's query or GPU origin, read once a frame while the session runs. */
 	const originMoves = [];
+	/** The heatmap's colour domain each time it changed while the session ran. */
+	const colorDomains = [];
 	let currentPhase = 'load';
 
 	const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -422,6 +425,31 @@
 		requestAnimationFrame(tick);
 	}
 
+	/**
+	 * Record the heatmap chart's continuous colour domain once a frame while
+	 * the session runs, a change only: with the statements' times, which
+	 * result set it and at which bins.
+	 */
+	function watchColor() {
+		const id = chartIdOf('heatmap');
+		const use = id ? scaleRegistry.colorScalesOf(id).find((u) => !u.scale.isOrdinal) : null;
+		if (!use) return;
+		const scale = use.scale;
+		let lo = NaN;
+		let hi = NaN;
+		const tick = () => {
+			if (!running) return;
+			const [a, b] = scale.domain;
+			if (a !== lo || b !== hi) {
+				colorDomains.push({ t: performance.now(), phase: currentPhase, domain: [a, b] });
+				lo = a;
+				hi = b;
+			}
+			requestAnimationFrame(tick);
+		};
+		requestAnimationFrame(tick);
+	}
+
 	async function runSession() {
 		running = true;
 		const capture = Element.prototype.setPointerCapture;
@@ -465,6 +493,7 @@
 		try {
 			probe.start();
 			watchOrigins(scales);
+			watchColor();
 			// Whether each chart is wholly in the viewport: one outside it draws
 			// nothing, and its renderer applies no commit until it does.
 			const visible = Object.fromEntries(
@@ -597,6 +626,7 @@
 			windows: phaseWindows(),
 			events,
 			originMoves,
+			colorDomains,
 			landings,
 			transitions,
 			viewport: { w: innerWidth, h: innerHeight, dpr: devicePixelRatio },
