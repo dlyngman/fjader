@@ -216,6 +216,48 @@ describe('IntervalDrag1D', () => {
 	});
 });
 
+describe('a slow drag of the brush body', () => {
+	// Every pointermove smaller than the drag threshold (3 px), as a hand or a
+	// script moving a brush slowly at 120 Hz makes: a drag all the same, by how
+	// far it has come from the press, so its release keeps the brush.
+	const A = {};
+
+	it('1D: moves the brush, and its release keeps it', () => {
+		const { drag, sink } = drag1D();
+		drag.setExternal(20, 30);
+		drag.press(A, 1, 50, 'move');
+		for (let px = 52; px <= 90; px += 2) drag.move(A, 1, px, scale);
+		drag.release(A, 1);
+		expect(sink.clear).not.toHaveBeenCalled();
+		expect(rangeOf(drag.brush)).toEqual([40, 50]);
+	});
+
+	it('1D: a press on the body that never moves is still a click, and clears it', () => {
+		const { drag, sink } = drag1D();
+		drag.setExternal(20, 30);
+		drag.press(A, 1, 50, 'move');
+		drag.move(A, 1, 51, scale);
+		drag.release(A, 1);
+		expect(sink.clear).toHaveBeenCalledTimes(1);
+	});
+
+	it('2D: moves the rectangle, and its release keeps it', () => {
+		const sink = {
+			range: vi.fn((_x0: number, _x1: number, _y0: number, _y1: number) => true),
+			clear: vi.fn()
+		};
+		const drag = new IntervalDrag2D(sink);
+		drag.press(A, 1, 40, 160, null);
+		drag.move(A, 1, 100, 100, scale, yScale);
+		drag.release(A, 1);
+		drag.press(A, 1, 70, 130, 'move');
+		for (let step = 1; step <= 20; step++) drag.move(A, 1, 70 + 2 * step, 130, scale, yScale);
+		drag.release(A, 1);
+		expect(sink.clear).not.toHaveBeenCalled();
+		expect(rangeOf(drag.brush.x)).toEqual([40, 70]);
+	});
+});
+
 describe('IntervalDrag2D', () => {
 	const A = {};
 	const B = {};
