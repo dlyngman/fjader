@@ -209,12 +209,32 @@ export function resolvePipelineFor(device: GPUDevice): ResolvePipeline {
  * resolve, and so does a degenerate current domain (no width to place a
  * value in).
  *
+ * TWO KINDS OF SCALE. `from` may have been drawn under another kind of scale
+ * than the one the channel is measured on now (a scatter's x switched from a
+ * linear column to a log one, or its axis from linear to log): `fromKind`
+ * places `from`, `toKind` places `to` and inverts the mix, under `now`. The
+ * position stays linear in pixels across the change. Where the two differ, a
+ * value at or below 0 on a log side has no place on it (the draw puts it far
+ * off the plot): it takes `to` at once, so it appears where it lands, or
+ * leaves the plot, rather than streaking in from or out to that far edge. A
+ * single kind compiles to the same shader as before.
+ *
  * Immediates: `count`, `t`, `offset`, `land`, then `fromP`, `toP` and `now`
- * as the draw passes pack a scale (64 B).
+ * as the draw passes pack a scale (64 B). The kinds are compiled in: one
+ * pipeline per pair (scaledResolvePipelineFor).
  */
 export const SCALED_RESOLVE_IMMEDIATE_SIZE = 64;
 
-export function scaledResolveShader(kind: FoldScaleKind): string {
+/** The mixed-kind sides with no place on their log scale: `a` or `b` at or below 0. */
+function offLogExpr(fromKind: FoldScaleKind, toKind: FoldScaleKind): string {
+	if (fromKind === toKind) return '';
+	return (fromKind === 'log' ? ' || a <= 0.0' : '') + (toKind === 'log' ? ' || b <= 0.0' : '');
+}
+
+export function scaledResolveShader(
+	fromKind: FoldScaleKind,
+	toKind: FoldScaleKind = fromKind
+): string {
 	return /* wgsl */ `
 requires immediate_address_space;
 
@@ -251,16 +271,19 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
   let fromP = params.fromP;
   let toP = params.toP;
   let now = params.now;
-  let position = mix(${normalizeExpr(kind, 'a', 'fromP')}, ${normalizeExpr(kind, 'b', 'toP')}, params.t);
-  let takeTo = params.land != 0u || ${isNanExpr('a')} || ${isNanExpr('b')} || now.p3 == 0.0;
-  resolved[j] = select(${invertExpr(kind, 'position', 'now')}, b, takeTo);
+  let position = mix(${normalizeExpr(fromKind, 'a', 'fromP')}, ${normalizeExpr(toKind, 'b', 'toP')}, params.t);
+  let takeTo = params.land != 0u || ${isNanExpr('a')} || ${isNanExpr('b')} || now.p3 == 0.0${offLogExpr(fromKind, toKind)};
+  resolved[j] = select(${invertExpr(toKind, 'position', 'now')}, b, takeTo);
 }
 `;
 }
 
-/** The pixel-space resolve in JS, asserted against the kernel's intent. Params as `[p1, p2, p3, p4]`. */
+/**
+ * The pixel-space resolve in JS, asserted against the kernel's intent. Params
+ * as `[p1, p2, p3, p4]`. `kind`: one kind, or `[fromKind, toKind]`.
+ */
 export function scaledResolveReference(
-	kind: FoldScaleKind,
+	kind: FoldScaleKind | readonly [FoldScaleKind, FoldScaleKind],
 	valueFrom: ArrayLike<number>,
 	valueTo: ArrayLike<number>,
 	t: number,
@@ -270,41 +293,59 @@ export function scaledResolveReference(
 	out: Float32Array,
 	land = false
 ): Float32Array {
+	const fromKind = typeof kind === 'string' ? kind : kind[0];
+	const toKind = typeof kind === 'string' ? kind : kind[1];
+	const mixed = fromKind !== toKind;
 	for (let j = 0; j < valueTo.length; j++) {
 		const a = valueFrom[j];
 		const b = valueTo[j];
-		if (land || Number.isNaN(a) || Number.isNaN(b) || now[2] === 0) {
+		const offLog = mixed && ((fromKind === 'log' && a <= 0) || (toKind === 'log' && b <= 0));
+		if (land || Number.isNaN(a) || Number.isNaN(b) || now[2] === 0 || offLog) {
 			out[j] = b;
 			continue;
 		}
 		const position =
-			(1 - t) * normalizeReference(kind, a, fromP) + t * normalizeReference(kind, b, toP);
-		out[j] = invertReference(kind, position, now);
+			(1 - t) * normalizeReference(fromKind, a, fromP) + t * normalizeReference(toKind, b, toP);
+		out[j] = invertReference(toKind, position, now);
 	}
 	return out;
 }
 
-const SCALED_PIPELINES = new WeakMap<GPUDevice, Map<FoldScaleKind, ResolvePipeline>>();
+const SCALED_PIPELINES = new WeakMap<
+	GPUDevice,
+	{ layout: GPUBindGroupLayout; byKinds: Map<string, ResolvePipeline> }
+>();
 
-/** One pixel-space resolve pipeline per device and scale kind, shared by every mark. */
-export function scaledResolvePipelineFor(device: GPUDevice, kind: FoldScaleKind): ResolvePipeline {
-	let byKind = SCALED_PIPELINES.get(device);
-	if (!byKind) {
-		byKind = new Map();
-		SCALED_PIPELINES.set(device, byKind);
-	}
-	let entry = byKind.get(kind);
-	if (!entry) {
+/**
+ * One pixel-space resolve pipeline per device and pair of kinds (`from`'s,
+ * then the channel's; one kind: both), shared by every mark and built on
+ * first use: at most nine. They share one bind group layout, so a channel's
+ * bind group outlives a change of kinds.
+ */
+export function scaledResolvePipelineFor(
+	device: GPUDevice,
+	fromKind: FoldScaleKind,
+	toKind: FoldScaleKind = fromKind
+): ResolvePipeline {
+	let perDevice = SCALED_PIPELINES.get(device);
+	if (!perDevice) {
 		const stage = GPUShaderStage.COMPUTE;
-		const label = `resolve-${kind}`;
 		const layout = device.createBindGroupLayout({
-			label,
+			label: 'resolve-scaled',
 			entries: [
 				{ binding: 0, visibility: stage, buffer: { type: 'read-only-storage' } },
 				{ binding: 1, visibility: stage, buffer: { type: 'read-only-storage' } },
 				{ binding: 2, visibility: stage, buffer: { type: 'storage' } }
 			]
 		});
+		perDevice = { layout, byKinds: new Map() };
+		SCALED_PIPELINES.set(device, perDevice);
+	}
+	const key = fromKind === toKind ? fromKind : `${fromKind}-${toKind}`;
+	let entry = perDevice.byKinds.get(key);
+	if (!entry) {
+		const label = `resolve-${key}`;
+		const layout = perDevice.layout;
 		const pipeline = device.createComputePipeline({
 			label,
 			layout: device.createPipelineLayout({
@@ -313,12 +354,12 @@ export function scaledResolvePipelineFor(device: GPUDevice, kind: FoldScaleKind)
 				immediateSize: SCALED_RESOLVE_IMMEDIATE_SIZE
 			}),
 			compute: {
-				module: device.createShaderModule({ label, code: scaledResolveShader(kind) }),
+				module: device.createShaderModule({ label, code: scaledResolveShader(fromKind, toKind) }),
 				entryPoint: 'main'
 			}
 		});
 		entry = { pipeline, layout };
-		byKind.set(kind, entry);
+		perDevice.byKinds.set(key, entry);
 	}
 	return entry;
 }

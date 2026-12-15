@@ -24,6 +24,15 @@
 	 * and the stack that destroyed it (installTrace). Saved as
 	 * gap-column-morph-<rows>.json. Don't move the mouse while it runs.
 	 *
+	 * Record scale toggles: the same record for a change of scale type on
+	 * the same columns, as the command palette's x scale and y scale make it
+	 * (and the x type / y type selects here): x and y on `normal` (positive,
+	 * so log draws every row), then x to log, symlog, linear, then y to log
+	 * and back, 1.5 s apart. Each frame's scales carry their type; a column
+	 * whose holders drop to none or whose version moves was read again, and
+	 * `trace.destroyed` says when an old column's buffer went. Saved as
+	 * types-column-morph-<rows>.json.
+	 *
 	 * Rapid switches: switches faster than a hand can, for a switch while the
 	 * dots still move. Recording every frame throughout, as above: x three
 	 * times 80 ms apart; x twice a tick apart (Svelte's effects run between
@@ -113,12 +122,17 @@
 	let yCol = $state(search?.get('y') || 'normal');
 	const X_TYPE = search?.get('xtype') || null;
 	const Y_TYPE = search?.get('ytype') || null;
+	/** The scale types asked for now (null: inferred), as the command palette sets them. */
+	let xType = $state(X_TYPE);
+	let yType = $state(Y_TYPE);
+	const TYPES = ['linear', 'log', 'symlog'];
 	// Read back before any chart mounts (a canvas reads it when it configures its context).
 	const CAPTURE = search?.get('capture') === '1';
 	if (CAPTURE) gpuCoordinator.readbackEnabled = true;
 	let recording = $state('');
 	let rapidDone = $state(false);
-	let done = $state(false);
+	/** The file the last record saved, or empty. */
+	let done = $state('');
 	/** The table the chart reads: `wide`, or a tier's of Time switches. */
 	let table = $state('wide');
 	let tableRows = $state(rows);
@@ -302,6 +316,7 @@
 			scales.push({
 				id: scale.id,
 				name: scale.name,
+				type: scale.scaleType,
 				charts: charts.size,
 				current: Array.from(scale.domain.current),
 				target: Array.from(scale.domain.target)
@@ -328,32 +343,87 @@
 			xResolves: !!c.xScaleId && gpuCoordinator.writeScaleParams(c.xScaleId, scratch, 0),
 			yResolves: !!c.yScaleId && gpuCoordinator.writeScaleParams(c.yScaleId, scratch, 0)
 		}));
-		return { t, switch: switchIndex, x: xCol, y: yCol, scales, columns, charts };
+		// Whether each chart waits for a layer rebuilt for new scale types, and each
+		// layer's types: compiled, compiling, wanted (GPUCoordinator.debugCharts).
+		const waits = gpuCoordinator.debugCharts().map((c) => ({
+			chartId: c.chartId,
+			waitsForPipelines: c.waitsForPipelines,
+			lastRenderFrame: c.lastRenderFrame,
+			frame: c.frame,
+			needsPlanRebuild: c.needsPlanRebuild,
+			registeredLayers: c.registeredLayers,
+			layers: c.layers.map((l) => ({
+				markType: l.markType,
+				stale: l.stale,
+				scaleTypes: l.scaleTypes
+			}))
+		}));
+		return {
+			t,
+			switch: switchIndex,
+			x: xCol,
+			y: yCol,
+			xType,
+			yType,
+			scales,
+			columns,
+			charts,
+			waits
+		};
 	}
 
-	async function record() {
+	/** Record switches: columns, from x uniform and y normal. */
+	const record = () =>
+		recordSteps(
+			[{ x: 'normal' }, { x: 'skewed' }, { x: 'uniform' }, { y: 'wide' }],
+			`gap-column-morph-${rows}.json`
+		);
+
+	/** Record scale toggles: scale types on the same columns, both on `normal`. */
+	async function recordTypes() {
+		xCol = 'normal';
+		yCol = 'normal';
+		xType = 'linear';
+		yType = 'linear';
+		// The columns read and drawn before the first toggle.
+		await sleep(1500);
+		await recordSteps(
+			[
+				{ xType: 'log' },
+				{ xType: 'symlog' },
+				{ xType: 'linear' },
+				{ yType: 'log' },
+				{ yType: 'linear' }
+			],
+			`types-column-morph-${rows}.json`
+		);
+	}
+
+	/**
+	 * Each step (`x`, `y`: a column; `xType`, `yType`: a scale type) 1.5 s
+	 * apart, every frame snapshotted; saved as `file`.
+	 */
+	async function recordSteps(steps, file) {
 		const frames = [];
 		const switches = [];
-		const steps = [
-			['x', 'normal'],
-			['x', 'skewed'],
-			['x', 'uniform'],
-			['y', 'wide']
-		];
 		// The real pointer out of it: a hover would redraw the chart.
 		const pointerEvents = document.body.style.pointerEvents;
 		document.body.style.pointerEvents = 'none';
 		try {
 			await sleep(500);
 			for (let i = 0; i < steps.length; i++) {
-				const [axis, column] = steps[i];
-				recording = `${axis} → ${column}`;
+				const step = steps[i];
+				recording = Object.entries(step)
+					.map(([k, v]) => `${k} → ${v}`)
+					.join(', ');
 				const t0 = await frame();
 				switchStart = performance.now();
 				switchIndex = i;
-				switches.push({ index: i, axis, column, t: t0 });
-				if (axis === 'x') xCol = column;
-				else yCol = column;
+				switches.push({ index: i, ...step, t: t0 });
+				if (step.x) xCol = step.x;
+				if (step.y) yCol = step.y;
+				if (step.xType) xType = step.xType;
+				if (step.yType) yType = step.yType;
 				const end = t0 + 1500;
 				let t = t0;
 				while (t < end) {
@@ -364,7 +434,7 @@
 		} finally {
 			document.body.style.pointerEvents = pointerEvents;
 			recording = '';
-			done = true;
+			done = file;
 		}
 		const blob = new Blob(
 			[
@@ -382,7 +452,7 @@
 		);
 		const a = document.createElement('a');
 		a.href = URL.createObjectURL(blob);
-		a.download = `gap-column-morph-${rows}.json`;
+		a.download = file;
 		a.click();
 		URL.revokeObjectURL(a.href);
 	}
@@ -879,7 +949,22 @@
 					{#each COLUMNS as c (c)}<option value={c}>{c}</option>{/each}
 				</select>
 			</label>
+			<label>
+				x type
+				<select value={xType ?? ''} onchange={(e) => (xType = e.currentTarget.value || null)}>
+					<option value="">inferred</option>
+					{#each TYPES as t (t)}<option value={t}>{t}</option>{/each}
+				</select>
+			</label>
+			<label>
+				y type
+				<select value={yType ?? ''} onchange={(e) => (yType = e.currentTarget.value || null)}>
+					<option value="">inferred</option>
+					{#each TYPES as t (t)}<option value={t}>{t}</option>{/each}
+				</select>
+			</label>
 			<button disabled={busy} onclick={record}>Record switches (~7 s)</button>
+			<button disabled={busy} onclick={recordTypes}>Record scale toggles (~10 s)</button>
 			<button disabled={busy} onclick={rapid}>Rapid switches (~4 s)</button>
 			<button disabled={busy} onclick={timeSwitches}>Time switches (~45 s)</button>
 			<button disabled={busy} onclick={recordByHand}>Record by hand (10 s)</button>
@@ -903,7 +988,7 @@
 							: timingDone
 								? `done: saved ${timingFile} (reload to rerun)`
 								: done
-									? `done: saved gap-column-morph-${rows}.json (reload to rerun)`
+									? `done: saved ${done} (reload to rerun)`
 									: rapidDone
 										? `done: saved rapid-column-morph-${rows}.json (reload to rerun)`
 										: ''}
@@ -919,8 +1004,8 @@
 						x={xCol}
 						y={yCol}
 						fill={COLOR ? 'cat' : undefined}
-						preferredXScaleType={X_TYPE}
-						preferredYScaleType={Y_TYPE}
+						preferredXScaleType={xType}
+						preferredYScaleType={yType}
 						r={1.5}
 						opacity={0.3}
 						tooltip={false}

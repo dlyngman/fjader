@@ -594,16 +594,12 @@ export class BaseGPURenderer {
 	 */
 	#compilingScaleTypes: { x: string; y: string } | null = null;
 	/**
-	 * Whether the chart's scales have NOT been ready since the latest compile
-	 * started: its types are still provisional (an unresolved axis reads as
-	 * `linear`, marks still register, a changed type brings a scale with no
-	 * domain yet), and nothing it drew had a domain. A rebuild then is quiet;
-	 * once the scales have been ready (noteScalesReady), a rebuild corrects what
-	 * was drawn, and is said. Readiness after the compile counts, not only at it.
-	 * Set when a compile starts, kept with the built pipeline, reset on failure.
+	 * The latest compile failed (initialize threw): the pipeline is the one
+	 * before, for other types, and stays until a compile succeeds. Not stale
+	 * then (scaleTypesStale), or its chart would wait for a pipeline that is
+	 * not coming.
 	 */
-	#provisional = false;
-	#builtProvisional = false;
+	#compileFailed = false;
 
 	/**
 	 * Bindings whose buffer belongs to another renderer (a label reads its
@@ -856,7 +852,6 @@ export class BaseGPURenderer {
 
 			const scaleTypes = this.#scaleTypes();
 			this.#compilingScaleTypes = scaleTypes;
-			this.#provisional = !this.#chartContext.scalesReady;
 			const result = await this.#gpuCoordinator.acquirePipeline(
 				this.#rendererId,
 				this.#markType,
@@ -925,8 +920,7 @@ export class BaseGPURenderer {
 			this.#perDataLayout = result.dataLayout;
 			this.#initConfig = config;
 			this.#builtScaleTypes = scaleTypes;
-			// As it stands now: the scales may have been ready while this compiled.
-			this.#builtProvisional = this.#provisional;
+			this.#compileFailed = false;
 			this.#placement = config.placement ?? null;
 			this.#kernels = kernels;
 			if (this.#placement) this.#ensureRecord(this.#instanceCount);
@@ -946,7 +940,7 @@ export class BaseGPURenderer {
 				// Nothing was built for the types this compile read: compare against
 				// what was, or a sync back to these types would skip the retry.
 				this.#compilingScaleTypes = this.#builtScaleTypes;
-				this.#provisional = this.#builtProvisional;
+				this.#compileFailed = true;
 				console.error(`${this.#markType} initialization failed:`, error);
 				throw error;
 			}
@@ -987,14 +981,39 @@ export class BaseGPURenderer {
 		};
 	}
 
+	/** The types compiled for, compiling for, and wanted now, and the flags the check reads: for debugCharts. */
+	debugScaleTypes(): Record<string, unknown> {
+		return {
+			built: this.#builtScaleTypes,
+			compiling: this.#compilingScaleTypes,
+			want: this.#scaleTypes(),
+			readsChartScales: this.#readsChartScales,
+			compileFailed: this.#compileFailed,
+			destroyed: this.#isDestroyed
+		};
+	}
+
 	/**
-	 * The chart's scales are ready: what this renderer compiled for has now drawn
-	 * with a domain, so a later change of type is worth a warning. Called by its
-	 * host after `syncScaleTypes`, from the effect that tracks both.
+	 * Whether the pipeline was compiled for other scale types than the chart's
+	 * now: a change of type (the command palette's x scale, linear to log) that
+	 * this renderer has not rebuilt for yet. Drawn meanwhile, it would place the
+	 * new scale's params by the old type's logic: the coordinator does not draw
+	 * the chart while any of its layers says so, and the canvas keeps its last
+	 * frame until every one has rebuilt (GPUCoordinator, #gatherCharts).
+	 *
+	 * Synchronous and stateless: true from the moment the chart's types move,
+	 * before `syncScaleTypes` runs, and false once the compile lands. False
+	 * with nothing compiled yet (the layer draws nothing anyway), for a layer
+	 * that does not read the chart's scales, after a failed compile (no
+	 * pipeline is coming: what was built draws, as before), and once
+	 * destroyed. Read each frame for each layer of a chart about to draw: no
+	 * allocation (not #scaleTypes()).
 	 */
-	noteScalesReady(): void {
-		this.#provisional = false;
-		this.#builtProvisional = false;
+	get scaleTypesStale(): boolean {
+		const built = this.#builtScaleTypes;
+		if (!built || !this.#readsChartScales || this.#compileFailed || this.#isDestroyed) return false;
+		const types = this.#chartContext.scaleTypes;
+		return built.x !== (types?.x || this.#xScaleType) || built.y !== (types?.y || this.#yScaleType);
 	}
 
 	/**
@@ -1002,13 +1021,12 @@ export class BaseGPURenderer {
 	 * ones it was compiled against. A no-op otherwise, and cheap: two string
 	 * comparisons.
 	 *
-	 * Called whenever the chart's types change. Two cases reach it — an axis
+	 * Called whenever the chart's types change. Cases that reach it: an axis
 	 * whose type resolved after this renderer was built (a mark that infers its
-	 * scale from the table schema), and one that genuinely changes later,
-	 * when a mark joins the chart and MANDATEs a different type. Only the second
-	 * warns: the first comes before the chart's scales have been ready since
-	 * this compiled (see #provisional), and is how every guide on a time or band
-	 * axis starts.
+	 * scale from the table schema; how every guide on a time or band axis
+	 * starts), a type changed on purpose (the command palette's x scale), and a
+	 * mark joining the chart that MANDATEs a different type. None is drawn
+	 * wrong: until the compile lands the chart is not drawn (scaleTypesStale).
 	 *
 	 * The data survives: `initialize` releases the coordinator's pipeline and
 	 * shader references but not the buffers this renderer owns, and rebuilds the
@@ -1032,14 +1050,6 @@ export class BaseGPURenderer {
 		const want = this.#scaleTypes();
 		if (want.x === target.x && want.y === target.y) return;
 
-		// Scales not ready since this compiled: provisional types, rebuilt quietly.
-		// Once they have been ready, types that move are said.
-		if (!this.#provisional)
-			console.warn(
-				`[${this.#markType}] rebuilding pipeline: the chart's scales moved from ` +
-					`(${target.x}, ${target.y}) to (${want.x}, ${want.y}) after this mark compiled ` +
-					`against them. Anything drawn in between used the wrong axis logic.`
-			);
 		try {
 			await this.initialize(config);
 		} catch (error) {

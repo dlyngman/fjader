@@ -1611,4 +1611,83 @@ describe('MorphedChannels switching columns (holdCopied, releaseCopied)', () => 
 		const { m } = scatter(f);
 		expect(() => m.holdCopied(3, [{ binding: X, from: 'drawn' }])).toThrow(/nothing drawn/);
 	});
+	describe('across kinds of scale', () => {
+		/** A log scale over [e^a, e^b], packed as the GPU reads it: its min is `a`. */
+		const logScale = (a: number, b: number) => ({
+			scaleType: 'log',
+			gpuState: { domainMin: a, domainMax: b, domainScale: 1 / (b - a), p4: 0 }
+		});
+		const symlogScale = (a: number, b: number) => ({
+			scaleType: 'symlog',
+			gpuState: { domainMin: a, domainMax: b, domainScale: 1 / (b - a), p4: 1 }
+		});
+		const pipelines = (issued: string[]) => issued.filter((c) => c.startsWith('pipeline'));
+
+		it('a linear column held under a log scale resolves with both kinds, then lands', () => {
+			const f = fakes();
+			const { m, axes } = scatter(f);
+			const a = column(f, 'a');
+			m.holdCopied(3, [
+				{ binding: X, from: { buffer: a, params: params(axes.x), kind: 'linear' } }
+			]);
+			axes.x = logScale(1, 3) as never;
+			const held = f.frame();
+			expect(pipelines(held)).toEqual(['pipeline resolve-linear-log']);
+			expect(held).toContain('imm count=3 t=0 from=0 now=1');
+			// The same column again, under the new scale: the palette's linear → log.
+			m.releaseCopied([[X, a]]);
+			f.frame();
+			clock(f).settle();
+			const landed = f.frame();
+			expect(landed).toContain('imm count=3 t=1 from=0 now=1 land');
+		});
+
+		it('without a kind, `from` is taken to be of the channel’s own kind', () => {
+			const f = fakes();
+			const { m, axes } = scatter(f);
+			m.holdCopied(3, [{ binding: X, from: { buffer: column(f, 'a'), params: params(axes.x) } }]);
+			axes.x = logScale(1, 3) as never;
+			expect(pipelines(f.frame())).toEqual(['pipeline resolve-log']);
+		});
+
+		it('switched again mid-way, `from` is what was drawn, of the kind it was drawn with', () => {
+			const f = fakes();
+			const { m, axes } = scatter(f);
+			m.holdCopied(3, [
+				{ binding: X, from: { buffer: column(f, 'a'), params: params(axes.x), kind: 'linear' } }
+			]);
+			axes.x = logScale(1, 3) as never;
+			f.frame();
+			m.releaseCopied([[X, column(f, 'b')]]);
+			f.frame();
+			clock(f).step();
+			clock(f).updateRenderState(0);
+			f.frame();
+			// Part of the way to `b` on the log axis, x switches to a symlog one.
+			m.holdCopied(3, [{ binding: X, from: 'drawn' }]);
+			axes.x = symlogScale(-2, 2) as never;
+			const issued = f.frame();
+			expect(issued).toContain('copy d-0-resolved -> d-0-from');
+			expect(pipelines(issued)).toEqual(['pipeline resolve-log-symlog']);
+			// Drawn under the log scale (min 1), placed under the symlog one (min −2).
+			expect(issued).toContain('imm count=3 t=0 from=1 now=-2');
+		});
+
+		it('a fold after a landing starts from the channel’s own kind again', () => {
+			const f = fakes();
+			const { m, axes } = scatter(f);
+			m.holdCopied(3, [
+				{ binding: X, from: { buffer: column(f, 'a'), params: params(axes.x), kind: 'linear' } }
+			]);
+			axes.x = logScale(1, 3) as never;
+			f.frame();
+			m.releaseCopied([[X, column(f, 'b')]]);
+			f.frame();
+			clock(f).settle();
+			f.frame();
+			// At rest on the log axis: the next switch starts from what is drawn, log.
+			m.holdCopied(3, [{ binding: X, from: 'drawn' }]);
+			expect(pipelines(f.frame())).toEqual(['pipeline resolve-log']);
+		});
+	});
 });

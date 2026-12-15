@@ -235,105 +235,71 @@ describe('a recompile that fails', () => {
 	});
 });
 
-describe('which rebuilds warn', () => {
-	/** console.warn's rebuild messages while `run` runs. */
-	async function warnings(run: () => Promise<void>): Promise<string[]> {
-		const said: string[] = [];
-		const warn = vi.spyOn(console, 'warn').mockImplementation((m: unknown) => {
-			said.push(String(m));
-		});
+describe('whether the pipeline is stale (scaleTypesStale: the chart waits to draw)', () => {
+	it('not before anything was compiled', () => {
+		const { renderer } = fakes({ x: 'log' });
+		expect(renderer.scaleTypesStale).toBe(false);
+	});
+
+	it('true from the moment the chart’s types move, before any sync, and false once rebuilt', async () => {
+		const { renderer, chartContext, init } = fakes({ x: 'linear', y: 'linear' });
+		await renderer.initialize(init);
+		expect(renderer.scaleTypesStale).toBe(false);
+
+		// The palette's x scale: the chart's types move; no effect has run yet.
+		chartContext.scaleTypes.x = 'log';
+		expect(renderer.scaleTypesStale).toBe(true);
+
+		await renderer.syncScaleTypes();
+		expect(renderer.scaleTypesStale).toBe(false);
+	});
+
+	it('true while the rebuild compiles: the old pipeline is still the one drawn', async () => {
+		const { renderer, chartContext, init, release } = fakes(
+			{ x: 'linear', y: 'linear' },
+			{ hold: (t) => t.x === 'log' }
+		);
+		await renderer.initialize(init);
+		chartContext.scaleTypes.x = 'log';
+		const sync = renderer.syncScaleTypes();
+		await Promise.resolve();
+		expect(renderer.scaleTypesStale).toBe(true);
+		await release();
+		await sync;
+		expect(renderer.scaleTypesStale).toBe(false);
+	});
+
+	it('false after a failed compile: no pipeline is coming, what was built draws', async () => {
+		const { renderer, chartContext, errors, init } = fakes(
+			{ x: 'linear', y: 'linear' },
+			{ fail: (t) => t.x === 'log' }
+		);
+		await renderer.initialize(init);
+		chartContext.scaleTypes.x = 'log';
+		expect(renderer.scaleTypesStale).toBe(true);
+		await renderer.syncScaleTypes();
+		expect(errors).toHaveLength(1);
+		expect(renderer.scaleTypesStale).toBe(false);
+	});
+
+	it('false once destroyed (a layer still in a plan not yet rebuilt)', async () => {
+		const { renderer, chartContext, init } = fakes({ x: 'linear', y: 'linear' });
+		await renderer.initialize(init);
+		chartContext.scaleTypes.x = 'log';
+		renderer.destroy();
+		expect(renderer.scaleTypesStale).toBe(false);
+	});
+
+	it('rebuilds say nothing: none is drawn wrong', async () => {
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
 		try {
-			await run();
+			const { renderer, chartContext, init } = fakes({ x: 'time', y: 'linear' });
+			await renderer.initialize(init);
+			chartContext.scaleTypes.x = 'band';
+			await renderer.syncScaleTypes();
+			expect(warn).not.toHaveBeenCalled();
 		} finally {
 			warn.mockRestore();
 		}
-		return said.filter((m) => m.includes('rebuilding pipeline'));
-	}
-
-	it('a compile from before the scales were ready rebuilds quietly', async () => {
-		// Every guide on a time or band axis: it compiles at mount, against the
-		// chart's provisional (linear, linear), and the marks resolve the rest.
-		const { renderer, acquired, chartContext, init } = fakes({});
-		await renderer.initialize(init);
-
-		const said = await warnings(async () => {
-			chartContext.scaleTypes.x = 'time';
-			(chartContext as Record<string, unknown>).scalesReady = true;
-			await renderer.syncScaleTypes();
-		});
-
-		expect(acquired.at(-1)).toEqual({ x: 'time', y: 'linear' });
-		expect(said).toEqual([]);
-	});
-
-	it('types that move after the scales were ready are said', async () => {
-		const { renderer, acquired, chartContext, init } = fakes({ x: 'time', y: 'linear' });
-		(chartContext as Record<string, unknown>).scalesReady = true;
-		await renderer.initialize(init);
-
-		const said = await warnings(async () => {
-			chartContext.scaleTypes.x = 'band';
-			await renderer.syncScaleTypes();
-		});
-
-		expect(acquired.at(-1)).toEqual({ x: 'band', y: 'linear' });
-		expect(said).toHaveLength(1);
-		expect(said[0]).toContain('from (time, linear) to (band, linear)');
-	});
-
-	it('a compile from before the scales were ready warns once they have been ready', async () => {
-		// A dots mark compiles early; the scales settle on the same types (no
-		// rebuild) and draw. A bar joining later forces band: frames were drawn
-		// with the old axis logic, which is what the warning is for.
-		const { renderer, chartContext, init } = fakes({ x: 'linear', y: 'linear' });
-		await renderer.initialize(init);
-		(chartContext as Record<string, unknown>).scalesReady = true;
-		renderer.noteScalesReady();
-
-		const said = await warnings(async () => {
-			chartContext.scaleTypes.x = 'band';
-			await renderer.syncScaleTypes();
-		});
-
-		expect(said).toHaveLength(1);
-	});
-
-	it('each change after the scales were ready warns, though a rebuild compiles before the new scale is', async () => {
-		// A changed type brings a scale with no domain yet: the rebuild compiles
-		// while the chart is not ready. Once that scale is, a second change warns.
-		const { renderer, chartContext, init } = fakes({ x: 'time', y: 'linear' });
-		const context = chartContext as Record<string, unknown>;
-		context.scalesReady = true;
-		await renderer.initialize(init);
-
-		const said = await warnings(async () => {
-			chartContext.scaleTypes.x = 'band';
-			context.scalesReady = false;
-			await renderer.syncScaleTypes();
-			context.scalesReady = true;
-			renderer.noteScalesReady();
-
-			chartContext.scaleTypes.x = 'linear';
-			context.scalesReady = false;
-			await renderer.syncScaleTypes();
-		});
-
-		expect(said).toHaveLength(2);
-		expect(said[1]).toContain('from (band, linear) to (linear, linear)');
-	});
-
-	it('types that move again before the scales were ever ready stay quiet', async () => {
-		// Startup: marks register at mount and the chart reshuffles before any domain.
-		const { renderer, chartContext, init } = fakes({});
-		await renderer.initialize(init);
-
-		const said = await warnings(async () => {
-			chartContext.scaleTypes.x = 'time';
-			await renderer.syncScaleTypes();
-			chartContext.scaleTypes.y = 'band';
-			await renderer.syncScaleTypes();
-		});
-
-		expect(said).toEqual([]);
 	});
 });

@@ -525,6 +525,8 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 			},
 			scale: (axis) =>
 				(axis === 'x' ? chartContext.xScaleState : chartContext.yScaleState) as ChannelScale | null,
+			// Read in the commit, which puts the same origins in RendererCommit.
+			origin: (axis) => (axis === 'x' ? originX : originY),
 			morphable: () => !faceted && !bandAxis,
 			defer: (fn) => queueMicrotask(fn),
 			blank: () => {

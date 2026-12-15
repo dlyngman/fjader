@@ -49,6 +49,14 @@ export function normalizeExpr(kind: FoldScaleKind, value: string, scale: string)
 	}
 }
 
+/**
+ * The largest exponent `invertExpr` takes: exp(88) is about 1.65e38, under
+ * f32's largest (3.4e38). A position far off the plot (a morph from another
+ * kind of scale mixing in a value placed far out) would otherwise invert to
+ * Infinity. Every value a domain can place on screen is far below it.
+ */
+export const INVERT_EXP_MAX = 88;
+
 /** The data value at `normalized` across the domain in `scale`: `normalizeExpr`'s inverse. */
 export function invertExpr(kind: FoldScaleKind, normalized: string, scale: string): string {
 	const along = `(${scale}.p1 + (${normalized}) / ${scale}.p3)`;
@@ -56,9 +64,9 @@ export function invertExpr(kind: FoldScaleKind, normalized: string, scale: strin
 		case 'linear':
 			return along;
 		case 'log':
-			return `exp${along}`;
+			return `exp(min(${along}, ${INVERT_EXP_MAX}.0))`;
 		case 'symlog':
-			return `(sign${along} * ${scale}.p4 * (exp(abs${along}) - 1.0))`;
+			return `(sign${along} * ${scale}.p4 * (exp(min(abs${along}, ${INVERT_EXP_MAX}.0)) - 1.0))`;
 	}
 }
 
@@ -89,8 +97,8 @@ export function invertReference(
 		case 'linear':
 			return along;
 		case 'log':
-			return Math.exp(along);
+			return Math.exp(Math.min(along, INVERT_EXP_MAX));
 		case 'symlog':
-			return Math.sign(along) * p[3] * (Math.exp(Math.abs(along)) - 1);
+			return Math.sign(along) * p[3] * (Math.exp(Math.min(Math.abs(along), INVERT_EXP_MAX)) - 1);
 	}
 }
