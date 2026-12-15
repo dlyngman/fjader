@@ -142,7 +142,10 @@ zoom level; sweep 332 → 699 and 295 → 450; jump 165 → 430 (`line-avg`); th
 `line-rolling` 146 → 229. The LOD count queries, which wrap the mark's query, 1.3 to 1.9 times
 slower. Frames: main-thread work 3 to 10 % higher a phase, GPU within noise. Decided: correctness
 first (the rolling window spanned ±32 minutes at the home view for ±60 s); the counts are to be
-made cheaper apart, and the reads limited to the view.
+made cheaper apart, and the reads limited to the view. The counts since read the source rows in
+the view's x-range (`view-count.ts`): on the same page (2026-12-15, medians of three) the lines'
+counts went from 2.3 s a sweep to 0.16 s, 1.1 s a zoom to 0.18 s, and the lines' own queries,
+no longer queued behind them in the one worker, from 0.69 s to 0.34 s in the sweep.
 
 ## A brush on a time axis (`src/lib/interactors/brush-utils.ts`)
 

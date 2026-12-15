@@ -148,6 +148,7 @@ import {
 	type NullDrop,
 	type QueryParts
 } from './query-builder';
+import { viewXPredicate } from './view-count';
 import {
 	setScalesReady,
 	markDeferredScalesReady,
@@ -2856,16 +2857,19 @@ export class MarkLifecycleV2 {
 	 * Build a viewport count query for DensityHost LOD measurement: the
 	 * mark's rows within the given viewport bounds. A mark of raw rows counts
 	 * a lean read of them (rawRowsInViewSource: x and y, no order, its base
-	 * table when nothing it filters is an id); any other wraps its query.
+	 * table when nothing it filters is an id). Each reads only the source
+	 * rows in the view's x-range where its x is a row's own value
+	 * (view-count.ts): a grouped or windowed mark then runs its own query
+	 * over those rows, unordered. Any other wraps its whole query.
 	 * Filters on `x`, so only for a mark with one (LineMark).
 	 */
 	buildViewportCountQuery(xLo: number, xHi: number, yLo: number, yHi: number): string | null {
-		const raw = this.#rawRowsInViewSource();
-		const sqlStr = raw ?? this.buildQuery();
+		const pushed = this.#viewCountSource(xLo, xHi);
+		const sqlStr = pushed ?? this.buildQuery();
 		if (!sqlStr) return null;
 		// The view less what the rows' time channels count from: the current
-		// parts' (the raw read), else the ones buildQuery took.
-		const origins = (raw ? this.#resolvedQueryParts : this.#builtParts())?.timeOrigins;
+		// parts' (the pushed read), else the ones buildQuery took.
+		const origins = (pushed ? this.#resolvedQueryParts : this.#builtParts())?.timeOrigins;
 		const ox = origins?.x ?? 0;
 		const oy = origins?.y ?? 0;
 
@@ -2878,28 +2882,48 @@ export class MarkLifecycleV2 {
 		return parts.join(' ');
 	}
 
-	/** A raw-row mark's rows for its count in a view (rawRowsInViewSource); null for any other. */
-	#rawRowsInViewSource(): string | null {
+	/**
+	 * The rows a count in a view reads, short of wrapping the mark's whole
+	 * query: a raw-row mark's lean read (rawRowsInViewSource), or a grouped
+	 * or windowed mark's own query over the source rows in the view's
+	 * x-range, unordered (view-count.ts). Null where neither applies.
+	 */
+	#viewCountSource(xLo: number, xHi: number): string | null {
 		if (!this.setupComplete) return null;
 		const parts = this.#resolvedQueryParts;
 		if (!parts) return null;
+		// The author's transforms, a filter() included (it drops rows), and
+		// a ranking sort: not the ones every mark is given (rawRowsInViewSource).
+		const rowsTransformed =
+			(this.#config.transforms ?? []).some((t) => t.stage === 'sql') || !!this.#rankingSort;
+		const opts = {
+			table: this.#sourceTable,
+			parts,
+			schema: this.#schema,
+			transformCompiler: this.#transformCompiler,
+			filter: (this.#filterGroup.selection.predicate(this.#route) ?? []) as unknown[],
+			binWindow: null,
+			limit: this.#reactiveConfig.limit,
+			cast: false
+		};
 		try {
-			return rawRowsInViewSource(
-				{
-					table: this.#sourceTable,
-					parts,
-					schema: this.#schema,
-					transformCompiler: this.#transformCompiler,
-					filter: (this.#filterGroup.selection.predicate(this.#route) ?? []) as unknown[],
-					binWindow: null,
-					limit: this.#reactiveConfig.limit,
-					cast: false
-				},
+			const view = viewXPredicate(parts, xLo, xHi, {
+				originSeconds: this.#timeOrigin('x'),
+				limit: this.#reactiveConfig.limit,
+				rowsTransformed
+			});
+			const raw = rawRowsInViewSource(
+				opts,
 				this.#config.table,
-				// The author's transforms, a filter() included (it drops rows), and
-				// a ranking sort: not the ones every mark is given (rawRowsInViewSource).
-				(this.#config.transforms ?? []).some((t) => t.stage === 'sql') || !!this.#rankingSort
+				rowsTransformed,
+				view ? [view] : []
 			);
+			if (raw || !view) return raw;
+			return assembleMarkSQL({
+				...opts,
+				parts: { ...parts, orderChannels: null },
+				filter: [...opts.filter, view]
+			});
 		} catch {
 			// Not assembled: the count wraps the mark's own query, as before.
 			return null;
