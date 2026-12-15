@@ -2910,7 +2910,6 @@ export class BaseGPURenderer {
 		const shared = new Set<GPUBuffer>();
 		for (const ext of this.#external) if (ext.bound) shared.add(ext.bound);
 		for (const c of this.#gpuColumns) if (c.column.buffer) shared.add(c.column.buffer);
-		if (this.#dummyBuffer) shared.add(this.#dummyBuffer);
 
 		const encoder = device.createCommandEncoder({ label: `${this.#markType}-crossfade` });
 		const copied = new Map<GPUBuffer, GPUBuffer>();
@@ -2918,7 +2917,8 @@ export class BaseGPURenderer {
 		// resolved buffer for the draw, say) get a twin each.
 		const keyed = new Map<string, GPUBuffer>();
 		const twinOf = (key: string, buffer: GPUBuffer): GPUBuffer => {
-			if (shared.has(buffer)) return buffer;
+			// The stand-in too, which the loops below may create (no COPY_SRC).
+			if (buffer === this.#dummyBuffer || shared.has(buffer)) return buffer;
 			const done = copied.get(buffer);
 			if (done) return done;
 			while (keyed.has(key)) key += "'";
