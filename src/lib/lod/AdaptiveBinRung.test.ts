@@ -342,6 +342,20 @@ describe('the bins readout at the multiplier’s bounds', () => {
 			expect(a.state.rebins).toHaveLength(first + 1);
 		});
 
+		it('leaves no debounced re-bin pending once a zoom-out re-bins in the frame', () => {
+			const { mark, view, frameAt } = harness();
+			const a = mark(true, { rebinCovers: covers });
+			view(500, 510);
+			// A zoom-in: due, held by the debounce.
+			frameAt(500, 501, [500, 501]);
+			expect(vi.getTimerCount()).toBe(1);
+			// Then out, before the timer ran: re-binned in the frame, the timer gone.
+			const before = a.state.rebins.length;
+			frameAt(0, 1000, [499, 502]);
+			expect(a.state.rebins).toHaveLength(before + 1);
+			expect(vi.getTimerCount()).toBe(0);
+		});
+
 		it('does not wait on a zoom-out: the wider window holds the drawn domain', () => {
 			const { mark, view } = harness();
 			const a = mark(true, { rebinCovers: covers });

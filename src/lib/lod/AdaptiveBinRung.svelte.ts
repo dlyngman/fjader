@@ -410,6 +410,13 @@ export class AdaptiveBinRung {
 
 	/** Re-bin at the view in `#view[axis]`, and take its level. */
 	#reBin(axis: 'x' | 'y', why: 'level' | 'multiplier'): void {
+		// A debounced re-bin still pending has nothing left to do (a zoom-out,
+		// or Shift+scroll, re-bins at once). Another axis's, if it was that, is
+		// asked for again by the next frame while its level differs.
+		if (this.#rebinTimeout !== null) {
+			clearTimeout(this.#rebinTimeout);
+			this.#rebinTimeout = null;
+		}
 		const view = this.#view[axis];
 		const from = this.#level[axis];
 		this.#level[axis] = this.#levelOf(axis, view[0], view[1]);
