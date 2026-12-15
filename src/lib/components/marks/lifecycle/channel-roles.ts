@@ -30,12 +30,19 @@ export interface ChannelRoles {
 	 * null: without one the series IS the colour channel, and is read as it.
 	 */
 	readonly ownSeries: string | null;
+	/**
+	 * The mark attaches a series scale (MarkSeries: lines and areas), which
+	 * reads its series' ids. A bar's or a rect's series only orders its rows
+	 * (a stack's ORDER BY): no series scale comes, and none is waited for.
+	 */
+	readonly seriesScale: boolean;
 }
 
 export function channelRoles(config: {
 	colorChannel?: string;
 	sizeChannel?: string;
 	_orderConfig?: { seriesChannel: string | null } | null;
+	seriesScale?: boolean;
 }): ChannelRoles {
 	const color = config.colorChannel || 'fill';
 	const series = config._orderConfig?.seriesChannel ?? null;
@@ -43,8 +50,27 @@ export function channelRoles(config: {
 		color,
 		size: config.sizeChannel || 'r',
 		series,
-		ownSeries: series && series !== color ? series : null
+		ownSeries: series && series !== color ? series : null,
+		seriesScale: config.seriesScale ?? false
 	};
+}
+
+/**
+ * Whether a mark's setup has the scales it waits for: its colour scale when
+ * it colours by a field, and its series scale when it has a series AND
+ * attaches a series scale (`seriesScale`). A bar coloured by a field has a
+ * series (its colour, for ordering) and no series scale: waiting for one, its
+ * setup never ran (0.11.0).
+ */
+export function setupScalesReady(
+	roles: ChannelRoles,
+	select: Record<string, unknown> | undefined,
+	hasColorScale: boolean,
+	hasSeriesScale: boolean
+): boolean {
+	const colorReady = !select?.[roles.color] || hasColorScale;
+	const seriesReady = !(roles.seriesScale && roles.series) || hasSeriesScale;
+	return colorReady && seriesReady;
 }
 
 /** Whether a scale type has categories: a band or a point scale. */
@@ -78,7 +104,7 @@ export function categoricalChannels(
 	if (isCategoricalType(facts.yScaleType)) out.push('y');
 	if (facts.ordinalColor) out.push(roles.color);
 	if (roles.ownSeries) out.push(roles.ownSeries);
-	else if (seriesOnColor(roles) && facts.continuousColor) out.push(SERIES_CHANNEL);
+	else if (idsOnColor(roles) && facts.continuousColor) out.push(SERIES_CHANNEL);
 	if (facts.faceted) out.push(FACET_CHANNEL);
 	return out;
 }
@@ -86,6 +112,16 @@ export function categoricalChannels(
 /** Whether the series is the colour channel itself (no `z`). */
 export function seriesOnColor(roles: ChannelRoles): boolean {
 	return roles.series !== null && roles.ownSeries === null;
+}
+
+/**
+ * Whether the series' ids travel on SERIES_CHANNEL when the colour is
+ * continuous: the series is the colour channel and a series scale reads the
+ * ids. Not for a bar's or a rect's series, which only orders rows: a dim of
+ * a numeric fill's every value would be built for nothing.
+ */
+export function idsOnColor(roles: ChannelRoles): boolean {
+	return seriesOnColor(roles) && roles.seriesScale;
 }
 
 /**

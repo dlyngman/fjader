@@ -48,7 +48,13 @@ beforeAll(async () => {
 });
 afterAll(() => new Promise<void>((res) => db.close(() => res())));
 
-const roles = channelRoles({ colorChannel: 'stroke', _orderConfig: { seriesChannel: 'stroke' } });
+// A line coloured by its stroke, as LineMark declares it: its series scale
+// (MarkSeries) reads the series ids.
+const roles = channelRoles({
+	colorChannel: 'stroke',
+	_orderConfig: { seriesChannel: 'stroke' },
+	seriesScale: true
+});
 
 function sqlFor(select: Record<string, unknown>, table: string, idJoins?: IdJoin[]): string {
 	const passthrough = new Map<string, string>();

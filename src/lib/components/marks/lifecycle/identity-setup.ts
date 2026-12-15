@@ -18,8 +18,8 @@ import type { QueryEngine } from '$lib/query-engine/QueryEngine';
 import type { ChannelIdentity, ChartContext, NullsResponse, ScaleStateInstance } from '$lib/types';
 import {
 	channelSource,
+	idsOnColor as seriesIdsOnColor,
 	isCategoricalType,
-	seriesOnColor,
 	SERIES_CHANNEL,
 	type ChannelRoles
 } from './channel-roles';
@@ -217,7 +217,7 @@ export async function ensureIdentityColumns(setup: IdentitySetup): Promise<void>
 	// as it was, without the warning below, which is for a `z` that was asked.
 	const colorScale = setup.colorScale();
 	const idsOnColor =
-		seriesOnColor(setup.roles) && !!colorScale && !colorScale.isOrdinal
+		seriesIdsOnColor(setup.roles) && !!colorScale && !colorScale.isOrdinal
 			? identityKeyFor(channelSource(SERIES_CHANNEL, setup.roles, setup.select, setup.fx()))
 			: null;
 	const seriesChannel = setup.roles.ownSeries ?? (idsOnColor ? SERIES_CHANNEL : null);
