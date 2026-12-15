@@ -154,7 +154,8 @@ import {
 	markDeferredScalesReady,
 	setInitialContinuousDomains,
 	registerDataDerivedDomains,
-	registersContinuousAgain
+	registersContinuousAgain,
+	registersPositional
 } from './domain-registration';
 import { fetchCategoricalDomains, fetchGlobalAggregates } from './domain-queries';
 import { transformScaleKey } from './transform-scale-key';
@@ -2451,6 +2452,15 @@ export class MarkLifecycleV2 {
 				xState = null;
 				yState = null;
 				if (!colorState?.isOrdinal) colorState = null;
+			}
+			if (
+				!registersPositional({
+					windowed: !!this.#handle?.resultWindow,
+					binnedBoth: this.#bins.binnedBoth()
+				})
+			) {
+				xState = null;
+				yState = null;
 			}
 
 			// A rebin result: the value axis (count per bucket) changed unit, so

@@ -1,5 +1,9 @@
 import { describe, it, expect } from 'vitest';
-import { registerDataDerivedDomains, registersContinuousAgain } from './domain-registration';
+import {
+	registerDataDerivedDomains,
+	registersContinuousAgain,
+	registersPositional
+} from './domain-registration';
 import { BandScaleState } from '$lib/scales/BandScaleState.svelte';
 import { FieldIdentity } from '$lib/query-engine/categorical-identity';
 import { ColumnDataAccessor } from '$lib/data/DataAccessor';
@@ -119,5 +123,16 @@ describe("whether a later result registers a mark's continuous scales again", ()
 		const bars = { ...later, path: false };
 		expect(registersContinuousAgain({ ...bars, rebin: true })).toBe(true);
 		expect(registersContinuousAgain({ ...bars, rebin: true, windowed: true })).toBe(true);
+	});
+});
+
+describe("whether a result registers a mark's positional scales", () => {
+	it('a heatmap over a window does not: its cells are the window’s', () => {
+		expect(registersPositional({ windowed: true, binnedBoth: true })).toBe(false);
+	});
+
+	it('a heatmap over its whole extent does, and a mark binned on one axis', () => {
+		expect(registersPositional({ windowed: false, binnedBoth: true })).toBe(true);
+		expect(registersPositional({ windowed: true, binnedBoth: false })).toBe(true);
 	});
 });

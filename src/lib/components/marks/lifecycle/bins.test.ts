@@ -193,6 +193,82 @@ describe('a rebin of the mark’s domains', () => {
 	});
 });
 
+describe('the window of a mark binned on both axes', () => {
+	/** A handle as far as the window reads one: a requery sends the window. */
+	function windowHandle() {
+		const handle = {
+			params: {} as { binWindow?: [number, number] | null },
+			sentWindow: null as [number, number] | null,
+			setBinWindow(window: [number, number] | null, requery: boolean) {
+				handle.params.binWindow = window;
+				if (requery) handle.sentWindow = window;
+			}
+		};
+		return handle;
+	}
+	function heatmap(over: Partial<BinsHost> = {}) {
+		const handle = windowHandle();
+		const plan: Bins = bins(HEATMAP, {
+			handle: () => handle as never,
+			parts: () => ({ bins: plan.padding() }) as never,
+			...over
+		});
+		return { plan, handle };
+	}
+
+	it('is on x, around a view that leaves part of the extent out', () => {
+		const { plan, handle } = heatmap();
+		plan.onViewport('x', [500, 510]);
+		const window = handle.params.binWindow!;
+		expect(window[0]).toBeLessThanOrEqual(500);
+		expect(window[1]).toBeGreaterThanOrEqual(510);
+		expect(window[1] - window[0]).toBeLessThan(100);
+	});
+
+	it('is kept by the y axis’s view in the same frame', () => {
+		const { plan, handle } = heatmap();
+		plan.onViewport('x', [500, 510]);
+		const window = handle.params.binWindow;
+		plan.onViewport('x', [500, 510]);
+		plan.onViewport('y', [0, 10]);
+		expect(handle.params.binWindow).toBe(window);
+	});
+
+	it('is dropped zoomed out to a view whose window holds the whole extent', () => {
+		const { plan, handle } = heatmap();
+		plan.onViewport('x', [500, 510]);
+		plan.onViewport('x', [500, 510]);
+		plan.onViewport('x', [0, 1000]);
+		expect(handle.params.binWindow ?? null).toBeNull();
+	});
+
+	it('is kept through its own rebin, which resets the domains for the colour', () => {
+		let registered = true;
+		const { plan, handle } = heatmap({
+			domainsSet: () => registered,
+			resetDomains: () => {
+				registered = false;
+			}
+		});
+		plan.onViewport('x', [500, 510]);
+		expect(handle.params.binWindow).toBeTruthy();
+		// The rebin reset the domains: the next frames, before its result lands.
+		expect(registered).toBe(false);
+		plan.onViewport('x', [500, 510]);
+		plan.onViewport('x', [500, 510]);
+		expect(handle.params.binWindow).toBeTruthy();
+	});
+
+	it('is not set at the whole extent, nor before the domains are registered', () => {
+		const whole = heatmap();
+		whole.plan.onViewport('x', [0, 1000]);
+		expect(whole.handle.params.binWindow ?? null).toBeNull();
+		const early = heatmap({ domainsSet: () => false });
+		early.plan.onViewport('x', [500, 510]);
+		expect(early.handle.params.binWindow ?? null).toBeNull();
+	});
+});
+
 describe('whether a result is a rebin result', () => {
 	it('is never the first, then any result computed from other bins', () => {
 		let handle = result('a');

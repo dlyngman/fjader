@@ -574,6 +574,9 @@ export class Bins {
 		return isRebin(last, key);
 	}
 
+	/** A mark binned on both axes has had its domains registered (#windowedAxis). Plain: a latch. */
+	#registered = false;
+
 	/**
 	 * The binned axis, when this mark pads and queries a window around the
 	 * viewport there (bin-window.ts). JS transforms are not padded at all.
@@ -586,13 +589,26 @@ export class Bins {
 	 *   Its curve reads one point past each end of what it draws: the window's
 	 *   cut ends are at least half a view off screen, four bins at its fewest
 	 *   steps (PATH_MIN_STEPS).
+	 * - A mark binned on x and y (a heatmap): x, once its domains are
+	 *   registered. Its query groups the whole extent into the view's cells
+	 *   otherwise, which grows with zoom depth. A windowed result registers no
+	 *   positional scale, only its colour (MarkLifecycleV2's domain
+	 *   registration), so the colour is fitted to the window's cells at each
+	 *   rebin. y is not windowed: its zoom is rare.
 	 * - Any other mark: when it fits its value axis from the visible bins
 	 *   (`fitDomain`), so the whole extent is not needed for y. Without one it
 	 *   pads its whole extent: its y is re-registered from each rebin's result.
 	 */
 	#windowedAxis(): 'x' | 'y' | null {
+		if (this.#host.hasJSTransforms()) return null;
+		if (this.binnedBoth()) {
+			// Latched: its own rebin resets the domains (its colour registers
+			// again from the next result), which must not drop the window.
+			if (this.#host.domainsSet() || this.#host.passiveScales) this.#registered = true;
+			return this.#registered ? 'x' : null;
+		}
 		const axis = this.binnedAxis();
-		if (!axis || this.#host.hasJSTransforms()) return null;
+		if (!axis) return null;
 		if (this.#host.path) {
 			return this.#host.domainsSet() || this.#host.passiveScales ? axis : null;
 		}
@@ -620,7 +636,7 @@ export class Bins {
 			// the same bins, and the SQL its first query at these bins had. The
 			// same check as #onViewport's, so the two cannot disagree on one view
 			// (a first window re-binning on every frame).
-			const whole = !!this.#host.path && this.#windowCoversField(axis, view);
+			const whole = this.#dropsCoveringWindow() && this.#windowCoversField(axis, view);
 			this.#host.handle()?.setBinWindow(whole ? null : binWindowFor(view, band), false);
 		}
 		this.#lastBinDomain[axis] = [domain[0], domain[1]];
@@ -698,10 +714,13 @@ export class Bins {
 		const handle = this.#host.handle();
 		if (!handle) return;
 		const current = handle.params.binWindow ?? null;
-		if (this.#windowedAxis() !== axis) {
+		const windowed = this.#windowedAxis();
+		if (windowed === null) {
 			if (current) handle.setBinWindow(null, true);
 			return;
 		}
+		// The other axis of a mark binned on both: its window is x's.
+		if (windowed !== axis) return;
 		// A window set that no query went out with (set quietly for a query that
 		// then never came): send it, so the rows on screen are not left behind.
 		// First: a window cleared quietly is one too.
@@ -709,8 +728,8 @@ export class Bins {
 			handle.setBinWindow(current, true);
 			return;
 		}
-		// A path's first window, once its first result has registered its value
-		// axis, and only once the window would leave part of the extent out: one
+		// A path's (or a heatmap's) first window, once its first result has
+		// registered its domains, and only once the window would leave part of the extent out: one
 		// that covers it pads the same bins as none, and its other SQL would miss
 		// the cache for the same rows (a second query for every path at load).
 		// Checked each frame without allocating.
@@ -720,7 +739,7 @@ export class Bins {
 		// level without a rebin when the bins come out the same), and the cap the
 		// window lifts must be counted at the view the window is around. The
 		// parts change once, and their re-registration's query carries it.
-		if (!current && this.#host.path) {
+		if (!current && this.#dropsCoveringWindow()) {
 			if (!this.#host.parts()?.bins?.[`${axis}1`]) return;
 			const view = viewInBinUnits(domain, this.#host.timeOrigin(axis), this.#viewScratch);
 			if (this.#windowCoversField(axis, view)) return;
@@ -730,11 +749,12 @@ export class Bins {
 		const band = this.#host.parts()?.bins?.[`${axis}1`];
 		const view = viewInBinUnits(domain, this.#host.timeOrigin(axis), this.#viewScratch);
 		if (!binWindowNeedsMove(current, view, band ? binExtent(band) : null)) return;
-		// A path zoomed out until its window would hold the whole extent drops it,
+		// A path (or a heatmap) zoomed out until its window would hold the whole
+		// extent drops it,
 		// as a rebin there would (#rebinTo): its query meets the whole extent's in
 		// the cache, and its bins are capped for the extent again. Not by clearing
 		// the window alone, which would send the window's bins unwindowed.
-		if (this.#host.path && this.#windowCoversField(axis, view)) {
+		if (this.#dropsCoveringWindow() && this.#windowCoversField(axis, view)) {
 			this.rebinTo(axis, domain);
 			return;
 		}
@@ -754,5 +774,23 @@ export class Bins {
 		const x = this.#nodes.has('x1') || this.#nodes.has('x2');
 		const y = this.#nodes.has('y1') || this.#nodes.has('y2');
 		return x === y ? null : x ? 'x' : 'y';
+	}
+
+	/** Whether bin() channels are on both axes (a heatmap). */
+	binnedBoth(): boolean {
+		return (
+			(this.#nodes.has('x1') || this.#nodes.has('x2')) &&
+			(this.#nodes.has('y1') || this.#nodes.has('y2'))
+		);
+	}
+
+	/**
+	 * Whether a window that would hold the binned field's whole extent is
+	 * dropped (#windowCoversField): a path, whose bins are capped for a window,
+	 * and a mark binned on both axes. Their query without a window is the one
+	 * the whole extent already sent, so the cache answers it.
+	 */
+	#dropsCoveringWindow(): boolean {
+		return !!this.#host.path || this.binnedBoth();
 	}
 }
