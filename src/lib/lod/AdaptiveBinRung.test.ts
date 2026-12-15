@@ -56,7 +56,15 @@ function harness() {
 		for (const frame of [...frames]) frame();
 		vi.advanceTimersByTime(20);
 	};
-	return { mark, view, frames };
+	/** Move the view and render a frame, without letting any timer run. */
+	const frameAt = (lo: number, hi: number, drawn: [number, number]) => {
+		target[0] = lo;
+		target[1] = hi;
+		current[0] = drawn[0];
+		current[1] = drawn[1];
+		for (const frame of [...frames]) frame();
+	};
+	return { mark, view, frames, frameAt };
 }
 
 beforeEach(() => vi.useFakeTimers());
@@ -323,6 +331,15 @@ describe('the bins readout at the multiplier’s bounds', () => {
 			expect(a.state.rebins).toHaveLength(first);
 			view(500, 510, [495, 520]);
 			expect(a.state.rebins.at(-1)).toEqual([500, 510]);
+		});
+
+		it('re-bins a zoom-out in the frame, without the debounce', () => {
+			const { mark, view, frameAt } = harness();
+			const a = mark(true, { rebinCovers: covers });
+			view(500, 510);
+			const first = a.state.rebins.length;
+			frameAt(0, 1000, [495, 515]);
+			expect(a.state.rebins).toHaveLength(first + 1);
 		});
 
 		it('does not wait on a zoom-out: the wider window holds the drawn domain', () => {

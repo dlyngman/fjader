@@ -312,7 +312,12 @@ export class AdaptiveBinRung {
 			if (this.#viewLevel[axis] !== this.#level[axis]) {
 				// Held until the window it sets holds the drawn domain: the old
 				// bins stretch meanwhile, rather than the new leave edges empty.
-				if (this.#covers(axis)) this.#debouncedReBin(axis);
+				// A zoom-out at once: its wider bins' window holds the drawn domain,
+				// which is outgrowing the old window as it springs out; every frame
+				// waited is an edge drawn empty.
+				if (!this.#covers(axis)) continue;
+				if (this.#zoomingOut(axis)) this.#reBinIfDue(axis);
+				else this.#debouncedReBin(axis);
 			} else {
 				this.#onViewport?.(axis, view, this.#readDrawn(axis) ? this.#drawn[axis] : view);
 			}
@@ -370,22 +375,37 @@ export class AdaptiveBinRung {
 		this.#rebinTimeout = setTimeout(() => {
 			this.#rebinTimeout = null;
 			if (this.destroyed) return;
-			// Read live domain at execution time — during fast zoom the domain
-			// may have moved significantly since the re-bin was scheduled.
-			if (!this.#readView(axis)) return;
-			const view = this.#view[axis];
-			const level = this.#levelOf(axis, view[0], view[1]);
-			if (level === this.#level[axis]) return;
-			// Still not held (the view moved on): the frame loop asks again.
-			if (!this.#covers(axis)) return;
-			// The same bins at this level (a nice step spans several): nothing to
-			// query. The level is taken, so the question is not asked every frame.
-			if (!this.#binsDiffer(axis, view[0], view[1])) {
-				this.#level[axis] = level;
-				return;
-			}
-			this.#reBin(axis, 'level');
+			this.#reBinIfDue(axis);
 		}, 16);
+	}
+
+	/**
+	 * Re-bin at the live view if its level is still another than the bins',
+	 * its window holds the drawn domain, and its bins differ. Read live: during
+	 * a fast zoom the view may have moved since the re-bin was scheduled.
+	 */
+	#reBinIfDue(axis: 'x' | 'y'): void {
+		if (!this.#readView(axis)) return;
+		const view = this.#view[axis];
+		const level = this.#levelOf(axis, view[0], view[1]);
+		if (level === this.#level[axis]) return;
+		// Still not held (the view moved on): the frame loop asks again.
+		if (!this.#covers(axis)) return;
+		// The same bins at this level (a nice step spans several): nothing to
+		// query. The level is taken, so the question is not asked every frame.
+		if (!this.#binsDiffer(axis, view[0], view[1])) {
+			this.#level[axis] = level;
+			return;
+		}
+		this.#reBin(axis, 'level');
+	}
+
+	/** Whether the target is wider than the domain as drawn (read by #covers): a zoom-out. */
+	#zoomingOut(axis: 'x' | 'y'): boolean {
+		if (!this.#readDrawn(axis)) return false;
+		const view = this.#view[axis];
+		const drawn = this.#drawn[axis];
+		return view[1] - view[0] > drawn[1] - drawn[0];
 	}
 
 	/** Re-bin at the view in `#view[axis]`, and take its level. */
