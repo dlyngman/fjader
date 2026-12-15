@@ -29,6 +29,8 @@
 	 *   ?rows=N      the rows at random (default 200000)
 	 *   ?only=dots   the overview, the range and the dots chart alone
 	 *   ?gputime=0   no GPU timing in the frame probe (it allocates per submit)
+	 *   ?hide=a,b    leave out these marks (by _markId): what a chart costs without
+	 *                them, as pass times cannot be split by mark
 	 *
 	 * Two runs, two questions. The default (200k, every chart) is for what an
 	 * origin move costs and how its results land: those depend on depth, not
@@ -81,6 +83,19 @@
 	const rows = Math.max(1, Math.round(Number(search?.get('rows') ?? 200_000)) || 200_000);
 	/** The dots chart alone with the two brushes' charts (?only=dots). */
 	const dotsOnly = search?.get('only') === 'dots';
+	/**
+	 * ?hide=line-avg,line-rolling: marks left out, by id, for what a chart's
+	 * passes cost without them (pass times overlap on Apple GPUs and cannot be
+	 * split by mark: docs/measuring.md). Hiding a brush chart's line leaves the
+	 * brush, and the session runs as it does.
+	 */
+	const hidden = new Set(
+		(search?.get('hide') ?? '')
+			.split(',')
+			.map((id) => id.trim())
+			.filter(Boolean)
+	);
+	const shown = (id) => !hidden.has(id);
 
 	const BASE = '2015-01-01';
 	const YEARS = 10;
@@ -176,7 +191,7 @@
 
 	/** ?gputime=0: no GPU timing (it allocates per submit); the counts stay. */
 	const GPU_TIME = search?.get('gputime') !== '0';
-	const VARIANT = `${rows >= 1e6 ? `${rows / 1e6}M` : `${Math.round(rows / 1e3)}k`}${dotsOnly ? '-dots' : ''}`;
+	const VARIANT = `${rows >= 1e6 ? `${rows / 1e6}M` : `${Math.round(rows / 1e3)}k`}${dotsOnly ? '-dots' : ''}${hidden.size ? `-hide-${[...hidden].sort().join('+')}` : ''}`;
 	const BASE_MS = Date.parse(`${BASE}T00:00:00Z`);
 	const HOUR = 3600;
 
@@ -213,17 +228,19 @@
 	 * builds) and its chart: what statements (their caller) and renderers'
 	 * records (their `mark`) are tied to a chart by.
 	 */
-	const MARKS = {
-		'line-overview': 'overview',
-		'line-range': 'range',
-		'dot-dots': 'dots',
-		'rulex-events': 'dots',
-		'text-events': 'dots',
-		'line-count': 'count',
-		'line-rolling': 'lines',
-		'line-avg': 'lines',
-		'rect-heatmap': 'heatmap'
-	};
+	const MARKS = Object.fromEntries(
+		Object.entries({
+			'line-overview': 'overview',
+			'line-range': 'range',
+			'dot-dots': 'dots',
+			'rulex-events': 'dots',
+			'text-events': 'dots',
+			'line-count': 'count',
+			'line-rolling': 'lines',
+			'line-avg': 'lines',
+			'rect-heatmap': 'heatmap'
+		}).filter(([id]) => shown(id))
+	);
 	/** Chart id to the page's name for it. */
 	function pageNames() {
 		const out = {};
@@ -658,7 +675,9 @@
 				<ChartContainer xLabel="ts" yLabel="rows (overview, b1)">
 					<AxisLeft />
 					<AxisBottom />
-					<LineMark _markId="line-overview" table="dt" x={bin('ts')} y={count()} />
+					{#if shown('line-overview')}
+						<LineMark _markId="line-overview" table="dt" x={bin('ts')} y={count()} />
+					{/if}
 					<IntervalX selection="b1" />
 				</ChartContainer>
 			</div>
@@ -666,7 +685,9 @@
 				<ChartContainer xLabel="ts" yLabel="rows (range, b2)" useXSelection="b1" xZoomLimit={DEEP}>
 					<AxisLeft />
 					<AxisBottom />
-					<LineMark _markId="line-range" table="dt" x={bin('ts')} y={count()} />
+					{#if shown('line-range')}
+						<LineMark _markId="line-range" table="dt" x={bin('ts')} y={count()} />
+					{/if}
 					<IntervalX selection="b2" />
 				</ChartContainer>
 			</div>
@@ -675,17 +696,21 @@
 					<Grid />
 					<AxisLeft />
 					<AxisBottom />
-					<DotsMark
-						_markId="dot-dots"
-						table="dt"
-						x="ts"
-						y="y"
-						r={2}
-						opacity={0.5}
-						tooltip={false}
-					/>
-					{#if !dotsOnly}
+					{#if shown('dot-dots')}
+						<DotsMark
+							_markId="dot-dots"
+							table="dt"
+							x="ts"
+							y="y"
+							r={2}
+							opacity={0.5}
+							tooltip={false}
+						/>
+					{/if}
+					{#if !dotsOnly && shown('rulex-events')}
 						<RuleMarkX _markId="rulex-events" table="dt_events" x="ts" stroke="#dc2626" />
+					{/if}
+					{#if !dotsOnly && shown('text-events')}
 						<TextMark
 							_markId="text-events"
 							table="dt_events"
@@ -703,7 +728,9 @@
 					<ChartContainer xLabel="ts" yLabel="rows a bin" useXSelection="b2" xZoomLimit={DEEP}>
 						<AxisLeft />
 						<AxisBottom />
-						<LineMark _markId="line-count" table="dt" x={bin('ts')} y={count()} />
+						{#if shown('line-count')}
+							<LineMark _markId="line-count" table="dt" x={bin('ts')} y={count()} />
+						{/if}
 					</ChartContainer>
 				</div>
 				<div class="chart" data-chart="lines">
@@ -716,29 +743,41 @@
 						<Grid />
 						<AxisLeft />
 						<AxisBottom />
-						<LineMark
-							_markId="line-rolling"
-							table="dt_dense"
-							x="ts"
-							y={rolling}
-							stroke="sensor"
-							strokeWidth={1.5}
-						/>
-						<LineMark
-							_markId="line-avg"
-							table="dt_dense"
-							x="ts"
-							y={avg('y')}
-							stroke="#111"
-							strokeWidth={1}
-						/>
+						{#if shown('line-rolling')}
+							<LineMark
+								_markId="line-rolling"
+								table="dt_dense"
+								x="ts"
+								y={rolling}
+								stroke="sensor"
+								strokeWidth={1.5}
+							/>
+						{/if}
+						{#if shown('line-avg')}
+							<LineMark
+								_markId="line-avg"
+								table="dt_dense"
+								x="ts"
+								y={avg('y')}
+								stroke="#111"
+								strokeWidth={1}
+							/>
+						{/if}
 					</ChartContainer>
 				</div>
 				<div class="chart" data-chart="heatmap">
 					<ChartContainer xLabel="ts" yLabel="y (heatmap)" useXSelection="b2" xZoomLimit={DEEP}>
 						<AxisLeft />
 						<AxisBottom />
-						<RectMark _markId="rect-heatmap" table="dt" x={bin('ts')} y={bin('y')} fill={count()} />
+						{#if shown('rect-heatmap')}
+							<RectMark
+								_markId="rect-heatmap"
+								table="dt"
+								x={bin('ts')}
+								y={bin('y')}
+								fill={count()}
+							/>
+						{/if}
 					</ChartContainer>
 				</div>
 			{/if}
