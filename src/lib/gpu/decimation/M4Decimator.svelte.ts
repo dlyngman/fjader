@@ -476,6 +476,7 @@ export class M4Decimator {
 		pass.setPipeline(this.#planPipeline!);
 		pass.setBindGroup(0, this.#inputBindGroups.get('plan')!);
 		pass.setBindGroup(1, this.#controlBindGroup!);
+		pass.setImmediates(0, this.#xScale);
 		pass.dispatchWorkgroups(binWorkgroups);
 
 		if (split) pass = this.#nextPass(commandEncoder, pass, 6);
@@ -910,9 +911,11 @@ export class M4Decimator {
 		});
 
 		// The decision (control[4]) as group 1, which the plan reads.
+		// The x scale as immediates: a boundary bin's side of the view.
 		const planLayout = this.#device.createPipelineLayout({
 			label: 'm4-plan-pipeline-layout',
-			bindGroupLayouts: [this.#planLayout!, this.#controlLayout!]
+			bindGroupLayouts: [this.#planLayout!, this.#controlLayout!],
+			immediateSize: X_SCALE_IMMEDIATE_SIZE
 		});
 
 		// Pass 4: [scanLayout]

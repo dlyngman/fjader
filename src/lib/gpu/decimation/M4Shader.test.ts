@@ -177,12 +177,32 @@ interface Plan {
 	offset: number;
 }
 
-/** After: plan, scan (chunked as the kernel), emit at final places. */
-function planScanEmit(input: Input, bins: Bin[]): { out: Output; writes: Uint8Array } {
+/**
+ * After: plan, scan (chunked as the kernel), emit at final places.
+ * `windowed`: a line sorted along x, whose boundary bins keep what a windowed
+ * passthrough draws there (PLAN_SHADER): the row nearest the view and the
+ * next one, the nearest beside the view's bins in the block's order.
+ */
+function planScanEmit(
+	input: Input,
+	bins: Bin[],
+	windowed = false
+): { out: Output; writes: Uint8Array } {
 	const { numBins, numSeries } = input;
+	const reversed = input.domain[1] < input.domain[0];
 	// Plan: unique candidates, then drop a point equal in bits to the last kept.
-	const plan: Plan[] = bins.map((b) => {
+	const plan: Plan[] = bins.map((b, key) => {
 		if (b.firstIdx === EMPTY) return { idx: [], count: 0, offset: 0 };
+		const local = key % numBins;
+		const low = local === 0;
+		const high = local === numBins - 1;
+		if (windowed && (low || high)) {
+			const before = (low && !reversed) || (high && reversed);
+			const nearest = before ? b.lastIdx : b.firstIdx;
+			const next = before ? b.lastIdx - 1 : b.firstIdx + 1;
+			const idx = b.lastIdx === b.firstIdx ? [nearest] : low ? [next, nearest] : [nearest, next];
+			return { idx, count: idx.length, offset: 0 };
+		}
 		const idx = uniqueSorted(b);
 		const kept = [idx[0]];
 		for (let i = 1; i < idx.length; i++) {
@@ -733,5 +753,82 @@ describe('M4 auto: the GPU picks decimate or passthrough from the drawn view', (
 		const input = evenRows(1000, 102);
 		input.domain = [5, 6];
 		expect(autoDecides(input)).toMatchObject({ decimate: false, total: 0 });
+	});
+});
+
+/** A series' points in a decimated output: its block's rows before the NaN padding, as source rows. */
+function decimatedRows(input: Input, windowed: boolean): number[][] {
+	const bins = binPoints(input);
+	// The output holds bits, not sources: map each emitted point back by the plan.
+	const { numBins, numSeries } = input;
+	const out: number[][] = Array.from({ length: numSeries }, () => []);
+	const reversed = input.domain[1] < input.domain[0];
+	bins.forEach((b, key) => {
+		if (b.firstIdx === EMPTY) return;
+		const series = Math.floor(key / numBins);
+		const local = key % numBins;
+		const low = local === 0;
+		const high = local === numBins - 1;
+		if (windowed && (low || high)) {
+			const before = (low && !reversed) || (high && reversed);
+			const nearest = before ? b.lastIdx : b.firstIdx;
+			const next = before ? b.lastIdx - 1 : b.firstIdx + 1;
+			out[series].push(
+				...(b.lastIdx === b.firstIdx ? [nearest] : low ? [next, nearest] : [nearest, next])
+			);
+		} else {
+			out[series].push(...uniqueSorted(b));
+		}
+	});
+	return out;
+}
+
+describe('M4 decimate at the view’s edges: the rows a windowed passthrough draws there', () => {
+	/** Each series' rows in the passthrough window, in order. */
+	const windowBySeries = (input: Input) => {
+		const rows = windowedRows(input, binPoints(input));
+		const by: number[][] = Array.from({ length: input.numSeries }, () => []);
+		for (const r of rows) by[Math.trunc(valueOf(input.series[r]))].push(r);
+		return by;
+	};
+
+	for (const reversed of [false, true]) {
+		it(`the same two rows each side, the nearest next to the view${reversed ? ' (x reversed)' : ''}`, () => {
+			let checked = 0;
+			for (let seed = 1; seed <= 30; seed++) {
+				const input = sortedInput(seed, 3000, 257, 3);
+				if (reversed) input.domain = [input.domain[1], input.domain[0]];
+				const window = windowBySeries(input);
+				const decimated = decimatedRows(input, true);
+				const bins = binPoints(input);
+				for (let s = 0; s < input.numSeries; s++) {
+					const w = window[s];
+					const d = decimated[s];
+					if (w.length < 2) continue;
+					// Block order is bin order: x ascending, or descending when reversed.
+					const [first, last] = [
+						bins[s * input.numBins],
+						bins[s * input.numBins + input.numBins - 1]
+					];
+					const lowRows = first.firstIdx === EMPTY ? 0 : first.lastIdx === first.firstIdx ? 1 : 2;
+					const highRows = last.firstIdx === EMPTY ? 0 : last.lastIdx === last.firstIdx ? 1 : 2;
+					const inOrder = reversed ? [...w].reverse() : w;
+					// The low bin's rows lead the block; the high bin's end it.
+					expect(d.slice(0, lowRows)).toEqual(inOrder.slice(0, lowRows));
+					if (highRows > 0) expect(d.slice(-highRows)).toEqual(inOrder.slice(-highRows));
+					checked += lowRows + highRows > 0 ? 1 : 0;
+				}
+			}
+			expect(checked).toBeGreaterThan(20);
+		});
+	}
+
+	it('unwindowed, a boundary bin keeps its four (a line in its own order can loop back in x)', () => {
+		const input = sortedInput(3, 3000, 257, 3);
+		const bins = binPoints(input);
+		const d = decimatedRows(input, false);
+		const b0 = bins[0];
+		if (b0.firstIdx !== EMPTY)
+			expect(d[0].slice(0, uniqueSorted(b0).length)).toEqual(uniqueSorted(b0));
 	});
 });

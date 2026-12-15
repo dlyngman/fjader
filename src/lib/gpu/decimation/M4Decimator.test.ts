@@ -215,16 +215,17 @@ describe('M4Decimator.encode', () => {
 		expect(shape).toEqual(Array(10).fill(['pass', 'dispatch', 'end']).flat());
 	});
 
-	it('pushes the x scale for each of the two dispatches that read it, after its pipeline', () => {
+	it('pushes the x scale for each of the three dispatches that read it, after its pipeline', () => {
 		const { frame } = setup();
 		const issued = frame();
-		for (const name of ['m4-bin-points', 'm4-find-minmax']) {
+		// The plan reads its direction: a boundary bin's side of the view.
+		for (const name of ['m4-bin-points', 'm4-find-minmax', 'm4-plan']) {
 			const at = issued.indexOf(`pipeline ${name}`);
 			expect(at).toBeGreaterThan(-1);
 			const next = issued.findIndex((c, i) => i > at && c === 'dispatch');
 			expect(issued.slice(at, next)).toContain('immediates');
 		}
-		expect(issued.filter((c) => c === 'immediates')).toHaveLength(2);
+		expect(issued.filter((c) => c === 'immediates')).toHaveLength(3);
 	});
 
 	it('encodes nothing for a frame that would write what the last one did', () => {

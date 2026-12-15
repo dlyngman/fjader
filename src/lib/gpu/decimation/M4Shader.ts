@@ -416,13 +416,25 @@ struct BinPlan {
  * Empty bins plan nothing (count 0), and in passthrough no bin plans
  * anything, so every count is 0.
  *
+ * A boundary bin of a windowed line (its rows sorted along x) keeps what a
+ * windowed passthrough draws on that side, not its first, last and extremes:
+ * the row nearest the view, and the one past it in the bin, which a curve's
+ * tangent reads. The rows off the view are then joined as a passthrough joins
+ * them, and the two modes draw the same pixels up to the plot's border. Which
+ * end of the bin is nearest the view follows the x domain's direction: before
+ * the view its last rows, after it its first. Unwindowed (a line in its own
+ * order, which can loop back in x), every bin keeps its four.
+ *
  * Group 0: planLayout (x, y, config, bins as plain u32s, plan)
  * Group 1: controlLayout (control: the decision)
+ * Immediates: the x scale (ScaleParam), for its direction
  */
 const PLAN_SHADER = /* wgsl */ `
+requires immediate_address_space;
 ${BIN_PLAN}
 
 ${M4_CONFIG}
+${X_SCALE_IMMEDIATE}
 
 // The bins as the earlier passes left them, read without atomics.
 struct M4BinValues {
@@ -455,8 +467,37 @@ fn main(
 	var indices: array<u32, 4>;
 	var count = 0u;
 
+	// The side of the view a boundary bin is on, in row order (windowed only).
+	let binInSeries = binKey % config.numBins;
+	let reversed = xScale.p2 < xScale.p1;
+	let low = binInSeries == 0u;
+	let high = binInSeries == config.numBins - 1u;
+	let edge = config.windowed == 1u && (low || high);
+	let beforeView = (low && !reversed) || (high && reversed);
+
 	// Bins are filled in a windowed passthrough too: nothing to plan there.
-	if (bin.firstIdx != 0xFFFFFFFFu && decimates) {
+	if (bin.firstIdx != 0xFFFFFFFFu && decimates && edge) {
+		// The row nearest the view, and the next one into the bin when there is
+		// one: a contiguous run of the series' rows, as the window has them.
+		// Not deduped: the window draws these two as they are, a NaN or a
+		// repeated point included, and this is to draw what it draws. In the
+		// block's order (by bin), the nearest row is next to the view's bins:
+		// last in bin 0, first in the last bin, whichever side each is on.
+		let nearest = select(bin.firstIdx, bin.lastIdx, beforeView);
+		let next = select(bin.firstIdx + 1u, bin.lastIdx - 1u, beforeView);
+		if (bin.lastIdx == bin.firstIdx) {
+			indices[0] = nearest;
+			count = 1u;
+		} else if (low) {
+			indices[0] = next;
+			indices[1] = nearest;
+			count = 2u;
+		} else {
+			indices[0] = nearest;
+			indices[1] = next;
+			count = 2u;
+		}
+	} else if (bin.firstIdx != 0xFFFFFFFFu && decimates) {
 		// Insertion of up to 4 candidates in index order, skipping repeats.
 		let candidates = array<u32, 4>(bin.firstIdx, bin.lastIdx, bin.minYIdx, bin.maxYIdx);
 		for (var c = 0u; c < 4u; c++) {
