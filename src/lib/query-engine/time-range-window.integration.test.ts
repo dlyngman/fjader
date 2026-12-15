@@ -176,20 +176,40 @@ describe('an unbinned time axis', () => {
 	});
 });
 
-describe('a window that is not a span of time', () => {
+describe('a window over rows, or unbounded, on a time axis', () => {
+	// Ordered by the time's exact value, as a span of time is: the f32 channel
+	// ties rows a second apart far from its origin, and its window's N rows
+	// would then be N of those ties' groups.
 	const cases = {
-		'a ROWS frame': frameRows([preceding(7), currentRow()]),
-		'an unbounded RANGE': frameRange([null, currentRow()]),
-		'a RANGE of plain numbers': frameRange([preceding(604800), currentRow()])
-	};
-	for (const [name, frame] of Object.entries(cases)) {
-		it(`${name}: carries no column, and runs as it did`, async () => {
+		'a ROWS frame': [
+			frameRows([preceding(7), currentRow()]),
+			'ROWS BETWEEN 7 PRECEDING AND CURRENT ROW'
+		],
+		'an unbounded RANGE': [
+			frameRange([null, currentRow()]),
+			'RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW'
+		]
+	} as const;
+	for (const [name, [frame, byHandFrame]] of Object.entries(cases)) {
+		it(`${name}: orders by the exact time, and sums as written by hand`, async () => {
 			const query = read('sparse', unbinned(sum('v').partitionby('g').orderby('ts').frame(frame)));
-			expect(query).not.toContain(WINDOW_TIME_PREFIX);
-			expect(query).toContain('ORDER BY "x"');
-			expect(await db.all(query)).toHaveLength(20);
+			expect(query).toContain(`ORDER BY "${WINDOW_TIME_PREFIX}x"`);
+			const rows = await db.all(query);
+			const byHand = await db.all(`
+				SELECT g, sum(sum(v)) OVER (PARTITION BY g ORDER BY ts ${byHandFrame}) AS y
+				FROM sparse GROUP BY g, ts ORDER BY g, ts`);
+			expect(rows).toHaveLength(20);
+			expect(rows.map((r) => Number(r.y))).toEqual(byHand.map((r) => Number(r.y)));
 		});
 	}
+
+	it('a RANGE of plain numbers: an offset in seconds, ordered by the channel, as it was', async () => {
+		const frame = frameRange([preceding(604800), currentRow()]);
+		const query = read('sparse', unbinned(sum('v').partitionby('g').orderby('ts').frame(frame)));
+		// A timestamp refuses a numeric offset: the window orders by the seconds.
+		expect(query).toMatch(/OVER \(PARTITION BY "stroke" ORDER BY "x" RANGE/);
+		expect(await db.all(query)).toHaveLength(20);
+	});
 
 	it('a mark with no window carries none either', () => {
 		expect(read('sparse', unbinned(sum('v')))).not.toContain(WINDOW_TIME_PREFIX);
