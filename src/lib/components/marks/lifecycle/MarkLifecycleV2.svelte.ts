@@ -95,6 +95,7 @@ import {
 	FACET_CHANNEL,
 	isCategoricalType,
 	SERIES_CHANNEL,
+	setupScalesReady,
 	type ChannelRoles
 } from './channel-roles';
 import { drawsColumns, registrationFor, type DrawnSourceState } from './drawn-source';
@@ -204,6 +205,13 @@ export interface MarkLifecycleV2Config {
 	colorChannel?: string;
 	sizeChannel?: string;
 	_orderConfig?: { seriesChannel: string | null; dimensionChannel: string };
+	/**
+	 * The mark attaches a series scale (MarkSeries): its setup waits for it
+	 * where it has a series, and a continuous colour's series ids travel on
+	 * their own channel for it (ChannelRoles.seriesScale). Lines and areas.
+	 * A bar's or a rect's series only orders its rows, and has none.
+	 */
+	seriesScale?: boolean;
 	/**
 	 * A mark that joins its rows into a path: the row layouts its renderer can
 	 * address (row-layout.ts). A result laid out any other way is refused, with
@@ -1457,9 +1465,12 @@ export class MarkLifecycleV2 {
 			// Series too, since it takes a dim like colour: ensureIdentityColumns
 			// hands the series scale its identity, and a scale that is not there
 			// yet would be handed nothing.
-			const scalesReady =
-				(!this.#config.select?.[this.#roles.color] || !!this.#colorScaleState) &&
-				(!this.#roles.series || !!this.#seriesScaleState);
+			const scalesReady = setupScalesReady(
+				this.#roles,
+				this.#config.select,
+				!!this.#colorScaleState,
+				!!this.#seriesScaleState
+			);
 
 			untrack(() => {
 				// A run already in flight against these same scales would produce

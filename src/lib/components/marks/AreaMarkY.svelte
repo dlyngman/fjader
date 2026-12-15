@@ -286,6 +286,8 @@
 			seriesChannel: markSeries.selectField ? seriesChannelKey : null,
 			dimensionChannel: entry.order != null ? '__order' : 'x'
 		},
+		// Its series scale (MarkSeries) reads the series ids: setup waits for it.
+		seriesScale: true,
 		// Area charts with aggregates should include zero in the domain
 		zeroBaseline: hasAggregateY ? { y: true } : null
 	});
