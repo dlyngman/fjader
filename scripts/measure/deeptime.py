@@ -14,6 +14,9 @@ counts and windows come from its first run (they need one). Tables, per phase of
 
 - frames: frames, dropped (% of the display's), main-thread work (p50, p95, total), GPU time per
   submit (p50, p95), from the frame probe's summary (/test/dashboard-30/frame-probe.ts);
+- GPU by pass: each timed pass's GPU time per phase (per chart, and the compute passes), summed
+  and at most in one submit. Passes of one submit overlap on Apple GPUs: not additive
+  (docs/measuring.md);
 - statements: how many, by mark (its caller id's prefix: `dot`, `line`, `rect`, …), with their
   work (settled minus sent, wall time on the main thread);
 - origins: the time scales' query-origin and GPU-origin moves;
@@ -197,6 +200,34 @@ def med(values: list) -> float | None:
     return statistics.median(vals) if vals else None
 
 
+def pass_label(log: dict, label: str) -> str:
+    """A timed pass by what it drew: its chart's name (a render pass's label is its chart's id)."""
+    names = log.get('chartIds') or {}
+    chart, sep, layer = label.partition(':')
+    name = names.get(chart, chart)
+    return f'{name}:{layer}' if sep else name
+
+
+def gpu_by_pass(log: dict) -> dict[str, dict[str, tuple[float, float]]]:
+    """Per phase, per pass label: GPU ms summed over the phase's submits, and the most in one submit."""
+    probe = log.get('probe') or {}
+    names = probe.get('phases') or []
+    sub = probe.get('submits') or {}
+    out: dict[str, dict[str, list[float]]] = defaultdict(lambda: defaultdict(lambda: [0.0, 0.0]))
+    for ph, timing in zip(sub.get('phase') or [], sub.get('timings') or []):
+        if not timing:
+            continue
+        phase = names[ph] if ph < len(names) else str(ph)
+        per: dict[str, float] = defaultdict(float)
+        for label, ms in zip(timing.get('labels') or [], timing.get('each') or []):
+            per[pass_label(log, label or '(unlabelled)')] += ms
+        for label, ms in per.items():
+            cell = out[phase][label]
+            cell[0] += ms
+            cell[1] = max(cell[1], ms)
+    return {p: {k: (v[0], v[1]) for k, v in d.items()} for p, d in out.items()}
+
+
 def table(head: list[str], rows: list[list]) -> str:
     lines = ['| ' + ' | '.join(head) + ' |', '|' + '---|' * len(head)]
     lines += ['| ' + ' | '.join(fmt(c) for c in r) + ' |' for r in rows]
@@ -227,6 +258,23 @@ def report(label: str, logs: list[dict]) -> None:
     print('### Frames (median over runs)')
     print(table(['phase'] + keys, [[p] + [med([r.get(p, {}).get(k) for r in per_run]) for k in keys] for p in phases]))
     print()
+
+    # GPU time by pass: per chart, and the compute passes.
+    per_pass = [gpu_by_pass(log) for log in logs]
+    if any(per_pass):
+        print('### GPU by pass (median over runs): ms summed over the phase / most in one submit')
+        pp = ordered({p for r in per_pass for p in r})
+        labels = sorted({k for r in per_pass for d in r.values() for k in d})
+        rows = []
+        for label in labels:
+            row = [label]
+            for p in pp:
+                tot = med([r.get(p, {}).get(label, (None, None))[0] for r in per_pass])
+                peak = med([r.get(p, {}).get(label, (None, None))[1] for r in per_pass])
+                row.append(f'{tot:.0f} / {peak:.1f}' if tot is not None else '')
+            rows.append(row)
+        print(table(['pass'] + pp, rows))
+        print()
 
     # Counts: from the first run (they need one).
     st = statements(first)
