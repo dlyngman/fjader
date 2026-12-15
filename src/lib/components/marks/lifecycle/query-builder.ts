@@ -1317,6 +1317,11 @@ export function tipExtrasStatement(opts: TipExtrasOptions): string | null {
  * is given (an ungrouped dense() leaves the rows as they are, a fit adds
  * columns) do not, and the lean read leaves them out.
  *
+ * `viewFilter`: the view's x-range on the source (view-count.ts), added to
+ * the read after the table is chosen: it is fjader's own predicate on the x
+ * column, whose verbatim SQL `readsOnly` cannot read and would take for a
+ * column of the identity view's.
+ *
  * Null for any other mark: one that aggregates, groups, windows, bins, is
  * limited or whose rows are transformed counts what its query makes, so it
  * is counted by wrapping that.
@@ -1324,7 +1329,8 @@ export function tipExtrasStatement(opts: TipExtrasOptions): string | null {
 export function rawRowsInViewSource(
 	opts: MarkSQLOptions,
 	baseTable: string,
-	rowsTransformed: boolean
+	rowsTransformed: boolean,
+	viewFilter: readonly unknown[] = []
 ): string | null {
 	const { parts } = opts;
 	if (
@@ -1349,6 +1355,7 @@ export function rawRowsInViewSource(
 		...opts,
 		table,
 		parts: { ...parts, selectDef, orderChannels: null, hasSQLTransforms: false },
+		filter: [...opts.filter, ...viewFilter],
 		limit: undefined,
 		cast: false
 	});
