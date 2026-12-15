@@ -10,6 +10,7 @@ import {
 } from './resident-channels';
 
 const schema = new Map([
+	['ts', { jsType: 'date' }],
 	['price', { jsType: 'number' }],
 	['weight', { jsType: 'number' }],
 	['name', { jsType: 'string' }]
@@ -74,6 +75,47 @@ describe('residentSpecs', () => {
 				)
 			).toBe('it is on a band axis');
 		}
+	});
+
+	it('holds a time column as its seconds from an origin near the view, with that origin', () => {
+		const from = 2_000_000_000;
+		const specs = residentSpecs(
+			[{ channel: 'x', kind: 'number', source: 'ts', scaleType: 'time', from }, xy[1]],
+			schema,
+			identity
+		);
+		expect(specs).toEqual({
+			x: {
+				encoding: 'f32',
+				expr: `CAST((epoch("ts") - ${from}) AS REAL)`,
+				source: '"ts"',
+				from
+			},
+			y: { encoding: 'f32', expr: '"weight"' }
+		});
+	});
+
+	it('reads a time column again at another origin: another key, the same source', () => {
+		const at = (from: number) =>
+			residentSpecs(
+				[{ channel: 'x', kind: 'number', source: 'ts', scaleType: 'time', from }, xy[1]],
+				schema,
+				identity
+			) as Record<string, { source?: string }>;
+		const a = at(1_000);
+		const b = at(2_048);
+		expect(residentKey(100, a as never)).not.toBe(residentKey(100, b as never));
+		expect(a.x.source).toBe(b.x.source);
+	});
+
+	it('refuses a time axis with no origin, said as such', () => {
+		expect(
+			residentSpecs(
+				[{ channel: 'x', kind: 'number', source: 'ts', scaleType: 'utc' }, xy[1]],
+				schema,
+				identity
+			)
+		).toBe('its x axis has no origin');
 	});
 
 	it('refuses a column that is not a number, or not in the table', () => {

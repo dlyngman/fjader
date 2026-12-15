@@ -1,4 +1,4 @@
-import { isCategoricalScale, isTemporalScale } from '$lib/scales/scale-categories';
+import { isCategoricalScale } from '$lib/scales/scale-categories';
 import type { TableRows } from '$lib/query-engine/table-columns';
 
 /**
@@ -74,11 +74,8 @@ export function rawRowPath(facts: RawRowFacts): RawRowPath {
 	if (isCategoricalScale(facts.xScaleType) || isCategoricalScale(facts.yScaleType)) {
 		return no('it is on a band axis');
 	}
-	// A time value needs more than one f32 once the view is narrow: resident
-	// as a pair, which is not built.
-	if (isTemporalScale(facts.xScaleType) || isTemporalScale(facts.yScaleType)) {
-		return no('it is on a time axis');
-	}
+	// A time axis is resident too: its column holds seconds from an origin
+	// near the view, read again when that origin moves (resident-channels.ts).
 	if (facts.filteredBySelection) return no('a selection filters it');
 	if (facts.table.ok === false) return no(facts.table.why);
 	if (facts.table.rows > facts.maxRows) {

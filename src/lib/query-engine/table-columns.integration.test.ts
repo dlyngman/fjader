@@ -228,3 +228,34 @@ describe('a predicate read as a mask', () => {
 		expect((await wordsAndRows('none', 'x > 0')).words).toEqual([]);
 	});
 });
+
+describe('a resident time column', () => {
+	// Rows a second, ten years from the axis's origin t0: an f32 of seconds from
+	// t0 steps 32 s there. Counted from an origin near the view, as the mark's
+	// query counts them (resident-channels.ts), each second is its own value.
+	const T0 = Date.UTC(2024, 0, 1) / 1000;
+	const FIRST = Date.UTC(2034, 0, 1) / 1000;
+
+	it('holds what the mark’s query draws, a second apart ten years out', async () => {
+		const db = openConn();
+		await db.exec(`CREATE TABLE far AS
+			SELECT TIMESTAMP '2034-01-01' + INTERVAL (i) SECOND AS t FROM range(600) r(i)`);
+		const from = T0 + (FIRST - T0 + 256);
+		const spec = {
+			encoding: 'f32' as const,
+			expr: `CAST((epoch("t") - ${from}) AS REAL)`,
+			source: '"t"',
+			from
+		};
+		const resident = (await db.all(tableColumnSql('far', spec))).map((r) => Number(r.v));
+		const query = (
+			await db.all(`SELECT CAST((epoch("t") - ${from}) AS REAL) AS x FROM far ORDER BY rowid`)
+		).map((r) => Number(r.x));
+		expect(resident).toEqual(query);
+		// Every second its own value, the exact seconds from the origin.
+		expect(new Set(resident).size).toBe(600);
+		expect(resident[0]).toBe(FIRST - from);
+		expect(resident[599]).toBe(FIRST + 599 - from);
+		await db.close();
+	});
+});

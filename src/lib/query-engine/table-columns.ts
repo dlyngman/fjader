@@ -11,8 +11,16 @@ import type { Table } from '@uwdata/flechette';
 
 /** What a resident column holds. */
 export type TableColumnSpec =
-	/** One row's own expression of the table's columns, as an f32 (NULL: NaN). */
-	| { encoding: 'f32'; expr: string }
+	/**
+	 * One row's own expression of the table's columns, as an f32 (NULL: NaN).
+	 * A time channel's is its seconds from an origin near the view
+	 * (`CAST(epoch(col) - from AS REAL)`, as the mark's query counts them):
+	 * `from` is that origin in epoch seconds and `source` the column as the
+	 * mark names it, so a column read again at another origin is told from
+	 * another column (ColumnSwitches: a re-base is a swap, not a morph). The
+	 * expression holds `from`, so the column's key does.
+	 */
+	| { encoding: 'f32'; expr: string; source?: string; from?: number }
 	/**
 	 * A category's identity id (the slot table's), as an f32; -1 for a value
 	 * the dim does not hold. `keySql` is the field's value as its identity

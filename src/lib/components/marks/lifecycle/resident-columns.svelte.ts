@@ -29,6 +29,12 @@ export interface HeldColumns {
 	/** The table's rows. */
 	readonly rows: number;
 	readonly columns: Readonly<Record<string, TableColumn>>;
+	/**
+	 * What each time channel's column counts from, in epoch seconds (its
+	 * spec's `from`): the origin the GPU draws it through, which is the held
+	 * column's own and not the mark's latest. A channel with none counts from 0.
+	 */
+	readonly from: Readonly<Record<string, number>>;
 }
 
 /** What the mark's query is, for rawRowPath: all of it but the table and the channels. */
@@ -150,7 +156,8 @@ export class ResidentColumns {
 				const tableVersion = engine.tableVersion(table);
 				const acquired: TableColumn[] = [];
 				const columns: Record<string, TableColumn> = {};
-				const held: HeldColumns = { rows: path.rows, columns };
+				const from: Record<string, number> = {};
+				const held: HeldColumns = { rows: path.rows, columns, from };
 				for (const channel in specs) {
 					const spec = specs[channel];
 					const column = store.acquire(
@@ -159,6 +166,7 @@ export class ResidentColumns {
 					);
 					acquired.push(column);
 					columns[channel] = column;
+					if (spec.encoding === 'f32' && spec.from !== undefined) from[channel] = spec.from;
 					// A read that fails (an expression that is not a number): the
 					// mark is a result, as it would have been.
 					void column.ready.then(() => {
