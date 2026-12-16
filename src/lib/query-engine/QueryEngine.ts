@@ -29,13 +29,17 @@ import { LaneSlot, type LaneHold, type LaneResult, type SlicedLane } from './sli
 import { SourceRouting, sourceDDL } from './source-routing';
 import {
 	columnBatches,
+	entityCountSql,
+	entityUniqueSql,
 	maskBatches,
+	readEntityCount,
 	readTableRows,
 	tableColumnSql,
 	tableMaskSql,
 	tableRowsRefusal,
 	tableRowsSql,
 	type TableColumnSpec,
+	type TableEntities,
 	type TableRows
 } from './table-columns';
 import {
@@ -1368,6 +1372,7 @@ export class QueryEngine {
 		// Made again or dropped, its rows are other rows.
 		this.#tableVersions.set(ddl.name, (this.#tableVersions.get(ddl.name) ?? 0) + 1);
 		this.#tableRows.delete(ddl.name);
+		this.#entityFacts.delete(ddl.name);
 		if (ddl.kind === 'drop') {
 			this.#known.delete(ddl.name);
 			this.#localSources.delete(ddl.name);
@@ -1426,6 +1431,49 @@ export class QueryEngine {
 		);
 		this.#tableRows.set(table, { version, rows });
 		return rows;
+	}
+
+	/** Facts about a table's entities, by table and statement: one a table version, shared. */
+	#entityFacts = new Map<
+		string,
+		Map<string, { version: number; answer: Promise<TableEntities> }>
+	>();
+
+	/**
+	 * How many entities `table`'s rows are of, by `expr` (one row's own SQL:
+	 * a slot column's), and whether each has one row. Asked once a table
+	 * version. Rejects when the statement fails; the next caller asks again.
+	 */
+	tableEntities(table: string, expr: string): Promise<TableEntities> {
+		return this.#entityFact(table, entityCountSql(table, expr));
+	}
+
+	/**
+	 * Whether no entity (by `expr`) has two rows at one value of `at`, also
+	 * one row's own SQL: what makes a filter to one period one row an entity.
+	 * Once a table version, as `tableEntities`.
+	 */
+	async entitiesUniqueAt(table: string, expr: string, at: string): Promise<boolean> {
+		return (await this.#entityFact(table, entityUniqueSql(table, expr, at))).unique;
+	}
+
+	#entityFact(table: string, sql: string): Promise<TableEntities> {
+		if (this.#destroyed) return Promise.reject(engineDestroyed());
+		const version = this.tableVersion(table);
+		let facts = this.#entityFacts.get(table);
+		if (!facts) this.#entityFacts.set(table, (facts = new Map()));
+		const known = facts.get(sql);
+		if (known?.version === version) return known.answer;
+		const fact = {
+			version,
+			answer: this.query(sql, { cache: false, source: table }).then(readEntityCount)
+		};
+		facts.set(sql, fact);
+		// A failure is not kept. The caller has the rejection; this only forgets.
+		fact.answer.catch(() => {
+			if (facts.get(sql) === fact) facts.delete(sql);
+		});
+		return fact.answer;
 	}
 
 	/**
@@ -1635,6 +1683,7 @@ export class QueryEngine {
 		// Every resident column is of the old rows, and of ids just dropped.
 		this.#dataEpoch++;
 		this.#tableRows.clear();
+		this.#entityFacts.clear();
 		return identityReset;
 	}
 

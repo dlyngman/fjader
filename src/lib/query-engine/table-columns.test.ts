@@ -90,6 +90,11 @@ describe("a column's key and statement", () => {
 		expect(f32).not.toBe(id);
 	});
 
+	it('tell a slot from a value of the same column', () => {
+		expect(tableColumnExpr({ encoding: 'slot', expr: '"year"' })).toBe('slot:"year"');
+		expect(tableColumnExpr({ encoding: 'f32', expr: '"year"' })).toBe('f32:"year"');
+	});
+
 	it('quote the table, and order by rowid', () => {
 		const sql = tableColumnSql('my "t"', { encoding: 'f32', expr: 'x' });
 		expect(sql).toContain('FROM "my ""t""" ORDER BY rowid');

@@ -55,6 +55,8 @@
 	const CASES = [
 		[range('small', -250.37, 617.0000001)],
 		[range('small', 100, 200)],
+		// One value of an integer column: a toggle on a field with no identity.
+		[range('small', 100, 100)],
 		[range('medium', 1234567.5, 7654321.25)],
 		[range('r', -0.1, 0.7)],
 		[range('r', 12.37, 12.38)],

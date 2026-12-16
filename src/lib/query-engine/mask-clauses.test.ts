@@ -1,5 +1,13 @@
 import { describe, it, expect } from 'vitest';
-import { f32AtLeast, f32AtMost, isMaskable, maskIntervals, predicateSql } from './mask-clauses';
+import {
+	f32AtLeast,
+	f32AtMost,
+	isMaskable,
+	maskIntervals,
+	pointOf,
+	predicateSql,
+	singleValueColumn
+} from './mask-clauses';
 import type { Clause } from './CrossfilterSelection.svelte';
 
 /**
@@ -131,6 +139,73 @@ describe('maskIntervals', () => {
 	it('is null when a column is not a number in the table', () => {
 		const clause = range({ xColumn: 'x', xValues: [0, 1], yColumn: 'when', yValues: [0, 1] });
 		expect(maskIntervals('s', clause, (c) => c !== 'when')).toBeNull();
+	});
+});
+
+const toggle = (key: string, ...values: unknown[]): Clause => ({
+	predicate: 'p',
+	value: null,
+	schema: { kind: 'toggle', column: key },
+	categorical: { key, values: new Set(values) }
+});
+const isYear = (column: string) => column === 'year';
+
+describe('pointOf', () => {
+	it('is the one value of an integer column, a BIGINT as a number', () => {
+		expect(pointOf(toggle('year', 2004), isYear)).toBe(2004);
+		expect(pointOf(toggle('year', 2004n), isYear)).toBe(2004);
+		expect(pointOf(toggle('year', 0), isYear)).toBe(0);
+		expect(pointOf(toggle('year', -(2 ** 24) + 1), isYear)).toBe(-(2 ** 24) + 1);
+	});
+
+	it.each<[string, Clause]>([
+		['two values', toggle('year', 2004, 2005)],
+		['no value', toggle('year')],
+		['another column', toggle('price', 2004)],
+		['the NULL category', toggle('year', null)],
+		['text', toggle('year', '2004')],
+		['a fraction', toggle('year', 2004.5)],
+		// 2^24 + 1 rounds to it: two integers, one f32.
+		['an integer an f32 shares', toggle('year', 2 ** 24)],
+		['a BIGINT past it', toggle('year', 2n ** 60n)],
+		['a brush', range({ column: 'year', values: [2004, 2004] })]
+	])('is null for %s', (_name, clause) => {
+		expect(pointOf(clause, isYear)).toBeNull();
+	});
+});
+
+describe('singleValueColumn', () => {
+	const inTable = (column: string) => ['year', 'month', 'price'].includes(column);
+	const column = (clause: Clause) => singleValueColumn(clause, inTable, isYear);
+
+	it('is the column of a toggle with one value, whatever its type', () => {
+		expect(column(toggle('year', 2004))).toBe('year');
+		expect(column(toggle('month', '2004-01'))).toBe('month');
+		expect(column(toggle('price', 0.1))).toBe('price');
+		expect(column(toggle('month', null))).toBe('month');
+	});
+
+	it('is the column of an interval that is one whole number of an integer column', () => {
+		expect(column(range({ column: 'year', values: [2004, 2004] }))).toBe('year');
+	});
+
+	it.each<[string, Clause]>([
+		['two values', toggle('year', 2004, 2005)],
+		['a toggle emptied', toggle('year')],
+		["another table's field", toggle('region', 'EU')],
+		['a wide brush', range({ column: 'year', values: [2004, 2005] })],
+		// Covers one year, but nothing here knows the column's values.
+		['a brush around one value', range({ column: 'year', values: [2003.6, 2004.4] })],
+		// The GPU passes no row at 0.1, and every DOUBLE that rounds to 0.5.
+		['a point on a DOUBLE', range({ column: 'price', values: [0.5, 0.5] })],
+		['an integer an f32 shares', range({ column: 'year', values: [2 ** 24, 2 ** 24] })],
+		[
+			'a 2D brush',
+			range({ xColumn: 'year', xValues: [2004, 2004], yColumn: 'price', yValues: [0, 1] })
+		],
+		['a clause with no schema', { predicate: 'year = 2004', value: null }]
+	])('is null for %s', (_name, clause) => {
+		expect(column(clause)).toBeNull();
 	});
 });
 

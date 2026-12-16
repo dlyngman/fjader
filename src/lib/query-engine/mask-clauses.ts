@@ -80,6 +80,58 @@ export function f32AtMost(value: number): number {
 	return near <= value || Number.isNaN(near) ? near : stepF32(near, false);
 }
 
+/** Below this, a whole number is an f32 that no other whole number rounds to. */
+const F32_WHOLE = 2 ** 24;
+
+/** `value` as a number an f32 holds and no other integer shares, or null. */
+function wholeF32(value: unknown): number | null {
+	if (typeof value !== 'number' && typeof value !== 'bigint') return null;
+	const n = Number(value);
+	return Number.isInteger(n) && Math.abs(n) < F32_WHOLE ? n : null;
+}
+
+/**
+ * The value of a toggle that selects ONE value of an integer column, or null:
+ * the GPU can then evaluate it as the interval from that value to itself,
+ * with no identity for the field (a year picker whose field no mark draws).
+ * `isInteger` says whether a name is an integer column of the mark's table;
+ * such a column's f32s are exact below 2^24, so the interval passes the rows
+ * the toggle's own predicate does. Allocates nothing.
+ */
+export function pointOf(clause: Clause, isInteger: (column: string) => boolean): number | null {
+	const categorical = clause.categorical;
+	if (!categorical || categorical.values.size !== 1 || !isInteger(categorical.key)) return null;
+	for (const value of categorical.values) return wholeF32(value);
+	return null;
+}
+
+/**
+ * The column of the mark's table a clause holds to a single value, or null:
+ * every row it passes has the same value there. Where an entity has one row a
+ * value of that column, the clause leaves at most one row an entity.
+ *
+ * - A toggle with one value selected, on a column (`isColumn`), whatever its
+ *   type: ids, SQL or `pointOf`, each passes that value alone.
+ * - A 1D interval with equal ends, on an integer column at a whole number
+ *   below 2^24. On a DOUBLE the GPU compares f32s: it passes every value that
+ *   rounds to the end, or none where the end is no f32.
+ */
+export function singleValueColumn(
+	clause: Clause,
+	isColumn: (column: string) => boolean,
+	isInteger: (column: string) => boolean
+): string | null {
+	const categorical = clause.categorical;
+	if (categorical) {
+		return categorical.values.size === 1 && isColumn(categorical.key) ? categorical.key : null;
+	}
+	const schema = clause.schema;
+	if (schema?.kind !== 'range' || typeof schema.column !== 'string') return null;
+	const values = schema.values;
+	if (!isPair(values) || values[0] !== values[1] || wholeF32(values[0]) === null) return null;
+	return isInteger(schema.column) ? schema.column : null;
+}
+
 const isBound = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 const isPair = (values: unknown): values is [number, number] =>
 	Array.isArray(values) && values.length === 2 && isBound(values[0]) && isBound(values[1]);

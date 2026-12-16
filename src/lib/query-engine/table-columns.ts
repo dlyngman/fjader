@@ -27,14 +27,22 @@ export type TableColumnSpec =
 	 * records it (`QueryEngine.identitySqlFor`), `dim` its dim table
 	 * (`dimTableFor`). `field` names it in the key.
 	 */
-	| { encoding: 'id'; field: string; keySql: string; dim: string };
+	| { encoding: 'id'; field: string; keySql: string; dim: string }
+	/**
+	 * The row's entity, as its slot: 0 to K − 1 over the distinct values of
+	 * `expr` (one row's own SQL), in the order their first rows come in the
+	 * table. A NULL is one entity. Nothing but the numbers leaves the
+	 * database, so it takes as many entities as an f32 counts exactly (2^24);
+	 * an identity's dim, which holds its values in JS, is for categories.
+	 */
+	| { encoding: 'slot'; expr: string };
 
 const quote = (name: string): string => `"${name.replace(/"/g, '""')}"`;
 
 /** The part of a column's key that says what it holds: `encoding:expression`. */
 export function tableColumnExpr(spec: TableColumnSpec): string {
 	if (spec.encoding === 'time') return `time:${spec.expr}@${spec.from}`;
-	return spec.encoding === 'f32' ? `f32:${spec.expr}` : `id:${spec.field}`;
+	return spec.encoding === 'id' ? `id:${spec.field}` : `${spec.encoding}:${spec.expr}`;
 }
 
 /**
@@ -49,6 +57,10 @@ export function tableColumnExpr(spec: TableColumnSpec): string {
  * DISTINCT FROM`, so a NULL value finds the NULL row; synthetic rows, which
  * carry a label, are no value's). The key is computed in an inner SELECT,
  * where only the table is in scope, as the view computes it.
+ *
+ * A slot is numbered by its entity's first rowid, not by its value: dots
+ * drawn by slot then overlap in about the order their rows do, and no value
+ * is sorted (docs/duckdb-upgrade.md has the timings).
  */
 export function tableColumnSql(table: string, spec: TableColumnSpec): string {
 	if (spec.encoding === 'time') {
@@ -61,6 +73,16 @@ export function tableColumnSql(table: string, spec: TableColumnSpec): string {
 		return (
 			`SELECT COALESCE(CAST((${spec.expr}) AS REAL), 'NaN'::REAL) AS v ` +
 			`FROM ${quote(table)} ORDER BY rowid`
+		);
+	}
+	if (spec.encoding === 'slot') {
+		return (
+			`WITH e AS (SELECT (${spec.expr}) AS __dplot_by, min(rowid) AS __dplot_first ` +
+			`FROM ${quote(table)} GROUP BY 1), ` +
+			`s AS (SELECT __dplot_by, row_number() OVER (ORDER BY __dplot_first) - 1 AS __dplot_slot FROM e) ` +
+			`SELECT CAST(s.__dplot_slot AS REAL) AS v ` +
+			`FROM (SELECT rowid AS __dplot_rowid, (${spec.expr}) AS __dplot_by FROM ${quote(table)}) t ` +
+			`JOIN s ON t.__dplot_by IS NOT DISTINCT FROM s.__dplot_by ORDER BY t.__dplot_rowid`
 		);
 	}
 	return (
@@ -153,6 +175,44 @@ export function tableRowsRefusal(table: string, error: unknown): TableRows {
 		};
 	}
 	return { ok: false, why: `"${table}" could not be read: ${message.split('\n')[0]}` };
+}
+
+/**
+ * How many entities a table's rows are of: the distinct values of `expr`, a
+ * NULL being one, as a slot column numbers them. With the table's rows: as
+ * many entities as rows is a row an entity, whatever filters them.
+ */
+export function entityCountSql(table: string, expr: string): string {
+	return (
+		`SELECT count(*)::DOUBLE AS n, ` +
+		`(count(DISTINCT v) + CASE WHEN count(*) > count(v) THEN 1 ELSE 0 END)::DOUBLE AS k ` +
+		`FROM (SELECT (${expr}) AS v FROM ${quote(table)})`
+	);
+}
+
+/** `entityCountSql`'s answer. */
+export interface TableEntities {
+	/** K: the slots a slot column of the same expression holds. */
+	readonly count: number;
+	/** Whether no entity has two rows. */
+	readonly unique: boolean;
+}
+
+export function readEntityCount(result: Table): TableEntities {
+	const row = result.get(0) as { n: number; k: number };
+	return { count: Number(row.k), unique: Number(row.k) === Number(row.n) };
+}
+
+/**
+ * Whether no entity has two rows at one value of `at` (a period), NULLs
+ * counted as a value on both sides: a filter that holds `at` to one value
+ * then leaves at most one row an entity.
+ */
+export function entityUniqueSql(table: string, expr: string, at: string): string {
+	return (
+		`SELECT count(*)::DOUBLE AS n, count(DISTINCT (e, p))::DOUBLE AS k ` +
+		`FROM (SELECT (${expr}) AS e, (${at}) AS p FROM ${quote(table)})`
+	);
 }
 
 /**

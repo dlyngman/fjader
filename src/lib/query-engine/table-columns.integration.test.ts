@@ -123,6 +123,119 @@ describe('a resident id column', () => {
 	});
 });
 
+describe('a resident slot column', () => {
+	const slots = (table: string, expr: string) =>
+		values(tableColumnSql(table, { encoding: 'slot', expr }));
+
+	/** Slots by first appearance, from the values in row order: what the SQL must give. */
+	function expected(entities: unknown[]): number[] {
+		const slotOf = new Map<unknown, number>();
+		return entities.map((e) => {
+			if (!slotOf.has(e)) slotOf.set(e, slotOf.size);
+			return slotOf.get(e)!;
+		});
+	}
+
+	// Entities in an order that is not their values', some in some periods only,
+	// a NULL among them, and columns named as the statement's own might be.
+	beforeEach(async () => {
+		await conn.exec!(`
+			CREATE TABLE long AS
+			SELECT CASE WHEN e = 5 THEN NULL ELSE 'e' || ((e * 7) % 40) END AS name,
+				CASE WHEN e = 5 THEN NULL ELSE ((e * 7) % 40)::INTEGER END AS num,
+				CASE WHEN e = 5 THEN NULL ELSE 9007199254740993 + (e * 7) % 40 END AS big,
+				CASE WHEN e = 5 THEN NULL ELSE 'e' || ((e * 7) % 40) END AS v,
+				(2000 + p)::INTEGER AS year, p AS slot, e AS s
+			FROM range(100) a(p), range(40) b(e)
+			WHERE (e + p) % 9 <> 0
+			ORDER BY p, e;
+		`);
+	});
+
+	it.each(['name', 'num', 'big', 'v'])(
+		'numbers the entities of %s by their first row, a NULL being one',
+		async (column) => {
+			const entities = (
+				await conn.all(`SELECT "${column}"::VARCHAR AS e FROM long ORDER BY rowid`)
+			).map((r) => r.e);
+			const got = await slots('long', `"${column}"`);
+			expect(got).toEqual(expected(entities));
+			expect(new Set(got).size).toBe(40);
+			expect((await engine.tableEntities('long', `"${column}"`)).count).toBe(40);
+		}
+	);
+
+	it('takes an expression over the row', async () => {
+		const got = await slots('t', '"id" % 3');
+		expect(got.slice(0, 5)).toEqual([0, 1, 2, 0, 1]);
+	});
+
+	it('is one REAL a row, never NULL', async () => {
+		const [row] = await conn.all(
+			`SELECT typeof(any_value(v)) AS type, count(*) - count(v) AS nulls, count(*) AS n ` +
+				`FROM (${tableColumnSql('long', { encoding: 'slot', expr: '"name"' })})`
+		);
+		const [{ n }] = await conn.all('SELECT count(*) AS n FROM long');
+		expect([row.type, Number(row.nulls), Number(row.n)]).toEqual(['FLOAT', 0, Number(n)]);
+	});
+
+	it('of an empty table is no rows', async () => {
+		await conn.exec!('CREATE TABLE none AS SELECT * FROM long WHERE false');
+		expect(await slots('none', '"name"')).toEqual([]);
+		expect(await engine.tableEntities('none', '"name"')).toEqual({ count: 0, unique: true });
+	});
+});
+
+describe('whether entities have one row', () => {
+	const load = (rows: string) =>
+		conn.exec!(`CREATE OR REPLACE TABLE p AS SELECT * FROM (VALUES ${rows}) v(e, year)`);
+
+	it('with a row a period: unique at the period, not over the table', async () => {
+		await load(`('a', 1), ('b', 1), ('a', 2), ('b', 2)`);
+		expect(await engine.tableEntities('p', '"e"')).toEqual({ count: 2, unique: false });
+		expect(await engine.entitiesUniqueAt('p', '"e"', '"year"')).toBe(true);
+	});
+
+	it('with a row an entity: unique whatever filters it', async () => {
+		await load(`('a', 1), ('b', 1), (NULL, 2)`);
+		expect(await engine.tableEntities('p', '"e"')).toEqual({ count: 3, unique: true });
+	});
+
+	it.each([
+		['one duplicate', `('a', 1), ('b', 1), ('a', 2), ('a', 2)`],
+		['two rows of no entity in a period', `('a', 1), (NULL, 1), (NULL, 1)`],
+		['two rows of an entity with no period', `('a', 1), ('a', NULL), ('a', NULL)`]
+	])('not with %s', async (_name, rows) => {
+		await load(rows);
+		expect(await engine.entitiesUniqueAt('p', '"e"', '"year"')).toBe(false);
+	});
+
+	it('a NULL on either side is a value of its own', async () => {
+		await load(`('a', 1), ('a', NULL), (NULL, 1), (NULL, NULL)`);
+		expect(await engine.entitiesUniqueAt('p', '"e"', '"year"')).toBe(true);
+	});
+
+	it('is asked once a table version, and again after a reload', async () => {
+		await load(`('a', 1), ('a', 2)`);
+		const first = engine.tableEntities('p', '"e"');
+		expect(engine.tableEntities('p', '"e"')).toBe(first);
+		expect(await engine.entitiesUniqueAt('p', '"e"', '"year"')).toBe(true);
+		await load(`('a', 1), ('b', 1), ('a', 1)`);
+		// Changed behind the engine: still the answers it has.
+		expect((await engine.tableEntities('p', '"e"')).count).toBe(1);
+		await engine.clearQueryCache();
+		expect((await engine.tableEntities('p', '"e"')).count).toBe(2);
+		expect(await engine.entitiesUniqueAt('p', '"e"', '"year"')).toBe(false);
+	});
+
+	it('forgets a statement that failed', async () => {
+		await load(`('a', 1)`);
+		await expect(engine.tableEntities('p', '"later"')).rejects.toThrow();
+		await conn.exec!('ALTER TABLE p ADD COLUMN later INTEGER');
+		expect(await engine.tableEntities('p', '"later"')).toEqual({ count: 1, unique: true });
+	});
+});
+
 describe('whether a table can be resident', () => {
 	it('a table made with CREATE TABLE AS can, with its row count', async () => {
 		expect(await engine.tableRows('t')).toEqual({ ok: true, rows: ROWS });
