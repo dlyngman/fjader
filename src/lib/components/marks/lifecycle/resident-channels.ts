@@ -21,9 +21,10 @@ export interface ResidentChannel {
 	readonly channel: string;
 	/**
 	 * `number`: the column's own value, as f32. `id`: a category, as its
-	 * dim's identity id, joined in rowid order.
+	 * dim's identity id, joined in rowid order. `slot`: the row's entity, by
+	 * the column `source` names.
 	 */
-	readonly kind: 'number' | 'id';
+	readonly kind: 'number' | 'id' | 'slot';
 	/**
 	 * A number: what the mark's select holds for the channel, a column name or
 	 * an expression. An id: the field, as the mark was given it (the select's
@@ -59,6 +60,10 @@ export function residentSpecs(
 			const identity = key != null ? identityOf(key) : null;
 			if (key == null || identity === null) return `its ${channel} channel has no identity`;
 			specs[channel] = { encoding: 'id', field: key, keySql: identity.keySql, dim: identity.dim };
+			continue;
+		}
+		if (kind === 'slot') {
+			specs[channel] = { encoding: 'slot', expr: sqlColumn(source as string).toString() };
 			continue;
 		}
 		// Said as what it is: a category's column is "not a number" too.

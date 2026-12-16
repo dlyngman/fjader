@@ -25,6 +25,8 @@
 		resolveTip
 	} from './utils';
 	import { buildReactiveConfig } from './utils/reactive-config';
+	import { reportPropProblem } from './utils/prop-problem';
+	import { isComputedChannel } from '$lib/sql/expression-utils';
 	import type {
 		FieldRef,
 		ColorProp,
@@ -44,6 +46,13 @@
 		opacity?: number;
 		r?: number | string | ((point: { x: number; y: number }) => number);
 		radiusRange?: [number, number];
+		/**
+		 * The column whose values are the dots: one dot a country, for a table
+		 * with a row a country and a year filtered to one year. Dots then travel
+		 * when the year changes, and fade where one comes or goes. Where more
+		 * than one row a value is left, every row is drawn, and the chart says so.
+		 */
+		by?: string;
 	}
 
 	let {
@@ -59,6 +68,7 @@
 		opacity = 0.5,
 		r = 3,
 		radiusRange = [2, 12],
+		by = undefined,
 		limit,
 		preferredXScaleType = null,
 		preferredYScaleType = null,
@@ -90,6 +100,7 @@
 		opacity: () => opacity,
 		r: () => r,
 		radiusRange: () => radiusRange,
+		by: () => by,
 		transforms: () => transforms,
 		selection: () => selection,
 		selectionResponse: () => selectionResponse,
@@ -169,6 +180,20 @@
 	/** A constant opacity's alpha column: one 1, the opacity itself being the renderer's. */
 	const ONE = Float32Array.of(1);
 
+	/** `by` with a channel computed over rows: it would have to group them, and does not yet. */
+	const byError = $derived.by(() => {
+		if (entry.by == null) return null;
+		for (const channel of ['x', 'y', 'r', 'fill'] as const) {
+			if (isComputedChannel(entry[channel])) {
+				return (
+					`by="${entry.by}" does not group rows yet, and its ${channel} channel is computed over ` +
+					`several. Aggregate them in a table of your own, or leave by out.`
+				);
+			}
+		}
+		return null;
+	});
+
 	const lifecycle = new LifecycleMount({
 		markId,
 		chartContext,
@@ -176,10 +201,13 @@
 		track: () => {
 			void config;
 			void scaleGeneration;
+			void byError;
 		},
 		hidden: () => !presence.mounted,
-		create: () =>
-			entry.table && effectiveXScaleType && effectiveYScaleType && queryEngine
+		create: () => {
+			reportPropProblem(chartContext, markId, byError);
+			if (byError) return null;
+			return entry.table && effectiveXScaleType && effectiveYScaleType && queryEngine
 				? new MarkLifecycleV2(
 						config,
 						reactiveConfig,
@@ -193,7 +221,8 @@
 							params: () => (typeof entry.opacity === 'number' ? opacityParams : NO_PARAMS)
 						}
 					)
-				: null
+				: null;
+		}
 	});
 	const setup = $derived(lifecycle.current);
 
@@ -245,7 +274,8 @@
 		// zoom), and the commit says it. Not beside a band axis: the dots then
 		// travel between categories, and a morph across two origins would
 		// mix them.
-		exactTime: !onBandAxis
+		exactTime: !onBandAxis,
+		by: entry.by ?? null
 	});
 
 	const reactiveConfig = buildReactiveConfig(entry, {
@@ -259,6 +289,19 @@
 	// a query result (MarkLifecycleV2.resident): each channel below is then
 	// the table's column, bound where it is.
 	const resident = $derived(setup?.resident ?? null);
+
+	// One dot an entity (`by`): the same columns, and how to find each one's
+	// row among them. null: every row is a dot.
+	const entities = $derived.by(() => {
+		const draw = setup?.entities;
+		if (!draw || !resident) return null;
+		const { x, y, r, fill } = resident.columns;
+		return {
+			...draw,
+			columns: { x, y, ...(r && { r }), ...(fill && { fill }) },
+			origins: setup!.gpuOrigins
+		};
+	});
 
 	let instanceCount = $derived(
 		resident ? resident.rows : computeInstanceCount(setup?.data, entry.x, entry.y)
@@ -491,7 +534,15 @@
 		get mask() {
 			return setup?.residentMask ?? null;
 		},
+		get entities() {
+			return entities;
+		},
+		get entitiesPending() {
+			return entry.by != null && (setup?.entitiesPending ?? !byError);
+		},
 		get culled() {
+			// By the dots there are: the entities, not their rows.
+			if (entities) return !!gpuCoordinator && entities.count >= gpuCoordinator.cullFrom;
 			return setup?.culled ?? false;
 		},
 		get cullK() {

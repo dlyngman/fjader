@@ -1,0 +1,120 @@
+# /// script
+# requires-python = ">=3.10"
+# dependencies = []
+# ///
+"""Dots drawn one an entity, and what a change of period costs: /test/keyed-morph's Run.
+
+    uv run scripts/measure/keyed_morph.py ~/Downloads/keyed-morph.json
+
+- **Steps**: what was done to the small table, whether the dots moved (submits with a `morph`
+  pass), and what went wrong (a GPU error, the strip missing or there when it should not be).
+- **Periods**, 500 000 entities: GPU ms p50 / p95 of the submits that morph, by pass: `entities`
+  (the scatter and the gathers, once a change), `morph` (the resolves), `placement` (the culling),
+  the chart's render pass, and the whole submit. Then, a change: ms from the click to the entity
+  step and to the first and last morphing submit, and the chart's submits a second between.
+- **Pan and zoom**, with `by` and without, on the same rows.
+
+Chrome quantizes GPU timestamps to 100 us. See docs/measuring.md.
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+
+def q(values: list[float], p: float) -> float | None:
+    s = sorted(values)
+    return s[min(len(s) - 1, int(len(s) * p))] if s else None
+
+
+def f(v: float | None, digits: int = 2) -> str:
+    return '-' if v is None else f'{v:.{digits}f}'
+
+
+def main(argv: list[str]) -> int:
+    if not argv:
+        print(__doc__)
+        return 1
+    for arg in argv:
+        log = json.loads(Path(arg).expanduser().read_text())
+        if log.get('page') != 'keyed-morph':
+            print(f'{arg}: not a keyed-morph log', file=sys.stderr)
+            return 1
+        report(arg, log)
+    return 0
+
+
+def report(name: str, log: dict) -> None:
+    print(f"== {name}\n   viewport={log['viewport']} error={log['error']}")
+    print(f"   failures: {log['failures'] or 'none'}; GPU errors: {len(log['gpuErrors'])}")
+    for e in dict.fromkeys(log['gpuErrors']):
+        print(f'   GPU: {e}')
+    probe = log['probe']
+    if not probe or not probe['submits']:
+        return
+    names, subs, frames = probe['phases'], probe['submits'], probe['frames']
+    by_phase: dict[str, list[int]] = {}
+    for s, p in enumerate(subs['phase']):
+        by_phase.setdefault(names[p], []).append(s)
+
+    def passes(s: int) -> dict[str, float]:
+        t = subs['timings'][s]
+        return dict(zip(t['labels'], t['each'])) if t else {}
+
+    print('\n-- steps')
+    for step in log['steps']:
+        moved = sum('morph' in passes(s) for s in by_phase.get(step['phase'], []))
+        wrong = '; '.join(step['wrong'])
+        print(f"   {step['name']:<32} {moved:>4} morphing submits  {'WRONG ' + wrong if wrong else 'ok'}")
+
+    for v in log['variants']:
+        variant, chart = v['variant'], v['chartId']
+        print(f"\n-- {variant}: columns {v['columns']}, strip {v['strip'] or 'none'}")
+        switches = [s for s in log['switches'] if s['variant'] == variant]
+        ids = [s for sw in switches for s in by_phase.get(sw['phase'], [])]
+        moving = [s for s in ids if 'morph' in passes(s)]
+        pick = moving or ids
+        print(f"   GPU ms a submit, {'morphing' if moving else 'all'} (n={len(pick)}):")
+        for label in ('table-masks', 'entities', 'morph', 'placement', chart):
+            vals = [passes(s)[label] for s in ids if label in passes(s)] if label in (
+                'table-masks', 'entities') else [passes(s)[label] for s in pick if label in passes(s)]
+            shown = 'render' if label == chart else label
+            print(f'     {shown:<12} n={len(vals):<5} p50={f(q(vals, 0.5))} p95={f(q(vals, 0.95))} max={f(max(vals) if vals else None)}')
+        total = [subs['timings'][s]['sumMs'] for s in pick if subs['timings'][s]]
+        print(f'     {"submit":<12} n={len(total):<5} p50={f(q(total, 0.5))} p95={f(q(total, 0.95))} max={f(max(total) if total else None)}')
+        if moving:
+            # A scale type (log, linear) is listed as a period: the same dots, another axis.
+            print('   period  entity step  first morph  last morph  submits/s  work p50/p95')
+        for sw in switches if moving else []:
+            here = by_phase.get(sw['phase'], [])
+            step = [subs['at'][s] - sw['t'] for s in here if 'entities' in passes(s)]
+            m = [subs['at'][s] for s in here if 'morph' in passes(s)]
+            if not m:
+                print(f"   {sw['period']:>6}  no morph")
+                continue
+            rate = (len(m) - 1) / ((m[-1] - m[0]) / 1000) if m[-1] > m[0] else None
+            work = [w for t, w in zip(frames['ts'], frames['work']) if m[0] <= t <= m[-1] and w == w]
+            print(
+                f"   {sw['period']:>6}  {f(step[0] if step else None, 0):>11}  {m[0] - sw['t']:>11.0f}  "
+                f"{m[-1] - sw['t']:>10.0f}  {f(rate, 0):>9}  {f(q(work, 0.5))}/{f(q(work, 0.95))}"
+            )
+        for gesture in ('pan', 'zoom'):
+            here = [s for s in by_phase.get(f'{variant}/{gesture}', []) if passes(s)]
+            if not here:
+                continue
+            when = [subs['at'][s] for s in here]
+            rate = (len(when) - 1) / ((when[-1] - when[0]) / 1000) if when[-1] > when[0] else None
+            cols = {
+                'placement': [passes(s)['placement'] for s in here if 'placement' in passes(s)],
+                'render': [passes(s)[chart] for s in here if chart in passes(s)],
+                'submit': [subs['timings'][s]['sumMs'] for s in here],
+            }
+            print(f'   {gesture:<5} submits/s {f(rate, 0):>4}  ' + '  '.join(
+                f'{k} {f(q(c, 0.5))}/{f(q(c, 0.95))}' for k, c in cols.items()))
+    print()
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))

@@ -1,0 +1,279 @@
+/**
+ * Whether a mark with `by` is drawn as one dot an entity, and of what.
+ *
+ * Its table has a row an entity and a period (or an entity alone). It is
+ * drawn by entity while at most one row each is GUARANTEED: each entity has
+ * one row, or a clause that filters the mark holds a column to one value at
+ * which none has two. Both are facts of the table, asked once a version
+ * (QueryEngine), so a filter's change costs a walk over the clauses.
+ *
+ * Otherwise the mark draws its table's rows, as without `by`, and says so:
+ * a warning on the chart where `by` asks for what the rows under the filter
+ * are not, a line in the console where the mark is drawn some other way
+ * (faceted, from a view) and its dots are right, only never travelling.
+ *
+ * Knows a table, never a mark type. Takes getters, as SelectionMask does.
+ */
+
+import { untrack } from 'svelte';
+import { column as sqlColumn } from '@uwdata/mosaic-sql';
+import type { RowsKey, RowTest } from '$lib/gpu/EntityColumns';
+import type { TableColumn } from '$lib/gpu/TableColumns.svelte';
+import type { TableMask } from '$lib/gpu/TableMasks.svelte';
+import type { Clause, MarkRoute } from '$lib/query-engine/CrossfilterSelection.svelte';
+import type { FilterGroup } from '$lib/query-engine/FilterGroup.svelte';
+import { singleValueColumn } from '$lib/query-engine/mask-clauses';
+import type { QueryEngine } from '$lib/query-engine/QueryEngine';
+import type { TableEntities } from '$lib/query-engine/table-columns';
+
+/**
+ * The most entities drawn so: the most rows a morph has been measured to
+ * carry. Past it the rows are drawn, and a change of filter does not travel.
+ */
+export const MAX_ENTITIES = 2_000_000;
+
+/** The channel its slot column is held under (ResidentColumns). */
+export const SLOT_CHANNEL = '__by';
+
+/** What a mark draws by entity from, beside its channels' columns. */
+export interface EntityDraw {
+	readonly key: RowsKey;
+	/** The table's rows, and its entities. */
+	readonly rows: number;
+	readonly count: number;
+	readonly slots: TableColumn;
+	/** Which rows are in. */
+	readonly test: RowTest;
+}
+
+export interface EntityRowsHost {
+	readonly markId: string;
+	readonly table: string;
+	readonly by: string | null;
+	readonly faceted: () => boolean;
+	/** Whether the mark may draw resident rows, why not, or null: not known yet. */
+	readonly path: () => { ok: true } | { ok: false; why: string } | null;
+	/** The resident rows it draws now, with the slot column held beside them; null while it draws none. */
+	readonly resident: () => { rows: number; slots: TableColumn | undefined } | null;
+	/** Whether a mask says which rows are in, and the one for the clauses as they are. */
+	readonly masked: () => boolean;
+	readonly mask: () => TableMask | null;
+	readonly filterGroup: FilterGroup;
+	readonly route: () => MarkRoute;
+	readonly isColumn: (column: string) => boolean;
+	readonly isIntegerColumn: (column: string) => boolean;
+	readonly queryEngine: Pick<QueryEngine, 'tableEntities' | 'entitiesUniqueAt' | 'tableVersion'>;
+	/** Say what is wrong on the chart, or that nothing is (null). */
+	readonly report: (message: string | null) => void;
+}
+
+/**
+ * What is known of the rows under the filter.
+ * - `one`: at most one an entity.
+ * - `asking`: whether one column's values hold one row each is being asked.
+ * - `open`: no clause holds a column to one value.
+ * - `several`: one does, and some entity has two rows there.
+ */
+type Guarantee = 'one' | 'asking' | 'open' | 'several';
+
+export class EntityRows {
+	#host: EntityRowsHost;
+
+	constructor(host: EntityRowsHost) {
+		this.#host = host;
+	}
+
+	/** The table's entities, why they could not be counted, or null: not asked. */
+	#facts = $state.raw<TableEntities | string | null>(null);
+	/** By column: whether no entity has two rows at one of its values. */
+	#uniqueAt = $state.raw<ReadonlyMap<string, boolean>>(new Map());
+	/** Moves with a reload, so an answer of the rows before is not kept. */
+	#epoch = 0;
+	#consoleSaid: string | null = null;
+
+	get #expr(): string {
+		return sqlColumn(this.#host.by!).toString();
+	}
+
+	/**
+	 * Count the entities, in setup: before it is known whether there are few
+	 * enough, the mark cannot say which columns it holds.
+	 */
+	async count(): Promise<void> {
+		const { by, table, queryEngine } = this.#host;
+		if (by === null) return;
+		const epoch = this.#epoch;
+		let facts: TableEntities | string;
+		if (!this.#host.isColumn(by)) facts = `"${table}" has no column "${by}"`;
+		else {
+			try {
+				facts = await queryEngine.tableEntities(table, this.#expr);
+			} catch (error) {
+				facts = `its values could not be counted: ${error instanceof Error ? error.message : String(error)}`;
+			}
+		}
+		if (epoch === this.#epoch) this.#facts = facts;
+	}
+
+	/** The table's rows are other rows: everything is to be asked again. */
+	reset(): void {
+		this.#epoch++;
+		this.#facts = null;
+		this.#uniqueAt = new Map();
+	}
+
+	/** The column the mark's slot column is made of, or null: it holds none. */
+	readonly slotSource: string | null = $derived.by(() => {
+		const { by } = this.#host;
+		const facts = this.#facts;
+		if (by === null || facts === null || typeof facts === 'string') return null;
+		return facts.count > 0 && facts.count <= MAX_ENTITIES && !this.#host.faceted() ? by : null;
+	});
+
+	// The walk over the clauses: nothing is made a brush move.
+	#walkRoute: MarkRoute | null = null;
+	#walk: Guarantee = 'open';
+	#walkAsk: string | null = null;
+	#visit = (clause: Clause, sourceId: string): void => {
+		if (this.#walk === 'one') return;
+		const { filterGroup, isColumn, isIntegerColumn } = this.#host;
+		if (!filterGroup.selection.applies(sourceId, clause, this.#walkRoute!)) return;
+		const column = singleValueColumn(clause, isColumn, isIntegerColumn);
+		if (column === null) return;
+		const unique = this.#uniqueAt.get(column);
+		if (unique) this.#walk = 'one';
+		else if (unique === undefined) {
+			this.#walk = 'asking';
+			this.#walkAsk ??= column;
+		} else if (this.#walk === 'open') this.#walk = 'several';
+	};
+	#walkClauses(): void {
+		this.#walkRoute = this.#host.route();
+		this.#walk = 'open';
+		this.#walkAsk = null;
+		this.#host.filterGroup.selection.forEach(this.#visit);
+	}
+
+	/** A word, so a brush moving wakes nothing that reads it. */
+	#guarantee: Guarantee = $derived.by(() => {
+		const facts = this.#facts;
+		if (facts !== null && typeof facts !== 'string' && facts.unique) return 'one';
+		this.#walkClauses();
+		return this.#walk;
+	});
+
+	/** The column to ask about next, or null. */
+	#toAsk: string | null = $derived.by(() => {
+		if (this.slotSource === null || this.#guarantee !== 'asking') return null;
+		this.#walkClauses();
+		return this.#walkAsk;
+	});
+
+	/**
+	 * `pending`: whether the mark is drawn by entity is not known, or its
+	 * columns are not there yet: what is drawn stays. `rows`: it is not.
+	 */
+	readonly state: 'rows' | 'pending' | 'entities' = $derived.by(() => {
+		if (this.#host.by === null) return 'rows';
+		const path = this.#host.path();
+		if (path === null) return 'pending';
+		if (path.ok === false || this.slotSource === null) return 'rows';
+		if (this.#guarantee === 'open' || this.#guarantee === 'several') return 'rows';
+		if (this.#guarantee === 'asking') return 'pending';
+		if (!this.#host.resident()?.slots) return 'pending';
+		return this.#host.masked() && !this.#host.mask() ? 'pending' : 'entities';
+	});
+
+	/** What to draw from, while it is drawn by entity. The same object until something in it changes. */
+	readonly draw: EntityDraw | null = $derived.by(() => {
+		if (this.state !== 'entities') return null;
+		const { table, by, queryEngine } = this.#host;
+		const { rows, slots } = this.#host.resident()!;
+		const mask = this.#host.masked() ? this.#host.mask() : null;
+		return {
+			key: { table, tableVersion: queryEngine.tableVersion(table), order: `by:${by}` },
+			rows,
+			count: (this.#facts as TableEntities).count,
+			slots: slots!,
+			test: mask ? { kind: 'bits', bits: mask } : { kind: 'all' }
+		};
+	});
+
+	/**
+	 * What is wrong on the chart: `by` asks for what the rows are not. null:
+	 * nothing. undefined: not known yet, so what was said stands, and a chart
+	 * that loads or rebuilds flashes nothing.
+	 */
+	readonly problem: string | null | undefined = $derived.by(() => {
+		const { by, table } = this.#host;
+		const facts = this.#facts;
+		if (by === null) return null;
+		const path = this.#host.path();
+		if (facts === null) return path?.ok === false ? null : undefined;
+		const rows = 'Every row is drawn, and a change of filter does not animate.';
+		if (typeof facts === 'string') return `by="${by}": ${facts}. ${rows}`;
+		if (path === null) return undefined;
+		if (path.ok === false || this.#host.faceted()) return null;
+		if (facts.count > MAX_ENTITIES) {
+			return (
+				`by="${by}" has ${facts.count.toLocaleString('en-US')} values, more than the ` +
+				`${MAX_ENTITIES.toLocaleString('en-US')} that can be drawn as one dot each. ${rows}`
+			);
+		}
+		if (this.#guarantee === 'asking') return undefined;
+		if (this.#guarantee === 'open') {
+			return (
+				`by="${by}" asks for one dot a ${by}, but "${table}" has more than one row for some. ` +
+				`${rows} Filter it to a single period.`
+			);
+		}
+		if (this.#guarantee === 'several') {
+			return (
+				`by="${by}" asks for one dot a ${by}, but "${table}" has more than one row for some, ` +
+				`even under the single value selected. ${rows}`
+			);
+		}
+		return null;
+	});
+
+	/** Why `by` does nothing on a mark drawn some other way, for the console; null when it does. */
+	readonly #inert: string | null = $derived.by(() => {
+		if (this.#host.by === null) return null;
+		const path = this.#host.path();
+		if (path?.ok === false) return path.why;
+		return path && this.#host.faceted() ? 'its chart is faceted' : null;
+	});
+
+	/** Create the effects that ask and say. Called once, by the owner. */
+	effects(): void {
+		$effect(() => {
+			const column = this.#toAsk;
+			if (column === null) return;
+			untrack(() => {
+				const { table, queryEngine } = this.#host;
+				const epoch = this.#epoch;
+				const answer = (unique: boolean) => {
+					if (epoch === this.#epoch) this.#uniqueAt = new Map(this.#uniqueAt).set(column, unique);
+				};
+				queryEngine
+					.entitiesUniqueAt(table, this.#expr, sqlColumn(column).toString())
+					// Not known is not guaranteed.
+					.then(answer, () => answer(false));
+			});
+		});
+		$effect(() => {
+			const problem = this.problem;
+			if (this.#host.by === null || problem === undefined) return;
+			untrack(() => this.#host.report(problem));
+		});
+		$effect(() => {
+			const why = this.#inert;
+			if (why === null || why === this.#consoleSaid) return;
+			this.#consoleSaid = why;
+			console.info(
+				`fjader: ${this.#host.markId} has by="${this.#host.by}", which does nothing here: ${why}. ` +
+					`Its rows are drawn, and a change of filter does not animate.`
+			);
+		});
+	}
+}

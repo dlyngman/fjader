@@ -471,6 +471,19 @@ describe('a clause given its bits by the database', () => {
 		expect(frame()).toHaveLength(1);
 	});
 
+	it('is pending from another SQL until its words land', async () => {
+		const { store } = setup();
+		const r = reads();
+		const mask = store.acquire(bitsKey(), SMALL, r.read);
+		for (const sql of ['p1', 'p2']) {
+			const words = bitsRead([1, 1, 1, 1]);
+			store.setSql(mask, 'time', sql, words.read);
+			expect(mask.pending).toBe(true);
+			await words.finish();
+			expect(mask.pending).toBe(false);
+		}
+	});
+
 	it('asks its holders for a frame when its words land', async () => {
 		const { store } = setup();
 		const r = reads();
@@ -711,6 +724,28 @@ describe('asking for a frame', () => {
 });
 
 describe('letting go', () => {
+	it('not while someone else holds it: the mark after it gets the same mask, its bits computed', async () => {
+		const { store, frame } = setup();
+		const r = reads();
+		const key: TableMaskKey = {
+			table: 't',
+			tableVersion: 1,
+			order: 'rowid',
+			clauses: [{ id: 'year', expr: 'f32:"year"' }]
+		};
+		const mask = store.acquire(key, 100, r.read);
+		store.setBounds(mask, 'year', 1, 1);
+		expect(mask.hold()).toBe(true);
+		store.release(mask);
+		expect(mask.buffer).not.toBeNull();
+		expect(store.acquire(key, 100, r.read)).toBe(mask);
+		store.release(mask);
+		mask.release();
+		expect(mask.buffer).toBeNull();
+		expect(mask.hold()).toBe(false);
+		expect(frame()).toEqual([]);
+	});
+
 	it('at the last holder retires the mask and its uniforms and releases its columns', async () => {
 		const { store, host, retired, made } = setup();
 		const r = reads();

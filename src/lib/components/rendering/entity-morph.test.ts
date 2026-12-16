@@ -1,0 +1,425 @@
+import { beforeAll, describe, expect, it } from 'vitest';
+import { EntityMorph, type EntityInput } from './entity-morph';
+import type {
+	EntityChange,
+	EntityColumns,
+	EntityColumnsOptions,
+	EntitySet
+} from '$lib/gpu/EntityColumns';
+import type { ChannelScale } from '$lib/gpu/MorphedChannels';
+import type { GpuColumn } from '$lib/gpu/gpu-column';
+
+/**
+ * What a gather becomes: travel, or a snap. Against a renderer that records
+ * what it is asked, and entity columns gathered by hand. The gather itself is
+ * entity-columns.test.ts's, the morph morphed-channels.test.ts's.
+ */
+
+beforeAll(() => {
+	(globalThis as Record<string, unknown>).GPUBufferUsage ??= { STORAGE: 128 };
+});
+
+const X = 0;
+const Y = 1;
+const R = 2;
+const ALPHA = 3;
+const COUNT = 4;
+
+const linear = (min: number, max: number): ChannelScale => ({
+	scaleType: 'linear',
+	gpuState: { domainMin: min, domainMax: max, domainScale: 1 / (max - min), p4: 0 }
+});
+
+const column = (name: string, base?: string): GpuColumn =>
+	({
+		key: { table: 't', tableVersion: 1, order: 'rowid', base },
+		buffer: { label: name },
+		length: 40,
+		version: 1,
+		resident: true,
+		hold: () => true,
+		release() {}
+	}) as unknown as GpuColumn;
+
+const name = (buffer: GPUBuffer | null) => (buffer as unknown as { label: string }).label;
+
+function setup() {
+	const log: string[] = [];
+	const deferred: (() => void)[] = [];
+	const scales: Record<'x' | 'y', ChannelScale> = { x: linear(0, 10), y: linear(0, 1) };
+	let landing: (() => void) | null = null;
+	let canMorph = true;
+	let options: EntityColumnsOptions | null = null;
+	let made = 0;
+	/** Whether what was gathered is what the sources are. */
+	let current = false;
+	let front = 0;
+	const set = (which: string): EntitySet => {
+		const of = (channel: string) => ({ buffer: { label: `${which}.${channel}` } });
+		return {
+			columns: { x: of('x'), y: of('y'), r: of('r'), fill: of('fill') },
+			alpha: of('alpha'),
+			present: { buffer: null, version: 1 },
+			origins: { x: 0, y: 0 },
+			from: {}
+		} as unknown as EntitySet;
+	};
+	const sets = [set('a'), set('b')];
+	const columns = {
+		get current() {
+			return current;
+		},
+		setSources: () => (current = false),
+		landed: (s: EntitySet) => {
+			front = sets.indexOf(s);
+			log.push(`landed ${front === 0 ? 'a' : 'b'}`);
+		},
+		destroy: () => log.push('destroy')
+	};
+	const morph = new EntityMorph(
+		{
+			gpu: {} as never,
+			label: 'm',
+			charts: () => [],
+			renderer: () => ({
+				holdColumns(count, entries) {
+					if (!canMorph) return false;
+					for (const e of entries) {
+						const from =
+							e.from === 'drawn' ? 'drawn' : `${name(e.from.buffer)}@${e.from.params[0]}`;
+						log.push(`hold ${e.binding}${e.axis ? ` ${e.axis}` : ''} ${count} ${from}`);
+					}
+					return true;
+				},
+				releaseColumns: (to) => log.push(`to ${to.map(([b, t]) => `${b}:${name(t)}`).join(' ')}`),
+				whenMorphLands: (fn) => (landing = fn),
+				dropColumnMorph: (b) => log.push(`drop ${b}`),
+				bindColumn: (b, c) => log.push(`bind ${b} ${c}`)
+			}),
+			scale: (axis) => scales[axis],
+			changed: () => log.push('changed'),
+			held: () => log.push('held'),
+			invalidate() {},
+			defer: (fn) => deferred.push(fn),
+			make: (o) => {
+				made++;
+				options = o;
+				return columns as unknown as EntityColumns;
+			}
+		},
+		[
+			{ channel: 'x', binding: X, axis: 'x' },
+			{ channel: 'y', binding: Y, axis: 'y' },
+			{ channel: 'r', binding: R }
+		],
+		{ channel: 'alpha', binding: ALPHA }
+	);
+	const gdp = column('gdp');
+	const input = (over: Record<string, GpuColumn> = {}): EntityInput => ({
+		key: { table: 't', tableVersion: 1, order: 'by:country' },
+		rows: 40,
+		count: COUNT,
+		slots: column('slot'),
+		columns: { x: gdp, y: column('life'), r: column('pop'), fill: column('cat'), ...over },
+		test: { kind: 'all' }
+	});
+	/** Gathered into the set not landed last, as EntityColumns does. */
+	const gather = (change: Partial<EntityChange> = { rows: true }) => {
+		const to = sets[front === 0 ? 1 : 0];
+		current = true;
+		options!.onGathered(to, null, { rows: false, columns: [], ...change });
+		return to;
+	};
+	const take = () => log.splice(0);
+	const runDeferred = () => {
+		for (const fn of deferred.splice(0)) fn();
+	};
+	const land = () => {
+		const fn = landing;
+		landing = null;
+		fn?.();
+		runDeferred();
+	};
+	/** Drawn by entity, at rest, from set b. */
+	const atRest = () => {
+		const first = input();
+		morph.update(first, false);
+		gather();
+		const drawn = morph.update(first, false);
+		morph.noteDrawn();
+		take();
+		return { input: first, drawn };
+	};
+	return {
+		morph,
+		input,
+		gather,
+		take,
+		land,
+		runDeferred,
+		atRest,
+		scales,
+		sets,
+		gdp,
+		landing: () => landing,
+		made: () => made,
+		noMorph: () => (canMorph = false)
+	};
+}
+
+const ALL_TO_A = 'to 0:a.x 1:a.y 2:a.r 3:a.alpha';
+const HOLD_B = ['hold 0 x 4 b.x@0', 'hold 1 y 4 b.y@0', 'hold 2 4 b.r@0', 'hold 3 4 b.alpha@0'];
+const UNBIND = ['bind 0 null', 'bind 1 null', 'bind 2 null', 'bind 3 null'];
+const DROP = ['drop 0', 'drop 1', 'drop 2', 'drop 3'];
+
+describe('EntityMorph', () => {
+	it('draws rows until the first set is gathered, and binds that at once', () => {
+		const s = setup();
+		const input = s.input();
+		expect(s.morph.update(input, false)).toBeNull();
+		s.gather();
+		expect(s.take()).toEqual(['landed b', 'changed']);
+		expect(s.morph.update(input, false)).toBe(s.sets[1]);
+		expect(s.morph.travelling).toBe(false);
+	});
+
+	it('travels to another period, every channel on one clock, and lands on the set', () => {
+		const s = setup();
+		const { input } = s.atRest();
+		const to = s.gather();
+		expect(s.take()).toEqual([...HOLD_B, ...UNBIND, ALL_TO_A, 'changed']);
+		expect(s.morph.update(input, false)).toBe(to);
+		expect([X, Y, R, ALPHA].every((b) => s.morph.moving(b))).toBe(true);
+		s.land();
+		expect(s.take()).toEqual([...DROP, 'landed a', 'changed']);
+		expect(s.morph.travelling).toBe(false);
+		expect(s.morph.update(input, false)).toBe(to);
+	});
+
+	it('another period in mid-flight starts from the screen, and only it lands', () => {
+		const s = setup();
+		s.atRest();
+		s.gather();
+		s.take();
+		// The first landing is queued in the frame that gathers the next.
+		const first = s.landing()!;
+		s.gather();
+		expect(s.take()).toEqual([
+			'hold 0 x 4 drawn',
+			'hold 1 y 4 drawn',
+			'hold 2 4 drawn',
+			'hold 3 4 drawn',
+			ALL_TO_A,
+			'changed'
+		]);
+		first();
+		s.runDeferred();
+		expect(s.take()).toEqual([]);
+		expect(s.morph.travelling).toBe(true);
+		s.land();
+		expect(s.take()).toContain('landed a');
+	});
+
+	describe('a change of x', () => {
+		/** The lifecycle replaced: no input, and the new column's scale already. */
+		function replaced(s: ReturnType<typeof setup>) {
+			s.scales.x = linear(50, 80);
+			return s.morph.update(null, true);
+		}
+
+		it('holds the dots on their pixels until the new column is gathered, then travels', () => {
+			const s = setup();
+			const { drawn } = s.atRest();
+			expect(replaced(s)).toBe(drawn);
+			expect(s.take()).toEqual(['hold 0 x 4 b.x@0', 'bind 0 null', 'held']);
+			// Seen again, held once.
+			s.morph.update(null, true);
+			expect(s.take()).toEqual([]);
+			const after = column('life_exp');
+			s.morph.update(s.input({ x: after }), false);
+			expect(s.take()).toEqual([]);
+			s.gather({ columns: [{ channel: 'x', before: s.gdp, after }] });
+			expect(s.take()).toEqual([
+				'hold 0 x 4 drawn',
+				...HOLD_B.slice(1),
+				...UNBIND.slice(1),
+				ALL_TO_A,
+				'changed'
+			]);
+			expect(s.made()).toBe(1);
+		});
+
+		it('in the middle of a period change: from the screen, to the new column at the new period', () => {
+			const s = setup();
+			s.atRest();
+			s.gather();
+			s.take();
+			const overtaken = s.landing()!;
+			replaced(s);
+			expect(s.take()).toEqual(['hold 0 x 4 drawn', 'held']);
+			// The period's landing does not end what x has begun.
+			overtaken();
+			s.runDeferred();
+			expect(s.take()).toEqual([]);
+			const after = column('life_exp');
+			s.morph.update(s.input({ x: after }), false);
+			s.gather({ rows: true, columns: [{ channel: 'x', before: s.gdp, after }] });
+			expect(s.take().slice(0, 5)).toEqual([
+				'hold 0 x 4 drawn',
+				'hold 1 y 4 drawn',
+				'hold 2 4 drawn',
+				'hold 3 4 drawn',
+				ALL_TO_A
+			]);
+			s.land();
+			expect(s.morph.travelling).toBe(false);
+		});
+	});
+
+	it('a scale alone changed: released to the same values, with no gather to wait for', () => {
+		const s = setup();
+		const { input } = s.atRest();
+		s.scales.x = linear(0, 100);
+		s.morph.update(input, false);
+		expect(s.take()).toEqual(['hold 0 x 4 b.x@0', 'bind 0 null', 'held', 'to 0:b.x']);
+		s.land();
+		expect(s.take()).toEqual(['drop 0', 'landed b', 'changed']);
+	});
+
+	describe('a time column read again at another origin', () => {
+		const rebase = {
+			columns: [
+				{ channel: 'x', before: column('ts@0', 'time:ts'), after: column('ts@64', 'time:ts') }
+			]
+		};
+
+		it('is bound in place: the same instants', () => {
+			const s = setup();
+			s.atRest();
+			s.gather(rebase);
+			expect(s.take()).toEqual(['landed a', 'changed']);
+			expect(s.morph.travelling).toBe(false);
+		});
+
+		it('lands a flight it comes in, its own period or not', () => {
+			for (const rows of [false, true]) {
+				const s = setup();
+				s.atRest();
+				s.gather();
+				s.take();
+				const overtaken = s.landing()!;
+				s.gather({ ...rebase, rows });
+				expect(s.take()).toEqual([...DROP, 'landed a', 'changed']);
+				overtaken();
+				s.runDeferred();
+				expect(s.take()).toEqual([]);
+			}
+		});
+
+		it('another time column is not it: it travels', () => {
+			const s = setup();
+			s.atRest();
+			s.gather({
+				columns: [
+					{ channel: 'x', before: column('ts', 'time:ts'), after: column('other', 'time:other') }
+				]
+			});
+			expect(s.morph.travelling).toBe(true);
+		});
+	});
+
+	it('a colour alone moves nothing, and lets what moves go on', () => {
+		const fill = {
+			columns: [{ channel: 'fill', before: column('cat'), after: column('region') }]
+		};
+		const s = setup();
+		s.atRest();
+		s.gather(fill);
+		expect(s.take()).toEqual(['landed a', 'changed']);
+		s.gather();
+		s.take();
+		s.gather(fill);
+		expect(s.take()).toEqual(['changed']);
+		expect(s.morph.travelling).toBe(true);
+	});
+
+	it('snaps where nothing can morph', () => {
+		const s = setup();
+		s.atRest();
+		s.noMorph();
+		s.gather();
+		expect(s.take()).toEqual(['landed a', 'changed']);
+	});
+
+	it('holds what it is gathered from while the lifecycle is replaced, and lets go after', () => {
+		const s = setup();
+		const holders = new Map<string, number>();
+		const counted = (of: string): GpuColumn => ({
+			...column(of),
+			hold: () => (holders.set(of, (holders.get(of) ?? 0) + 1), true),
+			release: () => void holders.set(of, holders.get(of)! - 1)
+		});
+		const input = (x: string, bits: string): EntityInput => ({
+			...s.input({ x: counted(x), y: counted('life') }),
+			slots: counted('slot'),
+			test: { kind: 'bits', bits: counted(bits) }
+		});
+		const held = () => [...holders].filter(([, n]) => n > 0);
+		const first = input('gdp', 'mask');
+		s.morph.update(first, false);
+		s.gather();
+		s.morph.update(first, false);
+		s.morph.noteDrawn();
+		const all = [
+			['slot', 1],
+			['gdp', 1],
+			['life', 1],
+			['mask', 1]
+		];
+		expect(held()).toEqual(all);
+		// The lifecycle goes, and lets go of its own holds: these are what is left.
+		s.morph.update(null, true);
+		expect(held()).toEqual(all);
+		// Its successor draws x from another column.
+		s.morph.update(input('life_exp', 'mask'), false);
+		expect(held()).toEqual([
+			['slot', 1],
+			['life', 1],
+			['mask', 1],
+			['life_exp', 1]
+		]);
+		s.morph.update(null, false);
+		expect(held()).toEqual([]);
+	});
+
+	it('gives the entities up when the rows are drawn, and while pending keeps them', () => {
+		const s = setup();
+		const { drawn } = s.atRest();
+		expect(s.morph.update(null, true)).toBe(drawn);
+		s.gather();
+		s.take();
+		expect(s.morph.update(null, false)).toBeNull();
+		expect(s.take()).toEqual([...DROP, 'destroy']);
+		expect(s.morph.travelling).toBe(false);
+	});
+
+	it('begins again for other entities: another table, column or count', () => {
+		const s = setup();
+		const { input } = s.atRest();
+		expect(s.morph.update({ ...input, count: 9 }, false)).toBeNull();
+		expect(s.take()).toEqual(['destroy']);
+		expect(s.made()).toBe(2);
+	});
+
+	it('destroyed in mid-flight, tells the renderer nothing', () => {
+		const s = setup();
+		s.atRest();
+		s.gather();
+		s.take();
+		const landing = s.landing()!;
+		s.morph.destroy();
+		landing();
+		s.runDeferred();
+		expect(s.take()).toEqual(['destroy']);
+	});
+});

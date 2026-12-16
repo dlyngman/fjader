@@ -7,8 +7,10 @@ import type { GPUCoordinator } from '$lib/gpu';
 import type { RendererCommit } from './BaseGPURenderer.svelte';
 import type { ChannelScale } from '$lib/gpu/MorphedChannels';
 import { ColumnSwitches } from './column-switches';
+import { EntityMorph, type EntityInput } from './entity-morph';
+import type { EntityColumn, RowBits } from '$lib/gpu/EntityColumns';
 import type { TableColumn } from '$lib/gpu/TableColumns.svelte';
-import { columnReady } from '$lib/gpu/gpu-column';
+import { columnReady, type GpuColumn } from '$lib/gpu/gpu-column';
 import type { ColumnData } from './BaseGPURenderer.svelte';
 import type { TableMask } from '$lib/gpu/TableMasks.svelte';
 import { DEFAULT_STROKE_COLOR } from '$lib/scales/color-utils';
@@ -40,6 +42,12 @@ const BINDINGS = {
 	// The rows drawn: the mask (rowMode 1) or the kept list (2). See dots-cull.ts.
 	ROWS: 6
 };
+
+/** The bindings a table's column may be bound to, held by the column switches. */
+const COLUMN_BINDINGS = [BINDINGS.X, BINDINGS.Y, BINDINGS.RADIUS, BINDINGS.ALPHA, BINDINGS.COLOR];
+
+/** A channel as it is drawn: an array, a table's column or its entities'. */
+type ChannelData = Float32Array | TableColumn | EntityColumn;
 
 // Facet uses vertex buffer slot 1 (not a storage binding)
 const FACET_VERTEX_SLOT = 1;
@@ -96,6 +104,14 @@ export interface DotsInputs {
 	 * drawn. null: every row is.
 	 */
 	mask?: TableMask | null;
+	/**
+	 * The mark drawn as one dot an entity (`by`): its table's columns and which
+	 * rows are in. Each entity's row is then found on the GPU (EntityMorph),
+	 * and travels when another is. null: every row is a dot, by the channels
+	 * above. `entitiesPending`: whether is not known yet, so entities drawn stay.
+	 */
+	entities?: EntityInput | null;
+	entitiesPending?: boolean;
 	/**
 	 * Draw only the rows each cell of the plot keeps (dots-cull.ts): for a
 	 * scatter of many resident rows, not faceted (MarkLifecycleV2.culled).
@@ -192,6 +208,8 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 	const opacity = $derived(inputs.opacity ?? 1);
 	const facetData = $derived(inputs.facetData ?? null);
 	const mask = $derived(inputs.mask ?? null);
+	const entityInput = $derived(inputs.entities ?? null);
+	const entitiesPending = $derived(inputs.entitiesPending ?? false);
 	const culledInput = $derived(inputs.culled ?? false);
 	const cullK = $derived(inputs.cullK ?? 1);
 	const cullCell = $derived(inputs.cullCell ?? 1);
@@ -459,16 +477,16 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 	 * are on the GPU. Reading a column's `version` is what runs the commit
 	 * again when they land.
 	 */
-	const has = <T extends Float32Array | TableColumn>(data: T | null): data is T =>
+	const has = <T extends ChannelData>(data: T | null): data is T =>
 		!!data && (data instanceof Float32Array || columnReady(data));
 	/** 0 for a constant (one element), 1 for a value a row. */
-	const strideOf = (data: Float32Array | TableColumn): number =>
+	const strideOf = (data: ChannelData): number =>
 		data instanceof Float32Array && data.length === 1 ? 0 : 1;
 	/**
 	 * Whether a channel is a table's own column: what is culled, and what a
 	 * column switch travels between.
 	 */
-	const isResident = (data: Float32Array | TableColumn | null | undefined): data is TableColumn =>
+	const isResident = <T extends GpuColumn>(data: Float32Array | T | null | undefined): data is T =>
 		!!data && !(data instanceof Float32Array) && data.resident;
 	/** To the column switches a result's column is what an array is: not a table's. */
 	const NOT_RESIDENT = new Float32Array(0);
@@ -478,7 +496,7 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 	 */
 	let facetColumn: TableColumn | null = null;
 	/** What binding 6 is bound to (the mask, or the culling's list), so one that goes is let go of. */
-	let boundRows: TableMask | DotsCull | null = null;
+	let boundRows: RowBits | DotsCull | null = null;
 	/** The culling's inputs: ONE object, updated by each commit, read in the frame. */
 	const cullInputs: CullInputs = {
 		renderer: null,
@@ -510,6 +528,55 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 		const r = renderer;
 		untrack(() => r?.easeOpacityTo(value));
 	});
+	/** Draw nothing until the next commit. */
+	const blank = () => {
+		const r = renderer;
+		if (!r) return;
+		// A count of 0 draws nothing, and the culled list is not drawn either.
+		r.commit({ binning: null, morphed: null, columns: [], uniforms: [], count: 0 });
+		drawsList = false;
+		culling = false;
+		cullInputs.renderer = null;
+		cullInputs.rows = 0;
+		cullInputs.x = null;
+		cullInputs.y = null;
+		cullInputs.commits++;
+	};
+	// One dot an entity: the set drawn, and its travel (entity-morph.ts). It
+	// asks for another commit by this number, which the commit below reads.
+	let entityCommits = $state(0);
+	const entityCharts = [chartContext.chartId];
+	const entities = new EntityMorph(
+		{
+			gpu: gpuCoordinator,
+			label: `dots-entities:${cullId}`,
+			charts: () => entityCharts,
+			renderer: () => renderer ?? null,
+			scale: (axis) =>
+				(axis === 'x' ? chartContext.xScaleState : chartContext.yScaleState) as ChannelScale | null,
+			changed: () => entityCommits++,
+			held: () => {
+				// Only while the mark is culled: otherwise the culling reads nothing.
+				if (cullInputs.x && entities.moving(BINDINGS.X)) {
+					cullInputs.x = renderer.resolvedColumn(BINDINGS.X);
+				}
+				if (cullInputs.y && entities.moving(BINDINGS.Y)) {
+					cullInputs.y = renderer.resolvedColumn(BINDINGS.Y);
+				}
+				cullInputs.commits++;
+			},
+			invalidate: () => gpuCoordinator.invalidateChart(chartContext.chartId),
+			defer: (fn) => queueMicrotask(fn)
+		},
+		[
+			{ channel: 'x', binding: BINDINGS.X, axis: 'x' },
+			{ channel: 'y', binding: BINDINGS.Y, axis: 'y' },
+			{ channel: 'r', binding: BINDINGS.RADIUS }
+		],
+		{ channel: 'alpha', binding: BINDINGS.ALPHA }
+	);
+	/** Whether the last commit drew entities. */
+	let drewEntities = false;
 	// A resident x or y switching to another column of its table travels
 	// (column-switches.ts): the bookkeeping, called from the commit below.
 	const switches = new ColumnSwitches(
@@ -528,19 +595,7 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 			origin: (axis) => (axis === 'x' ? originX : originY),
 			morphable: () => !faceted && !bandAxis,
 			defer: (fn) => queueMicrotask(fn),
-			blank: () => {
-				const r = renderer;
-				if (!r) return;
-				// A count of 0 draws nothing, and the culled list is not drawn either.
-				r.commit({ binning: null, morphed: null, columns: [], uniforms: [], count: 0 });
-				drawsList = false;
-				culling = false;
-				cullInputs.renderer = null;
-				cullInputs.rows = 0;
-				cullInputs.x = null;
-				cullInputs.y = null;
-				cullInputs.commits++;
-			}
+			blank
 		},
 		[
 			[BINDINGS.X, 'x'],
@@ -555,6 +610,9 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 		return isResident(data) ? data : NOT_RESIDENT;
 	};
 
+	/** Whether `binding` draws a morph's resolved buffer: a column switch's, or the entities'. */
+	const moving = (binding: number) => switches.moving(binding) || entities.moving(binding);
+
 	/** Whether the draw is the culled list, by `drawIndirect` (plain: read in the frame). */
 	let drawsList = false;
 	/** The same, reactive: whether the culling's placement work is registered. */
@@ -567,24 +625,52 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 		// changed runs this again: that is what says the positions changed.
 		void chartContext.xScaleState;
 		void chartContext.yScaleState;
-		switches.detect(renderer, positionInput);
+		void entityCommits;
+		const input = entityInput;
+		const pending = entitiesPending || !xData || !yData;
+		const set = untrack(() => entities.update(input, pending));
+		// Entities are held and travel by themselves: no table column is bound.
+		if (set) for (const binding of COLUMN_BINDINGS) switches.letGo(binding, renderer);
+		else {
+			if (drewEntities) {
+				// Until the rows are committed below, or if they cannot be.
+				drewEntities = false;
+				blank();
+			}
+			switches.detect(renderer, positionInput);
+		}
 		// Scales not ready (a colour or size slot): what was committed stays drawn.
 		if (!ready) return;
+		// Entities with nothing to draw from yet, or whose colour or size is not
+		// gathered yet: the scale those are read by may be the new one already.
+		if (set) {
+			if (!input) return;
+			if (input.columns.fill !== set.from.fill || input.columns.r !== set.from.r) return;
+		}
 		// Whole or not made: until the columns this mark uses are all there,
 		// what was committed last stays drawn. A colour by value with no colour
 		// column yet would draw from a buffer never written. A table's column
 		// is there when its rows are on the GPU: reading `version` runs this
 		// again when they land.
-		if (!has(xData) || !has(yData) || !has(radiusData) || !has(alphaData)) return;
-		if (colorMode === 1 && !has(colorValueData)) return;
+		// An entity's own columns where there are entities: always there.
+		const x = set ? set.columns.x : xData;
+		const y = set ? set.columns.y : yData;
+		const r = set?.columns.r ?? radiusData;
+		const alpha = set ? set.alpha : alphaData;
+		const color = set ? (set.columns.fill ?? null) : colorValueData;
+		if (!has(x) || !has(y) || !has(r) || !has(alpha)) return;
+		if (colorMode === 1 && !has(color)) return;
 		if (faceted && !has(facetData)) return;
 
 		const columns: [number, ColumnData][] = [];
 		// An array is written to this renderer's own buffer; a column on the
 		// GPU (a table's) is bound where it is and held
 		// by the renderer while it is: both go in the commit.
-		const column = (binding: number, data: Float32Array | TableColumn) => {
-			if (!isResident(data)) {
+		const column = (binding: number, data: ChannelData) => {
+			if (set) {
+				// Travelling, the morph's resolved buffer is drawn until it lands.
+				if (!entities.moving(binding)) columns.push([binding, data]);
+			} else if (!isResident(data)) {
 				// No table column here: no switch, nothing held for one.
 				switches.letGo(binding, renderer);
 				columns.push([binding, data]);
@@ -594,43 +680,48 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 			} else {
 				// What a switch starts from, held for its copy (the renderer's
 				// hold goes when the lifecycle's new column is committed).
-				switches.keep(binding, data);
+				switches.keep(binding, data as TableColumn);
 				columns.push([binding, data]);
 			}
 		};
 		let morphed: RendererCommit['morphed'] = null;
 		// Only a result's rows travel: a table's rows are not on a band axis.
-		if (bandAxis && xData instanceof Float32Array && yData instanceof Float32Array) {
+		if (set) {
+			column(BINDINGS.X, x);
+			column(BINDINGS.Y, y);
+			entities.noteDrawn();
+			drewEntities = true;
+		} else if (bandAxis && x instanceof Float32Array && y instanceof Float32Array) {
 			const land = lands(dataVersion, landsFor) ? 'all' : undefined;
 			morphed =
 				bandAxis === 'x'
 					? {
 							bandAxis: 'x',
-							bandIds: bandIds ?? xData,
-							channels: [[BINDINGS.Y, yData]],
+							bandIds: bandIds ?? x,
+							channels: [[BINDINGS.Y, y]],
 							land,
 							scaled: SCALED_Y
 						}
 					: {
 							bandAxis: 'y',
-							bandIds: bandIds ?? yData,
-							channels: [[BINDINGS.X, xData]],
+							bandIds: bandIds ?? y,
+							channels: [[BINDINGS.X, x]],
 							land,
 							scaled: SCALED_X
 						};
 			// The band's own channel: a category id, never interpolated.
-			if (bandAxis === 'x') column(BINDINGS.X, xData);
-			else column(BINDINGS.Y, yData);
+			if (bandAxis === 'x') column(BINDINGS.X, x);
+			else column(BINDINGS.Y, y);
 		} else {
 			switches.release(renderer, positionInput);
-			column(BINDINGS.X, xData);
-			column(BINDINGS.Y, yData);
+			column(BINDINGS.X, x);
+			column(BINDINGS.Y, y);
 			// What a switch starts from: the scales these rows are drawn under.
-			switches.noteDrawn(xData.length);
+			switches.noteDrawn(x.length);
 		}
-		column(BINDINGS.RADIUS, radiusData);
-		column(BINDINGS.ALPHA, alphaData);
-		if (colorValueData) column(BINDINGS.COLOR, colorValueData);
+		column(BINDINGS.RADIUS, r);
+		column(BINDINGS.ALPHA, alpha);
+		if (color) column(BINDINGS.COLOR, color);
 		else {
 			switches.letGo(BINDINGS.COLOR, renderer);
 			columns.push([BINDINGS.COLOR, null]);
@@ -651,17 +742,25 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 		// A one-element array is a constant. (One row of a per-row array reads
 		// element 0 either way.) With no colour column the binding is a stand-in
 		// shorter than the rows: stride 0 keeps the read, unused, inside it.
-		view.setUint32(UNIFORM_OFFSETS.RADIUS_STRIDE, strideOf(radiusData), LE);
-		view.setUint32(UNIFORM_OFFSETS.ALPHA_STRIDE, strideOf(alphaData), LE);
-		view.setUint32(UNIFORM_OFFSETS.COLOR_STRIDE, colorValueData ? 1 : 0, LE);
+		view.setUint32(UNIFORM_OFFSETS.RADIUS_STRIDE, strideOf(r), LE);
+		view.setUint32(UNIFORM_OFFSETS.ALPHA_STRIDE, strideOf(alpha), LE);
+		view.setUint32(UNIFORM_OFFSETS.COLOR_STRIDE, color ? 1 : 0, LE);
 		// The mask, once its bits are computed (`ready` is the one thing read
 		// reactively: computing it again on a brush frame runs nothing here).
-		const masked = mask?.ready ? mask : null;
+		// Of entities, which have a row; travelling, every one: one that has none
+		// on either side is nowhere (NaN), and one that leaves is still fading.
+		const masked: RowBits | null = set
+			? entities.travelling
+				? null
+				: set.present
+			: mask?.ready
+				? mask
+				: null;
 		// Culled: a table's rows, drawn as the list each cell keeps. The mask
 		// is then read by the culling, and the draw binds the list.
 		const culled =
 			// A table's rows only: a result's column on the GPU is never culled.
-			culledInput && !faceted && isResident(xData) && isResident(yData);
+			culledInput && !faceted && isResident(x) && isResident(y);
 		const rowMode = culled ? ROW_MODE.LIST : masked ? ROW_MODE.MASK : ROW_MODE.ALL;
 		// Bound where it is, as a column; its bits (or rows) change under the binding.
 		const rowsBound = culled ? cull : masked;
@@ -686,24 +785,30 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 		// image of itself while its chart pans (pan-image.ts), drawn in slices
 		// across frames (about IMAGE_SLICE_ROWS rows a slice).
 		renderer.imageable = culled;
-		const slices = culled ? Math.max(1, Math.ceil(xData.length / IMAGE_SLICE_ROWS)) : 0;
+		const slices = culled ? Math.max(1, Math.ceil(x.length / IMAGE_SLICE_ROWS)) : 0;
 		renderer.imageSlices = slices;
 		renderer.drawImageSlice = drawSlice;
 		cullInputs.slices = slices;
 		cullInputs.renderer = culled ? renderer : null;
-		cullInputs.rows = culled ? xData.length : 0;
+		cullInputs.rows = culled ? x.length : 0;
 		// While a switch moves a binding, the culling reads where it is drawn.
 		cullInputs.x = !culled
 			? null
-			: switches.moving(BINDINGS.X)
+			: moving(BINDINGS.X)
 				? renderer.resolvedColumn(BINDINGS.X)
-				: (xData as TableColumn);
+				: (x as GpuColumn);
 		cullInputs.y = !culled
 			? null
-			: switches.moving(BINDINGS.Y)
+			: moving(BINDINGS.Y)
 				? renderer.resolvedColumn(BINDINGS.Y)
-				: (yData as TableColumn);
-		cullInputs.radius = culled && !(radiusData instanceof Float32Array) ? radiusData : null;
+				: (y as GpuColumn);
+		cullInputs.radius = !culled
+			? null
+			: moving(BINDINGS.RADIUS)
+				? renderer.resolvedColumn(BINDINGS.RADIUS)
+				: r instanceof Float32Array
+					? null
+					: r;
 		cullInputs.mask = culled ? masked : null;
 		cullInputs.cell = cullCell;
 		cullInputs.panX = PANS.has(chartContext.scaleTypes?.x ?? '');
@@ -719,11 +824,11 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 			columns,
 			// What each axis's positions were made less (MarkLifecycleV2.gpuOrigins):
 			// a commit after either moved is the same rows again, and lands.
-			originX,
-			originY,
+			originX: set ? set.origins.x : originX,
+			originY: set ? set.origins.y : originY,
 			vertex: facetRows ? [[FACET_VERTEX_SLOT, facetRows]] : undefined,
 			uniforms: [[BINDINGS.CONSTANTS, new Uint8Array(buffer)]],
-			count: xData.length
+			count: x.length
 		});
 	});
 
@@ -842,6 +947,7 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 		const r = host.renderer;
 		// Every column held, and every switch's new column: none stays held.
 		switches.destroy();
+		entities.destroy();
 		const qgb = quadGeometryBuffer;
 		host.destroy();
 		const retained =
