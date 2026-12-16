@@ -175,6 +175,32 @@ tenth and a thousandth of the extent wide):
 The decision it made: the range is asked of the column. If `column` stopped being the cheapest, the
 DOUBLE offset already built for the brush dimension is exact too and needs no type's special case.
 
+## An entity's slot, and one row an entity (`tableColumnSql`, `entityCountSql`, `entityUniqueSql` in `src/lib/query-engine/table-columns.ts`)
+
+A slot column numbers a table's entities (the distinct values of one column) 0 to K − 1 by the
+first rowid of each, and joins the numbers back to the rows.
+
+| Assumption                                                                                                    | Check                                                                                                       | If it fails                                                                            |
+| ------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
+| `GROUP BY` makes one group of the NULLs, and `IS NOT DISTINCT FROM` joins them to it                          | node: `table-columns.integration.test.ts`, "numbers the entities of … by their first row, a NULL being one" | the rows of a NULL entity are missing from the column, and every row after them shifts |
+| `count(DISTINCT (a, b))` counts a pair with a NULL in it as a pair, and `count(DISTINCT a)` leaves a NULL out | node: the same file, "a NULL on either side is a value of its own", "not with …"                            | a table with duplicates passes as one row an entity, or one without them does not      |
+| `IS NOT DISTINCT FROM` is planned as a hash join                                                              | the timing below                                                                                            | the join is quadratic: a slot column of a large table never arrives                    |
+| Numbering by first row costs less than a sort of the values                                                   | the timing below                                                                                            | `dense_rank() OVER (ORDER BY …)` is simpler SQL, but orders the dots by value          |
+
+5M rows, 500k entities in 10 periods, ms, medians of three. DuckDB-WASM v1.3.2 run in Node, not in
+a browser, 2026-12-16; each column written to a temp table, so no transfer is in it:
+
+| Statement                                         | INTEGER | short text | md5 text |
+| ------------------------------------------------- | ------- | ---------- | -------- |
+| a plain f32 column, for scale                     | 347     | 339        | 327      |
+| a slot column, by first row (what is sent)        | 542     | 753        | 728      |
+| by `dense_rank()` over the values                 | 830     | 2763       | 3848     |
+| one row an entity at a period (`entityUniqueSql`) | 413     | 491        | 518      |
+| the count of entities (`entityCountSql`)          | 92      | 158        | 164      |
+
+Decided: one statement for every type. `value - min(value)` for an integer column took 348 ms, but
+would draw in another order. Each is read once a table version.
+
 ## The f32 channel beside it
 
 `CAST((epoch(col) - t0) AS REAL)`: `epoch()` is a DOUBLE of seconds, so a microsecond after the

@@ -12,7 +12,7 @@
 import { column as sqlColumn } from '@uwdata/mosaic-sql';
 import type { MaskClauseKey } from '$lib/gpu/TableMasks.svelte';
 import type { Clause } from '$lib/query-engine/CrossfilterSelection.svelte';
-import { isMaskable } from '$lib/query-engine/mask-clauses';
+import { isMaskable, pointOf } from '$lib/query-engine/mask-clauses';
 import { tableColumnExpr } from '$lib/query-engine/table-columns';
 
 /** The clause id of a mark's own filter in a mask: no selection source is named so. */
@@ -30,7 +30,8 @@ export interface MaskShape {
 	/** Source, column, second column or '', a clause: what `parts` was built from. */
 	readonly signature: readonly string[];
 	/**
-	 * One a mask clause: axis 0 a 1D brush, 1 and 2 a 2D brush's x and y, 3 a
+	 * One a mask clause: axis 0 a 1D brush (or one value of an integer column,
+	 * `pointOf`: an interval of that value alone), 1 and 2 a 2D brush's x and y, 3 a
 	 * set of categories, whose `column` is the field's identity key, 4 a
 	 * clause the database evaluates, 5 the mark's own filter, whose `column`
 	 * is its SQL.
@@ -54,10 +55,16 @@ export function noteClause(
 	sourceId: string,
 	clause: Clause,
 	isNumeric: (column: string) => boolean,
-	hasCategoryIds: (key: string, values: ReadonlySet<unknown>) => boolean
+	hasCategoryIds: (key: string, values: ReadonlySet<unknown>) => boolean,
+	isInteger: (column: string) => boolean
 ): void {
-	// The database's: its bits are read, whatever the clause is.
 	if (!isMaskable(clause, isNumeric, hasCategoryIds)) {
+		// One value of an integer column, its field without ids: an interval.
+		if (pointOf(clause, isInteger) !== null) {
+			notes.push(sourceId, clause.categorical!.key, '');
+			return;
+		}
+		// The database's: its bits are read, whatever the clause is.
 		notes.push(sourceId, '', SQL_PART);
 		return;
 	}

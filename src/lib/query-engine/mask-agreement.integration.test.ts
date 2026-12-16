@@ -30,6 +30,7 @@ import {
 	f32AtMost,
 	f32IntervalSql,
 	maskedClauseSql,
+	pointOf,
 	realLiteral
 } from './mask-clauses';
 import { buildColumnRef, intervalPredicate } from '$lib/interactors/brush-utils';
@@ -108,6 +109,30 @@ describe.each(['small', 'medium', 'r'])('an interval on %s (exact)', (column) =>
 		const nulls = await one(`SELECT count(*)::DOUBLE AS n FROM t WHERE ${column} IS NULL`);
 		expect(nulls).toBeGreaterThan(0);
 		expect(await onGpu(column, -1e30, 1e30)).toBe(ROWS - nulls);
+	});
+});
+
+describe('one value of an integer column, as a toggle selects it', () => {
+	it('is the rows its own predicate selects, as an interval from the value to itself', async () => {
+		for (const [column, values] of [
+			['small', [-1500, -1, 0, 1, 1499, 9999]],
+			['medium', [0, 61850, 9999999]],
+			// Integers past 2^24 round onto it: none may pass for one below.
+			['big', [2 ** 24 - 1]]
+		] as const) {
+			for (const value of values) {
+				const predicate = `${column} IN (${value})`;
+				const clause = {
+					predicate,
+					value: [[value]],
+					categorical: { key: column, values: new Set([value]) }
+				};
+				const point = pointOf(clause, () => true);
+				expect(point).toBe(value);
+				const n = await one(`SELECT count(*)::DOUBLE AS n FROM t WHERE ${predicate}`);
+				expect([column, value, await onGpu(column, point!, point!)]).toEqual([column, value, n]);
+			}
+		}
 	});
 });
 

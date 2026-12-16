@@ -3,6 +3,7 @@ import type { Clause } from '$lib/query-engine/CrossfilterSelection.svelte';
 import { maskShapeOf, noteClause, noteOwn, OWN_ID, sameNotes } from './mask-shape';
 
 const numeric = (column: string) => column !== 'name';
+const integer = (column: string) => column === 'year';
 const withIds = () => true;
 const withoutIds = () => false;
 
@@ -25,7 +26,9 @@ function notesOf(
 ): string[] {
 	const notes: string[] = [];
 	if (own !== null) noteOwn(notes, own);
-	for (const [sourceId, clause] of clauses) noteClause(notes, sourceId, clause, numeric, hasIds);
+	for (const [sourceId, clause] of clauses) {
+		noteClause(notes, sourceId, clause, numeric, hasIds, integer);
+	}
 	return notes;
 }
 
@@ -62,6 +65,20 @@ describe('a mask shape', () => {
 			expect(shape.parts).toEqual([{ sourceId: 's', id: 's', column: '', axis: 4 }]);
 			expect(shape.key).toEqual([{ id: 's', expr: 'sql:s', kind: 'bits' }]);
 		}
+	});
+
+	it('is an interval for one value of an integer column whose field has no ids', () => {
+		const one = maskShapeOf(notesOf([['t', toggle('year', [2004])]], null, withoutIds));
+		expect(one.parts).toEqual([{ sourceId: 't', id: 't', column: 'year', axis: 0 }]);
+		// The column a brush on it reads, so the two share it.
+		expect(one.key[0].expr).toBe(maskShapeOf(notesOf([['b', brush1D('year')]])).key[0].expr);
+		// Another year is the same shape: no mask is made again for a click.
+		const next = notesOf([['t', toggle('year', [2005])]], null, withoutIds);
+		expect(sameNotes(one.signature, next)).toBe(true);
+		// Two years are the database's; with ids, one is a set like any other.
+		const two = maskShapeOf(notesOf([['t', toggle('year', [2004, 2005])]], null, withoutIds));
+		expect(two.parts[0].axis).toBe(4);
+		expect(maskShapeOf(notesOf([['t', toggle('year', [2004])]])).parts[0].axis).toBe(3);
 	});
 
 	it("puts the mark's own filter first, with its SQL in the key", () => {

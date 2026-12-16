@@ -979,6 +979,7 @@ export class MarkLifecycleV2 {
 			filterGroup,
 			route: () => this.#route,
 			isNumericColumn: this.#isNumericColumn,
+			isIntegerColumn: this.#isIntegerColumn,
 			queryEngine,
 			gpu: () => chartContext.gpuCoordinator,
 			invalidate: this.#invalidateCharts

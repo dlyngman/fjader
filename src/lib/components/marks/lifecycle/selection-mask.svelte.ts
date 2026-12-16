@@ -32,6 +32,7 @@ import {
 	f32AtLeast,
 	f32AtMost,
 	maskedClauseSql,
+	pointOf,
 	predicateSql
 } from '$lib/query-engine/mask-clauses';
 import type { QueryEngine } from '$lib/query-engine/QueryEngine';
@@ -58,6 +59,8 @@ export interface SelectionMaskHost {
 	readonly route: () => MarkRoute;
 	/** Whether a column of the table is a number (a stable function, for the walk). */
 	readonly isNumericColumn: (column: string) => boolean;
+	/** Whether a column of the table holds integers (stable, likewise). */
+	readonly isIntegerColumn: (column: string) => boolean;
 	readonly queryEngine: QueryEngine;
 	/** The mask store's owner, or none: without one there is no mask. */
 	readonly gpu: () => { readonly tableMasks: TableMasks } | null | undefined;
@@ -142,7 +145,15 @@ export class SelectionMask {
 	#notes: string[] = [];
 	#visitShape = (clause: Clause, sourceId: string): void => {
 		if (!this.#host.filterGroup.selection.applies(sourceId, clause, this.#walkRoute)) return;
-		noteClause(this.#notes, sourceId, clause, this.#host.isNumericColumn, this.#hasCategoryIds);
+		const host = this.#host;
+		noteClause(
+			this.#notes,
+			sourceId,
+			clause,
+			host.isNumericColumn,
+			this.#hasCategoryIds,
+			host.isIntegerColumn
+		);
 	};
 
 	/** The mask held for `#shape`, or null. */
@@ -343,6 +354,12 @@ export class SelectionMask {
 						if (id !== undefined) members.push(id);
 					}
 					masks.setMembers(mask, part.id, members);
+					continue;
+				}
+				// A toggle's one value: the interval from it to itself.
+				const point = clause ? pointOf(clause, this.#host.isIntegerColumn) : null;
+				if (point !== null) {
+					masks.setBounds(mask, part.id, point, point);
 					continue;
 				}
 				const schema = clause?.schema;
