@@ -469,7 +469,8 @@ export type TransformSpec =
 	| StackYTransformSpec
 	| StackXTransformSpec
 	| NormalizeTransformSpec
-	| DodgeTransformSpec;
+	| DodgeTransformSpec
+	| KdeTransformSpec;
 
 export interface FilterTransformSpec {
 	transform: 'filter';
@@ -514,6 +515,12 @@ export interface NormalizeTransformSpec {
 
 export interface DodgeTransformSpec {
 	transform: 'dodge';
+	bandwidth?: number;
+}
+
+/** kde(): smooths a binned path mark's value along its bins; bandwidth in the binned axis's data units. */
+export interface KdeTransformSpec {
+	transform: 'kde';
 	bandwidth?: number;
 }
 

@@ -171,12 +171,23 @@ export class TransformCompiler {
 		return facts ? ({ ...this.markConfig, ...facts } as MarkConfig) : this.markConfig;
 	}
 
-	applyToData(data: DataAccessor, config: MarkConfig, scales: ScaleMap = {}): DataAccessor {
+	/**
+	 * Apply the JS transforms. `facts` are what is true of THIS result (its
+	 * row layout), merged over the mark config for this call only, as for
+	 * applyToQuery.
+	 */
+	applyToData(
+		data: DataAccessor,
+		config: MarkConfig,
+		scales: ScaleMap = {},
+		facts?: Partial<MarkConfig>
+	): DataAccessor {
 		let result = data;
+		const merged = facts ? ({ ...config, ...facts } as MarkConfig) : config;
 
 		for (const transform of this.jsTransforms) {
 			try {
-				result = transform.apply(result, config, scales);
+				result = transform.apply(result, merged, scales);
 			} catch (error) {
 				throw new Error(
 					`Failed to apply ${transform.type} transform: ${(error as Error).message}`,

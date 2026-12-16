@@ -16,6 +16,7 @@ import type { SelectionResponse } from '$lib/components/rendering/activity-reads
 export type NullsResponse = 'keep' | 'drop';
 import type { RollingAvgNode } from '$lib/sql/rolling-avg';
 import type { ScaleRequirementFacts } from '$lib/scales/ScalePriorities';
+import type { RowLayout } from '$lib/components/marks/lifecycle/row-layout';
 
 // ---------------------------------------------------------------------------
 // Scales
@@ -264,6 +265,12 @@ export interface MarkConfig {
 	 * has no `fill` to stack by. Absent: the `fill`.
 	 */
 	series?: string | null;
+	/**
+	 * How the result the JS transforms are handed is laid out (row-layout.ts),
+	 * worked out from it before they run: a `grid` when `dense()` padded it,
+	 * row `(f·B + b)·S + s`. Set for the JS stage only (applyToData's facts).
+	 */
+	rowLayout?: RowLayout;
 	/**
 	 * The mark joins its rows into paths (a line, an area): a topN without a
 	 * series to rank (`rankedSeries`) has nothing sensible to keep there, and

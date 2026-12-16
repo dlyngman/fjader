@@ -83,8 +83,8 @@ https://github.com/observablehq/plot
 
 fjader's mark API borrows from Observable Plot, though it is its own API and
 not compatible with Plot's: mark names and channels, the shorthands that imply
-stacking (x for x1/x2, y for y1/y2), the stackX/stackY conventions, z as the
-series grouping channel, and many defaults.
+stacking (x for x1/x2, y for y1/y2), the stackX/stackY conventions, a series
+grouping channel (Plot's z, fjader's by), and many defaults.
 
 fjader contains no code from Observable Plot; its license is included as a
 courtesy. Observable Plot's license (ISC):

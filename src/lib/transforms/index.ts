@@ -1271,13 +1271,18 @@ export function dense(options: { enabled?: boolean; stack?: 'y' | 'x' | null } =
 export function withDenseCategories(transforms: Transform[], enabled = true): Transform[] {
 	if (!enabled) return transforms;
 	if (transforms.some((t) => t.type === 'dense')) return transforms;
-	// A JS-engine pipeline computes membership client-side and never sees the
-	// SQL path, so a SQL transform in front of it would be applied to a query
-	// whose result it does not produce.
-	if (transforms.some((t) => t.stage === 'js')) return transforms;
 
-	const stackAt = transforms.findIndex((t) => t.type === 'stack');
-	if (stackAt === -1) return [...transforms, dense()];
+	// A SQL stack: a JS one (engine: 'js') runs after the padding like any JS transform.
+	const stackAt = transforms.findIndex((t) => t.type === 'stack' && t.stage === 'sql');
+	if (stackAt === -1) {
+		// Ahead of the JS transforms, which then see the padded grid: a smoothing
+		// pass (kde) needs every bin, and a JS stack sums a missing row as none,
+		// a padded one as zero, the same. SQL precedes JS, so this is the last
+		// SQL step.
+		const jsAt = transforms.findIndex((t) => t.stage === 'js');
+		if (jsAt === -1) return [...transforms, dense()];
+		return [...transforms.slice(0, jsAt), dense(), ...transforms.slice(jsAt)];
+	}
 	// Which way the stack runs: its band is the other axis's channel.
 	const direction = transforms[stackAt].spec?.transform === 'stackX' ? 'x' : 'y';
 	const d = dense({ stack: direction });
@@ -2399,3 +2404,4 @@ export function withImplicitStack(
 }
 
 export { TransformCompiler } from './TransformCompiler';
+export { kde, type KdeOptions } from './kde';

@@ -888,6 +888,19 @@ export class MarkLifecycleV2 {
 	// --- Domain State ---
 	#channelsNeedingDataDomain: Set<string> = new Set();
 	#dataDerivedDomainsSet = $state(false);
+	/** The last result and data a JS transform's parameter change was compared with (see the effect). */
+	#jsSeen: { dv: number; data: DataAccessor } | null = null;
+	/** JS transform parameter changes, counted: each is new values on the same result. */
+	#reparams = $state(0);
+	/**
+	 * The version of the rows the mark draws: a new result, or new values on
+	 * the same one from a JS transform's parameter. Zero before a result. The
+	 * changes ride below the result's version: 2^20 of them a result is more
+	 * than a scrub makes.
+	 */
+	#rowsVersion: number = $derived(
+		this.dataVersion === 0 ? 0 : this.dataVersion * 2 ** 20 + this.#reparams
+	);
 	#globalAggregatesSet = $state(false);
 	#skipDomainUpdateForAxis: string | null = null;
 	#lastBandDomainDataVersion: number | null = null;
@@ -1243,7 +1256,8 @@ export class MarkLifecycleV2 {
 			// (#buildFitDomainQuery), so that mark writes eagerly.
 			eager: () => !!this.#reactiveConfig.fitDomain && this.#transformCompiler.hasJSTransforms(),
 			readsTable: () => this.#readsTable,
-			dataVersion: () => this.dataVersion,
+			// Its rows' version: a JS transform's parameter rewrites them too.
+			dataVersion: () => this.#rowsVersion,
 			hasRows: () => !!(this.data?.length || this.resident?.rows),
 			hovered: () => chartContext.hovered ?? true,
 			gesturing: () => chartContext.gesturing ?? false,
@@ -1793,6 +1807,31 @@ export class MarkLifecycleV2 {
 				// After the domains: the last release opens the gate, and the
 				// scales snap to every mark's extent only until then.
 				this.#releaseEntrance();
+			});
+		});
+
+		// A JS transform's parameter changed (kde's bandwidth, given as a getter):
+		// the same result, other values. The value axis registers again, as for
+		// a rebin, and the tooltip copy is written again (#rowsVersion). Only
+		// for a mark binned on one axis, the kind a smoothing pass walks: a
+		// transform that reads a scale (dodge) recomputes on every pan frame,
+		// and must not register for it.
+		$effect(() => {
+			if (!this.setupComplete) return;
+			const data = this.data;
+			untrack(() => {
+				const dv = this.dataVersion;
+				const binned = !!this.#bins.binnedAxis();
+				if (!data || dv === 0 || !binned || !this.#transformCompiler.hasJSTransforms()) {
+					this.#jsSeen = null;
+					return;
+				}
+				const seen = this.#jsSeen;
+				this.#jsSeen = { dv, data };
+				// A new result is the domain effect's; the same data is nothing.
+				if (!seen || seen.dv !== dv || seen.data === data) return;
+				this.#handleDataDomains(dv, true);
+				this.#reparams++;
 			});
 		});
 
@@ -2609,14 +2648,16 @@ export class MarkLifecycleV2 {
 	 * Register data-derived domains after query results arrive.
 	 * Called from the domain registration effect when dataVersion changes.
 	 */
-	#handleDataDomains(dv: number): void {
+	#handleDataDomains(dv: number, reparam = false): void {
 		const arrowTable = this.#handle?.arrowTable;
 		if (!arrowTable || arrowTable.numRows === 0) return;
 		if (this.#config.passiveScales) return;
 
 		const data = this.data;
 		// Taken from every result, so the step compared with is the last drawn.
-		const rebin = !!data && this.#bins.takeBinStep();
+		// A JS transform's parameter changing (`reparam`) is no new result: the
+		// same bins, other values on the value axis, registered as a rebin's.
+		const rebin = reparam || (!!data && this.#bins.takeBinStep());
 
 		// Once domains are derived from the first query result, skip
 		// re-registration on subsequent results (e.g., crossfilter updates).
@@ -3517,14 +3558,23 @@ export class MarkLifecycleV2 {
 		// dependencies of every mark with a JS transform, and one animating (a
 		// pan, a zoom) reran the transforms every frame with no data changed.
 		const chart = this.#chartContext;
-		return this.#transformCompiler.applyToData(accessor, this.#transformConfig, {
-			get x() {
-				return chart.xScale;
+		// The result's grid, as the query padded it: what a pass along its bins
+		// (kde) walks. Worked out before the transforms, which may change values
+		// but not the rows.
+		const rowLayout = this.#declaredLayout(this.#gridOf(accessor));
+		return this.#transformCompiler.applyToData(
+			accessor,
+			this.#transformConfig,
+			{
+				get x() {
+					return chart.xScale;
+				},
+				get y() {
+					return chart.yScale;
+				}
 			},
-			get y() {
-				return chart.yScale;
-			}
-		});
+			{ rowLayout }
+		);
 	});
 
 	/** Facet index data for GPU upload. */
@@ -3858,6 +3908,11 @@ export class MarkLifecycleV2 {
 	#resultGrid: ResultGrid | null = $derived.by(() => {
 		const data = this.data;
 		if (!data || data.length === 0) return null;
+		return this.#gridOf(data);
+	});
+
+	/** `data` as a grid of the current result's parts (result-grid.ts). */
+	#gridOf(data: DataAccessor): ResultGrid {
 		const handle = this.#handle;
 		return new ResultGrid(
 			data,
@@ -3866,7 +3921,19 @@ export class MarkLifecycleV2 {
 			this.#bins.binnedAxis(),
 			(channels, facts) => this.#transformCompiler.alignment(channels, facts)
 		);
-	});
+	}
+
+	/** How `grid`'s rows are laid out, as its query declared them (row-layout.ts). */
+	#declaredLayout(grid: ResultGrid): RowLayout {
+		if (!grid.parts || grid.data.length === 0) return RUNS;
+		const data = grid.data;
+		return rowLayoutOf(
+			grid.aligned,
+			data.length,
+			(channel) => data.getColumn(channel) as ArrayLike<number> | null,
+			grid.channels.includes(FACET_CHANNEL)
+		);
+	}
 
 	/**
 	 * How the current result's rows are laid out, for a renderer that joins
@@ -3880,13 +3947,7 @@ export class MarkLifecycleV2 {
 	readonly rowLayout: RowLayout = $derived.by(() => {
 		const grid = this.#resultGrid;
 		if (!grid || !grid.parts) return RUNS;
-		const data = grid.data;
-		const declared = rowLayoutOf(
-			grid.aligned,
-			data.length,
-			(channel) => data.getColumn(channel) as ArrayLike<number> | null,
-			grid.channels.includes(FACET_CHANNEL)
-		);
+		const declared = this.#declaredLayout(grid);
 		const readable = this.#config._rowLayouts;
 		return readable ? layoutFor(declared, readable, this.#config.markType) : declared;
 	});
