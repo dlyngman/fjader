@@ -724,6 +724,28 @@ describe('asking for a frame', () => {
 });
 
 describe('letting go', () => {
+	it('not while someone else holds it: the mark after it gets the same mask, its bits computed', async () => {
+		const { store, frame } = setup();
+		const r = reads();
+		const key: TableMaskKey = {
+			table: 't',
+			tableVersion: 1,
+			order: 'rowid',
+			clauses: [{ id: 'year', expr: 'f32:"year"' }]
+		};
+		const mask = store.acquire(key, 100, r.read);
+		store.setBounds(mask, 'year', 1, 1);
+		expect(mask.hold()).toBe(true);
+		store.release(mask);
+		expect(mask.buffer).not.toBeNull();
+		expect(store.acquire(key, 100, r.read)).toBe(mask);
+		store.release(mask);
+		mask.release();
+		expect(mask.buffer).toBeNull();
+		expect(mask.hold()).toBe(false);
+		expect(frame()).toEqual([]);
+	});
+
 	it('at the last holder retires the mask and its uniforms and releases its columns', async () => {
 		const { store, host, retired, made } = setup();
 		const r = reads();

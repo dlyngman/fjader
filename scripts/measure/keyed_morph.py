@@ -85,6 +85,7 @@ def report(name: str, log: dict) -> None:
         total = [subs['timings'][s]['sumMs'] for s in pick if subs['timings'][s]]
         print(f'     {"submit":<12} n={len(total):<5} p50={f(q(total, 0.5))} p95={f(q(total, 0.95))} max={f(max(total) if total else None)}')
         if moving:
+            # A scale type (log, linear) is listed as a period: the same dots, another axis.
             print('   period  entity step  first morph  last morph  submits/s  work p50/p95')
         for sw in switches if moving else []:
             here = by_phase.get(sw['phase'], [])

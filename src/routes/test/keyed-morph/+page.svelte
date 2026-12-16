@@ -307,6 +307,16 @@
 					await sleep(1500);
 					switches.push({ variant, index: i, period, t, phase: `${variant}/${i}` });
 				}
+				// The scale alone: the dots are to set off with the axis, nothing read again.
+				for (const type of ['log', 'linear']) {
+					timing = `${variant}: a ${type} axis`;
+					await frame();
+					probe.setPhase(`${variant}/${type}`);
+					const t = performance.now();
+					xType = type;
+					await sleep(2500);
+					switches.push({ variant, period: type, t, phase: `${variant}/${type}` });
+				}
 				timing = `${variant}: pan`;
 				await panAndZoom(probe, variant);
 				probe.setPhase(`${variant}/end`);

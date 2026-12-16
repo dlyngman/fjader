@@ -43,6 +43,9 @@ export interface RowBits {
 	readonly version: number;
 	/** Whether the bits are still an earlier selection's, others on their way (`TableMask.pending`). */
 	readonly pending?: boolean;
+	/** One more holder, where a store counts them (`TableMask`). Pair with `release`. */
+	hold?(): boolean;
+	release?(): void;
 }
 
 /** Which rows are in: every one, or those whose bit is set. Other tests are other kernels (EntityShader). */

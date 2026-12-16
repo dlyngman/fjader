@@ -111,6 +111,8 @@ export class EntityMorph {
 	/** The scales the positions were last committed under. */
 	#scales: { x: ChannelScale | null; y: ChannelScale | null } = { x: null, y: null };
 	#sources: EntityInput | null = null;
+	/** What is held of them (#keep). */
+	#kept: { release?(): void }[] = [];
 
 	constructor(host: EntityMorphHost, channels: readonly EntityChannel[], alpha: EntityChannel) {
 		this.#host = host;
@@ -158,6 +160,7 @@ export class EntityMorph {
 			this.#count = input.count;
 		}
 		if (input !== this.#sources) {
+			this.#keep(input);
 			this.#sources = input;
 			this.#columns!.setSources(input);
 			this.#host.invalidate();
@@ -172,6 +175,26 @@ export class EntityMorph {
 			if (this.#held && this.#columns!.current) this.#release(this.#drawn);
 		}
 		return this.#drawn;
+	}
+
+	/**
+	 * Hold what the entities are gathered from, the bits included, and let go
+	 * of what they were gathered from before. A mark's lifecycle releases it
+	 * all when it is replaced (another scale type, another x), and its successor
+	 * asks for most of it again: held by nobody, every column would be read
+	 * from the database before the dots could move.
+	 */
+	#keep(input: EntityInput | null): void {
+		const before = this.#kept;
+		this.#kept = [];
+		if (input) {
+			const { slots, columns, test } = input;
+			const bits = test.kind === 'bits' ? [test.bits] : [];
+			for (const held of [slots, ...Object.values(columns), ...bits]) {
+				if (held.hold?.()) this.#kept.push(held);
+			}
+		}
+		for (const held of before) held.release?.();
 	}
 
 	/** After a commit of the set `update` gave: the scales it is drawn under. */
@@ -297,6 +320,7 @@ export class EntityMorph {
 		this.#columns?.destroy();
 		this.#columns = null;
 		this.#drawn = null;
+		this.#keep(null);
 		this.#sources = null;
 		this.#id = '';
 	}

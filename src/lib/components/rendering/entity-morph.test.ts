@@ -351,6 +351,47 @@ describe('EntityMorph', () => {
 		expect(s.take()).toEqual(['landed a', 'changed']);
 	});
 
+	it('holds what it is gathered from while the lifecycle is replaced, and lets go after', () => {
+		const s = setup();
+		const holders = new Map<string, number>();
+		const counted = (of: string): GpuColumn => ({
+			...column(of),
+			hold: () => (holders.set(of, (holders.get(of) ?? 0) + 1), true),
+			release: () => void holders.set(of, holders.get(of)! - 1)
+		});
+		const input = (x: string, bits: string): EntityInput => ({
+			...s.input({ x: counted(x), y: counted('life') }),
+			slots: counted('slot'),
+			test: { kind: 'bits', bits: counted(bits) }
+		});
+		const held = () => [...holders].filter(([, n]) => n > 0);
+		const first = input('gdp', 'mask');
+		s.morph.update(first, false);
+		s.gather();
+		s.morph.update(first, false);
+		s.morph.noteDrawn();
+		const all = [
+			['slot', 1],
+			['gdp', 1],
+			['life', 1],
+			['mask', 1]
+		];
+		expect(held()).toEqual(all);
+		// The lifecycle goes, and lets go of its own holds: these are what is left.
+		s.morph.update(null, true);
+		expect(held()).toEqual(all);
+		// Its successor draws x from another column.
+		s.morph.update(input('life_exp', 'mask'), false);
+		expect(held()).toEqual([
+			['slot', 1],
+			['life', 1],
+			['mask', 1],
+			['life_exp', 1]
+		]);
+		s.morph.update(null, false);
+		expect(held()).toEqual([]);
+	});
+
 	it('gives the entities up when the rows are drawn, and while pending keeps them', () => {
 		const s = setup();
 		const { drawn } = s.atRest();

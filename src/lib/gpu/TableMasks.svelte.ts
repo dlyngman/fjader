@@ -243,9 +243,21 @@ export class TableMask {
 	readonly invalidators: (() => void)[] = [];
 	readonly clauses: MaskClause[] = [];
 
-	constructor(key: TableMaskKey, rows: number) {
+	#store: Pick<TableMasks, 'retain' | 'release'>;
+
+	constructor(key: TableMaskKey, rows: number, store: Pick<TableMasks, 'retain' | 'release'>) {
 		this.key = key;
 		this.rows = rows;
+		this.#store = store;
+	}
+
+	/** One more holder, through its store (TableMasks.retain). Pair with `release`. */
+	hold(): boolean {
+		return this.#store.retain(this);
+	}
+
+	release(): void {
+		this.#store.release(this);
 	}
 
 	/**
@@ -320,6 +332,17 @@ export class TableMasks {
 		// members and no landing read.
 		if (!mask.ready && this.#stale(mask)) invalidate?.();
 		return mask;
+	}
+
+	/**
+	 * One more holder of a mask already held: one who keeps it, and the columns
+	 * it reads, past the mark that acquired it (a driver whose mark's lifecycle
+	 * is replaced). False, and nothing held, for one given up.
+	 */
+	retain(mask: TableMask): boolean {
+		if (mask.holders === 0) return false;
+		mask.holders++;
+		return true;
 	}
 
 	/** One mark lets go. At none, the mask and its hold on the columns are given up. */
@@ -677,7 +700,7 @@ export class TableMasks {
 		read: (expr: string) => ColumnRead,
 		readBits: ((sql: string) => BitsRead) | undefined
 	): TableMask {
-		const mask = new TableMask(key, rows);
+		const mask = new TableMask(key, rows, this);
 		const device = this.#host.device;
 		if (!device) {
 			mask.error = 'no WebGPU device';
