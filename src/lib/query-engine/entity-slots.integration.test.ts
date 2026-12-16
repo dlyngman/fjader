@@ -82,11 +82,15 @@ const inOrder = (rows: Row[]) => [...rows].sort((a, b) => Number(a.__by) - Numbe
 async function partsFor(
 	table: string,
 	select: Row,
-	joins: { channel: string; dim: string }[] = []
+	joins: { channel: string; dim: string }[] = [],
+	below?: number
 ) {
 	const parts = buildQueryParts(groupedByEntity(select, 'country'), null, false);
 	const dim = await engine.entitySlots(table, '"country"');
-	parts.idJoins = [...joins, { channel: ENTITY_CHANNEL, dim }];
+	parts.idJoins = [
+		...joins,
+		{ channel: ENTITY_CHANNEL, dim, ...(below !== undefined && { below }) }
+	];
 	return parts;
 }
 const sqlFor = (
@@ -128,6 +132,15 @@ describe('the slot table', () => {
 		expect(engine.entityLabels('long', '"country"', 7)).toBe(
 			engine.entityLabels('long', '"country"', 7)
 		);
+	});
+
+	it('its first values from the table itself, as the joined slots are, of a view too', async () => {
+		for (const table of ['long', 'seen']) {
+			const name = await engine.entitySlots(table, '"country"');
+			const values = (await rowsOf(`SELECT value FROM "${name}" ORDER BY id`)).map((s) => s.value);
+			expect(await engine.slotLabels(table, '"country"', 4096)).toEqual(values);
+			expect(await engine.slotLabels(table, '"country"', 7)).toEqual(values.slice(0, 7));
+		}
 	});
 
 	it('of a view, which has no rowid, is numbered by value: the same each time', async () => {
@@ -231,6 +244,71 @@ describe('a query grouped by its entity', () => {
 		expect(parts.hasWindowAggregates).toBe(true);
 		const rows = await rowsOf(sqlFor('long', parts as never));
 		expect(rows).toHaveLength(200);
+	});
+
+	it('capped (labels): only the entities below the cap, NULL among them where its slot is', async () => {
+		const parts = await partsFor('long', { x: avg('gdp') }, [], 7);
+		const rows = inOrder(await rowsOf(sqlFor('long', parts)));
+		expect(rows.map((r) => r.__by)).toEqual([0, 1, 2, 3, 4, 5, 6]);
+		const uncapped = inOrder(
+			await rowsOf(sqlFor('long', await partsFor('long', { x: avg('gdp') })))
+		);
+		expect(rows.map((r) => r.x)).toEqual(uncapped.slice(0, 7).map((r) => r.x));
+	});
+
+	it("of a query that does not aggregate: each row its entity's slot, capped too", async () => {
+		// One year: one row an entity. The NULL entity (e = 5) is slot 5.
+		const parts = await partsFor('long', { x: 'gdp', text: 'label' }, [], 7);
+		expect(parts.hasAggregates).toBe(false);
+		const rows = inOrder(await rowsOf(sqlFor('long', parts, [sql`year = 2003`])));
+		expect(rows.map((r) => r.__by)).toEqual([0, 1, 2, 3, 4, 5, 6]);
+		const want = await rowsOf(
+			`SELECT gdp::REAL AS x FROM long WHERE year = 2003 ORDER BY id LIMIT 7`
+		);
+		expect(rows.map((r) => r.x)).toEqual(want.map((r) => r.x));
+		const all = await rowsOf(
+			sqlFor('long', await partsFor('long', { x: 'gdp' }), [sql`year = 2003`])
+		);
+		expect(all).toHaveLength(20);
+	});
+
+	it('capped, reads the same from a preagg table', async () => {
+		await engine.exec(
+			`CREATE TABLE dense AS SELECT 'c' || (i % 20) AS country, (2000 + (i // 20) % 10)::INTEGER AS year, i AS gdp FROM range(40000) r(i)`
+		);
+		const group = new FilterGroup();
+		group.setEngine(engine);
+		const parts = await partsFor('dense', { x: avg('gdp'), y: count() }, [], 7);
+		const handle = engine.registerMark(
+			'm',
+			{ table: 'dense', baseTable: 'dense', parts, schema, transformCompiler: compiler() } as never,
+			group
+		);
+		handle.updateParams({ sort: undefined, limit: undefined });
+		await expect.poll(() => handle.dataVersion).toBeGreaterThan(0);
+		const toggle = group.registerToggle('year');
+		const sent: string[] = [];
+		const query = conn.query.bind(conn);
+		conn.query = (sql: string) => (sent.push(sql), query(sql));
+		await engine.activate(group, {
+			sourceId: 'toggle-year',
+			categoricalKey: 'year',
+			dims: [{ kind: 'value', field: 'year' }]
+		} as never);
+		toggle.set([[2003], [2004]]);
+		await expect.poll(() => sent.some((s) => s.includes('__dplot_preagg_'))).toBe(true);
+		await expect.poll(() => handle.dataVersion).toBeGreaterThan(1);
+		const got = inOrder([...(handle.arrowTable as unknown as Row[])]);
+		const want = inOrder(await rowsOf(sqlFor('dense', parts, [sql`year IN (2003, 2004)`])));
+		expect(got).toHaveLength(7);
+		expect(got.map((r) => [r.__by, r.x, r.y])).toEqual(want.map((r) => [r.__by, r.x, r.y]));
+		// The table itself holds no entity past the cap.
+		const name = /__dplot_preagg_[\w]+/.exec(sent.find((s) => s.includes('__dplot_preagg_'))!)![0];
+		expect(
+			await rowsOf(
+				`SELECT max("__by")::INT AS top, count(DISTINCT "__by")::INT AS n FROM "${name}"`
+			)
+		).toEqual([{ top: 6, n: 7 }]);
 	});
 
 	it('reads the same from a preagg table', async () => {

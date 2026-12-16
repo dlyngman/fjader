@@ -48,6 +48,19 @@ describe('TextSlots', () => {
 		expect(slots.commit()).toBeNull(); // nothing staged any more
 	});
 
+	it('keeps a row its string by key wherever the row went, a new key hidden', () => {
+		const atlas = fakeAtlas();
+		const slots = new TextSlots(atlas);
+		// Entities 7, 8, 9 (keys) with their strings.
+		slots.stage(['a', 'b', 'c'], style, [7, 8, 9]);
+		atlas.paint();
+		slots.commit();
+		// Entity 7 left, 5 came first: the rows shifted.
+		const interim = slots.stage(['e', 'b2', 'c2', 'f'], style, [5, 8, 9, 6]);
+		// 8 and 9 keep their old strings ('b', 'c': slots 1, 2) at their new rows.
+		expect(Array.from(interim!)).toEqual([-1, 1, 2, -1]);
+	});
+
 	it('keeps the old strings until the new ones are painted, then releases them', () => {
 		const atlas = fakeAtlas();
 		const slots = new TextSlots(atlas);

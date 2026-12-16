@@ -7,6 +7,7 @@
 		buildSelectFromChannels,
 		resolveChannel,
 		resolveChannelData,
+		toFloat32,
 		computeInstanceCount,
 		buildTooltipConfig,
 		MarkColor,
@@ -21,7 +22,8 @@
 	import { entityClockKey } from '$lib/animation/EntityClock';
 	import { channelExprKind } from '$lib/sql/expression-utils';
 	import { column as sqlColumn } from '@uwdata/mosaic-sql';
-	import type { EntityInput } from '../rendering/entity-morph';
+	import { resultColumns, type EntityInput, type EntityResult } from '../rendering/entity-morph';
+	import { ENTITY_CHANNEL } from './lifecycle/query-builder';
 	import type { TextAtlas, TextStyle } from '$lib/gpu/text/TextAtlas.svelte';
 	import type {
 		FieldRef,
@@ -179,9 +181,10 @@
 						filterGroups.get(selection as string | undefined),
 						{
 							// Its columns only as labels one an entity: it draws no table's rows.
-							residentRows: () => byLabels,
+							residentRows: () => byMode === 'resident',
 							residentAs: 'entities',
-							entitiesAtMost: ATLAS_MAX_ENTRIES
+							entitiesAtMost: ATLAS_MAX_ENTRIES,
+							entitiesFromResult: byMode === 'queried'
 						}
 					)
 				: null
@@ -205,30 +208,25 @@
 	const resolvedTip = $derived(resolveTip(tip, channelSelect));
 
 	/**
-	 * Whether `by` is drawn: labels one an entity, of a table's rows, whose
-	 * text is the entity. An aggregate, or other text, is drawn as rows (for
-	 * now), and the console says why.
+	 * How `by` is drawn: a label an entity, travelling with the entity's dots
+	 * on the chart's clock for them. `resident`: text is the entity, of a
+	 * table's own rows, drawn from its columns. `grouped`: a channel
+	 * aggregates, its query grouped by the entity. `queried`: other text, of a
+	 * table's own rows, drawn from its query's rows. null: no `by`.
 	 */
-	const byLabels = $derived(
-		!!by &&
-			!!table &&
-			text === by &&
-			![x, y, fill].some((value) => channelExprKind(value) === 'aggregate')
-	);
-	let byRefusalSaid: string | null = null;
-	$effect(() => {
-		if (!by || byLabels) return;
-		const why =
-			text !== by
-				? `its text is not "${by}"`
-				: 'a channel aggregates (labels of aggregates travel in a later version)';
-		if (why === byRefusalSaid) return;
-		byRefusalSaid = why;
-		console.info(
-			`fjader: ${markId} has by="${by}", which does nothing here: ${why}. ` +
-				`Its rows are drawn, and a change of filter does not animate.`
-		);
+	const byMode = $derived.by((): 'resident' | 'grouped' | 'queried' | null => {
+		if (!by || !table) return null;
+		const select = { ...channelSelect, ...resolvedTip.extraSelect };
+		if (Object.values(select).some((value) => channelExprKind(value) === 'aggregate')) {
+			return 'grouped';
+		}
+		return text === by ? 'resident' : 'queried';
 	});
+	/**
+	 * Whether each entity's label is its own value, fixed for a table version,
+	 * read once; else a string a row of each result, staged as rows' are.
+	 */
+	const staticLabels = $derived(text === by);
 
 	const config = $derived({
 		markType: 'text',
@@ -253,7 +251,7 @@
 		// beside a band axis: the labels then travel between categories, and a
 		// morph across two origins would mix them.
 		exactTime: !onBandAxis,
-		by: byLabels ? by : null
+		by: byMode ? by : null
 	});
 
 	const reactiveConfig = buildReactiveConfig({
@@ -326,6 +324,8 @@
 	 */
 	const labels = $derived.by((): (string | null)[] | null => {
 		if (!instanceCount) return null;
+		// Drawn one an entity with its own value: those are read once (entityLabels).
+		if (staticLabels && setup?.entities) return null;
 		const raw = (channel: 'x' | 'y' | 'text', value: FieldRef) =>
 			resolveChannel({ value, channel, dataAccessor: setup?.data, instanceCount });
 		const texts = raw('text', text);
@@ -350,21 +350,39 @@
 	const textSlots = new TextSlots(textAtlas);
 	let slotData = $state<Float32Array | null>(null);
 	let staged = $state(0);
+	/** The result the slots were last staged for (`setup.data`), and the one `slotData` follows the rows of. */
+	let stagedFor: unknown = null;
+	let slotsFor = $state.raw<unknown>(null);
 	$effect(() => {
 		const rows = labels;
 		const s = style;
+		const data = setup?.data ?? null;
+		// Drawn one an entity from a result: a row's key is its entity's slot.
+		const entitySlots =
+			setup?.entities && !setup.entities.slots
+				? toFloat32(data?.getColumn(ENTITY_CHANNEL) ?? null)
+				: null;
 		// A row's key: its category's id on the band axis it is aligned on, if any
 		// (a time bin's by its exact edge, the same whatever the GPU origin), and
 		// in a facet grid its facet too (withFacetKeys). Never a column on the GPU.
 		const band = setup?.alignedBand;
 		const ids = setup?.bandIds ?? (band === 'x' ? xData : band === 'y' ? yData : null);
-		const keys = withFacetKeys(
-			ids instanceof Float32Array || ids instanceof Float64Array ? ids : null,
-			setup?.facetData
-		);
+		const keys =
+			entitySlots ??
+			withFacetKeys(
+				ids instanceof Float32Array || ids instanceof Float64Array ? ids : null,
+				setup?.facetData
+			);
 		untrack(() => {
+			stagedFor = data;
 			const interim = textSlots.stage(rows, s, keys);
-			if (interim) slotData = interim;
+			if (interim) {
+				slotData = interim;
+				slotsFor = data;
+			} else if (textSlots.current) {
+				// No row changed: what is drawn follows these rows too.
+				slotsFor = data;
+			}
 			staged++;
 		});
 	});
@@ -373,7 +391,10 @@
 		void textAtlas.paintVersion;
 		untrack(() => {
 			const committed = textSlots.commit();
-			if (committed) slotData = committed;
+			if (committed) {
+				slotData = committed;
+				slotsFor = stagedFor;
+			}
 		});
 	});
 
@@ -382,20 +403,48 @@
 	/** The table's columns, while they are drawn one an entity (MarkLifecycleV2.resident). */
 	const resident = $derived(setup?.resident ?? null);
 
-	/** What the driver gathers each entity's position from, or null: rows are drawn. */
-	const entities = $derived.by((): EntityInput | null => {
+	/**
+	 * What the driver gathers each entity's label from: the table's columns, or
+	 * a result's rows (with each row's atlas slot, where the strings are the
+	 * result's); null: rows are drawn.
+	 */
+	const entities = $derived.by((): EntityInput | EntityResult | null => {
 		const draw = setup?.entities;
-		if (!byLabels || !draw?.slots || !resident) return null;
-		const { x: rx, y: ry, fill: rf } = resident.columns;
+		if (!byMode || !draw) return null;
+		// As many as a chart's atlas has labels: no slot past them is gathered.
+		const count = Math.min(draw.count, ATLAS_MAX_ENTRIES);
+		if (draw.slots) {
+			if (!resident) return null;
+			const { x: rx, y: ry, fill: rf } = resident.columns;
+			return {
+				key: draw.key,
+				count,
+				rows: draw.rows,
+				slots: draw.slots,
+				columns: { x: rx!, y: ry!, ...(rf && { fill: rf }) },
+				test: draw.test,
+				origins: setup!.gpuOrigins
+			};
+		}
+		const data = setup!.data;
+		// A string a row: its atlas slots must be this result's, or it waits.
+		if (!staticLabels && slotsFor !== data) return null;
+		const result = resultColumns(draw.rows, {
+			slots: toFloat32(data?.getColumn(ENTITY_CHANNEL) ?? null),
+			x: xData,
+			y: yData,
+			...(markColor.colorMode === 1 && { fill: markColor.data }),
+			...(!staticLabels && { label: slotData })
+		});
+		if (!result) return null;
+		const { slots, ...columns } = result;
 		return {
 			key: draw.key,
-			// As many as a chart's atlas has labels: no slot past them is gathered.
-			count: Math.min(draw.count, ATLAS_MAX_ENTRIES),
-			rows: draw.rows,
-			slots: draw.slots,
-			columns: { x: rx!, y: ry!, ...(rf && { fill: rf }) },
-			test: draw.test,
-			origins: setup!.gpuOrigins
+			count,
+			slots,
+			columns,
+			origins: setup!.gpuOrigins,
+			lands: setup!.landsFor > 0
 		};
 	});
 
@@ -404,15 +453,18 @@
 	// Read once a table version: pushed out of Svelte to the database.
 	$effect(() => {
 		const input = entities;
-		if (!input || !table || !by) return;
+		if (!input || !table || !by || !staticLabels) return;
 		const key = entityClockKey(input.key);
 		if (entityValues?.key === key) return;
 		const source = table;
 		const expr = sqlColumn(by).toString();
+		// A table's rows by first rowid; a grouped query's from the slot table it
+		// joins (of a view or a file alike).
+		const read = byMode === 'resident' ? queryEngine.entityLabels : queryEngine.slotLabels;
 		// An answer for entities no longer drawn is not taken.
 		let stale = false;
 		untrack(() => {
-			queryEngine.entityLabels(source, expr, input.count).then(
+			read.call(queryEngine, source, expr, input.count).then(
 				(values) => {
 					if (!stale) entityValues = { key, values };
 				},
@@ -429,7 +481,7 @@
 	const entityLabels = $derived.by((): (string | null)[] | null => {
 		const input = entities;
 		const known = entityValues;
-		if (!input || !known || known.key !== entityClockKey(input.key)) return null;
+		if (!input || !staticLabels || !known || known.key !== entityClockKey(input.key)) return null;
 		return known.values.map((value) =>
 			value == null || value === '' ? null : String(format(value))
 		);
@@ -504,14 +556,14 @@
 			return yData;
 		},
 		get slotData() {
-			return entities ? entitySlotData : slotData;
+			return entities && staticLabels ? entitySlotData : slotData;
 		},
 		get entities() {
 			return entities;
 		},
 		get entitiesPending() {
 			// Or its columns are not all there.
-			return byLabels && (!setup || setup.entitiesPending || (!!setup.entities && !entities));
+			return !!byMode && (!setup || setup.entitiesPending || (!!setup.entities && !entities));
 		},
 		get colorValueData() {
 			return markColor.data;
@@ -579,7 +631,7 @@
 			(setup?.gpuReady || !table) &&
 			markColor.ready &&
 			((xData && yData) || entities) &&
-			(entities ? entitySlotData : slotData)
+			(entities && staticLabels ? entitySlotData : slotData)
 		)
 	);
 
