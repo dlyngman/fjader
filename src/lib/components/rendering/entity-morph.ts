@@ -9,6 +9,7 @@ import {
 	type RowsKey
 } from '$lib/gpu/EntityColumns';
 import type { GpuColumn } from '$lib/gpu/gpu-column';
+import { UploadedColumn } from '$lib/gpu/UploadedColumn';
 import type { ChannelScale, CopiedFrom } from '$lib/gpu/MorphedChannels';
 import { paramsOf } from './column-switches';
 
@@ -48,11 +49,26 @@ export interface EntityChannel {
 /** What the driver draws entities from: the mark's (EntityRows.draw) with its columns. */
 export interface EntityInput extends EntitySources {
 	readonly key: RowsKey;
-	readonly rows: number;
 	readonly count: number;
+	/** Bound at once, not travelled to: a result that catches a chart up as it comes into view. */
+	readonly lands?: boolean;
+}
+
+/**
+ * The same from a query's result, a row an entity: arrays, uploaded for the
+ * entity step to read (EntityUploads).
+ */
+export interface EntityResult extends Pick<EntityInput, 'key' | 'count' | 'lands' | 'origins'> {
+	readonly slots: Float32Array;
+	readonly columns: Readonly<Record<string, Float32Array>>;
 }
 
 type Entry = CopiedFrom & { axis?: 'x' | 'y' };
+
+/** Whether entities are drawn from a query's result, and not a table's columns. */
+export function isEntityResult(given: EntityInput | EntityResult): given is EntityResult {
+	return given.slots instanceof Float32Array;
+}
 
 /** What it needs of the renderer (BaseGPURenderer). */
 export interface EntityRenderer {
@@ -89,6 +105,64 @@ function rebased(before: GpuColumn | null, after: GpuColumn): boolean {
 	const base = (column: GpuColumn | null) =>
 		(column as { key?: { base?: string } } | null)?.key?.base;
 	return base(after) !== undefined && base(before) === base(after);
+}
+
+/**
+ * The columns a result's rows are uploaded to for the entity step: one set a
+ * mark, as large as its entities, written again for each result.
+ */
+export class EntityUploads {
+	#gpu: EntityHost;
+	#label: string;
+	#columns = new Map<string, UploadedColumn>();
+	#capacity = 0;
+	#result: EntityResult | null = null;
+	#input: EntityInput | null = null;
+
+	constructor(gpu: EntityHost, label: string) {
+		this.#gpu = gpu;
+		this.#label = label;
+	}
+
+	/** `result` as the entity step reads it: the same object while the result is. */
+	take(result: EntityResult): EntityInput | null {
+		if (result === this.#result) return this.#input;
+		const { device } = this.#gpu;
+		if (!device) return null;
+		if (result.count !== this.#capacity) {
+			this.clear();
+			this.#capacity = result.count;
+		}
+		const column = (name: string, data: Float32Array): UploadedColumn => {
+			let held = this.#columns.get(name);
+			if (!held) {
+				held = new UploadedColumn(device, `${this.#label} ${name}`, this.#capacity);
+				this.#columns.set(name, held);
+			}
+			held.write(data);
+			return held;
+		};
+		const { slots, columns, ...rest } = result;
+		this.#result = result;
+		this.#input = {
+			...rest,
+			rows: slots.length,
+			slots: column('slots', slots),
+			columns: Object.fromEntries(
+				Object.entries(columns).map(([name, data]) => [name, column(name, data)])
+			),
+			test: { kind: 'all' },
+			rewritten: true
+		};
+		return this.#input;
+	}
+
+	clear(): void {
+		for (const column of this.#columns.values()) column.destroy((b) => this.#gpu.retire(b));
+		this.#columns.clear();
+		this.#result = null;
+		this.#input = null;
+	}
 }
 
 export class EntityMorph {
@@ -141,7 +215,7 @@ export class EntityMorph {
 		}
 		const channels = Object.keys(input.columns);
 		const { table, tableVersion, order } = input.key;
-		const id = JSON.stringify([table, tableVersion, order, input.rows, input.count, channels]);
+		const id = JSON.stringify([table, tableVersion, order, input.count, channels]);
 		if (id !== this.#id) {
 			this.clear();
 			const make = this.#host.make ?? ((options) => new EntityColumns(options));
@@ -150,7 +224,6 @@ export class EntityMorph {
 				label: this.#host.label,
 				charts: this.#host.charts,
 				key: input.key,
-				rows: input.rows,
 				entities: input.count,
 				channels,
 				onGathered: (to, _from, change) => this.#gathered(to, change),
@@ -272,8 +345,12 @@ export class EntityMorph {
 		const other = change.columns;
 		const moves =
 			change.rows || other.some(({ channel }) => this.#channels.some((c) => c.channel === channel));
-		const swapped = other.some(({ before, after }) => rebased(before, after));
-		if (!this.#drawn || swapped) return this.#bind(to);
+		// Counted from another origin: a time column read again, or a result's.
+		const from = this.#drawn?.origins;
+		const swapped =
+			other.some(({ before, after }) => rebased(before, after)) ||
+			(!!from && (from.x !== to.origins.x || from.y !== to.origins.y));
+		if (!this.#drawn || swapped || this.#sources?.lands) return this.#bind(to);
 		// A colour alone: bound by the commit, what moves moving on.
 		if (!moves && !this.#held) {
 			if (!this.travelling) return this.#bind(to);

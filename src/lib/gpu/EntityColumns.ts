@@ -128,8 +128,7 @@ export interface EntityColumnsOptions {
 	readonly charts: () => readonly string[];
 	/** The table, its version, and what its entities are of (`by:country`). */
 	readonly key: RowsKey;
-	/** The table's rows, and its entities (QueryEngine.tableEntities). */
-	readonly rows: number;
+	/** The table's entities (QueryEngine.tableEntities). */
 	readonly entities: number;
 	/** The channels gathered. Others are another object's. */
 	readonly channels: readonly string[];
@@ -144,11 +143,18 @@ export interface EntityColumnsOptions {
 
 /** What is gathered from: the slot column, a column a channel, and the rows that are in. */
 export interface EntitySources {
+	/** The rows its columns hold: a table's, or a result's, another number each time. */
+	readonly rows: number;
 	readonly slots: GpuColumn;
 	readonly columns: Readonly<Record<string, GpuColumn>>;
 	readonly test: RowTest;
 	/** What the columns on each axis count from: said of the set gathered from them. Absent: 0. */
 	readonly origins?: Origins;
+	/**
+	 * The columns are written over for each gather (a query's result): an
+	 * entity that leaves keeps its last VALUES, its last row being another's now.
+	 */
+	readonly rewritten?: boolean;
 }
 
 interface Bits {
@@ -172,6 +178,7 @@ interface Bound {
 interface Pipelines {
 	scatter: Map<RowTestKind, GPUComputePipeline>;
 	gather: GPUComputePipeline;
+	gatherPresent: GPUComputePipeline;
 	presence: GPUComputePipeline;
 	sweepValues: GPUComputePipeline;
 	sweepRows: GPUComputePipeline;
@@ -191,6 +198,7 @@ function pipelinesFor(device: GPUDevice): Pipelines {
 		made = {
 			scatter: new Map(),
 			gather: make('entity gather', 'gather'),
+			gatherPresent: make('entity gather present', 'gatherPresent'),
 			presence: make('entity presence', 'presence'),
 			sweepValues: make('entity sweep values', 'sweep', { EMPTY: EMPTY_VALUE }),
 			sweepRows: make('entity sweep rows', 'sweep', { EMPTY: 0 })
@@ -221,6 +229,8 @@ export class EntityColumns implements MorphWork {
 	#options: EntityColumnsOptions;
 	#device: GPUDevice;
 	#params: GPUBuffer;
+	/** Rows (as last uploaded: none yet), entities. */
+	#paramsData = new Uint32Array(ENTITY_PARAMS_BYTES / 4);
 	/** An entity's row + 1: its last one, for an entity still fading out. */
 	#rowOf: GPUBuffer;
 	#sets: readonly [OwnSet, OwnSet];
@@ -234,6 +244,8 @@ export class EntityColumns implements MorphWork {
 	#sources: EntitySources | null = null;
 	/** What the last gather read. */
 	#readSlots: GPUBuffer | null = null;
+	#readSlotsContent = -1;
+	#readRewritten = false;
 	#readColumns: (GPUBuffer | null)[];
 	/** The columns themselves, to say what changed. */
 	#readFrom: (GpuColumn | null)[];
@@ -242,6 +254,9 @@ export class EntityColumns implements MorphWork {
 	#readBits: GPUBuffer | null = null;
 	#readBitsVersion = -1;
 
+	/** Whether the set gathered into holds nothing of this flight yet: none was gathered since the last landing. */
+	#untouched = true;
+
 	/** What `prepare` decided, for `dispatch`. */
 	#gathers = false;
 	#sweeps = false;
@@ -249,7 +264,7 @@ export class EntityColumns implements MorphWork {
 	#bound = new Map<GPUBuffer, Map<GPUComputePipeline, Bound>>();
 
 	constructor(options: EntityColumnsOptions) {
-		const { host, label, key, rows, entities, channels } = options;
+		const { host, label, key, entities, channels } = options;
 		const device = host.device;
 		if (!device) throw new Error('fjader: entity columns need a WebGPU device');
 		this.#options = options;
@@ -266,7 +281,7 @@ export class EntityColumns implements MorphWork {
 			size: ENTITY_PARAMS_BYTES,
 			usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
 		});
-		device.queue.writeBuffer(this.#params, 0, new Uint32Array([rows, entities, 0, 0]));
+		this.#paramsData[1] = entities;
 		this.#rowOf = storage('rows', entities * 4);
 		const set = (name: string): OwnSet => {
 			const column = (channel: string) =>
@@ -308,6 +323,7 @@ export class EntityColumns implements MorphWork {
 		this.#front = back;
 		this.#shown = true;
 		this.#sweepDue = true;
+		this.#untouched = true;
 	}
 
 	/** Whether what was last gathered is what the sources hold now: no gather is to come for them. */
@@ -319,6 +335,7 @@ export class EntityColumns implements MorphWork {
 	#rowsDiffer(): boolean {
 		const { slots, test } = this.#sources!;
 		if (this.#readSlots !== slots.buffer || this.#readKind !== test.kind) return true;
+		if (this.#readSlotsContent !== (slots.contentVersion ?? 0)) return true;
 		if (test.kind !== 'bits') return false;
 		const { bits } = test;
 		return (
@@ -358,8 +375,27 @@ export class EntityColumns implements MorphWork {
 		if (this.#destroyed) return false;
 		this.#gathers = this.#ready() && (this.#rowsDiffer() || this.#columnsDiffer());
 		this.#sweeps = this.#sweepDue;
-		if (this.#gathers) encoder.clearBuffer(this.#sets[this.#front === 0 ? 1 : 0].present.buffer!);
+		if (this.#gathers) {
+			const back = this.#sets[this.#front === 0 ? 1 : 0];
+			encoder.clearBuffer(back.present.buffer!);
+			const rewritten = !!this.#sources!.rewritten;
+			// No row of an earlier result means anything in this one, or in a table.
+			if (rewritten || this.#readRewritten) encoder.clearBuffer(this.#rowOf);
+			this.#readRewritten = rewritten;
+			if (rewritten) {
+				if (this.#untouched && this.#shown) this.#carryValues(encoder, back);
+			}
+		}
 		return this.#gathers || this.#sweeps;
+	}
+
+	/** What is drawn, into the set to gather into: where an entity that leaves stays. */
+	#carryValues(encoder: GPUCommandEncoder, back: OwnSet): void {
+		const front = this.#sets[this.#front];
+		for (const channel of this.#options.channels) {
+			const from = front.columns[channel].buffer!;
+			encoder.copyBufferToBuffer(from, 0, back.columns[channel].buffer!, 0, from.size);
+		}
 	}
 
 	dispatch(pass: GPUComputePassEncoder): void {
@@ -381,9 +417,16 @@ export class EntityColumns implements MorphWork {
 	}
 
 	#gather(pass: GPUComputePassEncoder, set: OwnSet): void {
-		const { channels, rows } = this.#options;
-		const { slots, columns, test } = this.#sources!;
-		const { gather, presence } = pipelinesFor(this.#device);
+		const { channels } = this.#options;
+		const { rows, slots, columns, test } = this.#sources!;
+		if (this.#paramsData[0] !== rows) {
+			this.#paramsData[0] = rows;
+			this.#device.queue.writeBuffer(this.#params, 0, this.#paramsData);
+		}
+		const { gather: whole, gatherPresent, presence } = pipelinesFor(this.#device);
+		// Before anything is drawn there is no value to keep: NaN for no row.
+		const gather = this.#sources!.rewritten && this.#shown ? gatherPresent : whole;
+		this.#untouched = false;
 		const bits = test.kind === 'bits' ? test.bits : null;
 		const change = {
 			rows: this.#rowsDiffer(),
@@ -440,6 +483,7 @@ export class EntityColumns implements MorphWork {
 		set.from = columns;
 
 		this.#readSlots = slots.buffer;
+		this.#readSlotsContent = slots.contentVersion ?? 0;
 		this.#readKind = test.kind;
 		this.#readBits = bits?.buffer ?? null;
 		this.#readBitsVersion = bits?.version ?? -1;

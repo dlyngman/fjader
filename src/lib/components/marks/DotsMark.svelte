@@ -25,8 +25,8 @@
 		resolveTip
 	} from './utils';
 	import { buildReactiveConfig } from './utils/reactive-config';
-	import { reportPropProblem } from './utils/prop-problem';
-	import { isComputedChannel } from '$lib/sql/expression-utils';
+	import { ENTITY_CHANNEL } from './lifecycle/query-builder';
+	import type { EntityInput, EntityResult } from '../rendering/entity-morph';
 	import type {
 		FieldRef,
 		ColorProp,
@@ -181,20 +181,6 @@
 	/** A constant opacity's alpha column: one 1, the opacity itself being the renderer's. */
 	const ONE = Float32Array.of(1);
 
-	/** `by` with a channel computed over rows: it would have to group them, and does not yet. */
-	const byError = $derived.by(() => {
-		if (entry.by == null) return null;
-		for (const channel of ['x', 'y', 'r', 'fill'] as const) {
-			if (isComputedChannel(entry[channel])) {
-				return (
-					`by="${entry.by}" does not group rows yet, and its ${channel} channel is computed over ` +
-					`several. Aggregate them in a table of your own, or leave by out.`
-				);
-			}
-		}
-		return null;
-	});
-
 	const lifecycle = new LifecycleMount({
 		markId,
 		chartContext,
@@ -202,12 +188,9 @@
 		track: () => {
 			void config;
 			void scaleGeneration;
-			void byError;
 		},
 		hidden: () => !presence.mounted,
 		create: () => {
-			reportPropProblem(chartContext, markId, byError);
-			if (byError) return null;
 			return entry.table && effectiveXScaleType && effectiveYScaleType && queryEngine
 				? new MarkLifecycleV2(
 						config,
@@ -293,19 +276,6 @@
 	// a query result (MarkLifecycleV2.resident): each channel below is then
 	// the table's column, bound where it is.
 	const resident = $derived(setup?.resident ?? null);
-
-	// One dot an entity (`by`): the same columns, and how to find each one's
-	// row among them. null: every row is a dot.
-	const entities = $derived.by(() => {
-		const draw = setup?.entities;
-		if (!draw || !resident) return null;
-		const { x, y, r, fill } = resident.columns;
-		return {
-			...draw,
-			columns: { x, y, ...(r && { r }), ...(fill && { fill }) },
-			origins: setup!.gpuOrigins
-		};
-	});
 
 	let instanceCount = $derived(
 		resident ? resident.rows : computeInstanceCount(setup?.data, entry.x, entry.y)
@@ -434,6 +404,37 @@
 				})
 	);
 
+	// One dot an entity (`by`): the table's columns and which rows are in, or a
+	// result's rows, grouped by the entity. null: every row is a dot.
+	const entities = $derived.by((): EntityInput | EntityResult | null => {
+		const draw = setup?.entities;
+		if (!draw) return null;
+		const origins = setup!.gpuOrigins;
+		const { key, count, rows, test } = draw;
+		if (draw.slots) {
+			if (!resident) return null;
+			const { x, y, r, fill } = resident.columns;
+			const columns = { x, y, ...(r && { r }), ...(fill && { fill }) };
+			return { key, count, rows, slots: draw.slots, columns, test, origins };
+		}
+		const slots = toFloat32(setup!.data?.getColumn(ENTITY_CHANNEL) ?? null);
+		const columns: Record<string, unknown> = { x: xData, y: yData };
+		// A constant radius is one element, and no channel of an entity's.
+		if (!radiusOne) columns.r = radiusData;
+		if (markColor.colorMode === 1) columns.fill = markColor.data;
+		const whole = (data: unknown): data is Float32Array =>
+			data instanceof Float32Array && data.length === rows;
+		if (!whole(slots) || !Object.values(columns).every(whole)) return null;
+		return {
+			key,
+			count,
+			slots,
+			columns: columns as Record<string, Float32Array>,
+			origins,
+			lands: setup!.landsFor > 0
+		};
+	});
+
 	// Tooltip registration — guard conditions are tracked; registration body
 	// runs in untrack() to avoid reactive deps on scaleTypes/colorScaleState
 	// that cause spurious unregister/re-register cycles.
@@ -542,7 +543,10 @@
 			return entities;
 		},
 		get entitiesPending() {
-			return entry.by != null && (setup?.entitiesPending ?? !byError);
+			// Or its result's channels are not all there.
+			return (
+				entry.by != null && (!setup || setup.entitiesPending || (!!setup.entities && !entities))
+			);
 		},
 		get culled() {
 			// By the dots there are: the entities, not their rows.

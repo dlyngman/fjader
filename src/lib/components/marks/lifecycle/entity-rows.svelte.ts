@@ -42,7 +42,8 @@ export interface EntityDraw {
 	/** The table's rows, and its entities. */
 	readonly rows: number;
 	readonly count: number;
-	readonly slots: TableColumn;
+	/** The table's slot column; null where the rows are a result's, which holds its own. */
+	readonly slots: TableColumn | null;
 	/** Which rows are in. */
 	readonly test: RowTest;
 }
@@ -73,6 +74,10 @@ export interface EntityRowsHost {
 	 * not with a window function or a having().
 	 */
 	readonly joins: () => boolean;
+	/** And what else keeps its rows from being drawn one an entity (a band axis, a transform), or null. */
+	readonly blocked: () => string | null;
+	/** The rows of the result it holds, or null: none yet. */
+	readonly result: () => number | null;
 	readonly queryEngine: Pick<
 		QueryEngine,
 		'tableEntities' | 'entitiesUniqueAt' | 'entitySlots' | 'entityAttributes' | 'tableVersion'
@@ -232,6 +237,11 @@ export class EntityRows {
 	 */
 	readonly state: 'rows' | 'pending' | 'entities' = $derived.by(() => {
 		if (this.#host.by === null) return 'rows';
+		if (this.#host.keys) {
+			if (this.#facts === null) return 'pending';
+			if (this.#slots === null || this.#host.blocked() !== null) return 'rows';
+			return this.#host.result() === null ? 'pending' : 'entities';
+		}
 		const path = this.#host.path();
 		if (path === null) return 'pending';
 		if (path.ok === false || this.slotSource === null) return 'rows';
@@ -245,12 +255,17 @@ export class EntityRows {
 	readonly draw: EntityDraw | null = $derived.by(() => {
 		if (this.state !== 'entities') return null;
 		const { table, by, queryEngine } = this.#host;
+		const key = { table, tableVersion: queryEngine.tableVersion(table), order: `by:${by}` };
+		const { count } = this.#facts as TableEntities;
+		if (this.#host.keys) {
+			return { key, rows: this.#host.result()!, count, slots: null, test: { kind: 'all' } };
+		}
 		const { rows, slots } = this.#host.resident()!;
 		const mask = this.#host.masked() ? this.#host.mask() : null;
 		return {
-			key: { table, tableVersion: queryEngine.tableVersion(table), order: `by:${by}` },
+			key,
 			rows,
-			count: (this.#facts as TableEntities).count,
+			count,
 			slots: slots!,
 			test: mask ? { kind: 'bits', bits: mask } : { kind: 'all' }
 		};
@@ -270,7 +285,7 @@ export class EntityRows {
 		const rows = 'Every row is drawn, and a change of filter does not animate.';
 		if (typeof facts === 'string') return `by="${by}": ${facts}. ${rows}`;
 		if (this.#host.keys) {
-			if (this.#host.faceted()) return null;
+			if (this.#host.faceted() || this.#host.blocked() !== null) return null;
 			if (!this.#host.joins()) {
 				return (
 					`by="${by}" cannot draw one dot a ${by} beside a window function or a having(). ` + rows
@@ -313,7 +328,9 @@ export class EntityRows {
 	readonly #inert: string | null = $derived.by(() => {
 		if (this.#host.by === null) return null;
 		const path = this.#host.path();
-		if (this.#host.keys) return this.#host.faceted() ? 'its chart is faceted' : null;
+		if (this.#host.keys) {
+			return this.#host.faceted() ? 'its chart is faceted' : this.#host.blocked();
+		}
 		if (path?.ok === false) return path.why;
 		return path && this.#host.faceted() ? 'its chart is faceted' : null;
 	});

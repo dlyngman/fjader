@@ -328,6 +328,19 @@ describe('EntityMorph', () => {
 		});
 	});
 
+	it('a result counted from another origin is bound in place, as is one that catches up', () => {
+		const s = setup();
+		const { input } = s.atRest();
+		(s.sets[0] as { origins: unknown }).origins = { x: 64, y: 0 };
+		s.gather();
+		expect(s.take()).toEqual(['landed a', 'changed']);
+		const t = setup();
+		t.atRest();
+		t.morph.update({ ...input, lands: true }, false);
+		t.gather();
+		expect(t.take()).toEqual(['landed a', 'changed']);
+	});
+
 	it('a colour alone moves nothing, and lets what moves go on', () => {
 		const fill = {
 			columns: [{ channel: 'fill', before: column('cat'), after: column('region') }]
