@@ -1,5 +1,12 @@
 import { describe, it, expect } from 'vitest';
-import { resolveReference, RESOLVE_SHADER } from './ResolveShader';
+import {
+	resolveReference,
+	RESOLVE_SHADER,
+	scaledResolveShader,
+	stridedLoop,
+	workgroupsFor
+} from './ResolveShader';
+import { gatherShader, remapShader } from './RemapShader';
 import { isNanExpr } from './NanShaderLib';
 
 /**
@@ -84,8 +91,50 @@ describe('resolveReference', () => {
 		// &		// dropped from one side, and the arguments to mix being swapped.
 		expect(RESOLVE_SHADER).toContain(`a == b || ${isNanExpr('a')} || ${isNanExpr('b')}`);
 		expect(RESOLVE_SHADER).toContain('select(mix(a, b, params.t), b, takeTo)');
-		expect(RESOLVE_SHADER).toContain('gid.x >= params.count');
-		expect(RESOLVE_SHADER).toContain('let j = params.offset + gid.x');
+		expect(RESOLVE_SHADER).toContain(stridedLoop('i', 'params.count'));
+		expect(RESOLVE_SHADER).toContain('let j = params.offset + i');
+	});
+
+	describe('past what one dispatch holds (65,535 workgroups of 64)', () => {
+		const LIMIT = 65535 * 64;
+
+		it('never asks for more workgroups than the limit, and no fewer than it needs', () => {
+			expect([0, 1, 64, 65].map(workgroupsFor)).toEqual([0, 1, 1, 2]);
+			expect(workgroupsFor(LIMIT)).toBe(65535);
+			expect(workgroupsFor(LIMIT + 1)).toBe(65535);
+			expect(workgroupsFor(33_000_000)).toBe(65535);
+		});
+
+		it.each([1, 65, LIMIT, LIMIT + 1, 5_000_000, 2 * LIMIT + 7])(
+			'takes each of %i elements once',
+			(count) => {
+				// The loop of stridedLoop, thread by thread.
+				const seen = new Uint8Array(count);
+				const stride = workgroupsFor(count) * 64;
+				for (let gid = 0; gid < stride; gid++) {
+					for (let i = gid; i < count; i += stride) seen[i]++;
+				}
+				let once = 0;
+				for (let i = 0; i < count; i++) if (seen[i] === 1) once++;
+				expect(once).toBe(count);
+			}
+		);
+
+		it('every kernel of a morph loops so', () => {
+			for (const shader of [
+				RESOLVE_SHADER,
+				scaledResolveShader('linear'),
+				scaledResolveShader('linear', 'log'),
+				remapShader('linear'),
+				gatherShader()
+			]) {
+				expect(shader).toContain('num_workgroups');
+				expect(shader).toMatch(
+					/for \(var (i|j) = gid\.x; \1 < params\.count; \1 \+= groups\.x \* 64u\)/
+				);
+				expect(shader).not.toContain('gid.x >=');
+			}
+		});
 	});
 
 	it('resolves only its own range when given an offset', () => {

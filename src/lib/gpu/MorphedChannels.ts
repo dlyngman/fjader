@@ -1,10 +1,10 @@
 import { noteTransition, transitionsObserved } from '$lib/animation/transition-log';
 import {
 	RESOLVE_IMMEDIATE_SIZE,
-	RESOLVE_WORKGROUP,
 	SCALED_RESOLVE_IMMEDIATE_SIZE,
 	resolvePipelineFor,
-	scaledResolvePipelineFor
+	scaledResolvePipelineFor,
+	workgroupsFor
 } from './ResolveShader';
 import { TransitionClock, type ClockLoop } from '$lib/animation/TransitionClock';
 import { immediatesSupported } from './immediates';
@@ -934,7 +934,7 @@ export class MorphedChannels implements MorphWork {
 				this.#gatherImmediatesView.setUint32(0, channel.count, true);
 				pass.setImmediates(0, this.#gatherImmediates);
 				pass.setBindGroup(0, bindGroup);
-				pass.dispatchWorkgroups(Math.ceil(channel.count / RESOLVE_WORKGROUP));
+				pass.dispatchWorkgroups(workgroupsFor(channel.count));
 			}
 			this.#host.retire(source);
 		}
@@ -1219,7 +1219,7 @@ export class MorphedChannels implements MorphWork {
 				pass.setImmediates(0, this.#immediates);
 				pass.setBindGroup(0, channel.bindGroup);
 			}
-			pass.dispatchWorkgroups(Math.ceil(channel.count / RESOLVE_WORKGROUP));
+			pass.dispatchWorkgroups(workgroupsFor(channel.count));
 			const column = this.#resolvedColumns.get(channel.binding);
 			if (column) {
 				column.buffer = channel.resolved;
@@ -1423,7 +1423,7 @@ export class MorphedChannels implements MorphWork {
 				}
 				pass.setImmediates(0, this.#remapImmediates);
 				pass.setBindGroup(0, bindGroup);
-				pass.dispatchWorkgroups(Math.ceil(channel.count / RESOLVE_WORKGROUP));
+				pass.dispatchWorkgroups(workgroupsFor(channel.count));
 			}
 			channel.fromParams.set(drawn);
 			// The remap places `from` with the channel's kind (RemapShader).
