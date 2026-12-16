@@ -104,16 +104,16 @@ describe('joinsIdsAfterGrouping', () => {
 
 	it('is not for a window aggregate, a rolling average included', () => {
 		const windowed = avg('mass').orderby('day');
-		expect(joinsIdsAfterGrouping({ x: 'day', z: 'species', y: windowed }, false)).toBe(false);
+		expect(joinsIdsAfterGrouping({ x: 'day', by: 'species', y: windowed }, false)).toBe(false);
 		// A recipe, not a node, until the lifecycle resolves it: alone, and beside
 		// an aggregate, where it would otherwise read as one more plain channel.
 		const rolling = new RollingAvgNode('mass', 'day', 'species', 2);
-		expect(joinsIdsAfterGrouping({ x: 'day', z: 'species', y: rolling }, false)).toBe(false);
-		expect(joinsIdsAfterGrouping({ x: 'day', z: 'species', y: rolling, n: count() }, false)).toBe(
+		expect(joinsIdsAfterGrouping({ x: 'day', by: 'species', y: rolling }, false)).toBe(false);
+		expect(joinsIdsAfterGrouping({ x: 'day', by: 'species', y: rolling, n: count() }, false)).toBe(
 			false
 		);
 		const ofAggregate = new RollingAvgNode(avg('mass'), 'day', 'species', 2);
-		expect(joinsIdsAfterGrouping({ x: 'day', z: 'species', y: ofAggregate }, false)).toBe(false);
+		expect(joinsIdsAfterGrouping({ x: 'day', by: 'species', y: ofAggregate }, false)).toBe(false);
 	});
 });
 
@@ -238,8 +238,8 @@ describe('ensureIdentityColumns', () => {
 
 	it('says a refused colour and a refused series are drawn without, each under its own kind', async () => {
 		const s = setup({
-			select: { x: 'species', y: count(), fill: count(), z: count() },
-			roles: channelRoles({ _orderConfig: { seriesChannel: 'z' } }),
+			select: { x: 'species', y: count(), fill: count(), by: count() },
+			roles: channelRoles({ _orderConfig: { seriesChannel: 'by' } }),
 			colorScale: () => ({ isOrdinal: true, setIdentity: vi.fn() }) as never
 		});
 		await ensureIdentityColumns(s.input);

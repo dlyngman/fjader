@@ -87,11 +87,13 @@ export interface MarkEntry {
 	y2?: FieldRef | null;
 	fill?: FieldRef | null;
 	stroke?: FieldRef | string | null;
-	z?: FieldRef | null;
 	r?: number | string | ((point: { x: number; y: number }) => number) | null;
 	radiusRange?: [number, number];
-	/** The column whose values a mark's units are: one dot each (DotsMark). */
-	by?: string | null;
+	/**
+	 * What a mark's units are: one dot or label each, by a column (DotsMark,
+	 * TextMark), or one line or area path each, by a column or an expression.
+	 */
+	by?: FieldRef | null;
 	opacity?: number;
 	fillOpacity?: number;
 	scheme?: ColorScheme;

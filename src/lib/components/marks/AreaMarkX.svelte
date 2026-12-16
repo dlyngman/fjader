@@ -66,7 +66,7 @@
 		x1: x1Prop,
 		x2: x2Prop,
 		fill = null,
-		z = null,
+		by = null,
 		order = undefined,
 		scheme,
 		curve = 'linear',
@@ -104,7 +104,7 @@
 		x1: () => x1Prop,
 		x2: () => x2Prop,
 		fill: () => fill,
-		z: () => z,
+		by: () => by,
 		order: () => order,
 		scheme: () => scheme,
 		curve: () => curve,
@@ -132,7 +132,7 @@
 
 	// Observable Plot pattern: x shorthand → auto-stack, explicit x1/x2 → opt-out
 	const hasExplicitBounds = $derived(entry.x1 !== undefined || entry.x2 !== undefined);
-	const hasSeriesGrouping = $derived(entry.fill != null || entry.z != null);
+	const hasSeriesGrouping = $derived(entry.fill != null || entry.by != null);
 	let x1 = $derived(entry.x1 ?? 0);
 	let x2 = $derived(entry.x2 ?? entry.x);
 	// Skip implicit stack for single-series areas: no-op that breaks zero-copy
@@ -161,10 +161,10 @@
 		intent: () => !entry.hidden
 	});
 
-	// Series grouping: z overrides fill for grouping (Observable Plot convention)
-	const seriesChannelKey = entry.z != null ? 'z' : 'fill';
+	// Series grouping: `by` overrides fill for grouping
+	const seriesChannelKey = entry.by != null ? 'by' : 'fill';
 	const markSeries = new MarkSeries(
-		() => entry.z ?? entry.fill,
+		() => entry.by ?? entry.fill,
 		seriesChannelKey,
 		() => setup,
 		scaleRegistry,
@@ -234,7 +234,7 @@
 			x1,
 			x2,
 			...(markColor.selectField && { fill: markColor.selectField }),
-			...(entry.z != null && markSeries.selectField && { z: markSeries.selectField }),
+			...(entry.by != null && markSeries.selectField && { by: markSeries.selectField }),
 			...(entry.order != null && { __order: entry.order })
 		})
 	);
@@ -379,7 +379,7 @@
 					channelFields: setup!.channelFieldMap,
 					offScaleAxes: setup!.offScaleAxes,
 					colorColumn: 'fill',
-					...(entry.z != null && { seriesColumn: 'z', markSeries }),
+					...(entry.by != null && { seriesColumn: 'by', markSeries }),
 					// Stacked areas: containment-based proximity (x0 ≤ cursor ≤ x1)
 					// A bin() on y shows as its range, not as one of its three values.
 					columns: {

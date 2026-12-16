@@ -61,7 +61,7 @@
 		</div>
 
 		<div class="chart-section">
-			<h3>z="category" stroke="tomato" (constant color, grouped by category)</h3>
+			<h3>by="category" stroke="tomato" (constant color, grouped by category)</h3>
 			<div class="chart-wrapper">
 				<ChartContainer xLabel="timestamp" yLabel="count (override)">
 					<MarginLabel />
@@ -73,7 +73,7 @@
 						table="events"
 						x={bin('timestamp', { interval: 'day' })}
 						y={count()}
-						z="category"
+						by="category"
 						stroke="tomato"
 					/>
 

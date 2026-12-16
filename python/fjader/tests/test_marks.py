@@ -1,5 +1,7 @@
 """Tests for all 10 mark types — verifies exact dict output matching TS spec."""
 
+import pytest
+
 import fjader as fj
 
 
@@ -112,6 +114,27 @@ class TestLineMark:
         assert d["strokeWidth"] == 2
         assert d["curve"] == "monotone"
         assert d["lod"] == {"decimate": "auto"}
+
+
+class TestByOnPaths:
+    """`by`: one path per value, a column or an expression (was `z`)."""
+
+    def test_line(self):
+        d = fj.line(table="t", x="date", y="value", by="industry").to_mark_dict()
+        assert d["by"] == "industry"
+        assert "z" not in d
+
+    def test_areas(self):
+        assert fj.area_y(table="t", x="d", y="v", by="s").to_mark_dict()["by"] == "s"
+        assert fj.area_x(table="t", y="d", x="v", by="s").to_mark_dict()["by"] == "s"
+
+    def test_an_expression(self):
+        d = fj.line(table="t", x="d", y="v", by=fj.bin("v", steps=4)).to_mark_dict()
+        assert d["by"] == {"bin": "v", "steps": 4}
+
+    def test_z_is_gone(self):
+        with pytest.raises(TypeError):
+            fj.line(table="t", x="d", y="v", z="s")
 
 
 class TestAreaMarks:

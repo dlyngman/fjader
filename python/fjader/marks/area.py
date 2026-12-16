@@ -19,8 +19,8 @@ class AreaYMark(Mark):
     y1: FieldSpec | None = None
     y2: FieldSpec | None = None
     fill: ColorChannel | None = None
-    z: FieldSpec | None = None
-    """Explicit series grouping (overrides implicit grouping from fill)."""
+    by: FieldSpec | None = None
+    """One path per value of this column or expression (overrides the implicit grouping by fill)."""
     fill_opacity: float | None = None
     stroke: str | None = None
     """CSS color for area outline (e.g. ``'#333'``, ``'steelblue'``). Not data-driven."""
@@ -41,8 +41,8 @@ class AreaXMark(Mark):
     x1: FieldSpec | None = None
     x2: FieldSpec | None = None
     fill: ColorChannel | None = None
-    z: FieldSpec | None = None
-    """Explicit series grouping (overrides implicit grouping from fill)."""
+    by: FieldSpec | None = None
+    """One path per value of this column or expression (overrides the implicit grouping by fill)."""
     fill_opacity: float | None = None
     stroke: str | None = None
     """CSS color for area outline (e.g. ``'#333'``, ``'steelblue'``). Not data-driven."""

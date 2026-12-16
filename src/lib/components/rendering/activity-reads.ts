@@ -38,7 +38,7 @@ export interface ActivityReads {
 	readonly color: boolean;
 	readonly x: boolean;
 	readonly y: boolean;
-	/** A line's or area's `z`: the series field when it is not the colour field. */
+	/** A line's or area's `by`: the series field when it is not the colour field. */
 	readonly series: boolean;
 }
 
@@ -48,9 +48,9 @@ const COLOR_ONLY: ActivityReads = { color: true, x: false, y: false, series: fal
 
 /**
  * What a renderer reads. `hasExtent` is a rule's: RuleX with y1/y2, RuleY with
- * x1/x2. Lines and areas dim by colour and by series (`z`), never by a band
+ * x1/x2. Lines and areas dim by colour and by series (`by`), never by a band
  * axis: a line over a band axis spans its categories. Parallel coordinates
- * have no `z` and dim by colour only.
+ * have no `by` and dim by colour only.
  */
 export function activityReads(renderer: ActivityRenderer, hasExtent = false): ActivityReads {
 	switch (renderer) {
@@ -115,7 +115,7 @@ export function rendererForMark(markType: string): ActivityRenderer | null {
  * categorical scales (null for a channel with no such scale, or a scale with
  * no identity: a field with no identity has no activity to dim by, so a
  * selection on it filters the mark). `series` is null unless the mark has a
- * `z` of its own; a series that is the colour field is already in `color`.
+ * `by` of its own; a series that is the colour field is already in `color`.
  */
 export function readsFor(
 	reads: ActivityReads,
@@ -177,7 +177,7 @@ export function groupIndexForResponse(
  *
  * `series` is markColorActivity's first three arguments for the series scale,
  * the same lookup as colour on another scale and buffer. The mark passes mode
- * 0 when it has no `z` of its own, so the read returns 1.0 before loading
+ * 0 when it has no `by` of its own, so the read returns 1.0 before loading
  * anything. The two combine by `min`, the least active wins, as in
  * markActivity: a series on the colour field cannot dim twice.
  *

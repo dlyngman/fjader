@@ -36,9 +36,9 @@ describe('channelRoles', () => {
 	});
 
 	it('has one on a separate channel', () => {
-		const roles = channelRoles({ colorChannel: 'stroke', _orderConfig: { seriesChannel: 'z' } });
-		expect(roles.series).toBe('z');
-		expect(roles.ownSeries).toBe('z');
+		const roles = channelRoles({ colorChannel: 'stroke', _orderConfig: { seriesChannel: 'by' } });
+		expect(roles.series).toBe('by');
+		expect(roles.ownSeries).toBe('by');
 	});
 
 	it('has none for an order config without a series', () => {
@@ -57,11 +57,11 @@ describe('isCategoricalType', () => {
 });
 
 describe('categoricalChannels', () => {
-	const roles = channelRoles({ colorChannel: 'stroke', _orderConfig: { seriesChannel: 'z' } });
+	const roles = channelRoles({ colorChannel: 'stroke', _orderConfig: { seriesChannel: 'by' } });
 
 	it('is nothing but a series of its own on a continuous, uncoloured, unfaceted chart', () => {
 		expect(categoricalChannels(channelRoles({}), LINEAR)).toEqual([]);
-		expect(categoricalChannels(roles, LINEAR)).toEqual(['z']);
+		expect(categoricalChannels(roles, LINEAR)).toEqual(['by']);
 	});
 
 	it('is each band or point axis', () => {
@@ -85,7 +85,7 @@ describe('categoricalChannels', () => {
 				ordinalColor: true,
 				faceted: true
 			})
-		).toEqual(['x', 'y', 'stroke', 'z', '__facet']);
+		).toEqual(['x', 'y', 'stroke', 'by', '__facet']);
 	});
 
 	it('does not name the series twice when it is the colour', () => {
@@ -98,7 +98,7 @@ describe('what a coloured mark waits for, and its series ids (0.11.0: bars never
 	// A bar coloured by a field: its series is the fill, for a stack's order,
 	// and it attaches no series scale.
 	const bar = channelRoles({ _orderConfig: { seriesChannel: 'fill' } });
-	// A line coloured by its stroke, and one with a `z`: both attach one.
+	// A line coloured by its stroke, and one with a `by`: both attach one.
 	const line = channelRoles({
 		colorChannel: 'stroke',
 		_orderConfig: { seriesChannel: 'stroke' },
@@ -106,7 +106,7 @@ describe('what a coloured mark waits for, and its series ids (0.11.0: bars never
 	});
 	const lineZ = channelRoles({
 		colorChannel: 'stroke',
-		_orderConfig: { seriesChannel: 'z' },
+		_orderConfig: { seriesChannel: 'by' },
 		seriesScale: true
 	});
 	const fillSelect = { fill: 'species' };
@@ -125,11 +125,11 @@ describe('what a coloured mark waits for, and its series ids (0.11.0: bars never
 	it('a line with a series waits for its series scale, as well as its colour', () => {
 		expect(setupScalesReady(line, strokeSelect, true, false)).toBe(false);
 		expect(setupScalesReady(line, strokeSelect, true, true)).toBe(true);
-		expect(setupScalesReady(lineZ, { z: 'sensor' }, false, false)).toBe(false);
-		expect(setupScalesReady(lineZ, { z: 'sensor' }, false, true)).toBe(true);
+		expect(setupScalesReady(lineZ, { by: 'sensor' }, false, false)).toBe(false);
+		expect(setupScalesReady(lineZ, { by: 'sensor' }, false, true)).toBe(true);
 	});
 
-	it('a line with a constant colour and no z has no series: it waits for none', () => {
+	it('a line with a constant colour and no by has no series: it waits for none', () => {
 		const constant = channelRoles({
 			colorChannel: 'stroke',
 			_orderConfig: { seriesChannel: null },

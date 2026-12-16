@@ -94,7 +94,7 @@ export class MarkSeries {
 	}
 
 	// The series field (null if not set or if value is a constant CSS color)
-	// For z channel, skip isColorConstant check — z is always a field reference
+	// For the `by` channel, skip isColorConstant check: `by` is always a field reference
 	//
 	// A colour given as an object (`fill={{ field, domain, range }}`, as
 	// MarkColor reads it) groups by its `field` like a bare one. Read as no
@@ -105,7 +105,7 @@ export class MarkSeries {
 		if (s == null) return null;
 		if (isNode(s)) return s;
 		if (typeof s === 'string') {
-			if (this.#channel !== 'z' && isColorConstant(s)) return null;
+			if (this.#channel !== 'by' && isColorConstant(s)) return null;
 			return s;
 		}
 		if (typeof s === 'object' && 'field' in s) {
@@ -163,9 +163,9 @@ export class MarkSeries {
 
 	/**
 	 * Whether the renderer reads selection activity through the series scale:
-	 * 1 for a `z` of its own, a field that carries ids, so a selection on it
-	 * dims the other series. 0 without `z` (the series is the colour, read
-	 * already), for a `z` on the colour field (the registry hands both
+	 * 1 for a `by` of its own, a field that carries ids, so a selection on it
+	 * dims the other series. 0 without `by` (the series is the colour, read
+	 * already), for a `by` on the colour field (the registry hands both
 	 * channels one scale, and reading it twice is a load for nothing), and
 	 * before the scale has an identity, while its values are not ids yet.
 	 * Routing (MarkLifecycleV2's reads) lists the same field in the same
@@ -173,7 +173,7 @@ export class MarkSeries {
 	 */
 	activityMode: number = $derived.by(() => {
 		const scale = this.scaleState;
-		if (this.#channel !== 'z' || !scale?.hasIdentity) return 0;
+		if (this.#channel !== 'by' || !scale?.hasIdentity) return 0;
 		return scale === this.#colorScale() ? 0 : 1;
 	});
 
@@ -182,14 +182,14 @@ export class MarkSeries {
 
 	/**
 	 * Whether the series ids come on a channel of their own (SERIES_CHANNEL):
-	 * the series is the colour channel (no `z`), the colour scale has
+	 * the series is the colour channel (no `by`), the colour scale has
 	 * attached and is continuous (a numeric `stroke`), and its field has a
 	 * dim. Not before the colour scale attaches: an ordinal colour would read
 	 * as continuous. A computed colour (an aggregate, a window) has no dim
 	 * and reads its values as before.
 	 */
 	#idsOnColor: boolean = $derived.by(() => {
-		if (this.#channel === 'z' || !this.#field) return false;
+		if (this.#channel === 'by' || !this.#field) return false;
 		const color = this.#colorScale();
 		return !!color && !color.isOrdinal && identityKeyFor(this.#field) !== null;
 	});

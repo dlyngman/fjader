@@ -1976,3 +1976,37 @@ describe('ids joined after grouping', () => {
 		expect(rowsOf(byJoin).some(([x]) => x === otherId)).toBe(true);
 	});
 });
+
+describe('a series on `by` (a SQL keyword) through a preagg table', () => {
+	it('builds and reads the preagg with "by" quoted, the rows the base table gives', async () => {
+		const view = await engine.ensureColumns('t', { categorical: ['cat', 'kind'] });
+		// A line's query shape: x, a count, and its series' ids on `by`.
+		const select = () => ({ x: castReal(column('g')), y: count(), by: idChannel('cat') });
+		const viaPreagg = await mark('by-preagg', select(), { table: view, reads: ['cat'] });
+		const reference = new FilterGroup();
+		reference.setEngine(engine);
+		const viaBase = await mark('by-preagg-ref', select(), {
+			table: view,
+			reads: ['cat'],
+			into: reference
+		});
+
+		await activateToggle(['kind']);
+		expect(creates().some((q) => q.includes('"by"'))).toBe(true);
+		const toggle = group.registerToggle('kind');
+		const referenceToggle = reference.registerToggle('kind');
+		await settle([viaPreagg], () => toggle.toggle(['p'], false));
+		const preaggRead = nonDDL().at(-1)!;
+		expect(preaggRead).toContain('__dplot_preagg_');
+		expect(preaggRead).toContain('"by"');
+		await settle([viaBase], () => referenceToggle.toggle(['p'], false));
+		expect(nonDDL().at(-1)).not.toContain('__dplot_preagg_');
+		expect(rowsOf(viaPreagg)).toEqual(rowsOf(viaBase));
+		// Four g values by two cats, under kind = 'p'.
+		expect(rowsOf(viaPreagg)).toEqual(
+			await expected(
+				`SELECT g, count(*), d.id FROM t JOIN "${engine.dimTableFor('cat')}" d ON t.cat = d.value WHERE kind = 'p' GROUP BY g, d.id`
+			)
+		);
+	});
+});

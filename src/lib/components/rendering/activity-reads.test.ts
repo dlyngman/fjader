@@ -102,7 +102,7 @@ describe('activity reads', () => {
 		expect(readsFor(activityReads('lines'), { color: 'c', x: 'a', y: 'b' })).toEqual(['c']);
 	});
 
-	it('reads a line’s or area’s own z, once when it is also the colour field', () => {
+	it('reads a line’s or area’s own by, once when it is also the colour field', () => {
 		const keys = { color: 'industry', x: null, y: null, series: 'region' };
 		expect(readsFor(activityReads('lines'), keys)).toEqual(['industry', 'region']);
 		expect(readsFor(activityReads('areas'), keys)).toEqual(['industry', 'region']);

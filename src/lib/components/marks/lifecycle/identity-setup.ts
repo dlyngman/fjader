@@ -217,7 +217,7 @@ export async function ensureIdentityColumns(setup: IdentitySetup): Promise<void>
 		? identityKeyFor(setup.select[colorChannel])
 		: null;
 
-	// Series — a line's `z`, a dim of its own. Without one the series is the
+	// Series — a line's `by`, a dim of its own. Without one the series is the
 	// colour channel: covered above when the colour is ordinal (its ids are
 	// the series'), and when it is continuous (a numeric stroke) the colour
 	// channel keeps its raw values for the ramp, and the series takes the
@@ -225,7 +225,7 @@ export async function ensureIdentityColumns(setup: IdentitySetup): Promise<void>
 	// colour scale has attached: before, an ordinal colour would read as
 	// continuous. Always ordinal: grouping is by category.
 	// A computed colour (an aggregate, a window) has no dim: its series stays
-	// as it was, without the warning below, which is for a `z` that was asked.
+	// as it was, without the warning below, which is for a `by` that was asked.
 	const colorScale = setup.colorScale();
 	const idsOnColor =
 		seriesIdsOnColor(setup.roles) && !!colorScale && !colorScale.isOrdinal
@@ -410,7 +410,7 @@ export async function ensureIdentityColumns(setup: IdentitySetup): Promise<void>
 	if (colorKey) {
 		setup.colorScale()?.setIdentity(setup.queryEngine.identityFor(colorKey.key));
 	}
-	// And the series scale, whose channel now carries ids as well (`z`, or the
+	// And the series scale, whose channel now carries ids as well (`by`, or the
 	// series ids of a continuous colour's field). Sharing a field with an
 	// ordinal colour is the registry's business: the two are then one
 	// instance, and the adoption above already covered it.

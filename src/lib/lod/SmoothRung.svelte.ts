@@ -35,7 +35,7 @@ export interface FieldGetters {
 	partition: () => unknown | null;
 	/**
 	 * The channel that carries the partition (the line's series channel:
-	 * `stroke`, or `z`), for a series that is an expression. Without it such a
+	 * `stroke`, or `by`), for a series that is an expression. Without it such a
 	 * series is not partitioned by.
 	 */
 	partitionChannel?: () => string | null;

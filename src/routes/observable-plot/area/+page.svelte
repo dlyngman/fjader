@@ -206,7 +206,7 @@
 						x="date"
 						y1={0}
 						y2="unemployed"
-						z="industry"
+						by="industry"
 						fill="industry"
 						fillOpacity={0.1}
 						curve="monotone"
