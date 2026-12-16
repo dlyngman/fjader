@@ -4,8 +4,9 @@
  * template renders what this returns, and nothing when it returns null.
  *
  * A panel, covering the plot, only when nothing on the chart can draw: every
- * mark that draws data is fatal. One broken mark beside a good one is a
- * strip, and the plot stays.
+ * mark that draws data draws nothing (a fatal problem, or a stalled setup:
+ * ChartProblem.drawsNothing). One broken mark beside a good one is a strip,
+ * and the plot stays. Red only for a fatal problem.
  */
 
 import type { ChartProblem, ProblemSeverity } from '$lib/config';
@@ -19,7 +20,7 @@ export interface ProblemMark {
 }
 
 export interface ProblemView {
-	/** `fatal` when any line is of a mark that draws nothing. */
+	/** `fatal` when any line is a fatal problem: the view is red. */
 	readonly severity: ProblemSeverity;
 	/** Over the plot, which shows nothing; else a strip above it. */
 	readonly panel: boolean;
@@ -80,12 +81,15 @@ export function problemView(
 ): ProblemView | null {
 	if (problems.length === 0) return null;
 
-	const fatalMarks = new Set<string>();
-	let chartFatal = false;
+	const drawsNothing = (problem: ChartProblem): boolean =>
+		problem.severity === 'fatal' || problem.drawsNothing === true;
+	// Marks that draw nothing: their other lines are beside the point.
+	const blankMarks = new Set<string>();
+	let chartBlank = false;
 	for (const problem of problems) {
-		if (problem.severity !== 'fatal') continue;
-		if (problem.markId === null) chartFatal = true;
-		else fatalMarks.add(problem.markId);
+		if (!drawsNothing(problem)) continue;
+		if (problem.markId === null) chartBlank = true;
+		else blankMarks.add(problem.markId);
 	}
 
 	const byId = new Map(marks.map((mark) => [mark.id, mark]));
@@ -96,24 +100,26 @@ export function problemView(
 	};
 
 	const fatal: string[] = [];
+	const blank: string[] = [];
 	const warnings: string[] = [];
 	for (const problem of problems) {
 		if (problem.severity === 'fatal') fatal.push(line(problem));
-		else if (problem.markId === null || !fatalMarks.has(problem.markId)) {
+		else if (problem.drawsNothing) blank.push(line(problem));
+		else if (problem.markId === null || !blankMarks.has(problem.markId)) {
 			warnings.push(line(problem));
 		}
 	}
-	const all = [...fatal, ...warnings];
+	const all = [...fatal, ...blank, ...warnings];
 
 	// Every mark that draws data draws nothing. Not counted: a mark with no
 	// table (a reference line at a constant), which would otherwise keep a
 	// broken chart's panel a strip.
 	const dataMarks = marks.filter((mark) => !!mark.table);
-	const noneDraws = dataMarks.length > 0 && dataMarks.every((mark) => fatalMarks.has(mark.id));
+	const noneDraws = dataMarks.length > 0 && dataMarks.every((mark) => blankMarks.has(mark.id));
 
 	return {
 		severity: fatal.length > 0 ? 'fatal' : 'warning',
-		panel: chartFatal || noneDraws,
+		panel: chartBlank || noneDraws,
 		lines: all.slice(0, MAX_LINES),
 		more: Math.max(0, all.length - MAX_LINES)
 	};

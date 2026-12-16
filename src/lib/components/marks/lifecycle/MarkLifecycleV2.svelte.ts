@@ -95,9 +95,10 @@ import {
 	FACET_CHANNEL,
 	isCategoricalType,
 	SERIES_CHANNEL,
-	setupScalesReady,
+	setupWaitsFor,
 	type ChannelRoles
 } from './channel-roles';
+import { setupStallMessage, setupStallThreshold, type SetupWait } from './setup-stall';
 import { drawsColumns, registrationFor, type DrawnSourceState } from './drawn-source';
 import { tableLookupSql, tooltipLookup } from './tooltip-source';
 
@@ -1465,14 +1466,18 @@ export class MarkLifecycleV2 {
 			// Series too, since it takes a dim like colour: ensureIdentityColumns
 			// hands the series scale its identity, and a scale that is not there
 			// yet would be handed nothing.
-			const scalesReady = setupScalesReady(
+			const waitsFor = setupWaitsFor(
 				this.#roles,
 				this.#config.select,
 				!!this.#colorScaleState,
 				!!this.#seriesScaleState
 			);
+			const scalesReady = waitsFor === null;
 
 			untrack(() => {
+				// From here on a setup that does not complete says what it waits for.
+				this.#setupWait = waitsFor ?? 'queries';
+				this.#watchSetup();
 				// A run already in flight against these same scales would produce
 				// the same result: don't send its queries again. A different scale
 				// starts a new run, and the generation guard retires the old one.
@@ -1825,6 +1830,7 @@ export class MarkLifecycleV2 {
 				this.#resolve('setup');
 				this.#ownProblems(true);
 				this.setupComplete = true;
+				this.#endSetupWatch();
 				return;
 			}
 
@@ -1945,6 +1951,7 @@ export class MarkLifecycleV2 {
 			this.#resolve('setup');
 			this.#ownProblems(true);
 			this.setupComplete = true;
+			this.#endSetupWatch();
 		} catch (error) {
 			if ((error as Error)?.name === 'AbortError') return;
 			// A later run has started, or the mark has gone: this failure is of
@@ -1959,7 +1966,56 @@ export class MarkLifecycleV2 {
 				`draws nothing: its setup failed. ${(error as Error)?.message ?? String(error)}`
 			);
 			this.#ownProblems(false);
+			// Said as a failure: not as a stall too.
+			this.#endSetupWatch();
 		}
+	}
+
+	// ===========================================================================
+	// A SETUP THAT DOES NOT COMPLETE (setup-stall.ts)
+	// ===========================================================================
+
+	/** What the setup waits for now: a scale its channels attach, or its queries. */
+	#setupWait: SetupWait | null = null;
+	/** When the chart's scales first existed for this setup (0: not watching). */
+	#setupWatchStart = 0;
+	#setupWatch: ReturnType<typeof setTimeout> | null = null;
+
+	/**
+	 * Watch the setup from when the chart's scales exist: what came before
+	 * (the chart resolving its scale types) is not the mark's. Armed once; a
+	 * check that finds the setup still within its threshold arms the next.
+	 */
+	#watchSetup(): void {
+		if (this.#destroyed || this.setupComplete || this.#setupWatch !== null) return;
+		if (this.#said.has('setup-stall')) return;
+		if (this.#setupWatchStart === 0) this.#setupWatchStart = performance.now();
+		const wait = this.#setupWait ?? 'queries';
+		const elapsed = performance.now() - this.#setupWatchStart;
+		this.#setupWatch = setTimeout(
+			() => this.#checkSetupStall(),
+			Math.max(0, setupStallThreshold(wait) - elapsed)
+		);
+	}
+
+	#checkSetupStall(): void {
+		this.#setupWatch = null;
+		if (this.#destroyed || this.setupComplete || !this.#setupWait) return;
+		const message = setupStallMessage(this.#setupWait, performance.now() - this.#setupWatchStart);
+		// Said on the chart and once in the console; not fatal: if what it waits
+		// for comes after all, the setup completes and resolves it.
+		if (message) this.#report('setup-stall', 'warning', message, true);
+		// Moved from a scale to its queries since: their threshold is later.
+		else this.#watchSetup();
+	}
+
+	/** The setup completed or failed, or the mark went: nothing more to say of a stall. */
+	#endSetupWatch(): void {
+		if (this.#setupWatch !== null) clearTimeout(this.#setupWatch);
+		this.#setupWatch = null;
+		this.#setupWatchStart = 0;
+		this.#setupWait = null;
+		if (this.#said.has('setup-stall')) this.#resolve('setup-stall');
 	}
 
 	/**
@@ -1993,11 +2049,23 @@ export class MarkLifecycleV2 {
 	 *
 	 * Not from inside a derived: this writes state.
 	 */
-	#report(kind: string, severity: ProblemSeverity, message: string): void {
+	#report(
+		kind: string,
+		severity: ProblemSeverity,
+		message: string,
+		/** The mark draws nothing while it stands, though it is no failure (ChartProblem.drawsNothing). */
+		drawsNothing = false
+	): void {
 		if (this.#destroyed) return;
 		if (severity === 'fatal') this.#releaseEntrance();
 		this.#log(kind, severity, message);
-		this.#chartContext.config?.report?.({ markId: this.#markId, kind, severity, message });
+		this.#chartContext.config?.report?.({
+			markId: this.#markId,
+			kind,
+			severity,
+			message,
+			...(drawsNothing && { drawsNothing })
+		});
 	}
 
 	/** What was wrong is not any more: the same thing again is a new report. */
@@ -3748,6 +3816,8 @@ export class MarkLifecycleV2 {
 
 	destroy(): void {
 		this.#destroyed = true;
+		if (this.#setupWatch !== null) clearTimeout(this.#setupWatch);
+		this.#setupWatch = null;
 		this.#selectionMask.destroy();
 		this.#fit.destroy();
 		// Not releasing the entrance here: a mark rebuilds its lifecycle when
