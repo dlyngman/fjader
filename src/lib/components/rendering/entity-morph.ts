@@ -8,7 +8,8 @@ import {
 	type EntitySources,
 	type RowsKey
 } from '$lib/gpu/EntityColumns';
-import type { GpuColumn } from '$lib/gpu/gpu-column';
+import { untrack } from 'svelte';
+import { rebased, type GpuColumn } from '$lib/gpu/gpu-column';
 import { UploadedColumn } from '$lib/gpu/UploadedColumn';
 import type { ChannelScale, CopiedFrom } from '$lib/gpu/MorphedChannels';
 import { paramsOf } from './column-switches';
@@ -120,13 +121,6 @@ export interface EntityMorphHost {
 
 const NO_PARAMS = [0, 0, 0, 0];
 
-/** Whether a column is the one before it read at another origin (TableColumnKey.base). */
-function rebased(before: GpuColumn | null, after: GpuColumn): boolean {
-	const base = (column: GpuColumn | null) =>
-		(column as { key?: { base?: string } } | null)?.key?.base;
-	return base(after) !== undefined && base(before) === base(after);
-}
-
 /**
  * The columns a result's rows are uploaded to for the entity step: one set a
  * mark, as large as its entities, written again for each result.
@@ -186,6 +180,38 @@ export class EntityUploads {
 		this.#result = null;
 		this.#input = null;
 	}
+}
+
+/**
+ * At the top of a driver's commit: what its entities are gathered from (a
+ * result's rows, uploaded; or a table's columns) and the set to draw, or
+ * null: the mark draws its rows. `pending`: with no input, there may be
+ * one soon, so what is drawn stays (EntityMorph.update).
+ */
+export function takeEntities(
+	morph: EntityMorph,
+	uploads: EntityUploads,
+	given: EntityInput | EntityResult | null,
+	pending: boolean
+): { input: EntityInput | null; set: EntitySet | null } {
+	const input = !given ? null : isEntityResult(given) ? uploads.take(given) : given;
+	// A table's columns, or no entities: nothing uploaded is read any more.
+	if (input === given && !(given === null && pending)) uploads.clear();
+	return { input, set: untrack(() => morph.update(input, pending)) };
+}
+
+/**
+ * Whether `set` was gathered from `input`'s own columns for `channels`:
+ * those read by a scale that may be the new one already (a colour, a size),
+ * so what is drawn stays until they are. Positions are not waited for: they
+ * are held on their pixels (EntityMorph).
+ */
+export function gatheredFrom(
+	set: EntitySet,
+	input: EntityInput | null,
+	channels: readonly string[]
+): boolean {
+	return !!input && channels.every((channel) => input.columns[channel] === set.from[channel]);
 }
 
 export class EntityMorph {
