@@ -60,7 +60,8 @@ export function tableColumnExpr(spec: TableColumnSpec): string {
  *
  * A slot is numbered by its entity's first rowid, not by its value: dots
  * drawn by slot then overlap in about the order their rows do, and no value
- * is sorted (docs/duckdb-upgrade.md has the timings).
+ * is sorted (docs/duckdb-upgrade.md has the timings). A CTE's name hides a
+ * table's of that name, so each has a prefix no table would.
  */
 export function tableColumnSql(table: string, spec: TableColumnSpec): string {
 	if (spec.encoding === 'time') {
@@ -77,12 +78,12 @@ export function tableColumnSql(table: string, spec: TableColumnSpec): string {
 	}
 	if (spec.encoding === 'slot') {
 		return (
-			`WITH e AS (SELECT (${spec.expr}) AS __dplot_by, min(rowid) AS __dplot_first ` +
+			`WITH __dplot_e AS (SELECT (${spec.expr}) AS __dplot_by, min(rowid) AS __dplot_first ` +
 			`FROM ${quote(table)} GROUP BY 1), ` +
-			`s AS (SELECT __dplot_by, row_number() OVER (ORDER BY __dplot_first) - 1 AS __dplot_slot FROM e) ` +
+			`__dplot_s AS (SELECT __dplot_by, row_number() OVER (ORDER BY __dplot_first) - 1 AS __dplot_slot FROM __dplot_e) ` +
 			`SELECT CAST(s.__dplot_slot AS REAL) AS v ` +
 			`FROM (SELECT rowid AS __dplot_rowid, (${spec.expr}) AS __dplot_by FROM ${quote(table)}) t ` +
-			`JOIN s ON t.__dplot_by IS NOT DISTINCT FROM s.__dplot_by ORDER BY t.__dplot_rowid`
+			`JOIN __dplot_s s ON t.__dplot_by IS NOT DISTINCT FROM s.__dplot_by ORDER BY t.__dplot_rowid`
 		);
 	}
 	return (

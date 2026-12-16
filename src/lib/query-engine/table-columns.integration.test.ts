@@ -165,6 +165,16 @@ describe('a resident slot column', () => {
 		}
 	);
 
+	it.each(['e', 's', 't', 'E'])(
+		'reads a table named %s, as a short name in the statement might be',
+		async (table) => {
+			await conn.exec!(`CREATE OR REPLACE TABLE "${table}" AS SELECT * FROM long`);
+			expect(await slots(table, '"name"')).toEqual(await slots('long', '"name"'));
+			expect((await engine.tableEntities(table, '"name"')).count).toBe(40);
+			expect(await engine.entitiesUniqueAt(table, '"name"', '"year"')).toBe(true);
+		}
+	);
+
 	it('takes an expression over the row', async () => {
 		const got = await slots('t', '"id" % 3');
 		expect(got.slice(0, 5)).toEqual([0, 1, 2, 0, 1]);
@@ -213,6 +223,16 @@ describe('whether entities have one row', () => {
 	it('a NULL on either side is a value of its own', async () => {
 		await load(`('a', 1), ('a', NULL), (NULL, 1), (NULL, NULL)`);
 		expect(await engine.entitiesUniqueAt('p', '"e"', '"year"')).toBe(true);
+	});
+
+	it('reads the columns asked for where they are named as its own aliases', async () => {
+		// By "p" at "e": the aliases the other way round.
+		await conn.exec!(
+			`CREATE TABLE swapped AS SELECT * FROM (VALUES (1, 1, 1), (1, 2, 1), (2, 1, 1)) v(p, e, v)`
+		);
+		expect(await engine.entitiesUniqueAt('swapped', '"p"', '"e"')).toBe(true);
+		expect(await engine.entitiesUniqueAt('swapped', '"p"', '"v"')).toBe(false);
+		expect(await engine.tableEntities('swapped', '"v"')).toEqual({ count: 1, unique: false });
 	});
 
 	it('is asked once a table version, and again after a reload', async () => {
