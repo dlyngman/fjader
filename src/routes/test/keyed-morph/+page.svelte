@@ -309,6 +309,8 @@
 		['one year', () => between(1975, 1975), 1200, ''],
 		['every year', () => group.removeManual('years'), 1200, ''],
 		['none: every dot leaves', () => between(1900, 1901), 1200, ''],
+		['none, without by: no dot stays', () => (by = false), 1200, ''],
+		['by again, with none', () => (by = true), 1200, ''],
 		['no radius, with none', () => (byRadius = false), 1500, ''],
 		['years again: they come in', () => between(1960, 1979), 1200, ''],
 		['a radius again', () => (byRadius = true), 1500, ''],
@@ -487,6 +489,7 @@
 			<b>{year}</b>
 			<button disabled={!!timing} onclick={() => select(year, year + 1)}>Two years</button>
 			<button disabled={!!timing} onclick={() => select()}>Every year</button>
+			<button disabled={!!timing} onclick={() => between(1900, 1901)}>No years</button>
 		</p>
 		<p class="controls">
 			<label>
