@@ -281,6 +281,12 @@ export interface DotMarkSpec extends BaseMarkSpec, ContinuousScaleTypeSpec {
 	opacity?: number;
 	r?: number | FieldSpec;
 	radiusRange?: [number, number];
+	/**
+	 * One dot an entity (a country), travelling as the filter changes: its
+	 * rows are one an entity under the filter (one period), or aggregated by
+	 * it. Otherwise the rows are drawn, and the chart says why.
+	 */
+	by?: string;
 }
 
 export interface BarXMarkSpec extends BaseMarkSpec {
@@ -442,6 +448,12 @@ export interface TextMarkSpec extends BaseMarkSpec, ContinuousScaleTypeSpec {
 	textAnchor?: 'start' | 'middle' | 'end';
 	lineAnchor?: 'top' | 'middle' | 'bottom';
 	rotate?: number;
+	/**
+	 * One label an entity, travelling with the dots of the same `by` on one
+	 * clock. At most 4096 a chart (its text atlas); past that the chart says
+	 * how many are labelled.
+	 */
+	by?: string;
 }
 
 // =============================================================================

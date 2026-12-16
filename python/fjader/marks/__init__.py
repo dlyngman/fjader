@@ -40,6 +40,7 @@ def dot(
     opacity: float | None = None,
     r: float | FieldSpec | None = None,
     radius_range: list[float] | tuple[float, float] | None = None,
+    by: str | None = None,
     preferred_x_scale_type: ScaleType | None = None,
     preferred_y_scale_type: ScaleType | None = None,
     selection: str | None = None,
@@ -66,6 +67,10 @@ def dot(
         opacity: Constant opacity (0–1).
         r: Dot radius — constant ``float`` or data-driven ``FieldSpec`` for size scale.
         radius_range: Min/max radius in pixels when ``r`` is data-driven, e.g. ``[2, 12]``.
+        by: One dot an entity (e.g. ``"country"``), travelling as the filter changes.
+            Its rows must be one an entity under the filter (a single period), or
+            aggregated by it (``x=fj.avg("gdp")``); otherwise every row is drawn and
+            the chart says why. Labels with the same ``by`` (``fj.text``) travel with it.
         preferred_x_scale_type: Force x-axis scale type (e.g. ``'log'``, ``'time'``).
         preferred_y_scale_type: Force y-axis scale type.
         selection: Selection parameter name for linked interactors.
@@ -103,7 +108,7 @@ def dot(
     """
     return DotMark(
         data=data, table=table, x=x, y=y, fill=fill, opacity=opacity, r=r,
-        radius_range=radius_range,
+        radius_range=radius_range, by=by,
         preferred_x_scale_type=preferred_x_scale_type,
         preferred_y_scale_type=preferred_y_scale_type,
         selection=selection, selection_response=selection_response, nulls=nulls, holds_entrance=holds_entrance, scheme=scheme, limit=limit,
@@ -895,6 +900,7 @@ def text(
     text_anchor: TextAnchor | None = None,
     line_anchor: LineAnchor | None = None,
     rotate: float | None = None,
+    by: str | None = None,
     preferred_x_scale_type: ScaleType | None = None,
     preferred_y_scale_type: ScaleType | None = None,
     selection: str | None = None,
@@ -927,6 +933,10 @@ def text(
         text_anchor: Horizontal alignment: ``'start'``, ``'middle'``, or ``'end'``.
         line_anchor: Vertical alignment: ``'top'``, ``'middle'``, or ``'bottom'``.
         rotate: Rotation angle in degrees.
+        by: One label an entity (e.g. ``"country"``), travelling with the dots of the
+            same ``by`` on one clock. ``text`` may be the entity itself or any other
+            column or aggregate. At most 4096 labels a chart; past that the chart
+            says how many are labelled.
         preferred_x_scale_type: Force x-axis scale type.
         preferred_y_scale_type: Force y-axis scale type.
         selection: Selection parameter name for linked interactors.
@@ -965,7 +975,7 @@ def text(
         data=data, table=table, x=x, y=y, text=text, fill=fill,
         font_size=font_size, font_weight=font_weight, font_family=font_family,
         dx=dx, dy=dy, text_anchor=text_anchor, line_anchor=line_anchor,
-        rotate=rotate,
+        rotate=rotate, by=by,
         preferred_x_scale_type=preferred_x_scale_type,
         preferred_y_scale_type=preferred_y_scale_type,
         selection=selection, selection_response=selection_response, nulls=nulls, holds_entrance=holds_entrance, scheme=scheme, limit=limit,

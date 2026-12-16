@@ -20,5 +20,7 @@ class DotMark(Mark):
     opacity: float | None = None
     r: float | FieldSpec | None = None
     radius_range: list[float] | tuple[float, float] | None = None
+    # One dot an entity (a country), travelling as the filter changes.
+    by: str | None = None
     preferred_x_scale_type: ScaleType | None = None
     preferred_y_scale_type: ScaleType | None = None

@@ -26,5 +26,7 @@ class TextMark(Mark):
     text_anchor: TextAnchor | None = None
     line_anchor: LineAnchor | None = None
     rotate: float | None = None
+    # One label an entity, travelling with the dots of the same `by`.
+    by: str | None = None
     preferred_x_scale_type: ScaleType | None = None
     preferred_y_scale_type: ScaleType | None = None
