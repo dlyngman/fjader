@@ -337,6 +337,11 @@ export class EntityRows {
 			}
 		} else if (this.#queriedRows) {
 			if (this.#host.faceted() || this.#host.blocked() !== null) return null;
+			if (!this.#host.joins()) {
+				return (
+					`by="${by}" cannot draw one dot a ${by} beside a window function or a having(). ` + rows
+				);
+			}
 		} else {
 			if (path === null) return undefined;
 			if (path.ok === false || this.#host.faceted()) return null;

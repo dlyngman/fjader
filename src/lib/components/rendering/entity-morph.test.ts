@@ -53,6 +53,8 @@ function setup() {
 	let made = 0;
 	/** Each columns' label: the key its GPU work is registered under. */
 	const madeLabels: string[] = [];
+	/** Each columns' options, in order: a retired one's onGathered among them. */
+	const allOptions: EntityColumnsOptions[] = [];
 	/** The clocks the renderer was given (columnClock), and the chart clocks held and let go. */
 	const clocks: string[] = [];
 	const leases = { held: 0, released: 0 };
@@ -118,8 +120,13 @@ function setup() {
 			make: (o) => {
 				made++;
 				madeLabels.push(o.label);
+				allOptions.push(o);
 				options = o;
-				return columns as unknown as EntityColumns;
+				// Each its own object (the behaviour shared), so retired columns are told apart.
+				const own = Object.create(columns);
+				own.setSources = (sources: unknown) =>
+					sources === null ? log.push(`no sources ${o.label}`) : (current = false);
+				return own as EntityColumns;
 			}
 		},
 		[
@@ -179,6 +186,7 @@ function setup() {
 		landing: () => landing,
 		made: () => made,
 		madeLabels,
+		allOptions,
 		clocks,
 		leases,
 		noMorph: () => (canMorph = false)
@@ -544,6 +552,19 @@ describe('other channels of the same entities', () => {
 		expect(log).not.toContain('destroy');
 		s.land();
 		expect(s.take()).toContain('destroy');
+	});
+
+	it('the columns retired gather no more, and a gather of theirs deferred before is ignored', () => {
+		const s = setup();
+		s.atRest();
+		s.morph.update(s.input({ label: column('label') }), false);
+		expect(s.take()).toContain('no sources m/1');
+		// A gather the old columns had deferred, arriving now.
+		s.allOptions[0].onGathered(s.sets[0], null, { rows: true, columns: [] });
+		expect(s.take()).toEqual([]);
+		// The new columns' gather travels as before.
+		s.gather({ rows: true });
+		expect(s.take()).toEqual(expect.arrayContaining(HOLD_B));
 	});
 
 	it('other entities (another count) start again', () => {

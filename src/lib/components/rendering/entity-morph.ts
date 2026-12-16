@@ -293,13 +293,16 @@ export class EntityMorph {
 				// drawn stays, and the new set travels from it.
 				this.#retiring?.destroy();
 				this.#retiring = this.#columns;
+				// Its buffers stay drawn; it gathers no more (its sources would move
+				// under it: a mask's bits, a result's uploads).
+				this.#retiring.setSources(null);
 				this.#columns = null;
 			} else {
 				this.clear();
 				this.#clock = this.#host.clockFor?.(input.key) ?? null;
 			}
 			const make = this.#host.make ?? ((options) => new EntityColumns(options));
-			this.#columns = make({
+			const made: EntityColumns = make({
 				host: this.#host.gpu,
 				// Its own: the columns before, let go of later, remove only their work.
 				label: `${this.#host.label}/${++this.#made}`,
@@ -307,9 +310,13 @@ export class EntityMorph {
 				key: input.key,
 				entities: input.count,
 				channels,
-				onGathered: (to, _from, change) => this.#gathered(to, change),
+				// A gather deferred from columns since retired is not theirs to act on.
+				onGathered: (to, _from, change) => {
+					if (made === this.#columns) this.#gathered(to, change);
+				},
 				defer: this.#host.defer
 			});
+			this.#columns = made;
 			this.#id = id;
 			this.#of = of;
 			this.#count = input.count;
