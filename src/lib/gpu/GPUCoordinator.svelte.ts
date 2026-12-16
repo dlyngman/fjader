@@ -558,14 +558,15 @@ type ComputeWorkFn = (commandEncoder: GPUCommandEncoder) => void;
 
 /**
  * A renderer's placement work for one chart: encode its kernels into the
- * frame's one placement pass. Groups 0 (the chart's frame bind group) and 2
- * (scale resources) are set; the work sets its pipelines, its group 1 and the
- * immediates. `immediates` is the chart's for this frame; the work writes its
+ * frame's one placement pass, which `open` gives: called only once there is
+ * something to dispatch, so a frame in which no work has any opens no pass.
+ * Groups 0 (the chart's frame bind group) and 2 (scale resources) are set on
+ * it; the work sets its pipelines, its group 1 and the immediates. `immediates` is the chart's for this frame; the work writes its
  * rows into `rows` (x = count, y = first row) and pushes the whole array.
  * `viewport` is the chart's plot, in device pixels (read, never kept).
  */
 export type PlacementWorkFn = (
-	pass: GPUComputePassEncoder,
+	open: () => GPUComputePassEncoder,
 	immediates: Float32Array<ArrayBuffer>,
 	rows: Uint32Array<ArrayBuffer>,
 	viewport: PlotViewport
@@ -4249,19 +4250,16 @@ export class GPUCoordinator {
 		}
 		if (prep.next < 0) {
 			const list = this.#placementByChart.get(chart.chartId);
-			let pass: GPUComputePassEncoder | null = null;
+			this.#placementEncoder = encoder;
 			if (list) {
 				for (let j = 0; j < list.length; j++) {
 					const work = list[j];
 					if (work.owner !== layer.renderer) continue;
-					pass ??= encoder.beginComputePass(this.#placementPassDescriptor);
 					this.#placementFrameGroup = face.frameGroup;
-					this.rebindPlacement(pass);
-					work.fn(pass, face.scales, face.scalesRows, this.#imageViewport(face));
+					work.fn(this.#openPlacement, face.scales, face.scalesRows, this.#imageViewport(face));
 				}
 			}
-			this.#placementFrameGroup = null;
-			pass?.end();
+			this.#closePlacement();
 			if (prep.slices > 0) {
 				prep.next = 0;
 				return;
@@ -5914,7 +5912,7 @@ fn fragmentMain(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32
 	 */
 	#encodePlacement(encoder: GPUCommandEncoder, charts: ChartConfig[]): void {
 		if (this.#placementWork.size === 0) return;
-		let pass: GPUComputePassEncoder | null = null;
+		this.#placementEncoder = encoder;
 		for (let i = 0; i < charts.length; i++) {
 			const chart = charts[i];
 			const list = this.#placementByChart.get(chart.chartId);
@@ -5927,14 +5925,8 @@ fn fragmentMain(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32
 				// image (with the image's frame and widened scales), else not at all.
 				const forImage = imaged !== null && work.owner === imaged;
 				if (forImage && !chart.imageCull) continue;
-				// Begun only for work: an empty pass is a pass's overhead, and its
-				// timestamps (a test page's timer) are not written, so read stale.
-				if (!pass) pass = encoder.beginComputePass(this.#placementPassDescriptor);
 				const image = forImage ? chart.imageCull : null;
 				this.#placementFrameGroup = image ? image.frameGroup : chart.perFrameBindGroup;
-				// Before each work: one that ran other pipelines (a compactor's, with
-				// groups of their own) leaves the next its chart's groups all the same.
-				this.rebindPlacement(pass);
 				const given = image ? image.scales : chart.immediates;
 				const immediates = this.#immediatesFor(chart, work.owner, given, !image);
 				const rows =
@@ -5943,11 +5935,40 @@ fn fragmentMain(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32
 						: image
 							? image.scalesRows
 							: chart.immediateRows;
-				work.fn(pass, immediates, rows, image ? this.#imageViewport(image) : chart.viewport);
+				work.fn(
+					this.#openPlacement,
+					immediates,
+					rows,
+					image ? this.#imageViewport(image) : chart.viewport
+				);
 			}
 		}
+		this.#closePlacement();
+	}
+
+	#placementEncoder: GPUCommandEncoder | null = null;
+	#placementPass: GPUComputePassEncoder | null = null;
+
+	/**
+	 * The frame's placement pass, begun by the first work that has something to
+	 * dispatch: an empty pass is a pass's overhead, and its timestamps (a test
+	 * page's timer) are never written. With the chart's groups each time: work
+	 * that ran other pipelines before (a compactor's, with groups of their own)
+	 * leaves the next its chart's all the same.
+	 */
+	#openPlacement = (): GPUComputePassEncoder => {
+		const pass = (this.#placementPass ??= this.#placementEncoder!.beginComputePass(
+			this.#placementPassDescriptor
+		));
+		this.rebindPlacement(pass);
+		return pass;
+	};
+
+	#closePlacement(): void {
+		this.#placementPass?.end();
+		this.#placementPass = null;
+		this.#placementEncoder = null;
 		this.#placementFrameGroup = null;
-		pass?.end();
 	}
 
 	/** The chart whose placement is being encoded: its frame bind group. */

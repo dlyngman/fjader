@@ -576,7 +576,7 @@ export class DotsCull {
 	 * nothing unless the list must grow (a larger plot, a larger k).
 	 */
 	place = (
-		pass: GPUComputePassEncoder,
+		open: () => GPUComputePassEncoder,
 		immediates: Float32Array<ArrayBuffer>,
 		_rows: Uint32Array<ArrayBuffer>,
 		viewport: PlotViewport
@@ -725,6 +725,7 @@ export class DotsCull {
 		tagNext[7] = target.args;
 		const tag = this.#group(device, this.#tag, tagKernel.layout);
 
+		const pass = open();
 		// The chart's immediates after each pipeline, as the placement kernels set them.
 		pass.setPipeline(keepKernel.pipeline);
 		pass.setBindGroup(1, keep);

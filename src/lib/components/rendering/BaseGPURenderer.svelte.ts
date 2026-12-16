@@ -2183,11 +2183,11 @@ export class BaseGPURenderer {
 	 * row count is read here, at encode time, as the draw reads it.
 	 */
 	#place = (
-		pass: GPUComputePassEncoder,
+		open: () => GPUComputePassEncoder,
 		immediates: Float32Array<ArrayBuffer>,
 		rows: Uint32Array<ArrayBuffer>
 	): void => {
-		this.#placeOutgoing(pass, immediates, rows);
+		this.#placeOutgoing(open, immediates, rows);
 		const count = this.#instanceCount;
 		const record = this.#record;
 		const placement = this.#placement;
@@ -2202,6 +2202,7 @@ export class BaseGPURenderer {
 		}
 		rows[12] = count;
 		rows[13] = 0;
+		const pass = open();
 		const groups = Math.ceil(count / PLACEMENT_WORKGROUP);
 		for (let i = 0; i < kernels.length; i++) {
 			const kernel = kernels[i];
@@ -2805,7 +2806,7 @@ export class BaseGPURenderer {
 
 	/** An outgoing set's placement: the renderer's kernels over its twins, into its own record. */
 	#placeOutgoing(
-		pass: GPUComputePassEncoder,
+		open: () => GPUComputePassEncoder,
 		immediates: Float32Array<ArrayBuffer>,
 		rows: Uint32Array<ArrayBuffer>
 	): void {
@@ -2814,6 +2815,7 @@ export class BaseGPURenderer {
 		if (!out || out.count === 0 || out.kernelGroups.length !== kernels.length) return;
 		rows[12] = out.count;
 		rows[13] = 0;
+		const pass = open();
 		const groups = Math.ceil(out.count / PLACEMENT_WORKGROUP);
 		for (let i = 0; i < kernels.length; i++) {
 			pass.setPipeline(kernels[i].pipeline);

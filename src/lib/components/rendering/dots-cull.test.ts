@@ -154,30 +154,28 @@ function setup() {
 	const immediates = new Float32Array(16);
 	const rows = new Uint32Array(immediates.buffer);
 	const viewport = { width: 800, height: 600 } as PlotViewport;
+	/** How often a culling asked for the frame's pass. */
+	const opened = { count: 0 };
 	/** One frame's placement: the dispatches, as [pipeline, workgroups]. */
 	const frame = () => {
 		const dispatches: [string, number][] = [];
 		let zero = 'chart frame';
 		let pipeline = '';
-		cull.place(
-			{
-				setImmediates: () => {},
-				setPipeline: (p: { label: string }) => (pipeline = p.label),
-				setBindGroup: (i: number, g: { label: string }) => {
-					if (i === 0) zero = g.label;
-				},
-				dispatchWorkgroups: (n: number) => {
-					dispatches.push([pipeline, n]);
-					groupZero.push([pipeline, zero]);
-				}
-			} as never,
-			immediates,
-			rows,
-			viewport
-		);
+		const pass = {
+			setImmediates: () => {},
+			setPipeline: (p: { label: string }) => (pipeline = p.label),
+			setBindGroup: (i: number, g: { label: string }) => {
+				if (i === 0) zero = g.label;
+			},
+			dispatchWorkgroups: (n: number) => {
+				dispatches.push([pipeline, n]);
+				groupZero.push([pipeline, zero]);
+			}
+		} as unknown as GPUComputePassEncoder;
+		cull.place(() => (opened.count++, pass), immediates, rows, viewport);
 		return dispatches;
 	};
-	return { cull, inputs, immediates, viewport, frame, made, writes, column, groupZero };
+	return { cull, inputs, immediates, viewport, frame, made, writes, column, groupZero, opened };
 }
 
 describe('a culling', () => {
@@ -491,6 +489,14 @@ describe("a culling among the chart's placement", () => {
 });
 
 describe('a culling run again', () => {
+	it('with nothing changed asks for no pass: the frame may then have none', () => {
+		const { frame, opened } = setup();
+		frame();
+		expect(opened.count).toBe(1);
+		expect(frame()).toEqual([]);
+		expect(opened.count).toBe(1);
+	});
+
 	it('makes no cell larger than the rule: half to once its size', () => {
 		const { inputs, immediates, frame } = setup();
 		// A 4 px rule on an 800 × 600 plot; 400 and 300 px a unit.
