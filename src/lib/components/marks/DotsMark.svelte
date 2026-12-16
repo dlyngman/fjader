@@ -535,6 +535,11 @@
 		get mask() {
 			return setup?.residentMask ?? null;
 		},
+		get empty() {
+			// A result is there and has no rows. No result yet (data null) is a
+			// gap, through which what was drawn stays.
+			return !resident && !!setup?.data && instanceCount === 0;
+		},
 		get entities() {
 			return entities;
 		},
