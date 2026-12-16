@@ -24,7 +24,12 @@ import {
 	type ExprNode,
 	type SelectQuery
 } from '@uwdata/mosaic-sql';
-import { isWindowExpression, isVerbatimWindowExpression } from '$lib/sql/expression-utils';
+import {
+	channelExprKind,
+	isComputedChannel,
+	isVerbatimWindowExpression,
+	isWindowExpression
+} from '$lib/sql/expression-utils';
 import { isMeanOfGroups } from '$lib/sql/rolling-avg';
 import type { TransformCompiler } from '$lib/transforms/TransformCompiler';
 import type { ColumnSchema } from '$lib/query-engine/QueryEngine';
@@ -161,6 +166,45 @@ export interface IdJoin {
 	channel: string;
 	/** The field's dim table (value, label, id). */
 	dim: string;
+}
+
+/** The hidden channel that holds a row's entity, as its slot (`by`). */
+export const ENTITY_CHANNEL = '__by';
+
+/**
+ * `select` with the entity as one more group key (`by`), for every query of a
+ * mark that aggregates by it: its own, and the one its axes' extents are read
+ * from, which must see an aggregate an entity too and not one over all rows.
+ */
+export function groupedByEntity(
+	select: Record<string, unknown>,
+	by: string
+): Record<string, unknown> {
+	return { ...select, [ENTITY_CHANNEL]: sqlColumn(by) };
+}
+
+/**
+ * The channels that are keys beside the entity, each with one row's own SQL:
+ * where an entity has two values of one, it has two rows. A `bin()`'s SQL is
+ * not known here (null): an entity may always be in two bins.
+ */
+export function keysBesideEntity(
+	select: Record<string, unknown>,
+	by: string
+): { channel: string; sql: string | null }[] {
+	const entity = sqlColumn(by).toString();
+	const keys: { channel: string; sql: string | null }[] = [];
+	for (const [channel, value] of Object.entries(select)) {
+		const kind = channelExprKind(value);
+		if (channel === ENTITY_CHANNEL || kind === null || isComputedChannel(value)) continue;
+		if (kind === 'bin') {
+			keys.push({ channel, sql: null });
+			continue;
+		}
+		const own = typeof value === 'string' ? sqlColumn(value).toString() : String(value);
+		if (own !== entity) keys.push({ channel, sql: own });
+	}
+	return keys;
 }
 
 /**

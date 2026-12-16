@@ -75,7 +75,7 @@ import { isContinuousScale, isTemporalScale } from '$lib/scales/scale-categories
 import { buildSchemaMap, type ColumnSchema } from '$lib/query-engine/QueryEngine';
 import { isBinExpression } from '$lib/sql/bin';
 import { isRollingAvgExpression, type RollingAvgNode, type SmoothMode } from '$lib/sql/rolling-avg';
-import { isComputedChannel } from '$lib/sql/expression-utils';
+import { channelExprKind, isComputedChannel } from '$lib/sql/expression-utils';
 import { identityKeyFor } from '$lib/query-engine/identity-key';
 import type { TableColumnSpec, TableRows } from '$lib/query-engine/table-columns';
 import type { TableColumn } from '$lib/gpu/TableColumns.svelte';
@@ -147,6 +147,9 @@ import {
 	pathGapChannels,
 	tipExtrasStatement,
 	castReal,
+	ENTITY_CHANNEL,
+	groupedByEntity,
+	keysBesideEntity,
 	type IdJoin,
 	type NullDrop,
 	type QueryParts
@@ -764,9 +767,14 @@ export class MarkLifecycleV2 {
 		// Inline CASE expressions — reads scale states reactively
 		const { keys: categoricalKeys, joins: idJoins } = this.#inlineIdentityColumns(resolvedSelect);
 		const { exact: timeChannels, origins: timeOrigins } = this.#inlineTimeOffsets(resolvedSelect);
+		// The entity last: a key with no channel of its own, its slot joined to
+		// the groups as a category's id is.
+		const { slots } = this.#entityRows;
+		const { by } = this.#config;
+		if (by && slots !== null) idJoins.push({ channel: ENTITY_CHANNEL, dim: slots });
 
 		const parts = buildQueryParts(
-			resolvedSelect,
+			by && this.#entityRows.grouped ? groupedByEntity(resolvedSelect, by) : resolvedSelect,
 			this.#config._orderConfig ?? null,
 			this.#transformCompiler.hasSQLTransforms(),
 			passthroughChannels
@@ -1024,6 +1032,10 @@ export class MarkLifecycleV2 {
 			mask: () => this.#selectionMask.current,
 			filterGroup,
 			route: () => this.#route,
+			keys:
+				config.by && Object.values(config.select).some((v) => channelExprKind(v) === 'aggregate')
+					? keysBesideEntity(config.select, config.by)
+					: null,
 			isColumn: (column) => this.#schema?.has(column) ?? false,
 			isIntegerColumn: this.#isIntegerColumn,
 			queryEngine,
@@ -1949,7 +1961,7 @@ export class MarkLifecycleV2 {
 			if (superseded()) return;
 			this.#schema = buildSchemaMap(schemaColumns);
 			// How many entities, before the mark says which columns it holds.
-			if (tableRows?.ok) await this.#entityRows.count();
+			if (tableRows?.ok || this.#entityRows.grouped) await this.#entityRows.count();
 			if (superseded()) return;
 			this.#tableRows = tableRows;
 			// Binned on x and y: the rows a scatter of the table would hold, for
@@ -2858,8 +2870,9 @@ export class MarkLifecycleV2 {
 	#buildQueryForAggregates(): Query | null {
 		// Build raw query parts directly from config.select (no identity columns,
 		// no bin resolution — scale states aren't ready yet during Phase 1).
+		const { by, select } = this.#config;
 		const parts = buildQueryParts(
-			this.#config.select,
+			by && this.#entityRows.grouped ? groupedByEntity(select, by) : select,
 			this.#config._orderConfig ?? null,
 			this.#transformCompiler.hasSQLTransforms()
 		);

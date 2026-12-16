@@ -22,18 +22,21 @@ import { tableFromIPC, type Table } from '@uwdata/flechette';
 export type { BrushActivation } from './sufficient-statistics';
 import { assembleMarkSQL, type QueryParts } from '$lib/components/marks/lifecycle/query-builder';
 import { Preagg, type BuildEvent } from './preagg/Preagg';
-import type { ActivationSource } from './preagg/plan';
+import { fnvHash, type ActivationSource } from './preagg/plan';
 export type { ActiveDim, ActivationSource } from './preagg/plan';
 import { MarkHandle, type QueryParams, type ResultCause } from './MarkHandle.svelte';
 import { LaneSlot, type LaneHold, type LaneResult, type SlicedLane } from './sliced-lane';
 import { SourceRouting, sourceDDL } from './source-routing';
 import {
 	columnBatches,
+	entityAttributesSql,
 	entityCountSql,
 	entityUniqueSql,
 	maskBatches,
+	readEntityAttributes,
 	readEntityCount,
 	readTableRows,
+	slotTableSql,
 	tableColumnSql,
 	tableMaskSql,
 	tableRowsRefusal,
@@ -1434,10 +1437,60 @@ export class QueryEngine {
 	}
 
 	/** Facts about a table's entities, by table and statement: one a table version, shared. */
-	#entityFacts = new Map<
-		string,
-		Map<string, { version: number; answer: Promise<TableEntities> }>
-	>();
+	#entityFacts = new Map<string, Map<string, { version: number; answer: Promise<unknown> }>>();
+	/** The slot tables made, by table and entity (entitySlots). */
+	#slotTables = new Map<string, { name: string; version: number; made: Promise<string> }>();
+
+	/**
+	 * The slot table of `table`'s entities by `expr`: its name, once it is
+	 * there. One a table version, shared; its name holds the version, so a query
+	 * over the one before is never taken for one over this.
+	 */
+	entitySlots(table: string, expr: string): Promise<string> {
+		if (this.#destroyed) return Promise.reject(engineDestroyed());
+		const key = JSON.stringify([table, expr]);
+		const version = this.tableVersion(table);
+		const known = this.#slotTables.get(key);
+		if (known?.version === version) return known.made;
+		if (known) this.#dropSlots(known.name);
+		const name = `__dplot_slots_${fnvHash(key)}_v${version}_s${this.#session}`;
+		const slots = {
+			name,
+			version,
+			made: this.tableRows(table)
+				.then((rows) => this.exec(slotTableSql(name, table, expr, rows.ok)))
+				.then(() => name)
+		};
+		this.#slotTables.set(key, slots);
+		slots.made.catch(() => {
+			if (this.#slotTables.get(key) === slots) this.#slotTables.delete(key);
+		});
+		return slots.made;
+	}
+
+	/** Drop a slot table. One left behind costs memory and nothing else: no error. */
+	#dropSlots(name: string): Promise<void> {
+		return this.exec(`DROP TABLE IF EXISTS "${name}"`).catch(() => {});
+	}
+
+	#dropAllSlots(): Promise<unknown> {
+		const names = [...this.#slotTables.values()].map((slots) => slots.name);
+		this.#slotTables.clear();
+		return Promise.all(names.map((name) => this.#dropSlots(name)));
+	}
+
+	/**
+	 * For each of `others`, one row's own SQL, whether every entity (by
+	 * `expr`) has one value of it in the whole table: a query grouped by the
+	 * entity and by them then has one row an entity, whatever filters it. Once a
+	 * table version, as `tableEntities`.
+	 */
+	entityAttributes(table: string, expr: string, others: readonly string[]): Promise<boolean[]> {
+		if (others.length === 0) return Promise.resolve([]);
+		return this.#entityFact(table, entityAttributesSql(table, expr, others), (result) =>
+			readEntityAttributes(result, others.length)
+		);
+	}
 
 	/**
 	 * How many entities `table`'s rows are of, by `expr` (one row's own SQL:
@@ -1445,7 +1498,7 @@ export class QueryEngine {
 	 * version. Rejects when the statement fails; the next caller asks again.
 	 */
 	tableEntities(table: string, expr: string): Promise<TableEntities> {
-		return this.#entityFact(table, entityCountSql(table, expr));
+		return this.#entityFact(table, entityCountSql(table, expr), readEntityCount);
 	}
 
 	/**
@@ -1454,19 +1507,20 @@ export class QueryEngine {
 	 * Once a table version, as `tableEntities`.
 	 */
 	async entitiesUniqueAt(table: string, expr: string, at: string): Promise<boolean> {
-		return (await this.#entityFact(table, entityUniqueSql(table, expr, at))).unique;
+		return (await this.#entityFact(table, entityUniqueSql(table, expr, at), readEntityCount))
+			.unique;
 	}
 
-	#entityFact(table: string, sql: string): Promise<TableEntities> {
+	#entityFact<T>(table: string, sql: string, read: (result: Table) => T): Promise<T> {
 		if (this.#destroyed) return Promise.reject(engineDestroyed());
 		const version = this.tableVersion(table);
 		let facts = this.#entityFacts.get(table);
 		if (!facts) this.#entityFacts.set(table, (facts = new Map()));
 		const known = facts.get(sql);
-		if (known?.version === version) return known.answer;
+		if (known?.version === version) return known.answer as Promise<T>;
 		const fact = {
 			version,
-			answer: this.query(sql, { cache: false, source: table }).then(readEntityCount)
+			answer: this.query(sql, { cache: false, source: table }).then(read)
 		};
 		facts.set(sql, fact);
 		// A failure is not kept. The caller has the rejection; this only forgets.
@@ -1684,6 +1738,7 @@ export class QueryEngine {
 		this.#dataEpoch++;
 		this.#tableRows.clear();
 		this.#entityFacts.clear();
+		void this.#dropAllSlots();
 		return identityReset;
 	}
 
@@ -2051,6 +2106,7 @@ export class QueryEngine {
 		// Before the destroyed flag: reset() and the preagg drops go through
 		// this.exec(), which throws once destroyed.
 		await this.#identity.reset().catch(() => {});
+		await this.#dropAllSlots();
 		// Settle activations still waiting on queued builds, drop this session's tables
 		await this.#preagg.destroy();
 		this.#destroyed = true;

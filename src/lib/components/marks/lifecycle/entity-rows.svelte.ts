@@ -25,6 +25,7 @@ import type { FilterGroup } from '$lib/query-engine/FilterGroup.svelte';
 import { singleValueColumn } from '$lib/query-engine/mask-clauses';
 import type { QueryEngine } from '$lib/query-engine/QueryEngine';
 import type { TableEntities } from '$lib/query-engine/table-columns';
+import { ENTITY_CHANNEL } from './query-builder';
 
 /**
  * The most entities drawn so: the most rows a morph has been measured to
@@ -32,8 +33,8 @@ import type { TableEntities } from '$lib/query-engine/table-columns';
  */
 export const MAX_ENTITIES = 2_000_000;
 
-/** The channel its slot column is held under (ResidentColumns). */
-export const SLOT_CHANNEL = '__by';
+/** The channel its slot column is held under (ResidentColumns): the query's too, where it groups by it. */
+export const SLOT_CHANNEL = ENTITY_CHANNEL;
 
 /** What a mark draws by entity from, beside its channels' columns. */
 export interface EntityDraw {
@@ -62,7 +63,15 @@ export interface EntityRowsHost {
 	readonly route: () => MarkRoute;
 	readonly isColumn: (column: string) => boolean;
 	readonly isIntegerColumn: (column: string) => boolean;
-	readonly queryEngine: Pick<QueryEngine, 'tableEntities' | 'entitiesUniqueAt' | 'tableVersion'>;
+	/**
+	 * For a mark that aggregates by its entity (`by` in its GROUP BY): its other
+	 * keys (keysBesideEntity). null: its rows are the table's own.
+	 */
+	readonly keys: readonly { channel: string; sql: string | null }[] | null;
+	readonly queryEngine: Pick<
+		QueryEngine,
+		'tableEntities' | 'entitiesUniqueAt' | 'entitySlots' | 'entityAttributes' | 'tableVersion'
+	>;
 	/** Say what is wrong on the chart, or that nothing is (null). */
 	readonly report: (message: string | null) => void;
 }
@@ -90,6 +99,20 @@ export class EntityRows {
 	/** Moves with a reload, so an answer of the rows before is not kept. */
 	#epoch = 0;
 	#consoleSaid: string | null = null;
+	/** Grouped by the entity: the slot table its query joins, once made. */
+	#slots = $state.raw<string | null>(null);
+	/** And the channels an entity has several values of, in the table: none, or its result has rows to spare. */
+	#varies = $state.raw<readonly string[]>([]);
+
+	/** Whether the mark aggregates by its entity, and so groups by it. */
+	get grouped(): boolean {
+		return this.#host.by !== null && this.#host.keys !== null;
+	}
+
+	/** The slot table a query grouped by the entity joins (QueryParts.idJoins), or null: none, or not made yet. */
+	get slots(): string | null {
+		return this.#slots;
+	}
 
 	get #expr(): string {
 		return sqlColumn(this.#host.by!).toString();
@@ -100,25 +123,42 @@ export class EntityRows {
 	 * enough, the mark cannot say which columns it holds.
 	 */
 	async count(): Promise<void> {
-		const { by, table, queryEngine } = this.#host;
+		const { by, table, queryEngine, keys } = this.#host;
 		if (by === null) return;
 		const epoch = this.#epoch;
 		let facts: TableEntities | string;
+		let slots: string | null = null;
+		let varies: string[] = [];
 		if (!this.#host.isColumn(by)) facts = `"${table}" has no column "${by}"`;
 		else {
 			try {
 				facts = await queryEngine.tableEntities(table, this.#expr);
+				if (keys) {
+					slots = await queryEngine.entitySlots(table, this.#expr);
+					const known = keys.filter((key) => key.sql !== null);
+					const one = await queryEngine.entityAttributes(
+						table,
+						this.#expr,
+						known.map((key) => key.sql!)
+					);
+					varies = keys.filter((key) => !one[known.indexOf(key)]).map((key) => key.channel);
+				}
 			} catch (error) {
 				facts = `its values could not be counted: ${error instanceof Error ? error.message : String(error)}`;
 			}
 		}
-		if (epoch === this.#epoch) this.#facts = facts;
+		if (epoch !== this.#epoch) return;
+		this.#slots = slots;
+		this.#varies = varies;
+		this.#facts = facts;
 	}
 
 	/** The table's rows are other rows: everything is to be asked again. */
 	reset(): void {
 		this.#epoch++;
 		this.#facts = null;
+		this.#slots = null;
+		this.#varies = [];
 		this.#uniqueAt = new Map();
 	}
 
@@ -126,7 +166,7 @@ export class EntityRows {
 	readonly slotSource: string | null = $derived.by(() => {
 		const { by } = this.#host;
 		const facts = this.#facts;
-		if (by === null || facts === null || typeof facts === 'string') return null;
+		if (by === null || facts === null || typeof facts === 'string' || this.#host.keys) return null;
 		return facts.count > 0 && facts.count <= MAX_ENTITIES && !this.#host.faceted() ? by : null;
 	});
 
@@ -157,6 +197,8 @@ export class EntityRows {
 	/** A word, so a brush moving wakes nothing that reads it. */
 	#guarantee: Guarantee = $derived.by(() => {
 		const facts = this.#facts;
+		// Grouped by the entity, and by nothing an entity has two of: one row each.
+		if (this.#host.keys) return this.#varies.length === 0 ? 'one' : 'several';
 		if (facts !== null && typeof facts !== 'string' && facts.unique) return 'one';
 		this.#walkClauses();
 		return this.#walk;
@@ -212,8 +254,19 @@ export class EntityRows {
 		if (facts === null) return path?.ok === false ? null : undefined;
 		const rows = 'Every row is drawn, and a change of filter does not animate.';
 		if (typeof facts === 'string') return `by="${by}": ${facts}. ${rows}`;
-		if (path === null) return undefined;
-		if (path.ok === false || this.#host.faceted()) return null;
+		if (this.#host.keys) {
+			if (this.#host.faceted()) return null;
+			if (this.#varies.length > 0) {
+				const channels = this.#varies.join(' and ');
+				return (
+					`by="${by}" asks for one dot a ${by}, but some have more than one ${channels} in "${table}". ` +
+					`${rows} Aggregate ${channels} (avg(), max()), or use a column with one value a ${by}.`
+				);
+			}
+		} else {
+			if (path === null) return undefined;
+			if (path.ok === false || this.#host.faceted()) return null;
+		}
 		if (facts.count > MAX_ENTITIES) {
 			return (
 				`by="${by}" has ${facts.count.toLocaleString('en-US')} values, more than the ` +
@@ -240,6 +293,7 @@ export class EntityRows {
 	readonly #inert: string | null = $derived.by(() => {
 		if (this.#host.by === null) return null;
 		const path = this.#host.path();
+		if (this.#host.keys) return this.#host.faceted() ? 'its chart is faceted' : null;
 		if (path?.ok === false) return path.why;
 		return path && this.#host.faceted() ? 'its chart is faceted' : null;
 	});
