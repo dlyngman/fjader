@@ -97,7 +97,7 @@ export interface LinesInputs {
 	activityColorScaleIndex?: number | null;
 	/**
 	 * The series scale selection activity is also read through, from
-	 * `seriesData`: mode 1 and its index when the mark groups by a `z` of
+	 * `seriesData`: mode 1 and its index when the mark groups by a `by` of
 	 * its own, mode 0 (no read) otherwise. MarkSeries decides.
 	 */
 	activitySeriesMode?: number;
@@ -337,7 +337,7 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 	    // reads its fill's so it dims with the fill.
 	    activityColorMode: u32,
 	    activityColorScaleIndex: u32,
-	    // The series scale it is also read through, for a z of its own; mode 0
+	    // The series scale it is also read through, for a by of its own; mode 0
 	    // reads nothing.
 	    activitySeriesMode: u32,
 	    activitySeriesScaleIndex: u32,

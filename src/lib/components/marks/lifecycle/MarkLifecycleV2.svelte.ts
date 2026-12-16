@@ -1129,6 +1129,7 @@ export class MarkLifecycleV2 {
 			fill: this.#getFieldName('fill'),
 			...this.#pathPadding(config),
 			rankedSeries: this.#rankedSeries(config),
+			series: config._orderConfig?.seriesChannel ?? null,
 			path: !!config._rowLayouts,
 			getParam: <T extends number | string>(paramId: string, base: T): T =>
 				chartContext.config?.getParam?.(markId, paramId, base) ?? base
@@ -2293,7 +2294,7 @@ export class MarkLifecycleV2 {
 		//   bin, and none of those produced a working ordinal colour scale (no
 		//   domain, no palette upload, and paletteSize 0 against a
 		//   `% paletteSize` in the shader).
-		// - A series of its own (`z`). The renderer only compares neighbouring
+		// - A series of its own (`by`). The renderer only compares neighbouring
 		//   rows for equality, and ids compare exactly as values did.
 		// - The facet. The renderers compile a faceted pipeline whenever
 		//   chartContext.fx is set and discard instances whose __facet differs
@@ -3301,7 +3302,7 @@ export class MarkLifecycleV2 {
 	/**
 	 * The identity keys of the categorical fields this mark's renderer reads
 	 * selection activity for, sorted: its ordinal colour, its band axes and a
-	 * line's or area's own `z`, as activity-reads.ts says the renderer reads
+	 * line's or area's own `by`, as activity-reads.ts says the renderer reads
 	 * them. A categorical selection on one of these dims the mark; on any other
 	 * field it filters it.
 	 */
@@ -3314,7 +3315,7 @@ export class MarkLifecycleV2 {
 			const band = this.#scaleOf(axis) as BandScaleState | null;
 			return band?.identityKey ?? null;
 		};
-		// The series is a field of its own only on a separate channel (`z`);
+		// The series is a field of its own only on a separate channel (`by`);
 		// without one, the series channel is the colour channel, read above.
 		const ownSeries = this.#roles.ownSeries !== null;
 		return readsForResponse(

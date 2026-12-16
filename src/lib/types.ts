@@ -250,13 +250,20 @@ export interface MarkConfig {
 	gaps?: readonly string[];
 	absentSeriesGap?: boolean;
 	/**
-	 * The series channel a path mark's `topN` ranks (a line's `stroke` or `z`,
+	 * The series channel a path mark's `topN` ranks (a line's `stroke` or `by`,
 	 * an area's `fill`), when it has one: on a line or an area, topN keeps the
 	 * top n SERIES, whole, not the top n rows or bins. And `dense()` pads a
 	 * series it left out as a gap (NaN), not a line at zero. Unset for bars,
 	 * whose topN ranks their band.
 	 */
 	rankedSeries?: string | null;
+	/**
+	 * The mark's series channel (MarkLifecycleV2Config._orderConfig): a bar's or
+	 * an area's `fill`, a line's `stroke`, or `by` where it is given. What a
+	 * stack sums its series by: an area grouped by `by` beside a constant fill
+	 * has no `fill` to stack by. Absent: the `fill`.
+	 */
+	series?: string | null;
 	/**
 	 * The mark joins its rows into paths (a line, an area): a topN without a
 	 * series to rank (`rankedSeries`) has nothing sensible to keep there, and
@@ -610,7 +617,8 @@ export interface RectOffsetProps {
 
 /** Props for connected topology marks (Line, Area). */
 export interface ConnectedTopologyProps {
-	z?: FieldRef | null;
+	/** One path per value of this column or expression (with `stroke` or `fill`, or instead of them). */
+	by?: FieldRef | null;
 	curve?: CurveType;
 	/** Field to control vertex connection order. Defaults to the dimension channel (x for lines/areaY, y for areaX). */
 	order?: FieldRef;

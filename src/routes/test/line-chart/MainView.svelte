@@ -37,10 +37,10 @@
 
 		<!-- Same data with thicker lines and constant color -->
 		<div class="chart-wrapper">
-			<h3>Thick Lines (strokeWidth=5, constant color, z=series)</h3>
+			<h3>Thick Lines (strokeWidth=5, constant color, by=series)</h3>
 			<ChartContainer xLabel="x" yLabel="y">
 				<Grid />
-				<LineMark table="timeseries" x="x" y="y" z="series" stroke="#2196f3" strokeWidth={5} />
+				<LineMark table="timeseries" x="x" y="y" by="series" stroke="#2196f3" strokeWidth={5} />
 
 				<Crosshair />
 			</ChartContainer>

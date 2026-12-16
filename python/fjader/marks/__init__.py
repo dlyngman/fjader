@@ -328,7 +328,7 @@ def line(
     x: FieldSpec | None = None,
     y: FieldSpec | None = None,
     stroke: ColorChannel | None = None,
-    z: FieldSpec | None = None,
+    by: FieldSpec | None = None,
     stroke_width: float | None = None,
     dot_radius: float | None = None,
     opacity: float | None = None,
@@ -357,7 +357,7 @@ def line(
         x: X position — column name, aggregate, or bin.
         y: Y position — column name, aggregate, or bin.
         stroke: Line color — column name for color scale (also groups into series).
-        z: Explicit series grouping (overrides implicit grouping from ``stroke``).
+        by: One path per value of this column or expression (overrides the implicit grouping by ``stroke``).
         stroke_width: Line width in pixels.
         dot_radius: Radius of dots at data points (0 to hide).
         curve: Interpolation curve type (e.g. ``'monotone'``, ``'step'``, ``'catmull-rom'``).
@@ -398,7 +398,7 @@ def line(
             ``False`` keeps the axis at its first result's domain.
     """
     return LineMark(
-        data=data, table=table, x=x, y=y, stroke=stroke, z=z,
+        data=data, table=table, x=x, y=y, stroke=stroke, by=by,
         stroke_width=stroke_width, dot_radius=dot_radius, opacity=opacity,
         curve=curve, lod=lod,
         preferred_x_scale_type=preferred_x_scale_type,
@@ -420,7 +420,7 @@ def area_y(
     y1: FieldSpec | None = None,
     y2: FieldSpec | None = None,
     fill: ColorChannel | None = None,
-    z: FieldSpec | None = None,
+    by: FieldSpec | None = None,
     fill_opacity: float | None = None,
     stroke: str | None = None,
     stroke_width: float | None = None,
@@ -452,7 +452,7 @@ def area_y(
         y1: Lower y boundary.
         y2: Upper y boundary.
         fill: Fill color — column name for color scale (also groups into series); ``fj.colors()`` for explicit colours.
-        z: Explicit series grouping (overrides implicit grouping from ``fill``).
+        by: One path per value of this column or expression (overrides the implicit grouping by ``fill``).
         fill_opacity: Fill opacity (0–1).
         stroke: CSS color for area outline (e.g. ``'#333'``). Not data-driven.
         stroke_width: Outline width in pixels.
@@ -494,7 +494,7 @@ def area_y(
             ``False`` keeps the axis at its first result's domain.
     """
     return AreaYMark(
-        data=data, table=table, x=x, y=y, y1=y1, y2=y2, fill=fill, z=z,
+        data=data, table=table, x=x, y=y, y1=y1, y2=y2, fill=fill, by=by,
         fill_opacity=fill_opacity, stroke=stroke, stroke_width=stroke_width,
         dot_radius=dot_radius, auto_dots=auto_dots, curve=curve,
         preferred_x_scale_type=preferred_x_scale_type,
@@ -516,7 +516,7 @@ def area_x(
     x1: FieldSpec | None = None,
     x2: FieldSpec | None = None,
     fill: ColorChannel | None = None,
-    z: FieldSpec | None = None,
+    by: FieldSpec | None = None,
     fill_opacity: float | None = None,
     stroke: str | None = None,
     stroke_width: float | None = None,
@@ -548,7 +548,7 @@ def area_x(
         x1: Left x boundary.
         x2: Right x boundary.
         fill: Fill color — column name for color scale (also groups into series); ``fj.colors()`` for explicit colours.
-        z: Explicit series grouping (overrides implicit grouping from ``fill``).
+        by: One path per value of this column or expression (overrides the implicit grouping by ``fill``).
         fill_opacity: Fill opacity (0–1).
         stroke: CSS color for area outline (e.g. ``'#333'``). Not data-driven.
         stroke_width: Outline width in pixels.
@@ -590,7 +590,7 @@ def area_x(
             ``False`` keeps the axis at its first result's domain.
     """
     return AreaXMark(
-        data=data, table=table, y=y, x=x, x1=x1, x2=x2, fill=fill, z=z,
+        data=data, table=table, y=y, x=x, x1=x1, x2=x2, fill=fill, by=by,
         fill_opacity=fill_opacity, stroke=stroke, stroke_width=stroke_width,
         dot_radius=dot_radius, auto_dots=auto_dots, curve=curve,
         preferred_x_scale_type=preferred_x_scale_type,

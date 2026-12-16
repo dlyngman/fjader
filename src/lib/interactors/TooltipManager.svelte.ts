@@ -101,7 +101,7 @@ interface TooltipMarkRegistration {
 		getColorById?: (id: number) => string;
 		readonly identity?: unknown;
 	};
-	/** A `z` channel separate from colour, decoded through its own scale. */
+	/** A `by` channel separate from colour, decoded through its own scale. */
 	seriesColumn?: string;
 	seriesScaleState?: { categoryAt?(id: number): unknown } | null;
 	sizeScaleState?: { getRenderedRadius: (value: number) => number };

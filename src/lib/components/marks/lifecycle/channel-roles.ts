@@ -26,7 +26,7 @@ export interface ChannelRoles {
 	/** The channel the mark's rows are grouped into series by, or null. */
 	readonly series: string | null;
 	/**
-	 * The series channel when it is a field of its own (a line's `z`), or
+	 * The series channel when it is a field of its own (a line's `by`), or
 	 * null: without one the series IS the colour channel, and is read as it.
 	 */
 	readonly ownSeries: string | null;
@@ -122,7 +122,7 @@ export function categoricalChannels(
 	return out;
 }
 
-/** Whether the series is the colour channel itself (no `z`). */
+/** Whether the series is the colour channel itself (no `by`). */
 export function seriesOnColor(roles: ChannelRoles): boolean {
 	return roles.series !== null && roles.ownSeries === null;
 }

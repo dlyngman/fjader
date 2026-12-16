@@ -336,7 +336,7 @@ export interface LineMarkSpec extends BaseMarkSpec, ContinuousScaleTypeSpec {
 	x: FieldSpec;
 	y: FieldSpec;
 	stroke?: ColorChannelSpec | null;
-	z?: FieldSpec | null;
+	by?: FieldSpec | null;
 	strokeWidth?: number;
 	dotRadius?: number;
 	opacity?: number;
@@ -357,7 +357,7 @@ export interface AreaYMarkSpec extends BaseMarkSpec, ContinuousScaleTypeSpec {
 	y1?: FieldSpec;
 	y2?: FieldSpec;
 	fill?: ColorChannelSpec | null;
-	z?: FieldSpec | null;
+	by?: FieldSpec | null;
 	fillOpacity?: number;
 	stroke?: string | null; // CSS constant
 	strokeWidth?: number;
@@ -373,7 +373,7 @@ export interface AreaXMarkSpec extends BaseMarkSpec, ContinuousScaleTypeSpec {
 	x1?: FieldSpec;
 	x2?: FieldSpec;
 	fill?: ColorChannelSpec | null;
-	z?: FieldSpec | null;
+	by?: FieldSpec | null;
 	fillOpacity?: number;
 	stroke?: string | null; // CSS constant
 	strokeWidth?: number;

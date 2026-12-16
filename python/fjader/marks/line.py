@@ -18,8 +18,8 @@ class LineMark(Mark):
     y: FieldSpec | None = None
     stroke: ColorChannel | None = None
     """Data-driven stroke color — column name for color scale, or None."""
-    z: FieldSpec | None = None
-    """Explicit series grouping (overrides implicit grouping from stroke)."""
+    by: FieldSpec | None = None
+    """One path per value of this column or expression (overrides the implicit grouping by stroke)."""
     stroke_width: float | None = None
     dot_radius: float | None = None
     opacity: float | None = None

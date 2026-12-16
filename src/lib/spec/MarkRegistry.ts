@@ -34,7 +34,18 @@ export const MARK_REGISTRY: Record<string, Component<any>> = {
 };
 
 /** Channel prop names that hold FieldSpec values and need resolution. */
-export const FIELD_CHANNELS = new Set(['x', 'x1', 'x2', 'y', 'y1', 'y2', 'fill', 'r', 'z', 'text']);
+export const FIELD_CHANNELS = new Set([
+	'x',
+	'x1',
+	'x2',
+	'y',
+	'y1',
+	'y2',
+	'fill',
+	'r',
+	'by',
+	'text'
+]);
 
 /** Mark types where `stroke` is a data-driven FieldSpec (not a CSS constant). */
 export const STROKE_AS_FIELD_MARKS = new Set(['line']);

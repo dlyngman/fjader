@@ -65,7 +65,7 @@
 		x,
 		y,
 		stroke = null,
-		z = null,
+		by = null,
 		order = undefined,
 		scheme,
 		curve = 'linear',
@@ -108,7 +108,7 @@
 		x: () => x,
 		y: () => y,
 		stroke: () => stroke,
-		z: () => z,
+		by: () => by,
 		order: () => order,
 		scheme: () => scheme,
 		curve: () => curve,
@@ -147,11 +147,11 @@
 		inferMarkScaleType(entry.y, entry.table, entry.preferredYScaleType)
 	);
 
-	// Series grouping: z overrides stroke for grouping. A selection on either
+	// Series grouping: `by` overrides stroke for grouping. A selection on either
 	// field dims the line (see activityReads in activity-reads.ts).
-	const seriesChannelKey = $derived(entry.z != null ? 'z' : 'stroke');
+	const seriesChannelKey = $derived(entry.by != null ? 'by' : 'stroke');
 	const markSeries = new MarkSeries(
-		() => entry.z ?? entry.stroke,
+		() => entry.by ?? entry.stroke,
 		() => seriesChannelKey,
 		() => setup,
 		scaleRegistry,
@@ -213,7 +213,7 @@
 			...pathDimChannels('x', entry.x),
 			y: entry.y,
 			...(markColor.selectField && { stroke: markColor.selectField }),
-			...(entry.z != null && markSeries.selectField && { z: markSeries.selectField }),
+			...(entry.by != null && markSeries.selectField && { by: markSeries.selectField }),
 			...(entry.order != null && { __order: entry.order })
 		})
 	);
@@ -668,7 +668,7 @@
 					channelFields: setup!.channelFieldMap,
 					offScaleAxes: setup!.offScaleAxes,
 					colorColumn: 'stroke',
-					...(entry.z != null && { seriesColumn: 'z', markSeries }),
+					...(entry.by != null && { seriesColumn: 'by', markSeries }),
 					// A bin() shows as its range, not as one of its three values.
 					...(isBinExpression(entry.x) && { columns: pathDimTooltipColumns('x', entry.x) }),
 					markColor,
@@ -851,7 +851,7 @@
 						x: entry.x,
 						y: rung.node ?? lastNode,
 						stroke: entry.stroke,
-						z: entry.z,
+						by: entry.by,
 						order: entry.order,
 						scheme: entry.scheme,
 						curve: effectiveCurve,

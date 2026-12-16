@@ -105,7 +105,7 @@ export interface AreasInputs {
 	groupIndex?: number;
 	/**
 	 * The series scale selection activity is also read through, from
-	 * `seriesData`: mode 1 and its index when the mark groups by a `z` of
+	 * `seriesData`: mode 1 and its index when the mark groups by a `by` of
 	 * its own, mode 0 (no read) otherwise. MarkSeries decides.
 	 */
 	activitySeriesMode?: number;
@@ -327,7 +327,7 @@ export function areasDriver(context: AreasContext, inputs: AreasInputs): AreasDr
 	    showBottomDots: u32,
 	    fullDomainSpan: f32,
 	    groupIndex: u32, // Page-wide filter group index, for activity reads
-	    // The series scale selection activity is also read through, for a z of
+	    // The series scale selection activity is also read through, for a by of
 	    // its own; mode 0 reads nothing.
 	    activitySeriesMode: u32,
 	    activitySeriesScaleIndex: u32,

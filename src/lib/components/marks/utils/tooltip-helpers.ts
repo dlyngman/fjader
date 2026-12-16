@@ -11,7 +11,7 @@ interface MarkColorInfo {
 	constantCssColor: string | null;
 }
 
-/** The series scale, for decoding a `z` channel (satisfied by MarkSeries). */
+/** The series scale, for decoding a `by` channel (satisfied by MarkSeries). */
 interface MarkSeriesInfo {
 	scaleState: ColorScaleState | null;
 }
@@ -28,7 +28,7 @@ interface TooltipConfigParams {
 	colorColumn?: string;
 	markColor: MarkColorInfo;
 	/**
-	 * A series channel separate from colour — a line's `z` — and its scale. The
+	 * A series channel separate from colour — a line's `by` — and its scale. The
 	 * channel carries a dim id, and the tooltip decodes it through the scale
 	 * exactly as it decodes the colour channel.
 	 */

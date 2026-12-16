@@ -219,9 +219,11 @@
 			...(markSize.selectField && { r: markSize.selectField })
 		})
 	);
+	/** The column a dot an entity is of: `by` on dots is a column (an expression is a line's). */
+	const byColumn = $derived(typeof entry.by === 'string' ? entry.by : null);
 	// One dot an entity: a hover says which, first, unless the author lists what it says.
 	const resolvedTip = $derived(
-		resolveTip(entry.tip ?? (entry.by ? [entry.by, '*'] : undefined), channelSelect)
+		resolveTip(entry.tip ?? (byColumn ? [byColumn, '*'] : undefined), channelSelect)
 	);
 
 	// The mark's fit (fitDomain), resolved: y where the prop names no axis.
@@ -262,7 +264,7 @@
 		// travel between categories, and a morph across two origins would
 		// mix them.
 		exactTime: !onBandAxis,
-		by: entry.by ?? null
+		by: byColumn
 	});
 
 	const reactiveConfig = buildReactiveConfig(entry, {

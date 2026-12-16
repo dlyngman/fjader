@@ -136,7 +136,7 @@ let warnedPathNoSeries = false;
 /**
  * topN on a line or an area (MarkConfig.rankedSeries): the top `n` SERIES,
  * each whole, ranked by its total across the bins of `by` (the value channel
- * by default). A line's series is in `stroke` or `z`, which the bar path's
+ * by default). A line's series is in `stroke` or `by`, which the bar path's
  * `fill` lookup never saw, and an area's band is its x bins: ranking rows or
  * bins kept points, not lines.
  *
@@ -1024,6 +1024,14 @@ interface StackBandPlan {
 }
 
 /**
+ * The channel a stack sums its series by: the mark's series channel
+ * (MarkConfig.series: an area's `by` beside a constant fill), else its fill.
+ */
+function stackSeriesOf(config: MarkConfig | undefined): MarkConfig['fill'] | null {
+	return config?.series ?? config?.fill ?? null;
+}
+
+/**
  * Whether a STACK's rows are padded from the band's own values, and how.
  *
  * A stack is a running sum over the rows a band value HAS. `dense()` gives a
@@ -1051,7 +1059,7 @@ function stackBandPlan(
 	const groupKeys = config?.groupKeys;
 	if (!groupKeys) return null;
 	const band = config?.[stack === 'y' ? 'x' : 'y'];
-	const series = config?.fill;
+	const series = stackSeriesOf(config);
 	if (typeof band !== 'string' || typeof series !== 'string' || band === series) return null;
 	if (!aliases.includes(band) || !aliases.includes(series)) return null;
 	if (!groupKeys.includes(band) || !groupKeys.includes(series)) return null;
@@ -1550,7 +1558,7 @@ function topNSQL(count: number | (() => number), options: TopNOptions): SqlTrans
 				if (!warnedPathNoSeries) {
 					warnedPathNoSeries = true;
 					console.warn(
-						'fjader: topN on a line or an area with no series (stroke, z or fill) keeps every row: there is no series to rank.'
+						'fjader: topN on a line or an area with no series (stroke, by or fill) keeps every row: there is no series to rank.'
 					);
 				}
 				return query;
@@ -1869,7 +1877,7 @@ function resolveStackColumns(
 				CONSTANT_CHANNEL_HINT
 		);
 	}
-	const fill = config?.fill;
+	const fill = stackSeriesOf(config);
 	const series = typeof fill === 'string' && aliases.includes(fill) ? fill : null;
 
 	if (!series) onNoSeries(aliases);
@@ -1887,7 +1895,8 @@ function seriesOrderOf(
 	config: MarkConfig | undefined,
 	series: string | null
 ): readonly number[] | null {
-	if (!series || !config?.identity?.[series]) return null;
+	// The fill's pinned order: not a `by`'s, whose ids are another field's.
+	if (!series || series !== config?.fill || !config?.identity?.[series]) return null;
 	const order = config.seriesOrder;
 	return order && order.length > 0 ? order : null;
 }
@@ -2094,7 +2103,7 @@ function computeStack(
 	// series), or in the fill's pinned order (seriesOrder), its first value at
 	// the base and unlisted series after, by id. Each row's boundaries are
 	// written at its own index either way. Per result, not per frame.
-	const fill = config?.fill;
+	const fill = stackSeriesOf(config);
 	const series = typeof fill === 'string' ? fill : null;
 	const order = seriesOrderOf(config, series);
 	const seriesCol = order && series ? data.getColumn(series) : null;

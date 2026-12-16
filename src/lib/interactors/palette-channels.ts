@@ -6,9 +6,9 @@ import { getAllSchemeNames } from '$lib/scales/color-utils';
 // Derived from each mark's registerMark() call. Order = display order in palette.
 const COLUMN_CHANNELS: Record<string, string[]> = {
 	dot: ['x', 'y', 'fill', 'r'],
-	line: ['x', 'y', 'stroke', 'z'],
-	areay: ['x', 'y', 'fill', 'z'],
-	areax: ['x', 'y', 'fill', 'z'],
+	line: ['x', 'y', 'stroke', 'by'],
+	areay: ['x', 'y', 'fill', 'by'],
+	areax: ['x', 'y', 'fill', 'by'],
 	bary: ['x', 'y', 'fill'],
 	barx: ['x', 'y', 'fill'],
 	recty: ['x', 'y', 'fill'],
@@ -20,7 +20,7 @@ const COLUMN_CHANNELS: Record<string, string[]> = {
 const CHANNEL_ACCEPTS: Record<string, JsColumnType[]> = {
 	fill: ['string', 'number'],
 	stroke: ['string', 'number'],
-	z: ['string'],
+	by: ['string'],
 	r: ['number']
 };
 
