@@ -230,7 +230,17 @@ export class EntityMorph {
 	#alpha: EntityChannel;
 
 	#columns: EntityColumns | null = null;
+	/**
+	 * The columns before, where only the channels changed (a colour, a label):
+	 * the set drawn is theirs, kept on the screen and travelled from, and let
+	 * go of once the new set has landed.
+	 */
+	#retiring: EntityColumns | null = null;
 	#id = '';
+	/** What the entities are, the channels aside: another is another set of them. */
+	#of = '';
+	/** Columns made, so each registers its work under a key of its own (#retiring outlives its successor's start). */
+	#made = 0;
 	#count = 0;
 	/** The set drawn, or travelled to. */
 	#drawn: EntitySet | null = null;
@@ -275,13 +285,24 @@ export class EntityMorph {
 		}
 		const channels = Object.keys(input.columns);
 		const { table, tableVersion, order } = input.key;
-		const id = JSON.stringify([table, tableVersion, order, input.count, channels]);
+		const of = JSON.stringify([table, tableVersion, order, input.count]);
+		const id = JSON.stringify([of, channels]);
 		if (id !== this.#id) {
-			this.clear();
+			if (of === this.#of && this.#drawn && this.#columns) {
+				// The same entities with other channels (a colour, a label): what is
+				// drawn stays, and the new set travels from it.
+				this.#retiring?.destroy();
+				this.#retiring = this.#columns;
+				this.#columns = null;
+			} else {
+				this.clear();
+				this.#clock = this.#host.clockFor?.(input.key) ?? null;
+			}
 			const make = this.#host.make ?? ((options) => new EntityColumns(options));
 			this.#columns = make({
 				host: this.#host.gpu,
-				label: this.#host.label,
+				// Its own: the columns before, let go of later, remove only their work.
+				label: `${this.#host.label}/${++this.#made}`,
 				charts: this.#host.charts,
 				key: input.key,
 				entities: input.count,
@@ -290,8 +311,8 @@ export class EntityMorph {
 				defer: this.#host.defer
 			});
 			this.#id = id;
+			this.#of = of;
 			this.#count = input.count;
-			this.#clock = this.#host.clockFor?.(input.key) ?? null;
 		}
 		if (input !== this.#sources) {
 			this.#keep(input);
@@ -416,7 +437,9 @@ export class EntityMorph {
 		const swapped =
 			other.some(({ before, after }) => rebased(before, after)) ||
 			(!!from && (from.x !== to.origins.x || from.y !== to.origins.y));
-		if (!this.#drawn || swapped || this.#sources?.lands) return this.#bind(to);
+		if (!this.#drawn || swapped || this.#sources?.lands) {
+			return this.#bind(to);
+		}
 		// A colour alone: bound by the commit, what moves moving on.
 		if (!moves && !this.#held) {
 			if (!this.travelling) return this.#bind(to);
@@ -437,6 +460,9 @@ export class EntityMorph {
 		this.#letGo();
 		this.#drawn = set;
 		this.#columns?.landed(set);
+		// Nothing draws from the columns before any more.
+		this.#retiring?.destroy();
+		this.#retiring = null;
 		this.#host.changed();
 		// The sweep's frame.
 		this.#host.invalidate();
@@ -463,10 +489,13 @@ export class EntityMorph {
 		this.#letGo();
 		this.#columns?.destroy();
 		this.#columns = null;
+		this.#retiring?.destroy();
+		this.#retiring = null;
 		this.#drawn = null;
 		this.#keep(null);
 		this.#sources = null;
 		this.#id = '';
+		this.#of = '';
 		this.#clock?.release();
 		this.#clock = null;
 	}

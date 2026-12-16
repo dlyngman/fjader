@@ -51,6 +51,8 @@ function setup() {
 	let canMorph = true;
 	let options: EntityColumnsOptions | null = null;
 	let made = 0;
+	/** Each columns' label: the key its GPU work is registered under. */
+	const madeLabels: string[] = [];
 	/** The clocks the renderer was given (columnClock), and the chart clocks held and let go. */
 	const clocks: string[] = [];
 	const leases = { held: 0, released: 0 };
@@ -115,6 +117,7 @@ function setup() {
 			defer: (fn) => deferred.push(fn),
 			make: (o) => {
 				made++;
+				madeLabels.push(o.label);
 				options = o;
 				return columns as unknown as EntityColumns;
 			}
@@ -175,6 +178,7 @@ function setup() {
 		gdp,
 		landing: () => landing,
 		made: () => made,
+		madeLabels,
 		clocks,
 		leases,
 		noMorph: () => (canMorph = false)
@@ -520,5 +524,32 @@ describe('the chart clock', () => {
 		expect(s.clocks).toEqual(['chart', 'own']);
 		s.morph.clear();
 		expect(s.leases).toEqual({ held: 1, released: 1 });
+	});
+});
+
+describe('other channels of the same entities', () => {
+	it('keep what is drawn on the screen, travel from it, and let the old columns go on landing', () => {
+		const s = setup();
+		s.atRest();
+		// A label (or a colour) joins: the same entities, another channel set.
+		s.morph.update(s.input({ label: column('label') }), false);
+		expect(s.made()).toBe(2);
+		// Each registers its work under its own key: letting the old go keeps the new's.
+		expect(new Set(s.madeLabels).size).toBe(2);
+		expect(s.take()).not.toContain('destroy');
+		s.gather({ rows: true });
+		const log = s.take();
+		// From the set drawn (b), not snapped to the new one.
+		expect(log).toEqual(expect.arrayContaining(HOLD_B));
+		expect(log).not.toContain('destroy');
+		s.land();
+		expect(s.take()).toContain('destroy');
+	});
+
+	it('other entities (another count) start again', () => {
+		const s = setup();
+		s.atRest();
+		s.morph.update({ ...s.input(), count: COUNT + 1 }, false);
+		expect(s.take()).toContain('destroy');
 	});
 });
