@@ -35,8 +35,7 @@ import type { BaseGPURenderer } from './BaseGPURenderer.svelte';
 import type { GPUCoordinator } from '$lib/gpu';
 import type { CompactTarget } from '$lib/gpu/BitsetCompactor';
 import type { PlotViewport } from '$lib/gpu/plot-viewport';
-import type { TableColumn } from '$lib/gpu/TableColumns.svelte';
-import type { TableMask } from '$lib/gpu/TableMasks.svelte';
+import type { RowBits } from '$lib/gpu/EntityColumns';
 import { isNanExpr } from '$lib/gpu/NanShaderLib';
 import { UNIFORM_BYTES } from './uniform-sizes';
 
@@ -428,11 +427,20 @@ export function cullCell(radius: number | null): number {
 	return Math.floor(radius / 1.5);
 }
 
-/** A column on the GPU as the culling reads it: its buffer (null: not there), and a version that moves with its contents. */
-export interface GpuColumn {
+/**
+ * A column on the GPU as the culling reads it, a `GpuColumn` or a morph's
+ * resolved one: its buffer (null: not there), and versions that move with the
+ * buffer and with what it holds.
+ */
+export interface CullColumn {
 	readonly buffer: GPUBuffer | null;
 	readonly version: number;
+	readonly contentVersion?: number;
 }
+
+/** One number that moves with either version: both only grow. */
+const versionOf = (column: CullColumn | null): number =>
+	column ? column.version + (column.contentVersion ?? 0) : 0;
 
 /**
  * What one mark's culling reads: ONE object, which its driver updates as it
@@ -446,11 +454,12 @@ export interface CullInputs {
 	 * morph's resolved buffer (BaseGPURenderer.resolvedColumn), whose version
 	 * moves on each frame it moves. Compared by object and version.
 	 */
-	x: GpuColumn | null;
-	y: GpuColumn | null;
-	/** A table's column, or the renderer's own buffer (a constant). */
-	radius: TableColumn | null;
-	mask: TableMask | null;
+	x: CullColumn | null;
+	y: CullColumn | null;
+	/** A column on the GPU, or the renderer's own buffer (a constant). */
+	radius: CullColumn | null;
+	/** Which rows are in, a bit a row (a `TableMask`, or which entities have a row); null: every one. */
+	mask: RowBits | null;
 	k: number;
 	/** In CSS pixels. */
 	cell: number;
@@ -521,13 +530,13 @@ export class DotsCull {
 	#width = -1;
 	#height = -1;
 	#dpr = -1;
-	#x: GpuColumn | null = null;
+	#x: CullColumn | null = null;
 	#xVersion = -1;
-	#y: GpuColumn | null = null;
+	#y: CullColumn | null = null;
 	#yVersion = -1;
-	#radius: TableColumn | null = null;
+	#radius: CullColumn | null = null;
 	#radiusVersion = -1;
-	#mask: TableMask | null = null;
+	#mask: RowBits | null = null;
 	#maskVersion = -1;
 	#k = -1;
 	#cell = -1;
@@ -643,11 +652,11 @@ export class DotsCull {
 			this.#height === viewport.height &&
 			this.#dpr === dpr &&
 			this.#x === inputs.x &&
-			this.#xVersion === inputs.x.version &&
+			this.#xVersion === versionOf(inputs.x) &&
 			this.#y === inputs.y &&
-			this.#yVersion === inputs.y.version &&
+			this.#yVersion === versionOf(inputs.y) &&
 			this.#radius === inputs.radius &&
-			this.#radiusVersion === (inputs.radius?.version ?? 0) &&
+			this.#radiusVersion === versionOf(inputs.radius) &&
 			this.#mask === mask &&
 			this.#maskVersion === (mask?.version ?? 0) &&
 			this.#k === k &&
@@ -763,11 +772,11 @@ export class DotsCull {
 		this.#height = viewport.height;
 		this.#dpr = dpr;
 		this.#x = inputs.x;
-		this.#xVersion = inputs.x.version;
+		this.#xVersion = versionOf(inputs.x);
 		this.#y = inputs.y;
-		this.#yVersion = inputs.y.version;
+		this.#yVersion = versionOf(inputs.y);
 		this.#radius = inputs.radius;
-		this.#radiusVersion = inputs.radius?.version ?? 0;
+		this.#radiusVersion = versionOf(inputs.radius);
 		this.#mask = mask;
 		this.#maskVersion = mask?.version ?? 0;
 		this.#k = k;

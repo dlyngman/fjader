@@ -163,6 +163,11 @@ difference for REAL and integer columns, against SQL's own `BETWEEN`; a DOUBLE r
 step of a bound may differ there (the file says by how many); `tailBits` 0, `compacted` and
 `lookup` `ok` in every case.
 
+`/test/entity-step` checks the kernels that find each entity's row in a long table (`EntityColumns`)
+against their JS twins and the database, over some 4.5 million rows, and the morph's resolves past
+the 4,194,240 rows one dispatch covers. It runs at load and saves `entity-step.json`. Expected:
+`failed` 0.
+
 `/test/raw-rows-gpu` is the spike behind dot culling: a million or ten million generated rows
 on the GPU, drawn every row, as a density grid, one row a cell, or culled (`?mode=`), with a
 scripted session per mode (`rawrows-<variant>.json`). `?compare=1` puts a culled frame against

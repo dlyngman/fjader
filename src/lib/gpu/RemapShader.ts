@@ -1,4 +1,4 @@
-import { RESOLVE_WORKGROUP } from './ResolveShader';
+import { RESOLVE_WORKGROUP, STRIDED_INPUTS, stridedLoop } from './ResolveShader';
 import { REMAP_HEADER_WORDS } from './bin-remap';
 import {
 	invertExpr,
@@ -72,11 +72,10 @@ struct Params {
 var<immediate> params: Params;
 
 @compute @workgroup_size(${RESOLVE_WORKGROUP})
-fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
-  let j = gid.x;
-  if (j >= params.count) {
-    return;
-  }
+fn main(
+  ${STRIDED_INPUTS}
+) {
+  ${stridedLoop('j', 'params.count')} {
   let newBins = map[0];
   let oldBins = map[1];
   let series = map[2];
@@ -102,6 +101,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     sum += uncovered * ${intoDrawnExpr(kind, 'v')};
   }
   valueFrom[j] = sum;
+  }
 }
 `;
 }
@@ -226,11 +226,10 @@ struct Params {
 var<immediate> params: Params;
 
 @compute @workgroup_size(${RESOLVE_WORKGROUP})
-fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
-  let j = gid.x;
-  if (j >= params.count) {
-    return;
-  }
+fn main(
+  ${STRIDED_INPUTS}
+) {
+  ${stridedLoop('j', 'params.count')} {
   let dstBins = map[0];
   let srcBins = map[1];
   let series = map[2];
@@ -253,6 +252,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     sum += uncovered * dst[j];
   }
   dst[j] = sum;
+  }
 }
 `;
 }

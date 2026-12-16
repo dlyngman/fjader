@@ -68,6 +68,29 @@ import {
 /** Threads per workgroup. 64 is the usual floor for good occupancy. */
 export const RESOLVE_WORKGROUP = 64;
 
+/** WebGPU's default limit on workgroups a dimension. */
+const MAX_WORKGROUPS = 65535;
+
+/**
+ * Workgroups for a kernel over `count` elements: as many as they take, up to
+ * what one dispatch may have. Past it (4,194,240 elements) a thread takes more
+ * than one, a dispatch's threads apart: such a kernel loops by
+ * `stridedLoop`. A dispatch over the limit is an error that loses the whole
+ * frame, every chart's.
+ */
+export function workgroupsFor(count: number): number {
+	return Math.min(MAX_WORKGROUPS, Math.ceil(count / RESOLVE_WORKGROUP));
+}
+
+/** The builtins a strided kernel's entry point takes. */
+export const STRIDED_INPUTS = `@builtin(global_invocation_id) gid: vec3<u32>,
+  @builtin(num_workgroups) groups: vec3<u32>`;
+
+/** A strided kernel's loop: each of `count` elements, `name`, by one thread. */
+export function stridedLoop(name: string, count: string): string {
+	return `for (var ${name} = gid.x; ${name} < ${count}; ${name} += groups.x * ${RESOLVE_WORKGROUP}u)`;
+}
+
 /** Bytes of immediate data the kernel reads: `count`, `t`, `offset`. */
 export const RESOLVE_IMMEDIATE_SIZE = 12;
 
@@ -98,20 +121,21 @@ struct Params {
 var<immediate> params: Params;
 
 @compute @workgroup_size(${RESOLVE_WORKGROUP})
-fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
-  if (gid.x >= params.count) {
-    return;
+fn main(
+  ${STRIDED_INPUTS}
+) {
+  ${stridedLoop('i', 'params.count')} {
+    let j = params.offset + i;
+    let a = valueFrom[j];
+    let b = valueTo[j];
+    // A NaN on either side means one end of this transition is not a number, so
+    // there is nothing to interpolate along. Take the destination and be done.
+    // Note the test has to be explicit, and on the bits: mix() would silently
+    // propagate a NaN, and a compiler may fold a float test like a != a to false.
+    // Equal ends take b too, so they come out exact on any driver — see above.
+    let takeTo = a == b || ${isNanExpr('a')} || ${isNanExpr('b')};
+    resolved[j] = select(mix(a, b, params.t), b, takeTo);
   }
-  let j = params.offset + gid.x;
-  let a = valueFrom[j];
-  let b = valueTo[j];
-  // A NaN on either side means one end of this transition is not a number, so
-  // there is nothing to interpolate along. Take the destination and be done.
-  // Note the test has to be explicit, and on the bits: mix() would silently
-  // propagate a NaN, and a compiler may fold a float test like a != a to false.
-  // Equal ends take b too, so they come out exact on any driver — see above.
-  let takeTo = a == b || ${isNanExpr('a')} || ${isNanExpr('b')};
-  resolved[j] = select(mix(a, b, params.t), b, takeTo);
 }
 `;
 
@@ -261,19 +285,20 @@ struct Params {
 var<immediate> params: Params;
 
 @compute @workgroup_size(${RESOLVE_WORKGROUP})
-fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
-  if (gid.x >= params.count) {
-    return;
-  }
-  let j = params.offset + gid.x;
-  let a = valueFrom[j];
-  let b = valueTo[j];
+fn main(
+  ${STRIDED_INPUTS}
+) {
   let fromP = params.fromP;
   let toP = params.toP;
   let now = params.now;
-  let position = mix(${normalizeExpr(fromKind, 'a', 'fromP')}, ${normalizeExpr(toKind, 'b', 'toP')}, params.t);
-  let takeTo = params.land != 0u || ${isNanExpr('a')} || ${isNanExpr('b')} || now.p3 == 0.0${offLogExpr(fromKind, toKind)};
-  resolved[j] = select(${invertExpr(toKind, 'position', 'now')}, b, takeTo);
+  ${stridedLoop('i', 'params.count')} {
+    let j = params.offset + i;
+    let a = valueFrom[j];
+    let b = valueTo[j];
+    let position = mix(${normalizeExpr(fromKind, 'a', 'fromP')}, ${normalizeExpr(toKind, 'b', 'toP')}, params.t);
+    let takeTo = params.land != 0u || ${isNanExpr('a')} || ${isNanExpr('b')} || now.p3 == 0.0${offLogExpr(fromKind, toKind)};
+    resolved[j] = select(${invertExpr(toKind, 'position', 'now')}, b, takeTo);
+  }
 }
 `;
 }

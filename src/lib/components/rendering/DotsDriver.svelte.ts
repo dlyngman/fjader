@@ -514,7 +514,6 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 	// (column-switches.ts): the bookkeeping, called from the commit below.
 	const switches = new ColumnSwitches(
 		{
-			columns: gpuCoordinator.tableColumns,
 			bindShared: (binding, column) => renderer?.bindColumn(binding, column),
 			unbindShared: (binding) => renderer?.bindColumn(binding, null),
 			cullReads: (binding, column) => {

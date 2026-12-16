@@ -1,10 +1,10 @@
 import { noteTransition, transitionsObserved } from '$lib/animation/transition-log';
 import {
 	RESOLVE_IMMEDIATE_SIZE,
-	RESOLVE_WORKGROUP,
 	SCALED_RESOLVE_IMMEDIATE_SIZE,
 	resolvePipelineFor,
-	scaledResolvePipelineFor
+	scaledResolvePipelineFor,
+	workgroupsFor
 } from './ResolveShader';
 import { TransitionClock, type ClockLoop } from '$lib/animation/TransitionClock';
 import { immediatesSupported } from './immediates';
@@ -139,9 +139,19 @@ export interface ChannelScale {
 	}> | null;
 }
 
+/**
+ * What a morph reads of the clock it runs on: where it is, 0 to 1, and a
+ * version that moves when it starts again. A `TransitionClock` is one; so is
+ * anything else that says where between two sets of rows a frame is.
+ */
+export interface MorphClock {
+	readonly t: number;
+	readonly version: number;
+}
+
 /** A scale's slots, when they own a data-transition clock marks can adopt. */
 export interface ClockHost {
-	clock: TransitionClock;
+	clock: MorphClock;
 	startTransition(): void;
 }
 
@@ -411,7 +421,7 @@ export class MorphedChannels implements MorphWork {
 	 * clock it came from: a mark that starts adopting a scale's clock, or whose
 	 * scale is replaced, is reading a different counter.
 	 */
-	#lastClock: TransitionClock | null = null;
+	#lastClock: MorphClock | null = null;
 	#lastClockVersion = 0;
 	/** #readClock's results, in fields rather than a returned object. */
 	#clockT = 1;
@@ -934,7 +944,7 @@ export class MorphedChannels implements MorphWork {
 				this.#gatherImmediatesView.setUint32(0, channel.count, true);
 				pass.setImmediates(0, this.#gatherImmediates);
 				pass.setBindGroup(0, bindGroup);
-				pass.dispatchWorkgroups(Math.ceil(channel.count / RESOLVE_WORKGROUP));
+				pass.dispatchWorkgroups(workgroupsFor(channel.count));
 			}
 			this.#host.retire(source);
 		}
@@ -1219,7 +1229,7 @@ export class MorphedChannels implements MorphWork {
 				pass.setImmediates(0, this.#immediates);
 				pass.setBindGroup(0, channel.bindGroup);
 			}
-			pass.dispatchWorkgroups(Math.ceil(channel.count / RESOLVE_WORKGROUP));
+			pass.dispatchWorkgroups(workgroupsFor(channel.count));
 			const column = this.#resolvedColumns.get(channel.binding);
 			if (column) {
 				column.buffer = channel.resolved;
@@ -1423,7 +1433,7 @@ export class MorphedChannels implements MorphWork {
 				}
 				pass.setImmediates(0, this.#remapImmediates);
 				pass.setBindGroup(0, bindGroup);
-				pass.dispatchWorkgroups(Math.ceil(channel.count / RESOLVE_WORKGROUP));
+				pass.dispatchWorkgroups(workgroupsFor(channel.count));
 			}
 			channel.fromParams.set(drawn);
 			// The remap places `from` with the channel's kind (RemapShader).
@@ -1594,7 +1604,7 @@ export class MorphedChannels implements MorphWork {
 	 * otherwise. Never both — adopting stops the clock it owned, and the switch
 	 * reads as a restart, so the next encode folds from what is on screen.
 	 */
-	#clock(host: ClockHost | null): TransitionClock | null {
+	#clock(host: ClockHost | null): MorphClock | null {
 		if (!host) return this.#ownClock;
 		if (this.#ownClock) {
 			this.#ownClock.stop();

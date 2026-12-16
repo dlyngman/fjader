@@ -30,6 +30,7 @@ import { immediatesSupported, IMMEDIATES_MISSING_MESSAGE } from './immediates';
 import { layerImmediates, shiftDomain, type LayerOrigins } from './layer-origins';
 import type { MorphWork } from './MorphedChannels';
 import { drawsThisFrame } from './morph-gate';
+import { StagedWork } from './staged-work';
 import { htmlInCanvasSupported, HTML_IN_CANVAS_MISSING_MESSAGE } from './text/TextAtlas.svelte';
 import {
 	COLOR_CONFIG_BYTES,
@@ -2066,9 +2067,17 @@ export class GPUCoordinator {
 			}
 		}
 
+		// The entity steps, after the masks above: a filter's change finds its rows.
+		this.#entityWork.encode(commandEncoder, this.#registeredCharts, this.#frameId);
+
 		// The morphs, after the work above: a decimator's output is an input a
 		// morph may one day read, never the other way round.
-		this.#encodeMorphs(commandEncoder);
+		this.#morphWork.encode(
+			commandEncoder,
+			this.#registeredCharts,
+			this.#frameId,
+			this.#noteMorphed
+		);
 
 		// PHASE 3a': PAN IMAGES. After the morphs (a chart whose rows moved shows
 		// none), before placement (a layer shown as its image skips its own, or
@@ -5822,72 +5831,45 @@ fn fragmentMain(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32
 		retired.length = 0;
 	}
 
-	// The marks' morph work, by key and as the list a frame walks (no iterator
-	// per frame). `#morphStaged` is this frame's, between the two halves.
-	#morphWork = new Map<string, MorphWork>();
-	#morphList: MorphWork[] = [];
-	/** Beside `#morphList`, index for index: the charts each work is drawn in. */
-	#morphCharts: (() => readonly string[])[] = [];
-	#morphStaged: MorphWork[] = [];
-	#morphPassDescriptor: GPUComputePassDescriptor = { label: 'morph' };
+	#morphWork = new StagedWork('morph');
+	#entityWork = new StagedWork('entities');
 
 	/**
 	 * Register a mark's morph work: its folds, remaps and resolves, before
 	 * placement and the render passes, which read what it resolves. It runs on
 	 * the frames one of `charts` draws (`drawsThisFrame`): `charts` is asked
-	 * each frame and must return a held array.
+	 * each frame and must return a held array. One compute pass for every mark
+	 * that morphs this frame (StagedWork).
 	 */
 	registerMorphWork(key: string, work: MorphWork, charts: () => readonly string[]): void {
-		this.removeMorphWork(key);
-		this.#morphWork.set(key, work);
-		this.#morphList.push(work);
-		this.#morphCharts.push(charts);
+		this.#morphWork.register(key, work, charts);
 	}
 
 	removeMorphWork(key: string): void {
-		const work = this.#morphWork.get(key);
-		if (!work) return;
-		this.#morphWork.delete(key);
-		const at = this.#morphList.indexOf(work);
-		if (at < 0) return;
-		this.#morphList.splice(at, 1);
-		this.#morphCharts.splice(at, 1);
+		this.#morphWork.remove(key);
 	}
 
 	/**
-	 * One compute pass for every mark that morphs this frame, as placement is
-	 * one pass for every placed mark: a pass per mark was a pass object per
-	 * animating mark per frame (two dozen on a dashboard under a brush). Every
-	 * mark's encoder-level copies first, since a copy cannot be encoded inside
-	 * a pass; each reads and writes its own mark's buffers only.
+	 * Register a mark's entity step (EntityColumns): after the masks, whose bits
+	 * it reads, and before the morphs, which copy what it gathers. A place of its
+	 * own in the frame, not compute work: that runs in the order it was
+	 * registered, and the mask store registers itself when first asked for.
 	 */
-	#encodeMorphs(encoder: GPUCommandEncoder): void {
-		const list = this.#morphList;
-		if (list.length === 0) return;
-		const staged = this.#morphStaged;
-		// Empty already, unless a frame threw between the halves.
-		staged.length = 0;
-		const charts = this.#morphCharts;
-		const registered = this.#registeredCharts;
-		const frameId = this.#frameId;
-		for (let i = 0; i < list.length; i++) {
-			const ids = charts[i]();
-			if (!drawsThisFrame(ids, registered, frameId)) continue;
-			if (list[i].prepare(encoder)) {
-				staged.push(list[i]);
-				// Its rows moved: no pan image of the chart this frame.
-				for (let c = 0; c < ids.length; c++) {
-					const chart = registered.get(ids[c]);
-					if (chart) chart.morphedFrame = frameId;
-				}
-			}
-		}
-		if (staged.length === 0) return;
-		const pass = encoder.beginComputePass(this.#morphPassDescriptor);
-		for (let i = 0; i < staged.length; i++) staged[i].dispatch(pass);
-		pass.end();
-		staged.length = 0;
+	registerEntityWork(key: string, work: MorphWork, charts: () => readonly string[]): void {
+		this.#entityWork.register(key, work, charts);
 	}
+
+	removeEntityWork(key: string): void {
+		this.#entityWork.remove(key);
+	}
+
+	/** A morph's rows moved: no pan image of its charts this frame. */
+	#noteMorphed = (ids: readonly string[]): void => {
+		for (let c = 0; c < ids.length; c++) {
+			const chart = this.#registeredCharts.get(ids[c]);
+			if (chart) chart.morphedFrame = this.#frameId;
+		}
+	};
 
 	#placementWork = new Map<string, PlacementWork>();
 	/**
@@ -6089,9 +6071,7 @@ fn fragmentMain(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32
 		this.#scaleBlocks.clear();
 		this.#pendingLayers.clear();
 		this.#morphWork.clear();
-		this.#morphList.length = 0;
-		this.#morphCharts.length = 0;
-		this.#morphStaged.length = 0;
+		this.#entityWork.clear();
 		this.#staged.length = 0;
 		this.#destroyRetired();
 
