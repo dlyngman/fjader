@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, it } from 'vitest';
-import { EntityMorph, type EntityInput } from './entity-morph';
+import { EntityMorph, resultColumns, type EntityInput } from './entity-morph';
 import type {
 	EntityChange,
 	EntityColumns,
@@ -434,5 +434,21 @@ describe('EntityMorph', () => {
 		landing();
 		s.runDeferred();
 		expect(s.take()).toEqual(['destroy']);
+	});
+});
+
+describe('resultColumns', () => {
+	it('is every column whole, or nothing: one not there yet is waited for', () => {
+		const slots = Float32Array.of(0, 1);
+		const x = Float32Array.of(10, 11);
+		expect(resultColumns(2, { slots, x })).toEqual({ slots, x });
+		expect(resultColumns(2, { slots, x: null })).toBeNull();
+		expect(resultColumns(2, { slots, x: Float32Array.of(10) })).toBeNull();
+	});
+
+	it('of no rows is empty columns, the same names: a mark resolves each to null', () => {
+		const none = resultColumns(0, { slots: null, x: null, r: null })!;
+		expect(Object.keys(none)).toEqual(['slots', 'x', 'r']);
+		expect(Object.values(none).every((column) => column.length === 0)).toBe(true);
 	});
 });

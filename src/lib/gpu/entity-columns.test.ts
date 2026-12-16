@@ -495,6 +495,33 @@ describe("a query's result, gathered again and again", () => {
 		expect(xOf(results(t)([[1, 31]]))).toEqual([NaN, 31, NaN]);
 	});
 
+	it('a result with no rows: every entity leaves from where it was', () => {
+		const t = setup();
+		const give = results(t);
+		t.entityColumns.landed(
+			give([
+				[0, 30],
+				[2, 32]
+			])
+		);
+		t.frame();
+		const none = give([]);
+		expect(xOf(none)).toEqual([30, NaN, 32]);
+		expect(alphaOf(none)).toEqual([0, 0, 0]);
+	});
+
+	it('a first result with no rows: nobody is anywhere, and the next come in', () => {
+		const t = setup();
+		const give = results(t);
+		const none = give([]);
+		expect(xOf(none)).toEqual([NaN, NaN, NaN]);
+		t.entityColumns.landed(none);
+		t.frame();
+		give([[1, 31]]);
+		expect(xOf(t.last().from!)).toEqual([NaN, NaN, NaN]);
+		expect(xOf(t.last().to)).toEqual([NaN, 31, NaN]);
+	});
+
 	it('leaves out a row of no entity: -1, or NaN', () => {
 		const t = setup();
 		t.entityColumns.setSources({

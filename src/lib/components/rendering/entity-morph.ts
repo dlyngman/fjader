@@ -65,6 +65,26 @@ export interface EntityResult extends Pick<EntityInput, 'key' | 'count' | 'lands
 
 type Entry = CopiedFrom & { axis?: 'x' | 'y' };
 
+const NO_ROWS = new Float32Array(0);
+
+/**
+ * A result's columns for its entities, or null: not all there yet, so what is
+ * drawn stays. Of a result with no rows there is nothing to wait for: its
+ * channels resolve to null, and here are empty, so every entity leaves.
+ */
+export function resultColumns(
+	rows: number,
+	columns: Readonly<Record<string, unknown>>
+): Record<string, Float32Array> | null {
+	const whole: Record<string, Float32Array> = {};
+	for (const name in columns) {
+		const data = rows === 0 ? NO_ROWS : columns[name];
+		if (!(data instanceof Float32Array) || data.length !== rows) return null;
+		whole[name] = data;
+	}
+	return whole;
+}
+
 /** Whether entities are drawn from a query's result, and not a table's columns. */
 export function isEntityResult(given: EntityInput | EntityResult): given is EntityResult {
 	return given.slots instanceof Float32Array;

@@ -26,7 +26,7 @@
 	} from './utils';
 	import { buildReactiveConfig } from './utils/reactive-config';
 	import { ENTITY_CHANNEL } from './lifecycle/query-builder';
-	import type { EntityInput, EntityResult } from '../rendering/entity-morph';
+	import { resultColumns, type EntityInput, type EntityResult } from '../rendering/entity-morph';
 	import type {
 		FieldRef,
 		ColorProp,
@@ -344,7 +344,8 @@
 	);
 
 	let radiusData = $derived.by(() => {
-		if (!instanceCount) return null;
+		// A constant is there with no rows too: entities leaving are drawn with it.
+		if (!instanceCount) return radiusOne;
 		// The table's column first: with no result, a radius by a field would
 		// otherwise resolve to its fallback constant.
 		if (resident) return resident.columns.r ?? radiusOne;
@@ -417,22 +418,17 @@
 			const columns = { x, y, ...(r && { r }), ...(fill && { fill }) };
 			return { key, count, rows, slots: draw.slots, columns, test, origins };
 		}
-		const slots = toFloat32(setup!.data?.getColumn(ENTITY_CHANNEL) ?? null);
-		const columns: Record<string, unknown> = { x: xData, y: yData };
-		// A constant radius is one element, and no channel of an entity's.
-		if (!radiusOne) columns.r = radiusData;
-		if (markColor.colorMode === 1) columns.fill = markColor.data;
-		const whole = (data: unknown): data is Float32Array =>
-			data instanceof Float32Array && data.length === rows;
-		if (!whole(slots) || !Object.values(columns).every(whole)) return null;
-		return {
-			key,
-			count,
-			slots,
-			columns: columns as Record<string, Float32Array>,
-			origins,
-			lands: setup!.landsFor > 0
-		};
+		const result = resultColumns(rows, {
+			slots: toFloat32(setup!.data?.getColumn(ENTITY_CHANNEL) ?? null),
+			x: xData,
+			y: yData,
+			// A constant radius is one element, and no channel of an entity's.
+			...(!radiusOne && { r: radiusData }),
+			...(markColor.colorMode === 1 && { fill: markColor.data })
+		});
+		if (!result) return null;
+		const { slots, ...columns } = result;
+		return { key, count, slots, columns, origins, lands: setup!.landsFor > 0 };
 	});
 
 	// Tooltip registration — guard conditions are tracked; registration body

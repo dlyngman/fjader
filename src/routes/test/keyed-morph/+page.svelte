@@ -22,10 +22,10 @@
 	 *   ?types=1  Run does only the changes of scale type on `many` (about 35 s),
 	 *             saved as keyed-morph-types.json.
 	 *   ?agg=1    the same for dots aggregated by country (x={avg('gdp')}), whose
-	 *             years are a brush: Run does AGG_STEPS on `few`, then moves a
-	 *             brush of 20 years over 200, 10 000 and 50 000 countries, a
-	 *             year every 100 ms for 4 s (about 70 s), saved as
-	 *             keyed-morph-agg.json.
+	 *             years are a brush, by hand on the chart below: Run does
+	 *             AGG_STEPS on `few`, then moves a brush of 20 years over 200,
+	 *             10 000 and 50 000 countries, a year every 100 ms for 4 s
+	 *             (about 75 s), saved as keyed-morph-agg.json.
 	 */
 	import { initFjader } from '$lib';
 	import { onDestroy, onMount, tick } from 'svelte';
@@ -86,6 +86,7 @@
 
 	const labelOf = (y) => `Y${y}`;
 	function select(...years) {
+		group.removeManual('years');
 		const other = filterBy === 'year' ? 'label' : 'year';
 		toggles[other].clear();
 		toggles[filterBy].set(years.map((y) => [filterBy === 'year' ? y : labelOf(y)]));
@@ -101,10 +102,14 @@
 		});
 	}
 	function go(y) {
-		group.removeManual('years');
 		const last = data.first + data.periods - 1;
 		year = Math.min(last, Math.max(data.first, y));
 		select(year);
+	}
+	/** Filtered by one year; its means by every one, for the brush to choose from. */
+	function begin() {
+		if (means) select();
+		else select(year);
 	}
 	function play() {
 		if (playing) {
@@ -151,7 +156,7 @@
 		await make(which);
 		size = which;
 		year = TABLES[which].first;
-		select(year);
+		begin();
 		await tick();
 	}
 
@@ -303,6 +308,10 @@
 		['and back in mid-flight', () => between(1960, 1979), 1200, ''],
 		['one year', () => between(1975, 1975), 1200, ''],
 		['every year', () => group.removeManual('years'), 1200, ''],
+		['none: every dot leaves', () => between(1900, 1901), 1200, ''],
+		['no radius, with none', () => (byRadius = false), 1500, ''],
+		['years again: they come in', () => between(1960, 1979), 1200, ''],
+		['a radius again', () => (byRadius = true), 1500, ''],
 		['x', () => (x = 'life'), 1500, ''],
 		['x while the years move (1)', () => between(1980, 1999), 60, ''],
 		['x while the years move (2)', () => (x = 'gdp'), 1500, ''],
@@ -454,6 +463,7 @@
 		a.click();
 		URL.revokeObjectURL(a.href);
 		by = true;
+		begin();
 		done = failures.length ? `Done: ${failures.length} FAILED.` : 'Done: every step ok.';
 	}
 </script>
@@ -500,7 +510,13 @@
 			<label><input type="checkbox" bind:checked={by} /> by="country"</label>
 			<label><input type="checkbox" bind:checked={byRadius} /> r="pop"</label>
 			<label><input type="checkbox" bind:checked={colour} /> fill="region"</label>
-			<label><input type="checkbox" bind:checked={means} /> avg()</label>
+			<label
+				><input
+					type="checkbox"
+					checked={means}
+					onchange={(e) => ((means = e.currentTarget.checked), begin())}
+				/> avg()</label
+			>
 			<label><input type="checkbox" bind:checked={view} /> from a view</label>
 			<label><input type="checkbox" bind:checked={varied} /> fill="label"</label>
 			<label>

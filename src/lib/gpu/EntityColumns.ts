@@ -99,6 +99,8 @@ export interface Origins {
 	readonly y: number;
 }
 const NO_ORIGINS: Origins = { x: 0, y: 0 };
+/** No number of rows: what the uniform holds before the first gather. */
+const NO_COUNT = 0xffffffff;
 
 /** What a gather read that the one before did not. */
 export interface EntityChange {
@@ -281,6 +283,8 @@ export class EntityColumns implements MorphWork {
 			size: ENTITY_PARAMS_BYTES,
 			usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
 		});
+		// No count yet: a first result of 0 rows is uploaded as any other is.
+		this.#paramsData[0] = NO_COUNT;
 		this.#paramsData[1] = entities;
 		this.#rowOf = storage('rows', entities * 4);
 		const set = (name: string): OwnSet => {
