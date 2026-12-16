@@ -86,7 +86,7 @@ def report(name: str, log: dict) -> None:
         print(f'     {"submit":<12} n={len(total):<5} p50={f(q(total, 0.5))} p95={f(q(total, 0.95))} max={f(max(total) if total else None)}')
         if moving:
             # A scale type (log, linear) is listed as a period: the same dots, another axis.
-            print('   period  entity step  first morph  last morph  submits/s  work p50/p95')
+            print('   period  entity step  first morph  last morph  submits/s  max gap  uploads  work p50/p95')
         for sw in switches if moving else []:
             here = by_phase.get(sw['phase'], [])
             step = [subs['at'][s] - sw['t'] for s in here if 'entities' in passes(s)]
@@ -95,10 +95,14 @@ def report(name: str, log: dict) -> None:
                 print(f"   {sw['period']:>6}  no morph")
                 continue
             rate = (len(m) - 1) / ((m[-1] - m[0]) / 1000) if m[-1] > m[0] else None
+            gap = max((b - a for a, b in zip(m, m[1:])), default=None)
+            at = names.index(sw['phase'])
+            # Thousands of buffer writes: a column was read again, batch by batch.
+            uploads = sum(n for n, p in zip(frames['created']['writeBuffers'], frames['phase']) if p == at)
             work = [w for t, w in zip(frames['ts'], frames['work']) if m[0] <= t <= m[-1] and w == w]
             print(
                 f"   {sw['period']:>6}  {f(step[0] if step else None, 0):>11}  {m[0] - sw['t']:>11.0f}  "
-                f"{m[-1] - sw['t']:>10.0f}  {f(rate, 0):>9}  {f(q(work, 0.5))}/{f(q(work, 0.95))}"
+                f"{m[-1] - sw['t']:>10.0f}  {f(rate, 0):>9}  {f(gap, 0):>7}  {uploads:>7}  {f(q(work, 0.5))}/{f(q(work, 0.95))}"
             )
         for gesture in ('pan', 'zoom'):
             here = [s for s in by_phase.get(f'{variant}/{gesture}', []) if passes(s)]
