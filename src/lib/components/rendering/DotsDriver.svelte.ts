@@ -497,6 +497,20 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 	let facetColumn: TableColumn | null = null;
 	/** What binding 6 is bound to (the mask, or the culling's list), so one that goes is let go of. */
 	let boundRows: RowBits | DotsCull | null = null;
+	/**
+	 * The table's mask the last commit drew under, held past the lifecycle that
+	 * acquired it, as the columns are (ColumnSwitches): replaced for another
+	 * scale type or another x, it lets go of the mask, and its successor asks for
+	 * the same one. Held by nobody, the filter's column would be read again
+	 * from the database, and the dots wait for it.
+	 */
+	let heldMask: TableMask | null = null;
+	const holdMask = (next: TableMask | null) => {
+		if (next === heldMask) return;
+		const before = heldMask;
+		heldMask = next?.hold() ? next : null;
+		before?.release();
+	};
 	/** The culling's inputs: ONE object, updated by each commit, read in the frame. */
 	const cullInputs: CullInputs = {
 		renderer: null,
@@ -756,6 +770,7 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 			: mask?.ready
 				? mask
 				: null;
+		holdMask(!set && mask?.ready ? mask : null);
 		// Culled: a table's rows, drawn as the list each cell keeps. The mask
 		// is then read by the culling, and the draw binds the list.
 		const culled =
@@ -948,6 +963,7 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 		// Every column held, and every switch's new column: none stays held.
 		switches.destroy();
 		entities.destroy();
+		holdMask(null);
 		const qgb = quadGeometryBuffer;
 		host.destroy();
 		const retained =

@@ -18,6 +18,9 @@
 	 * the dashboard's frame probe (GPU time a pass, by timestamp queries).
 	 * Saved as keyed-morph.json; scripts/measure/keyed_morph.py reads it.
 	 * Don't move the mouse while it runs.
+	 *
+	 *   ?types=1  Run does only the changes of scale type on `many` (about 35 s),
+	 *             saved as keyed-morph-types.json.
 	 */
 	import { initFjader } from '$lib';
 	import { onDestroy, onMount, tick } from 'svelte';
@@ -25,6 +28,9 @@
 	import { FrameProbe } from '../dashboard-30/frame-probe';
 
 	const { queryEngine, filterGroups, gpuCoordinator } = initFjader();
+	const TYPES_ONLY =
+		typeof location !== 'undefined' && new URLSearchParams(location.search).get('types') === '1';
+	const FILE = TYPES_ONLY ? 'keyed-morph-types.json' : 'keyed-morph.json';
 	const group = filterGroups.get('period');
 	const toggles = { year: group.registerToggle('year'), label: group.registerToggle('label') };
 
@@ -268,7 +274,7 @@
 			await sleep(1500);
 			probe = new FrameProbe({ mutationRoot: null, device: gpuCoordinator.device });
 			probe.start();
-			for (let i = 0; i < STEPS.length; i++) {
+			for (let i = 0; i < (TYPES_ONLY ? 0 : STEPS.length); i++) {
 				const [name, act, wait, says] = STEPS[i];
 				timing = `${i + 1} of ${STEPS.length}: ${name}`;
 				probe.setPhase(`step/${i}`);
@@ -298,7 +304,7 @@
 				await sleep(withBy ? 8000 : 4000);
 				const chartId = chartEl?.querySelector('canvas[data-chart-id]')?.dataset.chartId ?? null;
 				const dots = { strip: strip() };
-				for (const [i, period] of [1, 2, 6, 5, 9, 3, 4, 0].entries()) {
+				for (const [i, period] of (TYPES_ONLY ? [] : [1, 2, 6, 5, 9, 3, 4, 0]).entries()) {
 					timing = `${variant}: period ${period}`;
 					await frame();
 					probe.setPhase(`${variant}/${i}`);
@@ -318,7 +324,7 @@
 					switches.push({ variant, period: type, t, phase: `${variant}/${type}` });
 				}
 				timing = `${variant}: pan`;
-				await panAndZoom(probe, variant);
+				if (!TYPES_ONLY) await panAndZoom(probe, variant);
 				probe.setPhase(`${variant}/end`);
 				variants.push({ variant, chartId, ...dots, columns: gpuCoordinator.tableColumns.stats() });
 			}
@@ -353,7 +359,7 @@
 		probe?.destroy();
 		const a = document.createElement('a');
 		a.href = URL.createObjectURL(blob);
-		a.download = 'keyed-morph.json';
+		a.download = FILE;
 		a.click();
 		URL.revokeObjectURL(a.href);
 		by = true;
@@ -406,11 +412,11 @@
 			<button disabled={!!timing} onclick={() => show(size === 'few' ? 'many' : 'few')}>
 				{size === 'few' ? 'Show 500 000' : 'Show 200'}
 			</button>
-			<button disabled={!!timing || !!done} onclick={run}>Run (~70 s)</button>
+			<button disabled={!!timing || !!done} onclick={run}>Run (~{TYPES_ONLY ? 35 : 80} s)</button>
 		</p>
 		<!-- One line of fixed height: a label that changes length must not move the chart. -->
 		<p class="status" class:failed={failures.length}>
-			{timing ? `${timing}…` : done ? `${done} keyed-morph.json saved (reload to rerun).` : ''}
+			{timing ? `${timing}…` : done ? `${done} ${FILE} saved (reload to rerun).` : ''}
 			{failures.slice(0, 3).join(' · ')}
 		</p>
 		<div class="chart-wrapper" bind:this={chartEl}>
