@@ -1,6 +1,11 @@
 import { describe, it, expect, beforeAll } from 'vitest';
-import { ColumnSwitches, type SwitchInput, type SwitchRenderer } from './column-switches';
-import { TableColumns, type TableColumn } from '$lib/gpu/TableColumns.svelte';
+import {
+	ColumnSwitches,
+	type SwitchColumn,
+	type SwitchInput,
+	type SwitchRenderer
+} from './column-switches';
+import { TableColumns } from '$lib/gpu/TableColumns.svelte';
 import type { ChannelScale, CopiedFrom } from '$lib/gpu/MorphedChannels';
 
 /**
@@ -96,7 +101,6 @@ function setup() {
 	let morphable = true;
 	const switches = new ColumnSwitches(
 		{
-			columns: store,
 			bindShared: (b, c) =>
 				log.push(`bind ${b} ${c.buffer ? (c.buffer as never as { label: string }).label : '-'}`),
 			unbindShared: (b) => log.push(`unbind ${b}`),
@@ -116,7 +120,7 @@ function setup() {
 	const input: Record<number, SwitchInput> = {};
 	const read = (b: number) => input[b];
 	/** The driver binds x and y to these columns and commits: held by it from now. */
-	const commit = (x: TableColumn, y: TableColumn) => {
+	const commit = (x: SwitchColumn, y: SwitchColumn) => {
 		input[X] = x;
 		input[Y] = y;
 		switches.keep(X, x);
@@ -645,6 +649,48 @@ describe('a switch from a time column whose scale origin moved since its commit'
 		s.switches.detect(s.renderer, s.read);
 		const from = s.holds[0].from;
 		expect(from !== 'drawn' && from.params[0]).toBe(200);
+	});
+});
+
+describe("columns of a table's entities", () => {
+	/** A column of `t`'s entities by `by`, by slot: not the store's. */
+	const entityColumn = (name: string, by: string, length = ROWS): SwitchColumn => ({
+		key: { table: 't', tableVersion: 1, order: `by:${by}` },
+		buffer: { label: name } as never,
+		length,
+		version: 1,
+		resident: true,
+		hold: () => true,
+		release() {}
+	});
+
+	it('travel between each other', async () => {
+		const s = setup();
+		s.commit(entityColumn('gdp', 'country'), entityColumn('life', 'country'));
+		s.frame();
+		s.input[X] = entityColumn('pop', 'country');
+		s.switches.detect(s.renderer, s.read);
+		s.switches.release(s.renderer, s.read);
+		expect(s.frame()).toEqual([
+			'hold x 4 from gdp @0',
+			'unbind 0',
+			'cull 0 resolved-0',
+			'release 0 to pop'
+		]);
+	});
+
+	it.each([
+		['the rows they are of', () => null],
+		['entities by another column', () => 'region']
+	])('never to %s, though the table and the count are the same', async (_name, by) => {
+		const s = setup();
+		s.commit(entityColumn('gdp', 'country'), entityColumn('life', 'country'));
+		s.frame();
+		const other = by();
+		s.input[X] = other === null ? await s.column('gdp') : entityColumn('gdp', other);
+		s.switches.detect(s.renderer, s.read);
+		expect(s.frame()).toContain('blank');
+		expect(s.switches.moving(X)).toBe(false);
 	});
 });
 

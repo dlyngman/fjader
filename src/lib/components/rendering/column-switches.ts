@@ -1,7 +1,8 @@
 import type { ChannelScale, CopiedFrom, ResolvedColumn } from '$lib/gpu/MorphedChannels';
 import { foldScaleKind } from '$lib/gpu/ScaleNormalize';
-import type { TableColumn, TableColumns } from '$lib/gpu/TableColumns.svelte';
-import type { GpuColumn } from './dots-cull';
+import type { GpuColumn } from '$lib/gpu/gpu-column';
+import type { RowsKey } from '$lib/gpu/EntityColumns';
+import type { CullColumn } from './dots-cull';
 
 /**
  * A column switch that travels: a resident x or y switching to another
@@ -34,6 +35,23 @@ import type { GpuColumn } from './dots-cull';
  * tests call it directly.
  */
 
+/**
+ * A column a switch travels between: on the GPU, and said what its rows are.
+ * Two travel when their rows are the same ones in the same order: a table's
+ * by rowid (`TableColumn`), or its entities by slot (`EntityColumn`).
+ */
+export interface SwitchColumn extends GpuColumn {
+	readonly key: RowsKey & {
+		/** What a column holds apart from its origin (TableColumnKey.base). */
+		readonly base?: string;
+	};
+}
+
+/** Whether two columns' rows are of one table in one order; its version is asked apart (release). */
+function sameRows(a: SwitchColumn, b: SwitchColumn): boolean {
+	return a.key.table === b.key.table && a.key.order === b.key.order;
+}
+
 /** What a switch needs of the renderer (BaseGPURenderer). */
 export interface SwitchRenderer {
 	holdColumns(count: number, entries: readonly (CopiedFrom & { axis: 'x' | 'y' })[]): boolean;
@@ -46,14 +64,12 @@ export interface SwitchRenderer {
 
 /** What a switch needs of the driver around it. */
 export interface SwitchHost {
-	/** The store the columns are held in. */
-	columns: Pick<TableColumns, 'retain' | 'release'>;
 	/** Bind a table's column where it is, shared, to `binding` (the driver's binding records too). */
-	bindShared(binding: number, column: TableColumn): void;
+	bindShared(binding: number, column: SwitchColumn): void;
 	/** `binding` is no longer bound to a shared column (it binds the morph's resolved buffer). */
 	unbindShared(binding: number): void;
 	/** What the culling reads `binding`'s positions from changed. */
-	cullReads(binding: number, column: GpuColumn | null): void;
+	cullReads(binding: number, column: CullColumn | null): void;
 	/** The scale the chart draws `axis` with now. */
 	scale(axis: 'x' | 'y'): ChannelScale | null;
 	/**
@@ -74,13 +90,13 @@ export interface SwitchHost {
 }
 
 /** An input as the driver has it: an array (not resident), a table's column, or none yet. */
-export type SwitchInput = Float32Array | TableColumn | null | undefined;
+export type SwitchInput = Float32Array | SwitchColumn | null | undefined;
 
 interface Switch {
 	/** The column it waits for: the new lifecycle's, not held; null until it has one. */
-	awaited: TableColumn | null;
+	awaited: SwitchColumn | null;
 	/** That column once it is on the GPU and the dots travel to it: held. */
-	incoming: TableColumn | null;
+	incoming: SwitchColumn | null;
 }
 
 /**
@@ -88,13 +104,13 @@ interface Switch {
  * again (TableColumnKey.base), of the same table version and rows. Its
  * values name the same instants; only what they count from moved.
  */
-function rebased(held: TableColumn, next: TableColumn): boolean {
+function rebased(held: SwitchColumn, next: SwitchColumn): boolean {
 	const a = held.key;
 	const b = next.key;
 	return (
 		a.base !== undefined &&
 		a.base === b.base &&
-		a.table === b.table &&
+		sameRows(held, next) &&
 		a.tableVersion === b.tableVersion &&
 		held.length === next.length
 	);
@@ -104,7 +120,7 @@ export class ColumnSwitches {
 	#host: SwitchHost;
 	#axes: readonly (readonly [binding: number, axis: 'x' | 'y'])[];
 	/** The table columns held because they are bound (or were, and a switch still copies one). */
-	#holds = new Map<number, TableColumn>();
+	#holds = new Map<number, SwitchColumn>();
 	#switches = new Map<number, Switch>();
 	/** The scale each binding was last committed under: a reference, read at a switch. */
 	#drawnScales = new Map<number, ChannelScale>();
@@ -126,7 +142,7 @@ export class ColumnSwitches {
 	}
 
 	/** The columns held now, by binding (for tests and a test page). */
-	get held(): ReadonlyMap<number, TableColumn> {
+	get held(): ReadonlyMap<number, SwitchColumn> {
 		return this.#holds;
 	}
 
@@ -134,11 +150,11 @@ export class ColumnSwitches {
 	 * The driver binds `column` to `binding`: held from now on, the one held
 	 * before let go. Any binding (a fill's, a radius's): only x and y switch.
 	 */
-	keep(binding: number, column: TableColumn): void {
+	keep(binding: number, column: SwitchColumn): void {
 		const before = this.#holds.get(binding);
 		if (before === column) return;
-		if (!this.#host.columns.retain(column)) return;
-		if (before && !this.#switches.has(binding)) this.#host.columns.release(before);
+		if (!column.hold()) return;
+		if (before && !this.#switches.has(binding)) before.release();
 		this.#holds.set(binding, column);
 	}
 
@@ -147,11 +163,11 @@ export class ColumnSwitches {
 		const sw = this.#switches.get(binding);
 		if (sw) {
 			this.#switches.delete(binding);
-			if (sw.incoming) this.#host.columns.release(sw.incoming);
+			if (sw.incoming) sw.incoming.release();
 			r?.dropColumnMorph(binding);
 		}
 		const held = this.#holds.get(binding);
-		if (held) this.#host.columns.release(held);
+		if (held) held.release();
 		this.#holds.delete(binding);
 	}
 
@@ -209,7 +225,7 @@ export class ColumnSwitches {
 			const now = this.#host.scale(axis);
 			const moving = r.resolvedColumn(binding) !== null;
 			const travels =
-				!(data && data.key.table !== held.key.table) &&
+				!(data && !sameRows(data, held)) &&
 				this.#canTravel(binding) &&
 				(!now || foldScaleKind(now.scaleType) !== null) &&
 				(moving || !!held.buffer);
@@ -248,7 +264,7 @@ export class ColumnSwitches {
 		for (const { binding } of entries) {
 			// A newer switch supersedes one whose new column was still on its way.
 			const incoming = this.#switches.get(binding)?.incoming;
-			if (incoming) this.#host.columns.release(incoming);
+			if (incoming) incoming.release();
 			const data = input(binding);
 			this.#switches.set(binding, {
 				awaited: data instanceof Float32Array ? null : (data ?? null),
@@ -286,11 +302,11 @@ export class ColumnSwitches {
 			const held = this.#holds.get(binding);
 			const fits =
 				!!held &&
-				data.key.table === held.key.table &&
+				sameRows(data, held) &&
 				data.key.tableVersion === held.key.tableVersion &&
 				data.length === this.#rows &&
 				foldScaleKind(this.#host.scale(axis)?.scaleType) !== null;
-			if (!fits || !this.#host.columns.retain(data)) {
+			if (!fits || !data.hold()) {
 				this.#switches.delete(binding);
 				r.dropColumnMorph(binding);
 				continue;
@@ -321,7 +337,7 @@ export class ColumnSwitches {
 			// left (A → B → A before B came), the two holds are one column's: one
 			// of them goes.
 			const outgoing = this.#holds.get(binding);
-			if (outgoing) this.#host.columns.release(outgoing);
+			if (outgoing) outgoing.release();
 			this.#holds.set(binding, incoming);
 			this.#switches.delete(binding);
 			this.#host.bindShared(binding, incoming);
