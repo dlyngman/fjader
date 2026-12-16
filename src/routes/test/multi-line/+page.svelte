@@ -76,7 +76,7 @@
 
 			<div class="chart-wrapper">
 				<h3>by="industry" (group only, constant color), click a line</h3>
-				<p class="note">Dims by z: a selection here or in the other charts dims the other lines.</p>
+				<p class="note">Dims by its by field: a selection here or in the other charts dims the other lines.</p>
 				<ChartContainer>
 					<Frame />
 					<AxisLeft />
