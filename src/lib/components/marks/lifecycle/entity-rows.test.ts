@@ -201,6 +201,41 @@ describe('EntityRows', () => {
 		});
 	});
 
+	describe('drawn from its query, not aggregating (queried)', () => {
+		const queried = {
+			keys: null,
+			queried: true,
+			path: () => ({ ok: false as const, why: 'text' })
+		};
+
+		it('carries its slot, and is drawn by entity under a single period once its result is there', async () => {
+			const { rows } = await setup({ count: 3, unique: false }, queried);
+			expect(rows.grouped).toBe(true);
+			expect(rows.slotSource).toBeNull();
+			expect(rows.slots).toBe('slots');
+			// No filter: several rows an entity.
+			expect(rows.state).toBe('rows');
+			expect(rows.problem).toMatch(/more than one row .* Filter it to a single period/);
+		});
+
+		it('with a row an entity: drawn from its result, which holds its slots', async () => {
+			const { rows } = await setup({ count: 3, unique: true }, queried);
+			expect(rows.state).toBe('entities');
+			expect(rows.draw).toEqual({
+				key: { table: 'gapminder', tableVersion: 1, order: 'by:country' },
+				rows: 3,
+				count: 3,
+				slots: null,
+				test: { kind: 'all' }
+			});
+			const { rows: waiting } = await setup(
+				{ count: 3, unique: true },
+				{ ...queried, result: () => null }
+			);
+			expect(waiting.state).toBe('pending');
+		});
+	});
+
 	it('drawing at most some (labels): draws them, and says how many are labelled', async () => {
 		const { rows } = await setup({ count: 5000, unique: true }, { atMost: 4096 });
 		expect(rows.state).toBe('entities');

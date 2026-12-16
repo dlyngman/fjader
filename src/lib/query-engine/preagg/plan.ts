@@ -122,7 +122,7 @@ export interface PreaggCreation {
 	 * those are `real`, the type an id channel has in every table and result.
 	 * Empty for every other table.
 	 */
-	joins: Array<{ raw: string; alias: string; dim: string; real?: boolean }>;
+	joins: Array<{ raw: string; alias: string; dim: string; real?: boolean; below?: number }>;
 	/**
 	 * The mark's padding rows, held in the table so its reads need no padding
 	 * (see TransformCompiler.padRows), or null. `rows` is their SELECT over
@@ -319,13 +319,14 @@ export function planPreagg(
 	// does, so a read of the table finds the column a read through an identity
 	// view would have built. After the padding plan, which lists the channel
 	// among the table's dims by its own name.
-	idJoins.forEach(({ channel, dim }, k) => {
+	idJoins.forEach(({ channel, dim, below }, k) => {
 		const value = preaggCols[channel];
 		if (!value) return;
 		const raw = `__rawc${k}`;
 		delete preaggCols[channel];
 		preaggCols[raw] = value;
-		joins.push({ raw, alias: channel, dim, real: true });
+		// A capped join (IdJoin.below) caps the table as it caps the base read.
+		joins.push({ raw, alias: channel, dim, real: true, ...(below !== undefined && { below }) });
 	});
 
 	return {
@@ -780,8 +781,9 @@ function realRowsSQL(creation: PreaggCreation, filters: FilterExpr[], ordered: b
 	const joins = creation.joins
 		.map(
 			(j, k) =>
-				`LEFT JOIN ${quote(j.dim)} AS d${k} ` +
-				`ON p.${quote(j.raw)} IS NOT DISTINCT FROM d${k}.value AND d${k}.label IS NULL`
+				`${j.below === undefined ? 'LEFT JOIN' : 'JOIN'} ${quote(j.dim)} AS d${k} ` +
+				`ON p.${quote(j.raw)} IS NOT DISTINCT FROM d${k}.value AND d${k}.label IS NULL` +
+				(j.below === undefined ? '' : ` AND d${k}.id < ${Math.floor(j.below)}`)
 		)
 		.join(' ');
 	const order =

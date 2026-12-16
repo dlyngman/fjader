@@ -412,6 +412,8 @@ export class MarkLifecycleV2 {
 	#residentAllowed: (() => boolean) | null = null;
 	/** Its columns are drawn one an entity only (`residentAs`). */
 	#entitiesOnly = false;
+	/** The most entities it draws (entitiesAtMost): its slot join reads no row past them. */
+	#entitiesAtMost: number | undefined = undefined;
 
 	/**
 	 * Whether the mark may draw its columns, the selection aside: eligible
@@ -784,7 +786,10 @@ export class MarkLifecycleV2 {
 		// the groups as a category's id is.
 		const { slots } = this.#entityRows;
 		const { by } = this.#config;
-		if (by && slots !== null) idJoins.push({ channel: ENTITY_CHANNEL, dim: slots });
+		if (by && slots !== null) {
+			const below = this.#entitiesAtMost;
+			idJoins.push({ channel: ENTITY_CHANNEL, dim: slots, ...(below !== undefined && { below }) });
+		}
 
 		const parts = buildQueryParts(
 			by && this.#entityRows.grouped ? groupedByEntity(resolvedSelect, by) : resolvedSelect,
@@ -974,6 +979,12 @@ export class MarkLifecycleV2 {
 			residentAs?: 'rows' | 'entities';
 			/** The most entities the mark draws, where fewer than every one (EntityRowsHost.atMost). */
 			entitiesAtMost?: number;
+			/**
+			 * The mark draws its query's result by entity though it does not
+			 * aggregate (EntityRowsHost.queried): labels whose text is not the
+			 * entity. Its rows carry their slot.
+			 */
+			entitiesFromResult?: boolean;
 		}
 	) {
 		this.#residentAllowed = options?.residentRows ?? null;
@@ -1083,8 +1094,10 @@ export class MarkLifecycleV2 {
 			queryEngine,
 			report: (message) =>
 				message === null ? this.#resolve('by') : this.#report('by', 'warning', message),
-			atMost: options?.entitiesAtMost
+			atMost: options?.entitiesAtMost,
+			queried: options?.entitiesFromResult ?? false
 		});
+		this.#entitiesAtMost = options?.entitiesAtMost;
 
 		// The chart's entrance waits for this mark's first data, unless the
 		// author has said not to (a mark known to be slow). Held by mark id, so

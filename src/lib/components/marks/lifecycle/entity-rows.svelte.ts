@@ -70,6 +70,13 @@ export interface EntityRowsHost {
 	 */
 	readonly keys: readonly { channel: string; sql: string | null }[] | null;
 	/**
+	 * A mark that draws its query's result by entity though it does not
+	 * aggregate (labels whose text is not the entity): its rows carry their
+	 * slot, joined as a grouped query's is, and are one an entity by the
+	 * filter, as a table's rows are. Absent: false.
+	 */
+	readonly queried?: boolean;
+	/**
 	 * Whether that query can join the slots to its groups (joinsIdsAfterGrouping):
 	 * not with a window function or a having().
 	 */
@@ -120,9 +127,18 @@ export class EntityRows {
 	/** And the channels an entity has several values of, in the table: none, or its result has rows to spare. */
 	#varies = $state.raw<readonly string[]>([]);
 
-	/** Whether the mark aggregates by its entity, and so groups by it. */
+	/**
+	 * Whether the mark's query carries its entity, its slot joined to its rows:
+	 * it aggregates by the entity, and so groups by it, or it draws its result
+	 * by entity (`queried`).
+	 */
 	get grouped(): boolean {
-		return this.#host.by !== null && this.#host.keys !== null;
+		return this.#host.by !== null && (this.#host.keys !== null || !!this.#host.queried);
+	}
+
+	/** Drawn from its query's rows, not grouped: one an entity by the filter. */
+	get #queriedRows(): boolean {
+		return this.#host.keys === null && !!this.#host.queried;
 	}
 
 	/**
@@ -142,7 +158,7 @@ export class EntityRows {
 	 * enough, the mark cannot say which columns it holds.
 	 */
 	async count(): Promise<void> {
-		const { by, table, queryEngine, keys, joins } = this.#host;
+		const { by, table, queryEngine, keys, joins, queried } = this.#host;
 		if (by === null) return;
 		const epoch = this.#epoch;
 		let facts: TableEntities | string;
@@ -152,7 +168,13 @@ export class EntityRows {
 		else {
 			try {
 				facts = await queryEngine.tableEntities(table, this.#expr);
-				if (keys) {
+				if (queried && !keys) {
+					// Its rows carry their slot; whether one an entity is the filter's.
+					const drawn = facts.count > 0 && facts.count <= MAX_ENTITIES;
+					if (joins() && drawn && !this.#host.faceted()) {
+						slots = await queryEngine.entitySlots(table, this.#expr);
+					}
+				} else if (keys) {
 					const known = keys.filter((key) => key.sql !== null);
 					const one = await queryEngine.entityAttributes(
 						table,
@@ -190,7 +212,7 @@ export class EntityRows {
 	readonly slotSource: string | null = $derived.by(() => {
 		const { by } = this.#host;
 		const facts = this.#facts;
-		if (by === null || facts === null || typeof facts === 'string' || this.#host.keys) return null;
+		if (by === null || facts === null || typeof facts === 'string' || this.grouped) return null;
 		return facts.count > 0 && facts.count <= MAX_ENTITIES && !this.#host.faceted() ? by : null;
 	});
 
@@ -232,7 +254,9 @@ export class EntityRows {
 
 	/** The column to ask about next, or null. */
 	#toAsk: string | null = $derived.by(() => {
-		if (this.slotSource === null || this.#guarantee !== 'asking') return null;
+		if ((this.slotSource === null && !this.#queriedRows) || this.#guarantee !== 'asking') {
+			return null;
+		}
 		this.#walkClauses();
 		return this.#walkAsk;
 	});
@@ -243,6 +267,13 @@ export class EntityRows {
 	 */
 	readonly state: 'rows' | 'pending' | 'entities' = $derived.by(() => {
 		if (this.#host.by === null) return 'rows';
+		if (this.#queriedRows) {
+			if (this.#facts === null) return 'pending';
+			if (this.#slots === null || this.#host.blocked() !== null) return 'rows';
+			if (this.#guarantee === 'open' || this.#guarantee === 'several') return 'rows';
+			if (this.#guarantee === 'asking') return 'pending';
+			return this.#host.result() === null ? 'pending' : 'entities';
+		}
 		if (this.#host.keys) {
 			if (this.#facts === null) return 'pending';
 			if (this.#slots === null || this.#host.blocked() !== null) return 'rows';
@@ -263,7 +294,7 @@ export class EntityRows {
 		const { table, by, queryEngine } = this.#host;
 		const key = { table, tableVersion: queryEngine.tableVersion(table), order: `by:${by}` };
 		const { count } = this.#facts as TableEntities;
-		if (this.#host.keys) {
+		if (this.grouped) {
 			return { key, rows: this.#host.result()!, count, slots: null, test: { kind: 'all' } };
 		}
 		const { rows, slots } = this.#host.resident()!;
@@ -304,6 +335,8 @@ export class EntityRows {
 					`${rows} Aggregate ${channels} (avg(), max()), or use a column with one value a ${by}.`
 				);
 			}
+		} else if (this.#queriedRows) {
+			if (this.#host.faceted() || this.#host.blocked() !== null) return null;
 		} else {
 			if (path === null) return undefined;
 			if (path.ok === false || this.#host.faceted()) return null;
@@ -341,7 +374,7 @@ export class EntityRows {
 	readonly #inert: string | null = $derived.by(() => {
 		if (this.#host.by === null) return null;
 		const path = this.#host.path();
-		if (this.#host.keys) {
+		if (this.#host.keys || this.#queriedRows) {
 			return this.#host.faceted() ? 'its chart is faceted' : this.#host.blocked();
 		}
 		if (path?.ok === false) return path.why;

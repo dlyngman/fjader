@@ -166,6 +166,12 @@ export interface IdJoin {
 	channel: string;
 	/** The field's dim table (value, label, id). */
 	dim: string;
+	/**
+	 * Only rows whose id is below this: an inner join, so a row past it is not
+	 * read at all (labels one an entity, as many as a chart's atlas holds).
+	 * Absent: every row, a value the dim does not hold given -1.
+	 */
+	below?: number;
 }
 
 /** The hidden channel that holds a row's entity, as its slot (`by`). */
@@ -948,9 +954,10 @@ function groupedBase(
 	const joins = idJoins
 		.map(
 			(join, i) =>
-				`LEFT JOIN ${ident(join.dim)} AS ${ID_JOIN}${i} ` +
+				`${join.below === undefined ? 'LEFT JOIN' : 'JOIN'} ${ident(join.dim)} AS ${ID_JOIN}${i} ` +
 				`ON ${GROUPED}.${ident(join.channel)} IS NOT DISTINCT FROM ${ID_JOIN}${i}.value ` +
-				`AND ${ID_JOIN}${i}.label IS NULL`
+				`AND ${ID_JOIN}${i}.label IS NULL` +
+				(join.below === undefined ? '' : ` AND ${ID_JOIN}${i}.id < ${Math.floor(join.below)}`)
 		)
 		.join(' ');
 	return Query.from(
