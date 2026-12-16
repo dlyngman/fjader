@@ -51,6 +51,7 @@
 		 * with a row a country and a year filtered to one year. Dots then travel
 		 * when the year changes, and fade where one comes or goes. Where more
 		 * than one row a value is left, every row is drawn, and the chart says so.
+		 * A hover shows its value first, unless `tip` lists what to show.
 		 */
 		by?: string;
 	}
@@ -235,7 +236,10 @@
 			...(markSize.selectField && { r: markSize.selectField })
 		})
 	);
-	const resolvedTip = $derived(resolveTip(entry.tip, channelSelect));
+	// One dot an entity: a hover says which, first, unless the author lists what it says.
+	const resolvedTip = $derived(
+		resolveTip(entry.tip ?? (entry.by ? [entry.by, '*'] : undefined), channelSelect)
+	);
 
 	// The mark's fit (fitDomain), resolved: y where the prop names no axis.
 	const resolvedFit = $derived(resolveFitDomain(entry.fitDomain, 'y'));

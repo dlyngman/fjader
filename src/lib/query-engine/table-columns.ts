@@ -205,6 +205,50 @@ export function readEntityCount(result: Table): TableEntities {
 }
 
 /**
+ * The statement that makes a table's slot table: a row an entity, its value
+ * and its slot, for a query that groups by the entity and joins the slot to
+ * its groups. The shape of a category's dim (`value`, `label`, `id`), so it
+ * joins as one does (`QueryParts.idJoins`).
+ *
+ * Numbered as a slot column is, by first rowid, where the source is a table
+ * (`rowids`); a view or a file scan has none, and is numbered by value, so
+ * the same data gives the same slots each time.
+ */
+export function slotTableSql(name: string, table: string, expr: string, rowids: boolean): string {
+	const [first, order] = rowids
+		? [', min(rowid) AS __dplot_first', '__dplot_first']
+		: ['', '__dplot_by NULLS LAST'];
+	return (
+		`CREATE OR REPLACE TABLE ${quote(name)} AS SELECT __dplot_by AS value, NULL::VARCHAR AS label, ` +
+		`(row_number() OVER (ORDER BY ${order}) - 1)::INT AS id ` +
+		`FROM (SELECT (${expr}) AS __dplot_by${first} FROM ${quote(table)} GROUP BY 1)`
+	);
+}
+
+/**
+ * For each of `others`, how many pairs of entity and value there are, beside
+ * the entities: as many where every entity has one value of it. NULLs count
+ * as a value on both sides.
+ */
+export function entityAttributesSql(
+	table: string,
+	expr: string,
+	others: readonly string[]
+): string {
+	const pairs = others.map((_, i) => `count(DISTINCT (e, o${i}))::DOUBLE AS k${i}`);
+	return (
+		`SELECT ${['count(DISTINCT row(e))::DOUBLE AS n', ...pairs].join(', ')} FROM (SELECT (${expr}) AS e` +
+		`${others.map((other, i) => `, (${other}) AS o${i}`).join('')} FROM ${quote(table)})`
+	);
+}
+
+/** `entityAttributesSql`'s answer: for each, whether every entity has one value of it. */
+export function readEntityAttributes(result: Table, count: number): boolean[] {
+	const row = result.get(0) as Record<string, number>;
+	return Array.from({ length: count }, (_, i) => Number(row[`k${i}`]) === Number(row.n));
+}
+
+/**
  * Whether no entity has two rows at one value of `at` (a period), NULLs
  * counted as a value on both sides: a filter that holds `at` to one value
  * then leaves at most one row an entity.

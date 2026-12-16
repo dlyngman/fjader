@@ -201,6 +201,32 @@ a browser, 2026-12-16; each column written to a temp table, so no transfer is in
 Decided: one statement for every type. `value - min(value)` for an integer column took 348 ms, but
 would draw in another order. Each is read once a table version.
 
+### Grouped by the entity (`slotTableSql`, `entityAttributesSql`)
+
+A mark that aggregates by its entity groups by the value and joins the slot to the groups, from a
+table of a row an entity (`QueryParts.idJoins`, as a category's id).
+
+| Assumption                                                                                                  | Check                                                                                        | If it fails                                                                |
+| ----------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| `count(DISTINCT row(e))` counts a NULL entity, as `count(DISTINCT (e, o))` counts a pair with a NULL in it  | node: `entity-slots.integration.test.ts`, "are of the entity where it has one value of each" | an entity with two values of a channel passes, and one of its rows is lost |
+| A view refuses `rowid`, which `tableRows` finds out; its entities are numbered by value, the same each time | node: the same file, "of a view, which has no rowid"                                         | no slot table for a view, or other slots after a reload                    |
+| The join after grouping costs less than one before it                                                       | the timing below                                                                             | nothing breaks; the query is slower than it need be                        |
+
+About 40 % of the periods selected, two means and a sum, ms, medians of five. DuckDB-WASM v1.3.2 in
+Node, 2026-12-16, without transfer:
+
+| Entities × periods                                   | 200 × 60 | 10,000 × 60 | 50,000 × 60 | 500,000 × 10 |
+| ---------------------------------------------------- | -------- | ----------- | ----------- | ------------ |
+| by the entity and a category, the slot joined after  | 1.2      | 18.3        | 91.9        | 297.5        |
+| by the entity alone, the slot joined after           | 2.5      | 13.0        | 63.0        | 213.9        |
+| by the entity alone, the slot joined before          | 2.5      | 17.8        | 107.1       | 276.5        |
+| by both, from a table by entity, category and period | 2.7      | 18.6        | 92.0        | 287.7        |
+| making the slot table, once                          | 18.1     | 22.9        | 110.0       | 280.8        |
+| whether the category is of the entity, once          | 1.2      | 23.8        | 189.4       | 396.0        |
+
+Decided: the slot is joined after grouping, and no preagg table is made for such a mark beyond what
+the size guard lets through. With a row an entity and a period one is as large as the source.
+
 ## The f32 channel beside it
 
 `CAST((epoch(col) - t0) AS REAL)`: `epoch()` is a DOUBLE of seconds, so a microsecond after the

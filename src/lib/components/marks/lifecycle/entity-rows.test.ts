@@ -22,6 +22,8 @@ async function setup(
 		markId: 'dot-1',
 		table: 'gapminder',
 		by: 'country',
+		keys: null,
+		joins: () => true,
 		faceted: () => false,
 		path: () => ({ ok: true }),
 		resident: () => ({ rows: 6, slots }),
@@ -37,6 +39,8 @@ async function setup(
 				return entities;
 			},
 			entitiesUniqueAt: async () => true,
+			entitySlots: async () => 'slots',
+			entityAttributes: async (_table, _expr, others) => others.map((sql) => sql !== '"income"'),
 			tableVersion: () => 1
 		},
 		report() {},
@@ -124,6 +128,59 @@ describe('EntityRows', () => {
 		expect(noSlots.rows.state).toBe('pending');
 		const noMask = await setup(facts, { masked: () => true, mask: () => null });
 		expect(noMask.rows.state).toBe('pending');
+	});
+
+	describe('grouped by the entity', () => {
+		const key = (channel: string, sql: string | null) => ({ channel, sql });
+
+		it('has one row each whatever filters it, where its other keys are of the entity', async () => {
+			const { rows } = await setup(undefined, { keys: [key('fill', '"continent"')] });
+			expect(rows.grouped).toBe(true);
+			expect(rows.slots).toBe('slots');
+			expect(rows.problem).toBeNull();
+			// Its rows are the query's: no column of the table's is held.
+			expect(rows.slotSource).toBeNull();
+		});
+
+		it('names the channels an entity has several values of, and what to do', async () => {
+			const { rows } = await setup(undefined, {
+				keys: [key('fill', '"continent"'), key('r', '"income"'), key('x', null)]
+			});
+			expect(rows.state).toBe('rows');
+			expect(rows.problem).toMatch(
+				/more than one r and x in "gapminder".*Aggregate r and x .* one value a country/
+			);
+		});
+
+		it('makes no slot table where its rows are not drawn one an entity', async () => {
+			const fill = [key('fill', '"continent"')];
+			for (const [facts, over] of [
+				[undefined, { keys: [key('r', '"income"')] }],
+				[{ count: MAX_ENTITIES + 1, unique: false }, { keys: fill }],
+				[undefined, { keys: fill, faceted: () => true }],
+				[undefined, { keys: fill, joins: () => false }]
+			] as const) {
+				const { rows } = await setup(facts, over);
+				// Grouped by it all the same: the same rows, with no table to join.
+				expect(rows.grouped).toBe(true);
+				expect(rows.slots).toBeNull();
+				expect(rows.state).toBe('rows');
+			}
+		});
+
+		it('beside a window or a having(), says what is in the way', async () => {
+			const { rows } = await setup(undefined, { keys: [], joins: () => false });
+			expect(rows.problem).toMatch(/window function or a having\(\)/);
+		});
+
+		it('on a view too: it needs no resident rows', async () => {
+			const { rows } = await setup(undefined, {
+				keys: [],
+				path: () => ({ ok: false, why: 'it is a view' })
+			});
+			expect(rows.slots).toBe('slots');
+			expect(rows.problem).toBeNull();
+		});
 	});
 
 	it('without by is nothing', async () => {
