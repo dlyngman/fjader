@@ -68,9 +68,22 @@ export function setupScalesReady(
 	hasColorScale: boolean,
 	hasSeriesScale: boolean
 ): boolean {
-	const colorReady = !select?.[roles.color] || hasColorScale;
-	const seriesReady = !(roles.seriesScale && roles.series) || hasSeriesScale;
-	return colorReady && seriesReady;
+	return setupWaitsFor(roles, select, hasColorScale, hasSeriesScale) === null;
+}
+
+/**
+ * The scale a mark's setup is waiting for (setupScalesReady), or null when it
+ * has every one it needs: what a stalled setup says it is stuck on.
+ */
+export function setupWaitsFor(
+	roles: ChannelRoles,
+	select: Record<string, unknown> | undefined,
+	hasColorScale: boolean,
+	hasSeriesScale: boolean
+): 'colour scale' | 'series scale' | null {
+	if (select?.[roles.color] && !hasColorScale) return 'colour scale';
+	if (roles.seriesScale && roles.series && !hasSeriesScale) return 'series scale';
+	return null;
 }
 
 /** Whether a scale type has categories: a band or a point scale. */

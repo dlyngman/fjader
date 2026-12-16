@@ -896,7 +896,11 @@
      they can draw again. Placed by the cell, which knows where its plot is. -->
 {#snippet plotPanel()}
 	{#if problems}
-		<div class="chart-problem fatal over" role="alert">
+		<div
+			class="chart-problem over"
+			class:fatal={problems.severity === 'fatal'}
+			role={problems.severity === 'fatal' ? 'alert' : 'status'}
+		>
 			{@render problemLines(problems)}
 			{@render dismissProblems('corner')}
 		</div>
@@ -987,7 +991,11 @@
 			<div class="facet-grid" style:grid-template-columns="repeat({effectiveColumns}, 1fr)">
 				{#if !status && problems?.panel && problemsKey !== dismissedProblems}
 					<!-- Over the grid of cells: no mark of the chart that draws data can. -->
-					<div class="chart-problem fatal over grid" role="alert">
+					<div
+						class="chart-problem over grid"
+						class:fatal={problems.severity === 'fatal'}
+						role={problems.severity === 'fatal' ? 'alert' : 'status'}
+					>
 						{@render problemLines(problems)}
 						{@render dismissProblems('corner')}
 					</div>
@@ -1032,7 +1040,11 @@
 			<!-- No categories yet, and none coming: the chart's marks failed before
 			     its facet was known (a table that is not there, a facet with no
 			     identity, props a mark refuses). In the grid's place. -->
-			<div class="chart-problem fatal over" role="alert">
+			<div
+				class="chart-problem over"
+				class:fatal={problems.severity === 'fatal'}
+				role={problems.severity === 'fatal' ? 'alert' : 'status'}
+			>
 				{@render problemLines(problems)}
 				{@render dismissProblems('corner')}
 			</div>

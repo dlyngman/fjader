@@ -176,6 +176,13 @@ export interface ChartProblem {
 	readonly severity: ProblemSeverity;
 	/** For the chart's reader: what, and where it can be said, what to do about it. */
 	readonly message: string;
+	/**
+	 * The mark draws nothing while this stands, though it is no failure: a
+	 * setup that has stalled (setup-stall.ts) may still complete. Shown as a
+	 * fatal problem is, over the plot when no mark draws, and not in red.
+	 * A fatal problem draws nothing by definition, without saying so.
+	 */
+	readonly drawsNothing?: boolean;
 }
 
 const NO_PROBLEMS: readonly ChartProblem[] = Object.freeze([]);
