@@ -24,7 +24,14 @@
  */
 
 /** Why an axis is its chart's own rather than shared. */
-export type OwnReason = 'selection' | 'fit' | 'unshared' | 'pinned' | 'aggregate' | 'no-column';
+export type OwnReason =
+	| 'selection'
+	| 'fit'
+	| 'unshared'
+	| 'pinned'
+	| 'aggregate'
+	| 'no-column'
+	| 'unused';
 
 /** What decides an axis's scale. */
 export interface AxisSpec {
@@ -89,6 +96,16 @@ export function scaleKeyFor(spec: AxisSpec): ScaleKey {
 		owner: null,
 		config: spec.config
 	};
+}
+
+/**
+ * The scale of an axis no mark asks for (ChartScales gives one where the chart
+ * still draws: its other axis, its border, a pinned domain). Named apart from
+ * the chart's own axis (`<chartId>:<axis>`), so a mark that later asks for
+ * the axis is given a fresh scale, never this one's placeholder domain.
+ */
+export function unusedAxisKey(chartId: string, axis: 'x' | 'y'): ScaleKey {
+	return { name: `${chartId}:${axis}:unused`, type: 'linear', owner: 'unused', config: {} };
 }
 
 /** Key order and nesting do not change the string. */

@@ -765,6 +765,11 @@ export interface ChartContext {
 	 */
 	readonly scaleGeneration: number;
 	/**
+	 * Whether `axis` is drawn by no mark and has no domain prop: its scale is a
+	 * placeholder, and the axis, its ticks and its grid are not drawn.
+	 */
+	axisWithoutMarks?(axis: 'x' | 'y'): boolean;
+	/**
 	 * Whether any of the chart's cells is on screen (with a small margin).
 	 * Marks stop re-querying while it is false; see MarkHandle.active.
 	 */

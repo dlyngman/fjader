@@ -25,7 +25,16 @@ import { isBinExpression } from '$lib/sql/bin';
 import { isNode, isAggregateExpression, isColumnRef, isColumnParam } from '@uwdata/mosaic-sql';
 import { isContinuousScale } from '$lib/scales/scale-categories';
 import { originShift } from './TimeScaleState.svelte';
-import { scaleKeyFor, groupScaleName, columnScaleName, type ScaleKey } from './scale-key';
+import {
+	scaleKeyFor,
+	groupScaleName,
+	columnScaleName,
+	unusedAxisKey,
+	type ScaleKey
+} from './scale-key';
+
+/** The placeholder extent's source on an axis no mark asks for (ChartScales.fillUnusedAxes). */
+const UNUSED_AXIS_SOURCE = '__unused-axis__';
 import { FacetCellScales } from './FacetCellScales';
 import {
 	LinearScaleState,
@@ -195,6 +204,7 @@ export class ChartScales {
 			this.scaleConfigurations;
 
 			this.#resolveScaleInstances();
+			this.fillUnusedAxes();
 
 			// Register facets — reuses the same scale instances resolved above
 			const facetIds = this.#getFacetChartIds?.();
@@ -595,6 +605,9 @@ export class ChartScales {
 		}
 		if (nextX !== oldX) this.#xScaleInstance = nextX;
 		if (nextY !== oldY) this.#yScaleInstance = nextY;
+		// A mark asks for an axis that was unused: its scale took the placeholder's place.
+		if (this.#unusedX && nextX !== this.#unusedX) this.#unusedX = null;
+		if (this.#unusedY && nextY !== this.#unusedY) this.#unusedY = null;
 		if (xConfig) {
 			this.#lastXType = xConfig.type;
 			this.#lastXTitle = xConfig.title;
@@ -609,6 +622,70 @@ export class ChartScales {
 			}
 		}
 		this.#markScalesEntered();
+	}
+
+	/** The placeholder scale on each axis no mark asks for (fillUnusedAxes), or null. */
+	#unusedX = $state.raw<ScaleStateInstance | null>(null);
+	#unusedY = $state.raw<ScaleStateInstance | null>(null);
+
+	/**
+	 * An axis no mark asks for gets a scale of its own, linear on [0, 1], where
+	 * the chart draws without it: its other axis has marks (a rule across the
+	 * plot asks only for the axis it stands on), the axis has a domain prop,
+	 * or no data mark holds the chart (its border, and any pinned axis). Mark
+	 * setup, the GPU's scale mapping and the guides all want both axes.
+	 *
+	 * Not otherwise: a chart's marks register their axes as they mount, and a
+	 * placeholder replaced by them would count as a scale replacement, which
+	 * rebuilds every mark. Its axis is not drawn (`axisWithoutMarks`) unless
+	 * a domain is pinned on it. Called from the effect, after the marks that
+	 * mounted together have registered (public for tests, where effects do not
+	 * run); a parallel chart's y is left alone.
+	 */
+	fillUnusedAxes(): void {
+		// Whether a mark asks for an axis: its requirements, whatever they resolve to.
+		const asked = (axis: 'x' | 'y') => this.scaleRequirements[axis].length > 0;
+		const gate = this.config.entranceGate;
+		const noDataMarks = gate ? gate.canEnter : false;
+		let filled = false;
+		for (const axis of ['x', 'y'] as const) {
+			const instance = axis === 'x' ? this.#xScaleInstance : this.#yScaleInstance;
+			if (asked(axis) || instance) continue;
+			if (axis === 'y' && this.#parallelColumnsByMark.size > 0) continue;
+			const other = asked(axis === 'x' ? 'y' : 'x');
+			const pinned = (axis === 'x' ? this.config.xDomain : this.config.yDomain) != null;
+			if (!other && !pinned && !noDataMarks) continue;
+			const scale = untrack(() => {
+				const made = this.#acquire(unusedAxisKey(this.chartId, axis), this.chartId);
+				if (made instanceof LinearScaleState) {
+					made.addMark([0, 1], UNUSED_AXIS_SOURCE, { instant: true });
+					made.setReady();
+				}
+				return made;
+			});
+			if (axis === 'x') {
+				this.#xScaleInstance = scale;
+				this.#unusedX = scale;
+			} else {
+				this.#yScaleInstance = scale;
+				this.#unusedY = scale;
+			}
+			filled = true;
+		}
+		if (filled) this.#markScalesEntered();
+	}
+
+	/**
+	 * Whether `axis` is drawn by no mark and has no domain prop: its scale is
+	 * a placeholder (fillUnusedAxes), and the axis, its ticks and its grid are
+	 * not drawn.
+	 */
+	axisWithoutMarks(axis: 'x' | 'y'): boolean {
+		const unused = axis === 'x' ? this.#unusedX : this.#unusedY;
+		if (!unused || unused !== (axis === 'x' ? this.#xScaleInstance : this.#yScaleInstance)) {
+			return false;
+		}
+		return (axis === 'x' ? this.config.xDomain : this.config.yDomain) == null;
 	}
 
 	scaleConfigurations = $derived.by(() => {

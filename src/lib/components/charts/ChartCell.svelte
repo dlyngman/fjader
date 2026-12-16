@@ -462,6 +462,7 @@
 		get scaleGeneration() {
 			return scaleGeneration.value;
 		},
+		axisWithoutMarks: (axis) => scales?.axisWithoutMarks(axis) ?? false,
 		get visible() {
 			return chartVisibility.visible;
 		},
