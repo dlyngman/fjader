@@ -62,17 +62,32 @@ export class TextSlots {
 		return this.#interim(n, keys);
 	}
 
-	/** The current slots for `n` rows, a row whose key changed hidden; null if none did. */
+	/**
+	 * The current slots for `n` rows, each row by its key: the string its key
+	 * had, wherever that row was (rows enter, leave and move between results:
+	 * a label one an entity, a bar reordered); a key new to the rows hidden.
+	 * Without keys, by index. null if no row changed.
+	 */
 	#interim(n: number, keys: ArrayLike<number> | null): Float32Array | null {
 		const current = this.current;
 		const before = this.#currentKeys;
 		if (!current) return null;
 		let changed = n !== current.length;
 		const out = new Float32Array(Math.max(1, n)).fill(-1);
+		if (!keys || !before) {
+			for (let i = 0; i < n; i++) {
+				if (i < current.length) out[i] = current[i];
+				else changed = true;
+			}
+			return changed ? out : null;
+		}
+		// Once a result (at most as many rows as labels): where each key was.
+		const at = new Map<number, number>();
+		for (let j = 0; j < before.length && j < current.length; j++) at.set(before[j], j);
 		for (let i = 0; i < n; i++) {
-			const same = i < current.length && (!keys || !before || keys[i] === before[i]);
-			if (same) out[i] = current[i];
-			else changed = true;
+			const j = at.get(keys[i]);
+			if (j !== undefined) out[i] = current[j];
+			if (j !== i) changed = true;
 		}
 		return changed ? out : null;
 	}
