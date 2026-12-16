@@ -21,6 +21,8 @@
 	 *
 	 *   ?types=1  Run does only the changes of scale type on `many` (about 35 s),
 	 *             saved as keyed-morph-types.json.
+	 *   ?labels=1 Run does only the steps on `few`, with labels by country, and logs
+	 *             when the dots and the labels land: within one frame of each other.
 	 *   ?agg=1    the same for dots aggregated by country (x={avg('gdp')}), whose
 	 *             years are a brush, by hand on the chart below: Run does
 	 *             AGG_STEPS on `few`, then moves a brush of 20 years over 200,
@@ -41,17 +43,23 @@
 	} from '$lib/components';
 	import { bin } from '$lib/sql/bin';
 	import { FrameProbe } from '../dashboard-30/frame-probe';
+	import { liveEntityClocks } from '$lib/animation/EntityClock';
 
 	const { queryEngine, filterGroups, gpuCoordinator } = initFjader();
 	const TYPES_ONLY =
 		typeof location !== 'undefined' && new URLSearchParams(location.search).get('types') === '1';
 	const AGG =
 		typeof location !== 'undefined' && new URLSearchParams(location.search).get('agg') === '1';
+	/** Run does the steps of STEPS with labels by country, and logs when dots and labels land. */
+	const LABELS =
+		typeof location !== 'undefined' && new URLSearchParams(location.search).get('labels') === '1';
 	const FILE = AGG
 		? 'keyed-morph-agg.json'
-		: TYPES_ONLY
-			? 'keyed-morph-types.json'
-			: 'keyed-morph.json';
+		: LABELS
+			? 'keyed-morph-labels.json'
+			: TYPES_ONLY
+				? 'keyed-morph-types.json'
+				: 'keyed-morph.json';
 	const group = filterGroups.get('period');
 	const toggles = { year: group.registerToggle('year'), label: group.registerToggle('label') };
 
@@ -79,7 +87,7 @@
 	const xChannel = $derived(means ? avg(x === 'founded' ? 'gdp' : x) : x);
 	let byRadius = $state(true);
 	let colour = $state(true);
-	/** A label a dot (TextMark, without `by`): 200 countries only. */
+	/** A label a dot (TextMark, with `by` when the dots have it): 200 countries only. */
 	let labels = $state(false);
 	let playing = $state(0);
 	let chartEl = $state(null);
@@ -353,6 +361,7 @@
 			xType = 'linear';
 			filterBy = 'year';
 			by = byRadius = colour = true;
+			labels = LABELS;
 			await show('few');
 			await sleep(1500);
 			probe = new FrameProbe({ mutationRoot: null, device: gpuCoordinator.device });
@@ -363,9 +372,31 @@
 				timing = `${i + 1} of ${list.length}: ${name}`;
 				probe.setPhase(`step/${i}`);
 				const errors = gpuErrors.length;
+				const clocksBefore = new Map([...liveEntityClocks].map((c) => [c, c.starts]));
 				const t = performance.now();
 				act();
 				await sleep(wait);
+				// The entity clocks: how often they started, and each mark's landings.
+				let starts = 0;
+				const landings = [];
+				for (const c of liveEntityClocks) {
+					starts += c.starts - (clocksBefore.get(c) ?? 0);
+					for (const l of c.landings) if (l.at >= t) landings.push({ mark: l.mark, at: l.at - t });
+				}
+				if (LABELS) {
+					const last = {};
+					for (const l of landings) {
+						const kind = l.mark.split(':')[0];
+						last[kind] = Math.max(last[kind] ?? 0, l.at);
+					}
+					const kinds = Object.values(last);
+					if (kinds.length === 2 && Math.abs(kinds[0] - kinds[1]) > 4) {
+						failures = [
+							...failures,
+							`${name}: dots and labels landed ${Math.abs(kinds[0] - kinds[1]).toFixed(0)} ms apart`
+						];
+					}
+				}
 				const said = strip();
 				const wrong = [];
 				// A step cut short by the next says nothing of the strip.
@@ -375,7 +406,14 @@
 				}
 				if (gpuErrors.length > errors) wrong.push(`${gpuErrors.length - errors} GPU errors`);
 				if (wrong.length) failures = [...failures, `${name}: ${wrong.join('; ')}`];
-				steps.push({ name, t, phase: `step/${i}`, strip: said, wrong });
+				steps.push({
+					name,
+					t,
+					phase: `step/${i}`,
+					strip: said,
+					wrong,
+					clock: { starts, landings }
+				});
 			}
 			if (!probe.passesTimed) throw new Error('this device has no timestamp queries');
 			for (const which of AGG ? ['few', '10k', '50k'] : []) {
@@ -396,11 +434,11 @@
 				const chartId = chartEl?.querySelector('canvas[data-chart-id]')?.dataset.chartId ?? null;
 				variants.push({ variant: which, chartId, strip: strip(), t });
 			}
-			if (!AGG) {
+			if (!AGG && !LABELS) {
 				timing = 'making 4.5 million rows';
 				await make('many');
 			}
-			for (const withBy of AGG ? [] : [true, false]) {
+			for (const withBy of AGG || LABELS ? [] : [true, false]) {
 				const variant = withBy ? 'by' : 'rows';
 				probe.setPhase(`${variant}/setup`);
 				by = withBy;
@@ -569,6 +607,7 @@
 							x={xChannel}
 							y={means ? avg('life') : 'life'}
 							text="country"
+							by={by ? 'country' : undefined}
 							fontSize={10}
 							dy={-12}
 							preferredXScaleType={x === 'founded' ? null : xType}

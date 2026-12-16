@@ -7,6 +7,7 @@ import {
 	type MorphWork
 } from './MorphedChannels';
 import { TransitionClock } from '$lib/animation/TransitionClock';
+import { EntityClock } from '$lib/animation/EntityClock';
 import { LinearScaleState } from '$lib/scales/LinearScaleState.svelte';
 import { scaledResolveReference } from './ResolveShader';
 
@@ -1515,6 +1516,87 @@ describe('MorphedChannels switching columns (holdCopied, releaseCopied)', () => 
 		expect(Number(/t=([\d.]+)/.exec(moving)![1])).toBeGreaterThan(0);
 		clock(f).settle();
 		expect(f.frame()).toContain('imm count=3 t=1 from=0 now=35 land');
+	});
+
+	/** Dots and their labels, each switching on the chart's one entity clock. */
+	function onOneClock(f: ReturnType<typeof fakes>) {
+		const entity = new EntityClock(f.host, () => ['chart-1']);
+		const axes = { x: scale(0, 1), y: scale(35, 65) };
+		const make = (label: string) =>
+			new MorphedChannels({
+				device: f.device,
+				host: f.host,
+				label,
+				clockHost: () => entity,
+				affectedCharts: () => ['chart-1'],
+				scaleFor: (binding) => (binding === X ? axes.x : binding === Y ? axes.y : null)
+			});
+		return { entity, axes, dots: make('d'), labels: make('l') };
+	}
+
+	it('on one entity clock: released after one frame, started once, landed in one frame', () => {
+		const f = fakes();
+		const { entity, axes, dots, labels } = onOneClock(f);
+		const landed: string[] = [];
+		for (const [name, m] of [
+			['dots', dots],
+			['labels', labels]
+		] as const) {
+			m.holdCopied(3, [
+				{ binding: X, from: { buffer: column(f, `${name}-a`), params: params(axes.x) } }
+			]);
+		}
+		f.frame();
+		dots.releaseCopied([[X, column(f, 'dots-b')]]);
+		labels.releaseCopied([[X, column(f, 'labels-b')]]);
+		expect(entity.clock.version).toBe(1);
+		dots.whenLanding(() => landed.push('dots'));
+		labels.whenLanding(() => landed.push('labels'));
+		for (let i = 0; i < 200 && landed.length === 0; i++) {
+			entity.clock.step();
+			entity.clock.updateRenderState(0);
+			f.frame();
+		}
+		if (landed.length === 0) {
+			entity.clock.settle();
+			f.frame();
+		}
+		expect(landed).toEqual(['dots', 'labels']);
+	});
+
+	it("on one entity clock: one mark starting mid-flight puts the other's landing off, never ahead", () => {
+		const f = fakes();
+		const { entity, axes, dots, labels } = onOneClock(f);
+		const landed: string[] = [];
+		for (const [name, m] of [
+			['dots', dots],
+			['labels', labels]
+		] as const) {
+			m.holdCopied(3, [
+				{ binding: X, from: { buffer: column(f, `${name}-a`), params: params(axes.x) } }
+			]);
+		}
+		f.frame();
+		dots.releaseCopied([[X, column(f, 'dots-b')]]);
+		labels.releaseCopied([[X, column(f, 'labels-b')]]);
+		labels.whenLanding(() => landed.push('labels'));
+		for (let i = 0; i < 3; i++) {
+			entity.clock.step();
+			entity.clock.updateRenderState(0);
+			f.frame();
+		}
+		expect(entity.clock.t).toBeGreaterThan(0);
+		// The dots alone switch again (their radius, say): the clock starts over.
+		dots.holdCopied(3, [{ binding: X, from: 'drawn' }]);
+		f.frame();
+		dots.releaseCopied([[X, column(f, 'dots-c')]]);
+		expect(entity.clock.version).toBe(2);
+		// The labels fold from where they are drawn, and have not landed.
+		expect(f.frame()).toContain('copy l-0-resolved -> l-0-from');
+		expect(landed).toEqual([]);
+		entity.clock.settle();
+		f.frame();
+		expect(landed).toEqual(['labels']);
 	});
 
 	it('a switch while it moves starts from `resolved`, under the params it was drawn with', () => {

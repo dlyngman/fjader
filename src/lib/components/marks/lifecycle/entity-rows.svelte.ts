@@ -84,6 +84,12 @@ export interface EntityRowsHost {
 	>;
 	/** Say what is wrong on the chart, or that nothing is (null). */
 	readonly report: (message: string | null) => void;
+	/**
+	 * The most entities the mark draws (the first, by slot), where it draws
+	 * fewer than every one: labels, as many as a chart's text atlas holds.
+	 * Past it the mark says so. Absent: every one.
+	 */
+	readonly atMost?: number;
 }
 
 /**
@@ -319,6 +325,13 @@ export class EntityRows {
 			return (
 				`by="${by}" asks for one dot a ${by}, but "${table}" has more than one row for some, ` +
 				`even under the single value selected. ${rows}`
+			);
+		}
+		const { atMost } = this.#host;
+		if (atMost !== undefined && facts.count > atMost) {
+			return (
+				`by="${by}" has ${facts.count.toLocaleString('en-US')} values: only the first ` +
+				`${atMost.toLocaleString('en-US')} are labelled.`
 			);
 		}
 		return null;

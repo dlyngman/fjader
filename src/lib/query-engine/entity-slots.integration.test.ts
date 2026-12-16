@@ -118,6 +118,18 @@ describe('the slot table', () => {
 		);
 	});
 
+	it('its first values, read without a table, are the slots in order, a NULL being one', async () => {
+		const name = await engine.entitySlots('long', '"country"');
+		const values = (await rowsOf(`SELECT value FROM "${name}" ORDER BY id`)).map((s) => s.value);
+		expect(await engine.entityLabels('long', '"country"', 4096)).toEqual(values);
+		expect(values).toContain(null);
+		const first = await engine.entityLabels('long', '"country"', 7);
+		expect(first).toEqual(values.slice(0, 7));
+		expect(engine.entityLabels('long', '"country"', 7)).toBe(
+			engine.entityLabels('long', '"country"', 7)
+		);
+	});
+
 	it('of a view, which has no rowid, is numbered by value: the same each time', async () => {
 		const read = async () =>
 			(

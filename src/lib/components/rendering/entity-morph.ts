@@ -11,7 +11,8 @@ import {
 import { untrack } from 'svelte';
 import { rebased, type GpuColumn } from '$lib/gpu/gpu-column';
 import { UploadedColumn } from '$lib/gpu/UploadedColumn';
-import type { ChannelScale, CopiedFrom } from '$lib/gpu/MorphedChannels';
+import type { ChannelScale, ClockHost, CopiedFrom } from '$lib/gpu/MorphedChannels';
+import type { EntityClockLease } from '$lib/animation/EntityClock';
 import { paramsOf } from './column-switches';
 
 /**
@@ -98,6 +99,8 @@ export interface EntityRenderer {
 	whenMorphLands(fn: (() => void) | null): void;
 	dropColumnMorph(binding: number): void;
 	bindColumn(binding: number, column: GpuColumn | null): void;
+	/** The clock the next hold runs on (BaseGPURenderer.columnClock); absent: always its own. */
+	columnClock?(host: ClockHost | null): void;
 }
 
 export interface EntityMorphHost {
@@ -117,6 +120,12 @@ export interface EntityMorphHost {
 	readonly defer: (fn: () => void) => void;
 	/** For tests: another way to make the columns. */
 	readonly make?: (options: EntityColumnsOptions) => EntityColumns;
+	/**
+	 * The chart's clock for these entities (ChartConfig.entityClocks), shared
+	 * with the chart's other marks drawn by them; null or absent: the morph's
+	 * own.
+	 */
+	readonly clockFor?: (key: RowsKey) => EntityClockLease | null;
 }
 
 const NO_PARAMS = [0, 0, 0, 0];
@@ -236,6 +245,8 @@ export class EntityMorph {
 	#sources: EntityInput | null = null;
 	/** What is held of them (#keep). */
 	#kept: { release?(): void }[] = [];
+	/** The chart's clock for the entities drawn, held while they are (clockFor). */
+	#clock: EntityClockLease | null = null;
 
 	constructor(host: EntityMorphHost, channels: readonly EntityChannel[], alpha: EntityChannel) {
 		this.#host = host;
@@ -280,6 +291,7 @@ export class EntityMorph {
 			});
 			this.#id = id;
 			this.#count = input.count;
+			this.#clock = this.#host.clockFor?.(input.key) ?? null;
 		}
 		if (input !== this.#sources) {
 			this.#keep(input);
@@ -359,7 +371,10 @@ export class EntityMorph {
 
 	#hold(entries: readonly Entry[]): boolean {
 		const renderer = this.#host.renderer();
-		if (!renderer?.holdColumns(this.#count, entries)) return false;
+		if (!renderer) return false;
+		// On the chart's clock for these entities, from this hold to the landing.
+		renderer.columnClock?.(this.#clock?.clock ?? null);
+		if (!renderer.holdColumns(this.#count, entries)) return false;
 		this.#generation++;
 		for (const { binding } of entries) {
 			if (this.#moving.has(binding)) continue;
@@ -382,11 +397,13 @@ export class EntityMorph {
 		this.#held = false;
 		const generation = this.#generation;
 		// The waiter is called inside the frame's encode: what it binds waits.
-		renderer.whenMorphLands(() =>
+		renderer.whenMorphLands(() => {
+			// In the frame's encode: when, for a page that checks marks land together.
+			if (generation === this.#generation) this.#clock?.clock.landed(this.#host.label);
 			this.#host.defer(() => {
 				if (generation === this.#generation) this.#bind(set);
-			})
-		);
+			});
+		});
 	}
 
 	/** A set was gathered, after the frame that did: travel to it, or bind it. */
@@ -432,6 +449,7 @@ export class EntityMorph {
 		const renderer = this.#host.renderer();
 		for (const binding of this.#moving) renderer?.dropColumnMorph(binding);
 		this.#moving.clear();
+		renderer?.columnClock?.(null);
 	}
 
 	/** The driver goes, its renderer with it: nothing is told to either. */
@@ -449,5 +467,7 @@ export class EntityMorph {
 		this.#keep(null);
 		this.#sources = null;
 		this.#id = '';
+		this.#clock?.release();
+		this.#clock = null;
 	}
 }

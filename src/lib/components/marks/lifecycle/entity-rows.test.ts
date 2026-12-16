@@ -201,6 +201,15 @@ describe('EntityRows', () => {
 		});
 	});
 
+	it('drawing at most some (labels): draws them, and says how many are labelled', async () => {
+		const { rows } = await setup({ count: 5000, unique: true }, { atMost: 4096 });
+		expect(rows.state).toBe('entities');
+		expect(rows.draw?.count).toBe(5000);
+		expect(rows.problem).toBe('by="country" has 5,000 values: only the first 4,096 are labelled.');
+		const { rows: few } = await setup({ count: 4096, unique: true }, { atMost: 4096 });
+		expect(few.problem).toBeNull();
+	});
+
 	it('without by is nothing', async () => {
 		const { rows } = await setup(undefined, { by: null });
 		expect([rows.state, rows.slotSource, rows.problem]).toEqual(['rows', null, null]);

@@ -8,6 +8,8 @@
 
 - **Steps**: what was done to the small table, whether the dots moved (submits with a `morph`
   pass), and what went wrong (a GPU error, the strip missing or there when it should not be).
+  With labels (`?labels=1`): how often the entity clock started, and ms from the step to each
+  mark's last landing (dots, labels), which are to be within a frame of each other.
 - **Periods**, 500 000 entities: GPU ms p50 / p95 of the submits that morph, by pass: `entities`
   (the scatter and the gathers, once a change), `morph` (the resolves), `placement` (the culling),
   the chart's render pass, and the whole submit. Then, a change: ms from the click to the entity
@@ -67,7 +69,17 @@ def report(name: str, log: dict) -> None:
     for step in log['steps']:
         moved = sum('morph' in passes(s) for s in by_phase.get(step['phase'], []))
         wrong = '; '.join(step['wrong'])
-        print(f"   {step['name']:<32} {moved:>4} morphing submits  {'WRONG ' + wrong if wrong else 'ok'}")
+        clock = step.get('clock') or {}
+        last: dict[str, float] = {}
+        for l in clock.get('landings', []):
+            kind = l['mark'].split(':')[0].removesuffix('-entities')
+            last[kind] = max(last.get(kind, 0.0), l['at'])
+        landed = '  '.join(f'{k} {v:.0f}' for k, v in sorted(last.items()))
+        starts = f"starts {clock['starts']}  " if clock else ''
+        print(
+            f"   {step['name']:<32} {moved:>4} morphing submits  {starts}{landed + '  ' if landed else ''}"
+            f"{'WRONG ' + wrong if wrong else 'ok'}"
+        )
 
     brushes = [v for v in log['variants'] if f"{v['variant']}/brush" in by_phase]
     if brushes:
