@@ -1036,6 +1036,7 @@ export class MarkLifecycleV2 {
 				config.by && Object.values(config.select).some((v) => channelExprKind(v) === 'aggregate')
 					? keysBesideEntity(config.select, config.by)
 					: null,
+			joins: () => this.#joinsIdsAfterGrouping(),
 			isColumn: (column) => this.#schema?.has(column) ?? false,
 			isIntegerColumn: this.#isIntegerColumn,
 			queryEngine,

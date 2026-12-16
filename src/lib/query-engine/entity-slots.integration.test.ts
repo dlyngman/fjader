@@ -147,6 +147,15 @@ describe('the slot table', () => {
 		expect(tables).not.toContain(before);
 	});
 
+	it('goes with its table when that is dropped', async () => {
+		const name = await engine.entitySlots('long', '"country"');
+		await conn.exec!('DROP VIEW seen');
+		await engine.exec('DROP TABLE long');
+		const tables = async () =>
+			(await rowsOf('SELECT table_name FROM duckdb_tables()')).map((r) => r.table_name);
+		await expect.poll(tables).not.toContain(name);
+	});
+
 	it('that could not be made is asked for again', async () => {
 		await expect(engine.entitySlots('long', '"later"')).rejects.toThrow();
 		await conn.exec!('ALTER TABLE long ADD COLUMN later INTEGER');
@@ -198,6 +207,18 @@ describe('a query grouped by its entity', () => {
 		expect(await extent(groupedByEntity(select, 'country'))).toEqual([{ lo: 4.5, hi: 194.5 }]);
 		// What it would be without: one value.
 		expect(await extent(select)).toEqual([{ lo: 99.5, hi: 99.5 }]);
+	});
+
+	it('beside a window function groups by the entity with no slot, and does not fail', async () => {
+		const mean = avg('gdp');
+		const select = groupedByEntity(
+			{ x: 'year', y: mean, r: avg('gdp').orderby('year') },
+			'country'
+		);
+		const parts = buildQueryParts(select, null, false, new Map([['x', 'year']]));
+		expect(parts.hasWindowAggregates).toBe(true);
+		const rows = await rowsOf(sqlFor('long', parts as never));
+		expect(rows).toHaveLength(200);
 	});
 
 	it('reads the same from a preagg table', async () => {

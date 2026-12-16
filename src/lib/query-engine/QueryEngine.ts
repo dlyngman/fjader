@@ -1377,6 +1377,12 @@ export class QueryEngine {
 		this.#tableRows.delete(ddl.name);
 		this.#entityFacts.delete(ddl.name);
 		if (ddl.kind === 'drop') {
+			// Its slots go with it. (For one made again, entitySlots sees its version.)
+			for (const [key, slots] of this.#slotTables) {
+				if (slots.table !== ddl.name) continue;
+				this.#slotTables.delete(key);
+				void this.#dropSlots(slots.name);
+			}
 			this.#known.delete(ddl.name);
 			this.#localSources.delete(ddl.name);
 			this.#routing.forget(ddl.name);
@@ -1439,7 +1445,10 @@ export class QueryEngine {
 	/** Facts about a table's entities, by table and statement: one a table version, shared. */
 	#entityFacts = new Map<string, Map<string, { version: number; answer: Promise<unknown> }>>();
 	/** The slot tables made, by table and entity (entitySlots). */
-	#slotTables = new Map<string, { name: string; version: number; made: Promise<string> }>();
+	#slotTables = new Map<
+		string,
+		{ table: string; name: string; version: number; made: Promise<string> }
+	>();
 
 	/**
 	 * The slot table of `table`'s entities by `expr`: its name, once it is
@@ -1455,6 +1464,7 @@ export class QueryEngine {
 		if (known) this.#dropSlots(known.name);
 		const name = `__dplot_slots_${fnvHash(key)}_v${version}_s${this.#session}`;
 		const slots = {
+			table,
 			name,
 			version,
 			made: this.tableRows(table)

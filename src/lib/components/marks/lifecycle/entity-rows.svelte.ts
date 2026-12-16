@@ -68,6 +68,11 @@ export interface EntityRowsHost {
 	 * keys (keysBesideEntity). null: its rows are the table's own.
 	 */
 	readonly keys: readonly { channel: string; sql: string | null }[] | null;
+	/**
+	 * Whether that query can join the slots to its groups (joinsIdsAfterGrouping):
+	 * not with a window function or a having().
+	 */
+	readonly joins: () => boolean;
 	readonly queryEngine: Pick<
 		QueryEngine,
 		'tableEntities' | 'entitiesUniqueAt' | 'entitySlots' | 'entityAttributes' | 'tableVersion'
@@ -109,7 +114,10 @@ export class EntityRows {
 		return this.#host.by !== null && this.#host.keys !== null;
 	}
 
-	/** The slot table a query grouped by the entity joins (QueryParts.idJoins), or null: none, or not made yet. */
+	/**
+	 * The slot table a query grouped by the entity joins (QueryParts.idJoins), or
+	 * null: not made yet, or not needed, its rows not being drawn one an entity.
+	 */
 	get slots(): string | null {
 		return this.#slots;
 	}
@@ -123,7 +131,7 @@ export class EntityRows {
 	 * enough, the mark cannot say which columns it holds.
 	 */
 	async count(): Promise<void> {
-		const { by, table, queryEngine, keys } = this.#host;
+		const { by, table, queryEngine, keys, joins } = this.#host;
 		if (by === null) return;
 		const epoch = this.#epoch;
 		let facts: TableEntities | string;
@@ -134,7 +142,6 @@ export class EntityRows {
 			try {
 				facts = await queryEngine.tableEntities(table, this.#expr);
 				if (keys) {
-					slots = await queryEngine.entitySlots(table, this.#expr);
 					const known = keys.filter((key) => key.sql !== null);
 					const one = await queryEngine.entityAttributes(
 						table,
@@ -142,6 +149,12 @@ export class EntityRows {
 						known.map((key) => key.sql!)
 					);
 					varies = keys.filter((key) => !one[known.indexOf(key)]).map((key) => key.channel);
+					// Only where its rows are drawn one an entity: otherwise the query
+					// groups by the entity all the same, and nobody reads its slot.
+					const drawn = facts.count > 0 && facts.count <= MAX_ENTITIES && varies.length === 0;
+					if (joins() && drawn && !this.#host.faceted()) {
+						slots = await queryEngine.entitySlots(table, this.#expr);
+					}
 				}
 			} catch (error) {
 				facts = `its values could not be counted: ${error instanceof Error ? error.message : String(error)}`;
@@ -198,7 +211,9 @@ export class EntityRows {
 	#guarantee: Guarantee = $derived.by(() => {
 		const facts = this.#facts;
 		// Grouped by the entity, and by nothing an entity has two of: one row each.
-		if (this.#host.keys) return this.#varies.length === 0 ? 'one' : 'several';
+		if (this.#host.keys) {
+			return this.#host.joins() && this.#varies.length === 0 ? 'one' : 'several';
+		}
 		if (facts !== null && typeof facts !== 'string' && facts.unique) return 'one';
 		this.#walkClauses();
 		return this.#walk;
@@ -256,6 +271,11 @@ export class EntityRows {
 		if (typeof facts === 'string') return `by="${by}": ${facts}. ${rows}`;
 		if (this.#host.keys) {
 			if (this.#host.faceted()) return null;
+			if (!this.#host.joins()) {
+				return (
+					`by="${by}" cannot draw one dot a ${by} beside a window function or a having(). ` + rows
+				);
+			}
 			if (this.#varies.length > 0) {
 				const channels = this.#varies.join(' and ');
 				return (

@@ -23,6 +23,7 @@ async function setup(
 		table: 'gapminder',
 		by: 'country',
 		keys: null,
+		joins: () => true,
 		faceted: () => false,
 		path: () => ({ ok: true }),
 		resident: () => ({ rows: 6, slots }),
@@ -149,8 +150,27 @@ describe('EntityRows', () => {
 			expect(rows.problem).toMatch(
 				/more than one r and x in "gapminder".*Aggregate r and x .* one value a country/
 			);
-			// The query still joins its slots: its rows are grouped all the same.
-			expect(rows.slots).toBe('slots');
+		});
+
+		it('makes no slot table where its rows are not drawn one an entity', async () => {
+			const fill = [key('fill', '"continent"')];
+			for (const [facts, over] of [
+				[undefined, { keys: [key('r', '"income"')] }],
+				[{ count: MAX_ENTITIES + 1, unique: false }, { keys: fill }],
+				[undefined, { keys: fill, faceted: () => true }],
+				[undefined, { keys: fill, joins: () => false }]
+			] as const) {
+				const { rows } = await setup(facts, over);
+				// Grouped by it all the same: the same rows, with no table to join.
+				expect(rows.grouped).toBe(true);
+				expect(rows.slots).toBeNull();
+				expect(rows.state).toBe('rows');
+			}
+		});
+
+		it('beside a window or a having(), says what is in the way', async () => {
+			const { rows } = await setup(undefined, { keys: [], joins: () => false });
+			expect(rows.problem).toMatch(/window function or a having\(\)/);
 		});
 
 		it('on a view too: it needs no resident rows', async () => {
