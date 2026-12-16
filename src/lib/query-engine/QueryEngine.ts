@@ -31,10 +31,12 @@ import {
 	columnBatches,
 	entityAttributesSql,
 	entityCountSql,
+	entityLabelsSql,
 	entityUniqueSql,
 	maskBatches,
 	readEntityAttributes,
 	readEntityCount,
+	readEntityLabels,
 	readTableRows,
 	slotTableSql,
 	tableColumnSql,
@@ -1509,6 +1511,16 @@ export class QueryEngine {
 	 */
 	tableEntities(table: string, expr: string): Promise<TableEntities> {
 		return this.#entityFact(table, entityCountSql(table, expr), readEntityCount);
+	}
+
+	/**
+	 * The values of `table`'s first `limit` entities by `expr`, entity i's at
+	 * i, in a slot column's order (by first rowid): what labels drawn one an
+	 * entity read. Once a table version, as `tableEntities`. Of a table with
+	 * rowids: a mark is drawn from a table's columns only.
+	 */
+	entityLabels(table: string, expr: string, limit: number): Promise<unknown[]> {
+		return this.#entityFact(table, entityLabelsSql(table, expr, limit), readEntityLabels);
 	}
 
 	/**

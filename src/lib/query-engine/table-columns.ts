@@ -226,6 +226,28 @@ export function slotTableSql(name: string, table: string, expr: string, rowids: 
 }
 
 /**
+ * The values of `table`'s first `limit` entities by `expr`, in slot order:
+ * by first rowid, as a slot column numbers them (`tableColumnSql`), the
+ * value of entity i in row i. Read, not made into a table: labels drawn one
+ * an entity need these and nothing else. A NULL entity is one, its value
+ * NULL. `min(rowid)` is one a group, so the order is total. A table with
+ * rowids only, as a slot column is.
+ */
+export function entityLabelsSql(table: string, expr: string, limit: number): string {
+	return (
+		`SELECT __dplot_by AS value FROM (SELECT (${expr}) AS __dplot_by, min(rowid) AS __dplot_first ` +
+		`FROM ${quote(table)} GROUP BY 1) ORDER BY __dplot_first LIMIT ${Math.max(0, Math.floor(limit))}`
+	);
+}
+
+/** `entityLabelsSql`'s answer: the values, entity i's at i. */
+export function readEntityLabels(result: Table): unknown[] {
+	const values = new Array<unknown>(result.numRows);
+	for (let i = 0; i < result.numRows; i++) values[i] = (result.get(i) as { value: unknown }).value;
+	return values;
+}
+
+/**
  * For each of `others`, how many pairs of entity and value there are, beside
  * the entities: as many where every entity has one value of it. NULLs count
  * as a value on both sides.
