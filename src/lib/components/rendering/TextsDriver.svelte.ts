@@ -71,6 +71,11 @@ export interface TextsInputs {
 	 */
 	entities?: EntityInput | EntityResult | null;
 	entitiesPending?: boolean;
+	/**
+	 * Entities drawn from `result` (or a later one) are still: the strings
+	 * of entities that left before are shown no more (TextSlots.landed).
+	 */
+	onEntitiesLanded?: (result: EntityResult) => void;
 	dataVersion: number;
 	/** The data version whose first write lands without morphing, or 0 (see Dots). */
 	landsFor?: number;
@@ -436,6 +441,10 @@ export function textsDriver(context: TextsContext, inputs: TextsInputs): TextsDr
 			held: () => {},
 			invalidate: () => gpuCoordinator.invalidateChart(chartContext.chartId),
 			defer: (fn) => queueMicrotask(fn),
+			landed: (set) => {
+				const result = (set.gatheredFrom as EntityInput | null | undefined)?.result;
+				if (result) inputs.onEntitiesLanded?.(result);
+			},
 			clockFor: (key) =>
 				chartContext.config?.entityClocks.hold(
 					entityClockKey(key),

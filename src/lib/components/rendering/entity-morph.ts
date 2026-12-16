@@ -54,6 +54,8 @@ export interface EntityInput extends EntitySources {
 	readonly count: number;
 	/** Bound at once, not travelled to: a result that catches a chart up as it comes into view. */
 	readonly lands?: boolean;
+	/** The result its columns were uploaded from (EntityUploads), told back on landing. */
+	readonly result?: EntityResult;
 }
 
 /**
@@ -126,6 +128,12 @@ export interface EntityMorphHost {
 	 * own.
 	 */
 	readonly clockFor?: (key: RowsKey) => EntityClockLease | null;
+	/**
+	 * `set` is drawn and still (landed, or bound at once): what it was
+	 * gathered from (`gatheredFrom`) is all it shows, the entities that left
+	 * before it included.
+	 */
+	readonly landed?: (set: EntitySet) => void;
 }
 
 const NO_PARAMS = [0, 0, 0, 0];
@@ -178,7 +186,8 @@ export class EntityUploads {
 				Object.entries(columns).map(([name, data]) => [name, column(name, data)])
 			),
 			test: { kind: 'all' },
-			rewritten: true
+			rewritten: true,
+			result
 		};
 		return this.#input;
 	}
@@ -470,6 +479,7 @@ export class EntityMorph {
 		// Nothing draws from the columns before any more.
 		this.#retiring?.destroy();
 		this.#retiring = null;
+		this.#host.landed?.(set);
 		this.#host.changed();
 		// The sweep's frame.
 		this.#host.invalidate();

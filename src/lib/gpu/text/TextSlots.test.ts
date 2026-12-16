@@ -38,6 +38,111 @@ function fakeAtlas() {
 }
 
 describe('TextSlots', () => {
+	describe('retired strings (labels one an entity)', () => {
+		/** Committed and painted: the slots the rows draw. */
+		const commit = (slots: TextSlots, atlas: ReturnType<typeof fakeAtlas>, labels: string[]) => {
+			slots.stage(labels, style);
+			atlas.paint();
+			return slots.commit(true)!;
+		};
+
+		it('holds the strings a commit replaces until a set gathered from it lands', () => {
+			const atlas = fakeAtlas();
+			const slots = new TextSlots(atlas);
+			const p1 = commit(slots, atlas, ['a', 'b']);
+			const p2 = commit(slots, atlas, ['c', 'd']);
+			// An entity that left at P2 still fades with 'a' or 'b'.
+			expect(atlas.live()).toEqual([0, 1, 2, 3]);
+			expect(slots.retired).toBe(2);
+			// The set before landing late (P1's) releases nothing of P2's commit.
+			slots.landed(p1);
+			expect(atlas.live()).toEqual([0, 1, 2, 3]);
+			slots.landed(p2);
+			expect(atlas.live()).toEqual([2, 3]);
+			expect(slots.retired).toBe(0);
+		});
+
+		it('a landing releases what every commit up to its own retired', () => {
+			const atlas = fakeAtlas();
+			const slots = new TextSlots(atlas);
+			commit(slots, atlas, ['a']);
+			commit(slots, atlas, ['b']);
+			const p3 = commit(slots, atlas, ['c']);
+			commit(slots, atlas, ['d']);
+			expect(slots.retired).toBe(3);
+			// P1 → P2 → P3 without landing: one that left at P2 still shows 'a'.
+			slots.landed(p3);
+			// 'c' stays retired: replaced by P4, whose travel has not landed.
+			expect(atlas.live()).toEqual([2, 3]);
+			expect(slots.retired).toBe(1);
+		});
+
+		it('a result with no rows releases every retired string once it lands', () => {
+			const atlas = fakeAtlas();
+			const slots = new TextSlots(atlas);
+			commit(slots, atlas, ['a', 'b']);
+			// No rows: what is staged is no string (a one-slot [-1]).
+			slots.stage(null, style);
+			slots.commit(true);
+			expect(slots.retired).toBe(2);
+			// The empty result's label column is its own empty array.
+			slots.landed(new Float32Array(0));
+			expect(atlas.live()).toEqual([]);
+			expect(slots.retired).toBe(0);
+		});
+
+		it('a commit after an empty result still releases what came before it', () => {
+			const atlas = fakeAtlas();
+			const slots = new TextSlots(atlas);
+			commit(slots, atlas, ['a']);
+			slots.stage(null, style);
+			slots.commit(true);
+			const p2 = commit(slots, atlas, ['b']);
+			slots.landed(p2);
+			expect(atlas.live()).toEqual([1]);
+		});
+
+		it('an interim (not a commit) releases nothing', () => {
+			const atlas = fakeAtlas();
+			const slots = new TextSlots(atlas);
+			commit(slots, atlas, ['a']);
+			commit(slots, atlas, ['b']);
+			slots.landed(new Float32Array([1]));
+			expect(slots.retired).toBe(1);
+		});
+
+		it('a commit that does not retire releases what was retired too', () => {
+			const atlas = fakeAtlas();
+			const slots = new TextSlots(atlas);
+			commit(slots, atlas, ['a']);
+			commit(slots, atlas, ['b']);
+			slots.stage(['c'], style);
+			atlas.paint();
+			slots.commit();
+			expect(atlas.live()).toEqual([2]);
+			expect(slots.retired).toBe(0);
+		});
+
+		it('destroy releases the retired', () => {
+			const atlas = fakeAtlas();
+			const slots = new TextSlots(atlas);
+			commit(slots, atlas, ['a']);
+			commit(slots, atlas, ['b']);
+			slots.destroy();
+			expect(atlas.live()).toEqual([]);
+		});
+
+		it('holds at most a quarter of the atlas: past it the oldest go back', () => {
+			const atlas = fakeAtlas();
+			const slots = new TextSlots(atlas);
+			const period = (p: number) => Array.from({ length: 512 }, (_, i) => `${p}:${i}`);
+			for (let p = 0; p < 5; p++) commit(slots, atlas, period(p));
+			// Four periods retired (2048), one current: the oldest two went back.
+			expect(slots.retired).toBe(1024);
+			expect(atlas.live()).toHaveLength(1024 + 512);
+		});
+	});
+
 	it('commits only once every new string is painted', () => {
 		const atlas = fakeAtlas();
 		const slots = new TextSlots(atlas);
