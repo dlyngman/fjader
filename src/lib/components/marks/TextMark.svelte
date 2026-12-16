@@ -409,13 +409,20 @@
 		if (entityValues?.key === key) return;
 		const source = table;
 		const expr = sqlColumn(by).toString();
+		// An answer for entities no longer drawn is not taken.
+		let stale = false;
 		untrack(() => {
 			queryEngine.entityLabels(source, expr, input.count).then(
-				(values) => (entityValues = { key, values }),
+				(values) => {
+					if (!stale) entityValues = { key, values };
+				},
 				// Not read: no labels, and the next table version asks again.
 				() => {}
 			);
 		});
+		return () => {
+			stale = true;
+		};
 	});
 
 	/** Each entity's label, formatted once a table version; null while they are not read. */
