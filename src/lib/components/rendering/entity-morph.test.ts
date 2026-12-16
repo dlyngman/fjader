@@ -58,6 +58,8 @@ function setup() {
 	/** The clocks the renderer was given (columnClock), and the chart clocks held and let go. */
 	const clocks: string[] = [];
 	const leases = { held: 0, released: 0 };
+	/** The sets the host was told are drawn and still (EntityMorphHost.landed). */
+	const still: string[] = [];
 	const chartClock = { clock: { t: 1, version: 0 }, startTransition() {}, landed() {} };
 	/** Whether what was gathered is what the sources are. */
 	let current = false;
@@ -113,6 +115,7 @@ function setup() {
 				};
 			},
 			scale: (axis) => scales[axis],
+			landed: (s) => still.push(sets.indexOf(s) === 0 ? 'a' : 'b'),
 			changed: () => log.push('changed'),
 			held: () => log.push('held'),
 			invalidate() {},
@@ -189,6 +192,7 @@ function setup() {
 		allOptions,
 		clocks,
 		leases,
+		still,
 		noMorph: () => (canMorph = false)
 	};
 }
@@ -220,6 +224,19 @@ describe('EntityMorph', () => {
 		expect(s.take()).toEqual([...DROP, 'landed a', 'changed']);
 		expect(s.morph.travelling).toBe(false);
 		expect(s.morph.update(input, false)).toBe(to);
+	});
+
+	it('tells the host a set is still only when it lands, not when it starts', () => {
+		const s = setup();
+		s.atRest();
+		expect(s.still.splice(0)).toEqual(['b']); // the first, bound at once
+		s.gather();
+		expect(s.still).toEqual([]);
+		// Another period in mid-flight: gathered into the same set, which lands once.
+		s.gather();
+		expect(s.still).toEqual([]);
+		s.land();
+		expect(s.still).toEqual(['a']);
 	});
 
 	it('another period in mid-flight starts from the screen, and only it lands', () => {
@@ -515,6 +532,24 @@ describe('EntityUploads', () => {
 		expect(retired).toHaveLength(2);
 		expect(third.rows).toBe(2);
 		expect(third.slots).not.toBe(first.slots);
+	});
+
+	it('hands each upload its result, to be told back on landing', () => {
+		const device = {
+			createBuffer: (d: { size: number }) => ({ size: d.size }),
+			queue: { writeBuffer() {} }
+		} as unknown as GPUDevice;
+		const uploads = new EntityUploads(
+			{ device, registerEntityWork() {}, removeEntityWork() {}, retire() {} },
+			'm'
+		);
+		const result = {
+			key: { table: 't', tableVersion: 1, order: 'by:e' },
+			count: 2,
+			slots: new Float32Array(2),
+			columns: { label: new Float32Array(2) }
+		};
+		expect(uploads.take(result)!.result).toBe(result);
 	});
 });
 

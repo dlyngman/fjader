@@ -390,7 +390,9 @@
 		void staged;
 		void textAtlas.paintVersion;
 		untrack(() => {
-			const committed = textSlots.commit();
+			// A string a row, drawn one an entity: an entity that leaves shows its
+			// old string while it fades, so it is held until the travel lands.
+			const committed = textSlots.commit(!!byMode && !staticLabels && !!setup?.entities);
 			if (committed) {
 				slotData = committed;
 				slotsFor = stagedFor;
@@ -560,6 +562,10 @@
 		},
 		get entities() {
 			return entities;
+		},
+		onEntitiesLanded(result) {
+			const label = result.columns.label;
+			if (label) textSlots.landed(label);
 		},
 		get entitiesPending() {
 			// Or its columns are not all there.

@@ -91,6 +91,8 @@ export interface EntitySet {
 	readonly origins: Origins;
 	/** The columns it was last gathered from, by channel. */
 	readonly from: Readonly<Record<string, GpuColumn>>;
+	/** What it was last gathered from (`setSources`); absent or null before the first gather. */
+	readonly gatheredFrom?: EntitySources | null;
 }
 
 /** What a set's positions on each axis count from: a time column's origin, else 0. */
@@ -167,6 +169,7 @@ interface OwnSet extends EntitySet {
 	readonly present: Bits;
 	origins: Origins;
 	from: Readonly<Record<string, GpuColumn>>;
+	gatheredFrom: EntitySources | null;
 	/** The scatter's bind group that fills it, and the pipeline it is for. */
 	readonly scatter: Bound & { pipeline: GPUComputePipeline | null };
 }
@@ -298,6 +301,7 @@ export class EntityColumns implements MorphWork {
 				present: { buffer: storage(`${name} present`, Math.ceil(entities / 32) * 4), version: 0 },
 				origins: NO_ORIGINS,
 				from: {},
+				gatheredFrom: null,
 				scatter: { group: null, buffers: [null, null], pipeline: null }
 			};
 		};
@@ -495,6 +499,7 @@ export class EntityColumns implements MorphWork {
 		set.present.version++;
 		set.origins = this.#sources!.origins ?? NO_ORIGINS;
 		set.from = columns;
+		set.gatheredFrom = this.#sources;
 
 		this.#readSlots = slots.buffer;
 		this.#readSlotsContent = slots.contentVersion ?? 0;

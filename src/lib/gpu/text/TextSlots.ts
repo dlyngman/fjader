@@ -16,11 +16,27 @@
  * rows hidden, to write at once; only rows that are the same bar keep their
  * old string until the new one is painted.
  *
+ * Labels one an entity (`by`, a string a row of each result) need the
+ * strings a commit replaces for longer: an entity that leaves keeps its last
+ * slot while it fades (EntityColumns), and a slot given back is the first the
+ * atlas hands to a new string. So `commit(true)` RETIRES them, and they go
+ * back once a set gathered from that commit's slots (or a later one's) has
+ * `landed`: the entities that left are gone from it then.
+ *
  * Plain class: its owner's effects decide when to call it (on new strings,
  * and on the atlas's `paintVersion`).
  */
 
 import type { TextAtlas, TextStyle } from './TextAtlas.svelte';
+import { ATLAS_MAX_ENTRIES } from './atlas-bindings';
+
+/**
+ * At most this many retired strings are held: past it the oldest go back
+ * first, they belong to the entities that left longest ago, faded the most.
+ * A quick hand through periods lands nowhere, and each period's strings
+ * would otherwise fill the atlas.
+ */
+const RETIRED_MAX = ATLAS_MAX_ENTRIES / 4;
 
 export class TextSlots {
 	readonly #atlas: TextAtlas;
@@ -30,6 +46,9 @@ export class TextSlots {
 	/** The slots last committed: what the rows draw. */
 	current: Float32Array | null = null;
 	#currentKeys: ArrayLike<number> | null = null;
+	/** Strings a commit replaced, oldest first, each batch with the slots that commit made current. */
+	#retired: { by: Float32Array; slots: number[] }[] = [];
+	#retiredCount = 0;
 
 	constructor(atlas: TextAtlas) {
 		this.#atlas = atlas;
@@ -94,19 +113,54 @@ export class TextSlots {
 
 	/**
 	 * The staged slots once every new string is painted: commits them,
-	 * releases the strings they replace and returns them, to be written. Null
-	 * while nothing is staged or a string is still unpainted.
+	 * releases the strings they replace (or retires them, `retire`: until
+	 * `landed`) and returns them, to be written. Null while nothing is staged
+	 * or a string is still unpainted.
 	 */
-	commit(): Float32Array | null {
+	commit(retire = false): Float32Array | null {
 		const pending = this.#pending;
 		if (!pending) return null;
 		for (const slot of pending.acquired) if (!this.#atlas.isRasterized(slot)) return null;
-		for (const slot of this.#held) this.#atlas.release(slot);
+		if (retire) {
+			this.#retired.push({ by: pending.slots, slots: this.#held });
+			this.#retiredCount += this.#held.length;
+			while (this.#retiredCount > RETIRED_MAX) this.#releaseRetired(1);
+		} else {
+			for (const slot of this.#held) this.#atlas.release(slot);
+			this.#releaseRetired(this.#retired.length);
+		}
 		this.#held = pending.acquired;
 		this.current = pending.slots;
 		this.#currentKeys = pending.keys;
 		this.#pending = null;
 		return this.current;
+	}
+
+	/**
+	 * A set gathered from `drawn` (slots `commit` returned) is drawn and
+	 * still: the strings retired by that commit and every one before go back.
+	 * Other slots (an interim's) release nothing. A batch is kept even when it
+	 * retired nothing (after a result with no rows): a landing on that commit
+	 * still releases the batches before it.
+	 */
+	landed(drawn: Float32Array): void {
+		// A result with no rows: every entity left, and has faded. Its label
+		// column is not the slots a commit made (resultColumns gives them none).
+		if (drawn.length === 0) return this.#releaseRetired(this.#retired.length);
+		const at = this.#retired.findIndex((batch) => batch.by === drawn);
+		if (at >= 0) this.#releaseRetired(at + 1);
+	}
+
+	/** Strings held for entities that may still show them: for tests. */
+	get retired(): number {
+		return this.#retiredCount;
+	}
+
+	#releaseRetired(batches: number): void {
+		for (const { slots } of this.#retired.splice(0, batches)) {
+			for (const slot of slots) this.#atlas.release(slot);
+			this.#retiredCount -= slots.length;
+		}
 	}
 
 	#dropPending(): void {
@@ -118,6 +172,7 @@ export class TextSlots {
 	destroy(): void {
 		this.#dropPending();
 		for (const slot of this.#held) this.#atlas.release(slot);
+		this.#releaseRetired(this.#retired.length);
 		this.#held = [];
 		this.current = null;
 		this.#currentKeys = null;
