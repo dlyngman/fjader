@@ -263,7 +263,9 @@ export function textsDriver(context: TextsContext, inputs: TextsInputs): TextsDr
 					: ''
 			}
       let slot = slotValues[instanceIdx];
-      if (slot < 0.0) { return nothing(); }
+      // No label: a negative slot, or NaN (an entity's slot, swept). By bits:
+      // u32() of a NaN would read some atlas entry.
+      if (${isNegativeOrNanExpr('slot')}) { return nothing(); }
       let rect = textAtlasEntries.rects[u32(slot)];
       // Not rasterized yet (the atlas paints a frame after a string arrives).
       if (rect.z <= 0.0 || rect.w <= 0.0) { return nothing(); }
@@ -436,7 +438,8 @@ export function textsDriver(context: TextsContext, inputs: TextsInputs): TextsDr
 			columns.push([BINDINGS.X, xData], [BINDINGS.Y, yData]);
 		}
 		columns.push([BINDINGS.SLOT, slotData], [BINDINGS.ALPHA, alphaData]);
-		if (colorValueData) columns.push([BINDINGS.COLOR, colorValueData]);
+		// A colour that is a constant now lets go of the column bound before.
+		columns.push([BINDINGS.COLOR, colorValueData ?? null]);
 
 		const buffer = new ArrayBuffer(UNIFORM_BYTES.textsMarkConstants);
 		const view = new DataView(buffer);
