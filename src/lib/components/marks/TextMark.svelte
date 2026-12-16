@@ -362,6 +362,14 @@
 	/** What the driver draws from: getters, so its effects track the mark's state. */
 	const textsInputs: TextsInputs = {
 		markId,
+		get ready() {
+			return scalesReady;
+		},
+		get empty() {
+			// A result is there and has no rows. No result yet (data null) is a
+			// gap, through which what was drawn stays.
+			return !!setup?.data && instanceCount === 0;
+		},
 		get xData() {
 			return xData;
 		},
@@ -442,12 +450,28 @@
 		)
 	);
 
+	/**
+	 * Whether the scales the mark draws with are ready: the driver commits only
+	 * then, and keeps drawing what it last committed meanwhile.
+	 */
+	const scalesReady = $derived((setup?.gpuReady || !table) && markColor.ready);
+
 	let texts = $state.raw<TextsDriver | null>(null);
-	// Only `canDraw` is read here; the driver is made untracked, and its own
+	/**
+	 * Whether the mark has a driver: from when it can first draw until it is
+	 * unmounted or hidden, NOT whenever `canDraw` dips. A lifecycle replaced
+	 * (another scale type, another x) leaves its inputs missing for a few
+	 * frames, and the driver keeps drawing what it last committed through the
+	 * gap, as DotsMark's does. A result with no rows is not a gap: `empty`.
+	 */
+	const keepDriver = $derived(presence.mounted && (canDraw || texts !== null));
+	// Only `keepDriver` is read here; the driver is made untracked, and its own
 	// effects (this one's children) track what they read. Before onDestroy: the
 	// driver retains its renderer by mark id, which onDestroy then releases.
+	// Setting `texts` below leaves `keepDriver` true, so this does not run
+	// again for it.
 	$effect(() => {
-		if (!canDraw) return;
+		if (!keepDriver) return;
 		const driver = untrack(() =>
 			textsDriver({ chartContext, webGPUContext, gpuCoordinator }, textsInputs)
 		);

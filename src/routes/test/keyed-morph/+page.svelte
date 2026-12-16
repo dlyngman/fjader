@@ -36,7 +36,8 @@
 		ChartContainer,
 		DotsMark,
 		IntervalX,
-		RectYMark
+		RectYMark,
+		TextMark
 	} from '$lib/components';
 	import { bin } from '$lib/sql/bin';
 	import { FrameProbe } from '../dashboard-30/frame-probe';
@@ -78,6 +79,8 @@
 	const xChannel = $derived(means ? avg(x === 'founded' ? 'gdp' : x) : x);
 	let byRadius = $state(true);
 	let colour = $state(true);
+	/** A label a dot (TextMark, without `by`): 200 countries only. */
+	let labels = $state(false);
 	let playing = $state(0);
 	let chartEl = $state(null);
 	let timing = $state('');
@@ -522,6 +525,8 @@
 			>
 			<label><input type="checkbox" bind:checked={view} /> from a view</label>
 			<label><input type="checkbox" bind:checked={varied} /> fill="label"</label>
+			<label><input type="checkbox" bind:checked={labels} disabled={size !== 'few'} /> labels</label
+			>
 			<label>
 				countries
 				<select disabled={!!timing} value={size} onchange={(e) => show(e.currentTarget.value)}>
@@ -557,6 +562,18 @@
 						preferredXScaleType={x === 'founded' ? null : xType}
 						opacity={size === 'few' ? 0.75 : 0.3}
 					/>
+					{#if labels && size === 'few'}
+						<TextMark
+							table={view ? `${data.table}_view` : data.table}
+							selection="period"
+							x={xChannel}
+							y={means ? avg('life') : 'life'}
+							text="country"
+							fontSize={10}
+							dy={-12}
+							preferredXScaleType={x === 'founded' ? null : xType}
+						/>
+					{/if}
 				</ChartContainer>
 			{/key}
 		</div>
