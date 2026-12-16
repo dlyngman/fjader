@@ -1,5 +1,6 @@
 import { landingTracker } from './path-fold';
-import { isNegativeOrNanExpr } from '$lib/gpu/NanShaderLib';
+import { isNanExpr, isNegativeOrNanExpr } from '$lib/gpu/NanShaderLib';
+import { columnReady, type GpuColumn } from '$lib/gpu/gpu-column';
 import { UNIFORM_BYTES } from './uniform-sizes';
 import { RendererHost } from './RendererHost.svelte';
 import type { GPUCoordinator } from '$lib/gpu';
@@ -9,14 +10,39 @@ import { DEFAULT_STROKE_COLOR } from '$lib/scales/color-utils';
 import type { ChartContext, WebGPUCanvasContext } from '$lib/types';
 import { activityReads, markActivityWGSL } from './activity-reads';
 
+/** A channel as it is drawn: a result's rows (an array, uploaded) or a column already on the GPU, bound where it is. */
+type ChannelData = Float32Array | GpuColumn;
+
+/** One alpha for every row, read by stride 0: the same array for every commit, never uploaded again. */
+const ONE = new Float32Array([1]);
+
 /** What a texts driver draws from: the mark's state, each read through its getter. */
 export interface TextsInputs {
-	/** Each row's position. */
-	xData: Float32Array;
-	yData: Float32Array;
+	/**
+	 * Whether the scales the mark draws with (its colour slot, the table's GPU
+	 * state) are ready: nothing is committed until they are, and what was
+	 * committed last stays drawn. Absent: always.
+	 */
+	ready?: boolean;
+	/**
+	 * Whether the mark's result arrived with no rows: then nothing is drawn.
+	 * Its channels are null then, as they are while a result is still to come,
+	 * when what was committed last stays drawn: this tells the two apart.
+	 */
+	empty?: boolean;
+	/** Each row's position. null: not there (yet). */
+	xData: ChannelData | null;
+	yData: ChannelData | null;
 	/** Each row's atlas slot; negative draws nothing (no text, no position, atlas full). */
-	slotData: Float32Array;
-	colorValueData: Float32Array | null;
+	slotData: ChannelData | null;
+	colorValueData: ChannelData | null;
+	/**
+	 * Each row's alpha, multiplied into its opacity: or ONE element, read by
+	 * stride 0, for every row alike. A row whose alpha is 0 or NaN, or whose
+	 * position is NaN, is no quad at all (an entity that is not there).
+	 * Absent: 1.
+	 */
+	alphaData?: ChannelData | null;
 	dataVersion: number;
 	/** The data version whose first write lands without morphing, or 0 (see Dots). */
 	landsFor?: number;
@@ -106,7 +132,8 @@ export function textsDriver(context: TextsContext, inputs: TextsInputs): TextsDr
 		Y: 1,
 		SLOT: 2,
 		COLOR: 3,
-		CONSTANTS: 4
+		CONSTANTS: 4,
+		ALPHA: 5
 	};
 
 	const UNIFORM_OFFSETS = {
@@ -120,7 +147,8 @@ export function textsDriver(context: TextsContext, inputs: TextsInputs): TextsDr
 		LINE_ANCHOR: 40,
 		ROTATION: 44,
 		OPACITY: 48,
-		LAYER_ALPHA: 52
+		LAYER_ALPHA: 52,
+		ALPHA_STRIDE: 56
 	};
 
 	const TEXT_ANCHOR = { start: 0, middle: 1, end: 2 } as const;
@@ -131,6 +159,9 @@ export function textsDriver(context: TextsContext, inputs: TextsInputs): TextsDr
 	const yData = $derived(inputs.yData);
 	const slotData = $derived(inputs.slotData);
 	const colorValueData = $derived(inputs.colorValueData ?? null);
+	const alphaData = $derived(inputs.alphaData ?? ONE);
+	const ready = $derived(inputs.ready ?? true);
+	const empty = $derived(inputs.empty ?? false);
 	const dataVersion = $derived(inputs.dataVersion);
 	const landsFor = $derived(inputs.landsFor ?? 0);
 	const colorMode = $derived(inputs.colorMode ?? 0);
@@ -195,7 +226,7 @@ export function textsDriver(context: TextsContext, inputs: TextsInputs): TextsDr
       rotation: f32,            // radians, clockwise
       opacity: f32,             // Authored opacity; distinct from animated layerAlpha
       layerAlpha: f32,          // Animated presence/handoff alpha (BaseGPURenderer.fadeLayerTo)
-      _pad1: u32,
+      alphaStride: u32,         // 0: one alpha for every row; 1: one a row
       _pad2: u32,
     };
     @group(1) @binding(4) var<uniform> markConstants: MarkConstants;
@@ -211,6 +242,7 @@ export function textsDriver(context: TextsContext, inputs: TextsInputs): TextsDr
     @group(1) @binding(1) var<storage, read> yValues: array<f32>;
     @group(1) @binding(2) var<storage, read> slotValues: array<f32>;
     @group(1) @binding(3) var<storage, read> colorValues: array<f32>;
+    @group(1) @binding(5) var<storage, read> alphaValues: array<f32>;
 
     fn nothing() -> VertexOutput {
       var out: VertexOutput;
@@ -238,6 +270,11 @@ export function textsDriver(context: TextsContext, inputs: TextsInputs): TextsDr
 
       let x = xValues[instanceIdx];
       let y = yValues[instanceIdx];
+      let rowAlpha = alphaValues[instanceIdx * markConstants.alphaStride];
+      // Not there (an alpha of 0, or NaN), or nowhere (a NaN position): no
+      // quad, so no fragment is shaded. By bits: Metal folds a NaN self-compare away.
+      if (${isNegativeOrNanExpr('rowAlpha')} || rowAlpha == 0.0 ||
+          ${isNanExpr('x')} || ${isNanExpr('y')}) { return nothing(); }
       let colorValue = colorValues[instanceIdx];
 
       {{X_AXIS_LOGIC}}
@@ -267,7 +304,7 @@ export function textsDriver(context: TextsContext, inputs: TextsInputs): TextsDr
       out.position = pixelsToClip(pos);
       out.uv = (rect.xy + corner * size) / atlasSize;
       out.colorValue = colorValue;
-      out.alpha = markConstants.opacity * markConstants.layerAlpha * entranceAlpha(0u) * selectionDim(
+      out.alpha = rowAlpha * markConstants.opacity * markConstants.layerAlpha * entranceAlpha(0u) * selectionDim(
         ${markActivityWGSL(ACTIVITY_READS, {
 					color: 'markConstants.colorMode, markConstants.colorScaleIndex, colorValue',
 					x: 'x',
@@ -314,6 +351,7 @@ export function textsDriver(context: TextsContext, inputs: TextsInputs): TextsDr
 		{ binding: BINDINGS.Y, type: 'read-only-storage', visibility: GPUShaderStage.VERTEX },
 		{ binding: BINDINGS.SLOT, type: 'read-only-storage', visibility: GPUShaderStage.VERTEX },
 		{ binding: BINDINGS.COLOR, type: 'read-only-storage', visibility: GPUShaderStage.VERTEX },
+		{ binding: BINDINGS.ALPHA, type: 'read-only-storage', visibility: GPUShaderStage.VERTEX },
 		{
 			binding: BINDINGS.CONSTANTS,
 			type: 'uniform',
@@ -331,11 +369,46 @@ export function textsDriver(context: TextsContext, inputs: TextsInputs): TextsDr
 	const lands = landingTracker();
 	const SCALED_Y = [BINDINGS.Y];
 	const SCALED_X = [BINDINGS.X];
+	/**
+	 * Whether a channel can be drawn: an array, or a column whose rows are on
+	 * the GPU. Reading a column's `version` runs the commit again when they land.
+	 */
+	const has = (data: ChannelData | null): data is ChannelData =>
+		!!data && (data instanceof Float32Array || columnReady(data));
+	/** Whether the last commit drew nothing (blank): one is enough. */
+	let blanked = false;
+	/** The x and y scales the last commit's positions were drawn under. */
+	let drawnUnder: readonly [unknown, unknown] | null = null;
+	/** Draw nothing until the next commit. */
+	const blank = () => {
+		if (blanked) return;
+		blanked = true;
+		renderer.commit({ binning: null, morphed: null, columns: [], uniforms: [], count: 0 });
+	};
 	$effect(() => {
-		if (!renderer?.resourcesCreated || !xData || !yData || !slotData) return;
-		// Whole or not made: a colour by value whose column has not arrived would
-		// draw from a buffer never written.
-		if (colorMode === 1 && !colorValueData) return;
+		if (!renderer?.resourcesCreated) return;
+		// A scale swapped while the positions are missing (another x, another
+		// scale type) runs this again: what was drawn would be placed under it.
+		const xScale = chartContext.xScaleState;
+		const yScale = chartContext.yScaleState;
+		// A result with no rows: its channels are null, and the returns below
+		// would keep the last commit drawn.
+		if (empty) return blank();
+		// A gap: what was committed stays drawn, unless the scales it was drawn
+		// under are gone. Its positions would then be read under others: nothing
+		// is drawn until the new ones are there. (Labels do not travel across a
+		// column switch, as dots do.)
+		if (!has(xData) || !has(yData)) {
+			if (drawnUnder && (drawnUnder[0] !== xScale || drawnUnder[1] !== yScale)) blank();
+			return;
+		}
+		// Scales not ready (a colour slot): what was committed stays drawn.
+		if (!ready) return;
+		// Whole or not made: until every column the mark uses is there, what
+		// was committed last stays drawn. A colour by value whose column has not
+		// arrived would draw from a buffer never written.
+		if (!has(slotData) || !has(alphaData)) return;
+		if (colorMode === 1 && !has(colorValueData)) return;
 
 		const columns: RendererCommit['columns'][number][] = [];
 		let morphed: RendererCommit['morphed'] = null;
@@ -362,7 +435,7 @@ export function textsDriver(context: TextsContext, inputs: TextsInputs): TextsDr
 		} else {
 			columns.push([BINDINGS.X, xData], [BINDINGS.Y, yData]);
 		}
-		columns.push([BINDINGS.SLOT, slotData]);
+		columns.push([BINDINGS.SLOT, slotData], [BINDINGS.ALPHA, alphaData]);
 		if (colorValueData) columns.push([BINDINGS.COLOR, colorValueData]);
 
 		const buffer = new ArrayBuffer(UNIFORM_BYTES.textsMarkConstants);
@@ -382,7 +455,16 @@ export function textsDriver(context: TextsContext, inputs: TextsInputs): TextsDr
 		view.setFloat32(UNIFORM_OFFSETS.ROTATION, (rotate * Math.PI) / 180, LE);
 		view.setFloat32(UNIFORM_OFFSETS.OPACITY, opacity, LE);
 		view.setFloat32(UNIFORM_OFFSETS.LAYER_ALPHA, 1, LE);
+		// A one-element array is a constant. (One row of a per-row array reads
+		// element 0 either way.)
+		view.setUint32(
+			UNIFORM_OFFSETS.ALPHA_STRIDE,
+			alphaData instanceof Float32Array && alphaData.length === 1 ? 0 : 1,
+			LE
+		);
 
+		blanked = false;
+		drawnUnder = [xScale, yScale];
 		renderer.commit({
 			binning: null,
 			morphed,
