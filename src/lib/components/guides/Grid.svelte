@@ -24,8 +24,17 @@
 	const chartContext = getContext<ChartContext>('chart');
 
 	// Get scales based on axis prop
-	const xScale = $derived(axis === 'x' || axis === 'both' ? chartContext.xScaleState : null);
-	const yScale = $derived(axis === 'y' || axis === 'both' ? chartContext.yScaleState : null);
+	// An axis no mark draws on, with no domain pinned, has no lines to place.
+	const xScale = $derived(
+		(axis === 'x' || axis === 'both') && !chartContext.axisWithoutMarks?.('x')
+			? chartContext.xScaleState
+			: null
+	);
+	const yScale = $derived(
+		(axis === 'y' || axis === 'both') && !chartContext.axisWithoutMarks?.('y')
+			? chartContext.yScaleState
+			: null
+	);
 
 	// A band axis draws a line for every id in its dim, positioned through the slot
 	// table like a bar and faded with its category; `tickVisibility` is what each

@@ -53,6 +53,8 @@
 	);
 
 	const scale = $derived(axis === 'x' ? c.xScaleState : c.yScaleState);
+	/** No mark draws on this axis and no domain is pinned on it: nothing to label. */
+	const withoutMarks = $derived(c.axisWithoutMarks?.(axis) ?? false);
 	const band = $derived(c.scaleTypes?.[axis] === 'band');
 	/**
 	 * The labels' formatter: one per set of ticks (tickFormatFor), not a new
@@ -458,7 +460,7 @@
 	});
 </script>
 
-{#if c.isReady && c.scaleTypes}
+{#if c.isReady && c.scaleTypes && !withoutMarks}
 	<!-- One invocation for live and frozen alike: a layer frozen on a hand-off keeps its component and renderer. -->
 	{#each handoff.layers as layer (layer.id)}
 		<AxisRenderer
