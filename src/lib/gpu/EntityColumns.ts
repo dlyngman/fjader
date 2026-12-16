@@ -262,6 +262,8 @@ export class EntityColumns implements MorphWork {
 	/** What `prepare` decided, for `dispatch`. */
 	#gathers = false;
 	#sweeps = false;
+	/** Whether the set to gather into was given what is drawn (#carryValues). */
+	#carried = false;
 
 	#bound = new Map<GPUBuffer, Map<GPUComputePipeline, Bound>>();
 
@@ -379,6 +381,7 @@ export class EntityColumns implements MorphWork {
 		if (this.#destroyed) return false;
 		this.#gathers = this.#ready() && (this.#rowsDiffer() || this.#columnsDiffer());
 		this.#sweeps = this.#sweepDue;
+		this.#carried = false;
 		if (this.#gathers) {
 			const back = this.#sets[this.#front === 0 ? 1 : 0];
 			encoder.clearBuffer(back.present.buffer!);
@@ -387,7 +390,8 @@ export class EntityColumns implements MorphWork {
 			if (rewritten || this.#readRewritten) encoder.clearBuffer(this.#rowOf);
 			this.#readRewritten = rewritten;
 			if (rewritten) {
-				if (this.#untouched && this.#shown) this.#carryValues(encoder, back);
+				this.#carried = this.#untouched && this.#shown;
+				if (this.#carried) this.#carryValues(encoder, back);
 			}
 		}
 		return this.#gathers || this.#sweeps;
@@ -404,20 +408,26 @@ export class EntityColumns implements MorphWork {
 
 	dispatch(pass: GPUComputePassEncoder): void {
 		// The sweep first: it empties what the gather must not find.
-		if (this.#sweeps) this.#sweep(pass, this.#sets[this.#front]);
-		if (this.#gathers) this.#gather(pass, this.#sets[this.#front === 0 ? 1 : 0]);
+		const front = this.#sets[this.#front];
+		const back = this.#sets[this.#front === 0 ? 1 : 0];
+		if (this.#sweeps) {
+			this.#sweepValues(pass, front, front);
+			// Copied before this pass, so unswept: those that had left are in it too.
+			if (this.#carried) this.#sweepValues(pass, back, front);
+			this.#run(pass, pipelinesFor(this.#device).sweepRows, this.#rowOf, 3, front.present.buffer!);
+			this.#sweepDue = false;
+		}
+		if (this.#gathers) this.#gather(pass, back);
 	}
 
-	#sweep(pass: GPUComputePassEncoder, set: OwnSet): void {
-		const { sweepValues, sweepRows } = pipelinesFor(this.#device);
-		const present = set.present.buffer!;
+	/** The entities with no row in `drawn`, emptied in `set`. */
+	#sweepValues(pass: GPUComputePassEncoder, set: OwnSet, drawn: OwnSet): void {
+		const { sweepValues } = pipelinesFor(this.#device);
 		for (const channel of this.#options.channels) {
 			const column = set.columns[channel];
-			this.#run(pass, sweepValues, column.buffer!, 3, present);
+			this.#run(pass, sweepValues, column.buffer!, 3, drawn.present.buffer!);
 			column.contentVersion++;
 		}
-		this.#run(pass, sweepRows, this.#rowOf, 3, present);
-		this.#sweepDue = false;
 	}
 
 	#gather(pass: GPUComputePassEncoder, set: OwnSet): void {

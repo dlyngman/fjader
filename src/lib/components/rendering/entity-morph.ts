@@ -149,9 +149,12 @@ export class EntityUploads {
 		if (result === this.#result) return this.#input;
 		const { device } = this.#gpu;
 		if (!device) return null;
-		if (result.count !== this.#capacity) {
+		// A row an entity at most, unless the table grew with nobody told: its
+		// new entities have no slot, and their rows are read past.
+		const needed = Math.max(result.count, result.slots.length);
+		if (needed > this.#capacity) {
 			this.clear();
-			this.#capacity = result.count;
+			this.#capacity = needed;
 		}
 		const column = (name: string, data: Float32Array): UploadedColumn => {
 			let held = this.#columns.get(name);

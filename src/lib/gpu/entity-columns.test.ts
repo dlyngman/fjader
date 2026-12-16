@@ -490,6 +490,36 @@ describe("a query's result, gathered again and again", () => {
 		expect(xOf(t.last().to)[2]).toBe(62);
 	});
 
+	it.each([1, 0])('one that left is nowhere in the result after, %i frames between', (frames) => {
+		const t = setup();
+		const give = results(t);
+		const rest = () => {
+			t.entityColumns.landed(t.last().to);
+			for (let i = 0; i < frames; i++) t.frame();
+		};
+		give([
+			[0, 30],
+			[2, 32]
+		]);
+		rest();
+		// Entity 2 leaves, and has left when the next result comes without it.
+		expect(xOf(give([[0, 40]]))).toEqual([40, NaN, 32]);
+		rest();
+		const third = give([[0, 50]]);
+		// Not at 32: back in mid-flight, it would fly from there.
+		expect(xOf(third)).toEqual([50, NaN, NaN]);
+		expect(xOf(t.last().from!)).toEqual([40, NaN, NaN]);
+		// And back, it enters where it lands.
+		expect(
+			xOf(
+				give([
+					[0, 60],
+					[2, 62]
+				])
+			)
+		).toEqual([60, NaN, 62]);
+	});
+
 	it('an entity not in the first result is nowhere', () => {
 		const t = setup();
 		expect(xOf(results(t)([[1, 31]]))).toEqual([NaN, 31, NaN]);
