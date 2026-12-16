@@ -410,6 +410,19 @@ export class MarkLifecycleV2 {
 
 	/** The mark says whether it can draw resident rows at all; null: it cannot. */
 	#residentAllowed: (() => boolean) | null = null;
+	/** Its columns are drawn one an entity only (`residentAs`). */
+	#entitiesOnly = false;
+
+	/**
+	 * Whether the mark may draw its columns, the selection aside: eligible
+	 * (rawRowPath), and for one drawn one an entity only, not known to draw
+	 * its rows. Its columns are held either way, so a filter back to one
+	 * period is drawn from them at once.
+	 */
+	get #mayDrawColumns(): boolean {
+		if (this.#columns.path?.ok !== true) return false;
+		return !this.#entitiesOnly || this.#entityRows.state !== 'rows';
+	}
 	/** The table's rowid check, asked in setup. */
 	#tableRows = $state.raw<TableRows | null>(null);
 	/** The table's columns the mark holds on the GPU, and whether it may (rawRowPath). */
@@ -604,7 +617,7 @@ export class MarkLifecycleV2 {
 	 */
 	resident: ResidentRows | null = $derived.by(() => {
 		// Eligibility first: a mark that is not eligible reads nothing else.
-		if (this.#columns.path?.ok !== true) return null;
+		if (!this.#mayDrawColumns) return null;
 		const resident = this.#residentRows;
 		if (!resident) return null;
 		const handle = this.#handle;
@@ -951,9 +964,20 @@ export class MarkLifecycleV2 {
 			 * them, and no channel needs the rows in JS. A getter, read reactively.
 			 */
 			residentRows?: (() => boolean) | null;
+			/**
+			 * What the resident columns are drawn as: `rows`, each a mark's row
+			 * (default); or `entities`, one an entity (`by`) only. A mark whose
+			 * renderer cannot draw a table's rows (no mask, no culling: labels)
+			 * draws its columns only while its rows are one an entity, and its
+			 * query result otherwise. Fixed for the lifecycle's life.
+			 */
+			residentAs?: 'rows' | 'entities';
+			/** The most entities the mark draws, where fewer than every one (EntityRowsHost.atMost). */
+			entitiesAtMost?: number;
 		}
 	) {
 		this.#residentAllowed = options?.residentRows ?? null;
+		this.#entitiesOnly = options?.residentAs === 'entities';
 		this.#config = config;
 		this.#roles = channelRoles(config);
 		this.#others = new OtherClaims(markId, queryEngine);
@@ -1023,6 +1047,12 @@ export class MarkLifecycleV2 {
 				return path?.ok && error ? { ok: false, why: error } : path;
 			},
 			resident: () => {
+				// One drawn one an entity only: the columns held, landed. Whether
+				// they are drawn follows from this (#mayDrawColumns), not before it.
+				if (this.#entitiesOnly) {
+					const held = this.#columns.landed ? this.#columns.held : null;
+					return held ? { rows: held.rows, slots: held.columns[SLOT_CHANNEL] } : null;
+				}
 				const { resident } = this;
 				return resident
 					? { rows: resident.rows, slots: this.#columns.held?.columns[SLOT_CHANNEL] }
@@ -1052,7 +1082,8 @@ export class MarkLifecycleV2 {
 			isIntegerColumn: this.#isIntegerColumn,
 			queryEngine,
 			report: (message) =>
-				message === null ? this.#resolve('by') : this.#report('by', 'warning', message)
+				message === null ? this.#resolve('by') : this.#report('by', 'warning', message),
+			atMost: options?.entitiesAtMost
 		});
 
 		// The chart's entrance waits for this mark's first data, unless the
@@ -1612,13 +1643,7 @@ export class MarkLifecycleV2 {
 			// Tracked: the columns' and the mask's facts. The handle's and whether
 			// the columns were shown are filled in below, untracked: this effect
 			// writes both.
-			const state = this.#drawnSourceState(
-				this.#columns.path?.ok === true,
-				false,
-				false,
-				false,
-				false
-			);
+			const state = this.#drawnSourceState(this.#mayDrawColumns, false, false, false, false);
 
 			untrack(() => {
 				const handle = this.#handle;
