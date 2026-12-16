@@ -23,6 +23,8 @@
 	 *             saved as keyed-morph-types.json.
 	 *   ?labels=1 Run does only the steps on `few`, with labels by country, and logs
 	 *             when the dots and the labels land: within one frame of each other.
+	 *             With ?agg=1: labels on the brush at 200 and 10 000, and each
+	 *             mark's query sent and settled, to see whether both land in one frame.
 	 *   ?agg=1    the same for dots aggregated by country (x={avg('gdp')}), whose
 	 *             years are a brush, by hand on the chart below: Run does
 	 *             AGG_STEPS on `few`, then moves a brush of 20 years over 200,
@@ -52,9 +54,17 @@
 		typeof location !== 'undefined' && new URLSearchParams(location.search).get('agg') === '1';
 	/** Run does the steps of STEPS with labels by country, and logs when dots and labels land. */
 	const LABELS =
-		typeof location !== 'undefined' && new URLSearchParams(location.search).get('labels') === '1';
+		typeof location !== 'undefined' &&
+		['1', 'gdp'].includes(new URLSearchParams(location.search).get('labels') ?? '');
+	/** `?labels=gdp`: the labels say each country's GDP, a string a result. */
+	const LABEL_TEXT =
+		typeof location !== 'undefined' && new URLSearchParams(location.search).get('labels') === 'gdp'
+			? 'gdp'
+			: 'country';
 	const FILE = AGG
-		? 'keyed-morph-agg.json'
+		? LABELS
+			? 'keyed-morph-agg-labels.json'
+			: 'keyed-morph-agg.json'
 		: LABELS
 			? 'keyed-morph-labels.json'
 			: TYPES_ONLY
@@ -63,6 +73,8 @@
 	const group = filterGroups.get('period');
 	const toggles = { year: group.registerToggle('year'), label: group.registerToggle('label') };
 
+	/** Sizes labels are drawn at: up to 10 000 countries (a chart's atlas holds 4096 strings). */
+	const LABEL_SIZES = new Set(['few', '10k']);
 	const TABLES = {
 		few: { table: 'km_few', entities: 200, first: 1960, periods: 60 },
 		'10k': { table: 'km_10k', entities: 10_000, first: 1960, periods: 60 },
@@ -89,6 +101,8 @@
 	let colour = $state(true);
 	/** A label a dot (TextMark, with `by` when the dots have it): 200 countries only. */
 	let labels = $state(false);
+	/** What a label says: the country (its own value) or its GDP (a string a result). */
+	let labelText = $state('country');
 	let playing = $state(0);
 	let chartEl = $state(null);
 	let timing = $state('');
@@ -348,6 +362,7 @@
 		document.body.style.pointerEvents = 'none';
 		const steps = [];
 		const switches = [];
+		const arrivals = [];
 		const variants = [];
 		let probe = null;
 		let error = null;
@@ -362,6 +377,7 @@
 			filterBy = 'year';
 			by = byRadius = colour = true;
 			labels = LABELS;
+			labelText = LABEL_TEXT;
 			await show('few');
 			await sleep(1500);
 			probe = new FrameProbe({ mutationRoot: null, device: gpuCoordinator.device });
@@ -419,20 +435,43 @@
 			for (const which of AGG ? ['few', '10k', '50k'] : []) {
 				timing = `making ${which}`;
 				probe.setPhase(`${which}/setup`);
+				labels = LABELS && LABEL_SIZES.has(which);
 				await show(which);
 				between(1960, 1979);
 				await sleep(which === 'few' ? 2000 : 6000);
 				timing = `${which}: a brush moving`;
 				probe.setPhase(`${which}/brush`);
+				const clocksBefore = new Map([...liveEntityClocks].map((c) => [c, c.starts]));
 				const t = performance.now();
+				// Each mark's query, sent and settled: whether the dots' and the
+				// labels' results of one change arrive in one frame.
+				const stopObserving = queryEngine.observeStatements((r) => {
+					if (r.kind === 'query' && r.caller) {
+						arrivals.push({
+							variant: which,
+							caller: r.caller,
+							start: r.start,
+							end: r.end,
+							rows: r.rows ?? null
+						});
+					}
+				});
 				for (let i = 0; i < 40; i++) {
 					between(1960 + i, 1979 + i);
 					await sleep(100);
 				}
+				stopObserving();
 				probe.setPhase(`${which}/after`);
 				await sleep(1500);
 				const chartId = chartEl?.querySelector('canvas[data-chart-id]')?.dataset.chartId ?? null;
-				variants.push({ variant: which, chartId, strip: strip(), t });
+				// The entity clock under the brush: its starts, and each mark's landings.
+				let starts = 0;
+				const landings = [];
+				for (const c of liveEntityClocks) {
+					starts += c.starts - (clocksBefore.get(c) ?? 0);
+					for (const l of c.landings) if (l.at >= t) landings.push({ mark: l.mark, at: l.at - t });
+				}
+				variants.push({ variant: which, chartId, strip: strip(), t, clock: { starts, landings } });
 			}
 			if (!AGG && !LABELS) {
 				timing = 'making 4.5 million rows';
@@ -493,6 +532,7 @@
 					steps,
 					variants,
 					switches,
+					arrivals,
 					panImage,
 					probe: probe?.toJSON() ?? null
 				})
@@ -563,8 +603,15 @@
 			>
 			<label><input type="checkbox" bind:checked={view} /> from a view</label>
 			<label><input type="checkbox" bind:checked={varied} /> fill="label"</label>
-			<label><input type="checkbox" bind:checked={labels} disabled={size !== 'few'} /> labels</label
+			<label
+				><input type="checkbox" bind:checked={labels} disabled={!LABEL_SIZES.has(size)} /> labels</label
 			>
+			<label>
+				label
+				<select bind:value={labelText}>
+					<option>country</option><option>gdp</option>
+				</select>
+			</label>
 			<label>
 				countries
 				<select disabled={!!timing} value={size} onchange={(e) => show(e.currentTarget.value)}>
@@ -600,13 +647,14 @@
 						preferredXScaleType={x === 'founded' ? null : xType}
 						opacity={size === 'few' ? 0.75 : 0.3}
 					/>
-					{#if labels && size === 'few'}
+					{#if labels && LABEL_SIZES.has(size)}
 						<TextMark
 							table={view ? `${data.table}_view` : data.table}
 							selection="period"
 							x={xChannel}
 							y={means ? avg('life') : 'life'}
-							text="country"
+							text={labelText === 'gdp' ? (means ? avg('gdp') : 'gdp') : 'country'}
+							format={labelText === 'gdp' ? (v) => String(Math.round(Number(v))) : String}
 							by={by ? 'country' : undefined}
 							fontSize={10}
 							dy={-12}

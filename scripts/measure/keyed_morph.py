@@ -15,6 +15,8 @@
   the chart's render pass, and the whole submit. Then, a change: ms from the click to the entity
   step and to the first and last morphing submit, and the chart's submits a second between.
 - **Pan and zoom**, with `by` and without, on the same rows.
+- **Arrivals** (`?agg=1&labels=1`): under the brush, the dots' and the labels' query of one
+  change, by when each settled on the main thread: ms apart, and frames begun between them.
 
 Chrome quantizes GPU timestamps to 100 us. See docs/measuring.md.
 """
@@ -86,6 +88,14 @@ def report(name: str, log: dict) -> None:
         print('\n-- a brush moving a year every 100 ms for 4 s, dots aggregated by country')
         print('   countries  entity steps/s  submits/s  max gap  submit p50/p95  entities p50/p95  work p50/p95')
     for v in brushes:
+        clock = v.get('clock')
+        if clock:
+            last: dict[str, float] = {}
+            for l in clock['landings']:
+                kind = l['mark'].split(':')[0].removesuffix('-entities')
+                last[kind] = max(last.get(kind, 0.0), l['at'])
+            landed = '  '.join(f'{k} {t:.0f}' for k, t in sorted(last.items()))
+            print(f"   {v['variant']:>9}  clock: starts {clock['starts']}, last landed (ms from the brush) {landed or 'none'}")
         here = [s for s in by_phase[f"{v['variant']}/brush"] if passes(s)]
         at = [subs['at'][s] for s in here]
         span = (at[-1] - at[0]) / 1000
@@ -99,6 +109,7 @@ def report(name: str, log: dict) -> None:
             f"{f(q(total, 0.5))}/{f(q(total, 0.95))}       {f(q(steps, 0.5))}/{f(q(steps, 0.95))}         "
             f"{f(q(work, 0.5))}/{f(q(work, 0.95))}"
         )
+    arrivals(log, frames)
     for v in log['variants']:
         if v in brushes:
             continue
@@ -150,6 +161,40 @@ def report(name: str, log: dict) -> None:
             print(f'   {gesture:<5} submits/s {f(rate, 0):>4}  ' + '  '.join(
                 f'{k} {f(q(c, 0.5))}/{f(q(c, 0.95))}' for k, c in cols.items()))
     print()
+
+
+def arrivals(log: dict, frames: dict) -> None:
+    """The dots' and the labels' query of one brush change: how far apart they settle."""
+    got = log.get('arrivals') or []
+    if not got:
+        return
+    ts = sorted(frames['ts'])
+    print('\n-- arrivals under the brush: the labels\' query against the dots\', one change')
+    print('   countries  pairs  dots ms p50/p95  labels ms p50/p95  apart p50/p95/max  same frame')
+    for variant in dict.fromkeys(a['variant'] for a in got):
+        here = [a for a in got if a['variant'] == variant]
+        dots = sorted((a for a in here if a['caller'].startswith('dot')), key=lambda a: a['start'])
+        labels = sorted((a for a in here if a['caller'].startswith('text')), key=lambda a: a['start'])
+        pairs = []
+        for d in dots:
+            near = min(labels, key=lambda l: abs(l['start'] - d['start']), default=None)
+            if near is not None and abs(near['start'] - d['start']) < 20:
+                pairs.append((d, near))
+        if not pairs:
+            print(f'   {variant:>9}  no labels')
+            continue
+        apart = [abs(l['end'] - d['end']) for d, l in pairs]
+        between = [
+            sum(1 for t in ts if min(d['end'], l['end']) < t <= max(d['end'], l['end'])) for d, l in pairs
+        ]
+        same = sum(1 for n in between if n == 0) / len(pairs)
+        dms = [d['end'] - d['start'] for d, _ in pairs]
+        lms = [l['end'] - l['start'] for _, l in pairs]
+        print(
+            f'   {variant:>9}  {len(pairs):>5}  {f(q(dms, 0.5), 1)}/{f(q(dms, 0.95), 1):<9} '
+            f'{f(q(lms, 0.5), 1)}/{f(q(lms, 0.95), 1):<11} {f(q(apart, 0.5), 1)}/{f(q(apart, 0.95), 1)}/{f(max(apart), 1):<8} '
+            f'{same:.0%}'
+        )
 
 
 if __name__ == '__main__':
