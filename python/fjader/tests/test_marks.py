@@ -30,6 +30,12 @@ class TestDotMark:
         assert d["r"] == 4
         assert d["tooltip"] is True
 
+    def test_by(self):
+        m = fj.dot(table="gapminder", x=fj.avg("gdp"), y=fj.avg("life"), by="country")
+        d = m.to_mark_dict()
+        assert d["by"] == "country"
+        assert "by" not in fj.dot(table="t", x="a", y="b").to_mark_dict()
+
     def test_with_aggregate_field(self):
         m = fj.dot(table="t", x="species", y=fj.count())
         d = m.to_mark_dict()
@@ -161,6 +167,10 @@ class TestTextMark:
             "fontSize": 12,
             "textAnchor": "middle",
         }
+
+    def test_by(self):
+        m = fj.text(table="gapminder", x="gdp", y="life", text="country", by="country")
+        assert m.to_mark_dict()["by"] == "country"
 
 
 class TestTipProp:
