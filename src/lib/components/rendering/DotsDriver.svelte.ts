@@ -10,7 +10,8 @@ import { ColumnSwitches } from './column-switches';
 import {
 	EntityMorph,
 	EntityUploads,
-	isEntityResult,
+	gatheredFrom,
+	takeEntities,
 	type EntityInput,
 	type EntityResult
 } from './entity-morph';
@@ -51,6 +52,9 @@ const BINDINGS = {
 
 /** The bindings a table's column may be bound to, held by the column switches. */
 const COLUMN_BINDINGS = [BINDINGS.X, BINDINGS.Y, BINDINGS.RADIUS, BINDINGS.ALPHA, BINDINGS.COLOR];
+
+/** The entities' channels a commit waits to see gathered from the mark's own columns (gatheredFrom). */
+const WAITED = ['fill', 'r'];
 
 /** A channel as it is drawn: an array, a table's column or its entities'. */
 type ChannelData = Float32Array | TableColumn | EntityColumn;
@@ -660,13 +664,8 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 		void chartContext.xScaleState;
 		void chartContext.yScaleState;
 		void entityCommits;
-		const given = entityInput;
 		const pending = entitiesPending || !xData || !yData;
-		const result = given && isEntityResult(given) ? given : null;
-		const input = result ? uploads.take(result) : (given as EntityInput | null);
-		// A table's columns, or no entities: nothing uploaded is read any more.
-		if (input === given && !(given === null && pending)) uploads.clear();
-		const set = untrack(() => entities.update(input, pending));
+		const { input, set } = takeEntities(entities, uploads, entityInput, pending);
 		// Entities are held and travel by themselves: no table column is bound.
 		if (set) for (const binding of COLUMN_BINDINGS) switches.letGo(binding, renderer);
 		else {
@@ -687,10 +686,7 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 		if (!ready) return;
 		// Entities with nothing to draw from yet, or whose colour or size is not
 		// gathered yet: the scale those are read by may be the new one already.
-		if (set) {
-			if (!input) return;
-			if (input.columns.fill !== set.from.fill || input.columns.r !== set.from.r) return;
-		}
+		if (set && !gatheredFrom(set, input, WAITED)) return;
 		// Whole or not made: until the columns this mark uses are all there,
 		// what was committed last stays drawn. A colour by value with no colour
 		// column yet would draw from a buffer never written. A table's column

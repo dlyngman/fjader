@@ -43,3 +43,35 @@ export function isGpuColumn(data: unknown): data is GpuColumn {
 		typeof (data as GpuColumn).release === 'function'
 	);
 }
+
+/** What a column says of its rows (TableColumnKey, RowsKey): whose, in what order, and for a time column what it holds apart from its origin. */
+interface KeyedRows {
+	readonly table: string;
+	readonly tableVersion: number;
+	readonly order: string;
+	readonly base?: string;
+}
+
+const keyOf = (column: GpuColumn | null): KeyedRows | undefined =>
+	(column as { key?: KeyedRows } | null)?.key;
+
+/**
+ * Whether `after` holds `before`'s rows at another origin: a time column
+ * read again (TableColumnKey.base), of the same table version, rows and
+ * order. Its values name the same instants; only what they count from moved,
+ * so they are swapped or bound, never travelled between.
+ */
+export function rebased(before: GpuColumn | null, after: GpuColumn): boolean {
+	const a = keyOf(before);
+	const b = keyOf(after);
+	return (
+		!!a &&
+		!!b &&
+		a.base !== undefined &&
+		a.base === b.base &&
+		a.table === b.table &&
+		a.order === b.order &&
+		a.tableVersion === b.tableVersion &&
+		before!.length === after.length
+	);
+}

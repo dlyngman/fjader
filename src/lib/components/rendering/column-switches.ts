@@ -1,6 +1,6 @@
 import type { ChannelScale, CopiedFrom, ResolvedColumn } from '$lib/gpu/MorphedChannels';
 import { foldScaleKind } from '$lib/gpu/ScaleNormalize';
-import type { GpuColumn } from '$lib/gpu/gpu-column';
+import { rebased, type GpuColumn } from '$lib/gpu/gpu-column';
 import type { RowsKey } from '$lib/gpu/EntityColumns';
 import type { CullColumn } from './dots-cull';
 
@@ -97,23 +97,6 @@ interface Switch {
 	awaited: SwitchColumn | null;
 	/** That column once it is on the GPU and the dots travel to it: held. */
 	incoming: SwitchColumn | null;
-}
-
-/**
- * Whether `next` holds `held`'s rows at another origin: a time column read
- * again (TableColumnKey.base), of the same table version and rows. Its
- * values name the same instants; only what they count from moved.
- */
-function rebased(held: SwitchColumn, next: SwitchColumn): boolean {
-	const a = held.key;
-	const b = next.key;
-	return (
-		a.base !== undefined &&
-		a.base === b.base &&
-		sameRows(held, next) &&
-		a.tableVersion === b.tableVersion &&
-		held.length === next.length
-	);
 }
 
 export class ColumnSwitches {
