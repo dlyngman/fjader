@@ -1524,6 +1524,20 @@ export class QueryEngine {
 	}
 
 	/**
+	 * The values of `table`'s first `limit` entities by `expr`, entity i's at
+	 * i, from its slot table (entitySlots): the slots a grouped or a queried
+	 * mark's rows are joined to, by construction, of a table, a view or a
+	 * file alike. Once a slot table.
+	 */
+	async slotLabels(table: string, expr: string, limit: number): Promise<unknown[]> {
+		const name = await this.entitySlots(table, expr);
+		const sql =
+			`SELECT value FROM "${name.replaceAll('"', '""')}" ` +
+			`WHERE id < ${Math.max(0, Math.floor(limit))} ORDER BY id`;
+		return this.#entityFact(table, sql, readEntityLabels);
+	}
+
+	/**
 	 * Whether no entity (by `expr`) has two rows at one value of `at`, also
 	 * one row's own SQL: what makes a filter to one period one row an entity.
 	 * Once a table version, as `tableEntities`.

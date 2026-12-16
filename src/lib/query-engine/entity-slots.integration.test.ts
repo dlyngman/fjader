@@ -134,6 +134,15 @@ describe('the slot table', () => {
 		);
 	});
 
+	it('its first values from the table itself, as the joined slots are, of a view too', async () => {
+		for (const table of ['long', 'seen']) {
+			const name = await engine.entitySlots(table, '"country"');
+			const values = (await rowsOf(`SELECT value FROM "${name}" ORDER BY id`)).map((s) => s.value);
+			expect(await engine.slotLabels(table, '"country"', 4096)).toEqual(values);
+			expect(await engine.slotLabels(table, '"country"', 7)).toEqual(values.slice(0, 7));
+		}
+	});
+
 	it('of a view, which has no rowid, is numbered by value: the same each time', async () => {
 		const read = async () =>
 			(
