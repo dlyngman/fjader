@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, it } from 'vitest';
-import { EntityMorph, type EntityInput } from './entity-morph';
+import { EntityMorph, EntityUploads, resultColumns, type EntityInput } from './entity-morph';
 import type {
 	EntityChange,
 	EntityColumns,
@@ -328,6 +328,19 @@ describe('EntityMorph', () => {
 		});
 	});
 
+	it('a result counted from another origin is bound in place, as is one that catches up', () => {
+		const s = setup();
+		const { input } = s.atRest();
+		(s.sets[0] as { origins: unknown }).origins = { x: 64, y: 0 };
+		s.gather();
+		expect(s.take()).toEqual(['landed a', 'changed']);
+		const t = setup();
+		t.atRest();
+		t.morph.update({ ...input, lands: true }, false);
+		t.gather();
+		expect(t.take()).toEqual(['landed a', 'changed']);
+	});
+
 	it('a colour alone moves nothing, and lets what moves go on', () => {
 		const fill = {
 			columns: [{ channel: 'fill', before: column('cat'), after: column('region') }]
@@ -421,5 +434,60 @@ describe('EntityMorph', () => {
 		landing();
 		s.runDeferred();
 		expect(s.take()).toEqual(['destroy']);
+	});
+});
+
+describe('resultColumns', () => {
+	it('is every column whole, or nothing: one not there yet is waited for', () => {
+		const slots = Float32Array.of(0, 1);
+		const x = Float32Array.of(10, 11);
+		expect(resultColumns(2, { slots, x })).toEqual({ slots, x });
+		expect(resultColumns(2, { slots, x: null })).toBeNull();
+		expect(resultColumns(2, { slots, x: Float32Array.of(10) })).toBeNull();
+	});
+
+	it('of no rows is empty columns, the same names: a mark resolves each to null', () => {
+		const none = resultColumns(0, { slots: null, x: null, r: null })!;
+		expect(Object.keys(none)).toEqual(['slots', 'x', 'r']);
+		expect(Object.values(none).every((column) => column.length === 0)).toBe(true);
+	});
+});
+
+describe('EntityUploads', () => {
+	it('has room for more rows than there were entities: a table that grew unsaid', () => {
+		const writes: { size: number; bytes: number }[] = [];
+		const retired: unknown[] = [];
+		const device = {
+			createBuffer: (d: { size: number }) => ({ size: d.size }),
+			queue: {
+				writeBuffer: (b: { size: number }, _at: number, data: Float32Array) =>
+					writes.push({ size: b.size, bytes: data.byteLength })
+			}
+		} as unknown as GPUDevice;
+		const uploads = new EntityUploads(
+			{
+				device,
+				registerEntityWork() {},
+				removeEntityWork() {},
+				retire: (b) => retired.push(b)
+			},
+			'm'
+		);
+		const take = (rows: number) =>
+			uploads.take({
+				key: { table: 't', tableVersion: 1, order: 'by:e' },
+				count: 2,
+				slots: new Float32Array(rows),
+				columns: { x: new Float32Array(rows) }
+			})!;
+		const first = take(1);
+		take(3);
+		expect(writes.every(({ size, bytes }) => bytes <= size)).toBe(true);
+		expect(retired).toHaveLength(2);
+		// Fewer again: the same buffers.
+		const third = take(2);
+		expect(retired).toHaveLength(2);
+		expect(third.rows).toBe(2);
+		expect(third.slots).not.toBe(first.slots);
 	});
 });

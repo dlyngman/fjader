@@ -1037,6 +1037,17 @@ export class MarkLifecycleV2 {
 					? keysBesideEntity(config.select, config.by)
 					: null,
 			joins: () => this.#joinsIdsAfterGrouping(),
+			blocked: () => {
+				if (
+					isCategoricalType(this.#scaleTypeOf('x')) ||
+					isCategoricalType(this.#scaleTypeOf('y'))
+				) {
+					return 'it is on a band axis';
+				}
+				const makesRows = (config.transforms ?? []).some((t) => t.type !== 'filter');
+				return makesRows ? 'a transform makes or moves its rows' : null;
+			},
+			result: () => this.data?.length ?? null,
 			isColumn: (column) => this.#schema?.has(column) ?? false,
 			isIntegerColumn: this.#isIntegerColumn,
 			queryEngine,

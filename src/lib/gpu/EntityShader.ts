@@ -1,4 +1,4 @@
-import { NAN_BITS_HEX } from './NanShaderLib';
+import { isNegativeOrNanExpr, NAN_BITS_HEX } from './NanShaderLib';
 import { RESOLVE_WORKGROUP, STRIDED_INPUTS, stridedLoop } from './ResolveShader';
 
 /**
@@ -11,6 +11,8 @@ import { RESOLVE_WORKGROUP, STRIDED_INPUTS, stridedLoop } from './ResolveShader'
  *   maximum: `rowOf` is kept from one test to the next, and an earlier
  *   period's rows come before a later one's.
  * - `gather`, over the entities, once a channel: the value in its row.
+ *   `gatherPresent` leaves an entity with none what it had: for columns
+ *   overwritten since (a query's result), where its old row is another's.
  * - `presence`: 1 for an entity with a row now, 0 for one without. Never
  *   NaN: a mix takes its end at once at a NaN, which would pop a fade.
  * - `sweep`: an entity without a row emptied.
@@ -59,7 +61,10 @@ fn scatter(
 ) {
   ${stridedLoop('row', 'params.rows')} {
     if (!(${ROW_TESTS[test].passes})) { continue; }
-    let slot = u32(slots[row]);
+    // No entity: -1 from a join that found none. u32() of it is 0, another's slot.
+    let value = slots[row];
+    if (${isNegativeOrNanExpr('value')}) { continue; }
+    let slot = u32(value);
     if (slot >= params.entities) { continue; }
     atomicStore(&rowOf[slot], row + 1u);
     atomicOr(&present[slot >> 5u], 1u << (slot & 31u));
@@ -93,6 +98,17 @@ fn gather(
     } else {
       values[slot] = source[row - 1u];
     }
+  }
+}
+
+// The same, but an entity with no row keeps the value it has here.
+@compute @workgroup_size(${RESOLVE_WORKGROUP})
+fn gatherPresent(
+  ${STRIDED_INPUTS}
+) {
+  ${stridedLoop('slot', 'params.entities')} {
+    let row = rowOf[slot];
+    if (row != 0u) { values[slot] = source[row - 1u]; }
   }
 }
 
@@ -133,7 +149,7 @@ export function scatterReference(
 	for (let row = 0; row < rows; row++) {
 		if (bits && !bitOf(bits, row)) continue;
 		const slot = slots[row];
-		if (slot >= entities) continue;
+		if (!(slot >= 0 && slot < entities)) continue;
 		rowOf[slot] = row + 1;
 		present[slot >> 5] |= 1 << (slot & 31);
 	}
@@ -148,6 +164,18 @@ export function gatherEntitiesReference(
 ): void {
 	for (let slot = 0; slot < entities; slot++) {
 		values[slot] = rowOf[slot] === 0 ? EMPTY_VALUE : source[rowOf[slot] - 1];
+	}
+}
+
+/** `gatherPresent` in JS. */
+export function gatherPresentReference(
+	source: Uint32Array,
+	rowOf: Uint32Array,
+	entities: number,
+	values: Uint32Array
+): void {
+	for (let slot = 0; slot < entities; slot++) {
+		if (rowOf[slot] !== 0) values[slot] = source[rowOf[slot] - 1];
 	}
 }
 

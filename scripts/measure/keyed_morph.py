@@ -69,7 +69,27 @@ def report(name: str, log: dict) -> None:
         wrong = '; '.join(step['wrong'])
         print(f"   {step['name']:<32} {moved:>4} morphing submits  {'WRONG ' + wrong if wrong else 'ok'}")
 
+    brushes = [v for v in log['variants'] if f"{v['variant']}/brush" in by_phase]
+    if brushes:
+        print('\n-- a brush moving a year every 100 ms for 4 s, dots aggregated by country')
+        print('   countries  entity steps/s  submits/s  max gap  submit p50/p95  entities p50/p95  work p50/p95')
+    for v in brushes:
+        here = [s for s in by_phase[f"{v['variant']}/brush"] if passes(s)]
+        at = [subs['at'][s] for s in here]
+        span = (at[-1] - at[0]) / 1000
+        steps = [passes(s)['entities'] for s in here if passes(s).get('entities')]
+        total = [subs['timings'][s]['sumMs'] for s in here]
+        k = names.index(f"{v['variant']}/brush")
+        work = [w for w, p in zip(frames['work'], frames['phase']) if p == k and w == w]
+        print(
+            f"   {v['variant']:>9}  {f(len(steps) / span, 1):>14}  {f(len(here) / span, 0):>9}  "
+            f"{f(max((b - a for a, b in zip(at, at[1:])), default=None), 0):>7}  "
+            f"{f(q(total, 0.5))}/{f(q(total, 0.95))}       {f(q(steps, 0.5))}/{f(q(steps, 0.95))}         "
+            f"{f(q(work, 0.5))}/{f(q(work, 0.95))}"
+        )
     for v in log['variants']:
+        if v in brushes:
+            continue
         variant, chart = v['variant'], v['chartId']
         print(f"\n-- {variant}: columns {v['columns']}, strip {v['strip'] or 'none'}")
         switches = [s for s in log['switches'] if s['variant'] == variant]

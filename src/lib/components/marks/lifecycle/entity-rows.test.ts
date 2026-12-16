@@ -24,6 +24,8 @@ async function setup(
 		by: 'country',
 		keys: null,
 		joins: () => true,
+		blocked: () => null,
+		result: () => 3,
 		faceted: () => false,
 		path: () => ({ ok: true }),
 		resident: () => ({ rows: 6, slots }),
@@ -140,6 +142,14 @@ describe('EntityRows', () => {
 			expect(rows.problem).toBeNull();
 			// Its rows are the query's: no column of the table's is held.
 			expect(rows.slotSource).toBeNull();
+			expect(rows.state).toBe('entities');
+			expect(rows.draw).toEqual({
+				key: { table: 'gapminder', tableVersion: 1, order: 'by:country' },
+				rows: 3,
+				count: 3,
+				slots: null,
+				test: { kind: 'all' }
+			});
 		});
 
 		it('names the channels an entity has several values of, and what to do', async () => {
@@ -166,6 +176,14 @@ describe('EntityRows', () => {
 				expect(rows.slots).toBeNull();
 				expect(rows.state).toBe('rows');
 			}
+		});
+
+		it('waits for its first result, and is not drawn so on a band axis', async () => {
+			const none = await setup(undefined, { keys: [], result: () => null });
+			expect(none.rows.state).toBe('pending');
+			const band = await setup(undefined, { keys: [], blocked: () => 'it is on a band axis' });
+			expect(band.rows.state).toBe('rows');
+			expect(band.rows.problem).toBeNull();
 		});
 
 		it('beside a window or a having(), says what is in the way', async () => {

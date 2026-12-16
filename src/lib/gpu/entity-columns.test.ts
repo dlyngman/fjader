@@ -10,6 +10,7 @@ import {
 	EMPTY_VALUE,
 	ENTITY_WGSL,
 	gatherEntitiesReference,
+	gatherPresentReference,
 	presenceReference,
 	scatterReference,
 	scatterShader,
@@ -62,6 +63,7 @@ function setup(rows = ROWS, entities = 3) {
 	const device = {
 		createBuffer: (d: { label: string; size: number }) => ({
 			label: d.label,
+			size: d.size,
 			data: new Uint32Array(Math.ceil(d.size / 4))
 		}),
 		createShaderModule: () => ({}),
@@ -92,6 +94,7 @@ function setup(rows = ROWS, entities = 3) {
 					const slots = new Float32Array(at[1].buffer);
 					scatterReference(slots, at[2] ?? null, n, k, at[3], at[4]);
 				} else if (label === 'entity gather') gatherEntitiesReference(at[1], at[2], k, at[4]);
+				else if (label === 'entity gather present') gatherPresentReference(at[1], at[2], k, at[4]);
 				else if (label === 'entity presence') presenceReference(at[3], k, at[4]);
 				else if (label === 'entity sweep values') sweepReference(at[3], k, EMPTY_VALUE, at[4]);
 				else if (label === 'entity sweep rows') sweepReference(at[3], k, 0, at[4]);
@@ -99,7 +102,10 @@ function setup(rows = ROWS, entities = 3) {
 			}
 		};
 	};
-	const encoder = { clearBuffer: (b: Fake) => b.data.fill(0) } as unknown as GPUCommandEncoder;
+	const encoder = {
+		clearBuffer: (b: Fake) => b.data.fill(0),
+		copyBufferToBuffer: (from: Fake, _: number, to: Fake) => to.data.set(from.data)
+	} as unknown as GPUCommandEncoder;
 	let registered = 0;
 	const deferred: (() => void)[] = [];
 	const gathered: { to: EntitySet; from: EntitySet | null; change: EntityChange }[] = [];
@@ -113,7 +119,6 @@ function setup(rows = ROWS, entities = 3) {
 		label: 'm',
 		charts: () => [],
 		key: { table: 't', tableVersion: 1, order: 'by:e' },
-		rows: rows.length,
 		entities,
 		channels: ['x'],
 		onGathered: (to, from, change) => gathered.push({ to, from, change }),
@@ -131,7 +136,7 @@ function setup(rows = ROWS, entities = 3) {
 	const x = column(rows.map((r) => r.x));
 	const bits = { buffer: buffer([0], false), version: 0 };
 	const test: RowTest = { kind: 'bits', bits };
-	entityColumns.setSources({ slots, columns: { x }, test });
+	entityColumns.setSources({ rows: rows.length, slots, columns: { x }, test });
 	/** A period selected: the mask's bits computed again, in place. */
 	const select = (period: number) => {
 		let word = 0;
@@ -277,6 +282,7 @@ describe('EntityColumns', () => {
 			expect(alphaOf(front)).toEqual([1, 1, 0]);
 			// No row: gathered again from another column, it has no value there either.
 			t.entityColumns.setSources({
+				rows: ROWS.length,
 				slots: t.slots,
 				columns: { x: { ...t.x, buffer: buffer(ROWS.map((r) => r.x * 2)) } },
 				test: { kind: 'bits', bits: t.bits }
@@ -318,12 +324,14 @@ describe('EntityColumns', () => {
 		expect(t.frame()).toEqual([]);
 		t.select(1);
 		t.entityColumns.setSources({
+			rows: ROWS.length,
 			slots: t.slots,
 			columns: { x: { ...t.x, buffer: null } },
 			test: { kind: 'bits', bits: t.bits }
 		});
 		expect(t.frame()).toEqual([]);
 		t.entityColumns.setSources({
+			rows: ROWS.length,
 			slots: t.slots,
 			columns: { x: t.x },
 			test: { kind: 'bits', bits: t.bits }
@@ -333,7 +341,12 @@ describe('EntityColumns', () => {
 
 	it('takes every row where no test is asked', () => {
 		const t = setup(ROWS.slice(0, 3));
-		t.entityColumns.setSources({ slots: t.slots, columns: { x: t.x }, test: { kind: 'all' } });
+		t.entityColumns.setSources({
+			rows: 3,
+			slots: t.slots,
+			columns: { x: t.x },
+			test: { kind: 'all' }
+		});
 		expect(t.frame()[0]).toBe('entity scatter all');
 		expect(xOf(t.last().to)).toEqual([10, 11, 12]);
 	});
@@ -374,6 +387,7 @@ describe('EntityColumns', () => {
 		t.entityColumns.landed(t.last().to);
 		const other = { ...t.x, buffer: buffer(ROWS.map((r) => -r.x)) };
 		t.entityColumns.setSources({
+			rows: ROWS.length,
 			slots: t.slots,
 			columns: { x: other },
 			test: { kind: 'bits', bits: t.bits },
@@ -411,6 +425,146 @@ describe('EntityColumns', () => {
 	});
 });
 
+describe("a query's result, gathered again and again", () => {
+	/** A result's columns on `t`, and `give`, which uploads the next over them. */
+	function results(t: ReturnType<typeof setup>) {
+		const slots = { ...t.slots, buffer: buffer([9, 9, 9, 9]), contentVersion: 0 };
+		const x = { ...t.x, buffer: buffer([99, 99, 99, 99]), contentVersion: 0 };
+		return (rows: [slot: number, x: number][]) => {
+			const upload = (column: typeof slots, values: number[]) => {
+				fake(column.buffer).data.set(new Uint32Array(Float32Array.from(values).buffer));
+				column.contentVersion++;
+			};
+			upload(
+				slots,
+				rows.map((r) => r[0])
+			);
+			upload(
+				x,
+				rows.map((r) => r[1])
+			);
+			t.entityColumns.setSources({
+				rows: rows.length,
+				slots,
+				columns: { x },
+				test: { kind: 'all' },
+				rewritten: true
+			});
+			t.frame();
+			return t.last().to;
+		};
+	}
+
+	it('an entity that leaves stays where it was, its old row being another one now', () => {
+		const t = setup();
+		const give = results(t);
+		const first = give([
+			[2, 32],
+			[0, 30],
+			[1, 31]
+		]);
+		expect(xOf(first)).toEqual([30, 31, 32]);
+		t.entityColumns.landed(first);
+		t.frame();
+		// Entity 2 leaves. It was in the first row, which is entity 1's now.
+		const second = give([
+			[1, 41],
+			[0, 40]
+		]);
+		expect(t.last().change.rows).toBe(true);
+		expect(xOf(second)).toEqual([40, 41, 32]);
+		expect(alphaOf(second)).toEqual([1, 1, 0]);
+		// Before it lands, entity 0 leaves too: where it was going.
+		const third = give([[1, 51]]);
+		expect(third).toBe(second);
+		expect(xOf(third)).toEqual([40, 51, 32]);
+		expect(alphaOf(third)).toEqual([0, 1, 0]);
+		// Landed, they are swept; back, they enter.
+		t.entityColumns.landed(third);
+		t.frame();
+		give([
+			[2, 62],
+			[1, 61]
+		]);
+		expect(xOf(t.last().from!)).toEqual([NaN, 51, NaN]);
+		expect(xOf(t.last().to)[2]).toBe(62);
+	});
+
+	it.each([1, 0])('one that left is nowhere in the result after, %i frames between', (frames) => {
+		const t = setup();
+		const give = results(t);
+		const rest = () => {
+			t.entityColumns.landed(t.last().to);
+			for (let i = 0; i < frames; i++) t.frame();
+		};
+		give([
+			[0, 30],
+			[2, 32]
+		]);
+		rest();
+		// Entity 2 leaves, and has left when the next result comes without it.
+		expect(xOf(give([[0, 40]]))).toEqual([40, NaN, 32]);
+		rest();
+		const third = give([[0, 50]]);
+		// Not at 32: back in mid-flight, it would fly from there.
+		expect(xOf(third)).toEqual([50, NaN, NaN]);
+		expect(xOf(t.last().from!)).toEqual([40, NaN, NaN]);
+		// And back, it enters where it lands.
+		expect(
+			xOf(
+				give([
+					[0, 60],
+					[2, 62]
+				])
+			)
+		).toEqual([60, NaN, 62]);
+	});
+
+	it('an entity not in the first result is nowhere', () => {
+		const t = setup();
+		expect(xOf(results(t)([[1, 31]]))).toEqual([NaN, 31, NaN]);
+	});
+
+	it('a result with no rows: every entity leaves from where it was', () => {
+		const t = setup();
+		const give = results(t);
+		t.entityColumns.landed(
+			give([
+				[0, 30],
+				[2, 32]
+			])
+		);
+		t.frame();
+		const none = give([]);
+		expect(xOf(none)).toEqual([30, NaN, 32]);
+		expect(alphaOf(none)).toEqual([0, 0, 0]);
+	});
+
+	it('a first result with no rows: nobody is anywhere, and the next come in', () => {
+		const t = setup();
+		const give = results(t);
+		const none = give([]);
+		expect(xOf(none)).toEqual([NaN, NaN, NaN]);
+		t.entityColumns.landed(none);
+		t.frame();
+		give([[1, 31]]);
+		expect(xOf(t.last().from!)).toEqual([NaN, NaN, NaN]);
+		expect(xOf(t.last().to)).toEqual([NaN, 31, NaN]);
+	});
+
+	it('leaves out a row of no entity: -1, or NaN', () => {
+		const t = setup();
+		t.entityColumns.setSources({
+			rows: 3,
+			slots: { ...t.slots, buffer: buffer([-1, 1, NaN]) },
+			columns: { x: t.x },
+			test: { kind: 'all' }
+		});
+		t.frame();
+		expect(alphaOf(t.last().to)).toEqual([0, 1, 0]);
+	});
+});
+
 describe("the entity step's kernels", () => {
 	it('loop in strides, and bind at most 4 storage buffers', () => {
 		for (const shader of [scatterShader('all'), scatterShader('bits')]) {
@@ -419,7 +573,7 @@ describe("the entity step's kernels", () => {
 			// Not a maximum: an earlier period's rows come first.
 			expect(shader).toContain('atomicStore(&rowOf[slot], row + 1u)');
 		}
-		expect(ENTITY_WGSL.match(/slot \+= groups\.x \* 64u/g)).toHaveLength(3);
+		expect(ENTITY_WGSL.match(/slot \+= groups\.x \* 64u/g)).toHaveLength(4);
 		expect(ENTITY_WGSL.match(/var<storage/g)).toHaveLength(4);
 	});
 

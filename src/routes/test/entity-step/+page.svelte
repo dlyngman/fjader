@@ -154,12 +154,11 @@
 			label: 'entity-step',
 			charts: () => [],
 			key: { table: TABLE, tableVersion, order: 'by:e' },
-			rows,
 			entities: ENTITIES,
 			channels: CHANNELS,
 			onGathered: (to, from) => (gathered = { to, from })
 		});
-		entities.setSources({ slots, columns: { x, r }, test: { kind: 'bits', bits: mask } });
+		entities.setSources({ rows, slots, columns: { x, r }, test: { kind: 'bits', bits: mask } });
 
 		const frame = async () => {
 			const encoder = device.createCommandEncoder();

@@ -7,7 +7,13 @@ import type { GPUCoordinator } from '$lib/gpu';
 import type { RendererCommit } from './BaseGPURenderer.svelte';
 import type { ChannelScale } from '$lib/gpu/MorphedChannels';
 import { ColumnSwitches } from './column-switches';
-import { EntityMorph, type EntityInput } from './entity-morph';
+import {
+	EntityMorph,
+	EntityUploads,
+	isEntityResult,
+	type EntityInput,
+	type EntityResult
+} from './entity-morph';
 import type { EntityColumn, RowBits } from '$lib/gpu/EntityColumns';
 import type { TableColumn } from '$lib/gpu/TableColumns.svelte';
 import { columnReady, type GpuColumn } from '$lib/gpu/gpu-column';
@@ -109,8 +115,9 @@ export interface DotsInputs {
 	 * rows are in. Each entity's row is then found on the GPU (EntityMorph),
 	 * and travels when another is. null: every row is a dot, by the channels
 	 * above. `entitiesPending`: whether is not known yet, so entities drawn stay.
+	 * A query's result grouped by the entity is arrays, uploaded for it here.
 	 */
-	entities?: EntityInput | null;
+	entities?: EntityInput | EntityResult | null;
 	entitiesPending?: boolean;
 	/**
 	 * Draw only the rows each cell of the plot keeps (dots-cull.ts): for a
@@ -589,6 +596,8 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 		],
 		{ channel: 'alpha', binding: BINDINGS.ALPHA }
 	);
+	/** The columns a result's rows are uploaded to for it. */
+	const uploads = new EntityUploads(gpuCoordinator, `dots-result:${cullId}`);
 	/** Whether the last commit drew entities. */
 	let drewEntities = false;
 	// A resident x or y switching to another column of its table travels
@@ -640,8 +649,12 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 		void chartContext.xScaleState;
 		void chartContext.yScaleState;
 		void entityCommits;
-		const input = entityInput;
+		const given = entityInput;
 		const pending = entitiesPending || !xData || !yData;
+		const result = given && isEntityResult(given) ? given : null;
+		const input = result ? uploads.take(result) : (given as EntityInput | null);
+		// A table's columns, or no entities: nothing uploaded is read any more.
+		if (input === given && !(given === null && pending)) uploads.clear();
 		const set = untrack(() => entities.update(input, pending));
 		// Entities are held and travel by themselves: no table column is bound.
 		if (set) for (const binding of COLUMN_BINDINGS) switches.letGo(binding, renderer);
@@ -963,6 +976,7 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 		// Every column held, and every switch's new column: none stays held.
 		switches.destroy();
 		entities.destroy();
+		uploads.clear();
 		holdMask(null);
 		const qgb = quadGeometryBuffer;
 		host.destroy();

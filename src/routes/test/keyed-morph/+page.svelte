@@ -21,32 +21,61 @@
 	 *
 	 *   ?types=1  Run does only the changes of scale type on `many` (about 35 s),
 	 *             saved as keyed-morph-types.json.
+	 *   ?agg=1    the same for dots aggregated by country (x={avg('gdp')}), whose
+	 *             years are a brush, by hand on the chart below: Run does
+	 *             AGG_STEPS on `few`, then moves a brush of 20 years over 200,
+	 *             10 000 and 50 000 countries, a year every 100 ms for 4 s
+	 *             (about 75 s), saved as keyed-morph-agg.json.
 	 */
 	import { initFjader } from '$lib';
 	import { onDestroy, onMount, tick } from 'svelte';
-	import { AxisBottom, AxisLeft, ChartContainer, DotsMark } from '$lib/components';
+	import { avg, count, sql } from '@uwdata/mosaic-sql';
+	import {
+		AxisBottom,
+		AxisLeft,
+		ChartContainer,
+		DotsMark,
+		IntervalX,
+		RectYMark
+	} from '$lib/components';
+	import { bin } from '$lib/sql/bin';
 	import { FrameProbe } from '../dashboard-30/frame-probe';
 
 	const { queryEngine, filterGroups, gpuCoordinator } = initFjader();
 	const TYPES_ONLY =
 		typeof location !== 'undefined' && new URLSearchParams(location.search).get('types') === '1';
-	const FILE = TYPES_ONLY ? 'keyed-morph-types.json' : 'keyed-morph.json';
+	const AGG =
+		typeof location !== 'undefined' && new URLSearchParams(location.search).get('agg') === '1';
+	const FILE = AGG
+		? 'keyed-morph-agg.json'
+		: TYPES_ONLY
+			? 'keyed-morph-types.json'
+			: 'keyed-morph.json';
 	const group = filterGroups.get('period');
 	const toggles = { year: group.registerToggle('year'), label: group.registerToggle('label') };
 
 	const TABLES = {
 		few: { table: 'km_few', entities: 200, first: 1960, periods: 60 },
+		'10k': { table: 'km_10k', entities: 10_000, first: 1960, periods: 60 },
+		'50k': { table: 'km_50k', entities: 50_000, first: 1960, periods: 60 },
 		many: { table: 'km_many', entities: 500_000, first: 2000, periods: 10 }
 	};
 	let size = $state('few');
 	const data = $derived(TABLES[size]);
-	let made = $state({ few: false, many: false });
+	let made = $state({});
+	/** One dot a country whatever the filter: x, y and r aggregated by it. */
+	let means = $state(AGG);
+	/** From a view of the table, which has no rowid. */
+	let view = $state(false);
+	/** A colour a country has several of: what cannot be one dot each. */
+	let varied = $state(false);
 
 	let year = $state(1960);
 	let filterBy = $state('year');
 	let by = $state(true);
 	let x = $state('gdp');
 	let xType = $state('linear');
+	const xChannel = $derived(means ? avg(x === 'founded' ? 'gdp' : x) : x);
 	let byRadius = $state(true);
 	let colour = $state(true);
 	let playing = $state(0);
@@ -57,14 +86,30 @@
 
 	const labelOf = (y) => `Y${y}`;
 	function select(...years) {
+		group.removeManual('years');
 		const other = filterBy === 'year' ? 'label' : 'year';
 		toggles[other].clear();
 		toggles[filterBy].set(years.map((y) => [filterBy === 'year' ? y : labelOf(y)]));
+	}
+	/** Years `a` to `b`, as a brush on them writes. */
+	function between(a, b) {
+		toggles.year.clear();
+		toggles.label.clear();
+		group.upsertManual('years', sql([`year BETWEEN ${a} AND ${b}`]), [a, b], {
+			kind: 'range',
+			column: 'year',
+			values: [a, b]
+		});
 	}
 	function go(y) {
 		const last = data.first + data.periods - 1;
 		year = Math.min(last, Math.max(data.first, y));
 		select(year);
+	}
+	/** Filtered by one year; its means by every one, for the brush to choose from. */
+	function begin() {
+		if (means) select();
+		else select(year);
 	}
 	function play() {
 		if (playing) {
@@ -103,6 +148,7 @@
 				AND NOT (i % 10 = 2 AND p BETWEEN ${periods} * 0.3 AND ${periods} * 0.6)
 			ORDER BY p, hash(i)
 		`);
+		await queryEngine.exec(`CREATE OR REPLACE VIEW ${table}_view AS SELECT * FROM ${table}`);
 		made[which] = true;
 	}
 	async function show(which) {
@@ -110,7 +156,7 @@
 		await make(which);
 		size = which;
 		year = TABLES[which].first;
-		select(year);
+		begin();
 		await tick();
 	}
 
@@ -253,6 +299,36 @@
 		['with by', () => (by = true), 1200, false]
 	];
 
+	/** As STEPS, for dots aggregated by country. The second value: what the chart is to say, or ''. */
+	const AGG_STEPS = [
+		['twenty years', () => between(1960, 1979), 1200, ''],
+		['twenty others', () => between(1990, 2009), 1200, ''],
+		['back, after a rest', () => between(1960, 1979), 1200, ''],
+		['on', () => between(2000, 2019), 120, ''],
+		['and back in mid-flight', () => between(1960, 1979), 1200, ''],
+		['one year', () => between(1975, 1975), 1200, ''],
+		['every year', () => group.removeManual('years'), 1200, ''],
+		['none: every dot leaves', () => between(1900, 1901), 1200, ''],
+		['no radius, with none', () => (byRadius = false), 1500, ''],
+		['years again: they come in', () => between(1960, 1979), 1200, ''],
+		['a radius again', () => (byRadius = true), 1500, ''],
+		['x', () => (x = 'life'), 1500, ''],
+		['x while the years move (1)', () => between(1980, 1999), 60, ''],
+		['x while the years move (2)', () => (x = 'gdp'), 1500, ''],
+		['a log axis', () => (xType = 'log'), 1500, ''],
+		['a linear axis', () => (xType = 'linear'), 1500, ''],
+		['no radius', () => (byRadius = false), 1500, ''],
+		['a radius', () => (byRadius = true), 1500, ''],
+		['a colour of the year', () => (varied = true), 1500, 'more than one fill'],
+		['years, so coloured', () => between(1960, 1979), 1200, 'more than one fill'],
+		['a colour of the country', () => (varied = false), 1500, ''],
+		['from a view', () => (view = true), 1800, ''],
+		['other years of it', () => between(1990, 2009), 1200, ''],
+		['from the table', () => (view = false), 1800, ''],
+		['a year of its rows', () => ((means = false), go(1990)), 1500, ''],
+		['its means again', () => ((means = true), between(1960, 1979)), 1500, '']
+	];
+
 	async function run() {
 		if (playing) play();
 		const pointerEvents = document.body.style.pointerEvents;
@@ -266,6 +342,8 @@
 		gpuErrors.length = 0;
 		try {
 			if (!(await gpuCoordinator.ready)) throw new Error('no WebGPU device');
+			means = AGG;
+			view = varied = false;
 			x = 'gdp';
 			xType = 'linear';
 			filterBy = 'year';
@@ -274,9 +352,10 @@
 			await sleep(1500);
 			probe = new FrameProbe({ mutationRoot: null, device: gpuCoordinator.device });
 			probe.start();
-			for (let i = 0; i < (TYPES_ONLY ? 0 : STEPS.length); i++) {
-				const [name, act, wait, says] = STEPS[i];
-				timing = `${i + 1} of ${STEPS.length}: ${name}`;
+			const list = AGG ? AGG_STEPS : TYPES_ONLY ? [] : STEPS;
+			for (let i = 0; i < list.length; i++) {
+				const [name, act, wait, says] = list[i];
+				timing = `${i + 1} of ${list.length}: ${name}`;
 				probe.setPhase(`step/${i}`);
 				const errors = gpuErrors.length;
 				const t = performance.now();
@@ -285,7 +364,8 @@
 				const said = strip();
 				const wrong = [];
 				// A step cut short by the next says nothing of the strip.
-				if (wait >= 900 && says !== said.includes('asks for one dot')) {
+				const right = typeof says === 'string' ? (says ? said.includes(says) : !said) : null;
+				if (wait >= 900 && !(right ?? says === said.includes('asks for one dot'))) {
 					wrong.push(said ? `it says: ${said}` : 'it says nothing');
 				}
 				if (gpuErrors.length > errors) wrong.push(`${gpuErrors.length - errors} GPU errors`);
@@ -293,9 +373,29 @@
 				steps.push({ name, t, phase: `step/${i}`, strip: said, wrong });
 			}
 			if (!probe.passesTimed) throw new Error('this device has no timestamp queries');
-			timing = 'making 4.5 million rows';
-			await make('many');
-			for (const withBy of [true, false]) {
+			for (const which of AGG ? ['few', '10k', '50k'] : []) {
+				timing = `making ${which}`;
+				probe.setPhase(`${which}/setup`);
+				await show(which);
+				between(1960, 1979);
+				await sleep(which === 'few' ? 2000 : 6000);
+				timing = `${which}: a brush moving`;
+				probe.setPhase(`${which}/brush`);
+				const t = performance.now();
+				for (let i = 0; i < 40; i++) {
+					between(1960 + i, 1979 + i);
+					await sleep(100);
+				}
+				probe.setPhase(`${which}/after`);
+				await sleep(1500);
+				const chartId = chartEl?.querySelector('canvas[data-chart-id]')?.dataset.chartId ?? null;
+				variants.push({ variant: which, chartId, strip: strip(), t });
+			}
+			if (!AGG) {
+				timing = 'making 4.5 million rows';
+				await make('many');
+			}
+			for (const withBy of AGG ? [] : [true, false]) {
 				const variant = withBy ? 'by' : 'rows';
 				probe.setPhase(`${variant}/setup`);
 				by = withBy;
@@ -363,6 +463,7 @@
 		a.click();
 		URL.revokeObjectURL(a.href);
 		by = true;
+		begin();
 		done = failures.length ? `Done: ${failures.length} FAILED.` : 'Done: every step ok.';
 	}
 </script>
@@ -409,10 +510,27 @@
 			<label><input type="checkbox" bind:checked={by} /> by="country"</label>
 			<label><input type="checkbox" bind:checked={byRadius} /> r="pop"</label>
 			<label><input type="checkbox" bind:checked={colour} /> fill="region"</label>
-			<button disabled={!!timing} onclick={() => show(size === 'few' ? 'many' : 'few')}>
-				{size === 'few' ? 'Show 500 000' : 'Show 200'}
-			</button>
-			<button disabled={!!timing || !!done} onclick={run}>Run (~{TYPES_ONLY ? 35 : 80} s)</button>
+			<label
+				><input
+					type="checkbox"
+					checked={means}
+					onchange={(e) => ((means = e.currentTarget.checked), begin())}
+				/> avg()</label
+			>
+			<label><input type="checkbox" bind:checked={view} /> from a view</label>
+			<label><input type="checkbox" bind:checked={varied} /> fill="label"</label>
+			<label>
+				countries
+				<select disabled={!!timing} value={size} onchange={(e) => show(e.currentTarget.value)}>
+					<option value="few">200</option>
+					<option value="10k">10 000 × 60</option>
+					<option value="50k">50 000 × 60</option>
+					<option value="many">500 000 × 10</option>
+				</select>
+			</label>
+			<button disabled={!!timing || !!done} onclick={run}
+				>Run (~{AGG ? 70 : TYPES_ONLY ? 35 : 80} s)</button
+			>
 		</p>
 		<!-- One line of fixed height: a label that changes length must not move the chart. -->
 		<p class="status" class:failed={failures.length}>
@@ -425,17 +543,27 @@
 					<AxisLeft />
 					<AxisBottom />
 					<DotsMark
-						table={data.table}
+						table={view ? `${data.table}_view` : data.table}
 						selection="period"
 						by={by ? 'country' : undefined}
-						{x}
-						y="life"
-						r={byRadius ? 'pop' : size === 'few' ? 5 : 1.5}
+						x={xChannel}
+						y={means ? avg('life') : 'life'}
+						r={byRadius ? (means ? avg('pop') : 'pop') : size === 'few' ? 5 : 1.5}
 						radiusRange={size === 'few' ? [3, 22] : [1, 4]}
-						fill={colour ? 'region' : undefined}
+						fill={varied ? 'label' : colour ? 'region' : undefined}
 						preferredXScaleType={x === 'founded' ? null : xType}
 						opacity={size === 'few' ? 0.75 : 0.3}
 					/>
+				</ChartContainer>
+			{/key}
+		</div>
+		<div class="years">
+			{#key size}
+				<ChartContainer xLabel="year" yLabel="rows">
+					<AxisLeft />
+					<AxisBottom />
+					<RectYMark table={data.table} x={bin('year')} y={count()} />
+					<IntervalX selection="period" />
 				</ChartContainer>
 			{/key}
 		</div>
@@ -465,6 +593,10 @@
 	}
 	.chart-wrapper {
 		height: 600px;
+		max-width: 900px;
+	}
+	.years {
+		height: 130px;
 		max-width: 900px;
 	}
 </style>
