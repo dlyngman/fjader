@@ -1,0 +1,454 @@
+<script>
+	/**
+	 * Dots drawn one an entity (`by`), travelling as the period changes.
+	 *
+	 * Two tables, made here: `few`, 200 countries over 60 years, the one to
+	 * look at; `many`, 500 000 over 10, the one to time. Both with entities
+	 * that begin late, end early or are away for a while, so a change of period
+	 * has dots that enter and leave.
+	 *
+	 * By hand: step, play or drag the year; change x while it plays; filter by
+	 * `year` (an integer: evaluated on the GPU) or by `label` (text: its bits
+	 * are read from the database); select two periods or none, and the chart
+	 * says why its dots no longer travel; take `by` away to compare.
+	 *
+	 * Run (about 70 s): first the steps of STEPS on `few`, which are to leave
+	 * no GPU error and the strip exactly where it belongs; then on `many` eight
+	 * changes of period, a pan and a zoom, with `by` and again without, timed by
+	 * the dashboard's frame probe (GPU time a pass, by timestamp queries).
+	 * Saved as keyed-morph.json; scripts/measure/keyed_morph.py reads it.
+	 * Don't move the mouse while it runs.
+	 */
+	import { initFjader } from '$lib';
+	import { onDestroy, onMount, tick } from 'svelte';
+	import { AxisBottom, AxisLeft, ChartContainer, DotsMark } from '$lib/components';
+	import { FrameProbe } from '../dashboard-30/frame-probe';
+
+	const { queryEngine, filterGroups, gpuCoordinator } = initFjader();
+	const group = filterGroups.get('period');
+	const toggles = { year: group.registerToggle('year'), label: group.registerToggle('label') };
+
+	const TABLES = {
+		few: { table: 'km_few', entities: 200, first: 1960, periods: 60 },
+		many: { table: 'km_many', entities: 500_000, first: 2000, periods: 10 }
+	};
+	let size = $state('few');
+	const data = $derived(TABLES[size]);
+	let made = $state({ few: false, many: false });
+
+	let year = $state(1960);
+	let filterBy = $state('year');
+	let by = $state(true);
+	let x = $state('gdp');
+	let xType = $state('linear');
+	let byRadius = $state(true);
+	let colour = $state(true);
+	let playing = $state(0);
+	let chartEl = $state(null);
+	let timing = $state('');
+	let done = $state('');
+	let failures = $state([]);
+
+	const labelOf = (y) => `Y${y}`;
+	function select(...years) {
+		const other = filterBy === 'year' ? 'label' : 'year';
+		toggles[other].clear();
+		toggles[filterBy].set(years.map((y) => [filterBy === 'year' ? y : labelOf(y)]));
+	}
+	function go(y) {
+		const last = data.first + data.periods - 1;
+		year = Math.min(last, Math.max(data.first, y));
+		select(year);
+	}
+	function play() {
+		if (playing) {
+			clearInterval(playing);
+			playing = 0;
+			return;
+		}
+		playing = setInterval(() => {
+			const last = data.first + data.periods - 1;
+			go(year >= last ? data.first : year + 1);
+		}, 500);
+	}
+	onDestroy(() => {
+		clearInterval(playing);
+		toggles.year.destroy();
+		toggles.label.destroy();
+	});
+
+	async function make(which) {
+		if (made[which]) return;
+		const { table, entities, first, periods } = TABLES[which];
+		const u = (k) => `((hash(i * 11 + ${k}) % 1000000) / 1000000.0)`;
+		await queryEngine.exec(`
+			CREATE OR REPLACE TABLE ${table} AS
+			SELECT 'country ' || i AS country, (${first} + p)::INTEGER AS year,
+				'Y' || (${first} + p) AS label,
+				'region ' || (i % 5) AS region,
+				(500 * exp(${u(1)} * 3 + (0.2 + ${u(2)}) * p * 2.0 / ${periods}))::REAL AS gdp,
+				(35 + 25 * ${u(3)} + (8 + 18 * ${u(4)}) * p / ${periods} + 2 * sin(p * 0.7 + i))::REAL AS life,
+				(1 + 30 * pow(${u(5)}, 4) * (1 + p * 1.0 / ${periods}))::REAL AS pop,
+				TIMESTAMP '1900-01-01' + INTERVAL 1 DAY * CAST(${u(6)} * 9000 + p * 90 AS BIGINT) AS founded
+			FROM range(${periods}) a(p), range(${entities}) b(i)
+			-- A tenth begin late, a tenth end early, a tenth are away in the middle.
+			WHERE NOT (i % 10 = 0 AND p < ${periods} * ${u(7)} * 0.8)
+				AND NOT (i % 10 = 1 AND p > ${periods} * (0.3 + ${u(7)} * 0.6))
+				AND NOT (i % 10 = 2 AND p BETWEEN ${periods} * 0.3 AND ${periods} * 0.6)
+			ORDER BY p, hash(i)
+		`);
+		made[which] = true;
+	}
+	async function show(which) {
+		if (playing) play();
+		await make(which);
+		size = which;
+		year = TABLES[which].first;
+		select(year);
+		await tick();
+	}
+
+	/** What the device refused since it was last read: any is a failure. */
+	const gpuErrors = [];
+	onMount(async () => {
+		await show('few');
+		if (await gpuCoordinator.ready) {
+			gpuCoordinator.device.addEventListener('uncapturederror', (event) => {
+				gpuErrors.push(event.error.message.slice(0, 400));
+				failures = [...failures, `GPU: ${event.error.message.slice(0, 120)}`];
+			});
+		}
+	});
+
+	const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+	const frame = () => new Promise((r) => requestAnimationFrame((t) => r(t)));
+	const strip = () => chartEl?.querySelector('.chart-problem-lines')?.textContent?.trim() ?? '';
+
+	/** As dashboard-30 sends them: the chart's own gesture surface. */
+	const moveType =
+		typeof window !== 'undefined' && 'onpointerrawupdate' in window && window.self === window.top
+			? 'pointerrawupdate'
+			: 'pointermove';
+	function pointer(target, type, x, y, buttons = 0) {
+		target.dispatchEvent(
+			new PointerEvent(type, {
+				bubbles: type !== 'pointerenter' && type !== 'pointerleave',
+				cancelable: true,
+				composed: true,
+				pointerId: 1,
+				pointerType: 'mouse',
+				isPrimary: true,
+				button: 0,
+				buttons,
+				clientX: x,
+				clientY: y
+			})
+		);
+	}
+
+	/**
+	 * A pan, then a zoom, of the plot, as dashboard-30 does its axis: the
+	 * pointer in (the wheel zooms only after it has dwelt), a drag back and
+	 * forth over 2 s, one move a frame; then 8 wheel steps in and 8 out.
+	 */
+	async function panAndZoom(probe, tier) {
+		const svg = chartEl?.querySelector('svg.svg-foreground');
+		if (!svg) return;
+		const r = svg.getBoundingClientRect();
+		const at = (fx, fy) => [r.left + r.width * fx, r.top + r.height * fy];
+		const [cx, cy] = at(0.5, 0.5);
+		pointer(svg.closest('.chart-cell') ?? svg, 'pointerenter', cx, cy);
+		pointer(svg, 'pointerenter', cx, cy);
+		await sleep(400);
+		const stats = gpuCoordinator.panImageStats;
+		const counted = () => {
+			const copy = { ...stats };
+			for (const k of Object.keys(stats)) stats[k] = 0;
+			return copy;
+		};
+		counted();
+		probe.setPhase(`${tier}/pan`);
+		const path = (t) => {
+			const u = t < 0.5 ? t * 2 : 2 - t * 2;
+			return at(0.35 + 0.3 * u, 0.4 + 0.2 * u);
+		};
+		const [x0, y0] = path(0);
+		pointer(svg, 'pointerdown', x0, y0, 1);
+		const start = performance.now();
+		for (;;) {
+			await frame();
+			const t = Math.min(1, (performance.now() - start) / 2000);
+			const [x, y] = path(t);
+			pointer(svg, moveType, x, y, 1);
+			if (t >= 1) break;
+		}
+		const [x1, y1] = path(1);
+		pointer(svg, 'pointerup', x1, y1, 0);
+		await sleep(500);
+		panImage[`${tier}/pan`] = counted();
+		probe.setPhase(`${tier}/zoom`);
+		timing = `${tier}: zoom`;
+		for (const deltaY of [-100, 100]) {
+			for (let i = 0; i < 8; i++) {
+				svg.dispatchEvent(
+					new WheelEvent('wheel', {
+						bubbles: true,
+						cancelable: true,
+						clientX: cx,
+						clientY: cy,
+						deltaY
+					})
+				);
+				await sleep(60);
+			}
+			await sleep(700);
+		}
+		pointer(svg, 'pointerleave', r.right + 1, r.top - 1);
+		pointer(svg.closest('.chart-cell') ?? svg, 'pointerleave', r.right + 1, r.top - 1);
+		panImage[`${tier}/zoom`] = counted();
+	}
+	/** The pan image's decisions per gesture phase (GPUCoordinator.panImageStats). */
+	const panImage = {};
+
+	/**
+	 * What is done to `few`, the wait after each, and whether the chart is to
+	 * say its dots no longer travel. Each from where the last left off.
+	 */
+	const STEPS = [
+		['the next year', () => go(1961), 900, false],
+		['far on: many enter and leave', () => go(1990), 900, false],
+		['back, after a rest', () => go(1975), 900, false],
+		['on', () => go(2010), 120, false],
+		['and back in mid-flight', () => go(1975), 900, false],
+		['x while the year moves (1)', () => go(1995), 100, false],
+		['x while the year moves (2)', () => (x = 'life'), 1500, false],
+		['x back', () => (x = 'gdp'), 1500, false],
+		['a log axis', () => (xType = 'log'), 1500, false],
+		['a year on it', () => go(1965), 900, false],
+		['a linear axis', () => (xType = 'linear'), 1500, false],
+		['no radius', () => (byRadius = false), 1200, false],
+		['a year without', () => go(1980), 900, false],
+		['a radius', () => (byRadius = true), 1200, false],
+		['no colour', () => (colour = false), 1200, false],
+		['a colour, and a year at once', () => ((colour = true), go(1985)), 1200, false],
+		['two years', () => select(1985, 1986), 900, true],
+		['one of them', () => go(1986), 900, false],
+		['every year', () => select(), 900, true],
+		['one again', () => go(1987), 900, false],
+		['by text', () => ((filterBy = 'label'), go(1988)), 1200, false],
+		['another by text', () => go(1999), 900, false],
+		['two by text', () => select(1999, 2000), 900, true],
+		['one by text', () => go(2000), 900, false],
+		['by number again', () => ((filterBy = 'year'), go(2001)), 900, false],
+		['a time axis', () => (x = 'founded'), 1500, false],
+		['a year on it', () => go(1970), 900, false],
+		['x back from time', () => (x = 'gdp'), 1500, false],
+		['without by', () => (by = false), 1200, false],
+		['with by', () => (by = true), 1200, false]
+	];
+
+	async function run() {
+		if (playing) play();
+		const pointerEvents = document.body.style.pointerEvents;
+		document.body.style.pointerEvents = 'none';
+		const steps = [];
+		const switches = [];
+		const variants = [];
+		let probe = null;
+		let error = null;
+		failures = [];
+		gpuErrors.length = 0;
+		try {
+			if (!(await gpuCoordinator.ready)) throw new Error('no WebGPU device');
+			x = 'gdp';
+			xType = 'linear';
+			filterBy = 'year';
+			by = byRadius = colour = true;
+			await show('few');
+			await sleep(1500);
+			probe = new FrameProbe({ mutationRoot: null, device: gpuCoordinator.device });
+			probe.start();
+			for (let i = 0; i < STEPS.length; i++) {
+				const [name, act, wait, says] = STEPS[i];
+				timing = `${i + 1} of ${STEPS.length}: ${name}`;
+				probe.setPhase(`step/${i}`);
+				const errors = gpuErrors.length;
+				const t = performance.now();
+				act();
+				await sleep(wait);
+				const said = strip();
+				const wrong = [];
+				// A step cut short by the next says nothing of the strip.
+				if (wait >= 900 && says !== said.includes('asks for one dot')) {
+					wrong.push(said ? `it says: ${said}` : 'it says nothing');
+				}
+				if (gpuErrors.length > errors) wrong.push(`${gpuErrors.length - errors} GPU errors`);
+				if (wrong.length) failures = [...failures, `${name}: ${wrong.join('; ')}`];
+				steps.push({ name, t, phase: `step/${i}`, strip: said, wrong });
+			}
+			if (!probe.passesTimed) throw new Error('this device has no timestamp queries');
+			timing = 'making 4.5 million rows';
+			await make('many');
+			for (const withBy of [true, false]) {
+				const variant = withBy ? 'by' : 'rows';
+				probe.setPhase(`${variant}/setup`);
+				by = withBy;
+				await show('many');
+				// Its columns read, its entities counted, its entrance over.
+				await sleep(withBy ? 8000 : 4000);
+				const chartId = chartEl?.querySelector('canvas[data-chart-id]')?.dataset.chartId ?? null;
+				const dots = { strip: strip() };
+				for (const [i, period] of [1, 2, 6, 5, 9, 3, 4, 0].entries()) {
+					timing = `${variant}: period ${period}`;
+					await frame();
+					probe.setPhase(`${variant}/${i}`);
+					const t = performance.now();
+					go(data.first + period);
+					await sleep(1500);
+					switches.push({ variant, index: i, period, t, phase: `${variant}/${i}` });
+				}
+				timing = `${variant}: pan`;
+				await panAndZoom(probe, variant);
+				probe.setPhase(`${variant}/end`);
+				variants.push({ variant, chartId, ...dots, columns: gpuCoordinator.tableColumns.stats() });
+			}
+			timing = 'collecting';
+			await sleep(800);
+			probe.stop();
+		} catch (e) {
+			error = e.message;
+			failures = [...failures, e.message];
+		} finally {
+			document.body.style.pointerEvents = pointerEvents;
+			timing = '';
+		}
+		const blob = new Blob(
+			[
+				JSON.stringify({
+					page: 'keyed-morph',
+					error,
+					failures,
+					gpuErrors: gpuErrors.slice(0, 40),
+					viewport: { w: innerWidth, h: innerHeight, dpr: devicePixelRatio },
+					userAgent: navigator.userAgent,
+					steps,
+					variants,
+					switches,
+					panImage,
+					probe: probe?.toJSON() ?? null
+				})
+			],
+			{ type: 'application/json' }
+		);
+		probe?.destroy();
+		const a = document.createElement('a');
+		a.href = URL.createObjectURL(blob);
+		a.download = 'keyed-morph.json';
+		a.click();
+		URL.revokeObjectURL(a.href);
+		by = true;
+		done = failures.length ? `Done: ${failures.length} FAILED.` : 'Done: every step ok.';
+	}
+</script>
+
+<div class="page">
+	<h2>One dot a country, over the years</h2>
+	{#if !made.few}
+		<p>Making the table…</p>
+	{:else}
+		<p class="controls">
+			<button disabled={!!timing} onclick={play}>{playing ? 'Stop' : 'Play'}</button>
+			<button disabled={!!timing} onclick={() => go(year - 1)}>−</button>
+			<input
+				type="range"
+				min={data.first}
+				max={data.first + data.periods - 1}
+				value={year}
+				oninput={(e) => go(Number(e.currentTarget.value))}
+			/>
+			<button disabled={!!timing} onclick={() => go(year + 1)}>+</button>
+			<b>{year}</b>
+			<button disabled={!!timing} onclick={() => select(year, year + 1)}>Two years</button>
+			<button disabled={!!timing} onclick={() => select()}>Every year</button>
+		</p>
+		<p class="controls">
+			<label>
+				x
+				<select bind:value={x}>
+					{#each ['gdp', 'life', 'founded'] as c (c)}<option>{c}</option>{/each}
+				</select>
+			</label>
+			<label>
+				x type
+				<select bind:value={xType}>
+					{#each ['linear', 'log', 'symlog'] as t (t)}<option>{t}</option>{/each}
+				</select>
+			</label>
+			<label>
+				filter by
+				<select bind:value={filterBy} onchange={() => go(year)}>
+					<option>year</option><option>label</option>
+				</select>
+			</label>
+			<label><input type="checkbox" bind:checked={by} /> by="country"</label>
+			<label><input type="checkbox" bind:checked={byRadius} /> r="pop"</label>
+			<label><input type="checkbox" bind:checked={colour} /> fill="region"</label>
+			<button disabled={!!timing} onclick={() => show(size === 'few' ? 'many' : 'few')}>
+				{size === 'few' ? 'Show 500 000' : 'Show 200'}
+			</button>
+			<button disabled={!!timing || !!done} onclick={run}>Run (~70 s)</button>
+		</p>
+		<!-- One line of fixed height: a label that changes length must not move the chart. -->
+		<p class="status" class:failed={failures.length}>
+			{timing ? `${timing}…` : done ? `${done} keyed-morph.json saved (reload to rerun).` : ''}
+			{failures.slice(0, 3).join(' · ')}
+		</p>
+		<div class="chart-wrapper" bind:this={chartEl}>
+			{#key size}
+				<ChartContainer xLabel={x} yLabel="life">
+					<AxisLeft />
+					<AxisBottom />
+					<DotsMark
+						table={data.table}
+						selection="period"
+						by={by ? 'country' : undefined}
+						{x}
+						y="life"
+						r={byRadius ? 'pop' : size === 'few' ? 5 : 1.5}
+						radiusRange={size === 'few' ? [3, 22] : [1, 4]}
+						fill={colour ? 'region' : undefined}
+						preferredXScaleType={x === 'founded' ? null : xType}
+						opacity={size === 'few' ? 0.75 : 0.3}
+					/>
+				</ChartContainer>
+			{/key}
+		</div>
+	{/if}
+</div>
+
+<style>
+	.page {
+		padding: 20px;
+	}
+	.controls {
+		display: flex;
+		gap: 12px;
+		align-items: center;
+	}
+	.controls input[type='range'] {
+		width: 320px;
+	}
+	.status {
+		height: 1.5em;
+		white-space: nowrap;
+		overflow: hidden;
+		color: #666;
+	}
+	.failed {
+		color: #b00020;
+	}
+	.chart-wrapper {
+		height: 600px;
+		max-width: 900px;
+	}
+</style>

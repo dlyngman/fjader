@@ -41,6 +41,8 @@ import { workgroupsFor } from './ResolveShader';
 export interface RowBits {
 	readonly buffer: GPUBuffer | null;
 	readonly version: number;
+	/** Whether the bits are still an earlier selection's, others on their way (`TableMask.pending`). */
+	readonly pending?: boolean;
 }
 
 /** Which rows are in: every one, or those whose bit is set. Other tests are other kernels (EntityShader). */
@@ -82,6 +84,29 @@ export interface EntitySet {
 	readonly alpha: EntityColumn;
 	/** A bit an entity, set where it has a row. */
 	readonly present: RowBits;
+	/** What its x and y count from (EntitySources.origins). */
+	readonly origins: Origins;
+	/** The columns it was last gathered from, by channel. */
+	readonly from: Readonly<Record<string, GpuColumn>>;
+}
+
+/** What a set's positions on each axis count from: a time column's origin, else 0. */
+export interface Origins {
+	readonly x: number;
+	readonly y: number;
+}
+const NO_ORIGINS: Origins = { x: 0, y: 0 };
+
+/** What a gather read that the one before did not. */
+export interface EntityChange {
+	/** Other rows are in: the test or its bits, or the slots. */
+	readonly rows: boolean;
+	/** The channels gathered from another column, and which it was (null: none before). */
+	readonly columns: readonly {
+		readonly channel: string;
+		readonly before: GpuColumn | null;
+		readonly after: GpuColumn;
+	}[];
 }
 
 /** What it needs of the GPU (`GPUCoordinator` is one). */
@@ -109,7 +134,7 @@ export interface EntityColumnsOptions {
 	 * A set was gathered in the frame just encoded: after it, never inside it.
 	 * `from` is the set drawn, null before the first.
 	 */
-	readonly onGathered: (to: EntitySet, from: EntitySet | null) => void;
+	readonly onGathered: (to: EntitySet, from: EntitySet | null, change: EntityChange) => void;
 	/** Run `fn` after the current task's work (default: a microtask). */
 	readonly defer?: (fn: () => void) => void;
 }
@@ -119,6 +144,8 @@ export interface EntitySources {
 	readonly slots: GpuColumn;
 	readonly columns: Readonly<Record<string, GpuColumn>>;
 	readonly test: RowTest;
+	/** What the columns on each axis count from: said of the set gathered from them. Absent: 0. */
+	readonly origins?: Origins;
 }
 
 interface Bits {
@@ -127,6 +154,10 @@ interface Bits {
 }
 interface OwnSet extends EntitySet {
 	readonly present: Bits;
+	origins: Origins;
+	from: Readonly<Record<string, GpuColumn>>;
+	/** The scatter's bind group that fills it, and the pipeline it is for. */
+	readonly scatter: Bound & { pipeline: GPUComputePipeline | null };
 }
 
 /** A bind group and the buffers it was made of: made again only for others. */
@@ -201,6 +232,8 @@ export class EntityColumns implements MorphWork {
 	/** What the last gather read. */
 	#readSlots: GPUBuffer | null = null;
 	#readColumns: (GPUBuffer | null)[];
+	/** The columns themselves, to say what changed. */
+	#readFrom: (GpuColumn | null)[];
 	#readContent: number[];
 	#readKind: RowTestKind | null = null;
 	#readBits: GPUBuffer | null = null;
@@ -211,8 +244,6 @@ export class EntityColumns implements MorphWork {
 	#sweeps = false;
 
 	#bound = new Map<GPUBuffer, Map<GPUComputePipeline, Bound>>();
-	#scatterBound: Bound = { group: null, buffers: [] };
-	#scatterPipeline: GPUComputePipeline | null = null;
 
 	constructor(options: EntityColumnsOptions) {
 		const { host, label, key, rows, entities, channels } = options;
@@ -240,11 +271,15 @@ export class EntityColumns implements MorphWork {
 			return {
 				columns: Object.fromEntries(channels.map((channel) => [channel, column(channel)])),
 				alpha: column('alpha'),
-				present: { buffer: storage(`${name} present`, Math.ceil(entities / 32) * 4), version: 0 }
+				present: { buffer: storage(`${name} present`, Math.ceil(entities / 32) * 4), version: 0 },
+				origins: NO_ORIGINS,
+				from: {},
+				scatter: { group: null, buffers: [null, null], pipeline: null }
 			};
 		};
 		this.#sets = [set('a'), set('b')];
 		this.#readColumns = channels.map(() => null);
+		this.#readFrom = channels.map(() => null);
 		this.#readContent = channels.map(() => -1);
 		host.registerEntityWork(label, this, options.charts);
 	}
@@ -272,34 +307,53 @@ export class EntityColumns implements MorphWork {
 		this.#sweepDue = true;
 	}
 
-	/** Whether the sources are on the GPU and not what was last gathered. Allocates nothing. */
-	#stale(): boolean {
+	/** Whether what was last gathered is what the sources hold now: no gather is to come for them. */
+	get current(): boolean {
+		return this.#sources !== null && !this.#rowsDiffer() && !this.#columnsDiffer();
+	}
+
+	/** Whether other rows are in than the last gather read. Allocates nothing. */
+	#rowsDiffer(): boolean {
+		const { slots, test } = this.#sources!;
+		if (this.#readSlots !== slots.buffer || this.#readKind !== test.kind) return true;
+		if (test.kind !== 'bits') return false;
+		const { bits } = test;
+		return (
+			!!bits.pending || this.#readBits !== bits.buffer || this.#readBitsVersion !== bits.version
+		);
+	}
+
+	#columnDiffers(i: number): boolean {
+		const column = this.#sources!.columns[this.#options.channels[i]];
+		return (
+			this.#readColumns[i] !== column.buffer ||
+			this.#readContent[i] !== (column.contentVersion ?? 0)
+		);
+	}
+
+	#columnsDiffer(): boolean {
+		for (let i = 0; i < this.#readColumns.length; i++) if (this.#columnDiffers(i)) return true;
+		return false;
+	}
+
+	/** Whether everything there is to gather from is on the GPU, the bits those of the filter now. */
+	#ready(): boolean {
 		const sources = this.#sources;
 		if (!sources || !sources.slots.buffer) return false;
-		const { channels } = this.#options;
 		const { test } = sources;
-		const bits = test.kind === 'bits' ? test.bits : null;
-		if (bits && (!bits.buffer || bits.version === 0)) return false;
-		let stale =
-			this.#readSlots !== sources.slots.buffer ||
-			this.#readKind !== test.kind ||
-			(bits !== null && (this.#readBits !== bits.buffer || this.#readBitsVersion !== bits.version));
-		for (let i = 0; i < channels.length; i++) {
-			const column = sources.columns[channels[i]];
-			if (!column?.buffer) return false;
-			if (
-				this.#readColumns[i] !== column.buffer ||
-				this.#readContent[i] !== (column.contentVersion ?? 0)
-			) {
-				stale = true;
-			}
+		if (test.kind === 'bits') {
+			if (!test.bits.buffer || test.bits.version === 0 || test.bits.pending) return false;
 		}
-		return stale;
+		const { channels } = this.#options;
+		for (let i = 0; i < channels.length; i++) {
+			if (!sources.columns[channels[i]]?.buffer) return false;
+		}
+		return true;
 	}
 
 	prepare(encoder: GPUCommandEncoder): boolean {
 		if (this.#destroyed) return false;
-		this.#gathers = this.#stale();
+		this.#gathers = this.#ready() && (this.#rowsDiffer() || this.#columnsDiffer());
 		this.#sweeps = this.#sweepDue;
 		if (this.#gathers) encoder.clearBuffer(this.#sets[this.#front === 0 ? 1 : 0].present.buffer!);
 		return this.#gathers || this.#sweeps;
@@ -328,19 +382,28 @@ export class EntityColumns implements MorphWork {
 		const { slots, columns, test } = this.#sources!;
 		const { gather, presence } = pipelinesFor(this.#device);
 		const bits = test.kind === 'bits' ? test.bits : null;
+		const change = {
+			rows: this.#rowsDiffer(),
+			columns: channels.flatMap((channel, i) =>
+				this.#columnDiffers(i)
+					? [{ channel, before: this.#readFrom[i], after: columns[channel] }]
+					: []
+			)
+		};
 
 		const scatter = scatterPipelineFor(this.#device, test.kind);
 		const present = set.present.buffer!;
-		const bound = this.#scatterBound;
+		// One a set: its bits are its own, so going back and forth makes none.
+		const bound = set.scatter;
 		const at = bound.buffers;
 		if (
 			!bound.group ||
-			this.#scatterPipeline !== scatter ||
+			bound.pipeline !== scatter ||
 			at[0] !== slots.buffer ||
-			at[1] !== (bits?.buffer ?? null) ||
-			at[2] !== present
+			at[1] !== (bits?.buffer ?? null)
 		) {
-			bound.buffers = [slots.buffer, bits?.buffer ?? null, present];
+			at[0] = slots.buffer;
+			at[1] = bits?.buffer ?? null;
 			bound.group = this.#device.createBindGroup({
 				label: 'entity scatter',
 				layout: scatter.getBindGroupLayout(0),
@@ -352,7 +415,7 @@ export class EntityColumns implements MorphWork {
 					{ binding: 4, resource: { buffer: present } }
 				]
 			});
-			this.#scatterPipeline = scatter;
+			bound.pipeline = scatter;
 		}
 		pass.setPipeline(scatter);
 		pass.setBindGroup(0, bound.group);
@@ -364,11 +427,14 @@ export class EntityColumns implements MorphWork {
 			this.#run(pass, gather, column.buffer!, 1, source.buffer!, 2, this.#rowOf);
 			column.contentVersion++;
 			this.#readColumns[i] = source.buffer;
+			this.#readFrom[i] = source;
 			this.#readContent[i] = source.contentVersion ?? 0;
 		}
 		this.#run(pass, presence, set.alpha.buffer!, 3, present);
 		set.alpha.contentVersion++;
 		set.present.version++;
+		set.origins = this.#sources!.origins ?? NO_ORIGINS;
+		set.from = columns;
 
 		this.#readSlots = slots.buffer;
 		this.#readKind = test.kind;
@@ -376,7 +442,7 @@ export class EntityColumns implements MorphWork {
 		this.#readBitsVersion = bits?.version ?? -1;
 		const defer = this.#options.defer ?? queueMicrotask;
 		defer(() => {
-			if (!this.#destroyed) this.#options.onGathered(set, this.front);
+			if (!this.#destroyed) this.#options.onGathered(set, this.front, change);
 		});
 	}
 

@@ -88,6 +88,7 @@ import { FitDomain } from './fit-domain.svelte';
 import { TooltipTable } from './tooltip-table.svelte';
 import { copyFromQuery, copyFromRows } from './tooltip-copy';
 import { SelectionMask } from './selection-mask.svelte';
+import { EntityRows, SLOT_CHANNEL, type EntityDraw } from './entity-rows.svelte';
 import {
 	categoricalChannels,
 	channelRoles,
@@ -202,6 +203,11 @@ export interface MarkLifecycleV2Config {
 	 * the rect marks say it.
 	 */
 	exactTime?: boolean | 'bins';
+	/**
+	 * The column whose values are the mark's units: one dot each, where its
+	 * table has one row each under the filter (EntityRows).
+	 */
+	by?: string | null;
 	constants?: Record<string, number>;
 	colorChannel?: string;
 	sizeChannel?: string;
@@ -464,6 +470,8 @@ export class MarkLifecycleV2 {
 		if (this.#chartContext.fx) {
 			channels.push({ channel: '__facet', kind: 'id', source: this.#chartContext.fx });
 		}
+		const slots = this.#entityRows.slotSource;
+		if (slots !== null) channels.push({ channel: SLOT_CHANNEL, kind: 'slot', source: slots });
 		return residentSpecs(channels, schema, this.#residentIdentity);
 	});
 
@@ -521,6 +529,17 @@ export class MarkLifecycleV2 {
 
 	/** Whether `column` is a number in the mark's table (a stable function, for the mask's walk). */
 	#isNumericColumn = (column: string): boolean => this.#schema?.get(column)?.jsType === 'number';
+
+	/** Whether the mark is drawn as one dot an entity (`by`), and of what. */
+	readonly #entityRows: EntityRows;
+	/** What its entities are drawn from, beside its columns; null while its rows are. */
+	get entities(): EntityDraw | null {
+		return this.#entityRows.draw;
+	}
+	/** Whether that is not known yet: what is drawn stays. */
+	get entitiesPending(): boolean {
+		return !this.setupComplete || this.#entityRows.state === 'pending';
+	}
 
 	/** The mask the selection, and the mark's own filter, reach its resident rows by. */
 	readonly #selectionMask: SelectionMask;
@@ -985,6 +1004,33 @@ export class MarkLifecycleV2 {
 			invalidate: this.#invalidateCharts
 		});
 
+		this.#entityRows = new EntityRows({
+			markId,
+			table: config.table,
+			by: config.by ?? null,
+			faceted: () => !!chartContext.fx,
+			path: () => {
+				const path = this.#columns.path;
+				const error = this.#selectionMask.error;
+				return path?.ok && error ? { ok: false, why: error } : path;
+			},
+			resident: () => {
+				const { resident } = this;
+				return resident
+					? { rows: resident.rows, slots: this.#columns.held?.columns[SLOT_CHANNEL] }
+					: null;
+			},
+			masked: () => this.#selectionMask.masked,
+			mask: () => this.#selectionMask.current,
+			filterGroup,
+			route: () => this.#route,
+			isColumn: (column) => this.#schema?.has(column) ?? false,
+			isIntegerColumn: this.#isIntegerColumn,
+			queryEngine,
+			report: (message) =>
+				message === null ? this.#resolve('by') : this.#report('by', 'warning', message)
+		});
+
 		// The chart's entrance waits for this mark's first data, unless the
 		// author has said not to (a mark known to be slow). Held by mark id, so
 		// a lifecycle rebuilt for the same mark holds the same hold. Released on
@@ -1371,6 +1417,7 @@ export class MarkLifecycleV2 {
 		// The columns are of the old rows and the old ids: asked again in setup.
 		this.#tableRows = null;
 		this.#columns.clearFailure();
+		this.#entityRows.reset();
 		this.setupComplete = false;
 		this.#setupEpoch++;
 	}
@@ -1513,6 +1560,9 @@ export class MarkLifecycleV2 {
 		// The mask's: held for the clauses that filter the mark, let go of
 		// when its successor has its bits, and handed its bounds.
 		this.#selectionMask.effects();
+
+		// The entities': asks what it must know, and says why they are not drawn.
+		this.#entityRows.effects();
 
 		// Registration: watches #resolvedQueryParts, registers with engine.
 		// Re-registers on structural change (new parts reference).
@@ -1897,6 +1947,10 @@ export class MarkLifecycleV2 {
 				: null;
 
 			if (superseded()) return;
+			this.#schema = buildSchemaMap(schemaColumns);
+			// How many entities, before the mark says which columns it holds.
+			if (tableRows?.ok) await this.#entityRows.count();
+			if (superseded()) return;
 			this.#tableRows = tableRows;
 			// Binned on x and y: the rows a scatter of the table would hold, for
 			// a suggestion to show it so. Not awaited: the heatmap draws first.
@@ -1906,7 +1960,6 @@ export class MarkLifecycleV2 {
 				});
 			}
 
-			this.#schema = buildSchemaMap(schemaColumns);
 			if (aggResult.globalAggregatesSet) this.#globalAggregatesSet = true;
 
 			// Store field stats for autobin resolution (#resolvedSelect)

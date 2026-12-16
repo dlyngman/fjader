@@ -471,6 +471,19 @@ describe('a clause given its bits by the database', () => {
 		expect(frame()).toHaveLength(1);
 	});
 
+	it('is pending from another SQL until its words land', async () => {
+		const { store } = setup();
+		const r = reads();
+		const mask = store.acquire(bitsKey(), SMALL, r.read);
+		for (const sql of ['p1', 'p2']) {
+			const words = bitsRead([1, 1, 1, 1]);
+			store.setSql(mask, 'time', sql, words.read);
+			expect(mask.pending).toBe(true);
+			await words.finish();
+			expect(mask.pending).toBe(false);
+		}
+	});
+
 	it('asks its holders for a frame when its words land', async () => {
 		const { store } = setup();
 		const r = reads();

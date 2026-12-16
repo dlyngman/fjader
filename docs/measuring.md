@@ -168,6 +168,11 @@ against their JS twins and the database, over some 4.5 million rows, and the mor
 the 4,194,240 rows one dispatch covers. It runs at load and saves `entity-step.json`. Expected:
 `failed` 0.
 
+`/test/keyed-morph` draws one dot an entity (`by`) and changes its period: 200 over 60 years to
+look at, 500,000 over 10 to time. **Run** does every kind of change once and checks the chart's
+strip and the device for errors, then times changes of period, a pan and a zoom with `by` and
+without. Saved as `keyed-morph.json`; `scripts/measure/keyed_morph.py` reads it.
+
 `/test/raw-rows-gpu` is the spike behind dot culling: a million or ten million generated rows
 on the GPU, drawn every row, as a density grid, one row a cell, or culled (`?mode=`), with a
 scripted session per mode (`rawrows-<variant>.json`). `?compare=1` puts a culled frame against

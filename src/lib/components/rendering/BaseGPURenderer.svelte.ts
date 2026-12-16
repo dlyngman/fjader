@@ -1795,13 +1795,16 @@ export class BaseGPURenderer {
 	 * (setExternalBinding) is the caller's to clear. False, and nothing held,
 	 * where morphing is unsupported.
 	 */
-	holdColumns(count: number, entries: readonly (CopiedFrom & { axis: 'x' | 'y' })[]): boolean {
+	holdColumns(count: number, entries: readonly (CopiedFrom & { axis?: 'x' | 'y' })[]): boolean {
 		if (!this.#device || !MorphedChannels.supported) return false;
 		const morphed = this.#ensureMorphed();
 		this.#morphAxis = null;
 		for (let i = 0; i < entries.length; i++) {
 			const binding = entries[i].binding;
-			this.#alignedAxes.set(binding, entries[i].axis);
+			const axis = entries[i].axis;
+			// None: a plain mix (a radius, an alpha), on no scale.
+			if (axis) this.#alignedAxes.set(binding, axis);
+			else this.#alignedAxes.delete(binding);
 			this.#lastStatic.delete(binding);
 			const stale = this.#ownedResources.buffers.get(binding);
 			if (stale) {

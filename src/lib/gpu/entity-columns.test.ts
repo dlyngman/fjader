@@ -1,5 +1,11 @@
 import { beforeAll, describe, expect, it } from 'vitest';
-import { EntityColumns, type EntitySet, type RowBits, type RowTest } from './EntityColumns';
+import {
+	EntityColumns,
+	type EntityChange,
+	type EntitySet,
+	type RowBits,
+	type RowTest
+} from './EntityColumns';
 import {
 	EMPTY_VALUE,
 	ENTITY_WGSL,
@@ -96,7 +102,7 @@ function setup(rows = ROWS, entities = 3) {
 	const encoder = { clearBuffer: (b: Fake) => b.data.fill(0) } as unknown as GPUCommandEncoder;
 	let registered = 0;
 	const deferred: (() => void)[] = [];
-	const gathered: { to: EntitySet; from: EntitySet | null }[] = [];
+	const gathered: { to: EntitySet; from: EntitySet | null; change: EntityChange }[] = [];
 	const entityColumns = new EntityColumns({
 		host: {
 			device: device as unknown as GPUDevice,
@@ -110,7 +116,7 @@ function setup(rows = ROWS, entities = 3) {
 		rows: rows.length,
 		entities,
 		channels: ['x'],
-		onGathered: (to, from) => gathered.push({ to, from }),
+		onGathered: (to, from, change) => gathered.push({ to, from, change }),
 		defer: (fn) => deferred.push(fn)
 	});
 	const column = (values: number[]): GpuColumn => ({
@@ -334,7 +340,7 @@ describe('EntityColumns', () => {
 
 	it('makes its bind groups once a set: a change of bits makes none', () => {
 		const t = setup();
-		for (const period of [1, 2, 3]) {
+		for (const period of [1, 2, 3, 2]) {
 			t.select(period);
 			t.frame();
 			t.entityColumns.landed(t.last().to);
@@ -342,7 +348,43 @@ describe('EntityColumns', () => {
 		}
 		t.select(1);
 		t.frame();
-		expect(t.log.filter((l) => l === 'group').length).toBeLessThanOrEqual(1);
+		expect(t.log).toContain('entity gather');
+		expect(t.log).not.toContain('group');
+	});
+
+	it("waits while the bits are an earlier filter's, others on their way", () => {
+		const t = setup();
+		const bits: RowBits & { pending: boolean } = Object.assign(t.bits, { pending: true });
+		t.select(1);
+		expect(t.entityColumns.current).toBe(false);
+		expect(t.frame()).toEqual([]);
+		bits.pending = false;
+		expect(t.frame()).toHaveLength(3);
+		expect(t.entityColumns.current).toBe(true);
+	});
+
+	it('says what changed: the rows that are in, or a column and the one before it', () => {
+		const t = setup();
+		t.select(1);
+		t.frame();
+		t.entityColumns.landed(t.last().to);
+		t.select(2);
+		t.frame();
+		expect(t.last().change).toEqual({ rows: true, columns: [] });
+		t.entityColumns.landed(t.last().to);
+		const other = { ...t.x, buffer: buffer(ROWS.map((r) => -r.x)) };
+		t.entityColumns.setSources({
+			slots: t.slots,
+			columns: { x: other },
+			test: { kind: 'bits', bits: t.bits },
+			origins: { x: 7, y: 0 }
+		});
+		t.frame();
+		expect(t.last().change.rows).toBe(false);
+		expect(t.last().change.columns).toEqual([{ channel: 'x', before: t.x, after: other }]);
+		// What its values count from goes with the set, the one before keeping its own.
+		expect(t.last().to.origins.x).toBe(7);
+		expect(t.last().from!.origins.x).toBe(0);
 	});
 
 	it('ignores a landing that is not of the set last gathered', () => {

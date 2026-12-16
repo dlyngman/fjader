@@ -196,6 +196,11 @@ export class SelectionMask {
 		return parked?.ready ? parked : null;
 	});
 
+	/** The mask held for the clauses as they are, its bits computed or not. */
+	get current(): TableMask | null {
+		return this.#mask;
+	}
+
 	/** Whether the mask held for the clauses as they are has its bits. */
 	get ready(): boolean {
 		return this.#mask?.ready ?? false;

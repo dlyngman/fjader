@@ -179,6 +179,8 @@ class TableBits {
 	error: string | null = null;
 	/** The SQL the buffer holds, or is being read for. */
 	sql: string | null = null;
+	/** The SQL whose words the buffer holds. */
+	landedSql: string | null = null;
 	/** The read in flight: aborted by its successor and when let go of. */
 	abort: AbortController | null = null;
 	/** Numbers reads, so one overtaken changes nothing when it settles. */
@@ -244,6 +246,21 @@ export class TableMask {
 	constructor(key: TableMaskKey, rows: number) {
 		this.key = key;
 		this.rows = rows;
+	}
+
+	/**
+	 * Whether its bits are still those of an earlier selection: a clause's
+	 * words are being read from the database for another predicate. Plain, read
+	 * in the frame. A mark may draw the old selection meanwhile; what rests on
+	 * something being true of the new one (one row an entity) must wait.
+	 */
+	get pending(): boolean {
+		const clauses = this.clauses;
+		for (let i = 0; i < clauses.length; i++) {
+			const bits = clauses[i].bits;
+			if (bits && bits.sql !== bits.landedSql) return true;
+		}
+		return false;
 	}
 }
 
@@ -576,6 +593,7 @@ export class TableMasks {
 				}
 				bits.version++;
 				this.writes++;
+				bits.landedSql = bits.sql;
 				bits.ready = true;
 				bits.error = null;
 				for (let i = 0; i < bits.users.length; i++) this.#invalidate(bits.users[i]);
