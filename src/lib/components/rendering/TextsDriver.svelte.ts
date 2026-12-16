@@ -1,6 +1,15 @@
 import { landingTracker } from './path-fold';
 import { isNanExpr, isNegativeOrNanExpr } from '$lib/gpu/NanShaderLib';
 import { columnReady, type GpuColumn } from '$lib/gpu/gpu-column';
+import type { ChannelScale } from '$lib/gpu/MorphedChannels';
+import { entityClockKey } from '$lib/animation/EntityClock';
+import {
+	EntityMorph,
+	EntityUploads,
+	gatheredFrom,
+	takeEntities,
+	type EntityInput
+} from './entity-morph';
 import { UNIFORM_BYTES } from './uniform-sizes';
 import { RendererHost } from './RendererHost.svelte';
 import type { GPUCoordinator } from '$lib/gpu';
@@ -15,6 +24,12 @@ type ChannelData = Float32Array | GpuColumn;
 
 /** One alpha for every row, read by stride 0: the same array for every commit, never uploaded again. */
 const ONE = new Float32Array([1]);
+
+/** The entities' channels a commit waits to see gathered from the mark's own columns (gatheredFrom). */
+const WAITED = ['fill'];
+
+/** Names each driver's entity work, for the coordinator's registry. */
+let nextEntityId = 0;
 
 /** What a texts driver draws from: the mark's state, each read through its getter. */
 export interface TextsInputs {
@@ -43,6 +58,16 @@ export interface TextsInputs {
 	 * Absent: 1.
 	 */
 	alphaData?: ChannelData | null;
+	/**
+	 * Labels one an entity (`by`): the table's columns and which rows are in.
+	 * Each entity's row is found on the GPU (EntityMorph), and its label
+	 * travels on the chart's clock for those entities, with their dots. Its
+	 * slot (`slotData`) is the entity's own, by slot. null: every row is a
+	 * label. `entitiesPending`: whether is not known yet, so what is drawn
+	 * stays.
+	 */
+	entities?: EntityInput | null;
+	entitiesPending?: boolean;
 	dataVersion: number;
 	/** The data version whose first write lands without morphing, or 0 (see Dots). */
 	landsFor?: number;
@@ -160,6 +185,8 @@ export function textsDriver(context: TextsContext, inputs: TextsInputs): TextsDr
 	const slotData = $derived(inputs.slotData);
 	const colorValueData = $derived(inputs.colorValueData ?? null);
 	const alphaData = $derived(inputs.alphaData ?? ONE);
+	const entityInput = $derived(inputs.entities ?? null);
+	const entitiesPending = $derived(inputs.entitiesPending ?? false);
 	const ready = $derived(inputs.ready ?? true);
 	const empty = $derived(inputs.empty ?? false);
 	const dataVersion = $derived(inputs.dataVersion);
@@ -387,59 +414,120 @@ export function textsDriver(context: TextsContext, inputs: TextsInputs): TextsDr
 		blanked = true;
 		renderer.commit({ binning: null, morphed: null, columns: [], uniforms: [], count: 0 });
 	};
+	// Labels one an entity (`by`): the set drawn and its travel (entity-morph.ts),
+	// on the chart's clock for those entities (EntityClock), which their dots
+	// travel on too. It asks for another commit by this number.
+	let entityCommits = $state(0);
+	const entityCharts = [chartContext.chartId];
+	const entityId = nextEntityId++;
+	const entities = new EntityMorph(
+		{
+			gpu: gpuCoordinator,
+			label: `texts-entities:${entityId}`,
+			charts: () => entityCharts,
+			renderer: () => renderer ?? null,
+			scale: (axis) =>
+				(axis === 'x' ? chartContext.xScaleState : chartContext.yScaleState) as ChannelScale | null,
+			changed: () => entityCommits++,
+			// Nothing reads the positions but the draw.
+			held: () => {},
+			invalidate: () => gpuCoordinator.invalidateChart(chartContext.chartId),
+			defer: (fn) => queueMicrotask(fn),
+			clockFor: (key) =>
+				chartContext.config?.entityClocks.hold(
+					entityClockKey(key),
+					gpuCoordinator,
+					() => entityCharts
+				) ?? null
+		},
+		[
+			{ channel: 'x', binding: BINDINGS.X, axis: 'x' },
+			{ channel: 'y', binding: BINDINGS.Y, axis: 'y' }
+		],
+		{ channel: 'alpha', binding: BINDINGS.ALPHA }
+	);
+	/** Unused while labels are of a table's columns: a query's result is 4d's. */
+	const uploads = new EntityUploads(gpuCoordinator, `texts-result:${entityId}`);
+	/** Whether the last commit drew entities. */
+	let drewEntities = false;
 	$effect(() => {
 		if (!renderer?.resourcesCreated) return;
 		// A scale swapped while the positions are missing (another x, another
 		// scale type) runs this again: what was drawn would be placed under it.
 		const xScale = chartContext.xScaleState;
 		const yScale = chartContext.yScaleState;
+		void entityCommits;
+		const { input, set } = takeEntities(entities, uploads, entityInput, entitiesPending);
+		if (!set && drewEntities) {
+			// Until the rows are committed below, or if they cannot be.
+			drewEntities = false;
+			blank();
+		}
 		// A result with no rows: its channels are null, and the returns below
-		// would keep the last commit drawn.
-		if (empty) return blank();
+		// would keep the last commit drawn. (Entities that leave fade instead.)
+		if (!set && empty) return blank();
 		// A gap: what was committed stays drawn, unless the scales it was drawn
 		// under are gone. Its positions would then be read under others: nothing
-		// is drawn until the new ones are there. (Labels do not travel across a
-		// column switch, as dots do.)
-		if (!has(xData) || !has(yData)) {
+		// is drawn until the new ones are there. (Rows do not travel across a
+		// column switch; entities are held on their pixels by their morph.)
+		if (!set && (!has(xData) || !has(yData))) {
 			if (drawnUnder && (drawnUnder[0] !== xScale || drawnUnder[1] !== yScale)) blank();
 			return;
 		}
 		// Scales not ready (a colour slot): what was committed stays drawn.
 		if (!ready) return;
+		// Entities whose colour is not gathered yet: the scale it is read by may
+		// be the new one already.
+		if (set && !gatheredFrom(set, input, WAITED)) return;
+		const x = set ? set.columns.x : xData;
+		const y = set ? set.columns.y : yData;
+		const alpha = set ? set.alpha : alphaData;
+		const color = set ? (set.columns.fill ?? null) : colorValueData;
 		// Whole or not made: until every column the mark uses is there, what
 		// was committed last stays drawn. A colour by value whose column has not
 		// arrived would draw from a buffer never written.
-		if (!has(slotData) || !has(alphaData)) return;
-		if (colorMode === 1 && !has(colorValueData)) return;
+		if (!has(x) || !has(y) || !has(slotData) || !has(alpha)) return;
+		if (colorMode === 1 && !has(color)) return;
 
 		const columns: RendererCommit['columns'][number][] = [];
 		let morphed: RendererCommit['morphed'] = null;
-		// Only a result's arrays travel.
-		if (bandAxis && xData instanceof Float32Array && yData instanceof Float32Array) {
+		if (set) {
+			// Travelling, the morph's resolved buffers are drawn until it lands.
+			for (const [binding, data] of [
+				[BINDINGS.X, x],
+				[BINDINGS.Y, y],
+				[BINDINGS.ALPHA, alpha]
+			] as const) {
+				if (!entities.moving(binding)) columns.push([binding, data]);
+			}
+			entities.noteDrawn();
+			drewEntities = true;
+		} else if (bandAxis && x instanceof Float32Array && y instanceof Float32Array) {
 			const land = lands(dataVersion, landsFor) ? 'all' : undefined;
 			morphed =
 				bandAxis === 'x'
 					? {
 							bandAxis: 'x',
-							bandIds: bandIds ?? xData,
-							channels: [[BINDINGS.Y, yData]],
+							bandIds: bandIds ?? x,
+							channels: [[BINDINGS.Y, y]],
 							land,
 							scaled: SCALED_Y
 						}
 					: {
 							bandAxis: 'y',
-							bandIds: bandIds ?? yData,
-							channels: [[BINDINGS.X, xData]],
+							bandIds: bandIds ?? y,
+							channels: [[BINDINGS.X, x]],
 							land,
 							scaled: SCALED_X
 						};
-			columns.push(bandAxis === 'x' ? [BINDINGS.X, xData] : [BINDINGS.Y, yData]);
+			columns.push(bandAxis === 'x' ? [BINDINGS.X, x] : [BINDINGS.Y, y]);
 		} else {
-			columns.push([BINDINGS.X, xData], [BINDINGS.Y, yData]);
+			columns.push([BINDINGS.X, x], [BINDINGS.Y, y]);
 		}
-		columns.push([BINDINGS.SLOT, slotData], [BINDINGS.ALPHA, alphaData]);
+		if (!set) columns.push([BINDINGS.ALPHA, alpha]);
+		columns.push([BINDINGS.SLOT, slotData]);
 		// A colour that is a constant now lets go of the column bound before.
-		columns.push([BINDINGS.COLOR, colorValueData ?? null]);
+		columns.push([BINDINGS.COLOR, color ?? null]);
 
 		const buffer = new ArrayBuffer(UNIFORM_BYTES.textsMarkConstants);
 		const view = new DataView(buffer);
@@ -462,7 +550,7 @@ export function textsDriver(context: TextsContext, inputs: TextsInputs): TextsDr
 		// element 0 either way.)
 		view.setUint32(
 			UNIFORM_OFFSETS.ALPHA_STRIDE,
-			alphaData instanceof Float32Array && alphaData.length === 1 ? 0 : 1,
+			alpha instanceof Float32Array && alpha.length === 1 ? 0 : 1,
 			LE
 		);
 
@@ -473,12 +561,13 @@ export function textsDriver(context: TextsContext, inputs: TextsInputs): TextsDr
 			morphed,
 			columns,
 			// What each axis's positions were made less (MarkLifecycleV2.gpuOrigins).
-			originX,
-			originY,
+			originX: set ? set.origins.x : originX,
+			originY: set ? set.origins.y : originY,
 			vertex: filtered && facetData ? [[FACET_VERTEX_SLOT, facetData]] : undefined,
 			uniforms: [[BINDINGS.CONSTANTS, new Uint8Array(buffer)]],
-			// A row a slot: a result with no rows still draws one (TextSlots keeps one).
-			count: slotData.length
+			// A row a slot: a result with no rows still draws one (TextSlots keeps
+			// one). Entities: one a slot, as many as both have.
+			count: set ? Math.min(x.length, slotData.length) : slotData.length
 		});
 	});
 	// A facet grid's cells, as they resolve: one layer per cell.
@@ -533,6 +622,8 @@ export function textsDriver(context: TextsContext, inputs: TextsInputs): TextsDr
 	});
 
 	const destroy = () => {
+		entities.destroy();
+		uploads.clear();
 		// From the host, not through this function's deriveds: it runs as the
 		// effect that made the driver is torn down, after them.
 		const r = host.renderer;

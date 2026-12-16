@@ -13,9 +13,19 @@ import { TransitionClock, type ClockLoop } from './TransitionClock';
  */
 export class EntityClock {
 	readonly clock: TransitionClock;
+	/** Starts that restarted it (not those joined): read by a test page. */
+	starts = 0;
+	/** The last landings on it: the mark's morph, and when (performance.now()), in the frame's encode. */
+	readonly landings: { mark: string; at: number }[] = [];
 
 	constructor(loop: ClockLoop | null, charts: () => string[]) {
 		this.clock = new TransitionClock({ loop, charts });
+	}
+
+	/** A mark's travel on it landed: for a page that checks the marks land in one frame. */
+	landed(mark: string): void {
+		this.landings.push({ mark, at: performance.now() });
+		if (this.landings.length > 64) this.landings.shift();
 	}
 
 	/**
@@ -25,6 +35,7 @@ export class EntityClock {
 	 */
 	startTransition(): void {
 		if (this.clock.running && this.clock.awaitsStep) return;
+		this.starts++;
 		this.clock.restart();
 	}
 }
@@ -44,6 +55,9 @@ export interface EntityClockLease {
 	release(): void;
 }
 
+/** Every entity clock held now, for a test page that reads what they did. */
+export const liveEntityClocks = new Set<EntityClock>();
+
 /**
  * A chart's entity clocks, by what their entities are (a `RowsKey` as a
  * string): one for every mark that holds the key, stopped when the last lets
@@ -57,6 +71,7 @@ export class EntityClocks {
 		if (!entry) {
 			entry = { clock: new EntityClock(loop, charts), holders: 0 };
 			this.#held.set(key, entry);
+			liveEntityClocks.add(entry.clock);
 		}
 		entry.holders++;
 		const held = entry;
@@ -68,6 +83,7 @@ export class EntityClocks {
 				released = true;
 				if (--held.holders > 0) return;
 				held.clock.clock.stop();
+				liveEntityClocks.delete(held.clock);
 				if (this.#held.get(key) === held) this.#held.delete(key);
 			}
 		};

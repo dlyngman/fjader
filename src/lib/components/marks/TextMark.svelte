@@ -17,6 +17,11 @@
 	import { buildReactiveConfig } from './utils/reactive-config';
 	import { textsDriver, type TextsDriver, type TextsInputs } from '../rendering/TextsDriver.svelte';
 	import { TextSlots, withFacetKeys } from '$lib/gpu/text/TextSlots';
+	import { ATLAS_MAX_ENTRIES } from '$lib/gpu/text/atlas-bindings';
+	import { entityClockKey } from '$lib/animation/EntityClock';
+	import { channelExprKind } from '$lib/sql/expression-utils';
+	import { column as sqlColumn } from '@uwdata/mosaic-sql';
+	import type { EntityInput } from '../rendering/entity-morph';
 	import type { TextAtlas, TextStyle } from '$lib/gpu/text/TextAtlas.svelte';
 	import type {
 		FieldRef,
@@ -55,6 +60,14 @@
 		lineAnchor?: 'top' | 'middle' | 'bottom';
 		rotate?: number;
 		format?: (value: unknown) => string;
+		/**
+		 * One label an entity, travelling with the entity's dots (DotsMark's
+		 * `by`) on the chart's clock for them. For now when `text` is this
+		 * column itself, of a table's own rows (no aggregate): each label is
+		 * the entity's value, and at most a chart's text atlas of them (4096)
+		 * are drawn. Otherwise the mark's rows are drawn, and it says so.
+		 */
+		by?: string | null;
 	}
 
 	let {
@@ -78,6 +91,7 @@
 		lineAnchor = 'middle',
 		rotate = 0,
 		format = String,
+		by = null,
 		limit,
 		preferredXScaleType = null,
 		preferredYScaleType = null,
@@ -162,7 +176,13 @@
 						queryEngine,
 						chartContext,
 						markId,
-						filterGroups.get(selection as string | undefined)
+						filterGroups.get(selection as string | undefined),
+						{
+							// Its columns only as labels one an entity: it draws no table's rows.
+							residentRows: () => byLabels,
+							residentAs: 'entities',
+							entitiesAtMost: ATLAS_MAX_ENTRIES
+						}
 					)
 				: null
 	});
@@ -183,6 +203,32 @@
 		})
 	);
 	const resolvedTip = $derived(resolveTip(tip, channelSelect));
+
+	/**
+	 * Whether `by` is drawn: labels one an entity, of a table's rows, whose
+	 * text is the entity. An aggregate, or other text, is drawn as rows (for
+	 * now), and the console says why.
+	 */
+	const byLabels = $derived(
+		!!by &&
+			!!table &&
+			text === by &&
+			![x, y, fill].some((value) => channelExprKind(value) === 'aggregate')
+	);
+	let byRefusalSaid: string | null = null;
+	$effect(() => {
+		if (!by || byLabels) return;
+		const why =
+			text !== by
+				? `its text is not "${by}"`
+				: 'a channel aggregates (labels of aggregates travel in a later version)';
+		if (why === byRefusalSaid) return;
+		byRefusalSaid = why;
+		console.info(
+			`fjader: ${markId} has by="${by}", which does nothing here: ${why}. ` +
+				`Its rows are drawn, and a change of filter does not animate.`
+		);
+	});
 
 	const config = $derived({
 		markType: 'text',
@@ -206,7 +252,8 @@
 		// (on time bins, from their exact edges), and the commit says it. Not
 		// beside a band axis: the labels then travel between categories, and a
 		// morph across two origins would mix them.
-		exactTime: !onBandAxis
+		exactTime: !onBandAxis,
+		by: byLabels ? by : null
 	});
 
 	const reactiveConfig = buildReactiveConfig({
@@ -330,6 +377,79 @@
 		});
 	});
 
+	// --- Labels one an entity (`by`): each the entity's value, by slot ---
+
+	/** The table's columns, while they are drawn one an entity (MarkLifecycleV2.resident). */
+	const resident = $derived(setup?.resident ?? null);
+
+	/** What the driver gathers each entity's position from, or null: rows are drawn. */
+	const entities = $derived.by((): EntityInput | null => {
+		const draw = setup?.entities;
+		if (!byLabels || !draw?.slots || !resident) return null;
+		const { x: rx, y: ry, fill: rf } = resident.columns;
+		return {
+			key: draw.key,
+			// As many as a chart's atlas has labels: no slot past them is gathered.
+			count: Math.min(draw.count, ATLAS_MAX_ENTRIES),
+			rows: draw.rows,
+			slots: draw.slots,
+			columns: { x: rx!, y: ry!, ...(rf && { fill: rf }) },
+			test: draw.test,
+			origins: setup!.gpuOrigins
+		};
+	});
+
+	/** The entities' values, entity i's at i (QueryEngine.entityLabels), and what they are of. */
+	let entityValues = $state.raw<{ key: string; values: readonly unknown[] } | null>(null);
+	// Read once a table version: pushed out of Svelte to the database.
+	$effect(() => {
+		const input = entities;
+		if (!input || !table || !by) return;
+		const key = entityClockKey(input.key);
+		if (entityValues?.key === key) return;
+		const source = table;
+		const expr = sqlColumn(by).toString();
+		untrack(() => {
+			queryEngine.entityLabels(source, expr, input.count).then(
+				(values) => (entityValues = { key, values }),
+				// Not read: no labels, and the next table version asks again.
+				() => {}
+			);
+		});
+	});
+
+	/** Each entity's label, formatted once a table version; null while they are not read. */
+	const entityLabels = $derived.by((): (string | null)[] | null => {
+		const input = entities;
+		const known = entityValues;
+		if (!input || !known || known.key !== entityClockKey(input.key)) return null;
+		return known.values.map((value) =>
+			value == null || value === '' ? null : String(format(value))
+		);
+	});
+
+	/** The entities' atlas slots, staged as the rows' are (TextSlots), the instance being the entity. */
+	const entityTextSlots = new TextSlots(textAtlas);
+	let entitySlotData = $state<Float32Array | null>(null);
+	let entityStaged = $state(0);
+	$effect(() => {
+		const labelsOfEntities = entityLabels;
+		const s = style;
+		untrack(() => {
+			const interim = entityTextSlots.stage(labelsOfEntities, s, null);
+			if (interim) entitySlotData = interim;
+			entityStaged++;
+		});
+	});
+	$effect(() => {
+		void entityStaged;
+		void textAtlas.paintVersion;
+		untrack(() => {
+			const committed = entityTextSlots.commit();
+			if (committed) entitySlotData = committed;
+		});
+	});
+
 	// Tooltip registration — guard conditions are tracked; registration body
 	// runs in untrack() to avoid reactive deps on scaleTypes/colorScaleState
 	// that cause spurious unregister/re-register cycles.
@@ -377,7 +497,14 @@
 			return yData;
 		},
 		get slotData() {
-			return slotData;
+			return entities ? entitySlotData : slotData;
+		},
+		get entities() {
+			return entities;
+		},
+		get entitiesPending() {
+			// Or its columns are not all there.
+			return byLabels && (!setup || setup.entitiesPending || (!!setup.entities && !entities));
 		},
 		get colorValueData() {
 			return markColor.data;
@@ -444,9 +571,8 @@
 			presence.mounted &&
 			(setup?.gpuReady || !table) &&
 			markColor.ready &&
-			xData &&
-			yData &&
-			slotData
+			((xData && yData) || entities) &&
+			(entities ? entitySlotData : slotData)
 		)
 	);
 
@@ -484,6 +610,7 @@
 
 	onDestroy(() => {
 		textSlots.destroy();
+		entityTextSlots.destroy();
 		textAtlas.unwatchColor(pageText);
 		lifecycle.destroy();
 		// The chart takes back what the mark contributed (extents, requirements)

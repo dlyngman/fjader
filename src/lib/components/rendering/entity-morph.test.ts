@@ -54,7 +54,7 @@ function setup() {
 	/** The clocks the renderer was given (columnClock), and the chart clocks held and let go. */
 	const clocks: string[] = [];
 	const leases = { held: 0, released: 0 };
-	const chartClock = { clock: { t: 1, version: 0 }, startTransition() {} };
+	const chartClock = { clock: { t: 1, version: 0 }, startTransition() {}, landed() {} };
 	/** Whether what was gathered is what the sources are. */
 	let current = false;
 	let front = 0;

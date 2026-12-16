@@ -397,11 +397,13 @@ export class EntityMorph {
 		this.#held = false;
 		const generation = this.#generation;
 		// The waiter is called inside the frame's encode: what it binds waits.
-		renderer.whenMorphLands(() =>
+		renderer.whenMorphLands(() => {
+			// In the frame's encode: when, for a page that checks marks land together.
+			if (generation === this.#generation) this.#clock?.clock.landed(this.#host.label);
 			this.#host.defer(() => {
 				if (generation === this.#generation) this.#bind(set);
-			})
-		);
+			});
+		});
 	}
 
 	/** A set was gathered, after the frame that did: travel to it, or bind it. */
