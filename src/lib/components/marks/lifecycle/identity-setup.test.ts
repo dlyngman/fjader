@@ -1,10 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
-import { avg, count } from '@uwdata/mosaic-sql';
+import { avg, count, avg as avgOf } from '@uwdata/mosaic-sql';
 import { bin } from '$lib/sql/bin';
 import { channelRoles } from './channel-roles';
 import {
 	ensureIdentityColumns,
 	joinsIdsAfterGrouping,
+	joinsIdsToRows,
 	OtherClaims,
 	type IdentitySetup
 } from './identity-setup';
@@ -329,5 +330,18 @@ describe('OtherClaims', () => {
 		expect(b.releaseOther).toHaveBeenCalledTimes(1);
 		expect(queryEngine.releaseSyntheticIdentity).toHaveBeenCalledTimes(2);
 		expect(claims.scales.size).toBe(0);
+	});
+});
+
+describe('joinsIdsToRows', () => {
+	it('joins to rows that are not grouped, unlike joinsIdsAfterGrouping', () => {
+		const raw = { x: 'gdp', y: 'life', text: 'gdp' };
+		expect(joinsIdsAfterGrouping(raw, false)).toBe(false);
+		expect(joinsIdsToRows(raw, false)).toBe(true);
+	});
+
+	it('not beside a window function or a having()', () => {
+		expect(joinsIdsToRows({ x: 'gdp', r: avgOf('gdp').orderby('year') }, false)).toBe(false);
+		expect(joinsIdsToRows({ x: 'gdp' }, true)).toBe(false);
 	});
 });

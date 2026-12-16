@@ -83,7 +83,12 @@ import { ResidentColumns, type HeldColumns } from './resident-columns.svelte';
 import { residentSpecs, type ResidentChannel } from './resident-channels';
 import { Bins } from './bins.svelte';
 import { ResultGrid } from './result-grid';
-import { ensureIdentityColumns, joinsIdsAfterGrouping, OtherClaims } from './identity-setup';
+import {
+	ensureIdentityColumns,
+	joinsIdsAfterGrouping,
+	joinsIdsToRows,
+	OtherClaims
+} from './identity-setup';
 import { FitDomain } from './fit-domain.svelte';
 import { TooltipTable } from './tooltip-table.svelte';
 import { copyFromQuery, copyFromRows } from './tooltip-copy';
@@ -1077,7 +1082,12 @@ export class MarkLifecycleV2 {
 				config.by && Object.values(config.select).some((v) => channelExprKind(v) === 'aggregate')
 					? keysBesideEntity(config.select, config.by)
 					: null,
-			joins: () => this.#joinsIdsAfterGrouping(),
+			// Drawn from its result without grouping, its slot is joined per row:
+			// no aggregate is needed, only no window and no having().
+			joins: () =>
+				options?.entitiesFromResult
+					? joinsIdsToRows(this.#config.select, this.#transformCompiler.hasHaving())
+					: this.#joinsIdsAfterGrouping(),
 			blocked: () => {
 				if (
 					isCategoricalType(this.#scaleTypeOf('x')) ||

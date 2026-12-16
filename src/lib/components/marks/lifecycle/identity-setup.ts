@@ -61,6 +61,17 @@ export class OtherClaims {
 }
 
 /**
+ * Whether a query that need not group can have an id joined to its rows (a
+ * mark drawn from its result by entity, `EntityRowsHost.queried`): not
+ * beside a window function or a having(). Unlike `joinsIdsAfterGrouping`, it
+ * need not aggregate: a query that does not is joined per row (groupedBase).
+ */
+export function joinsIdsToRows(select: Record<string, unknown>, hasHaving: boolean): boolean {
+	if (hasHaving) return false;
+	return !Object.values(select).some((value) => channelExprKind(value) === 'window');
+}
+
+/**
  * Whether a mark with this select joins its categorical ids after grouping
  * (QueryParts.idJoins): a mark that aggregates. Its categorical channels are
  * then group keys, and a join over the groups replaces one over every row.

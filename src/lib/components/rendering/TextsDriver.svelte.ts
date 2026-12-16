@@ -8,7 +8,8 @@ import {
 	EntityUploads,
 	gatheredFrom,
 	takeEntities,
-	type EntityInput
+	type EntityInput,
+	type EntityResult
 } from './entity-morph';
 import { UNIFORM_BYTES } from './uniform-sizes';
 import { RendererHost } from './RendererHost.svelte';
@@ -26,7 +27,7 @@ type ChannelData = Float32Array | GpuColumn;
 const ONE = new Float32Array([1]);
 
 /** The entities' channels a commit waits to see gathered from the mark's own columns (gatheredFrom). */
-const WAITED = ['fill'];
+const WAITED = ['fill', 'label'];
 
 /** Names each driver's entity work, for the coordinator's registry. */
 let nextEntityId = 0;
@@ -59,14 +60,16 @@ export interface TextsInputs {
 	 */
 	alphaData?: ChannelData | null;
 	/**
-	 * Labels one an entity (`by`): the table's columns and which rows are in.
-	 * Each entity's row is found on the GPU (EntityMorph), and its label
-	 * travels on the chart's clock for those entities, with their dots. Its
-	 * slot (`slotData`) is the entity's own, by slot. null: every row is a
-	 * label. `entitiesPending`: whether is not known yet, so what is drawn
-	 * stays.
+	 * Labels one an entity (`by`): the table's columns and which rows are in,
+	 * or a query's result, a row an entity (uploaded for it here). Each
+	 * entity's row is found on the GPU (EntityMorph), and its label travels on
+	 * the chart's clock for those entities, with their dots. Its atlas slot is
+	 * the result's `label` column, gathered as the rest, where the strings are
+	 * the result's; else `slotData`, the entity's own by slot. null: every row
+	 * is a label. `entitiesPending`: whether is not known yet, so what is
+	 * drawn stays.
 	 */
-	entities?: EntityInput | null;
+	entities?: EntityInput | EntityResult | null;
 	entitiesPending?: boolean;
 	dataVersion: number;
 	/** The data version whose first write lands without morphing, or 0 (see Dots). */
@@ -446,7 +449,7 @@ export function textsDriver(context: TextsContext, inputs: TextsInputs): TextsDr
 		],
 		{ channel: 'alpha', binding: BINDINGS.ALPHA }
 	);
-	/** Unused while labels are of a table's columns: a query's result is 4d's. */
+	/** The columns a result's rows are uploaded to for the entity step. */
 	const uploads = new EntityUploads(gpuCoordinator, `texts-result:${entityId}`);
 	/** Whether the last commit drew entities. */
 	let drewEntities = false;
@@ -483,10 +486,12 @@ export function textsDriver(context: TextsContext, inputs: TextsInputs): TextsDr
 		const y = set ? set.columns.y : yData;
 		const alpha = set ? set.alpha : alphaData;
 		const color = set ? (set.columns.fill ?? null) : colorValueData;
+		// An entity's string, where it is a result's: gathered with it.
+		const slots = set?.columns.label ?? slotData;
 		// Whole or not made: until every column the mark uses is there, what
 		// was committed last stays drawn. A colour by value whose column has not
 		// arrived would draw from a buffer never written.
-		if (!has(x) || !has(y) || !has(slotData) || !has(alpha)) return;
+		if (!has(x) || !has(y) || !has(slots) || !has(alpha)) return;
 		if (colorMode === 1 && !has(color)) return;
 
 		const columns: RendererCommit['columns'][number][] = [];
@@ -525,7 +530,7 @@ export function textsDriver(context: TextsContext, inputs: TextsInputs): TextsDr
 			columns.push([BINDINGS.X, x], [BINDINGS.Y, y]);
 		}
 		if (!set) columns.push([BINDINGS.ALPHA, alpha]);
-		columns.push([BINDINGS.SLOT, slotData]);
+		columns.push([BINDINGS.SLOT, slots]);
 		// A colour that is a constant now lets go of the column bound before.
 		columns.push([BINDINGS.COLOR, color ?? null]);
 
@@ -567,7 +572,7 @@ export function textsDriver(context: TextsContext, inputs: TextsInputs): TextsDr
 			uniforms: [[BINDINGS.CONSTANTS, new Uint8Array(buffer)]],
 			// A row a slot: a result with no rows still draws one (TextSlots keeps
 			// one). Entities: one a slot, as many as both have.
-			count: set ? Math.min(x.length, slotData.length) : slotData.length
+			count: set ? Math.min(x.length, slots.length) : slots.length
 		});
 	});
 	// A facet grid's cells, as they resolve: one layer per cell.
