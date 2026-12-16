@@ -111,6 +111,13 @@ export interface DotsInputs {
 	 */
 	mask?: TableMask | null;
 	/**
+	 * Whether the mark's result arrived with no rows: then nothing is drawn.
+	 * Its channels are null then, as they are while a result is still to come,
+	 * when what was committed last stays drawn: this tells the two apart.
+	 * Entities have their own way out (they fade): read only without them.
+	 */
+	empty?: boolean;
+	/**
 	 * The mark drawn as one dot an entity (`by`): its table's columns and which
 	 * rows are in. Each entity's row is then found on the GPU (EntityMorph),
 	 * and travels when another is. null: every row is a dot, by the channels
@@ -215,6 +222,7 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 	const opacity = $derived(inputs.opacity ?? 1);
 	const facetData = $derived(inputs.facetData ?? null);
 	const mask = $derived(inputs.mask ?? null);
+	const empty = $derived(inputs.empty ?? false);
 	const entityInput = $derived(inputs.entities ?? null);
 	const entitiesPending = $derived(inputs.entitiesPending ?? false);
 	const culledInput = $derived(inputs.culled ?? false);
@@ -549,10 +557,13 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 		const r = renderer;
 		untrack(() => r?.easeOpacityTo(value));
 	});
+	/** Whether the last commit drew nothing (blank): one is enough. */
+	let blanked = false;
 	/** Draw nothing until the next commit. */
 	const blank = () => {
 		const r = renderer;
 		if (!r) return;
+		blanked = true;
 		// A count of 0 draws nothing, and the culled list is not drawn either.
 		r.commit({ binning: null, morphed: null, columns: [], uniforms: [], count: 0 });
 		drawsList = false;
@@ -665,6 +676,12 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 				blank();
 			}
 			switches.detect(renderer, positionInput);
+			// A result with no rows: its channels are null, and the early
+			// returns below would keep the last commit drawn.
+			if (empty) {
+				if (!blanked) blank();
+				return;
+			}
 		}
 		// Scales not ready (a colour or size slot): what was committed stays drawn.
 		if (!ready) return;
@@ -846,6 +863,7 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 
 		const facetRows = faceted && facetData instanceof Float32Array ? facetData : null;
 		facetColumn = faceted && facetData && !facetRows ? (facetData as TableColumn) : null;
+		blanked = false;
 		renderer.commit({
 			binning: null,
 			morphed,
