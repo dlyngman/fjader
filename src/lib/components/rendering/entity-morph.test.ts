@@ -51,6 +51,10 @@ function setup() {
 	let canMorph = true;
 	let options: EntityColumnsOptions | null = null;
 	let made = 0;
+	/** The clocks the renderer was given (columnClock), and the chart clocks held and let go. */
+	const clocks: string[] = [];
+	const leases = { held: 0, released: 0 };
+	const chartClock = { clock: { t: 1, version: 0 }, startTransition() {} };
 	/** Whether what was gathered is what the sources are. */
 	let current = false;
 	let front = 0;
@@ -94,8 +98,16 @@ function setup() {
 				releaseColumns: (to) => log.push(`to ${to.map(([b, t]) => `${b}:${name(t)}`).join(' ')}`),
 				whenMorphLands: (fn) => (landing = fn),
 				dropColumnMorph: (b) => log.push(`drop ${b}`),
-				bindColumn: (b, c) => log.push(`bind ${b} ${c}`)
+				bindColumn: (b, c) => log.push(`bind ${b} ${c}`),
+				columnClock: (h) => clocks.push(h === chartClock ? 'chart' : h === null ? 'own' : '?')
 			}),
+			clockFor: () => {
+				leases.held++;
+				return {
+					clock: chartClock as never,
+					release: () => leases.released++
+				};
+			},
 			scale: (axis) => scales[axis],
 			changed: () => log.push('changed'),
 			held: () => log.push('held'),
@@ -163,6 +175,8 @@ function setup() {
 		gdp,
 		landing: () => landing,
 		made: () => made,
+		clocks,
+		leases,
 		noMorph: () => (canMorph = false)
 	};
 }
@@ -489,5 +503,22 @@ describe('EntityUploads', () => {
 		expect(retired).toHaveLength(2);
 		expect(third.rows).toBe(2);
 		expect(third.slots).not.toBe(first.slots);
+	});
+});
+
+describe('the chart clock', () => {
+	it('is held with the columns, given to the renderer for a travel, and let go of on landing', () => {
+		const s = setup();
+		s.atRest();
+		expect(s.leases).toEqual({ held: 1, released: 0 });
+		// The first set is bound, not travelled to: no clock asked for.
+		expect(s.clocks).toEqual([]);
+		s.morph.update(s.input({ x: column('life') }), false);
+		s.gather({ rows: true });
+		expect(s.clocks).toEqual(['chart']);
+		s.land();
+		expect(s.clocks).toEqual(['chart', 'own']);
+		s.morph.clear();
+		expect(s.leases).toEqual({ held: 1, released: 1 });
 	});
 });

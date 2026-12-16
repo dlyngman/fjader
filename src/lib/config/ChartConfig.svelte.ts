@@ -17,6 +17,7 @@ import type { FitDomainProp } from '$lib/components/marks/utils/fit-domain';
 import { untrack } from 'svelte';
 import { SvelteMap } from 'svelte/reactivity';
 import { EntranceGate } from '$lib/animation/EntranceGate';
+import { EntityClocks } from '$lib/animation/EntityClock';
 import { CrossfadeHandoff } from '$lib/lod/MarkHandoff.svelte';
 import { createOverridable, type Overridable } from './overridable.svelte';
 import type { SelectionResponse } from '$lib/components/rendering/activity-reads';
@@ -245,6 +246,9 @@ export class ChartConfig {
 	 * container, shared by its facet cells, as this config is.
 	 */
 	readonly entrance = new EntranceGate();
+
+	/** The clocks its marks drawn one an entity travel on, one a table version and `by` (EntityClock). */
+	readonly entityClocks = new EntityClocks();
 
 	/**
 	 * What is wrong with the chart now, in the order first reported: the SAME

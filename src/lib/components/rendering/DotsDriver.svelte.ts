@@ -32,6 +32,7 @@ import {
 	type CullInputs
 } from './dots-cull';
 import { IMAGE_SLICE_ROWS } from '$lib/gpu/pan-image';
+import { entityClockKey } from '$lib/animation/EntityClock';
 
 const dotRendererDefinition = {
 	x: { concept: 'position', channels: ['x'] },
@@ -602,7 +603,14 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 				cullInputs.commits++;
 			},
 			invalidate: () => gpuCoordinator.invalidateChart(chartContext.chartId),
-			defer: (fn) => queueMicrotask(fn)
+			defer: (fn) => queueMicrotask(fn),
+			// The chart's clock for these entities: labels of them travel on it too.
+			clockFor: (key) =>
+				chartContext.config?.entityClocks.hold(
+					entityClockKey(key),
+					gpuCoordinator,
+					() => entityCharts
+				) ?? null
 		},
 		[
 			{ channel: 'x', binding: BINDINGS.X, axis: 'x' },

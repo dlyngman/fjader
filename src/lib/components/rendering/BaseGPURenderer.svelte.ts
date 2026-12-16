@@ -1728,9 +1728,11 @@ export class BaseGPURenderer {
 			host: this.#gpuCoordinator,
 			label: this.#rendererId,
 			// Runs on every frame a mark encodes, so no template strings. A
-			// column switch (no band axis) runs on the morph's own clock.
+			// column switch (no band axis) runs on the clock it was given
+			// (columnClock), else on the morph's own.
 			clockHost: () => {
 				const axis = this.#morphAxis;
+				if (axis === null) return this.#columnClock;
 				const scale =
 					axis === 'x'
 						? this.#chartContext.xScaleState
@@ -1818,6 +1820,18 @@ export class BaseGPURenderer {
 		this.#requestFlush();
 		this.invalidateLayer();
 		return true;
+	}
+
+	/** The clock a column morph adopts (columnClock); null: its own. */
+	#columnClock: ClockHost | null = null;
+
+	/**
+	 * The clock the next column morph (holdColumns) runs on: an entity clock
+	 * shared by the marks of the chart drawn by the same entities, so they
+	 * travel and land together. null: the morph's own. Read on every encode.
+	 */
+	columnClock(host: ClockHost | null): void {
+		this.#columnClock = host;
 	}
 
 	/** The new columns are on the GPU: the held rows travel to them (MorphedChannels.releaseCopied). */

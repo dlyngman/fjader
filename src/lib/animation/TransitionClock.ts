@@ -164,6 +164,11 @@ export class TransitionClock {
 		return this.#running;
 	}
 
+	/** Restarted, and not stepped since: `t` is still the 0 it began from. */
+	get awaitsStep(): boolean {
+		return this.#awaitsStep;
+	}
+
 	/**
 	 * Begin again from 0, CARRYING VELOCITY.
 	 *
