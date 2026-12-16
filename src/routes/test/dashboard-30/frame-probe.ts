@@ -202,7 +202,7 @@ interface SubmitTiming {
 	maxKind: string;
 	/** Each pass's kind, in order. */
 	kinds: string;
-	/** Each pass's duration, in order. */
+	/** Each pass's duration, in order; 0 for one that did nothing. */
 	each: number[];
 	/**
 	 * Each pass's label, in order: a render pass's is its chart's id (the
@@ -228,6 +228,12 @@ class PassTimer {
 	 * ever if it is not.
 	 */
 	#usable = false;
+	/**
+	 * What each query held when last read. A pass that dispatches and draws
+	 * nothing writes no timestamps (Metal), and its queries still hold an earlier
+	 * submit's: the same two values again, which are then no time of this pass's.
+	 */
+	readonly #last = new BigInt64Array(PassTimer.QUERIES);
 
 	constructor(device: GPUDevice) {
 		const n = PassTimer.QUERIES;
@@ -337,15 +343,22 @@ class PassTimer {
 			.mapAsync(GPUMapMode.READ, 0, pending.count * 8)
 			.then(() => {
 				const t = new BigInt64Array(entry.buffer.getMappedRange(0, pending.count * 8));
-				let lo = t[0];
-				let hi = t[1];
+				let lo: bigint | null = null;
+				let hi: bigint | null = null;
 				let sum = 0;
 				let max = 0;
 				let maxAt = 0;
 				const each: number[] = [];
 				for (let k = 0; k < pending.count; k += 2) {
-					if (t[k] < lo) lo = t[k];
-					if (t[k + 1] > hi) hi = t[k + 1];
+					const empty = t[k] === this.#last[k] && t[k + 1] === this.#last[k + 1];
+					this.#last[k] = t[k];
+					this.#last[k + 1] = t[k + 1];
+					if (empty) {
+						each.push(0);
+						continue;
+					}
+					if (lo === null || t[k] < lo) lo = t[k];
+					if (hi === null || t[k + 1] > hi) hi = t[k + 1];
 					const ms = Number(t[k + 1] - t[k]) / 1e6;
 					each.push(ms);
 					sum += ms;
@@ -357,7 +370,7 @@ class PassTimer {
 				entry.buffer.unmap();
 				entry.busy = false;
 				deliver({
-					spanMs: Number(hi - lo) / 1e6,
+					spanMs: lo === null || hi === null ? 0 : Number(hi - lo) / 1e6,
 					sumMs: sum,
 					maxMs: max,
 					maxIndex: maxAt,
