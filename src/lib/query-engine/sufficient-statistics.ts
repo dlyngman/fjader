@@ -19,7 +19,6 @@
 
 import {
 	collectAggregates,
-	collectColumns,
 	rewrite,
 	sum,
 	count,
@@ -43,9 +42,8 @@ import {
 import { isWindowExpression, isVerbatimWindowExpression } from '$lib/sql/expression-utils';
 import {
 	buildOuterWindow,
-	exactOrder,
 	exactTimeKey,
-	orderColumns,
+	resolveWindowColumns,
 	windowColumnChannels,
 	type BinKey,
 	type ExactOrder
@@ -189,36 +187,16 @@ export function rewriteForPreagg(
 			// (every timestamp of a binned time axis), and answered a query the
 			// base read cannot: that read refuses the window, saying why, and so
 			// does this mark now, on either path.
-			const windowRewriteMap = new Map<ExprNode, ExprNode>();
-			const ordered = orderColumns(windowNode);
-			for (const col of collectColumns(windowNode.def as unknown as ExprNode)) {
-				const fieldName = col.column;
-
-				// Ordered by a time channel's column: by its exact value, as the
-				// base read orders it (`exactOrder`), and kept in the table for
-				// that. The table holds it already where its bins are keyed (the
-				// key is the bucket); otherwise it is one more group column, the
-				// bucket or the value itself (keepExactTime).
-				const exact = ordered.has(col)
-					? exactOrder(windowNode, fieldName, fieldToChannel, time?.channels, time?.bins)
-					: null;
-				if (exact) {
-					keepExactTime(exact);
-					windowRewriteMap.set(col, column(exact.alias) as ExprNode);
-					continue;
-				}
-
-				if (fieldName in preaggCols) continue;
-
-				const channelAlias = fieldToChannel.get(fieldName);
-				if (channelAlias) {
-					windowRewriteMap.set(col, column(channelAlias) as ExprNode);
-					continue;
-				}
-				// A column named as one of the mark's channels reads that channel.
-				if (fieldName in selectDef) continue;
-				return null;
-			}
+			// Resolved as the base read resolves it (resolveWindowColumns): the two
+			// must name a column the same way.
+			const columns = resolveWindowColumns(windowNode, selectDef, fieldToChannel, time);
+			if (columns.unselected !== null) return null;
+			// Ordered by a time channel's column: by its exact value, kept in the
+			// table for that. The table holds it already where its bins are keyed
+			// (the key is the bucket); otherwise it is one more group column, the
+			// bucket or the value itself (keepExactTime).
+			for (const exact of columns.exactOrders) keepExactTime(exact);
+			const windowRewriteMap = columns.rewrites;
 
 			// Outer CTE window: outerAgg(column(channel)) OVER (rewritten def).
 			// Shared with the base path so both produce identical numbers.
