@@ -2079,12 +2079,15 @@ function stackXJS(options: StackXOptions): JsTransform {
 }
 
 /**
- * Core stacking computation on DataAccessor columns.
+ * Core stacking computation on DataAccessor columns: each row's `lo` and `hi`
+ * in its (facet, group)'s stack, in series order (or the fill's pinned order,
+ * seriesOrderOf), then the offset.
  *
- * Uses Map-based accumulation so it works regardless of data sort order.
- * Connected topology marks (areas/lines) arrive sorted by series-first
- * (ORDER BY series, x), not x-first, so sequential group boundary
- * detection fails. The Map approach handles any ordering in O(n).
+ * On a padded grid (MarkConfig.rowLayout, row (f·B + b)·S + s, what dense()
+ * hands the JS transforms) by index: per (facet, bin) a running sum over the
+ * series lanes, one pass over typed arrays. Otherwise by a Map keyed by
+ * facet and group, which works whatever the rows' order: connected marks
+ * (areas, lines) arrive series first.
  */
 function computeStack(
 	data: DataAccessor,
@@ -2106,14 +2109,60 @@ function computeStack(
 	const lo = new Float32Array(n);
 	const hi = new Float32Array(n);
 
-	// The rows in stacking order: as they arrive (the query orders them by
-	// series), or in the fill's pinned order (seriesOrder), its first value at
-	// the base and unlisted series after, by id. Each row's boundaries are
-	// written at its own index either way. Per result, not per frame.
 	const fill = stackSeriesOf(config);
 	const series = typeof fill === 'string' ? fill : null;
 	const order = seriesOrderOf(config, series);
 	const seriesCol = order && series ? data.getColumn(series) : null;
+	const layout = config?.rowLayout;
+
+	if (layout?.kind === 'grid' && layout.facets * layout.bins * layout.series === n) {
+		const { facets: F, bins: B, series: S } = layout;
+		// The lanes in stacking order: by index (the series' ids, as the rows
+		// are), or by the pinned order's rank, then id. The same in every bin.
+		const lanes = new Uint32Array(S);
+		for (let s = 0; s < S; s++) lanes[s] = s;
+		if (order && seriesCol) {
+			const rank = (s: number) => {
+				const at = order.indexOf(Number(seriesCol[s]));
+				return at === -1 ? order.length : at;
+			};
+			lanes.sort((a, b) => rank(a) - rank(b) || Number(seriesCol[a]) - Number(seriesCol[b]));
+		}
+		for (let fb = 0; fb < F * B; fb++) {
+			const row = fb * S;
+			let total = 0;
+			for (let k = 0; k < S; k++) {
+				const i = row + lanes[k];
+				const v = Number(valueCol[i]);
+				if (v !== v) {
+					// NaN (null in Arrow): kept, so shaders draw a gap.
+					lo[i] = NaN;
+					hi[i] = NaN;
+					continue;
+				}
+				lo[i] = total;
+				hi[i] = total + v;
+				total += v;
+			}
+			if (offset === 'expand' && total !== 0) {
+				for (let s = 0; s < S; s++) {
+					lo[row + s] /= total;
+					hi[row + s] /= total;
+				}
+			} else if (offset === 'center') {
+				for (let s = 0; s < S; s++) {
+					lo[row + s] -= total / 2;
+					hi[row + s] -= total / 2;
+				}
+			}
+		}
+		return data.withOverlays({ [loName]: lo, [hiName]: hi });
+	}
+
+	// The rows in stacking order: as they arrive (the query orders them by
+	// series), or in the fill's pinned order (seriesOrder), its first value at
+	// the base and unlisted series after, by id. Each row's boundaries are
+	// written at its own index either way. Per result, not per frame.
 	let rows: Uint32Array | null = null;
 	if (order && seriesCol) {
 		const position = new Map<number, number>();
@@ -2124,29 +2173,32 @@ function computeStack(
 		rows.sort((a, b) => rank(a) - rank(b) || Number(seriesCol[a]) - Number(seriesCol[b]) || a - b);
 	}
 
-	// Map-based accumulation: works regardless of sort order
+	// Keyed by facet and group: a faceted chart's cells each stack on their own.
+	const facetCol = data.getColumn(FACET_CHANNEL);
+	const keyOf = facetCol
+		? (i: number) => `${facetCol[i]}|${groupCol[i]}`
+		: (i: number) => groupCol[i];
 	const cumulatives = new Map<unknown, number>();
 
 	for (let k = 0; k < n; k++) {
 		const i = rows ? rows[k] : k;
-		const group = groupCol[i];
+		const key = keyOf(i);
 		const rawValue = Number(valueCol[i]);
 		if (rawValue !== rawValue) {
-			// NaN (null in Arrow) — preserve so shaders create gaps
 			lo[i] = NaN;
 			hi[i] = NaN;
 			continue;
 		}
-		const cumulative = cumulatives.get(group) || 0;
+		const cumulative = cumulatives.get(key) || 0;
 		lo[i] = cumulative;
 		hi[i] = cumulative + rawValue;
-		cumulatives.set(group, cumulative + rawValue);
+		cumulatives.set(key, cumulative + rawValue);
 	}
 
 	// Apply offset using group totals (cumulatives map now holds totals)
 	if (offset === 'expand') {
 		for (let i = 0; i < n; i++) {
-			const total = cumulatives.get(groupCol[i]) || 0;
+			const total = cumulatives.get(keyOf(i)) || 0;
 			if (total !== 0) {
 				lo[i] /= total;
 				hi[i] /= total;
@@ -2154,7 +2206,7 @@ function computeStack(
 		}
 	} else if (offset === 'center') {
 		for (let i = 0; i < n; i++) {
-			const total = cumulatives.get(groupCol[i]) || 0;
+			const total = cumulatives.get(keyOf(i)) || 0;
 			lo[i] -= total / 2;
 			hi[i] -= total / 2;
 		}
@@ -2268,48 +2320,61 @@ function normalizeJS(_options: NormalizeOptions): JsTransform {
 			const y1Col = data.getColumn('y1');
 			const isStacked = y0Col !== null && y1Col !== null;
 
-			if (isStacked) {
-				// Build per-group totals (max y1 = cumulative total at each group position)
-				const totals = new Map<unknown, number>();
-				for (let i = 0; i < n; i++) {
-					const group = groupCol[i];
-					const y1Val = Number(y1Col[i]);
-					const current = totals.get(group) ?? -Infinity;
-					if (y1Val > current) totals.set(group, y1Val);
+			// Each row's (facet, group) total: stacked, its top edge (the largest y1);
+			// else the sum of its values. On a padded grid by index, a total per
+			// (facet, bin); else by a Map keyed by facet and group.
+			const totals = new Float64Array(n);
+			const layout = config.rowLayout;
+			if (layout?.kind === 'grid' && layout.facets * layout.bins * layout.series === n) {
+				const S = layout.series;
+				for (let row = 0; row < n; row += S) {
+					let total = isStacked ? -Infinity : 0;
+					for (let s = 0; s < S; s++) {
+						if (isStacked) {
+							const v = Number(y1Col[row + s]);
+							if (v > total) total = v;
+						} else total += Number(valueCol[row + s]) || 0;
+					}
+					for (let s = 0; s < S; s++) totals[row + s] = total;
 				}
+			} else {
+				const facetCol = data.getColumn(FACET_CHANNEL);
+				const keyOf = facetCol
+					? (i: number) => `${facetCol[i]}|${groupCol[i]}`
+					: (i: number) => groupCol[i];
+				const byGroup = new Map<unknown, number>();
+				for (let i = 0; i < n; i++) {
+					const key = keyOf(i);
+					if (isStacked) {
+						const v = Number(y1Col[i]);
+						if (v > (byGroup.get(key) ?? -Infinity)) byGroup.set(key, v);
+					} else byGroup.set(key, (byGroup.get(key) || 0) + (Number(valueCol[i]) || 0));
+				}
+				for (let i = 0; i < n; i++) totals[i] = byGroup.get(keyOf(i)) || 0;
+			}
 
+			if (isStacked) {
 				// Normalize stacked data: scale y0/y1 by group total
 				const newY0 = new Float32Array(n);
 				const newY1 = new Float32Array(n);
 				const newValue = new Float32Array(n);
-
 				for (let i = 0; i < n; i++) {
-					const total = totals.get(groupCol[i]) || 0;
+					const total = totals[i];
 					if (total > 0) {
 						newY0[i] = (Number(y0Col[i]) / total) * 100;
 						newY1[i] = (Number(y1Col[i]) / total) * 100;
 						newValue[i] = (Number(valueCol[i]) / total) * 100;
 					}
 				}
-
 				return data.withOverlays({ y0: newY0, y1: newY1, [valueField]: newValue });
-			} else {
-				// Build per-group totals
-				const totals = new Map<unknown, number>();
-				for (let i = 0; i < n; i++) {
-					const group = groupCol[i];
-					totals.set(group, (totals.get(group) || 0) + (Number(valueCol[i]) || 0));
-				}
-
-				// Normalize unstacked data: scale values by group total
-				const newValue = new Float32Array(n);
-				for (let i = 0; i < n; i++) {
-					const total = totals.get(groupCol[i]) || 0;
-					newValue[i] = total > 0 ? ((Number(valueCol[i]) || 0) / total) * 100 : 0;
-				}
-
-				return data.withOverlays({ [valueField]: newValue });
 			}
+			// Normalize unstacked data: scale values by group total
+			const newValue = new Float32Array(n);
+			for (let i = 0; i < n; i++) {
+				const total = totals[i];
+				newValue[i] = total > 0 ? ((Number(valueCol[i]) || 0) / total) * 100 : 0;
+			}
+			return data.withOverlays({ [valueField]: newValue });
 		},
 		describe() {
 			return 'Normalize to percentages (JS)';

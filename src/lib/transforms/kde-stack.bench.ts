@@ -2,7 +2,8 @@
  * The JS stage of a stacked KDE chart, per result: kde() and the JS stack
  * after it, on a padded grid of S series × B bins (row b·S + s), as a chart
  * gets it on every frame of a brush. The baseline for the stride paths of
- * the JS stack and normalize (KDE step 4c). Run: npx vitest bench --run kde-stack.
+ * the JS stack and normalize (KDE step 4c): on the grid they take the stride
+ * path; given no layout, the Map path. Run: npx vitest bench --run kde-stack.
  */
 import { bench, describe } from 'vitest';
 import { ColumnDataAccessor } from '$lib/data/DataAccessor';
@@ -51,11 +52,18 @@ for (const [series, bins] of [
 		bench('kde()', () => {
 			density.apply(data, config);
 		});
-		bench('JS stack (Map)', () => {
+		const runs = { ...config, rowLayout: { kind: 'runs' } } as unknown as MarkConfig;
+		bench('JS stack (grid)', () => {
 			stack.apply(smoothed, config);
 		});
-		bench('JS normalize, stacked (Map)', () => {
+		bench('JS stack (Map, no layout)', () => {
+			stack.apply(smoothed, runs);
+		});
+		bench('JS normalize, stacked (grid)', () => {
 			norm.apply(stacked, config);
+		});
+		bench('JS normalize, stacked (Map, no layout)', () => {
+			norm.apply(stacked, runs);
 		});
 		bench('kde() + JS stack', () => {
 			stack.apply(density.apply(data, config), config);
