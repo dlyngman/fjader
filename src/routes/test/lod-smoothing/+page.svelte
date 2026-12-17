@@ -33,6 +33,10 @@
 				FROM points p
 				CROSS JOIN series s
 			`);
+			// The same columns, upside down: for the table switch in MainView.
+			await queryEngine.exec(
+				`CREATE TABLE noisy_flipped AS SELECT series, time, -value AS value FROM noisy_timeseries`
+			);
 
 			isLoaded = true;
 		} catch (error) {

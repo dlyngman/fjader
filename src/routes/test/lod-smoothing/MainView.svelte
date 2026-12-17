@@ -1,9 +1,10 @@
 <script>
 	import { sum } from '@uwdata/mosaic-sql';
-	import { ChartContainer, Grid, Crosshair, LineMark } from '$lib/components';
+	import { ChartContainer, Grid, Crosshair, LineMark, DotsMark } from '$lib/components';
 
 	let smoothWindow = $state(0);
 	let pollInterval = null;
+	let flipped = $state(false);
 </script>
 
 <div class="container">
@@ -76,6 +77,45 @@
 			/>
 
 			<Crosshair />
+		</ChartContainer>
+	</div>
+
+	<h3>A table switched for another with the same columns</h3>
+	<p class="hint">
+		<button onclick={() => (flipped = !flipped)}>
+			table: {flipped ? 'noisy_flipped' : 'noisy_timeseries'}
+		</button>
+		noisy_flipped is the same rows with the values negated: on a switch the two series change places
+		(the upper one becomes the lower) and the y labels change sign.
+	</p>
+	<div class="chart-wrapper">
+		<ChartContainer xLabel="time" yLabel="value" xZoomLimit={10000} yZoomLimit={10000}>
+			<Grid />
+			<LineMark
+				table={flipped ? 'noisy_flipped' : 'noisy_timeseries'}
+				x="time"
+				y="value"
+				stroke="series"
+				strokeWidth={1.5}
+				lod
+			/>
+
+			<Crosshair />
+		</ChartContainer>
+	</div>
+
+	<h3>The same switch on dots, for comparison</h3>
+	<p class="hint">Dots already rebuilt on a new table: the same button switches them.</p>
+	<div class="chart-wrapper">
+		<ChartContainer xLabel="time" yLabel="value" xZoomLimit={10000} yZoomLimit={10000}>
+			<Grid />
+			<DotsMark
+				table={flipped ? 'noisy_flipped' : 'noisy_timeseries'}
+				x="time"
+				y="value"
+				fill="series"
+				r={1.5}
+			/>
 		</ChartContainer>
 	</div>
 </div>
