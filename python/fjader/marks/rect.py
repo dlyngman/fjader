@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, ClassVar
+from typing import TYPE_CHECKING, ClassVar, Literal
 
 from ._base import Mark
 
@@ -48,6 +48,8 @@ class RectXMark(Mark):
     dx: float | None = None
     dy: float | None = None
     preferred_y_scale_type: ScaleType | None = None
+    stat: Literal["count", "density", "rate"] | None = None
+    common: bool | None = None
 
 
 @dataclass
@@ -66,3 +68,5 @@ class RectYMark(Mark):
     dx: float | None = None
     dy: float | None = None
     preferred_x_scale_type: ScaleType | None = None
+    stat: Literal["count", "density", "rate"] | None = None
+    common: bool | None = None

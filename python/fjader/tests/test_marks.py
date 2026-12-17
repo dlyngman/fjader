@@ -173,6 +173,20 @@ class TestRectMarks:
         assert d["mark"] == "rectY"
         assert d["preferredXScaleType"] == "log"
 
+    def test_stat_and_common(self):
+        d = fj.rect_y(table="t", x=fj.bin("v"), y=fj.count(), stat="density", common=False).to_mark_dict()
+        assert d["stat"] == "density"
+        assert d["common"] is False
+        d = fj.rect_x(table="t", y=fj.bin("v"), x=fj.count(), stat="rate").to_mark_dict()
+        assert d["stat"] == "rate"
+        assert "common" not in d
+
+    def test_stat_is_keyword_only(self):
+        import pytest
+
+        with pytest.raises(TypeError):
+            fj.rect_y("t")  # type: ignore[misc]
+
 
 class TestTextMark:
     def test_basic(self):

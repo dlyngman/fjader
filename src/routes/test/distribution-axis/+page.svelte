@@ -34,6 +34,9 @@
 					`CREATE TABLE da_births AS SELECT date_of_birth
 						FROM read_csv_auto('${location.origin}/data/olympians.csv')
 						WHERE date_of_birth IS NOT NULL`,
+					`CREATE TABLE da_flights_banded AS SELECT delay, CASE WHEN distance < 500 THEN 'short' WHEN distance < 1000 THEN 'medium' ELSE 'long' END AS band
+						FROM read_parquet('${location.origin}/data/flights-200k.parquet')
+						WHERE delay BETWEEN -30 AND 180`,
 					`CREATE TABLE da_flights AS SELECT delay, distance, "time"
 						FROM read_parquet('${location.origin}/data/flights-200k.parquet')
 						WHERE delay BETWEEN -30 AND 180`
@@ -212,6 +215,77 @@
 					<Frame /><AxisLeft /><AxisBottom />
 					<LineMark table="da_flights" x={bin('time')} y={count()} />
 					<LineMark table="da_flights" x={bin('time')} y={avg('delay')} stroke="tomato" />
+				</ChartContainer>
+			</div>
+		</div>
+		<h2>A histogram's stat: rate and density</h2>
+		<div class="grid">
+			<div class="panel">
+				{@render head(
+					13,
+					'Delay as a density histogram (stat="density")',
+					'no stat',
+					'held, fitted, area 1'
+				)}
+				<ChartContainer xLabel="delay #13">
+					<Frame /><AxisLeft /><AxisBottom />
+					<RectYMark table="da_flights" x={bin('delay')} y={count()} stat="density" inset={0.5} />
+				</ChartContainer>
+			</div>
+			<div class="panel">
+				{@render head(
+					14,
+					'The same, fitDomain on: zoom in deep',
+					'no stat',
+					'fitted, whole extent queried'
+				)}
+				<ChartContainer xLabel="delay #14">
+					<Frame /><AxisLeft /><AxisBottom />
+					<RectYMark
+						table="da_flights"
+						x={bin('delay')}
+						y={count()}
+						stat="density"
+						fitDomain
+						inset={0.5}
+					/>
+				</ChartContainer>
+			</div>
+			<div class="panel">
+				{@render head(
+					15,
+					'Stacked densities by distance band (common)',
+					'no stat',
+					'fitted; bands add up to area 1'
+				)}
+				<ChartContainer xLabel="delay #15">
+					<Frame /><AxisLeft /><AxisBottom />
+					<RectYMark
+						table="da_flights_banded"
+						x={bin('delay')}
+						y={count()}
+						fill="band"
+						stat="density"
+						inset={0.5}
+					/>
+				</ChartContainer>
+			</div>
+			<div class="panel">
+				{@render head(
+					16,
+					'Olympians born per second of date bins (stat="rate")',
+					'no stat',
+					'held, fitted'
+				)}
+				<ChartContainer xLabel="date of birth #16">
+					<Frame /><AxisLeft /><AxisBottom />
+					<RectYMark
+						table="da_births"
+						x={bin('date_of_birth')}
+						y={count()}
+						stat="rate"
+						inset={0.5}
+					/>
 				</ChartContainer>
 			</div>
 		</div>

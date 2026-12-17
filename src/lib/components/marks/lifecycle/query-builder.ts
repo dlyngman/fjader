@@ -278,7 +278,13 @@ export function windowSourceFilter(
 	transformCompiler: TransformCompiler,
 	window: BinWindow | null | undefined
 ): ExprNode | null {
-	if (transformCompiler.hasCategoryReducingTransforms() || parts.hasWindowAggregates) return null;
+	if (
+		transformCompiler.hasCategoryReducingTransforms() ||
+		transformCompiler.needsWholeExtent() ||
+		parts.hasWindowAggregates
+	) {
+		return null;
+	}
 	return binWindowSourceFilter(parts.bins, window);
 }
 

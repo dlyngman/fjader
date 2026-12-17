@@ -35,6 +35,8 @@ export interface ScaleRequirementFacts {
 	table?: string | null;
 	/** A transform stacks or normalizes the measure on this axis: derived, like an aggregate. */
 	derived?: boolean;
+	/** A transform's title for the axis (a binStat's `density`), in place of the column's. */
+	title?: string;
 }
 
 /** A fully populated scale requirement as stored by ChartScales after registration. */

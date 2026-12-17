@@ -24,7 +24,8 @@
 		resolveTip
 	} from './utils';
 	import { buildReactiveConfig } from './utils/reactive-config';
-	import { withImplicitStack } from '$lib/transforms';
+	import { withBinStat, withImplicitStack, type BinStat } from '$lib/transforms';
+	import { binStatProblem } from './lifecycle/distribution-axis';
 	import type {
 		ChannelRef,
 		FieldRef,
@@ -49,6 +50,14 @@
 		opacity?: number;
 		preferredXScaleType?: ScaleType | null;
 		fitDomain?: FitDomainProp;
+		/**
+		 * What the bins show: `count` (the value as aggregated, the default),
+		 * `rate` (per unit of the binned axis) or `density` (area 1). Needs a
+		 * `count()` or `sum()` over bins.
+		 */
+		stat?: BinStat;
+		/** A density's total: the facet's (true, the default) or each series' own. */
+		common?: boolean;
 		onMarkLOD?: (surface: MarkParamSurface | null) => void;
 	}
 
@@ -71,6 +80,8 @@
 		preferredXScaleType = null,
 		transforms = [],
 		fitDomain = undefined,
+		stat = undefined,
+		common = undefined,
 		inset = 0.5,
 		dx = 0,
 		dy = 0,
@@ -110,6 +121,8 @@
 		limit: () => limit,
 		preferredXScaleType: () => preferredXScaleType,
 		fitDomain: () => fitDomain,
+		stat: () => stat,
+		common: () => common,
 		inset: () => inset,
 		dx: () => dx,
 		dy: () => dy,
@@ -124,9 +137,6 @@
 	const hasExplicitBounds = $derived(entry.y1 !== undefined || entry.y2 !== undefined);
 	let y1 = $derived(entry.y1 ?? 0);
 	let y2 = $derived(entry.y2 ?? entry.y);
-	let effectiveTransforms = $derived(
-		withImplicitStack(entry.transforms ?? [], hasExplicitBounds, 'y')
-	);
 
 	// --- INTERNAL BIN EXPANSION --- reads from entry
 	const extentX = $derived(rectExtent('RectYMark', 'x', entry.x, { lo: entry.x1, hi: entry.x2 }));
@@ -166,12 +176,15 @@
 			void config;
 			void scaleGeneration;
 			void extentX.error;
+			void statProblem;
 		},
 		hidden: () => !presence.mounted,
 		create: () => {
 			// A plain x has no extent: said once per config, nothing drawn.
-			reportPropProblem(chartContext, markId, extentX.error);
-			if (extentX.error) return null;
+			// A stat over no total (an average) is refused the same way.
+			const problem = extentX.error ?? statProblem;
+			reportPropProblem(chartContext, markId, problem);
+			if (problem) return null;
 			// Gate on effectiveXScaleType (blocks while schema loads)
 			return entry.table && effectiveXScaleType && queryEngine
 				? new MarkLifecycleV2(
@@ -200,6 +213,17 @@
 			y2,
 			...(markColor.selectField && { fill: markColor.selectField })
 		})
+	);
+	// A `stat` over the bins (binStat), placed by withBinStat: refused with a
+	// message where the value is no total over bins.
+	const statProblem = $derived(binStatProblem(entry.stat, channelSelect));
+	let effectiveTransforms = $derived(
+		withBinStat(
+			withImplicitStack(entry.transforms ?? [], hasExplicitBounds, 'y'),
+			statProblem ? null : entry.stat,
+			entry.common,
+			'y'
+		)
 	);
 	const resolvedTip = $derived(resolveTip(entry.tip, channelSelect));
 

@@ -1276,6 +1276,14 @@ export function withDenseCategories(transforms: Transform[], enabled = true): Tr
 
 	// A SQL stack: a JS one (engine: 'js') runs after the padding like any JS transform.
 	const stackAt = transforms.findIndex((t) => t.type === 'stack' && t.stage === 'sql');
+	// A binStat divides the padded grid's totals: the padding goes ahead of it
+	// (and of a stack after it), with the stack's direction when there is one.
+	const statAt = transforms.findIndex(isBinStatTransform);
+	if (statAt !== -1 && (stackAt === -1 || statAt < stackAt)) {
+		const stack = stackAt === -1 ? null : transforms[stackAt];
+		const d = stack ? dense({ stack: stack.spec?.transform === 'stackX' ? 'x' : 'y' }) : dense();
+		return [...transforms.slice(0, statAt), d, ...transforms.slice(statAt)];
+	}
 	if (stackAt === -1) {
 		// Ahead of the JS transforms, which then see the padded grid: a smoothing
 		// pass (kde) needs every bin, and a JS stack sums a missing row as none,
@@ -2295,6 +2303,139 @@ function normalizeSQL(options: NormalizeOptions): SqlTransform {
 			return 'Normalize to percentages (SQL)';
 		}
 	};
+}
+
+// -----------------------------------------------------------------------------
+// binStat — a total over bins as a rate or a density (a histogram's `stat`)
+// -----------------------------------------------------------------------------
+
+/** What a histogram's bins show: the total, the total per unit of the binned axis, or a density. */
+export type BinStat = 'count' | 'density' | 'rate';
+
+/** A binStat() transform, with what the axis rules need of it (distribution-axis.ts). */
+export interface BinStatTransform extends SqlTransform {
+	readonly binStat: {
+		readonly stat: 'density' | 'rate';
+		readonly common: boolean;
+		/** The value axis, as the mark that adds it says (a RectXMark's is x); else the config's. */
+		readonly axis?: 'x' | 'y';
+	};
+}
+
+export function isBinStatTransform(t: Transform): t is BinStatTransform {
+	return t.type === 'binStat';
+}
+
+/**
+ * A mark's totals over bins (a `count()` or a `sum()`) divided by each bin's
+ * width (`rate`), or by its width and the total of every bin (`density`: area
+ * 1). `common` (default true): one total for the facet, so stacked series add
+ * up to the whole's density; false: each series its own, area 1 each.
+ *
+ * The SQL on the grouped (and padded) result, so a preagg table answers it as
+ * the base table does. Mark-agnostic: the value axis is the mark's
+ * (`valueAxisOf`), its channels (`y`, `y1`, `y2`) are scaled where the select
+ * has them, and the width is the binned axis's extent channels' (`x1` to
+ * `x2`): each bin's own, so calendar bins of unequal length are right, from
+ * the exact DOUBLE edges a time bin carries (seconds from its origin: an f32
+ * difference far from it rounds), else the channels as DOUBLE.
+ *
+ * A density's total is of every bin: under a bin window the result holds the
+ * window's only, so a mark with one is not windowed (needsWholeExtent). A row
+ * with no total or no width (a series a brush emptied) is 0, as in kde().
+ *
+ * Placed after topN() and dense() and before stack() (withBinStat,
+ * withDenseCategories): ranked and gathered into Other as totals, padded with
+ * zeros, then divided, then stacked.
+ */
+export function binStat(
+	stat: 'density' | 'rate',
+	options: { common?: boolean; axis?: 'x' | 'y' } = {}
+): BinStatTransform {
+	const common = options.common ?? true;
+	const given = options.axis;
+	return {
+		stage: 'sql',
+		type: 'binStat',
+		spec: { transform: 'binStat', stat, ...(common ? {} : { common: false }) },
+		binStat: { stat, common, ...(given ? { axis: given } : {}) },
+		apply(query: SelectQuery, config?: MarkConfig) {
+			const aliases = getSelectAliases(query);
+			const valueAxis = given ?? (valueAxisOf(config) === 'x' ? 'x' : 'y');
+			const bandAxis = valueAxis === 'x' ? 'y' : 'x';
+			const value = config?.[valueAxis];
+			// The bins' extent channels by axis, whichever of them the config names
+			// (a rect's names x2).
+			const lower = `${bandAxis}1`;
+			const upper = `${bandAxis}2`;
+			if (!value || !aliases.includes(value)) {
+				throw new Error(
+					`binStat: value column "${value ?? '(none)'}" not in query select [${aliases.join(', ')}].`
+				);
+			}
+			if (!aliases.includes(lower) || !aliases.includes(upper)) {
+				throw new Error(
+					`binStat: a bin's extent ("${lower}" to "${upper}") not in query select [${aliases.join(', ')}].`
+				);
+			}
+			const edge = (channel: string) =>
+				aliases.includes(binEdgeAlias(channel))
+					? column(binEdgeAlias(channel))
+					: sqlTag`CAST(${column(channel)} AS DOUBLE)`;
+			const width = sqlTag`(${edge(upper)} - ${edge(lower)})`;
+
+			let denominator = width;
+			if (stat === 'density') {
+				const keys: ExprNode[] = [];
+				if (aliases.includes('__facet')) keys.push(column('__facet') as unknown as ExprNode);
+				const series = stackSeriesOf(config);
+				if (!common && typeof series === 'string' && aliases.includes(series)) {
+					keys.push(column(series) as unknown as ExprNode);
+				}
+				const over =
+					keys.length === 0
+						? sqlTag`OVER ()`
+						: keys.length === 1
+							? sqlTag`OVER (PARTITION BY ${keys[0]})`
+							: sqlTag`OVER (PARTITION BY ${keys[0]}, ${keys[1]})`;
+				const v = sqlTag`CAST(${column(value)} AS DOUBLE)`;
+				const total = sqlTag`SUM(${v}) FILTER (WHERE NOT isnan(${v})) ${over}`;
+				denominator = sqlTag`(${total} * ${width})`;
+			}
+
+			const out = passthroughSelect(aliases);
+			for (const channel of [valueAxis, `${valueAxis}1`, `${valueAxis}2`]) {
+				if (!aliases.includes(channel)) continue;
+				out[channel] =
+					sqlTag`COALESCE(CAST(${column(channel)} AS DOUBLE) / NULLIF(${denominator}, 0), 0)`;
+			}
+			return Query.from({ __binstat_base: query }).select(out);
+		},
+		describe() {
+			return stat === 'rate' ? 'Totals per unit of the bins (SQL)' : 'Density over the bins (SQL)';
+		}
+	};
+}
+
+/**
+ * `transforms` with a mark's `stat` in place: none for `count`; else a binStat()
+ * ahead of the first SQL stack or normalize, or of the first JS transform, or
+ * last. A topN the author put first stays first; withDenseCategories then pads
+ * ahead of it.
+ */
+export function withBinStat(
+	transforms: Transform[],
+	stat: BinStat | null | undefined,
+	common?: boolean,
+	/** The mark's value axis: y for RectYMark (bins on x), x for RectXMark. */
+	axis?: 'x' | 'y'
+): Transform[] {
+	if (!stat || stat === 'count' || transforms.some(isBinStatTransform)) return transforms;
+	const t = binStat(stat, { common, axis });
+	const at = transforms.findIndex(
+		(x) => (x.stage === 'sql' && (x.type === 'stack' || x.type === 'normalize')) || x.stage === 'js'
+	);
+	return at === -1 ? [...transforms, t] : [...transforms.slice(0, at), t, ...transforms.slice(at)];
 }
 
 function normalizeJS(_options: NormalizeOptions): JsTransform {

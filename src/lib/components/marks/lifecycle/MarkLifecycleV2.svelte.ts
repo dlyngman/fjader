@@ -1231,6 +1231,7 @@ export class MarkLifecycleV2 {
 			rowLayout: () => this.rowLayout,
 			grid: () => this.#resultGrid,
 			hasJSTransforms: () => this.#transformCompiler.hasJSTransforms(),
+			needsWholeExtent: () => this.#transformCompiler.needsWholeExtent(),
 			fit: () => this.#reactiveConfig.fitDomain,
 			domainsSet: () => this.#dataDerivedDomainsSet,
 			// Seed initial bins from an already-ready scale view (e.g. replacing a
@@ -1586,7 +1587,8 @@ export class MarkLifecycleV2 {
 		// The table too: an axis is shared implicitly by table and column.
 		const facts = (axis: 'x' | 'y') => ({
 			table: typeof table === 'string' ? table : null,
-			derived: this.#transformCompiler.derivesAxis(axis, valueAxis)
+			derived: this.#transformCompiler.derivesAxis(axis, valueAxis),
+			title: this.#transformCompiler.axisTitle(axis, valueAxis)
 		});
 
 		for (const axis of ['x', 'y'] as const) {

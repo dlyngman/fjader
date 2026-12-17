@@ -777,7 +777,8 @@ export class ChartScales {
 		facts: ScaleRequirementFacts = {}
 	): void => {
 		let rawColumn: FieldRef | null = columnName;
-		const title = columnTitle(columnName);
+		// A transform's title for the value axis (a binStat's `density`), else the column's.
+		const title = facts.title ?? columnTitle(columnName);
 		// A stacked or normalized measure (`derived`, from the mark's transforms)
 		// is derived as an aggregate is: running sums or shares, not the column.
 		const aggregate = (isNode(rawColumn) && !!isAggregateExpression(rawColumn)) || !!facts.derived;

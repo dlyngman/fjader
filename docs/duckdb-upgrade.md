@@ -31,6 +31,27 @@ checked again.
 4. Where a number moved a lot, read the decision beside it: it may no longer be the right one.
 5. Update the versions and numbers on this page.
 
+## A histogram's `stat` (binStat)
+
+`stat: 'density' | 'rate'` on a rect mark divides each bin's total in SQL, on the grouped result:
+`COALESCE(CAST(y AS DOUBLE) / NULLIF(SUM(CAST(y AS DOUBLE)) FILTER (WHERE NOT isnan(...)) OVER
+(PARTITION BY facet[, series]) * width, 0), 0)` (`transforms/index.ts`, `binStat`).
+
+- **Explicit DOUBLE casts, not the engine's division types.** `count()` is BIGINT and `SUM` over it
+  HUGEINT; the cast keeps the division in DOUBLE on both engines instead of relying on how each
+  promotes HUGEINT / BIGINT.
+- **`SUM(...) FILTER (WHERE ...) OVER ()`** (an empty partition) is the whole result's total, and
+  NULLIF / COALESCE turn an empty partition (a series a brush emptied) into 0, not NULL.
+- **A time bin's width** is read from its exact DOUBLE edges (`__dplot_edge_*`, seconds from its
+  origin) where the query carries them: the f32 channels far from the origin round onto each
+  other, and their difference is 0.
+
+Check: `src/lib/transforms/bin-stat.integration.test.ts` (node engine): area 1 together, per series,
+per facet; rate; an emptied series 0; the exact edges' width; a stack's top over densities. If it
+fails after an upgrade, the density's denominator is what to read first. The browser engine has no
+separate check yet: `/test/distribution-axis` panels 13–16 draw densities, and a bar of a density
+histogram whose area is not 1 shows as a y axis out of scale with the same chart's `kde()`.
+
 ## A query's time origin (`QueryParts.timeOrigins`)
 
 A row mark counts a time channel from an origin near the view: the channel is
