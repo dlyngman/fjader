@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { inheritSelectBins, takesPartInBins } from '$lib/config/same-chart-bins';
 	import { getContext, onDestroy, untrack } from 'svelte';
 	import { MarkLifecycleV2 } from './lifecycle/MarkLifecycleV2.svelte';
 	import { LifecycleMount, createMarkPresence } from './lifecycle/mount-lifecycle.svelte';
@@ -197,7 +198,9 @@
 
 	// --- Config ---
 
-	const channelSelect = $derived(
+	// Three steps, so a change elsewhere in the chart stops at the grid's string
+	// (inheritSelectBins): the select, its inherited grid, the select with it.
+	const rawSelect = $derived(
 		buildSelectFromChannels({
 			x,
 			y,
@@ -205,6 +208,10 @@
 			...(markColor.selectField && { fill: markColor.selectField })
 		})
 	);
+	const binGrid = $derived(
+		chartContext.config.binInheritanceFor(table, rawSelect, takesPartInBins(transforms))
+	);
+	const channelSelect = $derived(inheritSelectBins(rawSelect, binGrid));
 	const resolvedTip = $derived(resolveTip(tip, channelSelect));
 
 	/**

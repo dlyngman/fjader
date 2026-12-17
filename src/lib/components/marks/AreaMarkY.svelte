@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { inheritSelectBins, takesPartInBins } from '$lib/config/same-chart-bins';
 	import { distributionFit } from './utils/distribution-fit';
 	import { pathDimChannels, pathDimTooltipColumns } from './utils/path-dim';
 	import { READS_RUNS_AND_GRIDS } from './lifecycle/row-layout';
@@ -227,7 +228,9 @@
 	let showBothBoundaries = $derived(typeof entry.y1 === 'string' && !hasStackTransform);
 
 	// Config with _orderConfig for automatic ORDER BY (series, dimension) — reads from entry
-	const channelSelect = $derived(
+	// Three steps, so a change elsewhere in the chart stops at the grid's string
+	// (inheritSelectBins): the select, its inherited grid, the select with it.
+	const rawSelect = $derived(
 		buildSelectFromChannels({
 			// A bin() draws at its bins' centres and brings their edges (path-dim.ts).
 			...pathDimChannels('x', entry.x),
@@ -239,6 +242,10 @@
 			...(entry.order != null && { __order: entry.order })
 		})
 	);
+	const binGrid = $derived(
+		chartContext.config.binInheritanceFor(entry.table, rawSelect, takesPartInBins(entry.transforms))
+	);
+	const channelSelect = $derived(inheritSelectBins(rawSelect, binGrid));
 	const resolvedTip = $derived(resolveTip(entry.tip, channelSelect));
 
 	// The mark's fit (fitDomain), resolved: y where the prop names no axis.

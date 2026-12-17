@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { inheritSelectBins, takesPartInBins } from '$lib/config/same-chart-bins';
 	import { reportPropProblem } from './utils/prop-problem';
 	import { resolveFitDomain, fitScaleConfig } from './utils/fit-domain';
 	import type { FitDomainProp } from './utils/fit-domain';
@@ -222,7 +223,9 @@
 	});
 
 	// 2. Config — reads from entry
-	const channelSelect = $derived(
+	// Three steps, so a change elsewhere in the chart stops at the grid's string
+	// (inheritSelectBins): the select, its inherited grid, the select with it.
+	const rawSelect = $derived(
 		buildSelectFromChannels({
 			x1: ex1,
 			x2: ex2,
@@ -231,6 +234,10 @@
 			...(markColor.selectField && { fill: markColor.selectField })
 		})
 	);
+	const binGrid = $derived(
+		chartContext.config.binInheritanceFor(entry.table, rawSelect, takesPartInBins(entry.transforms))
+	);
+	const channelSelect = $derived(inheritSelectBins(rawSelect, binGrid));
 	const resolvedTip = $derived(resolveTip(entry.tip, channelSelect));
 
 	// The mark's fit (fitDomain), resolved: y where the prop names no axis.

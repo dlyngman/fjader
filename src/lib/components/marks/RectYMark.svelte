@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { inheritSelectBins, takesPartInBins } from '$lib/config/same-chart-bins';
 	import { reportPropProblem } from './utils/prop-problem';
 	import { fitScaleConfig, type FitDomainProp } from './utils/fit-domain';
 	import { distributionFit } from './utils/distribution-fit';
@@ -205,7 +206,9 @@
 	const hasAggregateY = $derived(isNode(y2) && y2.type === 'AGGREGATE');
 
 	// 2. Config — reads from entry
-	const channelSelect = $derived(
+	// Three steps, so a change elsewhere in the chart stops at the grid's string
+	// (inheritSelectBins): the select, its inherited grid, the select with it.
+	const rawSelect = $derived(
 		buildSelectFromChannels({
 			x1: x1Expanded,
 			x2: x2Expanded,
@@ -214,6 +217,10 @@
 			...(markColor.selectField && { fill: markColor.selectField })
 		})
 	);
+	const binGrid = $derived(
+		chartContext.config.binInheritanceFor(entry.table, rawSelect, takesPartInBins(entry.transforms))
+	);
+	const channelSelect = $derived(inheritSelectBins(rawSelect, binGrid));
 	// A `stat` over the bins (binStat), placed by withBinStat: refused with a
 	// message where the value is no total over bins.
 	const statProblem = $derived(binStatProblem(entry.stat, channelSelect));
