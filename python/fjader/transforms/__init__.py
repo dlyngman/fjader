@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 from .js import (
     DodgeTransform,
+    KdeTransform,
     NormalizeTransform,
     StackXTransform,
     StackYTransform,
@@ -54,3 +55,37 @@ def normalize() -> NormalizeTransform:
 
 def dodge(*, bandwidth: float | None = None) -> DodgeTransform:
     return DodgeTransform(bandwidth=bandwidth)
+
+
+def kde(
+    *,
+    bandwidth: float | None = None,
+    stat: Literal["density", "rate", "count"] | None = None,
+    common: bool | None = None,
+    boundary: Literal["reflect", "zero"] | None = None,
+    adjust: float | None = None,
+    binning: Literal["linear", "simple"] | None = None,
+) -> KdeTransform:
+    """A kernel density estimate along a binned axis (a binned line or area).
+
+    Args:
+        bandwidth: The kernel's standard deviation, in the binned axis's data
+            units. Default: Silverman's rule, per series.
+        stat: ``"density"`` (default, area 1), ``"rate"`` (per unit of the
+            axis) or ``"count"`` (per bin, for a curve on a histogram's axis).
+        common: For a density: one total for a facet's series (default, so
+            stacked series add up to 1), or ``False``, each series area 1.
+        boundary: ``"reflect"`` (default) or ``"zero"`` past the grid's ends.
+        adjust: A factor on the bandwidth (default 1); the chart's command
+            palette and Shift+scroll scrub it.
+        binning: ``"linear"`` (default, where the value is a count or a sum)
+            or ``"simple"``.
+    """
+    return KdeTransform(
+        bandwidth=bandwidth,
+        stat=stat,
+        common=common,
+        boundary=boundary,
+        adjust=adjust,
+        binning=binning,
+    )
