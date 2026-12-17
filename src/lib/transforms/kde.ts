@@ -4,181 +4,179 @@
  * The database bins (a count, or any measure, per bin and series) and
  * `dense()` pads the result to a grid, every bin of every series, row
  * `(f·B + b)·S + s` (row-layout.ts). This smooths each (facet, series) lane
- * of the value channel along its bins with a Gaussian kernel: applied as it
- * is under two bins, approximated by three box blurs from there (smoothLane).
- * One pass over typed arrays per lane, O(bins) whatever the bandwidth, no
- * allocation but the output column. Its input is bounded by the
- * screen (bins × series), not by the data, so it runs in JS, where the y
- * domain, tooltips and a JS stack read its values (AGENTS.md, JS transforms).
+ * of the value axis's columns along its bins with a Gaussian kernel: Deriche's
+ * recursive filter, two complex first-order recursions each way, O(bins)
+ * whatever the bandwidth, continuous in it, scratch the size of one lane, no
+ * allocation but the output columns. Its input is bounded by the screen
+ * (bins × series), not by the data, so it runs in JS, where the y domain,
+ * tooltips and a JS stack read its values (AGENTS.md, JS transforms).
  *
  * - The bandwidth is the kernel's standard deviation in the binned axis's
  *   data units (on a time axis, its seconds): the curve keeps its shape when
  *   a zoom rebins. Absent, Silverman's rule per series, from the binned
- *   values as counts, and at least 1.5 bins (MIN_DEFAULT_BINS).
- * - The output is in the value's own units ("smoothed counts"): each series
- *   keeps its total, so a stack of smoothed series is the smoothed stack.
- * - Beyond the first and last bin is zero: mass within a bandwidth or so of
- *   either end is cut off. Extending the bins past the data is to come, with
- *   the scaling to a unit area, as options.
+ *   values as counts, in data units like the rest: it does not change with
+ *   the bin width (only through the bins' centres, by a little).
+ * - `stat`: `density` (the default) divides by the total and the bin width,
+ *   area 1, per facet (`common`, the default) or per series; `rate` divides
+ *   by the bin width, in the measure's units per unit of the axis; `count` is
+ *   per bin, as the bins are. The first two do not change with the bin width.
+ * - `boundary`: `reflect` (the default) mirrors each lane about the grid's
+ *   end edges, over and over, so mass is kept to machine precision whatever
+ *   the bandwidth (the recursions start from the mirrored series' sum, in
+ *   closed form); `zero` is the plain estimate of data that is zero past
+ *   the bins, which sags at a hard edge and loses its tails.
  * - A lane with no finite value (a series padded in as a gap) stays as it is;
  *   a NaN bin within a lane counts as zero.
  *
  * References:
+ * - Deriche (1993), "Recursively Implementing the Gaussian and Its Derivatives" (INRIA RR-1893) — the recursive Gaussian (POLES).
  * - Heer (2021), "Fast & Accurate Gaussian Kernel Density Estimation" (IEEE VIS) — binned O(bins) Gaussian KDE.
- * - Kovesi (2010), "Fast Almost-Gaussian Filtering" (DICTA) — three-pass box widths (boxWidths).
  * - Silverman (1986), "Density Estimation for Statistics and Data Analysis" — bandwidth rule of thumb (silverman).
  */
 import type { JsTransform, MarkConfig } from '$lib/types';
 import type { DataAccessor } from '$lib/data/DataAccessor';
 
-/**
- * The default bandwidth's floor, in bins. The bins are the finest detail the
- * data has once binned: on many rows Silverman's rule asks for less than a bin
- * (229k flights binned by 2 minutes: 0.97 minutes), and a kernel that narrow
- * only redraws the bins' steps. An explicit bandwidth is not floored.
- */
-export const MIN_DEFAULT_BINS = 1.5;
+/** What kde() writes: a density (area 1), a rate per unit of the axis, or a count per bin. */
+export type KdeStat = 'density' | 'rate' | 'count';
+/** How a lane meets the grid's ends: mirrored, or zero past them. */
+export type KdeBoundary = 'reflect' | 'zero';
 
 export interface KdeOptions {
 	/**
 	 * The kernel's standard deviation, in the binned axis's data units. A
 	 * getter is read on each result. Absent (or not a positive number):
-	 * Silverman's rule, per series, and at least 1.5 bins.
+	 * Silverman's rule, per series.
 	 */
 	bandwidth?: number | (() => number | null | undefined);
+	/** `density` (the default), `rate` or `count`. */
+	stat?: KdeStat;
+	/**
+	 * For `density`: one total for all the series of a facet (the default),
+	 * so stacked series add up to area 1 and each one's height says its share;
+	 * or, `false`, each series its own, area 1 each, to compare shapes. A
+	 * getter is read on each result, as the bandwidth's: a toggle eases the
+	 * axis instead of rebuilding the mark.
+	 */
+	common?: boolean | (() => boolean | null | undefined);
+	/** `reflect` (the default) or `zero`. */
+	boundary?: KdeBoundary;
 }
 
-/** Each lane's sigma, in bins: grown, never shrunk. */
-let sigmas = new Float64Array(0);
+/**
+ * Deriche's fit of a Gaussian of standard deviation σ (1993, 4th order):
+ * h(t) ≈ Σ (a cos(ω t/σ) + b sin(ω t/σ)) · e^(−λ t/σ), two terms. Each is the
+ * real part of c · r^t with c = a − ib and r = e^((−λ + iω)/σ): a complex
+ * first-order recursion, run forward for t ≥ 0 and backward for t ≥ 1.
+ * Against the exact Gaussian sampled at whole bins it is within 0.05 % of the
+ * peak from σ = 0.05 bins up (kde.test.ts), so no other kernel is needed.
+ */
+const POLES = [
+	{ a: 1.68, b: 3.735, omega: 0.6318, lambda: 1.783 },
+	{ a: -0.6803, b: -0.2598, omega: 1.997, lambda: 1.723 }
+] as const;
 
 /**
- * Lane (f, s) of `values` into `lane`, a NaN as zero. Whether it has any
- * finite value: one with none (a series padded in as a gap) is left as it is.
+ * Past this many lanes' lengths a wider kernel changes nothing visible (a
+ * reflected lane is flat to well under 0.1 %), and r^2B nears 1, where the
+ * closed form's division loses precision.
  */
-function loadLane(
-	values: ArrayLike<number>,
+const MAX_SIGMA_LANES = 16;
+
+/** One lane's smoothed values while both passes add up. Grown, never shrunk. */
+let sumScratch = new Float64Array(0);
+
+/**
+ * `lane` (its first `n`) smoothed in place by a Gaussian of `sigmaBins`
+ * bins, its ends as `boundary` says. Mass is kept exactly with `reflect`.
+ */
+export function smoothLane(
 	lane: Float64Array,
-	f: number,
-	s: number,
-	bins: number,
-	series: number
-): boolean {
-	let any = false;
-	for (let b = 0; b < bins; b++) {
-		const v = Number(values[(f * bins + b) * series + s]);
-		const finite = Number.isFinite(v);
-		any ||= finite;
-		lane[b] = finite ? v : 0;
-	}
-	return any;
-}
-
-/** A lane's values: grown, never shrunk, reused by every lane. */
-let laneA = new Float64Array(0);
-
-function lanes(bins: number): void {
-	if (laneA.length < bins) laneA = new Float64Array(bins);
-}
-
-/**
- * The widths of three box blurs whose sum approximates a Gaussian of `sigma`
- * (in bins): odd, the larger ones last. Sigma under about half a bin is the
- * identity (width 1).
- */
-export function boxWidths(sigma: number): [number, number, number] {
-	if (!(sigma > 0)) return [1, 1, 1];
-	const variance = sigma * sigma;
-	let lower = Math.floor(Math.sqrt(4 * variance + 1));
-	if (lower % 2 === 0) lower--;
-	const upper = lower + 2;
-	const m = Math.round((12 * variance - 3 * lower * lower - 12 * lower - 9) / (-4 * lower - 4));
-	return [0 < m ? lower : upper, 1 < m ? lower : upper, 2 < m ? lower : upper];
-}
-
-/** `src` blurred into `dst` by a box of `width` (odd), zero beyond either end. */
-function boxBlur(src: Float64Array, dst: Float64Array, n: number, width: number): void {
-	const r = (width - 1) >> 1;
-	if (r <= 0) {
-		for (let i = 0; i < n; i++) dst[i] = src[i];
-		return;
-	}
-	let sum = 0;
-	for (let k = 0; k <= r && k < n; k++) sum += src[k];
-	for (let i = 0; i < n; i++) {
-		dst[i] = sum / width;
-		const enter = i + r + 1;
-		if (enter < n) sum += src[enter];
-		const leave = i - r;
-		if (leave >= 0) sum -= src[leave];
-	}
-}
-
-/** Under this many bins the Gaussian is applied as it is: three boxes approximate it poorly there. */
-export const EXACT_BELOW = 2;
-/** Its reach, in standard deviations: what lies further adds under 0.01 % of the weight. */
-const EXACT_REACH = 4;
-/** The exact kernel's weights, at offsets 0 to its reach: at most EXACT_BELOW · EXACT_REACH + 1. */
-const weights = new Float64Array(EXACT_BELOW * EXACT_REACH + 2);
-
-/**
- * `lane` (its first `n`) smoothed in place by a Gaussian of `sigmaBins` bins
- * (at most `n`), zero beyond the bins either way.
- *
- * Under EXACT_BELOW bins, the Gaussian sampled at whole bins and normalized,
- * applied directly: a few bins either side, so still O(bins). From there,
- * three box blurs, O(bins) whatever sigma: blurred with the kernel's whole
- * reach of zeros on either side (the three radii added up), then the middle
- * kept, the convolution of data that is zero beyond the bins. Blurring the
- * lane alone would drop, at each of the three passes, what a later pass
- * brings back in.
- */
-export function smoothLane(lane: Float64Array, n: number, sigmaBins: number): void {
-	if (!(sigmaBins > 0)) return;
-	// Past the grid's own length a wider kernel only flattens what is already
-	// flat, and its reach is the scratch buffers' length: a bandwidth of 1e6
-	// on a hundred bins would allocate for a million.
-	const sigma = Math.min(sigmaBins, Math.max(n, 1));
-	if (sigma < EXACT_BELOW) return gaussianLane(lane, n, sigma);
-	const widths = boxWidths(sigma);
-	const reach = ((widths[0] - 1) >> 1) + ((widths[1] - 1) >> 1) + ((widths[2] - 1) >> 1);
-	const m = n + 2 * reach;
-	padded(m);
-	padA.fill(0, 0, m);
-	for (let i = 0; i < n; i++) padA[reach + i] = lane[i];
-	boxBlur(padA, padB, m, widths[0]);
-	boxBlur(padB, padA, m, widths[1]);
-	boxBlur(padA, padB, m, widths[2]);
-	for (let i = 0; i < n; i++) lane[i] = padB[reach + i];
-}
-
-/** `lane` convolved with a Gaussian of `sigma` bins sampled at whole bins (EXACT_BELOW). */
-function gaussianLane(lane: Float64Array, n: number, sigma: number): void {
-	const reach = Math.min(Math.ceil(EXACT_REACH * sigma), weights.length - 1);
-	let total = 0;
-	for (let d = 0; d <= reach; d++) {
-		weights[d] = Math.exp(-(d * d) / (2 * sigma * sigma));
-		total += d === 0 ? weights[d] : 2 * weights[d];
-	}
-	padded(n);
-	for (let i = 0; i < n; i++) padA[i] = lane[i];
-	for (let i = 0; i < n; i++) {
-		let sum = padA[i] * weights[0];
-		for (let d = 1; d <= reach; d++) {
-			if (i - d >= 0) sum += padA[i - d] * weights[d];
-			if (i + d < n) sum += padA[i + d] * weights[d];
+	n: number,
+	sigmaBins: number,
+	boundary: KdeBoundary = 'reflect'
+): void {
+	if (!(sigmaBins > 0) || n === 0) return;
+	const sigma = Math.min(sigmaBins, MAX_SIGMA_LANES * n);
+	if (sumScratch.length < n) sumScratch = new Float64Array(n);
+	const y = sumScratch;
+	y.fill(0, 0, n);
+	const reflect = boundary === 'reflect';
+	let norm = 0;
+	for (const { a, b, omega, lambda } of POLES) {
+		const m = Math.exp(-lambda / sigma);
+		const rr = m * Math.cos(omega / sigma);
+		const ri = m * Math.sin(omega / sigma);
+		const cr = a;
+		const ci = -b;
+		// The forward state before bin 0, and the backward one after bin n − 1:
+		// zero, or the mirrored series' sum, one period of 2n over (1 − r^2n).
+		let sr = 0;
+		let si = 0;
+		let tr = 0;
+		let ti = 0;
+		if (reflect) {
+			// Forward: Σ_{k≥0} r^k x(−1−k), the series behind bin 0 read
+			// backwards, x0 … x(n−1) then x(n−1) … x0, again and again.
+			let accR = 0;
+			let accI = 0;
+			let pr = 1;
+			let pi = 0;
+			for (let k = 0; k < 2 * n; k++) {
+				const v = k < n ? lane[k] : lane[2 * n - 1 - k];
+				accR += pr * v;
+				accI += pi * v;
+				const nr = pr * rr - pi * ri;
+				pi = pr * ri + pi * rr;
+				pr = nr;
+			}
+			[sr, si] = divide(accR, accI, 1 - pr, -pi);
+			// r^2n, kept: the backward sum's period too. Not worked out again by
+			// dividing r^(2n+1) by r, which is 0 / 0 once |r| underflows (sigma
+			// under about 0.005 bins: the kernel is then the identity).
+			const periodR = pr;
+			const periodI = pi;
+			// Backward: Σ_{k≥1} r^k x(n−1+k), the series past the last bin,
+			// x(n−1) … x0 then x0 … x(n−1), again and again.
+			accR = 0;
+			accI = 0;
+			pr = rr;
+			pi = ri;
+			for (let k = 1; k <= 2 * n; k++) {
+				const v = k <= n ? lane[n - k] : lane[k - n - 1];
+				accR += pr * v;
+				accI += pi * v;
+				const nr = pr * rr - pi * ri;
+				pi = pr * ri + pi * rr;
+				pr = nr;
+			}
+			[tr, ti] = divide(accR, accI, 1 - periodR, -periodI);
 		}
-		lane[i] = sum / total;
+		// Forward: s(i) = x(i) + r s(i − 1); adds Re c s(i), the terms t ≥ 0.
+		for (let i = 0; i < n; i++) {
+			const nr = lane[i] + rr * sr - ri * si;
+			si = rr * si + ri * sr;
+			sr = nr;
+			y[i] += cr * sr - ci * si;
+		}
+		// Backward: t(i) = r (x(i + 1) + t(i + 1)); adds Re c t(i), the terms t ≥ 1.
+		for (let i = n - 1; i >= 0; i--) {
+			y[i] += cr * tr - ci * ti;
+			const xr = lane[i] + tr;
+			const nr = rr * xr - ri * ti;
+			ti = rr * ti + ri * xr;
+			tr = nr;
+		}
+		// The kernel's sum over all t: Re c (1 + r) / (1 − r).
+		const [qr, qi] = divide(1 + rr, ri, 1 - rr, -ri);
+		norm += cr * qr - ci * qi;
 	}
+	for (let i = 0; i < n; i++) lane[i] = y[i] / norm;
 }
 
-/** The padded lane and its second buffer: grown, never shrunk. */
-let padA = new Float64Array(0);
-let padB = new Float64Array(0);
-
-function padded(length: number): void {
-	if (padA.length >= length) return;
-	padA = new Float64Array(length);
-	padB = new Float64Array(length);
+/** (ar + i·ai) / (br + i·bi). */
+function divide(ar: number, ai: number, br: number, bi: number): [number, number] {
+	const d = br * br + bi * bi;
+	return [(ar * br + ai * bi) / d, (ai * br - ar * bi) / d];
 }
 
 /**
@@ -243,9 +241,43 @@ function binPositions(data: DataAccessor, band: string, bins: number, series: nu
 	return Number.isFinite(first) && width > 0 ? { start: first, width } : null;
 }
 
+/** Each lane's sigma in bins, and its total before smoothing: grown, never shrunk. */
+let sigmas = new Float64Array(0);
+let totals = new Float64Array(0);
+/** A lane's values: grown, never shrunk, reused by every lane. */
+let laneScratch = new Float64Array(0);
+
+/**
+ * Lane (f, s) of `values` into `lane`, a NaN as zero. Its sum, or NaN when
+ * it has no finite value (a series padded in as a gap: left as it is).
+ */
+function loadLane(
+	values: ArrayLike<number>,
+	lane: Float64Array,
+	f: number,
+	s: number,
+	bins: number,
+	series: number
+): number {
+	let any = false;
+	let sum = 0;
+	for (let b = 0; b < bins; b++) {
+		const v = Number(values[(f * bins + b) * series + s]);
+		const finite = Number.isFinite(v);
+		any ||= finite;
+		lane[b] = finite ? v : 0;
+		if (finite) sum += v;
+	}
+	return any ? sum : NaN;
+}
+
 export function kde(options: KdeOptions = {}): JsTransform {
 	const given = options.bandwidth;
 	const bandwidth = typeof given === 'function' ? given : () => given;
+	const stat: KdeStat = options.stat ?? 'density';
+	const givenCommon = options.common;
+	const commonOf = typeof givenCommon === 'function' ? givenCommon : () => givenCommon;
+	const boundary: KdeBoundary = options.boundary ?? 'reflect';
 	let warned = '';
 	const warnOnce = (why: string) => {
 		if (warned === why) return;
@@ -255,7 +287,13 @@ export function kde(options: KdeOptions = {}): JsTransform {
 	return {
 		stage: 'js',
 		type: 'kde',
-		spec: { transform: 'kde', ...(typeof given === 'number' && { bandwidth: given }) },
+		spec: {
+			transform: 'kde',
+			...(typeof given === 'number' && { bandwidth: given }),
+			...(options.stat !== undefined && { stat: options.stat }),
+			...(typeof givenCommon === 'boolean' && { common: givenCommon }),
+			...(options.boundary !== undefined && { boundary: options.boundary })
+		},
 		apply(data: DataAccessor, config: MarkConfig): DataAccessor {
 			const value = config.valueAxis;
 			const layout = config.rowLayout;
@@ -283,24 +321,49 @@ export function kde(options: KdeOptions = {}): JsTransform {
 				warnOnce(`its ${primary ? band : value} channel cannot be read`);
 				return data;
 			}
-			// Each lane's sigma, in bins, from the first of them: the same for all.
 			const lanesCount = facets * series;
-			if (sigmas.length < lanesCount) sigmas = new Float64Array(lanesCount);
+			if (sigmas.length < lanesCount) {
+				sigmas = new Float64Array(lanesCount);
+				totals = new Float64Array(lanesCount);
+			}
+			if (laneScratch.length < bins) laneScratch = new Float64Array(bins);
+			const lane = laneScratch;
+			// Each lane's sigma and total from the first column, the same for all.
 			const fixed = bandwidth();
-			lanes(bins);
-			const lane = laneA;
 			const main = data.getColumn(primary) as ArrayLike<number>;
 			for (let f = 0; f < facets; f++) {
 				for (let s = 0; s < series; s++) {
-					const at0 = loadLane(main, lane, f, s, bins, series);
-					sigmas[f * series + s] = !at0
+					const total = loadLane(main, lane, f, s, bins, series);
+					totals[f * series + s] = total;
+					sigmas[f * series + s] = Number.isNaN(total)
 						? NaN
 						: (typeof fixed === 'number' && fixed > 0
 								? fixed
-								: Math.max(
-										silverman(lane, bins, at.start, at.width),
-										MIN_DEFAULT_BINS * at.width
-									)) / at.width;
+								: silverman(lane, bins, at.start, at.width)) / at.width;
+				}
+			}
+			// What each lane is divided by: its total (or its facet's) and the
+			// bin width for a density, the bin width for a rate, nothing for a
+			// count. A density of a signed measure means nothing: said once.
+			if (stat === 'density') {
+				const common = commonOf() ?? true;
+				for (let f = 0; f < facets; f++) {
+					let facetTotal = 0;
+					for (let s = 0; s < series; s++) {
+						const t = totals[f * series + s];
+						if (!Number.isNaN(t)) facetTotal += t;
+					}
+					for (let s = 0; s < series; s++) {
+						const own = totals[f * series + s];
+						const t = common ? facetTotal : own;
+						// Any series below zero, not only the total: one of +100 and one
+						// of −50 add up to +50, and neither is a density.
+						if (t < 0 || own < 0) {
+							warnOnce('a density needs values of one sign, and these add up below zero');
+							return data;
+						}
+						totals[f * series + s] = Number.isNaN(totals[f * series + s]) ? NaN : t * at.width;
+					}
 				}
 			}
 			const overlays: Record<string, Float32Array> = {};
@@ -309,7 +372,7 @@ export function kde(options: KdeOptions = {}): JsTransform {
 				const out = new Float32Array(data.length);
 				for (let f = 0; f < facets; f++) {
 					for (let s = 0; s < series; s++) {
-						const any = loadLane(values, lane, f, s, bins, series);
+						const any = !Number.isNaN(loadLane(values, lane, f, s, bins, series));
 						const sigma = sigmas[f * series + s];
 						if (!any || Number.isNaN(sigma)) {
 							for (let b = 0; b < bins; b++) {
@@ -317,8 +380,13 @@ export function kde(options: KdeOptions = {}): JsTransform {
 							}
 							continue;
 						}
-						smoothLane(lane, bins, sigma);
-						for (let b = 0; b < bins; b++) out[(f * bins + b) * series + s] = lane[b];
+						smoothLane(lane, bins, sigma, boundary);
+						// A total of zero (a series a filter emptied) is zeros, said nothing.
+						const divisor =
+							stat === 'count' ? 1 : stat === 'rate' ? at.width : totals[f * series + s];
+						for (let b = 0; b < bins; b++) {
+							out[(f * bins + b) * series + s] = divisor === 0 ? 0 : lane[b] / divisor;
+						}
 					}
 				}
 				overlays[name] = out;
@@ -327,7 +395,8 @@ export function kde(options: KdeOptions = {}): JsTransform {
 		},
 		describe() {
 			const b = bandwidth();
-			return typeof b === 'number' && b > 0 ? `KDE (bandwidth ${b})` : 'KDE (Silverman)';
+			const h = typeof b === 'number' && b > 0 ? `bandwidth ${b}` : 'Silverman';
+			return `KDE (${stat}, ${h}, ${boundary})`;
 		}
 	};
 }

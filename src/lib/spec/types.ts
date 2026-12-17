@@ -522,6 +522,12 @@ export interface DodgeTransformSpec {
 export interface KdeTransformSpec {
 	transform: 'kde';
 	bandwidth?: number;
+	/** `density` (default: area 1), `rate` (per unit of the axis) or `count` (per bin). */
+	stat?: 'density' | 'rate' | 'count';
+	/** For a density: one total for a facet's series (default), or each series its own. */
+	common?: boolean;
+	/** `reflect` (default) or `zero` past the grid's ends. */
+	boundary?: 'reflect' | 'zero';
 }
 
 // =============================================================================

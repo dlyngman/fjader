@@ -1,11 +1,29 @@
 import { describe, expect, it, vi } from 'vitest';
-import { boxWidths, kde, MIN_DEFAULT_BINS, silverman, smoothLane } from './kde';
+import { kde, silverman, smoothLane } from './kde';
 import { normalize, stackY, topN, withDenseCategories } from './index';
+import { parseTransforms } from '$lib/spec/TransformParser';
 import { ColumnDataAccessor } from '$lib/data/DataAccessor';
 import type { MarkConfig } from '$lib/types';
 
-/** The variance three boxes of these widths add up to: each (w² − 1) / 12. */
-const variance = (widths: number[]) => widths.reduce((sum, w) => sum + (w * w - 1) / 12, 0);
+/** The Gaussian of `sigma` bins sampled at whole bins, normalized, applied with zeros past the ends. */
+function exact(x: Float64Array, sigma: number): Float64Array {
+	const n = x.length;
+	const reach = Math.ceil(8 * sigma) + 1;
+	let total = 0;
+	for (let d = -reach; d <= reach; d++) total += Math.exp(-(d * d) / (2 * sigma * sigma));
+	const y = new Float64Array(n);
+	for (let i = 0; i < n; i++) {
+		let s = 0;
+		for (let d = -reach; d <= reach; d++) {
+			const j = i + d;
+			if (j >= 0 && j < n) s += x[j] * Math.exp(-(d * d) / (2 * sigma * sigma));
+		}
+		y[i] = s / total;
+	}
+	return y;
+}
+
+const sum = (a: ArrayLike<number>) => Array.from(a).reduce((s, v) => s + v, 0);
 
 describe('withDenseCategories: dense() before the JS transforms', () => {
 	const kinds = (transforms: ReturnType<typeof withDenseCategories>) =>
@@ -30,210 +48,323 @@ describe('withDenseCategories: dense() before the JS transforms', () => {
 	});
 });
 
-describe('boxWidths', () => {
-	it('is the identity under about half a bin', () => {
-		expect(boxWidths(0)).toEqual([1, 1, 1]);
-		expect(boxWidths(0.3)).toEqual([1, 1, 1]);
-	});
-
-	it('adds up to the Gaussian’s variance, within a box step', () => {
-		for (const sigma of [1, 2.5, 5, 12, 40]) {
-			const widths = boxWidths(sigma);
-			expect(widths.every((w) => w % 2 === 1)).toBe(true);
-			expect(Math.abs(variance(widths) - sigma * sigma)).toBeLessThan(sigma + 1);
+describe('smoothLane: Deriche’s recursive Gaussian', () => {
+	it('is the sampled Gaussian within 0.05 % of its peak, from 0.05 bins to 100', () => {
+		for (const sigma of [0.05, 0.2, 0.5, 1, 1.5, 2, 3, 7, 20, 100]) {
+			const n = Math.max(41, Math.ceil(16 * sigma) + 1);
+			const lane = new Float64Array(n);
+			lane[n >> 1] = 1;
+			const want = exact(lane, sigma);
+			smoothLane(lane, n, sigma, 'zero');
+			const peak = Math.max(...want);
+			let error = 0;
+			for (let i = 0; i < n; i++) error = Math.max(error, Math.abs(lane[i] - want[i]));
+			expect(error / peak).toBeLessThan(5e-4);
 		}
 	});
-});
 
-describe('smoothLane', () => {
-	it('keeps the mass away from the ends, and spreads an impulse by sigma', () => {
-		const n = 201;
+	it('is continuous in sigma, and flattens as it grows: no step anywhere', () => {
+		const n = 101;
+		let lastPeak = Infinity;
+		for (let sigma = 0.3; sigma < 30; sigma *= 1.05) {
+			const at = (s: number) => {
+				const lane = new Float64Array(n);
+				lane[50] = 1;
+				smoothLane(lane, n, s);
+				return lane[50];
+			};
+			const peak = at(sigma);
+			expect(peak).toBeLessThan(lastPeak);
+			expect(Math.abs(at(sigma * (1 + 1e-6)) - peak) / peak).toBeLessThan(1e-5);
+			lastPeak = peak;
+		}
+	});
+
+	it('reflect: a flat lane stays flat, and mass is kept whatever sigma', () => {
+		const n = 40;
+		for (const sigma of [0.5, 3, n / 2, n, 4 * n]) {
+			const flat = new Float64Array(n).fill(7);
+			smoothLane(flat, n, sigma, 'reflect');
+			for (let i = 0; i < n; i++) expect(flat[i]).toBeCloseTo(7, 10);
+			const edge = new Float64Array(n);
+			edge[0] = 100;
+			edge[n - 1] = 50;
+			smoothLane(edge, n, sigma, 'reflect');
+			expect(sum(edge)).toBeCloseTo(150, 9);
+		}
+	});
+
+	it('reflect mirrors about the bin edge: an impulse in bin 0 is its kernel folded back', () => {
+		const n = 30;
 		const lane = new Float64Array(n);
-		lane[100] = 1000;
-		smoothLane(lane, n, 8);
-		let mass = 0;
-		let second = 0;
-		for (let i = 0; i < n; i++) {
-			mass += lane[i];
-			second += lane[i] * (i - 100) * (i - 100);
-		}
-		expect(mass).toBeCloseTo(1000, 6);
-		expect(Math.sqrt(second / mass)).toBeCloseTo(8, 0);
-		// Symmetric about the impulse.
-		for (let k = 1; k < 40; k++) expect(lane[100 - k]).toBeCloseTo(lane[100 + k], 9);
+		lane[0] = 1;
+		smoothLane(lane, n, 2, 'reflect');
+		// Bin −1 is bin 0's mirror, bin −2 bin 1's: folded, bin 0 holds g(0) + g(1).
+		const wide = new Float64Array(2 * n);
+		wide[n] = 1;
+		const g = exact(wide, 2);
+		expect(lane[0]).toBeCloseTo(g[n] + g[n - 1], 3);
+		expect(lane[1]).toBeCloseTo(g[n + 1] + g[n - 2], 3);
 	});
 
-	it('under two bins, applies the Gaussian itself: an impulse spreads by sigma', () => {
-		for (const sigma of [0.5, 1, 1.9]) {
-			const lane = new Float64Array(41);
-			lane[20] = 1;
-			smoothLane(lane, 41, sigma);
-			let mass = 0;
-			let second = 0;
-			for (let i = 0; i < 41; i++) {
-				mass += lane[i];
-				second += lane[i] * (i - 20) * (i - 20);
-			}
-			expect(mass).toBeCloseTo(1, 9);
-			// Sampled at whole bins, its spread is sigma's within a few percent from half a bin.
-			expect(Math.sqrt(second)).toBeCloseTo(sigma, 1);
-			expect(lane[21]).toBeCloseTo(Math.exp(-1 / (2 * sigma * sigma)) * lane[20], 9);
+	it('a sigma of 0.001 bins is the identity, with no NaN (|r| underflows)', () => {
+		for (const boundary of ['reflect', 'zero'] as const) {
+			const lane = Float64Array.from([3, 0, 7, 1, 0, 2]);
+			smoothLane(lane, 6, 0.001, boundary);
+			expect(Array.from(lane)).toEqual([3, 0, 7, 1, 0, 2].map((v) => expect.closeTo(v, 9)));
 		}
 	});
 
-	it('a sigma of half a bin still smooths (three boxes would not)', () => {
-		const lane = new Float64Array([0, 0, 10, 0, 0]);
-		smoothLane(lane, 5, 0.5);
-		expect(lane[2]).toBeLessThan(10);
-		expect(lane[1]).toBeGreaterThan(0);
-	});
-
-	it('caps a huge bandwidth at the grid’s length: no scratch for a million bins', () => {
-		const lane = new Float64Array(100);
-		lane[50] = 100;
-		smoothLane(lane, 100, 1e6);
-		const capped = new Float64Array(100);
-		capped[50] = 100;
-		smoothLane(capped, 100, 100);
-		for (let i = 0; i < 100; i++) expect(lane[i]).toBe(capped[i]);
-	});
-
-	it('loses what falls past an end: zero beyond the bins', () => {
+	it('zero: loses what falls past an end', () => {
 		const lane = new Float64Array(50);
 		lane[0] = 100;
-		smoothLane(lane, 50, 4);
-		const mass = lane.reduce((a, b) => a + b, 0);
-		// The impulse sits in the first bin: about half its kernel is past the end.
-		expect(mass).toBeGreaterThan(45);
-		expect(mass).toBeLessThan(65);
+		smoothLane(lane, 50, 4, 'zero');
+		expect(sum(lane)).toBeGreaterThan(45);
+		expect(sum(lane)).toBeLessThan(65);
+	});
+
+	it('caps a huge bandwidth at sixteen lanes: the same as the cap, and finite', () => {
+		const a = new Float64Array(100);
+		a[50] = 100;
+		smoothLane(a, 100, 1e9);
+		const b = new Float64Array(100);
+		b[50] = 100;
+		smoothLane(b, 100, 1600);
+		for (let i = 0; i < 100; i++) {
+			expect(Number.isFinite(a[i])).toBe(true);
+			expect(a[i]).toBeCloseTo(b[i], 12);
+		}
 	});
 });
 
 describe('silverman', () => {
 	it('gives 0.9 · sd · n^(-1/5) for a symmetric bell, in data units', () => {
-		// Counts of a discretized normal, sd 10 units over bins 1 unit wide.
 		const n = 120;
 		const counts = new Float64Array(n);
 		for (let b = 0; b < n; b++)
 			counts[b] = Math.round(1000 * Math.exp(-((b + 0.5 - 60) ** 2) / 200));
-		const total = counts.reduce((a, b) => a + b, 0);
-		const h = silverman(counts, n, 0, 1);
-		// The IQR of a normal is 1.349 sd, so min(sd, IQR / 1.34) is the sd.
-		expect(h).toBeCloseTo(0.9 * 10 * Math.pow(total, -0.2), 1);
+		const total = sum(counts);
+		expect(silverman(counts, n, 0, 1)).toBeCloseTo(0.9 * 10 * Math.pow(total, -0.2), 1);
 	});
 
 	it('falls back to a bin’s width with nothing to go on', () => {
 		expect(silverman(new Float64Array(10), 10, 0, 2)).toBe(2);
-		const one = new Float64Array(10);
-		one[3] = 50;
-		expect(silverman(one, 10, 0, 2)).toBeGreaterThan(0);
 	});
 });
 
-describe('kde()', () => {
-	/** Two series over 40 bins, bin first: row b·2 + s. Series 1 is a gap throughout. */
-	function grid() {
-		const bins = 40;
+/** One or two series over `bins` bins of `width` from 0, row b·S + s, counts from `count(x)` per bin. */
+function grid(
+	bins: number,
+	width: number,
+	counts: ((lo: number, hi: number) => number)[],
+	extra: Record<string, (b: number, s: number) => number> = {}
+) {
+	const S = counts.length;
+	const x = new Float32Array(bins * S);
+	const y = new Float32Array(bins * S);
+	const more = Object.fromEntries(Object.keys(extra).map((k) => [k, new Float32Array(bins * S)]));
+	for (let b = 0; b < bins; b++) {
+		for (let s = 0; s < S; s++) {
+			x[b * S + s] = b * width;
+			y[b * S + s] = counts[s](b * width, (b + 1) * width);
+			for (const k in extra) more[k][b * S + s] = extra[k](b, s);
+		}
+	}
+	const data = new ColumnDataAccessor({ x, y, ...more }, bins * S);
+	const config = {
+		valueAxis: 'y',
+		rowLayout: { kind: 'grid', facets: 1, bins, series: S }
+	} as unknown as MarkConfig;
+	return { data, config, S };
+}
+
+/** Rows of a normal distribution (mean, sd, n) falling in [lo, hi). */
+const normal = (mean: number, sd: number, n: number) => (lo: number, hi: number) => {
+	const cdf = (v: number) => 0.5 * (1 + erf((v - mean) / (sd * Math.SQRT2)));
+	return n * (cdf(hi) - cdf(lo));
+};
+function erf(v: number): number {
+	// Abramowitz and Stegun 7.1.26: enough for test counts.
+	const t = 1 / (1 + 0.3275911 * Math.abs(v));
+	const y =
+		1 -
+		((((1.061405429 * t - 1.453152027) * t + 1.421413741) * t - 0.284496736) * t + 0.254829592) *
+			t *
+			Math.exp(-v * v);
+	return v >= 0 ? y : -y;
+}
+
+/** A column's lane s, as numbers. */
+const laneOf = (column: unknown, S: number, s: number, bins: number) =>
+	Array.from({ length: bins }, (_, b) => (column as Float32Array)[b * S + s]);
+
+describe('kde(): what it writes', () => {
+	it('density: area 1, and the same at B and 2B bins', () => {
+		const coarse = grid(50, 2, [normal(50, 12, 10000)]);
+		const fine = grid(100, 1, [normal(50, 12, 10000)]);
+		const a = laneOf(
+			kde({ bandwidth: 4 }).apply(coarse.data, coarse.config).getColumn('y'),
+			1,
+			0,
+			50
+		);
+		const b = laneOf(kde({ bandwidth: 4 }).apply(fine.data, fine.config).getColumn('y'), 1, 0, 100);
+		expect(sum(a) * 2).toBeCloseTo(1, 6);
+		expect(sum(b) * 1).toBeCloseTo(1, 6);
+		// Coarse bin k spans fine bins 2k and 2k + 1.
+		const peak = Math.max(...a);
+		for (let k = 0; k < 50; k++)
+			expect(Math.abs(a[k] - (b[2 * k] + b[2 * k + 1]) / 2) / peak).toBeLessThan(0.02);
+	});
+
+	it('rate: per unit of the axis, the same at B and 2B bins, the total kept times the width', () => {
+		const coarse = grid(50, 2, [normal(50, 12, 10000)]);
+		const fine = grid(100, 1, [normal(50, 12, 10000)]);
+		const rate = kde({ bandwidth: 4, stat: 'rate' });
+		const a = laneOf(rate.apply(coarse.data, coarse.config).getColumn('y'), 1, 0, 50);
+		const b = laneOf(rate.apply(fine.data, fine.config).getColumn('y'), 1, 0, 100);
+		expect(sum(a) * 2).toBeCloseTo(sum(laneOf(coarse.data.getColumn('y'), 1, 0, 50)), 2);
+		const peak = Math.max(...a);
+		for (let k = 0; k < 50; k++)
+			expect(Math.abs(a[k] - (b[2 * k] + b[2 * k + 1]) / 2) / peak).toBeLessThan(0.02);
+	});
+
+	it('count: each series keeps its total', () => {
+		const { data, config } = grid(60, 1, [normal(30, 5, 400), normal(20, 3, 100)]);
+		const y = kde({ stat: 'count' }).apply(data, config).getColumn('y');
+		expect(sum(laneOf(y, 2, 0, 60))).toBeCloseTo(sum(laneOf(data.getColumn('y'), 2, 0, 60)), 3);
+		expect(sum(laneOf(y, 2, 1, 60))).toBeCloseTo(sum(laneOf(data.getColumn('y'), 2, 1, 60)), 3);
+	});
+
+	it('density, common: the series add up to area 1, each its share; per series: each area 1', () => {
+		const { data, config } = grid(60, 1, [normal(30, 5, 300), normal(25, 4, 100)]);
+		const shared = kde().apply(data, config).getColumn('y');
+		const own = kde({ common: false }).apply(data, config).getColumn('y');
+		const a = sum(laneOf(shared, 2, 0, 60));
+		const b = sum(laneOf(shared, 2, 1, 60));
+		expect(a + b).toBeCloseTo(1, 4);
+		expect(a / b).toBeCloseTo(3, 2);
+		expect(sum(laneOf(own, 2, 0, 60))).toBeCloseTo(1, 4);
+		expect(sum(laneOf(own, 2, 1, 60))).toBeCloseTo(1, 4);
+	});
+
+	it('reads a common getter on each result, as the bandwidth’s', () => {
+		const { data, config } = grid(60, 1, [normal(30, 5, 300), normal(25, 4, 100)]);
+		let common = true;
+		const t = kde({ common: () => common });
+		const shared = sum(laneOf(t.apply(data, config).getColumn('y'), 2, 1, 60));
+		common = false;
+		const own = sum(laneOf(t.apply(data, config).getColumn('y'), 2, 1, 60));
+		expect(shared).toBeCloseTo(0.25, 3);
+		expect(own).toBeCloseTo(1, 3);
+		expect(t.spec).toEqual({ transform: 'kde' });
+	});
+
+	it('density, common: per facet, each facet’s series add up to 1', () => {
+		const bins = 30;
 		const x = new Float32Array(bins * 2);
 		const y = new Float32Array(bins * 2);
-		for (let b = 0; b < bins; b++) {
-			for (let s = 0; s < 2; s++) {
-				x[b * 2 + s] = 100 + b * 5;
-				y[b * 2 + s] = s === 1 ? NaN : b === 20 ? 300 : b === 21 ? 100 : 0;
+		for (let f = 0; f < 2; f++) {
+			for (let b = 0; b < bins; b++) {
+				x[f * bins + b] = b;
+				y[f * bins + b] = f === 0 ? (b === 10 ? 1000 : 0) : b === 20 ? 10 : 0;
 			}
 		}
-		return { data: new ColumnDataAccessor({ x, y }, bins * 2), bins };
-	}
-	const config = (bins: number) =>
-		({
+		const data = new ColumnDataAccessor({ x, y }, bins * 2);
+		const config = {
 			valueAxis: 'y',
-			rowLayout: { kind: 'grid', facets: 1, bins, series: 2 }
-		}) as unknown as MarkConfig;
+			rowLayout: { kind: 'grid', facets: 2, bins, series: 1 }
+		} as unknown as MarkConfig;
+		const out = kde({ bandwidth: 2 }).apply(data, config).getColumn('y') as Float32Array;
+		expect(sum(out.subarray(0, bins))).toBeCloseTo(1, 4);
+		expect(sum(out.subarray(bins))).toBeCloseTo(1, 4);
+	});
 
-	it('smooths each series along its bins, keeping its total and its x', () => {
-		const { data, bins } = grid();
-		const out = kde({ bandwidth: 10 }).apply(data, config(bins));
+	it('a series a filter emptied is zeros, and says nothing', () => {
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+		const { data, config } = grid(30, 1, [normal(15, 3, 100), () => 0]);
+		const y = kde({ common: false }).apply(data, config).getColumn('y');
+		expect(laneOf(y, 2, 1, 30).every((v) => v === 0)).toBe(true);
+		expect(warn).not.toHaveBeenCalled();
+		warn.mockRestore();
+	});
+
+	it('a density with one series below zero is left as it is, though the total is positive', () => {
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+		const { data, config } = grid(30, 1, [
+			(lo) => (lo === 10 ? 100 : 0),
+			(lo) => (lo === 12 ? -50 : 0)
+		]);
+		expect(kde().apply(data, config)).toBe(data);
+		expect(warn).toHaveBeenCalledTimes(1);
+		warn.mockRestore();
+	});
+
+	it('a density of values adding up below zero is left as it is, said once', () => {
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+		const { data, config } = grid(30, 1, [(lo) => (lo === 10 ? -50 : 0)]);
+		const t = kde();
+		expect(t.apply(data, config)).toBe(data);
+		t.apply(data, config);
+		expect(warn).toHaveBeenCalledTimes(1);
+		warn.mockRestore();
+	});
+
+	it('smooths an area’s drawn top (y2) and baseline (y1) with its y, one kernel and divisor a lane', () => {
+		const { data, config } = grid(30, 1, [(lo) => (lo === 15 ? 90 : 0)], {
+			y1: (b) => (b === 15 ? 30 : 0),
+			y2: (b) => (b === 15 ? 90 : 0)
+		});
+		const out = kde({ bandwidth: 2 }).apply(data, config);
 		const y = out.getColumn('y') as Float32Array;
-		let total = 0;
-		for (let b = 0; b < bins; b++) total += y[b * 2];
-		expect(total).toBeCloseTo(400, 3);
-		// Spread: a bandwidth of 10 units is 2 bins.
-		expect(y[20 * 2]).toBeLessThan(300);
-		expect(y[17 * 2]).toBeGreaterThan(0);
-		expect(out.getColumn('x')).toBe(data.getColumn('x'));
+		const y1 = out.getColumn('y1') as Float32Array;
+		const y2 = out.getColumn('y2') as Float32Array;
+		for (let b = 0; b < 30; b++) {
+			expect(y2[b]).toBeCloseTo(y[b], 6);
+			expect(y1[b]).toBeCloseTo(y[b] / 3, 6);
+		}
 	});
 
-	it('smooths an area’s drawn top (y2) and baseline (y1) with its y, one sigma a lane', () => {
-		const bins = 30;
-		const y = new Float32Array(bins);
-		const y1 = new Float32Array(bins);
-		const y2 = new Float32Array(bins);
-		const x = new Float32Array(bins);
-		for (let b = 0; b < bins; b++) {
-			x[b] = b;
-			y[b] = y2[b] = b === 15 ? 90 : 0;
-			y1[b] = b === 15 ? 30 : 0;
+	it('by default Silverman’s bandwidth, in data units: the same density at B and 2B bins', () => {
+		const coarse = grid(50, 2, [normal(50, 12, 10000)]);
+		const fine = grid(100, 1, [normal(50, 12, 10000)]);
+		const a = laneOf(kde().apply(coarse.data, coarse.config).getColumn('y'), 1, 0, 50);
+		const b = laneOf(kde().apply(fine.data, fine.config).getColumn('y'), 1, 0, 100);
+		const peak = Math.max(...a);
+		for (let k = 0; k < 50; k++) {
+			expect(Math.abs(a[k] - (b[2 * k] + b[2 * k + 1]) / 2) / peak).toBeLessThan(0.02);
 		}
-		const data = new ColumnDataAccessor({ x, y, y1, y2 }, bins);
-		const cfg = {
-			valueAxis: 'y',
-			rowLayout: { kind: 'grid', facets: 1, bins, series: 1 }
-		} as unknown as MarkConfig;
-		const out = kde({ bandwidth: 2 }).apply(data, cfg);
-		const sy = out.getColumn('y') as Float32Array;
-		const sy1 = out.getColumn('y1') as Float32Array;
-		const sy2 = out.getColumn('y2') as Float32Array;
-		for (let b = 0; b < bins; b++) {
-			expect(sy2[b]).toBeCloseTo(sy[b], 5);
-			// The baseline by the same kernel: a third of the top everywhere.
-			expect(sy1[b]).toBeCloseTo(sy[b] / 3, 4);
-		}
-		expect(sy[15]).toBeLessThan(90);
-	});
-
-	it('leaves a series with no value as it is', () => {
-		const { data, bins } = grid();
-		const y = kde().apply(data, config(bins)).getColumn('y') as Float32Array;
-		for (let b = 0; b < bins; b++) expect(Number.isNaN(y[b * 2 + 1])).toBe(true);
-	});
-
-	it('floors its default at 1.5 bins: a lane Silverman would barely touch is smoothed', () => {
-		// Many rows in a narrow pile: Silverman's bandwidth is well under a bin.
-		const bins = 40;
-		const x = new Float32Array(bins);
-		const y = new Float32Array(bins);
-		for (let b = 0; b < bins; b++) {
-			x[b] = b * 5;
-			y[b] = b === 19 ? 50000 : b === 20 ? 50000 : 0;
-		}
-		const data = new ColumnDataAccessor({ x, y }, bins);
-		const cfg = {
-			valueAxis: 'y',
-			rowLayout: { kind: 'grid', facets: 1, bins, series: 1 }
-		} as unknown as MarkConfig;
-		const lane = Float64Array.from(y);
-		expect(silverman(lane, bins, 0, 5)).toBeLessThan(5);
-		const auto = kde().apply(data, cfg).getColumn('y') as Float32Array;
-		const floored = kde({ bandwidth: MIN_DEFAULT_BINS * 5 })
-			.apply(data, cfg)
+		// Not floored: a narrow pile of many rows keeps Silverman's narrow kernel.
+		const pile = grid(40, 5, [(lo) => (lo === 95 || lo === 100 ? 50000 : 0)]);
+		const lane = Float64Array.from(laneOf(pile.data.getColumn('y'), 1, 0, 40));
+		const h = silverman(lane, 40, 0, 5);
+		expect(h).toBeLessThan(5);
+		const auto = kde().apply(pile.data, pile.config).getColumn('y') as Float32Array;
+		const given = kde({ bandwidth: h })
+			.apply(pile.data, pile.config)
 			.getColumn('y') as Float32Array;
-		for (let b = 0; b < bins; b++) expect(auto[b]).toBeCloseTo(floored[b], 3);
-		expect(auto[17]).toBeGreaterThan(0);
+		for (let k = 0; k < 40; k++) expect(auto[k]).toBeCloseTo(given[k], 6);
+	});
+
+	it('leaves a series with no value (a gap) as it is', () => {
+		const { data, config } = grid(20, 1, [normal(10, 2, 100), () => NaN]);
+		const y = kde().apply(data, config).getColumn('y');
+		expect(laneOf(y, 2, 1, 20).every((v) => Number.isNaN(v))).toBe(true);
 	});
 
 	it('reads a bandwidth getter on each result', () => {
-		const { data, bins } = grid();
-		let h = 5;
-		const t = kde({ bandwidth: () => h });
-		const narrow = (t.apply(data, config(bins)).getColumn('y') as Float32Array)[20 * 2];
-		h = 25;
-		const wide = (t.apply(data, config(bins)).getColumn('y') as Float32Array)[20 * 2];
+		const { data, config } = grid(60, 1, [normal(30, 2, 1000)]);
+		let h = 2;
+		const t = kde({ bandwidth: () => h, stat: 'count' });
+		const narrow = (t.apply(data, config).getColumn('y') as Float32Array)[30];
+		h = 10;
+		const wide = (t.apply(data, config).getColumn('y') as Float32Array)[30];
 		expect(wide).toBeLessThan(narrow);
 	});
 
 	it('leaves rows that are not a padded grid as they are, and says so once', () => {
 		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-		const { data } = grid();
+		const { data } = grid(20, 1, [normal(10, 2, 100)]);
 		const t = kde();
 		const runs = { valueAxis: 'y', rowLayout: { kind: 'runs' } } as unknown as MarkConfig;
 		expect(t.apply(data, runs)).toBe(data);
@@ -242,8 +373,16 @@ describe('kde()', () => {
 		warn.mockRestore();
 	});
 
-	it('writes its spec with the bandwidth it was given', () => {
-		expect(kde({ bandwidth: 3 }).spec).toEqual({ transform: 'kde', bandwidth: 3 });
+	it('writes its spec with what it was given, and the Spec reads it back', () => {
 		expect(kde().spec).toEqual({ transform: 'kde' });
+		const spec = {
+			transform: 'kde',
+			bandwidth: 3,
+			stat: 'rate',
+			common: false,
+			boundary: 'zero'
+		} as const;
+		expect(kde({ bandwidth: 3, stat: 'rate', common: false, boundary: 'zero' }).spec).toEqual(spec);
+		expect(parseTransforms([spec])[0].spec).toEqual(spec);
 	});
 });

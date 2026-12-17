@@ -9,7 +9,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import duckdb from 'duckdb';
 import { column, count, sql, type ExprNode } from '@uwdata/mosaic-sql';
 import { withDenseCategories, TransformCompiler } from './index';
-import { kde, MIN_DEFAULT_BINS, silverman } from './kde';
+import { kde, silverman, type KdeOptions } from './kde';
 import {
 	buildQueryParts,
 	assembleQuery,
@@ -36,28 +36,45 @@ beforeAll(async () => {
 		SELECT CASE WHEN c = 0 THEN 20 ELSE 40 END + ((i % 5) - 2) * 0.5 AS v, c::INT AS c
 		FROM range(2) cs(c), range(200) r(i);
 		CREATE TABLE c_dim AS SELECT DISTINCT c AS value, NULL::VARCHAR AS label, c::INT AS id FROM v;
-		CREATE TABLE edge AS SELECT 0 AS v, 0 AS c
+		CREATE TABLE edge AS SELECT 0 AS v, 0 AS c;
+		-- Two spread series for the bin-width checks: sums of three fractional
+		-- sequences, bell-shaped about 30 and 24.
+		CREATE TABLE spread AS
+		SELECT CASE WHEN c = 0 THEN 30 ELSE 24 END
+			+ 8 * (((i * 0.6180339887) % 1) + ((i * 0.4142135623) % 1) + ((i * 0.7320508075) % 1) - 1.5) AS v,
+			c::INT AS c
+		FROM range(2) cs(c), range(CASE WHEN c = 0 THEN 3000 ELSE 1000 END) r(i)
 	`);
 });
 afterAll(() => new Promise<void>((res) => db.close(() => res())));
 
-const BIN = sql`CAST(floor("v") AS REAL)`;
-const PADDING: Record<string, BinPadding> = {
-	x: { kind: 'number', source: '"v"', min: 0, alpha: 1, count: BINS, offset: 0 }
-};
+/** Bins of `width` over [0, 60): the bin expression and its padding. */
+function binsOf(width: number) {
+	return {
+		bin: sql`CAST(floor("v" / ${width}) * ${width} AS REAL)`,
+		padding: {
+			x: { kind: 'number', source: '"v"', min: 0, alpha: width, count: 60 / width, offset: 0 }
+		} as Record<string, BinPadding>
+	};
+}
 
-async function run(bandwidth?: number) {
+async function run(
+	bandwidth?: number,
+	options: Omit<KdeOptions, 'bandwidth'> = {},
+	{ width = 1, table = 'v' }: { width?: number; table?: string } = {}
+) {
+	const bins = binsOf(width);
 	const select: Record<string, ExprNode> = {
-		x: BIN,
+		x: bins.bin,
 		y: castReal(count()),
 		stroke: castReal(column('c'))
 	};
-	const transforms = withDenseCategories([kde({ bandwidth })]);
+	const transforms = withDenseCategories([kde({ bandwidth, ...options })]);
 	const parts = buildQueryParts(select, { seriesChannel: 'stroke', dimensionChannel: 'x' }, true);
-	parts.bins = PADDING;
+	parts.bins = bins.padding;
 	const config = {
 		markType: 'line',
-		table: 'v',
+		table,
 		x: 'x',
 		y: 'y',
 		identity: { stroke: { dim: 'c_dim', size: 2, positional: false } },
@@ -68,9 +85,7 @@ async function run(bandwidth?: number) {
 		valueAxis: 'y'
 	} as MarkConfig;
 	const compiler = new TransformCompiler(transforms, config);
-	const text = String(
-		assembleQuery({ table: 'v', parts, transformCompiler: compiler, filter: [] })
-	);
+	const text = String(assembleQuery({ table, parts, transformCompiler: compiler, filter: [] }));
 	const rows = await all(text);
 	const n = rows.length;
 	const col = (name: string) => Float32Array.from(rows, (r) => Number(r[name]));
@@ -100,7 +115,7 @@ describe('kde() on a padded line, against DuckDB', () => {
 	});
 
 	it('smooths each series along its bins: its total kept, its peak where it was', async () => {
-		const { layout, raw, smoothed } = await run(2);
+		const { layout, raw, smoothed } = await run(2, { stat: 'count' });
 		if (layout.kind !== 'grid') throw new Error('not a grid');
 		const S = layout.series;
 		for (const id of [0, 1]) {
@@ -130,17 +145,42 @@ describe('kde() on a padded line, against DuckDB', () => {
 		for (let b = 0; b < BINS; b++) expect(Number.isNaN(smoothed[b * S + s])).toBe(true);
 	});
 
-	it('without a bandwidth, each series takes Silverman’s from its own counts, at least 1.5 bins', async () => {
+	it('without a bandwidth, each series takes Silverman’s from its own counts', async () => {
 		const { layout, raw, smoothed } = await run();
 		if (layout.kind !== 'grid') throw new Error('not a grid');
 		const S = layout.series;
 		const s = [...Array(S).keys()].find((k) => raw.stroke[k] === 0)!;
 		const lane = new Float64Array(BINS);
 		for (let b = 0; b < BINS; b++) lane[b] = Number.isNaN(raw.y[b * S + s]) ? 0 : raw.y[b * S + s];
-		const h = Math.max(silverman(lane, BINS, 0, 1), MIN_DEFAULT_BINS);
+		const h = silverman(lane, BINS, 0, 1);
 		const explicit = await run(h);
 		for (let b = 0; b < BINS; b++) {
 			expect(smoothed[b * S + s]).toBeCloseTo(explicit.smoothed[b * S + s], 4);
+		}
+	});
+
+	it('density and rate are the same curves at 60 and 120 bins', async () => {
+		for (const stat of ['density', 'rate'] as const) {
+			const coarse = await run(2.5, { stat }, { width: 1, table: 'spread' });
+			const fine = await run(2.5, { stat }, { width: 0.5, table: 'spread' });
+			if (coarse.layout.kind !== 'grid' || fine.layout.kind !== 'grid')
+				throw new Error('not a grid');
+			const S = coarse.layout.series;
+			for (const id of [0, 1]) {
+				const s = [...Array(S).keys()].find((k) => coarse.raw.stroke[k] === id)!;
+				const t = [...Array(S).keys()].find((k) => fine.raw.stroke[k] === id)!;
+				const a = Array.from({ length: 60 }, (_, b) => coarse.smoothed[b * S + s]);
+				const b = Array.from({ length: 120 }, (_, k) => fine.smoothed[k * S + t]);
+				const peak = Math.max(...a);
+				for (let k = 0; k < 60; k++) {
+					expect(Math.abs(a[k] - (b[2 * k] + b[2 * k + 1]) / 2) / peak).toBeLessThan(0.02);
+				}
+				if (stat === 'density') {
+					// Common: the two series add up to area 1, in a 3 : 1 share.
+					const area = a.reduce((x, v) => x + v, 0);
+					expect(area).toBeCloseTo(id === 0 ? 0.75 : 0.25, 2);
+				}
+			}
 		}
 	});
 });
