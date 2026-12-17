@@ -8,6 +8,7 @@
 	import { createMarkPresence, LifecycleMount } from './lifecycle/mount-lifecycle.svelte';
 	import { rectsDriver, type RectsDriver, type RectsInputs } from '../rendering/RectsDriver.svelte';
 	import { getGPUContext } from '$lib/gpu';
+	import { zeroBaselineFor } from './utils/zero-baseline';
 	import { SCALE_PRIORITIES } from '$lib/scales/ScalePriorities';
 	import { isBinExpression } from '$lib/sql/bin';
 	import { rectExtent } from './utils/extent-axes';
@@ -25,7 +26,6 @@
 	import { buildReactiveConfig } from './utils/reactive-config';
 	import { withBinStat, withImplicitStack, type BinStat } from '$lib/transforms';
 	import { binStatProblem } from './lifecycle/distribution-axis';
-	import { isNode } from '@uwdata/mosaic-sql';
 	import type {
 		ChannelRef,
 		FieldRef,
@@ -198,9 +198,6 @@
 	});
 	const setup = $derived(lifecycle.current);
 
-	// An aggregate's bars are read from 0, as BarMarkX's are: its zeroBaseline.
-	const hasAggregateX = $derived(isNode(x2) && x2.type === 'AGGREGATE');
-
 	// 2. Config — reads from entry
 	// Three steps, so a change elsewhere in the chart stops at the grid's string
 	// (inheritSelectBins): the select, its inherited grid, the select with it.
@@ -289,7 +286,7 @@
 		}),
 		// Bars of an aggregate start at zero. A total over bins that follow the view
 		// is also held (distribution-axis.ts).
-		zeroBaseline: hasAggregateX ? { x: true } : null
+		zeroBaseline: zeroBaselineFor('x', x2)
 	});
 
 	const reactiveConfig = buildReactiveConfig(entry, {

@@ -16,6 +16,7 @@
 	import { linesDriver, type LinesDriver, type LinesInputs } from '../rendering/LinesDriver.svelte';
 	import { getGPUContext } from '$lib/gpu';
 	import { parseColorToRGBA } from '$lib/scales/color-utils';
+	import { zeroBaselineFor } from './utils/zero-baseline';
 	import { SCALE_PRIORITIES } from '$lib/scales/ScalePriorities';
 	import {
 		buildSelectFromChannels,
@@ -215,15 +216,6 @@
 	/** The outline's colour, and the fill's activity it dims by (see area-outline.ts). */
 	const outline = $derived(outlineColor(entry.stroke, markColor));
 
-	// Detect if y2 is an aggregate expression (count, sum, mean, etc.)
-	const hasAggregateY = $derived.by(() => {
-		return (
-			typeof y2 === 'object' &&
-			y2 != null &&
-			('aggregate' in y2 || y2.constructor?.name === '_AggregateNode')
-		);
-	});
-
 	let hasStackTransform = $derived(effectiveTransforms.some((t) => t.type === 'stack'));
 	let showBothBoundaries = $derived(typeof entry.y1 === 'string' && !hasStackTransform);
 
@@ -298,7 +290,7 @@
 		// Its series scale (MarkSeries) reads the series ids: setup waits for it.
 		seriesScale: true,
 		// Area charts with aggregates should include zero in the domain
-		zeroBaseline: hasAggregateY ? { y: true } : null
+		zeroBaseline: zeroBaselineFor('y', y2)
 	});
 
 	const reactiveConfig = buildReactiveConfig(entry, {

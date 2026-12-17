@@ -9,6 +9,7 @@
 	import { createMarkPresence, LifecycleMount } from './lifecycle/mount-lifecycle.svelte';
 	import { rectsDriver, type RectsDriver, type RectsInputs } from '../rendering/RectsDriver.svelte';
 	import { getGPUContext } from '$lib/gpu';
+	import { zeroBaselineFor } from './utils/zero-baseline';
 	import { SCALE_PRIORITIES } from '$lib/scales/ScalePriorities';
 	import {
 		buildSelectFromChannels,
@@ -204,15 +205,6 @@
 		return config;
 	});
 
-	// Detect if x2 is an aggregate expression (count, sum, mean, etc.)
-	const hasAggregateX = $derived.by(() => {
-		return (
-			typeof x2 === 'object' &&
-			x2 != null &&
-			('aggregate' in x2 || x2.constructor?.name === '_AggregateNode')
-		);
-	});
-
 	// 2. Config — reads from entry
 	const channelSelect = $derived(
 		buildSelectFromChannels({
@@ -268,7 +260,7 @@
 			}
 		}),
 		// Bar charts with aggregates should start at zero baseline
-		zeroBaseline: hasAggregateX ? { x: true } : null
+		zeroBaseline: zeroBaselineFor('x', x2)
 	});
 
 	const reactiveConfig = buildReactiveConfig(entry, { resolveFitDomain: () => resolvedFit });

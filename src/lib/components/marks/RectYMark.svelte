@@ -3,12 +3,12 @@
 	import { reportPropProblem } from './utils/prop-problem';
 	import { fitScaleConfig, type FitDomainProp } from './utils/fit-domain';
 	import { distributionFit } from './utils/distribution-fit';
-	import { isNode } from '@uwdata/mosaic-sql';
 	import { getContext, onDestroy, untrack } from 'svelte';
 	import { MarkLifecycleV2 } from './lifecycle/MarkLifecycleV2.svelte';
 	import { createMarkPresence, LifecycleMount } from './lifecycle/mount-lifecycle.svelte';
 	import type { MarkParamSurface } from '$lib/lod/param-types';
 	import { rectsDriver, type RectsDriver, type RectsInputs } from '../rendering/RectsDriver.svelte';
+	import { zeroBaselineFor } from './utils/zero-baseline';
 	import { SCALE_PRIORITIES } from '$lib/scales/ScalePriorities';
 	import { getGPUContext } from '$lib/gpu';
 	import { isBinExpression } from '$lib/sql/bin';
@@ -202,9 +202,6 @@
 	});
 	const setup = $derived(lifecycle.current);
 
-	// An aggregate's bars are read from 0, as BarMarkY's are: its zeroBaseline.
-	const hasAggregateY = $derived(isNode(y2) && y2.type === 'AGGREGATE');
-
 	// 2. Config — reads from entry
 	// Three steps, so a change elsewhere in the chart stops at the grid's string
 	// (inheritSelectBins): the select, its inherited grid, the select with it.
@@ -293,7 +290,7 @@
 		}),
 		// Bars of an aggregate start at zero. A total over bins that follow the view
 		// is also held (distribution-axis.ts).
-		zeroBaseline: hasAggregateY ? { y: true } : null
+		zeroBaseline: zeroBaselineFor('y', y2)
 	});
 
 	const reactiveConfig = buildReactiveConfig(entry, {

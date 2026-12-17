@@ -5,6 +5,7 @@
 	import {
 		ChartContainer,
 		BarMarkY,
+		AreaMarkY,
 		Frame,
 		AxisLeft,
 		AxisBottom,
@@ -42,7 +43,12 @@
 					('South', 150),
 					('East', 80),
 					('West', 120)
-				) AS t(region, sales)`
+				) AS t(region, sales)`,
+
+				// Test 4: far from zero, so a domain that leaves it out shows
+				`CREATE TABLE visits AS SELECT * FROM (VALUES
+					(1, 80), (2, 95), (3, 88), (4, 110), (5, 102), (6, 120)
+				) AS t(week, visits)`
 			]);
 
 			isLoaded = true;
@@ -141,6 +147,27 @@
 					</div>
 					<p class="expected">✅ Expected: Y-axis from [0, ~150]</p>
 				</div>
+
+				<!-- Test 4: no series, so no stack brings the zero -->
+				<div class="test-case">
+					<h2>Test 4: An area of one series</h2>
+					<p class="description">
+						Visits by week (80 to 120). Nothing is stacked, so only the aggregate says the domain
+						starts at 0. Check it in a production build (npm run build, npm run preview): the dev
+						server drew it right when a build did not.
+					</p>
+					<div class="chart">
+						<ChartContainer xLabel="week" yLabel="visits">
+							<Frame />
+							<AxisLeft />
+							<AxisBottom />
+							<MarginLabel />
+
+							<AreaMarkY table="visits" x="week" y={sum('visits')} />
+						</ChartContainer>
+					</div>
+					<p class="expected">Expected: Y-axis from [0, ~120]</p>
+				</div>
 			</div>
 
 			<div class="notes">
@@ -159,8 +186,7 @@
 						extent[0]))
 					</li>
 					<li>
-						All three cases use <code>sum()</code> aggregates, which trigger automatic zero baseline
-						detection
+						All cases use <code>sum()</code> aggregates, which trigger automatic zero baseline detection
 					</li>
 				</ul>
 			</div>
