@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { inheritSelectBins, takesPartInBins } from '$lib/config/same-chart-bins';
 	import { reportPropProblem } from './utils/prop-problem';
 	import { resolveFitDomain, fitScaleConfig } from './utils/fit-domain';
 	import type { FitDomainProp } from './utils/fit-domain';
@@ -223,13 +224,17 @@
 
 	// 2. Config — reads from entry
 	const channelSelect = $derived(
-		buildSelectFromChannels({
-			x1: ex1,
-			x2: ex2,
-			y1: ey1,
-			y2: ey2,
-			...(markColor.selectField && { fill: markColor.selectField })
-		})
+		inheritSelectBins(
+			buildSelectFromChannels({
+				x1: ex1,
+				x2: ex2,
+				y1: ey1,
+				y2: ey2,
+				...(markColor.selectField && { fill: markColor.selectField })
+			}),
+			chartContext.config.binInheritance(entry.table),
+			takesPartInBins(entry.transforms)
+		)
 	);
 	const resolvedTip = $derived(resolveTip(entry.tip, channelSelect));
 

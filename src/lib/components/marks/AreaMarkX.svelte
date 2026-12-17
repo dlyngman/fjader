@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { inheritSelectBins, takesPartInBins } from '$lib/config/same-chart-bins';
 	import { distributionFit } from './utils/distribution-fit';
 	import { pathDimChannels, pathDimTooltipColumns } from './utils/path-dim';
 	import { READS_RUNS_AND_GRIDS } from './lifecycle/row-layout';
@@ -227,16 +228,20 @@
 
 	// Config with _orderConfig for automatic ORDER BY (series, dimension) — reads from entry
 	const channelSelect = $derived(
-		buildSelectFromChannels({
-			x: x2, // Alias for tooltip nearest-point query (expects 'x' column)
-			// A bin() draws at its bins' centres and brings their edges (path-dim.ts).
-			...pathDimChannels('y', entry.y),
-			x1,
-			x2,
-			...(markColor.selectField && { fill: markColor.selectField }),
-			...(entry.by != null && markSeries.selectField && { by: markSeries.selectField }),
-			...(entry.order != null && { __order: entry.order })
-		})
+		inheritSelectBins(
+			buildSelectFromChannels({
+				x: x2, // Alias for tooltip nearest-point query (expects 'x' column)
+				// A bin() draws at its bins' centres and brings their edges (path-dim.ts).
+				...pathDimChannels('y', entry.y),
+				x1,
+				x2,
+				...(markColor.selectField && { fill: markColor.selectField }),
+				...(entry.by != null && markSeries.selectField && { by: markSeries.selectField }),
+				...(entry.order != null && { __order: entry.order })
+			}),
+			chartContext.config.binInheritance(entry.table),
+			takesPartInBins(entry.transforms)
+		)
 	);
 	const resolvedTip = $derived(resolveTip(entry.tip, channelSelect));
 

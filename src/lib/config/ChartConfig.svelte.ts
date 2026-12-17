@@ -13,6 +13,7 @@
 // on re-registration, preventing infinite loops.
 // =============================================================================
 
+import { binClaimsOf, resolveBinInheritance, type BinClaim } from './same-chart-bins';
 import type { FitDomainProp } from '$lib/components/marks/utils/fit-domain';
 import { untrack } from 'svelte';
 import { SvelteMap } from 'svelte/reactivity';
@@ -657,6 +658,23 @@ export class ChartConfig {
 	/** Whether `markId` is currently the incoming side of a waiting crossfade. */
 	isCrossfadeIncoming(markId: string): boolean {
 		return this.#activeCrossfades.has(markId);
+	}
+
+	/**
+	 * The `bin()` grids a bare `bin()` on `table` inherits from its siblings
+	 * (same-chart-bins.ts), as one string, for a mark's derived select. Of the
+	 * visible entries only: not a derived overlay, a hidden mark or a dynamic
+	 * layer leaving, as exportSpec reads them. Reactive: a sibling mounted,
+	 * unmounted, hidden or given other options changes it.
+	 */
+	binInheritance(table: string | null | undefined): string {
+		if (typeof table !== 'string') return '{}';
+		const claims: BinClaim[] = [];
+		for (const entry of this.#entries.values()) {
+			if (entry.derived || entry.hidden || this.isDynamicLayerExiting(entry.id)) continue;
+			claims.push(...binClaimsOf(entry));
+		}
+		return resolveBinInheritance(claims, table);
 	}
 
 	/** Whether `markId` is a removed dynamic layer staying mounted while fading out. */

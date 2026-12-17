@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { inheritSelectBins, takesPartInBins } from '$lib/config/same-chart-bins';
 	import { getContext, onDestroy, untrack } from 'svelte';
 	import { MarkLifecycleV2 } from './lifecycle/MarkLifecycleV2.svelte';
 	import { LifecycleMount, createMarkPresence } from './lifecycle/mount-lifecycle.svelte';
@@ -198,12 +199,16 @@
 	// --- Config ---
 
 	const channelSelect = $derived(
-		buildSelectFromChannels({
-			x,
-			y,
-			text,
-			...(markColor.selectField && { fill: markColor.selectField })
-		})
+		inheritSelectBins(
+			buildSelectFromChannels({
+				x,
+				y,
+				text,
+				...(markColor.selectField && { fill: markColor.selectField })
+			}),
+			chartContext.config.binInheritance(table),
+			takesPartInBins(transforms)
+		)
 	);
 	const resolvedTip = $derived(resolveTip(tip, channelSelect));
 

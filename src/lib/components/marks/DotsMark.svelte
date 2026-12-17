@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { inheritSelectBins, takesPartInBins } from '$lib/config/same-chart-bins';
 	import { distributionFit } from './utils/distribution-fit';
 	import { getContext, onDestroy, untrack } from 'svelte';
 	import { MarkLifecycleV2 } from './lifecycle/MarkLifecycleV2.svelte';
@@ -212,12 +213,16 @@
 
 	// 2. Config — reads from entry
 	const channelSelect = $derived(
-		buildSelectFromChannels({
-			x: entry.x,
-			y: entry.y,
-			...(markColor.selectField && { fill: markColor.selectField }),
-			...(markSize.selectField && { r: markSize.selectField })
-		})
+		inheritSelectBins(
+			buildSelectFromChannels({
+				x: entry.x,
+				y: entry.y,
+				...(markColor.selectField && { fill: markColor.selectField }),
+				...(markSize.selectField && { r: markSize.selectField })
+			}),
+			chartContext.config.binInheritance(entry.table),
+			takesPartInBins(entry.transforms)
+		)
 	);
 	/** The column a dot an entity is of: `by` on dots is a column (an expression is a line's). */
 	const byColumn = $derived(typeof entry.by === 'string' ? entry.by : null);

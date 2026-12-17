@@ -1,0 +1,179 @@
+/**
+ * Same-chart coordination of `bin()` options: a bare `bin('x')` takes the
+ * options an author wrote on a sibling's `bin('x', { … })`, so a histogram and
+ * a binned line or labels over one field share their bins without repeating
+ * them. Strictly within one chart, never across linked ones.
+ *
+ * Pure: ChartConfig collects the claims of its visible entries
+ * (`binInheritance`), a mark maps its select through them
+ * (`inheritSelectBins`). Resolved by SCALE_PRIORITIES, as scale requirements
+ * are: options an author wrote are a MANDATE; a bare `bin()` ACCEPTs. B2
+ * (density adoption from a sibling `kde()`) resolves the same way.
+ *
+ * - Matched by table, axis and field: a field's bins are planned from its
+ *   table's extent, and an axis is shared by table and column (scale-key.ts).
+ * - Only the grid propagates, never `offset`: that places a mark's geometry
+ *   in its bin (a rect's x1 at 0, x2 at 1; a line's point at 0.5,
+ *   path-dim.ts). A `bin('x', { offset })` with no grid option is bare, and
+ *   keeps its offset.
+ * - A `kde()` of density or rate neither inherits nor propagates: its grid is
+ *   its own (finer smooths better), and its units do not depend on the bin
+ *   width. A `kde({ stat: 'count' })` takes part: its counts are on its
+ *   sibling histogram's scale only at the same bins.
+ * - Two different MANDATEs on one key: no inheritance (each keeps its own,
+ *   a bare sibling its default), said once.
+ */
+import { AutoBinNode, isBinExpression } from '$lib/sql/bin';
+import { isKdeTransform } from '$lib/transforms/kde';
+import { SCALE_PRIORITIES } from '$lib/scales/ScalePriorities';
+import type { Transform } from '$lib/types';
+
+/** The channels a `bin()` can sit in. */
+export const BIN_CHANNELS = ['x', 'x1', 'x2', 'y', 'y1', 'y2'] as const;
+
+/** Options that place a mark's geometry in its bin, not the bins themselves. */
+const GEOMETRY_OPTIONS = new Set(['offset']);
+
+/** A node's grid options: its own, less `offset` and the unset ones. */
+export function gridOptions(node: AutoBinNode): Record<string, unknown> {
+	const out: Record<string, unknown> = {};
+	for (const [key, value] of Object.entries(node.options ?? {})) {
+		if (value === undefined || GEOMETRY_OPTIONS.has(key)) continue;
+		out[key] = value;
+	}
+	return out;
+}
+
+/** The field a node bins, as one string: a column's name, an expression's SQL. */
+export function binFieldKey(node: AutoBinNode): string {
+	return typeof node.field === 'string' ? node.field : String(node.field);
+}
+
+/** Whether a mark with `transforms` takes part: not a kde() of density or rate. */
+export function takesPartInBins(transforms: readonly Transform[] | null | undefined): boolean {
+	return !(transforms ?? []).some((t) => isKdeTransform(t) && t.kde.stat !== 'count');
+}
+
+/** One explicit `bin()` a mark claims for its table, axis and field. */
+export interface BinClaim {
+	table: string;
+	axis: 'x' | 'y';
+	field: string;
+	options: Record<string, unknown>;
+	priority: number;
+}
+
+/** What ChartConfig reads of an entry. */
+export interface BinClaimSource {
+	table?: unknown;
+	transforms?: readonly Transform[];
+	[channel: string]: unknown;
+}
+
+/** The MANDATE claims of a mark that takes part: its `bin()`s with a grid option. */
+export function binClaimsOf(entry: BinClaimSource): BinClaim[] {
+	const table = entry.table;
+	if (typeof table !== 'string' || !takesPartInBins(entry.transforms)) return [];
+	const claims: BinClaim[] = [];
+	for (const channel of BIN_CHANNELS) {
+		const node = entry[channel];
+		if (!isBinExpression(node)) continue;
+		const options = gridOptions(node);
+		if (Object.keys(options).length === 0) continue;
+		claims.push({
+			table,
+			axis: channel[0] as 'x' | 'y',
+			field: binFieldKey(node),
+			options,
+			priority: SCALE_PRIORITIES.MANDATE
+		});
+	}
+	return claims;
+}
+
+/** A stable string of a grid: keys sorted, so equal options compare equal. */
+function gridKey(options: Record<string, unknown>): string {
+	return JSON.stringify(
+		Object.keys(options)
+			.sort()
+			.map((k) => [k, options[k]])
+	);
+}
+
+/** An axis and a field as one key: the axis is one letter, so the colon cannot be the field's. */
+const claimKey = (axis: string, field: string) => `${axis}:${field}`;
+
+/**
+ * The grids a bare `bin()` on `table` inherits, by axis and field, as one
+ * string (so a mark's derived state settles when nothing changed): a key
+ * maps to the winning grid, or to null where two MANDATEs disagree.
+ */
+export function resolveBinInheritance(claims: readonly BinClaim[], table: string): string {
+	const best = new Map<string, { priority: number; grids: Map<string, Record<string, unknown>> }>();
+	for (const c of claims) {
+		if (c.table !== table) continue;
+		const key = claimKey(c.axis, c.field);
+		const at = best.get(key);
+		if (!at || c.priority > at.priority) {
+			best.set(key, { priority: c.priority, grids: new Map([[gridKey(c.options), c.options]]) });
+		} else if (c.priority === at.priority) {
+			at.grids.set(gridKey(c.options), c.options);
+		}
+	}
+	const out: Record<string, Record<string, unknown> | null> = {};
+	for (const key of [...best.keys()].sort()) {
+		const { grids } = best.get(key)!;
+		out[key] = grids.size === 1 ? [...grids.values()][0] : null;
+	}
+	return JSON.stringify(out);
+}
+
+/** Inherited nodes, one a source node and grid: the same object each time. */
+const inherited = new WeakMap<AutoBinNode, Map<string, AutoBinNode>>();
+/** Conflicts said, by field: once each. */
+const said = new Set<string>();
+
+/**
+ * `select` with each bare `bin()` given its inherited grid (`inheritance`,
+ * resolveBinInheritance's string), keeping its own offset; the select itself
+ * when nothing is inherited. Called by every mark that takes `bin()`, right
+ * after buildSelectFromChannels, so its fit, its held axis and its lifecycle
+ * all read the inherited `followsView`.
+ */
+export function inheritSelectBins<S extends Record<string, unknown>>(
+	select: S,
+	inheritance: string,
+	takesPart: boolean
+): S {
+	if (!takesPart || inheritance === '{}') return select;
+	const grids = JSON.parse(inheritance) as Record<string, Record<string, unknown> | null>;
+	let out: S | null = null;
+	for (const channel of BIN_CHANNELS) {
+		const node = select[channel];
+		if (!isBinExpression(node) || Object.keys(gridOptions(node)).length > 0) continue;
+		const key = claimKey(channel[0], binFieldKey(node));
+		if (!(key in grids)) continue;
+		const grid = grids[key];
+		if (grid === null) {
+			if (!said.has(key)) {
+				said.add(key);
+				console.warn(
+					`fjader: marks on one chart give bin('${binFieldKey(node)}') different options; a bare bin() of it keeps its own`
+				);
+			}
+			continue;
+		}
+		const gk = gridKey(grid);
+		let byGrid = inherited.get(node);
+		if (!byGrid) inherited.set(node, (byGrid = new Map()));
+		let next = byGrid.get(gk);
+		if (!next) {
+			const offset = node.options?.offset;
+			next = new AutoBinNode(node.field, { ...grid, ...(offset !== undefined ? { offset } : {}) });
+			byGrid.set(gk, next);
+		}
+		out ??= { ...select };
+		(out as Record<string, unknown>)[channel] = next;
+	}
+	return out ?? select;
+}

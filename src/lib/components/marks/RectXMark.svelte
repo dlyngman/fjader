@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { inheritSelectBins, takesPartInBins } from '$lib/config/same-chart-bins';
 	import { reportPropProblem } from './utils/prop-problem';
 	import { fitScaleConfig, type FitDomainProp } from './utils/fit-domain';
 	import { distributionFit } from './utils/distribution-fit';
@@ -202,13 +203,17 @@
 
 	// 2. Config — reads from entry
 	const channelSelect = $derived(
-		buildSelectFromChannels({
-			x1,
-			x2,
-			y1: ey1,
-			y2: ey2,
-			...(markColor.selectField && { fill: markColor.selectField })
-		})
+		inheritSelectBins(
+			buildSelectFromChannels({
+				x1,
+				x2,
+				y1: ey1,
+				y2: ey2,
+				...(markColor.selectField && { fill: markColor.selectField })
+			}),
+			chartContext.config.binInheritance(entry.table),
+			takesPartInBins(entry.transforms)
+		)
 	);
 	// A `stat` over the bins (binStat), placed by withBinStat: refused with a
 	// message where the value is no total over bins.
