@@ -136,6 +136,22 @@ export function fittedAxisOf(
 	return binned && binned.bins.followsView ? binned.value : null;
 }
 
+/**
+ * The title a `kde()` of density or rate gives its value axis (`density`,
+ * `rate`), as a histogram's stat does (TransformCompiler.axisTitle), so a
+ * chart of both, or a kde line alone, does not name the column on one and
+ * the unit on the other. Undefined otherwise.
+ */
+export function kdeAxisTitle(
+	select: Record<string, unknown>,
+	transforms: readonly Transform[],
+	axis: 'x' | 'y'
+): string | undefined {
+	const kde = transforms.find(isKdeTransform);
+	if (!kde || kde.kde.stat === 'count') return undefined;
+	return binnedValueAxis(select)?.value === axis ? kde.kde.stat : undefined;
+}
+
 /** What distributionAxisOf reads and withDistributionAxis sets. */
 export interface DistributionAxisConfig {
 	select: Record<string, unknown>;

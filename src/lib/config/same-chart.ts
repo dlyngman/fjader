@@ -22,9 +22,19 @@
  *   sibling histogram's scale only at the same bins.
  * - Two different MANDATEs on one key: no inheritance (each keeps its own,
  *   a bare sibling its default), said once.
+ *
+ * And a histogram's `stat` (B2): a rect histogram with none of its own
+ * (ACCEPT) adopts a sibling `kde()`'s density or rate (PREFER) over the same
+ * table, binned field and value, so the two share a unit; a `stat` its author
+ * wrote, `count` included, is a MANDATE. The stat and `common` resolve apart:
+ * the stat decides the histogram's axis (held, fitted, titled) and is in its
+ * config, so a kde() coming or going rebuilds it once; `common` is a getter
+ * its binStat reads when the query is assembled, so the kde()'s palette
+ * toggle re-queries it without a rebuild.
  */
 import { AutoBinNode, isBinExpression } from '$lib/sql/bin';
-import { isKdeTransform } from '$lib/transforms/kde';
+import { isNode } from '@uwdata/mosaic-sql';
+import { isKdeTransform, KDE_COMMON, KDE_PER_SERIES } from '$lib/transforms/kde';
 import { SCALE_PRIORITIES } from '$lib/scales/ScalePriorities';
 import type { Transform } from '$lib/types';
 
@@ -200,4 +210,112 @@ export function inheritSelectBins<S extends Record<string, unknown>>(
 		(out as Record<string, unknown>)[channel] = next;
 	}
 	return out ?? select;
+}
+
+// -----------------------------------------------------------------------------
+// A histogram's stat, adopted from a sibling kde() (B2)
+// -----------------------------------------------------------------------------
+
+/** The aggregate on `axis` (its `axis` or `axis2` channel), as SQL text, or null. */
+function valueKeyOf(select: Record<string, unknown>, axis: 'x' | 'y'): string | null {
+	for (const channel of [axis, `${axis}2`]) {
+		const value = select[channel];
+		if (isNode(value) && (value as unknown as { type?: string }).type === 'AGGREGATE') {
+			return String(value);
+		}
+	}
+	return null;
+}
+
+/**
+ * What a histogram and a kde() must share to share a stat: the binned axis
+ * and field, and the value (a count() beside a count(); a density of weights
+ * is another distribution than one of rows). Null without bins on one axis
+ * only, or without an aggregate on the other.
+ */
+export function distributionKeyOf(select: Record<string, unknown>): string | null {
+	const x = [select.x, select.x1].find(isBinExpression);
+	const y = [select.y, select.y1].find(isBinExpression);
+	if (!x === !y) return null;
+	const bins = (x ?? y)!;
+	const value = valueKeyOf(select, x ? 'y' : 'x');
+	return value ? `${x ? 'x' : 'y'}:${binFieldKey(bins)}|${value}` : null;
+}
+
+/** A kde() of density or rate offering its stat to a histogram beside it. */
+export interface StatOffer {
+	table: string;
+	key: string;
+	markId: string;
+	stat: 'density' | 'rate';
+	/** The authored common, before the palette's override (kde.common()). */
+	common: () => boolean;
+	priority: number;
+}
+
+/** The offer of a mark with a kde() of density or rate (PREFER), or none. */
+export function statOffersOf(entry: BinClaimSource & { id?: string }): StatOffer[] {
+	const table = entry.table;
+	if (typeof table !== 'string' || typeof entry.id !== 'string') return [];
+	const kde = (entry.transforms ?? []).find(isKdeTransform);
+	if (!kde || kde.kde.stat === 'count') return [];
+	const key = distributionKeyOf(entry);
+	if (!key) return [];
+	return [
+		{
+			table,
+			key,
+			markId: entry.id,
+			stat: kde.kde.stat,
+			common: kde.kde.common,
+			priority: SCALE_PRIORITIES.PREFER
+		}
+	];
+}
+
+/** Said once each: two kde()s offering different stats, or different commons. */
+const saidStat = new Set<string>();
+function sayOnce(key: string, message: string): void {
+	if (saidStat.has(key)) return;
+	saidStat.add(key);
+	console.warn(`fjader: ${message}`);
+}
+
+/** The stat the offers agree on, or null (none, or two that disagree: said once). */
+export function resolveStatAdoption(offers: readonly StatOffer[]): 'density' | 'rate' | null {
+	const stats = new Set(offers.map((o) => o.stat));
+	if (stats.size === 0) return null;
+	if (stats.size > 1) {
+		sayOnce(
+			`stat:${offers[0].key}`,
+			'kde()s on one chart show one field as both a density and a rate; a histogram beside them keeps its counts'
+		);
+		return null;
+	}
+	return [...stats][0];
+}
+
+/**
+ * The `common` a histogram adopting a density takes: the offers' effective
+ * one (`effective`: the palette's override, else the authored), or true where
+ * they disagree (said once): the histogram stays a density either way.
+ */
+export function resolveAdoptedCommon(
+	offers: readonly StatOffer[],
+	effective: (offer: StatOffer) => boolean
+): boolean {
+	const commons = new Set(offers.map(effective));
+	if (commons.size === 1) return [...commons][0];
+	if (commons.size > 1) {
+		sayOnce(
+			`common:${offers[0].key}`,
+			"kde()s on one chart give one density different totals (common); a histogram beside them takes the facet's"
+		);
+	}
+	return true;
+}
+
+/** The palette's value of a kde()'s `common`, given its base: KDE_COMMON or KDE_PER_SERIES. */
+export function kdeCommonParam(base: boolean): string {
+	return base ? KDE_COMMON : KDE_PER_SERIES;
 }

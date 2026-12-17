@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { inheritSelectBins, takesPartInBins } from '$lib/config/same-chart-bins';
+	import { inheritSelectBins, takesPartInBins } from '$lib/config/same-chart';
 	import { reportPropProblem } from './utils/prop-problem';
 	import { resolveFitDomain, fitScaleConfig } from './utils/fit-domain';
 	import type { FitDomainProp } from './utils/fit-domain';

@@ -3,14 +3,21 @@ import { count } from '@uwdata/mosaic-sql';
 import { bin, isBinExpression } from '$lib/sql/bin';
 import { kde } from '$lib/transforms/kde';
 import { ChartConfig } from './ChartConfig.svelte';
+import { avg, sum } from '@uwdata/mosaic-sql';
+import { binStat } from '$lib/transforms';
+import { kdeAxisTitle } from '$lib/components/marks/lifecycle/distribution-axis';
 import {
+	distributionKeyOf,
+	resolveAdoptedCommon,
+	resolveStatAdoption,
+	statOffersOf,
 	bareBinKeys,
 	binClaimsOf,
 	gridOptions,
 	inheritSelectBins,
 	resolveBinInheritance,
 	takesPartInBins
-} from './same-chart-bins';
+} from './same-chart';
 
 const optionsOf = (node: unknown) => (isBinExpression(node) ? node.options : null);
 
@@ -189,5 +196,113 @@ describe('ChartConfig.binInheritanceFor', () => {
 		const withDelay = config.binInheritanceFor('f', { x: bin('delay') }, true);
 		histogram(config, 'recty-3', { step: 50 }, 'distance');
 		expect(config.binInheritanceFor('f', { x: bin('delay') }, true)).toBe(withDelay);
+	});
+});
+
+describe('a histogram adopting a sibling kde()’s stat', () => {
+	const kdeLine = (
+		stat?: 'density' | 'rate' | 'count',
+		value: unknown = count(),
+		common?: boolean
+	) => ({
+		id: 'line-k',
+		table: 'f',
+		x: bin('delay', { steps: 150 }),
+		y: value,
+		transforms: [kde({ ...(stat ? { stat } : {}), ...(common === undefined ? {} : { common }) })]
+	});
+
+	it('the key: binned axis and field, and the value', () => {
+		expect(distributionKeyOf({ x1: bin('delay'), y2: count() })).toBe('x:delay|count(*)');
+		expect(distributionKeyOf({ x: bin('delay', { steps: 150 }), y: count() })).toBe(
+			'x:delay|count(*)'
+		);
+		expect(distributionKeyOf({ y1: bin('d'), x2: sum('w') })).toBe(`y:d|${String(sum('w'))}`);
+		expect(distributionKeyOf({ x: bin('a'), y: bin('b') })).toBeNull();
+		expect(distributionKeyOf({ x: 'delay', y: count() })).toBeNull();
+	});
+
+	it('offers: a kde() of density or rate; not one of counts, nor a mark without one', () => {
+		expect(statOffersOf(kdeLine()).map((o) => o.stat)).toEqual(['density']);
+		expect(statOffersOf(kdeLine('rate')).map((o) => o.stat)).toEqual(['rate']);
+		expect(statOffersOf(kdeLine('count'))).toEqual([]);
+		expect(statOffersOf({ id: 'r', table: 'f', x: bin('delay'), y: count() })).toEqual([]);
+	});
+
+	it('resolution: one stat agreed, or none when two disagree (said once)', () => {
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+		const [d] = statOffersOf(kdeLine());
+		const [r] = statOffersOf(kdeLine('rate'));
+		expect(resolveStatAdoption([d, d])).toBe('density');
+		expect(resolveStatAdoption([d, r])).toBeNull();
+		expect(resolveStatAdoption([])).toBeNull();
+		expect(warn).toHaveBeenCalledTimes(1);
+		warn.mockRestore();
+	});
+
+	it('common: the offers’ effective one, or the facet’s where they disagree', () => {
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+		const [a] = statOffersOf(kdeLine('density', count(), false));
+		const [b] = statOffersOf(kdeLine('density', count(), true));
+		expect(resolveAdoptedCommon([a], (o) => o.common())).toBe(false);
+		expect(resolveAdoptedCommon([a, b], (o) => o.common())).toBe(true);
+		expect(resolveAdoptedCommon([], (o) => o.common())).toBe(true);
+		warn.mockRestore();
+	});
+
+	it('ChartConfig: a bare histogram adopts; one stating a stat reads no sibling', () => {
+		const config = new ChartConfig();
+		let reads = 0;
+		config.registerMark('line-k', 'line', {
+			table: () => 'f',
+			x: () => bin('delay', { steps: 150 }),
+			y: () => count(),
+			transforms: () => {
+				reads++;
+				return [kde({ common: false })];
+			}
+		});
+		const histogram = { x1: bin('delay'), x2: bin('delay', { offset: 1 }), y2: count() };
+		expect(config.statAdoptionFor('f', histogram, undefined)).toBe('density');
+		expect(config.adoptedCommonFor('f', histogram)).toBe(false);
+		const before = reads;
+		expect(config.statAdoptionFor('f', histogram, 'count')).toBe('');
+		expect(config.statAdoptionFor('f', { x1: bin('delay'), y2: avg('w') }, undefined)).toBe('');
+		expect(reads).toBe(before);
+		// Another value: a density of weights is another distribution.
+		expect(config.statAdoptionFor('f', { x1: bin('delay'), y2: sum('w') }, undefined)).toBe('');
+		expect(config.statAdoptionFor('other', histogram, undefined)).toBe('');
+	});
+
+	it('ChartConfig: the palette’s kde.common is the one adopted', () => {
+		const config = new ChartConfig();
+		config.registerMark('line-k', 'line', {
+			table: () => 'f',
+			x: () => bin('delay', { steps: 150 }),
+			y: () => count(),
+			transforms: () => [kde()]
+		});
+		const histogram = { x1: bin('delay'), y2: count() };
+		expect(config.adoptedCommonFor('f', histogram)).toBe(true);
+		config.setParam('line-k', 'kde.common', 'per series', 'common');
+		expect(config.adoptedCommonFor('f', histogram)).toBe(false);
+	});
+
+	it('binStat with a getter common: its spec and its common follow it', () => {
+		let common = true;
+		const t = binStat('density', { common: () => common });
+		expect(t.spec).toEqual({ transform: 'binStat', stat: 'density' });
+		expect(t.binStat.common).toBe(true);
+		common = false;
+		expect(t.spec).toEqual({ transform: 'binStat', stat: 'density', common: false });
+		expect(t.binStat.common).toBe(false);
+	});
+
+	it('a kde() of density or rate titles its value axis', () => {
+		const select = { x: bin('delay'), y: count() };
+		expect(kdeAxisTitle(select, [kde()], 'y')).toBe('density');
+		expect(kdeAxisTitle(select, [kde({ stat: 'rate' })], 'y')).toBe('rate');
+		expect(kdeAxisTitle(select, [kde({ stat: 'count' })], 'y')).toBeUndefined();
+		expect(kdeAxisTitle(select, [kde()], 'x')).toBeUndefined();
 	});
 });
