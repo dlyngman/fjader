@@ -370,6 +370,34 @@ describe('kde(): what it writes', () => {
 		for (let k = 0; k < 40; k++) expect(auto[k]).toBeCloseTo(given[k], 6);
 	});
 
+	it('never goes below zero where no value does: an empty bin beside a sharp peak', () => {
+		// Deriche's fit dips about 5e-5 of a peak below zero, 2.5 to 3 sigma off it.
+		const { data, config } = grid(80, 1, [(lo) => (lo === 40 ? 1000 : lo === 41 ? 400 : 0)]);
+		for (const stat of ['density', 'rate', 'count'] as const) {
+			for (const bandwidth of [0.8, 1.5, 3]) {
+				const y = laneOf(kde({ stat, bandwidth }).apply(data, config).getColumn('y'), 1, 0, 80);
+				expect(Math.min(...y)).toBe(0);
+			}
+		}
+	});
+
+	it('clamping keeps the lane’s sum: a density’s area stays 1', () => {
+		const { data, config } = grid(80, 1, [(lo) => (lo === 40 ? 1000 : lo === 41 ? 400 : 0)]);
+		const y = laneOf(kde({ bandwidth: 1.5 }).apply(data, config).getColumn('y'), 1, 0, 80);
+		expect(sum(y)).toBeCloseTo(1, 6);
+	});
+
+	it('keeps a signed series signed: a rate of a sum below zero is not clamped', () => {
+		const { data, config } = grid(40, 1, [(lo) => (lo === 20 ? -100 : lo === 25 ? 50 : 0)]);
+		const y = laneOf(
+			kde({ stat: 'rate', bandwidth: 2 }).apply(data, config).getColumn('y'),
+			1,
+			0,
+			40
+		);
+		expect(Math.min(...y)).toBeLessThan(-1);
+	});
+
 	it('leaves a series with no value (a gap) as it is', () => {
 		const { data, config } = grid(20, 1, [normal(10, 2, 100), () => NaN]);
 		const y = kde().apply(data, config).getColumn('y');

@@ -329,8 +329,34 @@ export function shiftLane(
 let laneScratch = new Float64Array(0);
 
 /**
+ * `lane`'s values below zero set to zero, the rest scaled so the lane sums
+ * to what it did: for a smoothed lane of no negative value, whose only dips
+ * below zero are the filter's.
+ */
+export function clampLane(lane: Float64Array, n: number): void {
+	let before = 0;
+	let after = 0;
+	let clamped = false;
+	for (let b = 0; b < n; b++) {
+		const v = lane[b];
+		before += v;
+		if (v < 0) {
+			lane[b] = 0;
+			clamped = true;
+		} else after += v;
+	}
+	if (!clamped || !(after > 0) || !(before > 0)) return;
+	const scale = before / after;
+	for (let b = 0; b < n; b++) lane[b] *= scale;
+}
+
+/** Whether the lane loadLane last read had no value below zero. */
+let laneNonNegative = true;
+
+/**
  * Lane (f, s) of `values` into `lane`, a NaN as zero. Its sum, or NaN when
- * it has no finite value (a series padded in as a gap: left as it is).
+ * it has no finite value (a series padded in as a gap: left as it is). Says
+ * whether every value was at least zero (laneNonNegative).
  */
 function loadLane(
 	values: ArrayLike<number>,
@@ -342,13 +368,18 @@ function loadLane(
 ): number {
 	let any = false;
 	let sum = 0;
+	let nonNegative = true;
 	for (let b = 0; b < bins; b++) {
 		const v = Number(values[(f * bins + b) * series + s]);
 		const finite = Number.isFinite(v);
 		any ||= finite;
 		lane[b] = finite ? v : 0;
-		if (finite) sum += v;
+		if (finite) {
+			sum += v;
+			if (v < 0) nonNegative = false;
+		}
 	}
+	laneNonNegative = nonNegative;
 	return any ? sum : NaN;
 }
 
@@ -436,9 +467,12 @@ export function kde(options: KdeOptions = {}): KdeTransform {
 				leftScratch = new Float64Array(bins);
 				rightScratch = new Float64Array(bins);
 			}
+			/** Whether the lane `load` last read had no value below zero (before its spill shift). */
+			let loadedNonNegative = true;
 			/** Lane (f, s) of a column into `lane`, shifted when it is spilled; its total, or NaN for a gap. */
 			const load = (name: string, values: ArrayLike<number>, f: number, s: number): number => {
 				const total = loadLane(values, lane, f, s, bins, series);
+				loadedNonNegative = laneNonNegative;
 				if (Number.isNaN(total) || !spillLeft || !spillRight || !spilled!.includes(name)) {
 					return total;
 				}
@@ -506,6 +540,12 @@ export function kde(options: KdeOptions = {}): KdeTransform {
 						// A total of zero (a series a filter emptied) is zeros, said nothing.
 						const divisor =
 							stat === 'count' ? 1 : stat === 'rate' ? at.width : totals[f * series + s];
+						// Deriche's fit dips just below zero 2.5 to 3 sigma from a sharp peak
+						// (about 5e-5 of it): a lane of no negative value has none, or an
+						// empty bin beside a dense one reads below the axis and the y domain
+						// takes it, the curve floating above zero. Clamped, then scaled back
+						// to the lane's sum: the dips were mass, and a density's area stays 1.
+						if (loadedNonNegative) clampLane(lane, bins);
 						for (let b = 0; b < bins; b++) {
 							out[(f * bins + b) * series + s] = divisor === 0 ? 0 : lane[b] / divisor;
 						}
