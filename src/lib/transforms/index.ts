@@ -2316,6 +2316,7 @@ export type BinStat = 'count' | 'density' | 'rate';
 export interface BinStatTransform extends SqlTransform {
 	readonly binStat: {
 		readonly stat: 'density' | 'rate';
+		/** As it is now: a getter's value (an adopted kde()'s, which the palette may flip). */
 		readonly common: boolean;
 		/** The value axis, as the mark that adds it says (a RectXMark's is x); else the config's. */
 		readonly axis?: 'x' | 'y';
@@ -2350,15 +2351,29 @@ export function isBinStatTransform(t: Transform): t is BinStatTransform {
  */
 export function binStat(
 	stat: 'density' | 'rate',
-	options: { common?: boolean; axis?: 'x' | 'y' } = {}
+	options: { common?: boolean | (() => boolean); axis?: 'x' | 'y' } = {}
 ): BinStatTransform {
-	const common = options.common ?? true;
 	const given = options.axis;
+	const commonOf = options.common;
+	/** `common` as it is now: a getter (a sibling kde()'s, adopted) read each time. */
+	const readCommon = (): boolean =>
+		(typeof commonOf === 'function' ? commonOf() : commonOf) ?? true;
 	return {
 		stage: 'sql',
 		type: 'binStat',
-		spec: { transform: 'binStat', stat, ...(common ? {} : { common: false }) },
-		binStat: { stat, common, ...(given ? { axis: given } : {}) },
+		// A getter, so reading it from a reactive context (the lifecycle's
+		// TransformCompiler.specs) tracks `common`: a getter's change re-queries
+		// the mark, as topN's count does, rather than rebuilding it.
+		get spec() {
+			return { transform: 'binStat', stat, ...(readCommon() ? {} : { common: false }) };
+		},
+		binStat: {
+			stat,
+			get common() {
+				return readCommon();
+			},
+			...(given ? { axis: given } : {})
+		},
 		apply(query: SelectQuery, config?: MarkConfig) {
 			const aliases = getSelectAliases(query);
 			const valueAxis = given ?? (valueAxisOf(config) === 'x' ? 'x' : 'y');
@@ -2386,6 +2401,7 @@ export function binStat(
 
 			let denominator = width;
 			if (stat === 'density') {
+				const common = readCommon();
 				const keys: ExprNode[] = [];
 				if (aliases.includes('__facet')) keys.push(column('__facet') as unknown as ExprNode);
 				const series = stackSeriesOf(config);
@@ -2426,7 +2442,7 @@ export function binStat(
 export function withBinStat(
 	transforms: Transform[],
 	stat: BinStat | null | undefined,
-	common?: boolean,
+	common?: boolean | (() => boolean),
 	/** The mark's value axis: y for RectYMark (bins on x), x for RectXMark. */
 	axis?: 'x' | 'y'
 ): Transform[] {

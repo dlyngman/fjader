@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { inheritSelectBins, takesPartInBins } from '$lib/config/same-chart-bins';
+	import { inheritSelectBins, takesPartInBins } from '$lib/config/same-chart';
 	import { reportPropProblem } from './utils/prop-problem';
 	import { fitScaleConfig, type FitDomainProp } from './utils/fit-domain';
 	import { distributionFit } from './utils/distribution-fit';
@@ -223,12 +223,24 @@
 	const channelSelect = $derived(inheritSelectBins(rawSelect, binGrid));
 	// A `stat` over the bins (binStat), placed by withBinStat: refused with a
 	// message where the value is no total over bins.
-	const statProblem = $derived(binStatProblem(entry.stat, channelSelect));
+	// A stat of its own, else one adopted from a sibling kde() of density or
+	// rate over the same field and value (same-chart.ts): a string, so a change
+	// elsewhere in the chart stops there. Its `common` is a getter its binStat
+	// reads when the query is assembled: the kde()'s palette toggle re-queries
+	// the histogram without rebuilding it.
+	const adoptedStat = $derived(
+		chartContext.config.statAdoptionFor(entry.table, channelSelect, entry.stat)
+	);
+	const effectiveStat = $derived(entry.stat ?? ((adoptedStat || undefined) as BinStat | undefined));
+	const statProblem = $derived(binStatProblem(effectiveStat, channelSelect));
 	let effectiveTransforms = $derived(
 		withBinStat(
 			withImplicitStack(entry.transforms ?? [], hasExplicitBounds, 'y'),
-			statProblem ? null : entry.stat,
-			entry.common,
+			statProblem ? null : effectiveStat,
+			entry.common ??
+				(adoptedStat === 'density'
+					? () => chartContext.config.adoptedCommonFor(entry.table, channelSelect)
+					: undefined),
 			'y'
 		)
 	);

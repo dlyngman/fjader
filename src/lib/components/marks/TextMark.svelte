@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { inheritSelectBins, takesPartInBins } from '$lib/config/same-chart-bins';
+	import { inheritSelectBins, takesPartInBins } from '$lib/config/same-chart';
 	import { getContext, onDestroy, untrack } from 'svelte';
 	import { MarkLifecycleV2 } from './lifecycle/MarkLifecycleV2.svelte';
 	import { LifecycleMount, createMarkPresence } from './lifecycle/mount-lifecycle.svelte';

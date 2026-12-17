@@ -13,7 +13,19 @@
 // on re-registration, preventing infinite loops.
 // =============================================================================
 
-import { bareBinKeys, binClaimsOf, resolveBinInheritance, type BinClaim } from './same-chart-bins';
+import {
+	bareBinKeys,
+	binClaimsOf,
+	distributionKeyOf,
+	kdeCommonParam,
+	resolveAdoptedCommon,
+	resolveBinInheritance,
+	resolveStatAdoption,
+	statOffersOf,
+	type BinClaim,
+	type StatOffer
+} from './same-chart';
+import { binStatProblem } from '$lib/components/marks/lifecycle/distribution-axis';
 import type { FitDomainProp } from '$lib/components/marks/utils/fit-domain';
 import { untrack } from 'svelte';
 import { SvelteMap } from 'svelte/reactivity';
@@ -662,7 +674,7 @@ export class ChartConfig {
 
 	/**
 	 * The `bin()` grids `select`'s bare `bin()`s on `table` inherit from the
-	 * mark's siblings (same-chart-bins.ts), as one string, for its derived
+	 * mark's siblings (same-chart.ts), as one string, for its derived
 	 * select. '{}' at once, reading no sibling, for a mark that does not take
 	 * part (a kde() of density or rate) or has no bare `bin()`: it takes no
 	 * dependency on the chart's other marks. Else of the visible entries only
@@ -684,6 +696,52 @@ export class ChartConfig {
 			claims.push(...binClaimsOf(entry));
 		}
 		return resolveBinInheritance(claims, table, keys);
+	}
+
+	/** The stat offers on `table` for `key` of the visible entries (statOffersOf). */
+	#statOffers(table: string, key: string): StatOffer[] {
+		const offers: StatOffer[] = [];
+		for (const entry of this.#entries.values()) {
+			if (entry.derived || entry.hidden || this.isDynamicLayerExiting(entry.id)) continue;
+			for (const o of statOffersOf(entry)) if (o.table === table && o.key === key) offers.push(o);
+		}
+		return offers;
+	}
+
+	/**
+	 * The stat a rect histogram with none of its own adopts from a sibling
+	 * kde() (same-chart.ts): 'density', 'rate', or '' for none. '' at once,
+	 * reading no sibling, when it states a `stat` (`count` included: its
+	 * opt-out) or is no total over bins. Not `common`: that is
+	 * adoptedCommonFor's, read when the query is assembled, so the kde()'s
+	 * palette toggle re-queries the histogram without rebuilding it.
+	 */
+	statAdoptionFor(
+		table: string | null | undefined,
+		select: Record<string, unknown>,
+		ownStat: string | null | undefined
+	): string {
+		if (ownStat != null || typeof table !== 'string') return '';
+		if (binStatProblem('density', select)) return '';
+		const key = distributionKeyOf(select);
+		if (!key) return '';
+		return resolveStatAdoption(this.#statOffers(table, key)) ?? '';
+	}
+
+	/**
+	 * The `common` a histogram adopting a density takes: its sibling kde()s'
+	 * effective one (the palette's `kde.common`, else the authored), true where
+	 * they disagree. Read by its binStat when the query is assembled.
+	 */
+	adoptedCommonFor(table: string | null | undefined, select: Record<string, unknown>): boolean {
+		const key = typeof table === 'string' ? distributionKeyOf(select) : null;
+		if (!key || typeof table !== 'string') return true;
+		const offers = this.#statOffers(table, key).filter((o) => o.stat === 'density');
+		return resolveAdoptedCommon(
+			offers,
+			(o) =>
+				this.getParam(o.markId, 'kde.common', kdeCommonParam(o.common())) === kdeCommonParam(true)
+		);
 	}
 
 	/** Whether `markId` is a removed dynamic layer staying mounted while fading out. */

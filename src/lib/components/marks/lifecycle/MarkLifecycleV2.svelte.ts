@@ -134,7 +134,7 @@ import {
 } from '$lib/lod/recipe-params';
 import { isKdeTransform } from '$lib/transforms/kde';
 import { kdeSpillOf, kdeSpillSelect, type KdeSpill } from './kde-spill';
-import { rebinChangesUnit, withDistributionAxis } from './distribution-axis';
+import { kdeAxisTitle, rebinChangesUnit, withDistributionAxis } from './distribution-axis';
 import type {
 	MarkLODDiagnostics,
 	MarkParamSurface,
@@ -1588,7 +1588,9 @@ export class MarkLifecycleV2 {
 		const facts = (axis: 'x' | 'y') => ({
 			table: typeof table === 'string' ? table : null,
 			derived: this.#transformCompiler.derivesAxis(axis, valueAxis),
-			title: this.#transformCompiler.axisTitle(axis, valueAxis)
+			title:
+				this.#transformCompiler.axisTitle(axis, valueAxis) ??
+				kdeAxisTitle(this.#config.select, this.#config.transforms ?? [], axis)
 		});
 
 		for (const axis of ['x', 'y'] as const) {
