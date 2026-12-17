@@ -160,41 +160,43 @@ export function smoothLane(
 		let tr = 0;
 		let ti = 0;
 		if (reflect) {
-			// Forward: Σ_{k≥0} r^k x(−1−k), the series behind bin 0 read
-			// backwards, x0 … x(n−1) then x(n−1) … x0, again and again.
-			let accR = 0;
-			let accI = 0;
+			// The mirrored series' sums, each one period of 2n over (1 − r^2n),
+			// from two sums over the lane in one pass: A = Σ r^j x_j and
+			// C = Σ r^(n−1−j) x_j (Horner). The series behind bin 0, read
+			// backwards, is x0 … x(n−1) then x(n−1) … x0: forward Σ_{k≥0}
+			// r^k x(−1−k) = (A + r^n C) / (1 − r^2n). Past the last bin, x(n−1)
+			// … x0 then x0 … x(n−1): backward Σ_{k≥1} r^k x(n−1+k) =
+			// r (C + r^n A) / (1 − r^2n). r^2n is (r^n)², never r^(2n+1) / r,
+			// which is 0 / 0 once |r| underflows (sigma under about 0.005 bins:
+			// the kernel is then the identity).
+			let aR = 0;
+			let aI = 0;
+			let cR = 0;
+			let cI = 0;
 			let pr = 1;
 			let pi = 0;
-			for (let k = 0; k < 2 * n; k++) {
-				const v = k < n ? lane[k] : lane[2 * n - 1 - k];
-				accR += pr * v;
-				accI += pi * v;
-				const nr = pr * rr - pi * ri;
+			for (let j = 0; j < n; j++) {
+				const v = lane[j];
+				aR += pr * v;
+				aI += pi * v;
+				const npr = pr * rr - pi * ri;
 				pi = pr * ri + pi * rr;
-				pr = nr;
+				pr = npr;
+				const ncr = cR * rr - cI * ri + v;
+				cI = cR * ri + cI * rr;
+				cR = ncr;
 			}
-			[sr, si] = divide(accR, accI, 1 - pr, -pi);
-			// r^2n, kept: the backward sum's period too. Not worked out again by
-			// dividing r^(2n+1) by r, which is 0 / 0 once |r| underflows (sigma
-			// under about 0.005 bins: the kernel is then the identity).
-			const periodR = pr;
-			const periodI = pi;
-			// Backward: Σ_{k≥1} r^k x(n−1+k), the series past the last bin,
-			// x(n−1) … x0 then x0 … x(n−1), again and again.
-			accR = 0;
-			accI = 0;
-			pr = rr;
-			pi = ri;
-			for (let k = 1; k <= 2 * n; k++) {
-				const v = k <= n ? lane[n - k] : lane[k - n - 1];
-				accR += pr * v;
-				accI += pi * v;
-				const nr = pr * rr - pi * ri;
-				pi = pr * ri + pi * rr;
-				pr = nr;
-			}
-			[tr, ti] = divide(accR, accI, 1 - periodR, -periodI);
+			// pr, pi is r^n; the period r^2n.
+			const periodR = pr * pr - pi * pi;
+			const periodI = 2 * pr * pi;
+			// Forward: A + r^n C.
+			const fR = aR + (pr * cR - pi * cI);
+			const fI = aI + (pr * cI + pi * cR);
+			[sr, si] = divide(fR, fI, 1 - periodR, -periodI);
+			// Backward: r (C + r^n A).
+			const gR = cR + (pr * aR - pi * aI);
+			const gI = cI + (pr * aI + pi * aR);
+			[tr, ti] = divide(rr * gR - ri * gI, rr * gI + ri * gR, 1 - periodR, -periodI);
 		}
 		// Forward: s(i) = x(i) + r s(i − 1); adds Re c s(i), the terms t ≥ 0.
 		for (let i = 0; i < n; i++) {
