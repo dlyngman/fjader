@@ -255,4 +255,13 @@ describe('all mark components wire LifecycleMount, _markId, hidden, and hide-gat
 			}
 		}
 	);
+
+	// The lifecycle is built from `config`, so any change to it needs a rebuild.
+	// A hand-written list of fields missed `table` on lines: the mark kept the
+	// old table's rows where the new one had the same columns.
+	it.each(marks)('%s rebuilds its lifecycle when its config changes', (file) => {
+		const source = readFileSync(marksDir + file, 'utf8');
+		const track = /\n\t\ttrack: \(\) => \{([\s\S]*?)\n\t\t\}/.exec(source)?.[1];
+		expect(track).toContain('void config;');
+	});
 });

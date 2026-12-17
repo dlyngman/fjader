@@ -180,17 +180,10 @@
 		chartContext,
 		gpuCoordinator,
 		track: () => {
-			// Depend on fields that warrant lifecycle recreation (table, channels,
-			// scale types) — NOT config as a whole, which recomputes when entry.lod
-			// changes via setRungParam (LOD window size adjustments should re-query,
-			// not recreate the lifecycle).
-			void channelSelect;
+			// Not `lod`: config does not read it, so a smoothing or dots change
+			// leaves the lifecycle as it is.
+			void config;
 			void scaleGeneration;
-			void effectiveXScaleType;
-			void effectiveYScaleType;
-			// Other transforms are another pipeline, as on every other mark (their
-			// `config` carries them).
-			void entry.transforms;
 		},
 		hidden: () => !presence.mounted,
 		create: () =>
