@@ -1,4 +1,6 @@
-"""Tests for all 8 transform types."""
+"""Tests for all 9 transform types."""
+
+import pytest
 
 import fjader as fj
 
@@ -62,3 +64,44 @@ class TestJsTransforms:
     def test_dodge_with_bandwidth(self):
         t = fj.dodge(bandwidth=20)
         assert t.to_dict() == {"transform": "dodge", "bandwidth": 20}
+
+
+class TestKde:
+    def test_default(self):
+        assert fj.kde().to_dict() == {"transform": "kde"}
+
+    def test_every_option(self):
+        t = fj.kde(
+            bandwidth=3,
+            stat="rate",
+            common=False,
+            boundary="zero",
+            adjust=1.5,
+            binning="simple",
+        )
+        assert t.to_dict() == {
+            "transform": "kde",
+            "bandwidth": 3,
+            "stat": "rate",
+            "common": False,
+            "boundary": "zero",
+            "adjust": 1.5,
+            "binning": "simple",
+        }
+
+    def test_keyword_only(self):
+        with pytest.raises(TypeError):
+            fj.kde(2)  # type: ignore[misc]
+
+    def test_on_a_line_with_a_stack_after_it(self):
+        d = fj.area_y(
+            table="t",
+            x=fj.bin("v"),
+            y=fj.count(),
+            fill="k",
+            transforms=[fj.kde(stat="density"), fj.stack_y(offset="center")],
+        ).to_mark_dict()
+        assert d["transforms"] == [
+            {"transform": "kde", "stat": "density"},
+            {"transform": "stackY", "offset": "center"},
+        ]

@@ -28,11 +28,23 @@ function rawSql(str: string) {
 	return sql(strings);
 }
 
+/**
+ * The transforms of a spec, in order. A stack or a normalize after a JS
+ * transform (kde()) runs in JS too: SQL precedes JS (TransformCompiler), and
+ * the values it stacks are the JS transform's. One given `engine: 'js'` (as
+ * export writes a JS normalize) stays JS.
+ */
 export function parseTransforms(specs: TransformSpec[]): Transform[] {
-	return specs.map(parseTransform);
+	let afterJs = false;
+	return specs.map((spec) => {
+		const engine = (spec as { engine?: string }).engine;
+		const transform = parseTransform(spec, afterJs || engine === 'js');
+		if (transform.stage === 'js') afterJs = true;
+		return transform;
+	});
 }
 
-function parseTransform(spec: TransformSpec): Transform {
+function parseTransform(spec: TransformSpec, js: boolean): Transform {
 	switch (spec.transform) {
 		case 'filter':
 			return filter(rawSql(spec.condition));
@@ -45,11 +57,15 @@ function parseTransform(spec: TransformSpec): Transform {
 		case 'topN':
 			return topN(spec.n, { by: spec.by, includeOthers: spec.includeOthers });
 		case 'stackY':
-			return stackY({ offset: spec.offset ?? undefined });
+			return js
+				? stackY({ offset: spec.offset ?? undefined, engine: 'js' })
+				: stackY({ offset: spec.offset ?? undefined });
 		case 'stackX':
-			return stackX({ offset: spec.offset ?? undefined });
+			return js
+				? stackX({ offset: spec.offset ?? undefined, engine: 'js' })
+				: stackX({ offset: spec.offset ?? undefined });
 		case 'normalize':
-			return normalize();
+			return js ? normalize({ engine: 'js' }) : normalize();
 		case 'dodge':
 			return dodge({ bandwidth: spec.bandwidth });
 		case 'kde':
