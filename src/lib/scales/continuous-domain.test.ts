@@ -5,7 +5,7 @@
  */
 import { describe, it, expect } from 'vitest';
 import { scaleLinear } from 'd3-scale';
-import { ContinuousDomain, applyPins } from './ContinuousDomain';
+import { ContinuousDomain, applyPins, fitHolds } from './ContinuousDomain';
 import { LinearScaleState } from './LinearScaleState.svelte';
 import { LogScaleState } from './LogScaleState.svelte';
 import { TimeScaleState } from './TimeScaleState.svelte';
@@ -121,11 +121,11 @@ describe('a linear scale through its layers', () => {
 		expect(s.domain.target).toEqual(load);
 	});
 
-	it('a fit narrows the axis, and its release returns it to the data', () => {
+	it('a fit narrows the axis (not rounded), and its release returns it to the data', () => {
 		const s = linear([0, 870]);
-		s.setFit([200, 300], 'mark-1', { instant: true });
-		expect(s.effectiveExtent).toEqual(niced(200, 300));
-		expect(s.domain.target).toEqual(niced(200, 300));
+		s.setFit([210, 290], 'mark-1', { instant: true });
+		expect(s.effectiveExtent).toEqual([210, 290]);
+		expect(s.domain.target).toEqual([210, 290]);
 		s.clearFit('mark-1');
 		expect(s.effectiveExtent).toEqual(niced(0, 870));
 	});
@@ -134,7 +134,7 @@ describe('a linear scale through its layers', () => {
 		const s = linear([0, 870]);
 		s.setFit([200, 300], 'mark-1', { instant: true });
 		s.addMark([0, 5000], 'mark-1', { instant: true });
-		expect(s.effectiveExtent).toEqual(niced(200, 300));
+		expect(s.effectiveExtent).toEqual([200, 300]);
 		s.clearFit('mark-1');
 		expect(s.effectiveExtent).toEqual(niced(0, 5000));
 	});
@@ -142,8 +142,9 @@ describe('a linear scale through its layers', () => {
 	it("another mark's data still joins a fitted axis", () => {
 		const s = linear([0, 870]);
 		s.setFit([200, 300], 'mark-1', { instant: true });
-		s.addMark([250, 400], 'mark-2', { instant: true });
-		expect(s.effectiveExtent).toEqual(niced(200, 400));
+		s.addMark([250, 410], 'mark-2', { instant: true });
+		// Not rounded either while a fit is in the union.
+		expect(s.effectiveExtent).toEqual([200, 410]);
 	});
 
 	it('removing the mark takes its fit along', () => {
@@ -300,5 +301,82 @@ describe('a time scale through its layers', () => {
 		expect(s.offsetToDate(s.effectiveExtent[0])!.getTime()).toBeLessThan(
 			new Date('2023-01-01').getTime()
 		);
+	});
+});
+
+describe('a fitted axis is not rounded', () => {
+	it('the model asks for rounding only while no fit is in the union', () => {
+		const calls: boolean[] = [];
+		const m = new ContinuousDomain({
+			nice: (lo, hi, out, round) => {
+				calls.push(round);
+				out[0] = lo;
+				out[1] = hi;
+			}
+		});
+		m.setData('a', 0, 7);
+		resolved(m);
+		m.setFit('a', 0, 7.35);
+		resolved(m);
+		m.clearFit('a');
+		resolved(m);
+		expect(calls).toEqual([true, false, true]);
+	});
+
+	it('a linear scale: data rounded to nice ends, a fit taken as it is', () => {
+		const s = linear([0, 6.6]);
+		expect(s.effectiveExtent).toEqual(niced(0, 6.6));
+		s.setFit([0, 7.35], 'mark-1', { instant: true });
+		expect(s.effectiveExtent).toEqual([0, 7.35]);
+	});
+});
+
+describe('fitHolds: a small correction leaves the axis where it is', () => {
+	it('inside the target and filling 85 % of it: holds', () => {
+		expect(fitHolds([0, 95.55], [0, 99.75])).toBe(true);
+		expect(fitHolds([0, 85], [0, 99.75])).toBe(true);
+	});
+
+	it('outgrowing the target, or shrinking well inside it (a change of unit): moves', () => {
+		expect(fitHolds([0, 104], [0, 99.75])).toBe(false);
+		expect(fitHolds([0, 26.25], [0, 99.75])).toBe(false);
+	});
+
+	it('a signed fit must sit inside at both ends', () => {
+		expect(fitHolds([-45, 65], [-50, 70])).toBe(true);
+		expect(fitHolds([-55, 65], [-50, 70])).toBe(false);
+	});
+
+	it('no target width: moves', () => {
+		expect(fitHolds([0, 1], [0, 0])).toBe(false);
+	});
+});
+
+describe('a held fit on a shared axis', () => {
+	it('every mark’s fit is stored though the axis holds: no stale fit narrows it later', () => {
+		const s = linear([0, 870]);
+		s.setFit([0, 1000], 'mark-1', { instant: true });
+		s.setFit([0, 200], 'mark-b', { instant: true });
+		expect(s.effectiveExtent).toEqual([0, 1000]);
+		// B grows inside the axis: a small correction, the axis holds.
+		s.setFit([0, 945], 'mark-b', { instant: true });
+		expect(s.effectiveExtent).toEqual([0, 1000]);
+		// A drops: the union is of B's current fit, [0, 945], not its old
+		// [0, 200], which narrowed the axis to [0, 315] and clipped B. Inside the
+		// axis and filling it, the union holds.
+		s.setFit([0, 315], 'mark-1', { instant: true });
+		expect(s.effectiveExtent).toEqual([0, 1000]);
+		// B shrinks well inside: the axis follows the union of both current fits.
+		s.setFit([0, 400], 'mark-b', { instant: true });
+		expect(s.effectiveExtent).toEqual([0, 400]);
+	});
+
+	it('a fit that outgrows the axis, or shrinks well inside it, moves it', () => {
+		const s = linear([0, 870]);
+		s.setFit([0, 1000], 'mark-1', { instant: true });
+		s.setFit([0, 1100], 'mark-1', { instant: true });
+		expect(s.effectiveExtent).toEqual([0, 1100]);
+		s.setFit([0, 300], 'mark-1', { instant: true });
+		expect(s.effectiveExtent).toEqual([0, 300]);
 	});
 });

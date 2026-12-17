@@ -101,7 +101,23 @@ export function extentFromFitRow(row: Record<string, unknown>): [number, number]
 		if (key.startsWith('min_') && v < lo) lo = v;
 		if (key.startsWith('max_') && v > hi) hi = v;
 	}
-	return lo < hi ? [lo, hi] : null;
+	return lo <= hi ? [lo, hi] : null;
+}
+
+/** The room a fit leaves past each end of its data, as a share of its span. */
+export const FIT_HEADROOM = 0.05;
+
+/**
+ * A fit given room past its ends: each end not at 0 (a baseline is meant to
+ * be the edge) moves out by FIT_HEADROOM of the span, so the highest bar or a
+ * flat line does not lie on the frame. The axis is not rounded while a fit is
+ * on it (ContinuousDomain), so this is all the room there is, and the same
+ * for any data. A linear value axis's: not a time axis's.
+ */
+export function withHeadroom([lo, hi]: readonly [number, number]): [number, number] {
+	const pad = (hi - lo) * FIT_HEADROOM;
+	if (!(pad > 0)) return [lo, hi];
+	return [lo !== 0 ? lo - pad : lo, hi !== 0 ? hi + pad : hi];
 }
 
 /** The fit as registered: widened to include 0 when the mark draws from a zero baseline. */
@@ -116,7 +132,9 @@ export function withBaseline(
  * The fit from a binned result: the extent of `fitted` over the bins the
  * window keeps (`upper >= lo && lower <= hi`, as `fitWindowWhere`), or over
  * every bin with no window. Null when nothing in the window has a finite
- * extent, as the SQL fit's empty answer.
+ * extent, as the SQL fit's empty answer. A flat one (every value the same:
+ * a day a bin of daily rows) is an extent: with a zero baseline it fits
+ * [0, v], and without one FitDomain.apply leaves the axis as it is.
  *
  * The edges are ascending at stride `series`, and every facet repeats the
  * first facet's bins (`binLayout`), so the window's first and last bins are
@@ -168,7 +186,7 @@ export function windowedFit(
 			}
 		}
 	}
-	return lo < hi ? [lo, hi] : null;
+	return lo <= hi ? [lo, hi] : null;
 }
 
 /**

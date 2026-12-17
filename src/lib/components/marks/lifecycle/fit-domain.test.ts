@@ -1,5 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
-import { fitSuppressed, fitWindowUnchanged } from './fit-domain';
+import {
+	fitSuppressed,
+	fitWindowUnchanged,
+	windowedFit,
+	extentFromFitRow,
+	withBaseline,
+	withHeadroom
+} from './fit-domain';
 import { FitDomain, type FitDomainHost } from './fit-domain.svelte';
 
 describe('fitWindowUnchanged', () => {
@@ -85,7 +92,11 @@ describe('a fit asked for', () => {
 	it('lands on the fitted axis from the result the mark holds, without a query', async () => {
 		const { controller, host, y } = fit();
 		await controller.request('y', [0, 100]);
-		expect(y.setFit).toHaveBeenCalledWith([2, 8], 'mark-1', { instant: false, axis: 'y' });
+		// [2, 8] with 5 % of its span past each end (withHeadroom).
+		expect(y.setFit).toHaveBeenCalledWith([expect.closeTo(1.7), expect.closeTo(8.3)], 'mark-1', {
+			instant: false,
+			axis: 'y'
+		});
 		expect(host.queryEngine.query).not.toHaveBeenCalled();
 	});
 
@@ -108,7 +119,8 @@ describe('a fit asked for', () => {
 	it('includes zero on an axis with a zero baseline', async () => {
 		const { controller, y } = fit({ zeroBaseline: { y: true } });
 		await controller.request('y', [0, 100]);
-		expect(y.setFit.mock.calls[0][0]).toEqual([0, 8]);
+		// [0, 8], and 5 % room above: none below the baseline.
+		expect(y.setFit.mock.calls[0][0]).toEqual([0, expect.closeTo(8.4)]);
 	});
 
 	it('moves nothing for a result with nothing to fit', async () => {
@@ -164,7 +176,10 @@ describe('a fit by query', () => {
 			queryEngine: { query: vi.fn(async () => row) } as never
 		});
 		await controller.request('y', [0, 100]);
-		expect(y.setFit).toHaveBeenCalledWith([3, 9], 'mark-1', { instant: false, axis: 'y' });
+		expect(y.setFit).toHaveBeenCalledWith([expect.closeTo(2.7), expect.closeTo(9.3)], 'mark-1', {
+			instant: false,
+			axis: 'y'
+		});
 	});
 
 	it('does not land once a later fit was asked for', async () => {
@@ -298,7 +313,10 @@ describe('a return to view', () => {
 	it('fits at once, and snaps', () => {
 		const { controller, y } = fit();
 		controller.refitOnReturn();
-		expect(y.setFit).toHaveBeenCalledWith([2, 8], 'mark-1', { instant: true, axis: 'y' });
+		expect(y.setFit).toHaveBeenCalledWith([expect.closeTo(1.7), expect.closeTo(8.3)], 'mark-1', {
+			instant: true,
+			axis: 'y'
+		});
 	});
 
 	it('waits for the copy when the fit reads it and it is not written', () => {
@@ -311,5 +329,42 @@ describe('a return to view', () => {
 		const { controller, y } = fit({ dataVersion: () => 0 });
 		controller.refitOnReturn();
 		expect(y.setFit).not.toHaveBeenCalled();
+	});
+});
+
+describe('a flat fit: every value in the window the same', () => {
+	// Daily rows in bins of 7 days: every bin counts 7.
+	const lower = [0, 7, 14, 21];
+	const upper = [7, 14, 21, 28];
+	const layout = { series: 1, bins: 4, facets: 1 } as never;
+	const counts = [7, 7, 7, 7];
+
+	it('is an extent, not nothing to fit', () => {
+		expect(windowedFit(lower, upper, layout, [counts], [5, 20])).toEqual([7, 7]);
+		expect(extentFromFitRow({ min_y: 7, max_y: 7 })).toEqual([7, 7]);
+	});
+
+	it('with a zero baseline, fits from 0 to the value', () => {
+		expect(withBaseline([7, 7], true)).toEqual([0, 7]);
+	});
+
+	it('still nothing where nothing in the window is finite', () => {
+		expect(windowedFit(lower, upper, layout, [[NaN, NaN, NaN, NaN]], [5, 20])).toBeNull();
+		expect(extentFromFitRow({ min_y: null, max_y: null })).toBeNull();
+	});
+});
+
+describe('withHeadroom: room past the data, the same for any data', () => {
+	it('5 % of the span past an end not at 0: a flat count of 7 is drawn below the top', () => {
+		expect(withHeadroom([0, 7])).toEqual([0, expect.closeTo(7.35)]);
+		expect(withHeadroom([0, 100])).toEqual([0, 105]);
+	});
+
+	it('a signed sum: room at both ends', () => {
+		expect(withHeadroom([-40, 60])).toEqual([-45, 65]);
+	});
+
+	it('a zero-width extent is left as it is', () => {
+		expect(withHeadroom([7, 7])).toEqual([7, 7]);
 	});
 });

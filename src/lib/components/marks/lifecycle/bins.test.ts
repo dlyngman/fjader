@@ -290,12 +290,12 @@ describe('whether a result is a rebin result', () => {
 		expect(plan.takeBinStep()).toBe(false);
 	});
 
-	it('is never for a path mark, which replaces a rebin’s rows', () => {
+	it('is for a path mark too, whose transition rides the value axis’s tween', () => {
 		let handle = result('a');
 		const plan = bins(HISTOGRAM, { path: true, handle: () => handle as never });
 		plan.takeBinStep();
 		handle = result('b');
-		expect(plan.takeBinStep()).toBe(false);
+		expect(plan.takeBinStep()).toBe(true);
 	});
 
 	it('is never for a mark without bins', () => {

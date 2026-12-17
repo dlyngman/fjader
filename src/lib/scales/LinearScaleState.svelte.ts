@@ -7,7 +7,7 @@ import { scaleLinear } from 'd3-scale';
 import type { ScaleLinear, ScaleContinuousNumeric } from 'd3-scale';
 import { extent as d3Extent } from 'd3-array';
 import { DT, Spring, SpringPair, SPRING_PRESETS } from '$lib/animation';
-import { ContinuousDomain, applyPins } from './ContinuousDomain';
+import { ContinuousDomain, applyPins, fitHolds } from './ContinuousDomain';
 import type { GPUCoordinator } from '$lib/gpu/GPUCoordinator.svelte';
 import { untrack } from 'svelte';
 import { countScaleRead, READ_LINEAR } from './debug/scale-reads.svelte';
@@ -358,7 +358,7 @@ export class LinearScaleState {
 	/** What the marks registered: data and fit layers per source (ContinuousDomain). */
 	#domain = new ContinuousDomain({
 		sanitize: (value) => this.sanitizeValue(value),
-		nice: (lo, hi, out) => this.niceExtent(lo, hi, out)
+		nice: (lo, hi, out, round) => this.niceExtent(lo, hi, out, round)
 	});
 	/** The niced union of the sources, in scale units: the extent before the pins. */
 	#extent: Float64Array = new Float64Array(2);
@@ -1370,7 +1370,7 @@ export class LinearScaleState {
 	 */
 	setFit(range: readonly [number, number], identifier: string, options: ExtentOptions = {}): void {
 		this.#domain.setFit(extentSource(identifier, options.axis), range[0], range[1]);
-		this.refreshExtent(options.instant ?? false, true);
+		this.refreshExtent(options.instant ?? false, true, true);
 	}
 
 	/**
@@ -1406,9 +1406,12 @@ export class LinearScaleState {
 	/**
 	 * Recompute the extent from the sources and, when it moved, the limits and
 	 * the view. `fromFit`: the change is a fit's (set or cleared), which
-	 * springs even to a domain that does not overlap the one drawn.
+	 * springs even to a domain that does not overlap the one drawn. `hold`: a
+	 * fit set on a linear axis, whose union a small correction leaves where it
+	 * is (fitHolds); the fit is stored all the same, so a later union of every
+	 * mark's fits is of their current ones.
 	 */
-	protected refreshExtent(instant: boolean, fromFit = false): void {
+	protected refreshExtent(instant: boolean, fromFit = false, hold = false): void {
 		// No sources left (the axis's last mark left its chart): the domain stays
 		// as it was, by design. Collapsing to a default the moment its only mark
 		// unmounts would flicker, and a new mark animates in from it.
@@ -1427,6 +1430,7 @@ export class LinearScaleState {
 		// Skip if extent hasn't changed (e.g. a shared scale losing a mark
 		// whose extent was identical to the remaining marks)
 		if (next[0] === this.#extent[0] && next[1] === this.#extent[1]) return;
+		if (hold && !first && this.scaleType === 'linear' && fitHolds(next, this.#extent)) return;
 
 		this.#extent[0] = next[0];
 		this.#extent[1] = next[1];
@@ -1448,8 +1452,17 @@ export class LinearScaleState {
 		return value;
 	}
 
-	/** Round the union [lo, hi] (source units) into `out` (scale units). */
-	protected niceExtent(lo: number, hi: number, out: Float64Array): void {
+	/**
+	 * Round the union [lo, hi] (source units) into `out` (scale units). Not
+	 * `round`: a fit's, as it is (ContinuousDomain). A time, log or symlog
+	 * axis overrides this and rounds always.
+	 */
+	protected niceExtent(lo: number, hi: number, out: Float64Array, round = true): void {
+		if (!round) {
+			out[0] = lo;
+			out[1] = hi;
+			return;
+		}
 		const niced = scaleLinear().domain([lo, hi]).nice(5).domain();
 		out[0] = niced[0];
 		out[1] = niced[1];

@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { resolveFitDomain } from './utils/fit-domain';
+	import { distributionFit } from './utils/distribution-fit';
 	import { pathDimChannels, pathDimTooltipColumns } from './utils/path-dim';
 	import { READS_RUNS_AND_GRIDS } from './lifecycle/row-layout';
 	import { outlineColor } from './utils/area-outline';
@@ -242,7 +242,9 @@
 	const resolvedTip = $derived(resolveTip(entry.tip, channelSelect));
 
 	// The mark's fit (fitDomain), resolved: y where the prop names no axis.
-	const resolvedFit = $derived(resolveFitDomain(entry.fitDomain, 'y'));
+	const resolvedFit = $derived(
+		distributionFit(entry.fitDomain, channelSelect, effectiveTransforms, 'y')
+	);
 	const resolvedFitAxis = $derived(resolvedFit?.axis ?? null);
 
 	const config = $derived({

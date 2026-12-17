@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { reportPropProblem } from './utils/prop-problem';
 	import { fitScaleConfig, type FitDomainProp } from './utils/fit-domain';
-	import { histogramFit } from './utils/histogram-fit';
+	import { distributionFit } from './utils/distribution-fit';
 	import { getContext, onDestroy, untrack } from 'svelte';
 	import { MarkLifecycleV2 } from './lifecycle/MarkLifecycleV2.svelte';
 	import { createMarkPresence, LifecycleMount } from './lifecycle/mount-lifecycle.svelte';
@@ -184,14 +184,8 @@
 	});
 	const setup = $derived(lifecycle.current);
 
-	// Detect if this is a histogram: binning on Y + aggregate on X
-	const isHistogram = $derived.by(() => {
-		// Check if y1 is a bin (AutoBinNode)
-		const hasBinnedY =
-			ey1 != null && typeof ey1 === 'object' && 'isAutoBinNode' in ey1 && ey1.isAutoBinNode;
-		const hasAggregateX = isNode(x2) && x2.type === 'AGGREGATE';
-		return hasBinnedY && hasAggregateX;
-	});
+	// An aggregate's bars are read from 0, as BarMarkX's are: its zeroBaseline.
+	const hasAggregateX = $derived(isNode(x2) && x2.type === 'AGGREGATE');
 
 	// 2. Config — reads from entry
 	const channelSelect = $derived(
@@ -205,8 +199,10 @@
 	);
 	const resolvedTip = $derived(resolveTip(entry.tip, channelSelect));
 
-	// See histogramFit: a histogram fits its count axis (x) by default.
-	const resolvedFit = $derived(histogramFit(entry.fitDomain, isHistogram, 'x'));
+	// See distributionFit: a total over bins that follow the view fits its axis by default.
+	const resolvedFit = $derived(
+		distributionFit(entry.fitDomain, channelSelect, effectiveTransforms, 'y')
+	);
 
 	const config = $derived({
 		markType: 'rectx',
@@ -219,7 +215,6 @@
 				type: 'linear',
 				priority: SCALE_PRIORITIES.PREFER,
 				config: {
-					...(isHistogram && { disableZoom: true }),
 					...fitScaleConfig(resolvedFit, 'x')
 				}
 			},
@@ -249,8 +244,9 @@
 				dimensionChannel: 'y1'
 			}
 		}),
-		// Histograms should start at zero baseline for the aggregate dimension
-		zeroBaseline: isHistogram ? { x: true } : null
+		// Bars of an aggregate start at zero. A total over bins that follow the view
+		// is also held (distribution-axis.ts).
+		zeroBaseline: hasAggregateX ? { x: true } : null
 	});
 
 	const reactiveConfig = buildReactiveConfig(entry, {

@@ -1,7 +1,8 @@
 <script lang="ts">
 	import { reportPropProblem } from './utils/prop-problem';
 	import { fitScaleConfig, type FitDomainProp } from './utils/fit-domain';
-	import { histogramFit } from './utils/histogram-fit';
+	import { distributionFit } from './utils/distribution-fit';
+	import { isNode } from '@uwdata/mosaic-sql';
 	import { getContext, onDestroy, untrack } from 'svelte';
 	import { MarkLifecycleV2 } from './lifecycle/MarkLifecycleV2.svelte';
 	import { createMarkPresence, LifecycleMount } from './lifecycle/mount-lifecycle.svelte';
@@ -187,18 +188,8 @@
 	});
 	const setup = $derived(lifecycle.current);
 
-	// Detect if this is a histogram: binning on X + aggregate on Y
-	const isHistogram = $derived.by(() => {
-		// Check if x1Expanded is a bin (AutoBinNode)
-		const hasBinnedX =
-			typeof x1Expanded === 'object' &&
-			x1Expanded != null &&
-			'isAutoBinNode' in x1Expanded &&
-			x1Expanded.isAutoBinNode;
-		const hasAggregateY =
-			typeof y2 === 'object' && y2 != null && (y2 as { type?: unknown }).type === 'AGGREGATE';
-		return hasBinnedX && hasAggregateY;
-	});
+	// An aggregate's bars are read from 0, as BarMarkY's are: its zeroBaseline.
+	const hasAggregateY = $derived(isNode(y2) && y2.type === 'AGGREGATE');
 
 	// 2. Config — reads from entry
 	const channelSelect = $derived(
@@ -212,8 +203,10 @@
 	);
 	const resolvedTip = $derived(resolveTip(entry.tip, channelSelect));
 
-	// See histogramFit: a histogram fits its count axis (y) by default.
-	const resolvedFit = $derived(histogramFit(entry.fitDomain, isHistogram, 'y'));
+	// See distributionFit: a total over bins that follow the view fits its axis by default.
+	const resolvedFit = $derived(
+		distributionFit(entry.fitDomain, channelSelect, effectiveTransforms, 'y')
+	);
 
 	const config = $derived({
 		markType: 'recty',
@@ -233,7 +226,6 @@
 				type: 'linear',
 				priority: SCALE_PRIORITIES.PREFER,
 				config: {
-					...(isHistogram && { disableZoom: true }),
 					...fitScaleConfig(resolvedFit, 'y')
 				}
 			}
@@ -256,8 +248,9 @@
 				dimensionChannel: 'x1'
 			}
 		}),
-		// Histograms should start at zero baseline for the aggregate dimension
-		zeroBaseline: isHistogram ? { y: true } : null
+		// Bars of an aggregate start at zero. A total over bins that follow the view
+		// is also held (distribution-axis.ts).
+		zeroBaseline: hasAggregateY ? { y: true } : null
 	});
 
 	const reactiveConfig = buildReactiveConfig(entry, {
