@@ -130,6 +130,11 @@ export function smoothLane(
 				pr = nr;
 			}
 			[sr, si] = divide(accR, accI, 1 - pr, -pi);
+			// r^2n, kept: the backward sum's period too. Not worked out again by
+			// dividing r^(2n+1) by r, which is 0 / 0 once |r| underflows (sigma
+			// under about 0.005 bins: the kernel is then the identity).
+			const periodR = pr;
+			const periodI = pi;
 			// Backward: Σ_{k≥1} r^k x(n−1+k), the series past the last bin,
 			// x(n−1) … x0 then x0 … x(n−1), again and again.
 			accR = 0;
@@ -144,9 +149,7 @@ export function smoothLane(
 				pi = pr * ri + pi * rr;
 				pr = nr;
 			}
-			// pr, pi is r^(2n+1) here: one r past the period.
-			const [qr, qi] = divide(pr, pi, rr, ri);
-			[tr, ti] = divide(accR, accI, 1 - qr, -qi);
+			[tr, ti] = divide(accR, accI, 1 - periodR, -periodI);
 		}
 		// Forward: s(i) = x(i) + r s(i − 1); adds Re c s(i), the terms t ≥ 0.
 		for (let i = 0; i < n; i++) {
@@ -351,8 +354,11 @@ export function kde(options: KdeOptions = {}): JsTransform {
 						if (!Number.isNaN(t)) facetTotal += t;
 					}
 					for (let s = 0; s < series; s++) {
-						const t = common ? facetTotal : totals[f * series + s];
-						if (t < 0) {
+						const own = totals[f * series + s];
+						const t = common ? facetTotal : own;
+						// Any series below zero, not only the total: one of +100 and one
+						// of −50 add up to +50, and neither is a density.
+						if (t < 0 || own < 0) {
 							warnOnce('a density needs values of one sign, and these add up below zero');
 							return data;
 						}

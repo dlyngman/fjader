@@ -107,6 +107,14 @@ describe('smoothLane: Deriche’s recursive Gaussian', () => {
 		expect(lane[1]).toBeCloseTo(g[n + 1] + g[n - 2], 3);
 	});
 
+	it('a sigma of 0.001 bins is the identity, with no NaN (|r| underflows)', () => {
+		for (const boundary of ['reflect', 'zero'] as const) {
+			const lane = Float64Array.from([3, 0, 7, 1, 0, 2]);
+			smoothLane(lane, 6, 0.001, boundary);
+			expect(Array.from(lane)).toEqual([3, 0, 7, 1, 0, 2].map((v) => expect.closeTo(v, 9)));
+		}
+	});
+
 	it('zero: loses what falls past an end', () => {
 		const lane = new Float64Array(50);
 		lane[0] = 100;
@@ -278,6 +286,17 @@ describe('kde(): what it writes', () => {
 		const y = kde({ common: false }).apply(data, config).getColumn('y');
 		expect(laneOf(y, 2, 1, 30).every((v) => v === 0)).toBe(true);
 		expect(warn).not.toHaveBeenCalled();
+		warn.mockRestore();
+	});
+
+	it('a density with one series below zero is left as it is, though the total is positive', () => {
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+		const { data, config } = grid(30, 1, [
+			(lo) => (lo === 10 ? 100 : 0),
+			(lo) => (lo === 12 ? -50 : 0)
+		]);
+		expect(kde().apply(data, config)).toBe(data);
+		expect(warn).toHaveBeenCalledTimes(1);
 		warn.mockRestore();
 	});
 
