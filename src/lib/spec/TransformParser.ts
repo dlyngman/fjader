@@ -13,7 +13,8 @@ import {
 	stackY,
 	stackX,
 	normalize,
-	dodge
+	dodge,
+	kde
 } from '$lib/transforms';
 import type { Transform } from '$lib/types';
 import type { TransformSpec } from './types';
@@ -51,6 +52,8 @@ function parseTransform(spec: TransformSpec): Transform {
 			return normalize();
 		case 'dodge':
 			return dodge({ bandwidth: spec.bandwidth });
+		case 'kde':
+			return kde({ bandwidth: spec.bandwidth });
 		default:
 			throw new Error(`Unknown transform type: ${(spec as TransformSpec).transform}`);
 	}
