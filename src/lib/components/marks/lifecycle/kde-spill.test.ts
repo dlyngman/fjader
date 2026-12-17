@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { avg, count, isAggregateExpression, sql, sum } from '@uwdata/mosaic-sql';
 import { bin } from '$lib/sql/bin';
 import { kde, KDE_LEFT, KDE_RIGHT } from '$lib/transforms/kde';
-import { kdeSpillOf, kdeSpillSelect } from './kde-spill';
+import { kdeSpillOf, kdeSpillSelect, withKdeValueAxis, type KdeAxisConfig } from './kde-spill';
 import type { BinPadding } from '$lib/types';
 
 const NUMERIC: BinPadding = {
@@ -76,5 +76,42 @@ describe('kdeSpillSelect', () => {
 		} as BinPadding;
 		expect(kdeSpillSelect(spill, { x: time })).toEqual({});
 		expect(kdeSpillSelect(spill, null)).toEqual({});
+	});
+});
+
+describe('withKdeValueAxis: held as a histogram’s count axis', () => {
+	const requirement = (type: string) => ({
+		type,
+		priority: 1,
+		config: { __fitDomain: true } as Record<string, unknown>
+	});
+	const held = (config: KdeAxisConfig): KdeAxisConfig => withKdeValueAxis(config);
+
+	it('a KDE line: no zoom on y, zero in its domain; x left alone', () => {
+		const config = held({
+			select: { x: bin('v'), y: count() },
+			transforms: [kde()],
+			scaleRequirements: { x: requirement('linear'), y: requirement('linear') }
+		});
+		expect(config.scaleRequirements?.y?.config).toEqual({ __fitDomain: true, disableZoom: true });
+		expect(config.scaleRequirements?.x?.config).toEqual({ __fitDomain: true });
+		expect(config.zeroBaseline).toEqual({ y: true });
+	});
+
+	it('an AreaMarkX: its x', () => {
+		const config = held({
+			select: { y: bin('v'), x: count() },
+			transforms: [kde()],
+			scaleRequirements: { x: requirement('linear'), y: requirement('linear') }
+		});
+		expect(config.scaleRequirements?.x?.config?.disableZoom).toBe(true);
+		expect(config.zeroBaseline).toEqual({ x: true });
+	});
+
+	it('the same config without kde() or without a bin', () => {
+		const line = { select: { x: bin('v'), y: count() }, transforms: [], scaleRequirements: {} };
+		expect(withKdeValueAxis(line)).toBe(line);
+		const unbinned = { select: { x: 'v', y: count() }, transforms: [kde()], scaleRequirements: {} };
+		expect(withKdeValueAxis(unbinned)).toBe(unbinned);
 	});
 });

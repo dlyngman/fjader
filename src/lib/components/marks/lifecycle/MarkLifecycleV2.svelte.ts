@@ -133,7 +133,7 @@ import {
 	recipeOrder
 } from '$lib/lod/recipe-params';
 import { isKdeTransform } from '$lib/transforms/kde';
-import { kdeSpillOf, kdeSpillSelect, type KdeSpill } from './kde-spill';
+import { kdeSpillOf, kdeSpillSelect, withKdeValueAxis, type KdeSpill } from './kde-spill';
 import type {
 	MarkLODDiagnostics,
 	MarkParamSurface,
@@ -1026,6 +1026,8 @@ export class MarkLifecycleV2 {
 	) {
 		this.#residentAllowed = options?.residentRows ?? null;
 		this.#entitiesOnly = options?.residentAs === 'entities';
+		// A kde()'s value axis held as a histogram's count axis (kde-spill.ts).
+		config = withKdeValueAxis(config);
 		this.#config = config;
 		this.#roles = channelRoles(config);
 		this.#others = new OtherClaims(markId, queryEngine);
