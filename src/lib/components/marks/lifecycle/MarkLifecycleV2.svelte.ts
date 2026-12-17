@@ -133,6 +133,7 @@ import {
 	recipeOrder
 } from '$lib/lod/recipe-params';
 import { isKdeTransform } from '$lib/transforms/kde';
+import { kdeSpillOf, kdeSpillSelect, type KdeSpill } from './kde-spill';
 import type {
 	MarkLODDiagnostics,
 	MarkParamSurface,
@@ -714,6 +715,10 @@ export class MarkLifecycleV2 {
 			for (const [ch, value] of Object.entries(resolvedSelect)) {
 				if (isBinExpression(value)) resolvedSelect[ch] = this.#bins.resolve(ch, value);
 			}
+			// kde()'s linear binning: its spill sums for the bins as resolved.
+			if (this.#kdeSpill) {
+				Object.assign(resolvedSelect, kdeSpillSelect(this.#kdeSpill, this.#bins.padding()));
+			}
 		}
 
 		// Identity setup changes what this resolves to downstream; see the field.
@@ -898,6 +903,8 @@ export class MarkLifecycleV2 {
 	#jsSeen: { dv: number; data: DataAccessor } | null = null;
 	/** JS transform parameter changes, counted: each is new values on the same result. */
 	#reparams = $state(0);
+	/** kde()'s linear binning: the value channels its spill sums are of, and their weight; or null. */
+	#kdeSpill: KdeSpill | null = null;
 	/** A Shift+scroll step wrote a param (createKdeParams' onScrub): its change lands at once. */
 	#scrubPending = false;
 	/** The rows version a Shift+scroll step's change made, which lands without a morph; or -1. */
@@ -1146,6 +1153,8 @@ export class MarkLifecycleV2 {
 		// Transform compiler
 		// Shared by SQL transforms (query assembly) and JS transforms (data stage).
 		// Built once: markType/select/constants are all structural config.
+		// kde()'s linear binning, from what the mark was given (kde-spill.ts).
+		this.#kdeSpill = kdeSpillOf(config.select, config.transforms ?? []);
 		this.#transformConfig = {
 			markType: config.markType,
 			table: config.table,
@@ -1155,6 +1164,7 @@ export class MarkLifecycleV2 {
 			...this.#pathPadding(config),
 			rankedSeries: this.#rankedSeries(config),
 			series: config._orderConfig?.seriesChannel ?? null,
+			...(this.#kdeSpill && { binSpill: this.#kdeSpill.channels }),
 			path: !!config._rowLayouts,
 			getParam: <T extends number | string>(paramId: string, base: T): T =>
 				chartContext.config?.getParam?.(markId, paramId, base) ?? base

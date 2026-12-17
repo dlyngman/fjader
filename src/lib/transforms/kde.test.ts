@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { kde, silverman, smoothLane } from './kde';
+import { kde, silverman, smoothLane, shiftLane } from './kde';
 import { normalize, stackY, topN, withDenseCategories } from './index';
 import { parseTransforms } from '$lib/spec/TransformParser';
 import { ColumnDataAccessor } from '$lib/data/DataAccessor';
@@ -134,6 +134,30 @@ describe('smoothLane: Deriche’s recursive Gaussian', () => {
 			expect(Number.isFinite(a[i])).toBe(true);
 			expect(a[i]).toBeCloseTo(b[i], 12);
 		}
+	});
+});
+
+describe('shiftLane: linear binning', () => {
+	it('moves each bin’s spills to its neighbours: W = v − L − R + R[b−1] + L[b+1]', () => {
+		const lane = Float64Array.from([10, 20, 30]);
+		const left = Float64Array.from([1, 2, 3]);
+		const right = Float64Array.from([4, 5, 6]);
+		shiftLane(lane, left, right, 3, 'zero');
+		expect(Array.from(lane)).toEqual([10 - 1 - 4 + 2, 20 - 2 - 5 + 4 + 3, 30 - 3 - 6 + 5]);
+	});
+
+	it('reflect keeps what would pass an end at that end; zero drops it', () => {
+		const make = () => [
+			Float64Array.from([10, 20, 30]),
+			Float64Array.from([1, 2, 3]),
+			Float64Array.from([4, 5, 6])
+		];
+		const [a, la, ra] = make();
+		shiftLane(a, la, ra, 3, 'reflect');
+		expect(sum(a)).toBeCloseTo(60, 12);
+		const [b, lb, rb] = make();
+		shiftLane(b, lb, rb, 3, 'zero');
+		expect(sum(b)).toBeCloseTo(60 - 1 - 6, 12);
 	});
 });
 

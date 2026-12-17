@@ -10,6 +10,7 @@ import duckdb from 'duckdb';
 import { column, count, sql, type ExprNode } from '@uwdata/mosaic-sql';
 import { withDenseCategories, TransformCompiler } from './index';
 import { kde, silverman, type KdeOptions } from './kde';
+import { kdeSpillSelect } from '$lib/components/marks/lifecycle/kde-spill';
 import {
 	buildQueryParts,
 	assembleQuery,
@@ -182,5 +183,116 @@ describe('kde() on a padded line, against DuckDB', () => {
 				}
 			}
 		}
+	});
+});
+
+/**
+ * A binned line as LineMark draws one, at its bins' centres (path-dim.ts),
+ * with linear binning's spill sums in its select (kde-spill.ts), or without.
+ */
+async function runCentred(width: number, kdeOptions: KdeOptions, linear: boolean) {
+	const padding: Record<string, BinPadding> = {
+		x: { kind: 'number', source: '"v"', min: 0, alpha: width, count: 60 / width, offset: 0.5 }
+	};
+	const select: Record<string, ExprNode> = {
+		x: sql`CAST((floor(CAST("v" AS DOUBLE) / ${width}) + 0.5) * ${width} AS REAL)`,
+		y: castReal(count()),
+		stroke: castReal(column('c')),
+		...(linear ? kdeSpillSelect({ axis: 'x', channels: ['y'], weight: sql`1` }, padding) : {})
+	};
+	const transforms = withDenseCategories([
+		kde({ ...kdeOptions, binning: linear ? 'linear' : 'simple' })
+	]);
+	const parts = buildQueryParts(select, { seriesChannel: 'stroke', dimensionChannel: 'x' }, true);
+	parts.bins = padding;
+	const config = {
+		markType: 'line',
+		table: 'spread',
+		x: 'x',
+		y: 'y',
+		identity: { stroke: { dim: 'c_dim', size: 2, positional: false } },
+		gaps: pathGapChannels(select),
+		absentSeriesGap: true,
+		series: 'stroke',
+		path: true,
+		valueAxis: 'y',
+		...(linear && { binSpill: ['y'] })
+	} as MarkConfig;
+	const compiler = new TransformCompiler(transforms, config);
+	const text = String(
+		assembleQuery({ table: 'spread', parts, transformCompiler: compiler, filter: [] })
+	);
+	const rows = await all(text);
+	const n = rows.length;
+	const names = Object.keys(rows[0] ?? {});
+	const columns = Object.fromEntries(
+		names.map((name) => [name, Float32Array.from(rows, (r) => Number(r[name]))])
+	);
+	const data = new ColumnDataAccessor(columns, n);
+	const aligned = compiler.alignment(Object.keys(select), {
+		groupKeys: parts.groupKeys,
+		bins: parts.bins,
+		binWindow: null
+	});
+	const layout = rowLayoutOf(
+		aligned,
+		n,
+		(name) => data.getColumn(name) as ArrayLike<number> | null
+	);
+	if (layout.kind !== 'grid') throw new Error('not a grid');
+	const out = compiler.applyToData(data, config, {}, { rowLayout: layout });
+	const S = layout.series;
+	/** Series `id`'s curve, bin by bin. */
+	const lane = (id: number) => {
+		const s = [...Array(S).keys()].find((k) => columns.stroke[k] === id)!;
+		const y = out.getColumn('y') as Float32Array;
+		return Array.from({ length: layout.bins }, (_, b) => y[b * S + s]);
+	};
+	return { text, lane };
+}
+
+describe('linear binning, against DuckDB', () => {
+	it('the shares are those of each row, worked out from the rows themselves', async () => {
+		const width = 1;
+		// A bandwidth far under a bin: the kernel is the identity, so the curve is the weights.
+		const { text, lane } = await runCentred(width, { stat: 'count', bandwidth: 1e-9 }, true);
+		expect(text).toContain('__dplot_kde_left');
+		const raw = await all('SELECT v, c FROM spread');
+		for (const id of [0, 1]) {
+			const want = new Float64Array(60);
+			for (const r of raw) {
+				if (Number(r.c) !== id) continue;
+				const u = Number(r.v) / width;
+				const i = Math.floor(u);
+				const p = u - i;
+				// The point at the centre: a share to the neighbour on p's side, kept at an end (reflect).
+				const j = p >= 0.5 ? i + 1 : i - 1;
+				const share = Math.abs(p - 0.5);
+				want[i] += 1 - share;
+				want[j >= 0 && j < 60 ? j : i] += share;
+			}
+			const got = lane(id);
+			for (let b = 0; b < 60; b++) expect(got[b]).toBeCloseTo(want[b], 2);
+		}
+	});
+
+	it('density at 60 and 120 bins agrees more closely than with simple binning', async () => {
+		const gap = async (linear: boolean) => {
+			const coarse = await runCentred(1, { bandwidth: 1.5 }, linear);
+			const fine = await runCentred(0.5, { bandwidth: 1.5 }, linear);
+			let worst = 0;
+			for (const id of [0, 1]) {
+				const a = coarse.lane(id);
+				const b = fine.lane(id);
+				const peak = Math.max(...a);
+				for (let k = 0; k < 60; k++) {
+					worst = Math.max(worst, Math.abs(a[k] - (b[2 * k] + b[2 * k + 1]) / 2) / peak);
+				}
+			}
+			return worst;
+		};
+		const linear = await gap(true);
+		const simple = await gap(false);
+		expect(linear).toBeLessThan(simple);
 	});
 });

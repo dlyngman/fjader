@@ -58,7 +58,8 @@ function parseTransform(spec: TransformSpec): Transform {
 				stat: spec.stat,
 				common: spec.common,
 				boundary: spec.boundary,
-				adjust: spec.adjust
+				adjust: spec.adjust,
+				binning: spec.binning
 			});
 		default:
 			throw new Error(`Unknown transform type: ${(spec as TransformSpec).transform}`);

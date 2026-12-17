@@ -700,7 +700,7 @@ function binWindowFilter(
 ): string {
 	if (bin.kind === 'number') {
 		const [k0, k1] = numericWindowBins(bin, window);
-		const k = `round((CAST(${edge} AS DOUBLE) - ${sqlNumber(bin.min)}) / ${sqlNumber(bin.alpha)}) - ${bin.offset}`;
+		const k = `round((CAST(${edge} AS DOUBLE) - ${sqlNumber(bin.min)}) / ${sqlNumber(bin.alpha)} - ${bin.offset})`;
 		return `${k} BETWEEN ${k0} AND ${k1}`;
 	}
 	const [lo, hi] = timeWindowMs(bin, window);
@@ -737,7 +737,9 @@ function exactBandSql(band: string, aliases: readonly string[]): ExprNode {
  */
 function binMatch(bin: BinPadding, edge: string): string {
 	if (bin.kind === 'number') {
-		return `round((CAST(${edge} AS DOUBLE) - ${sqlNumber(bin.min)}) / ${sqlNumber(bin.alpha)}) - ${bin.offset} = d.k`;
+		// The offset inside the round: a centre's (0.5) index is round(i + 0.5 − 0.5),
+		// where round(i + 0.5) − 0.5 is never a whole k.
+		return `round((CAST(${edge} AS DOUBLE) - ${sqlNumber(bin.min)}) / ${sqlNumber(bin.alpha)} - ${bin.offset}) = d.k`;
 	}
 	return `${edge} = ${binEdgeSQL(bin, 'd.k')}`;
 }

@@ -32,6 +32,7 @@
  * - Deriche (1993), "Recursively Implementing the Gaussian and Its Derivatives" (INRIA RR-1893) — the recursive Gaussian (POLES).
  * - Heer (2021), "Fast & Accurate Gaussian Kernel Density Estimation" (IEEE VIS) — binned O(bins) Gaussian KDE.
  * - Silverman (1986), "Density Estimation for Statistics and Data Analysis" — bandwidth rule of thumb (silverman).
+ * - Wand (1994), "Fast Computation of Multivariate Kernel Estimators" (JCGS) — linear binning (shiftLane).
  */
 import type { JsTransform, MarkConfig } from '$lib/types';
 import type { DataAccessor } from '$lib/data/DataAccessor';
@@ -66,7 +67,25 @@ export interface KdeOptions {
 	 * result. Shift+scroll and the palette scrub it (`kde.adjust`).
 	 */
 	adjust?: number | (() => number | null | undefined);
+	/**
+	 * `linear` (the default): each row's weight is shared between the two
+	 * nearest grid points by where it falls in its bin (Wand 1994), from two
+	 * sums the query adds (KDE_LEFT, KDE_RIGHT), where the value is a count()
+	 * or a sum() of a numerically binned axis; else, and with `simple`, a
+	 * bin's weight sits at its point.
+	 */
+	binning?: KdeBinning;
 }
+
+/** How a row's weight reaches the grid: shared with the nearest point (`linear`) or all at its bin's (`simple`). */
+export type KdeBinning = 'linear' | 'simple';
+
+/**
+ * The query's columns for linear binning (binSpillSQL): per bin, the weight
+ * that belongs to the point one bin down, and to the one up.
+ */
+export const KDE_LEFT = '__dplot_kde_left';
+export const KDE_RIGHT = '__dplot_kde_right';
 
 /** The palette's values for `common` (`kde.common`). */
 export const KDE_COMMON = 'common';
@@ -80,6 +99,7 @@ export interface KdeTransform extends JsTransform {
 		readonly adjust: () => number;
 		/** The authored `common`, before an override. */
 		readonly common: () => boolean;
+		readonly binning: KdeBinning;
 	};
 }
 
@@ -269,6 +289,40 @@ function binPositions(data: DataAccessor, band: string, bins: number, series: nu
 /** Each lane's sigma in bins, and its total before smoothing: grown, never shrunk. */
 let sigmas = new Float64Array(0);
 let totals = new Float64Array(0);
+/** A lane's spill sums (KDE_LEFT, KDE_RIGHT): grown, never shrunk. */
+let leftScratch = new Float64Array(0);
+let rightScratch = new Float64Array(0);
+
+/**
+ * `lane`'s weights moved to where linear binning puts them: each bin keeps
+ * what is its point's, gives `left` to the point one bin down and `right`
+ * to the one up, W[b] = v[b] − L[b] − R[b] + R[b − 1] + L[b + 1]. What would
+ * go past an end stays at the end point under `reflect` (the mirror sends it
+ * back), and is dropped under `zero`.
+ */
+export function shiftLane(
+	lane: Float64Array,
+	left: Float64Array,
+	right: Float64Array,
+	n: number,
+	boundary: KdeBoundary
+): void {
+	if (n === 0) return;
+	// In place, low to high: bin b's own share is read before b is written,
+	// and b − 1's right share is the incoming one.
+	let carry = 0;
+	for (let b = 0; b < n; b++) {
+		const own = lane[b] - left[b] - right[b];
+		const fromAbove = b + 1 < n ? left[b + 1] : 0;
+		lane[b] = own + carry + fromAbove;
+		carry = right[b];
+	}
+	if (boundary === 'reflect') {
+		lane[0] += left[0];
+		lane[n - 1] += right[n - 1];
+	}
+}
+
 /** A lane's values: grown, never shrunk, reused by every lane. */
 let laneScratch = new Float64Array(0);
 
@@ -310,6 +364,7 @@ export function kde(options: KdeOptions = {}): KdeTransform {
 	};
 	const baseCommon = () => commonOf() ?? true;
 	const boundary: KdeBoundary = options.boundary ?? 'reflect';
+	const binning: KdeBinning = options.binning ?? 'linear';
 	let warned = '';
 	const warnOnce = (why: string) => {
 		if (warned === why) return;
@@ -325,9 +380,10 @@ export function kde(options: KdeOptions = {}): KdeTransform {
 			...(options.stat !== undefined && { stat: options.stat }),
 			...(typeof givenCommon === 'boolean' && { common: givenCommon }),
 			...(options.boundary !== undefined && { boundary: options.boundary }),
-			...(typeof givenAdjust === 'number' && { adjust: givenAdjust })
+			...(typeof givenAdjust === 'number' && { adjust: givenAdjust }),
+			...(options.binning !== undefined && { binning: options.binning })
 		},
-		kde: { stat, adjust: baseAdjust, common: baseCommon },
+		kde: { stat, adjust: baseAdjust, common: baseCommon, binning },
 		apply(data: DataAccessor, config: MarkConfig): DataAccessor {
 			const value = config.valueAxis;
 			const layout = config.rowLayout;
@@ -368,9 +424,32 @@ export function kde(options: KdeOptions = {}): KdeTransform {
 			const a = config.getParam ? config.getParam('kde.adjust', baseAdjust()) : baseAdjust();
 			const adjust = a > 0 ? a : 1;
 			const main = data.getColumn(primary) as ArrayLike<number>;
+			// Linear binning: the columns of the value the query added its spill
+			// sums for (MarkConfig.binSpill), each lane's weights moved to their
+			// points before anything reads them.
+			const spilled = binning === 'linear' ? (config.binSpill ?? null) : null;
+			const spillLeft = spilled ? (data.getColumn(KDE_LEFT) as ArrayLike<number> | null) : null;
+			const spillRight = spilled ? (data.getColumn(KDE_RIGHT) as ArrayLike<number> | null) : null;
+			if (spillLeft && spillRight && leftScratch.length < bins) {
+				leftScratch = new Float64Array(bins);
+				rightScratch = new Float64Array(bins);
+			}
+			/** Lane (f, s) of a column into `lane`, shifted when it is spilled; its total, or NaN for a gap. */
+			const load = (name: string, values: ArrayLike<number>, f: number, s: number): number => {
+				const total = loadLane(values, lane, f, s, bins, series);
+				if (Number.isNaN(total) || !spillLeft || !spillRight || !spilled!.includes(name)) {
+					return total;
+				}
+				loadLane(spillLeft, leftScratch, f, s, bins, series);
+				loadLane(spillRight, rightScratch, f, s, bins, series);
+				shiftLane(lane, leftScratch, rightScratch, bins, boundary);
+				let shifted = 0;
+				for (let b = 0; b < bins; b++) shifted += lane[b];
+				return shifted;
+			};
 			for (let f = 0; f < facets; f++) {
 				for (let s = 0; s < series; s++) {
-					const total = loadLane(main, lane, f, s, bins, series);
+					const total = load(primary, main, f, s);
 					totals[f * series + s] = total;
 					sigmas[f * series + s] = Number.isNaN(total)
 						? NaN
@@ -413,7 +492,7 @@ export function kde(options: KdeOptions = {}): KdeTransform {
 				const out = new Float32Array(data.length);
 				for (let f = 0; f < facets; f++) {
 					for (let s = 0; s < series; s++) {
-						const any = !Number.isNaN(loadLane(values, lane, f, s, bins, series));
+						const any = !Number.isNaN(load(name, values, f, s));
 						const sigma = sigmas[f * series + s];
 						if (!any || Number.isNaN(sigma)) {
 							for (let b = 0; b < bins; b++) {
