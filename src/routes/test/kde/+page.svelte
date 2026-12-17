@@ -3,14 +3,18 @@
 	 * kde(): a binned path mark smoothed along its bins, in JS, on the padded
 	 * grid dense() now hands the JS transforms.
 	 *
-	 * 1. Delay: the histogram, and over it the same bins as a KDE line
-	 *    (the default: Silverman's bandwidth, at least 1.5 bins).
-	 * 2. Delay by time of day, one KDE line a block, the bandwidth chosen
-	 *    below (in minutes of delay; "default": each series its own, at least 1.5 bins).
-	 * 3. Departure time by distance band, KDE areas stacked: kde() then the
-	 *    implicit JS stack, on the same grid.
-	 * 5. Delay as an unstacked area: its drawn top (y2) smoothed too.
-	 * 4. Distance, with a brush that filters 1 to 3.
+	 * 1. Delay: the histogram, and over it the same bins as a KDE line in
+	 *    counts per bin (stat: 'count'), on the histogram's y axis.
+	 * 2. Delay by time of day, one density line a block, the bandwidth chosen
+	 *    below (in minutes of delay; "default": each series its own Silverman's,
+	 *    at least 1.5 bins), one total for the blocks or each its own.
+	 * 3. Departure time by distance band, density areas stacked: kde() then
+	 *    the implicit JS stack, the bands adding up to area 1.
+	 * 5. Delay as an unstacked density area: its drawn top (y2) smoothed too.
+	 * 4. Distance, with a brush that filters 1 to 3 and 5.
+	 *
+	 * Shift+scroll (more or fewer bins): 2, 3 and 5 keep their height, and 1's
+	 * line follows its bars.
 	 */
 	import { count } from '@uwdata/mosaic-sql';
 	import { onMount } from 'svelte';
@@ -34,10 +38,14 @@
 	let bandwidth = $state(null);
 	const BANDWIDTHS = [null, 2, 5, 10, 25];
 
-	// Made once: a getter, so a new bandwidth reruns the smoothing and does
-	// not rebuild the marks.
-	const silverman = [kde()];
-	const chosen = [kde({ bandwidth: () => bandwidth })];
+	/** Chart 2: one total for the blocks (stacked heights say their share), or each its own. */
+	let common = $state(true);
+
+	// Made once: getters, so a new bandwidth or total reruns the smoothing,
+	// eases the axis and does not rebuild the marks.
+	const counts = [kde({ stat: 'count' })];
+	const density = [kde()];
+	const chosen = [kde({ bandwidth: () => bandwidth, common: () => common })];
 
 	onMount(() => {
 		(async () => {
@@ -70,10 +78,10 @@
 	<div class="container">
 		<h1>kde()</h1>
 
-		<h3>1. Delay: histogram and its KDE (default bandwidth)</h3>
+		<h3>1. Delay: histogram and its KDE in counts (stat: 'count')</h3>
 		<p class="expect">
-			The line follows the bars, smoother; it stays close to the bars' tops where they change
-			slowly, and dips a little at either end (nothing is counted past the last bin).
+			The line follows the bars, smoother, on their axis; at either end it meets the bars instead of
+			dipping (the ends reflect). Shift+scroll: bars and line change height together.
 		</p>
 		<div class="panel">
 			<ChartContainer xLabel="delay (min) #1" yLabel="flights #1">
@@ -91,18 +99,28 @@
 					table="kde_flights"
 					x={bin('delay', { steps: 75 })}
 					y={count()}
-					transforms={silverman}
+					transforms={counts}
 					selection="brush"
 				/>
 			</ChartContainer>
 		</div>
 
-		<h3>2. Delay by time of day</h3>
+		<h3>2. Delay by time of day, densities</h3>
 		<p class="expect">
-			Four smooth lines. A larger bandwidth flattens them; each keeps its area. The y axis follows
-			(a smaller bandwidth raises the peaks), and a hover shows the values drawn. "default": each
-			block its own (Silverman's, at least 1.5 bins: 3 minutes here).
+			Four smooth lines. "one total": night (few flights) is low, the others in proportion, the four
+			adding up to area 1; "each its own": every line has area 1, night as tall as the rest. A
+			larger bandwidth flattens them; the y axis follows (a smaller one raises the peaks), and a
+			hover shows the values drawn. Shift+scroll: the same height.
 		</p>
+		<div class="controls">
+			<label
+				><input type="radio" name="common" checked={common} onchange={() => (common = true)} /> one total</label
+			>
+			<label
+				><input type="radio" name="common" checked={!common} onchange={() => (common = false)} /> each
+				its own</label
+			>
+		</div>
 		<div class="controls">
 			bandwidth (min):
 			{#each BANDWIDTHS as b (b ?? 'auto')}
@@ -119,7 +137,7 @@
 			{/each}
 		</div>
 		<div class="panel">
-			<ChartContainer xLabel="delay (min) #2" yLabel="flights #2">
+			<ChartContainer xLabel="delay (min) #2" yLabel="density (1/min) #2">
 				<Frame />
 				<AxisLeft />
 				<AxisBottom />
@@ -136,10 +154,11 @@
 
 		<h3>3. Departure time by distance band, stacked</h3>
 		<p class="expect">
-			Smooth bands stacked without gaps or crossings; their top edge is the smoothed total.
+			Smooth bands stacked without gaps or crossings, adding up to area 1; the edges at 0 and 24 h
+			meet the axis instead of dipping. Shift+scroll: the same height.
 		</p>
 		<div class="panel">
-			<ChartContainer xLabel="time #3" yLabel="flights #3">
+			<ChartContainer xLabel="time #3" yLabel="density (1/h) #3">
 				<Frame />
 				<AxisLeft />
 				<AxisBottom />
@@ -148,7 +167,7 @@
 					x={bin('time', { steps: 48 })}
 					y={count()}
 					fill="dist_band"
-					transforms={silverman}
+					transforms={density}
 					selection="brush"
 				/>
 			</ChartContainer>
@@ -156,10 +175,11 @@
 
 		<h3>5. Delay, an unstacked area</h3>
 		<p class="expect">
-			One smooth area, as the line in 1 (its drawn top is smoothed, not only its value).
+			One smooth area of area 1, the shape of the line in 1 (its drawn top is smoothed, not only its
+			value). Shift+scroll: the same height.
 		</p>
 		<div class="panel">
-			<ChartContainer xLabel="delay (min) #5" yLabel="flights #5">
+			<ChartContainer xLabel="delay (min) #5" yLabel="density (1/min) #5">
 				<Frame />
 				<AxisLeft />
 				<AxisBottom />
@@ -167,7 +187,7 @@
 					table="kde_flights"
 					x={bin('delay', { steps: 75 })}
 					y={count()}
-					transforms={silverman}
+					transforms={density}
 					selection="brush"
 				/>
 			</ChartContainer>

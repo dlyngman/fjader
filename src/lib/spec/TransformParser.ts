@@ -53,7 +53,12 @@ function parseTransform(spec: TransformSpec): Transform {
 		case 'dodge':
 			return dodge({ bandwidth: spec.bandwidth });
 		case 'kde':
-			return kde({ bandwidth: spec.bandwidth });
+			return kde({
+				bandwidth: spec.bandwidth,
+				stat: spec.stat,
+				common: spec.common,
+				boundary: spec.boundary
+			});
 		default:
 			throw new Error(`Unknown transform type: ${(spec as TransformSpec).transform}`);
 	}

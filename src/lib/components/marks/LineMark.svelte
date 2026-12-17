@@ -187,6 +187,9 @@
 			void scaleGeneration;
 			void effectiveXScaleType;
 			void effectiveYScaleType;
+			// Other transforms are another pipeline, as on every other mark (their
+			// `config` carries them).
+			void entry.transforms;
 		},
 		hidden: () => !presence.mounted,
 		create: () =>
