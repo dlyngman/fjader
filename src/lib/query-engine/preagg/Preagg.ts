@@ -88,6 +88,11 @@ export interface BuildEvent {
 
 /** What Preagg needs from the engine. */
 export interface PreaggHost {
+	/**
+	 * The engine's suffix for what it creates (QueryEngine's `#session`): in a
+	 * table's name, so engines sharing one DuckDB build and drop their own.
+	 */
+	session: string;
 	exec(sql: string, signal?: AbortSignal): Promise<void>;
 	query(sql: string, opts: { cache: boolean }): Promise<Table>;
 	/** Whether a mark query is running or waiting. */
@@ -289,8 +294,11 @@ export class Preagg {
 
 			// Hash-based naming: identical preagg SQL reuses the same table (like Mosaic).
 			// CREATE TABLE IF NOT EXISTS avoids rebuilding when switching charts.
+			// This engine's only, by its session: another on the same DuckDB with
+			// the same SQL would share the name, and drop the table (when it
+			// goes, reloads or evicts) from under this one's reads.
 			const preaggSQL = preaggSelectSQL(plan.creation, staticFilters);
-			const preaggTable = `__dplot_preagg_${fnvHash(preaggSQL).toString(16)}`;
+			const preaggTable = `__dplot_preagg_${fnvHash(preaggSQL).toString(16)}_s${this.#host.session}`;
 			const createSQL = `CREATE TABLE IF NOT EXISTS "${preaggTable}" AS ${preaggSQL}`;
 
 			// The basis is captured now, not when the build finishes: a filter

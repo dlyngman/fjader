@@ -340,7 +340,7 @@ describe('a histogram padded to every bin', () => {
 
 		// The table holds the bin once, as its key, and the read derives both
 		// edges from it, as the base read does.
-		const table = /__dplot_preagg_[0-9a-f]+/.exec(preaggRead)![0];
+		const table = /__dplot_preagg_\w+/.exec(preaggRead)![0];
 		const columns = (await conn.all(`DESCRIBE "${table}"`)).map((c) => c.column_name);
 		expect(columns).toContain('__bin0');
 		expect(columns).not.toContain('x1');
@@ -1504,7 +1504,7 @@ describe('the build queue', () => {
 
 // Each test builds about 40 tables (~2.5 s): a timeout with room for a busy machine.
 describe('the cap on unused preagg tables', { timeout: 20_000 }, () => {
-	const tableOf = (q: string) => q.match(/"(__dplot_preagg_[0-9a-f]+)"/)![1];
+	const tableOf = (q: string) => q.match(/"(__dplot_preagg_\w+)"/)![1];
 	const drops = () =>
 		conn.queries.filter((q) => q.startsWith('DROP TABLE IF EXISTS "__dplot_preagg_')).map(tableOf);
 

@@ -517,6 +517,7 @@ export class QueryEngine {
 	) {
 		this.#preagg = new Preagg(
 			{
+				session: this.#session,
 				exec: (sql, signal) => this.exec(sql, { class: 'background', signal }),
 				query: (sql, opts) => this.query(sql, { class: 'background', ...opts }),
 				// A statement someone waits for is on the connection, or a mark
