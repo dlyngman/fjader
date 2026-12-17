@@ -49,6 +49,51 @@
 					]
 				}
 			}
+		},
+		// What only SQL says, and a labelled tip: exported, each must come back
+		// as it was (an aggregate as a bare string was read as a column's name).
+		distinctBars: {
+			label: 'Bars: DISTINCT aggregate + labelled tip',
+			spec: {
+				data: {
+					penguins: { url: dataUrl, type: 'parquet' }
+				},
+				plot: {
+					marks: [
+						{
+							mark: 'barY',
+							table: 'penguins',
+							x: 'island',
+							y: { sql: 'count(DISTINCT "species")' },
+							tip: [
+								'island',
+								{ value: { aggregate: 'max', field: 'body_mass' }, label: 'Heaviest' }
+							],
+							tooltip: true
+						}
+					]
+				}
+			}
+		},
+		// A bin of a fixed width: exported, it keeps its step (bins of 500).
+		fixedBins: {
+			label: 'Histogram: bins of a fixed step',
+			spec: {
+				data: {
+					penguins: { url: dataUrl, type: 'parquet' }
+				},
+				plot: {
+					marks: [
+						{
+							mark: 'rectY',
+							table: 'penguins',
+							x: { bin: 'body_mass', step: 500 },
+							y: 'count()',
+							tooltip: true
+						}
+					]
+				}
+			}
 		}
 	};
 

@@ -9,7 +9,7 @@
 	import IntervalY from '$lib/interactors/IntervalY.svelte';
 	import Interval2D from '$lib/interactors/Interval2D.svelte';
 	import Toggle from '$lib/interactors/Toggle.svelte';
-	import DerivedIntervalX from '$lib/interactors/DerivedIntervalX.svelte';
+	import DerivedInterval1D from '$lib/interactors/DerivedInterval1D.svelte';
 	import { resolveMarkEntry } from './MarkRegistry';
 	import { resolveLegendSpec } from './legend-spec';
 	import type { PlotSpec } from './types';
@@ -105,10 +105,11 @@
 					field={interactor.field}
 				/>
 			{:else if interactor.interactor === 'derivedInterval'}
-				<DerivedIntervalX
+				<DerivedInterval1D
 					sourceSelection={interactor.source}
 					selection={interactor.selection}
 					offset={interactor.offset}
+					axis={interactor.axis ?? 'x'}
 					relayClauses={interactor.relayClauses}
 				/>
 			{/if}
