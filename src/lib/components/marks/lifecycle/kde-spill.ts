@@ -25,11 +25,22 @@ export interface KdeSpill {
 	weight: ExprNode;
 }
 
-/** An aggregate's name and arguments, as mosaic-sql builds one. */
+/**
+ * An aggregate's name and arguments, as mosaic-sql builds one. Not a DISTINCT
+ * or a FILTERed one: its weight is not each row's, and spill sums over every
+ * row of the bin would not be of it.
+ */
 function aggregateOf(value: unknown): { name: string; args: unknown[] } | null {
 	if (!isNode(value)) return null;
-	const node = value as unknown as { type?: string; name?: string; args?: unknown[] };
+	const node = value as unknown as {
+		type?: string;
+		name?: string;
+		args?: unknown[];
+		isDistinct?: boolean;
+		filter?: unknown;
+	};
 	if (node.type !== 'AGGREGATE' || typeof node.name !== 'string') return null;
+	if (node.isDistinct || node.filter) return null;
 	return { name: node.name.toLowerCase(), args: node.args ?? [] };
 }
 
@@ -84,7 +95,8 @@ export function kdeSpillSelect(
 	if (!left || !right) return {};
 	const raw = (text: string) => sql([text] as unknown as TemplateStringsArray) as ExprNode;
 	return {
-		[KDE_LEFT]: sum(sql`${spill.weight} * ${raw(left)}`) as ExprNode,
-		[KDE_RIGHT]: sum(sql`${spill.weight} * ${raw(right)}`) as ExprNode
+		// The weight in parentheses: sum(a + b) weighs each row a + b.
+		[KDE_LEFT]: sum(sql`(${spill.weight}) * ${raw(left)}`) as ExprNode,
+		[KDE_RIGHT]: sum(sql`(${spill.weight}) * ${raw(right)}`) as ExprNode
 	};
 }

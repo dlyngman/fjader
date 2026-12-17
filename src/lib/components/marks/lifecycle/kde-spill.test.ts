@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { avg, count, isAggregateExpression, sum } from '@uwdata/mosaic-sql';
+import { avg, count, isAggregateExpression, sql, sum } from '@uwdata/mosaic-sql';
 import { bin } from '$lib/sql/bin';
 import { kde, KDE_LEFT, KDE_RIGHT } from '$lib/transforms/kde';
 import { kdeSpillOf, kdeSpillSelect } from './kde-spill';
@@ -31,6 +31,17 @@ describe('kdeSpillOf: which marks bin linearly', () => {
 		const spill = kdeSpillOf({ y: bin('v'), x: sum('w') }, [kde()]);
 		expect(spill?.axis).toBe('y');
 		expect(String(spill?.weight)).toBe('"w"');
+	});
+
+	it('none for a DISTINCT or a FILTERed aggregate: its weight is not each row’s', () => {
+		expect(kdeSpillOf({ x: bin('v'), y: count().where(sql`"k" > 1`) }, [kde()])).toBeNull();
+		expect(kdeSpillOf({ x: bin('v'), y: sum('w').distinct() }, [kde()])).toBeNull();
+	});
+
+	it('an expression weight is one factor: sum(a + b) weighs each row a + b', () => {
+		const spill = kdeSpillOf({ x: bin('v'), y: sum(sql`"a" + "b"`) }, [kde()])!;
+		const select = kdeSpillSelect(spill, { x: NUMERIC });
+		expect(String(select[KDE_LEFT])).toContain('("a" + "b") *');
 	});
 
 	it('none for an average, for simple binning, without kde() or without a bin', () => {
