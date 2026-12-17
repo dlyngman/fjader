@@ -1,5 +1,13 @@
 <script>
-	import { ChartContainer, Grid, BarMarkY, BarMarkX, AreaMarkY } from '$lib/components';
+	import {
+		ChartContainer,
+		Grid,
+		AxisLeft,
+		AxisBottom,
+		BarMarkY,
+		BarMarkX,
+		AreaMarkY
+	} from '$lib/components';
 	import { stackY, stackX, normalize } from '$lib';
 	import { sum } from '@uwdata/mosaic-sql';
 
@@ -119,6 +127,46 @@
 					y="y"
 					fill="series"
 					transforms={[normalize(), stackY()]}
+					tooltip
+				/>
+			</ChartContainer>
+		</div>
+
+		<!-- A value missing, and a band that totals 0 -->
+		<div class="chart-wrapper">
+			<h3>Normalize, with a value missing</h3>
+			<p>
+				Feb has no value for Books: its other four bars still reach 100. Mar totals 0: no bar.
+				Before, Feb was empty too.
+			</p>
+			<ChartContainer xLabel="Month" yLabel="%">
+				<Grid />
+				<AxisLeft />
+				<AxisBottom />
+				<BarMarkY
+					table="stacked_holes"
+					x="month"
+					y={sum('value')}
+					fill="category"
+					transforms={[normalize(), stackY()]}
+					tooltip
+				/>
+			</ChartContainer>
+		</div>
+
+		<div class="chart-wrapper">
+			<h3>Expand, with a value missing</h3>
+			<p>The same data through stackY's expand: Feb reaches 1, Mar has no bar.</p>
+			<ChartContainer xLabel="Month" yLabel="share">
+				<Grid />
+				<AxisLeft />
+				<AxisBottom />
+				<BarMarkY
+					table="stacked_holes"
+					x="month"
+					y={sum('value')}
+					fill="category"
+					transforms={[stackY({ offset: 'expand' })]}
 					tooltip
 				/>
 			</ChartContainer>
