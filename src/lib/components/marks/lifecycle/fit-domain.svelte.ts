@@ -20,7 +20,14 @@ import type { PlaceExtent } from '$lib/components/charts/MarkContributions';
 import type { QueryEngine } from '$lib/query-engine/QueryEngine';
 import type { ContinuousScaleState, ScaleStateInstance } from '$lib/types';
 import type { ResolvedFit } from '../utils/fit-domain';
-import { extentFromFitRow, fitSuppressed, fitWindowUnchanged, withBaseline } from './fit-domain';
+import {
+	extentFromFitRow,
+	fitSuppressed,
+	fitWindowUnchanged,
+	fitHolds,
+	withBaseline,
+	withHeadroom
+} from './fit-domain';
 
 export interface FitDomainHost {
 	readonly markId: string;
@@ -295,9 +302,20 @@ export class FitDomain {
 		// A fit that lands after fitDomain was turned off or moved to the other
 		// axis (a query or timeout in flight) is not this mark's any more.
 		if (this.#host.fit()?.axis !== fittedAxis) return;
-		const [lo, hi] = withBaseline(extent, !!this.#host.zeroBaseline?.[fittedAxis]);
 		const scaleState = this.#host.scaleOf(fittedAxis);
+		const based = withBaseline(extent, !!this.#host.zeroBaseline?.[fittedAxis]);
+		// Room above the highest value (below the lowest) on a linear value axis.
+		const linear = scaleState?.scaleType === 'linear';
+		const [lo, hi] = linear ? withHeadroom(based) : based;
+		// Close enough to where the axis is heading: it stays (fitHolds).
+		const target = linear ? (scaleState as ContinuousScaleState).domain?.target : null;
+		if (target && fitHolds([lo, hi], target)) {
+			if (drivingDomain) this.#lastTarget = [drivingDomain[0], drivingDomain[1]];
+			return;
+		}
 		if (
+			// A flat extent with no baseline to widen it has no width to fit.
+			hi > lo &&
 			scaleState &&
 			scaleState.scaleType !== 'band' &&
 			this.#host.place(fittedAxis, scaleState as ContinuousScaleState)

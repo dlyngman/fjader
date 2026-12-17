@@ -358,7 +358,7 @@ export class LinearScaleState {
 	/** What the marks registered: data and fit layers per source (ContinuousDomain). */
 	#domain = new ContinuousDomain({
 		sanitize: (value) => this.sanitizeValue(value),
-		nice: (lo, hi, out) => this.niceExtent(lo, hi, out)
+		nice: (lo, hi, out, round) => this.niceExtent(lo, hi, out, round)
 	});
 	/** The niced union of the sources, in scale units: the extent before the pins. */
 	#extent: Float64Array = new Float64Array(2);
@@ -1448,8 +1448,17 @@ export class LinearScaleState {
 		return value;
 	}
 
-	/** Round the union [lo, hi] (source units) into `out` (scale units). */
-	protected niceExtent(lo: number, hi: number, out: Float64Array): void {
+	/**
+	 * Round the union [lo, hi] (source units) into `out` (scale units). Not
+	 * `round`: a fit's, as it is (ContinuousDomain). A time, log or symlog
+	 * axis overrides this and rounds always.
+	 */
+	protected niceExtent(lo: number, hi: number, out: Float64Array, round = true): void {
+		if (!round) {
+			out[0] = lo;
+			out[1] = hi;
+			return;
+		}
 		const niced = scaleLinear().domain([lo, hi]).nice(5).domain();
 		out[0] = niced[0];
 		out[1] = niced[1];

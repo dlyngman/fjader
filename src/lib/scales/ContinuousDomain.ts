@@ -8,7 +8,7 @@
  *
  * ```
  * data (per source) ─┐
- * fit  (per source) ─┴─> union ─> nice ─> pins
+ * fit  (per source) ─┴─> union ─> nice (no fit in it) ─> pins
  * ```
  *
  * Each source (a mark, by its id) has two layers: its DATA extent (field
@@ -18,7 +18,10 @@
  * a fit waits behind it, and clearing the fit returns the axis to the data.
  *
  * The union is in source units (data values; epoch ms on a time axis);
- * `nice` rounds it and maps it into the scale's units. The pins
+ * `nice` rounds it and maps it into the scale's units. A union with a fit in
+ * it is not rounded (`round` false): a fit follows the view continuously, and
+ * rounding would move it in jumps of a tick; the fit brings its own room
+ * (withHeadroom in fit-domain.ts). The pins
  * (`xDomain`/`yDomain`) are applied on read, after nice, so a pinned end is
  * exact and is never rounded.
  */
@@ -29,8 +32,12 @@ export interface ContinuousDomainHooks {
 	 * floor). Applied to both layers on the way in.
 	 */
 	sanitize?(value: number): number;
-	/** Round [lo, hi] (source units, lo <= hi) and write it in scale units into `out`. */
-	nice(lo: number, hi: number, out: Float64Array): void;
+	/**
+	 * Round [lo, hi] (source units, lo <= hi) when `round`, and write it in
+	 * scale units into `out`. A scale may round all the same (a time or log
+	 * axis, whose fits are not given room).
+	 */
+	nice(lo: number, hi: number, out: Float64Array, round: boolean): void;
 }
 
 export class ContinuousDomain {
@@ -104,12 +111,13 @@ export class ContinuousDomain {
 	#union = new Float64Array(2);
 
 	/**
-	 * The niced union in scale units, into `out`. False when there is no
-	 * source; `out` is then untouched (the axis keeps its domain).
+	 * The niced union in scale units, into `out`: not rounded while a fit is
+	 * in it. False when there is no source; `out` is then untouched (the axis
+	 * keeps its domain).
 	 */
 	resolve(out: Float64Array): boolean {
 		if (!this.union(this.#union)) return false;
-		this.#hooks.nice(this.#union[0], this.#union[1], out);
+		this.#hooks.nice(this.#union[0], this.#union[1], out, this.#fit.size === 0);
 		return true;
 	}
 

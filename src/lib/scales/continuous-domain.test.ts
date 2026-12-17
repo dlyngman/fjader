@@ -121,11 +121,11 @@ describe('a linear scale through its layers', () => {
 		expect(s.domain.target).toEqual(load);
 	});
 
-	it('a fit narrows the axis, and its release returns it to the data', () => {
+	it('a fit narrows the axis (not rounded), and its release returns it to the data', () => {
 		const s = linear([0, 870]);
-		s.setFit([200, 300], 'mark-1', { instant: true });
-		expect(s.effectiveExtent).toEqual(niced(200, 300));
-		expect(s.domain.target).toEqual(niced(200, 300));
+		s.setFit([210, 290], 'mark-1', { instant: true });
+		expect(s.effectiveExtent).toEqual([210, 290]);
+		expect(s.domain.target).toEqual([210, 290]);
 		s.clearFit('mark-1');
 		expect(s.effectiveExtent).toEqual(niced(0, 870));
 	});
@@ -134,7 +134,7 @@ describe('a linear scale through its layers', () => {
 		const s = linear([0, 870]);
 		s.setFit([200, 300], 'mark-1', { instant: true });
 		s.addMark([0, 5000], 'mark-1', { instant: true });
-		expect(s.effectiveExtent).toEqual(niced(200, 300));
+		expect(s.effectiveExtent).toEqual([200, 300]);
 		s.clearFit('mark-1');
 		expect(s.effectiveExtent).toEqual(niced(0, 5000));
 	});
@@ -142,8 +142,9 @@ describe('a linear scale through its layers', () => {
 	it("another mark's data still joins a fitted axis", () => {
 		const s = linear([0, 870]);
 		s.setFit([200, 300], 'mark-1', { instant: true });
-		s.addMark([250, 400], 'mark-2', { instant: true });
-		expect(s.effectiveExtent).toEqual(niced(200, 400));
+		s.addMark([250, 410], 'mark-2', { instant: true });
+		// Not rounded either while a fit is in the union.
+		expect(s.effectiveExtent).toEqual([200, 410]);
 	});
 
 	it('removing the mark takes its fit along', () => {
@@ -300,5 +301,32 @@ describe('a time scale through its layers', () => {
 		expect(s.offsetToDate(s.effectiveExtent[0])!.getTime()).toBeLessThan(
 			new Date('2023-01-01').getTime()
 		);
+	});
+});
+
+describe('a fitted axis is not rounded', () => {
+	it('the model asks for rounding only while no fit is in the union', () => {
+		const calls: boolean[] = [];
+		const m = new ContinuousDomain({
+			nice: (lo, hi, out, round) => {
+				calls.push(round);
+				out[0] = lo;
+				out[1] = hi;
+			}
+		});
+		m.setData('a', 0, 7);
+		resolved(m);
+		m.setFit('a', 0, 7.35);
+		resolved(m);
+		m.clearFit('a');
+		resolved(m);
+		expect(calls).toEqual([true, false, true]);
+	});
+
+	it('a linear scale: data rounded to nice ends, a fit taken as it is', () => {
+		const s = linear([0, 6.6]);
+		expect(s.effectiveExtent).toEqual(niced(0, 6.6));
+		s.setFit([0, 7.35], 'mark-1', { instant: true });
+		expect(s.effectiveExtent).toEqual([0, 7.35]);
 	});
 });
