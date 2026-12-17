@@ -20,6 +20,7 @@ import { FilterGroup } from './FilterGroup.svelte';
 import type { MarkHandle } from './MarkHandle.svelte';
 import { TransformCompiler } from '$lib/transforms/TransformCompiler';
 import { dense, filter, having, topN } from '$lib/transforms';
+import { kdeSpillSelect } from '$lib/components/marks/lifecycle/kde-spill';
 import { bin } from '$lib/sql/bin';
 import type { BinPadding, MarkConfig, Transform } from '$lib/types';
 import { rowLayoutOf } from '$lib/components/marks/lifecycle/row-layout';
@@ -2008,5 +2009,39 @@ describe('a series on `by` (a SQL keyword) through a preagg table', () => {
 				`SELECT g, count(*), d.id FROM t JOIN "${engine.dimTableFor('cat')}" d ON t.cat = d.value WHERE kind = 'p' GROUP BY g, d.id`
 			)
 		);
+	});
+});
+
+describe('kde()’s linear binning through a preagg table', () => {
+	it('reads the spill sums from the preagg table, the rows the base table gives', async () => {
+		await engine.ensureColumns('t', { categorical: ['g'] });
+		const stats = { x: { min: 0, max: 999 } };
+		const lower = bin('x', { steps: 20 });
+		const pad = lower.padding(stats, 'linear')!;
+		const centre = { ...pad, offset: 0.5 };
+		const select = () => ({
+			x1: castReal(lower.resolve(stats, 'linear')),
+			x2: castReal(lower.withOffset(1).resolve(stats, 'linear')),
+			y: count(),
+			...kdeSpillSelect({ axis: 'x', channels: ['y'], weight: sql`1` }, { x: centre })
+		});
+		const viaPreagg = await mark('kde-spill', select());
+		const reference = new FilterGroup();
+		reference.setEngine(engine);
+		const viaBase = await mark('kde-spill-ref', select(), { into: reference });
+
+		await activateToggle(['g']);
+		const toggle = group.registerToggle('g');
+		const referenceToggle = reference.registerToggle('g');
+		await settle([viaPreagg], () => toggle.set([[1]]));
+		const preaggRead = nonDDL().at(-1)!;
+		expect(preaggRead).toContain('__dplot_preagg_');
+		expect(preaggRead).toContain('__dplot_kde_left');
+		await settle([viaBase], () => referenceToggle.set([[1]]));
+		expect(nonDDL().at(-1)).not.toContain('__dplot_preagg_');
+		expect(rowsOf(viaPreagg)).toEqual(rowsOf(viaBase));
+		// g = 1 is x in [250, 500): its spills are there, not zero.
+		const spills = rowsOf(viaPreagg).map((r) => Number(r[3]) + Number(r[4]));
+		expect(spills.some((v) => v > 0)).toBe(true);
 	});
 });

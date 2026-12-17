@@ -272,6 +272,12 @@ export interface MarkConfig {
 	 */
 	rowLayout?: RowLayout;
 	/**
+	 * The value channels the query added linear binning's spill sums for
+	 * (kde(), KDE_LEFT and KDE_RIGHT): a line's `y`, an area's `y` and `y2`.
+	 * Absent: none, a bin's weight sits at its point.
+	 */
+	binSpill?: readonly string[];
+	/**
 	 * The mark joins its rows into paths (a line, an area): a topN without a
 	 * series to rank (`rankedSeries`) has nothing sensible to keep there, and
 	 * leaves the rows as they are. Unset for every other mark.

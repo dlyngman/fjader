@@ -127,6 +127,23 @@ function numericBinIndexSQL(source: string, min: number, alpha: number): string 
 }
 
 /**
+ * A row's share of its weight that belongs to a neighbouring grid point, for
+ * linear binning (kde()): with `p` the row's position within its numeric bin
+ * (0 at its lower edge, 1 at its upper, by the bin's own index formula) and
+ * the bin's point at `offset` (0.5: its centre, where a path draws it),
+ * `left` is max(offset − p, 0), what the point one bin down takes, and
+ * `right` max(p − offset, 0), the point one bin up. SQL over the source
+ * row; a NULL source gives 0.
+ */
+export function binSpillSQL(bin: BinPadding, side: 'left' | 'right'): string | null {
+	if (bin.kind !== 'number') return null;
+	const p = `((CAST(${bin.source} AS DOUBLE) - ${sqlDouble(bin.min)}) / ${sqlDouble(bin.alpha)} - ${numericBinIndexSQL(bin.source, bin.min, bin.alpha)})`;
+	const share =
+		side === 'left' ? `${sqlDouble(bin.offset)} - ${p}` : `${p} - ${sqlDouble(bin.offset)}`;
+	return `COALESCE(GREATEST(${share}, 0), 0)`;
+}
+
+/**
  * Bin `k`'s edge as the REAL the query draws, `k` a bin key (`binKeySQL`) or
  * the padding's enumeration of one. Numeric: `min + alpha * (k + offset)`, in
  * DOUBLE arithmetic. Time: the bucket's edge (`timeBinEdgeSQL`), as seconds

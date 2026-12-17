@@ -530,6 +530,8 @@ export interface KdeTransformSpec {
 	boundary?: 'reflect' | 'zero';
 	/** A factor on the bandwidth, given or Silverman's (default 1). */
 	adjust?: number;
+	/** `linear` (default, where the value is a count or a sum) or `simple`. */
+	binning?: 'linear' | 'simple';
 }
 
 // =============================================================================
