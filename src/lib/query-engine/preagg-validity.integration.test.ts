@@ -433,10 +433,55 @@ describe('preagg validity: filter changes without a re-hover', () => {
 		expect(rebuilds).not.toHaveBeenCalled();
 	});
 
+	it('two engines on one connection each build their own table: one leaving drops none of the other’s', async () => {
+		// A second dashboard on the same DuckDB, with the same mark and brush:
+		// its preagg SQL is this one's to the letter.
+		const other = new QueryEngine(conn);
+		const otherGroup = new FilterGroup();
+		otherGroup.setEngine(other);
+		const otherHandle = other.registerMark(
+			MARK,
+			{
+				table: 't',
+				baseTable: 't',
+				parts: buildQueryParts({ g: column('g'), n: count() }, null, false),
+				schema: new Map(),
+				transformCompiler: new TransformCompiler([]),
+				route: { reads: [], chart: CHART_B }
+			},
+			otherGroup
+		);
+		otherHandle.updateParams({ sort: undefined, limit: undefined });
+		await vi.waitFor(() => expect(otherHandle.dataVersion).toBeGreaterThan(0));
+		otherGroup.register(BRUSH, { chart: CHART_A });
+
+		await activate();
+		await other.activate(otherGroup, {
+			sourceId: BRUSH,
+			categoricalKey: null,
+			dims: [{ kind: 'bin', ...X_DIM }]
+		});
+		const built = creates().map((q) => q.match(/"(__dplot_preagg_\w+)"/)![1]);
+		expect(new Set(built).size).toBe(2);
+
+		// The other dashboard goes (the connection stays: it is not its own).
+		const close = conn.close;
+		conn.close = async () => {};
+		await other.destroy();
+		conn.close = close;
+
+		await drag(brush(), 100, 599);
+		expect(lastQuery()).toContain('__dplot_preagg_');
+		expect(rows()).toEqual(await expected('x BETWEEN 100 AND 599'));
+		expect(
+			warn.mock.calls.filter((args) => String(args[0]).includes('preagg read failed'))
+		).toEqual([]);
+	});
+
 	it('destroying the engine drops the preagg tables it built', async () => {
 		await activate();
 		await drag(brush(), 100, 599);
-		const built = creates().map((q) => q.match(/"(__dplot_preagg_[0-9a-f]+)"/)![1]);
+		const built = creates().map((q) => q.match(/"(__dplot_preagg_\w+)"/)![1]);
 		expect(built).toHaveLength(1);
 
 		// afterEach destroys the engine again, which closes the connection again.
@@ -736,7 +781,7 @@ describe('preagg validity: filter changes without a re-hover', () => {
 			// 100 px per unit over [0, 10]: the full range would be 100,000 bins.
 			await activate([{ ...X_DIM, domain: [0, 10] }]);
 			const [create] = creates();
-			const table = create.match(/"(__dplot_preagg_[0-9a-f]+)"/)![1];
+			const table = create.match(/"(__dplot_preagg_\w+)"/)![1];
 			const [{ n }] = await conn.all(`SELECT count(*) AS n FROM "${table}"`);
 			// x = 0..19 fall in the window [-10, 20], one bin each (all g = 0); 20..999
 			// share the top edge bin, once per g. The full range would be 1,000 rows.

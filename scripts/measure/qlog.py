@@ -40,7 +40,7 @@ from pathlib import Path
 
 def normalize(name: str) -> str:
     """A table name without its per-run parts: preagg hashes, view and dim ids."""
-    name = re.sub(r'__dplot_preagg_[0-9a-f]+', '__dplot_preagg_*', name)
+    name = re.sub(r'__dplot_preagg_[0-9a-f]+(_s[0-9a-z]+)?', '__dplot_preagg_*', name)
     # Generated ids: 7 lowercase letters and digits with at least one digit (sx2klhy).
     return re.sub(r'_(?=[a-z]*\d)[a-z0-9]{7}(?=_|$)', '_*', name)
 
