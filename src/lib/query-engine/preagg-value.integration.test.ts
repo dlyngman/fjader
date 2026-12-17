@@ -7,7 +7,7 @@
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import duckdb from 'duckdb';
-import { avg, column, count, gt, isBetween, sql } from '@uwdata/mosaic-sql';
+import { add, avg, column, count, div, gt, isBetween, sql, sum } from '@uwdata/mosaic-sql';
 import type { ExprNode } from '@uwdata/mosaic-sql';
 import {
 	QueryEngine,
@@ -656,6 +656,59 @@ describe('a histogram padded to every bin', () => {
 		const read = nonDDL().at(-1)!;
 		expect(read).toContain('__dplot_preagg_');
 		expect(read).toContain('LEFT JOIN');
+		await settle([viaBase], () => referenceToggle.set([[0]]));
+		expect(ordered(viaPreagg)).toEqual(ordered(viaBase));
+	});
+
+	// Made of sums and counts, but not one: a stored padding row holds 0 in
+	// every partial, so a ratio would read 0 / 0 and a shifted sum its constant.
+	it.each([
+		['a ratio of sums', () => div(sum('x'), count())],
+		['a sum with a constant added', () => add(sum('x'), 10)]
+	])('keeps padding at read time for %s', async (name, y) => {
+		await engine.ensureColumns('t', { categorical: ['g'] });
+		const id = name.replaceAll(' ', '-');
+		const ownSelect = { ...select, y: y() };
+		const viaPreagg = await mark(`hist-${id}`, ownSelect, { transforms, bins });
+		const reference = new FilterGroup();
+		reference.setEngine(engine);
+		const viaBase = await mark(`hist-${id}-ref`, ownSelect, { transforms, bins, into: reference });
+
+		await activateToggle(['g']);
+		expect(creates().at(-1)).not.toContain('UNION ALL BY NAME');
+		const toggle = group.registerToggle('g');
+		const referenceToggle = reference.registerToggle('g');
+		await settle([viaPreagg], () => toggle.set([[0]]));
+		const read = nonDDL().at(-1)!;
+		expect(read).toContain('__dplot_preagg_');
+		expect(read).toContain('LEFT JOIN');
+		await settle([viaBase], () => referenceToggle.set([[0]]));
+		expect(ordered(viaPreagg)).toEqual(ordered(viaBase));
+		// The emptied bins hold what padding gives, not what the partials compute.
+		expect(
+			ordered(viaPreagg)
+				.slice(5)
+				.every((row) => row[2] === 0)
+		).toBe(true);
+	});
+
+	it('still stores the padding of a sum the mark has cast to REAL', async () => {
+		await engine.ensureColumns('t', { categorical: ['g'] });
+		const castSelect = { ...select, y: castReal(sum('x')) };
+		const viaPreagg = await mark('hist-cast-sum', castSelect, { transforms, bins });
+		const reference = new FilterGroup();
+		reference.setEngine(engine);
+		const viaBase = await mark('hist-cast-sum-ref', castSelect, {
+			transforms,
+			bins,
+			into: reference
+		});
+
+		await activateToggle(['g']);
+		const toggle = group.registerToggle('g');
+		const referenceToggle = reference.registerToggle('g');
+		await settle([viaPreagg], () => toggle.set([[0]]));
+		expectStoredPadding(nonDDL().at(-1)!);
 		await settle([viaBase], () => referenceToggle.set([[0]]));
 		expect(ordered(viaPreagg)).toEqual(ordered(viaBase));
 	});
