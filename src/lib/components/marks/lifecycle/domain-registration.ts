@@ -209,6 +209,18 @@ export function registersContinuousAgain(result: {
 }
 
 /**
+ * The value axis's scale a rebin result reaches: the one it registers
+ * (`registered`, null where registersContinuousAgain or registersPositional
+ * dropped it), or, where it registers none (a path over a window, whose rows
+ * would narrow the scale to the window), the scale itself when the mark fits
+ * it: the fit is of the window, so a fitted value axis follows the rebin, in
+ * its tween, all the same. Null: the axis is left as it is.
+ */
+export function rebinValueScale<S>(registered: S | null, scale: S | null, fits: boolean): S | null {
+	return registered ?? (fits ? scale : null);
+}
+
+/**
  * Whether a result may register the mark's positional scales (x and y), when
  * it registers any (registersContinuousAgain). A mark binned on both axes (a
  * heatmap): its first result only, which is of the whole extent. A later one

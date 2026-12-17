@@ -133,7 +133,8 @@ import {
 	recipeOrder
 } from '$lib/lod/recipe-params';
 import { isKdeTransform } from '$lib/transforms/kde';
-import { kdeSpillOf, kdeSpillSelect, withKdeValueAxis, type KdeSpill } from './kde-spill';
+import { kdeSpillOf, kdeSpillSelect, type KdeSpill } from './kde-spill';
+import { rebinChangesUnit, withDistributionAxis } from './distribution-axis';
 import type {
 	MarkLODDiagnostics,
 	MarkParamSurface,
@@ -173,7 +174,8 @@ import {
 	setInitialContinuousDomains,
 	registerDataDerivedDomains,
 	registersContinuousAgain,
-	registersPositional
+	registersPositional,
+	rebinValueScale
 } from './domain-registration';
 import { fetchCategoricalDomains, fetchGlobalAggregates } from './domain-queries';
 import { transformScaleKey } from './transform-scale-key';
@@ -422,6 +424,8 @@ export class MarkLifecycleV2 {
 
 	/** The mark says whether it can draw resident rows at all; null: it cannot. */
 	#residentAllowed: (() => boolean) | null = null;
+	/** Whether a rebin changes the value axis's unit (distribution-axis.ts): fixed for the config. */
+	#rebinChangesUnit = false;
 	/** Its columns are drawn one an entity only (`residentAs`). */
 	#entitiesOnly = false;
 	/** The most entities it draws (entitiesAtMost): its slot join reads no row past them. */
@@ -1026,10 +1030,11 @@ export class MarkLifecycleV2 {
 	) {
 		this.#residentAllowed = options?.residentRows ?? null;
 		this.#entitiesOnly = options?.residentAs === 'entities';
-		// A kde()'s value axis held as a histogram's count axis (kde-spill.ts).
-		config = withKdeValueAxis(config);
+		// A distribution's value axis: no zoom, zero in its domain (distribution-axis.ts).
+		config = withDistributionAxis(config);
 		this.#config = config;
 		this.#roles = channelRoles(config);
+		this.#rebinChangesUnit = rebinChangesUnit(config.select, config.transforms ?? []);
 		this.#others = new OtherClaims(markId, queryEngine);
 		this.#reactiveConfig = reactiveConfig;
 		this.#queryEngine = queryEngine;
@@ -2717,7 +2722,11 @@ export class MarkLifecycleV2 {
 		// Taken from every result, so the step compared with is the last drawn.
 		// A JS transform's parameter changing (`reparam`) is no new result: the
 		// same bins, other values on the value axis, registered as a rebin's.
-		const rebin = reparam || (!!data && this.#bins.takeBinStep());
+		// A rebin counts as one for a total (a count, a sum) and for a heatmap's
+		// colour, whose units it changes; an average's units stay, so its axis,
+		// and a user's zoom of it, stays too.
+		const binStep = !!data && this.#bins.takeBinStep();
+		const rebin = reparam || (binStep && (this.#bins.binnedBoth() || this.#rebinChangesUnit));
 
 		// Once domains are derived from the first query result, skip
 		// re-registration on subsequent results (e.g., crossfilter updates).
@@ -2743,6 +2752,10 @@ export class MarkLifecycleV2 {
 			// rebin: see `registersContinuousAgain`. Following the data on the value
 			// axis is fitDomain's.
 			let colorState = this.#colorScaleState;
+			// Before either is dropped below: a fitted path's value axis over a
+			// window is still reached for its fit (see valueState).
+			const scaleX = xState;
+			const scaleY = yState;
 			if (
 				!registersContinuousAgain({
 					first: !this.#dataDerivedDomainsSet,
@@ -2770,15 +2783,25 @@ export class MarkLifecycleV2 {
 			// binned axis: the user's zoom set it, whichever result reset the skip.
 			const binnedAxis = rebin ? this.#bins.binnedAxis() : null;
 			const valueAxis = binnedAxis === 'x' ? 'y' : binnedAxis === 'y' ? 'x' : null;
-			const valueState = valueAxis === 'x' ? xState : valueAxis === 'y' ? yState : null;
+			const fitDomain = this.#reactiveConfig.fitDomain;
+			const fitsValue =
+				!!valueAxis && !!fitDomain && !this.#fit.suppressed && fitDomain.axis === valueAxis;
+			// A path over a window registers no extent again (its rows would narrow
+			// the scale to the window), but its fit is of the window: a fitted
+			// value axis is reached all the same, and registered by the fit alone.
+			const valueState =
+				valueAxis === 'x'
+					? rebinValueScale(xState, scaleX, fitsValue)
+					: valueAxis === 'y'
+						? rebinValueScale(yState, scaleY, fitsValue)
+						: null;
 			let fitted = false;
 			let fit: [number, number] | null | undefined = undefined;
 			let drivingTarget: [number, number] | null = null;
 			let tweens = false;
 			if (binnedAxis && valueAxis && valueState) {
 				skipAxis = binnedAxis;
-				const fitDomain = this.#reactiveConfig.fitDomain;
-				fitted = !!fitDomain && !this.#fit.suppressed && fitDomain.axis === valueAxis;
+				fitted = fitsValue;
 				if (fitted) {
 					const binnedState = this.#scaleOf(binnedAxis);
 					const target = (binnedState as ContinuousScaleState | null)?.domain?.target;

@@ -586,11 +586,9 @@ export class Bins {
 	 */
 	takeBinStep(): boolean {
 		if (!this.binnedAxis() && !this.binnedBoth()) return false;
-		// Not for a path mark yet: its renderers replace a rebin's rows, they do
-		// not ride it. The value axis tweening to the new unit under a line
-		// already at its new values would show it at the wrong height for the
-		// tween's length. The axis re-registers as for any other result.
-		if (this.#host.path) return false;
+		// A path mark's too: its transition resolves both sides in pixel space,
+		// each under the value scale it was drawn with, so it rides the value
+		// axis's tween to the new unit as a histogram's bars do (PathTransition).
 		const key = this.#host.handle()?.resultParts?.binKey ?? null;
 		const last = this.#lastBinSpec;
 		this.#lastBinSpec = key;

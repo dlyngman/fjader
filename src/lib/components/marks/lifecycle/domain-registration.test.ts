@@ -2,7 +2,8 @@ import { describe, it, expect } from 'vitest';
 import {
 	registerDataDerivedDomains,
 	registersContinuousAgain,
-	registersPositional
+	registersPositional,
+	rebinValueScale
 } from './domain-registration';
 import { BandScaleState } from '$lib/scales/BandScaleState.svelte';
 import { FieldIdentity } from '$lib/query-engine/categorical-identity';
@@ -134,5 +135,30 @@ describe("whether a result registers a mark's positional scales", () => {
 
 	it('a mark binned on one axis leaves it to registersContinuousAgain', () => {
 		expect(registersPositional({ first: false, binnedBoth: false })).toBe(true);
+	});
+});
+
+describe('rebinValueScale: the value axis a rebin result reaches', () => {
+	const scale = { id: 'y' };
+	it('the registered scale, fitted or not', () => {
+		expect(rebinValueScale(scale, scale, false)).toBe(scale);
+		expect(rebinValueScale(scale, scale, true)).toBe(scale);
+	});
+
+	it('a fitted path over a window: registers no extent, but its fit reaches the scale', () => {
+		const registered = registersContinuousAgain({
+			first: false,
+			path: true,
+			windowed: true,
+			rebin: true
+		})
+			? scale
+			: null;
+		expect(registered).toBeNull();
+		expect(rebinValueScale(registered, scale, true)).toBe(scale);
+	});
+
+	it('an unfitted path over a window (fitDomain false): left as it is, not narrowed', () => {
+		expect(rebinValueScale(null, scale, false)).toBeNull();
 	});
 });

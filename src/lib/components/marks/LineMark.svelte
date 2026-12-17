@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { resolveFitDomain } from './utils/fit-domain';
+	import { distributionFit } from './utils/distribution-fit';
 	import type { FitDomainProp } from './utils/fit-domain';
 	import { pathDimChannels, pathDimTooltipColumns } from './utils/path-dim';
 	import { isBinExpression } from '$lib/sql/bin';
@@ -224,7 +224,9 @@
 
 	// Resolve fitted axis for scale isolation (fitDomain gets its own scale instance)
 	// The mark's fit (fitDomain), resolved: y where the prop names no axis.
-	const resolvedFit = $derived(resolveFitDomain(entry.fitDomain, 'y'));
+	const resolvedFit = $derived(
+		distributionFit(entry.fitDomain, channelSelect, entry.transforms ?? [], 'y')
+	);
 	const resolvedFitAxis = $derived(resolvedFit?.axis ?? null);
 
 	const config = $derived({

@@ -1,0 +1,138 @@
+/**
+ * A distribution's value axis, and what holds it. Two things, kept apart:
+ *
+ * - Whose units change as the bins change: a count() or a sum() over bins that
+ *   follow the view (`AutoBinNode.followsView`: a `bin()` given no `step` and
+ *   no `interval`). Zooming the binned axis makes the bins finer and every
+ *   value smaller, so a zoom on the value axis means nothing by the next
+ *   rebin. On any mark (rects, lines, areas, dots): held (`disableZoom`, OR'd
+ *   across the chart's marks), 0 in its domain (`zeroBaseline`), and fitted
+ *   by default (distributionFit). A kde()'s `count` is one too; its
+ *   `density` and `rate` are divided by the bin width, and are not.
+ * - A kde() on any mark: held and 0 in its domain, as merged before; fitted
+ *   only as above.
+ *
+ * Over fixed bins a count's units stay, and an average's never change: those
+ * axes zoom. A bar or an area of an aggregate drawing from 0 is the mark's own
+ * `zeroBaseline` (its geometry), not this.
+ */
+import { isNode } from '@uwdata/mosaic-sql';
+import { isBinExpression, type AutoBinNode } from '$lib/sql/bin';
+import { isKdeTransform } from '$lib/transforms/kde';
+import type { Transform } from '$lib/types';
+
+/** The value channels of a value axis: the axis and its two edges. */
+const channelsOf = (axis: 'x' | 'y') => [axis, `${axis}1`, `${axis}2`];
+
+/** An aggregate's lower-cased name, or null. */
+function aggregateName(value: unknown): string | null {
+	if (!isNode(value)) return null;
+	const node = value as unknown as { type?: string; name?: string };
+	if (node.type !== 'AGGREGATE' || typeof node.name !== 'string') return null;
+	return node.name.toLowerCase();
+}
+
+/** A count() or a sum(), DISTINCT or FILTERed or not: a total per bin. */
+function isMass(value: unknown): boolean {
+	const name = aggregateName(value);
+	return name === 'count' || name === 'sum';
+}
+
+/**
+ * The binned axis's bins and the value axis across from it: bins on `x` or
+ * `x1` (a line's x, a RectYMark's extent) give `y`; on `y` or `y1`, `x`.
+ * Null without bins.
+ */
+export function binnedValueAxis(
+	select: Record<string, unknown>
+): { bins: AutoBinNode; value: 'x' | 'y' } | null {
+	for (const [binned, value] of [
+		['x', 'y'],
+		['y', 'x']
+	] as const) {
+		const bins = [select[binned], select[`${binned}1`]].find(isBinExpression);
+		if (bins) return { bins, value };
+	}
+	return null;
+}
+
+/**
+ * Whether other bins give the value axis other units: a count() or a sum()
+ * over bins, fixed or not (a palette edit rebins fixed ones too). A kde()
+ * only for `stat: 'count'`. An average's units stay: its rebin is no change
+ * of unit, and its axis (and a user's zoom of it) stays as it is.
+ */
+export function rebinChangesUnit(
+	select: Record<string, unknown>,
+	transforms: readonly Transform[]
+): boolean {
+	const binned = binnedValueAxis(select);
+	if (!binned) return false;
+	const kde = transforms.find(isKdeTransform);
+	if (kde && kde.kde.stat !== 'count') return false;
+	return channelsOf(binned.value).some((ch) => isMass(select[ch]));
+}
+
+/**
+ * The value axis whose units change as the view does (see the file's
+ * comment), or null: a change of unit at each rebin, over bins that follow
+ * the view.
+ */
+export function rebinningAxisOf(
+	select: Record<string, unknown>,
+	transforms: readonly Transform[]
+): 'x' | 'y' | null {
+	const binned = binnedValueAxis(select);
+	if (!binned || !binned.bins.followsView) return null;
+	return rebinChangesUnit(select, transforms) ? binned.value : null;
+}
+
+/** The value axis held (no zoom, 0 in its domain): a kde()'s, or a rebinning total's. */
+export function distributionAxisOf(
+	select: Record<string, unknown>,
+	transforms: readonly Transform[]
+): 'x' | 'y' | null {
+	if (transforms.some(isKdeTransform)) return binnedValueAxis(select)?.value ?? null;
+	return rebinningAxisOf(select, transforms);
+}
+
+/** What distributionAxisOf reads and withDistributionAxis sets. */
+export interface DistributionAxisConfig {
+	select: Record<string, unknown>;
+	transforms?: readonly Transform[];
+	scaleRequirements?: Partial<
+		Record<'x' | 'y', { type: string; priority?: number; config?: Record<string, unknown> } | null>
+	>;
+	zeroBaseline?: { x?: boolean; y?: boolean } | null;
+}
+
+/**
+ * `config` with its distribution's value axis held: `disableZoom` on that
+ * axis's scale requirement and `zeroBaseline` on it. The config itself when
+ * it has no such axis, or no requirement on it.
+ */
+export function withDistributionAxis<C extends DistributionAxisConfig>(config: C): C {
+	const axis = distributionAxisOf(config.select, config.transforms ?? []);
+	const requirement = axis ? config.scaleRequirements?.[axis] : null;
+	if (!axis || !requirement) return config;
+	return {
+		...config,
+		scaleRequirements: {
+			...config.scaleRequirements,
+			[axis]: { ...requirement, config: { ...requirement.config, disableZoom: true } }
+		},
+		zeroBaseline: { ...config.zeroBaseline, [axis]: true }
+	};
+}
+
+/**
+ * The value axis of an aggregate over bins (a histogram's count axis, an
+ * average's), or null: the axis a fit that names none fits.
+ */
+export function binnedAggregateAxis(select: Record<string, unknown>): 'x' | 'y' | null {
+	const binned = binnedValueAxis(select);
+	if (!binned) return null;
+	return channelsOf(binned.value).some((ch) => aggregateName(select[ch]) !== null)
+		? binned.value
+		: null;
+}
