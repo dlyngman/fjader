@@ -65,7 +65,7 @@ function parseTransform(spec: TransformSpec, js: boolean): Transform {
 				? stackX({ offset: spec.offset ?? undefined, engine: 'js' })
 				: stackX({ offset: spec.offset ?? undefined });
 		case 'normalize':
-			return js ? normalize({ engine: 'js' }) : normalize();
+			return js ? normalize({ by: spec.by, engine: 'js' }) : normalize({ by: spec.by });
 		case 'dodge':
 			return dodge({ bandwidth: spec.bandwidth });
 		case 'kde':

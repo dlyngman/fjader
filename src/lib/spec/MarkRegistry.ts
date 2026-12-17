@@ -14,9 +14,9 @@ import RectMark from '$lib/components/marks/RectMark.svelte';
 import RectXMark from '$lib/components/marks/RectXMark.svelte';
 import RectYMark from '$lib/components/marks/RectYMark.svelte';
 import TextMark from '$lib/components/marks/TextMark.svelte';
-import { resolveFieldSpec } from './ExpressionParser';
+import { resolveFieldSpec, resolveTipSpec } from './ExpressionParser';
 import { parseTransforms } from './TransformParser';
-import type { MarkSpec, FieldSpec, ColorFieldSpec } from './types';
+import type { MarkSpec, FieldSpec, ColorFieldSpec, TipFieldSpec } from './types';
 import type { DynamicLayer } from '$lib/config/ChartConfig.svelte';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -125,31 +125,9 @@ export function resolveMarkEntry(markSpec: MarkSpec): {
 		props.transforms = parseTransforms(props.transforms);
 	}
 
-	// Resolve FieldSpec entries in tip (e.g., { aggregate: "min", field: "value" } → Mosaic node)
-	// Also resolves labeled entries: { value: { aggregate: "min", field: "v" }, label: "Min" }
+	// A tip's expressions, labelled or not, as nodes (resolveTipSpec): fields stay strings.
 	if (props.tip && Array.isArray(props.tip)) {
-		props.tip = (props.tip as unknown[]).map((entry) => {
-			if (typeof entry === 'string') return entry;
-			if (typeof entry === 'object' && entry !== null) {
-				// Labeled entry
-				if ('value' in entry && 'label' in entry) {
-					const labeled = entry as { value: unknown; label: string };
-					if (
-						typeof labeled.value === 'object' &&
-						labeled.value !== null &&
-						'aggregate' in labeled.value
-					) {
-						return { value: resolveFieldSpec(labeled.value as FieldSpec), label: labeled.label };
-					}
-					return entry;
-				}
-				// Raw aggregate
-				if ('aggregate' in entry) {
-					return resolveFieldSpec(entry as FieldSpec);
-				}
-			}
-			return entry;
-		});
+		props.tip = (props.tip as TipFieldSpec[]).map(resolveTipSpec);
 	}
 
 	// selection stays as a string — mark components resolve it from SelectionRegistry context

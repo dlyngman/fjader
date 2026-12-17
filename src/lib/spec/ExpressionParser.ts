@@ -13,6 +13,7 @@ import {
 	max,
 	median,
 	column,
+	isColumnRef,
 	isNode,
 	sql,
 	frameRows,
@@ -31,7 +32,9 @@ import type {
 	BinFieldSpec,
 	WindowFieldSpec,
 	RawSqlFieldSpec,
-	RangeBound
+	RangeBound,
+	LabeledTipFieldSpec,
+	TipFieldSpec
 } from './types';
 
 const AGG_PATTERN = /^(count|sum|avg|min|max|median)\(([^)]*)\)$/;
@@ -68,7 +71,11 @@ export function resolveFieldSpec(spec: FieldSpec): ResolvedField {
 	}
 
 	if (isBinFieldSpec(spec)) {
-		return bin(spec.bin, spec.steps != null ? { steps: spec.steps } : {});
+		return bin(spec.bin, {
+			...(spec.steps != null && { steps: spec.steps }),
+			...(spec.step != null && { step: spec.step }),
+			...(spec.interval != null && { interval: spec.interval })
+		} as Parameters<typeof bin>[1]);
 	}
 
 	if (isWindowFieldSpec(spec)) {
@@ -293,7 +300,51 @@ export function rollingAvgToSpec(
 		if (typeof node.partitionByField === 'string') spec.partitionBy = node.partitionByField;
 		return spec;
 	}
-	return node.resolve(w, m).toString();
+	// As SQL: a bare string would be read back as a column's name.
+	return { sql: node.resolve(w, m).toString() };
+}
+
+/** A column a spec can name: a plain column ref, of no table. */
+function plainColumn(value: unknown): string | null {
+	if (!isNode(value) || !isColumnRef(value)) return null;
+	const ref = value as unknown as { table?: unknown; column: string };
+	return ref.table ? null : ref.column;
+}
+
+/**
+ * An aggregate as `{ aggregate, field }`, where that says all of it: one of
+ * the spec's aggregates, of a plain column or of nothing (count), with no
+ * DISTINCT, FILTER or order. Null for anything more, which only its SQL says.
+ */
+function plainAggregate(value: unknown): AggregateFieldSpec | null {
+	if (!isNode(value)) return null;
+	const node = value as {
+		type?: string;
+		name?: string;
+		args?: unknown[];
+		isDistinct?: boolean;
+		filter?: unknown;
+		order?: unknown[];
+	};
+	if (node.type !== 'AGGREGATE' || !node.name) return null;
+	const aggregate = node.name.toLowerCase() as AggregateFieldSpec['aggregate'];
+	if (!AGG_NAMES.has(aggregate)) return null;
+	if (node.isDistinct || node.filter || (node.order?.length ?? 0) > 0) return null;
+	const args = node.args ?? [];
+	if (args.length === 0) return aggregate === 'count' ? { aggregate } : null;
+	if (args.length !== 1) return null;
+	const field = plainColumn(args[0]);
+	return field == null ? null : { aggregate, field };
+}
+
+/**
+ * An expression as a spec, read back as the same SQL (`resolveFieldSpec`):
+ * a plain column by its name, a plain aggregate as `{ aggregate, field }`,
+ * anything else as `{ sql }`. Never a bare string of SQL: a string is a
+ * column's name.
+ */
+function exprToSpec(value: unknown): string | AggregateFieldSpec | RawSqlFieldSpec {
+	return plainColumn(value) ?? plainAggregate(value) ?? { sql: String(value) };
 }
 
 /**
@@ -301,10 +352,11 @@ export function rollingAvgToSpec(
  *
  * - string → pass through (column name)
  * - number → pass through (constant)
- * - RollingAvgNode → WindowFieldSpec (or SQL string)
- * - AutoBinNode → { bin, steps? }
- * - AggregateNode → "count()" / "sum(field)" shorthand
- * - Other ExprNode → toString() fallback
+ * - RollingAvgNode → WindowFieldSpec (or `{ sql }`)
+ * - AutoBinNode → { bin, steps?, step?, interval? }
+ * - a plain aggregate → "count()" / "sum(field)" shorthand, or
+ *   `{ aggregate, field }` where the column's name would not parse back
+ * - any other ExprNode → `{ sql }`
  */
 export function fieldRefToSpec(value: unknown): FieldSpec | null {
 	if (value == null) return null;
@@ -316,30 +368,54 @@ export function fieldRefToSpec(value: unknown): FieldSpec | null {
 		return rollingAvgToSpec(value);
 	}
 
-	// AutoBinNode → { bin, steps? }
+	// AutoBinNode → { bin, steps?, step?, interval? }
 	if (isBinExpression(value)) {
 		const fieldName = typeof value.field === 'string' ? value.field : String(value.field);
 		const spec: BinFieldSpec = { bin: fieldName };
-		if (value.options.steps != null) spec.steps = value.options.steps;
+		const { steps, step, interval: unit } = value.options;
+		if (steps != null) spec.steps = steps;
+		if (step != null) spec.step = step;
+		if (unit != null) spec.interval = unit;
 		return spec;
 	}
 
-	// Mosaic ExprNode — check for aggregate
 	if (isNode(value)) {
-		const node = value as { type?: string; name?: string; args?: unknown[] };
-		if (node.type === 'AGGREGATE' && node.name && AGG_NAMES.has(node.name.toLowerCase())) {
-			const fnName = node.name.toLowerCase();
-			if (fnName === 'count' && (!node.args || node.args.length === 0)) {
-				return 'count()';
-			}
-			// Extract field name from first arg (ColumnNameRefNode)
-			const firstArg = node.args?.[0] as { column?: string } | undefined;
-			const argName = firstArg?.column;
-			return argName ? `${fnName}(${argName})` : `${fnName}()`;
+		const spec = exprToSpec(value);
+		// The shorthand, where the importer's pattern reads the name back whole.
+		if (typeof spec === 'object' && 'aggregate' in spec) {
+			const field = spec.field ?? '';
+			if (SHORTHAND_FIELD.test(field)) return `${spec.aggregate}(${field})`;
 		}
-		// Fallback: produce SQL string
-		return value.toString();
+		return spec;
 	}
 
 	return null;
+}
+
+/** A column name the `"sum(name)"` shorthand carries: AGG_PATTERN reads it back, trimmed. */
+const SHORTHAND_FIELD = /^(?:[^()\s](?:[^()]*[^()\s])?)?$/;
+
+/**
+ * A mark's tip entry as a spec: a field or `'*'` as it is, an expression as
+ * `exprToSpec` writes it (never the shorthand: in a tip a string is a field),
+ * a labelled entry with its value so.
+ */
+export function tipToSpec(entry: unknown): TipFieldSpec | null {
+	if (typeof entry === 'string') return entry;
+	if (entry == null || typeof entry !== 'object') return null;
+	if (!isNode(entry) && 'value' in entry && 'label' in entry) {
+		const { value, label } = entry as { value: unknown; label: string };
+		return { value: typeof value === 'string' ? value : exprToSpec(value), label };
+	}
+	return isNode(entry) ? exprToSpec(entry) : null;
+}
+
+/** A spec's tip entry as a mark takes it: the inverse of `tipToSpec`. */
+export function resolveTipSpec(entry: TipFieldSpec): unknown {
+	if (typeof entry !== 'object' || entry === null) return entry;
+	if ('value' in entry && 'label' in entry) {
+		const { value, label } = entry as LabeledTipFieldSpec;
+		return { value: typeof value === 'string' ? value : resolveFieldSpec(value), label };
+	}
+	return resolveFieldSpec(entry as FieldSpec);
 }

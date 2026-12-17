@@ -185,15 +185,23 @@ export interface AggregateFieldSpec {
 	field?: string;
 }
 
-/** Labeled tip field: an aggregate expression or a column name, with a custom display label. */
+/** Labeled tip field: an expression or a column name, with a custom display label. */
 export interface LabeledTipFieldSpec {
-	value: AggregateFieldSpec | string;
+	value: AggregateFieldSpec | RawSqlFieldSpec | string;
 	label: string;
 }
 
+/** A tip entry: a field (or `'*'`, every field), an expression, or either with a label. */
+export type TipFieldSpec = string | AggregateFieldSpec | RawSqlFieldSpec | LabeledTipFieldSpec;
+
 export interface BinFieldSpec {
 	bin: string;
+	/** About how many bins (the default: the mark's own). */
 	steps?: number;
+	/** A fixed bin width; with `interval`, a count of that unit. */
+	step?: number;
+	/** A time bin's unit: `'day'`, `'hour'`, … */
+	interval?: string;
 }
 
 export interface RawSqlFieldSpec {
@@ -264,7 +272,7 @@ interface BaseMarkSpec {
 	/** Hover tooltips, or options; see BaseMarkProps.tooltip. */
 	tooltip?: boolean | { sortTable?: boolean };
 	tooltipProximity?: 'x' | 'y' | 'xy';
-	tip?: (string | '*' | AggregateFieldSpec | LabeledTipFieldSpec)[] | false;
+	tip?: TipFieldSpec[] | false;
 	fitDomain?: FitDomainProp;
 }
 
@@ -519,6 +527,8 @@ export interface StackXTransformSpec {
 
 export interface NormalizeTransformSpec {
 	transform: 'normalize';
+	/** The value channel to normalize; default the mark's value axis. */
+	by?: string;
 }
 
 export interface DodgeTransformSpec {

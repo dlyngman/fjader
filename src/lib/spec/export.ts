@@ -10,7 +10,7 @@ import { clampBinMultiplier } from '$lib/lod/bin-multiplier';
 import { lodParamBases } from '$lib/lod/recipe-params';
 import { isRollingAvgExpression, type SmoothMode } from '$lib/sql/rolling-avg';
 import type { Transform } from '$lib/types';
-import { fieldRefToSpec, rollingAvgToSpec } from './ExpressionParser';
+import { fieldRefToSpec, rollingAvgToSpec, tipToSpec } from './ExpressionParser';
 import {
 	SPEC_MARK_TYPES,
 	FIELD_CHANNELS,
@@ -185,7 +185,8 @@ export function entryToMarkSpec(entry: MarkEntry, config: ChartConfig): MarkSpec
 	if (entry.tip === false) {
 		spec.tip = false;
 	} else if (Array.isArray(entry.tip)) {
-		spec.tip = entry.tip.map((t) => (typeof t === 'string' ? t : String(t)));
+		// An expression or a labelled entry as a spec, not as its String().
+		spec.tip = entry.tip.map(tipToSpec).filter((t) => t != null);
 	}
 
 	// Sort
