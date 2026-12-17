@@ -1092,16 +1092,8 @@ export class QueryEngine {
 		// writes the cache only when it asks to (the `cache` option).
 		const useCache = opts?.callerId ? opts.cache !== false : opts?.cache === true;
 		if (useCache) {
-			const key = this.#cacheKey(sqlStr);
-			const cached = this.#queryCache.get(key);
-			if (cached !== undefined) {
-				if (!(cached instanceof Promise)) return Promise.resolve(cached);
-				// Still running, for the caller that sent it: from here it is this
-				// caller's too, and the first one's abort no longer stops it.
-				const run = this.#sharedRuns.get(key);
-				if (run) run.joined = true;
-				return cached;
-			}
+			const hit = this.#lookupCache(this.#cacheKey(sqlStr));
+			if (hit !== undefined) return hit instanceof Promise ? hit : Promise.resolve(hit);
 		}
 
 		if (opts?.callerId) {
@@ -1214,6 +1206,20 @@ export class QueryEngine {
 	}
 
 	/**
+	 * The cached result for `key`, or the run still computing it, which the
+	 * asking caller then joins: from here the run is its too, and the sender's
+	 * abort no longer stops it (#runShared). Undefined: nothing to share.
+	 */
+	#lookupCache(key: string): Table | Promise<Table> | undefined {
+		const cached = this.#queryCache.get(key);
+		if (cached instanceof Promise) {
+			const run = this.#sharedRuns.get(key);
+			if (run) run.joined = true;
+		}
+		return cached;
+	}
+
+	/**
 	 * The cache key for a query: its text and the dims' version, so a result read
 	 * against a dim that has since grown is not served again.
 	 */
@@ -1245,6 +1251,23 @@ export class QueryEngine {
 			// Keyed when it runs, not when it was asked for: a pending query runs
 			// later, against whatever the dims hold by then.
 			key = this.#cacheKey(sqlStr);
+
+			// A pending query reaches here without passing query()'s cache check:
+			// another caller may have sent the same SQL meanwhile (two marks over one
+			// table under a brush, each with a query in flight). Share it. The run
+			// stays its owner's to cache or drop (`shared` stays null); this caller
+			// stays in #inflight while it waits, so a newer query of its own still
+			// goes pending, and a cancel still rejects it.
+			if (cache) {
+				const hit = this.#lookupCache(key);
+				if (hit !== undefined) {
+					const result = hit instanceof Promise ? await hit : hit;
+					if (controller.signal.aborted) {
+						throw new DOMException('Query superseded', 'AbortError');
+					}
+					return result;
+				}
+			}
 
 			// Cached while it runs, so concurrent identical queries share one
 			// statement: this caller's abort then stops it only while no other
