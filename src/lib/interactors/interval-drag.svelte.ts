@@ -1,5 +1,5 @@
 import { BrushState1D, BrushState2D } from './brush-state.svelte';
-import { closeTo, isDragging, scaleBrushExtent1D, scaleBrushExtent2D } from './brush-utils';
+import { closeTo, isDragging } from './brush-utils';
 import type { BrushHandle } from './brush-utils';
 import type { ChartContext, D3Scale } from '$lib/types';
 
@@ -155,16 +155,13 @@ export class IntervalDrag1D {
 		this.#idle();
 	}
 
-	/** Shift+wheel on the rectangle: scale it about its centre. */
-	zoom(scaleFactor: number): void {
+	/** Shift+wheel on the rectangle: scale it about its centre on screen, through the cell's scale. */
+	zoom(scaleFactor: number, scale: DragScale): void {
 		const { brush } = this;
 		// Not during a drag: a resize keeps the edge it started from, which a
 		// zoom would move under it.
 		if (!brush.active || this.#owner !== null) return;
-		const a = brush.dataMin as number;
-		const b = brush.dataMax as number;
-		const [min, max] = scaleBrushExtent1D(Math.min(a, b), Math.max(a, b), scaleFactor);
-		brush.setExtent(min, max);
+		brush.zoomOnScreen(scaleFactor, scale);
 		this.emit();
 	}
 
@@ -356,24 +353,13 @@ export class IntervalDrag2D {
 		this.#idle();
 	}
 
-	zoom(scaleFactor: number): void {
+	zoom(scaleFactor: number, xScale: DragScale, yScale: DragScale): void {
 		const { brush } = this;
 		// Not during a drag: a resize keeps the edge it started from, which a
 		// zoom would move under it.
 		if (!brush.active || this.#owner !== null) return;
-		const { x, y } = brush;
-		const {
-			x: [x0, x1],
-			y: [y0, y1]
-		} = scaleBrushExtent2D(
-			Math.min(x.dataMin as number, x.dataMax as number),
-			Math.max(x.dataMin as number, x.dataMax as number),
-			Math.min(y.dataMin as number, y.dataMax as number),
-			Math.max(y.dataMin as number, y.dataMax as number),
-			scaleFactor
-		);
-		x.setExtent(x0, x1);
-		y.setExtent(y0, y1);
+		brush.x.zoomOnScreen(scaleFactor, xScale);
+		brush.y.zoomOnScreen(scaleFactor, yScale);
 		this.emit();
 	}
 

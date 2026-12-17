@@ -8,7 +8,8 @@
 		AreaMarkY,
 		AxisBottom,
 		AxisLeft,
-		MarginLabel
+		MarginLabel,
+		IntervalX
 	} from '$lib/components';
 </script>
 
@@ -19,7 +20,10 @@
 		<!-- 1. Original: Log X, Linear Y scatter -->
 		<div class="chart-wrapper">
 			<h3>Log X, Linear Y (scatter)</h3>
-			<p>X axis should show powers of 10. Pan/zoom should feel uniform.</p>
+			<p>
+				X axis should show powers of 10. Pan/zoom should feel uniform. Drag to brush: the brush
+				moves with the pointer and keeps its width; Shift+scroll on it grows it to both sides.
+			</p>
 			<ChartContainer xLabel="population_1" yLabel="gdp_1">
 				<AxisBottom />
 				<AxisLeft />
@@ -35,6 +39,7 @@
 					preferredXScaleType="log"
 				/>
 
+				<IntervalX selection="log-scales-1" />
 				<Crosshair />
 			</ChartContainer>
 		</div>
@@ -66,7 +71,10 @@
 		<!-- 3. Original: Symlog X (crosses zero) -->
 		<div class="chart-wrapper">
 			<h3>Symlog X (data crosses zero)</h3>
-			<p>Handles negative, zero, and positive values. Linear near zero, log far from zero.</p>
+			<p>
+				Handles negative, zero, and positive values. Linear near zero, log far from zero. Drag to
+				brush, as on the first chart.
+			</p>
 			<ChartContainer yScale={false} xLabel="profit_3" yLabel="gdp_3">
 				<AxisBottom />
 				<AxisLeft />
@@ -82,6 +90,7 @@
 					preferredXScaleType="symlog"
 				/>
 
+				<IntervalX selection="log-scales-3" />
 				<Crosshair />
 			</ChartContainer>
 		</div>
