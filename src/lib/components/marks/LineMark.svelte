@@ -211,20 +211,22 @@
 	const setup = $derived(lifecycle.current);
 
 	// Config with _orderConfig for automatic ORDER BY (series, dimension) — reads from entry
-	const channelSelect = $derived(
-		inheritSelectBins(
-			buildSelectFromChannels({
-				// A bin() draws at its bins' centres and brings their edges (path-dim.ts).
-				...pathDimChannels('x', entry.x),
-				y: entry.y,
-				...(markColor.selectField && { stroke: markColor.selectField }),
-				...(entry.by != null && markSeries.selectField && { by: markSeries.selectField }),
-				...(entry.order != null && { __order: entry.order })
-			}),
-			chartContext.config.binInheritance(entry.table),
-			takesPartInBins(entry.transforms)
-		)
+	// Three steps, so a change elsewhere in the chart stops at the grid's string
+	// (inheritSelectBins): the select, its inherited grid, the select with it.
+	const rawSelect = $derived(
+		buildSelectFromChannels({
+			// A bin() draws at its bins' centres and brings their edges (path-dim.ts).
+			...pathDimChannels('x', entry.x),
+			y: entry.y,
+			...(markColor.selectField && { stroke: markColor.selectField }),
+			...(entry.by != null && markSeries.selectField && { by: markSeries.selectField }),
+			...(entry.order != null && { __order: entry.order })
+		})
 	);
+	const binGrid = $derived(
+		chartContext.config.binInheritanceFor(entry.table, rawSelect, takesPartInBins(entry.transforms))
+	);
+	const channelSelect = $derived(inheritSelectBins(rawSelect, binGrid));
 	const resolvedTip = $derived(resolveTip(entry.tip, channelSelect));
 
 	// Resolve fitted axis for scale isolation (fitDomain gets its own scale instance)

@@ -198,18 +198,20 @@
 
 	// --- Config ---
 
-	const channelSelect = $derived(
-		inheritSelectBins(
-			buildSelectFromChannels({
-				x,
-				y,
-				text,
-				...(markColor.selectField && { fill: markColor.selectField })
-			}),
-			chartContext.config.binInheritance(table),
-			takesPartInBins(transforms)
-		)
+	// Three steps, so a change elsewhere in the chart stops at the grid's string
+	// (inheritSelectBins): the select, its inherited grid, the select with it.
+	const rawSelect = $derived(
+		buildSelectFromChannels({
+			x,
+			y,
+			text,
+			...(markColor.selectField && { fill: markColor.selectField })
+		})
 	);
+	const binGrid = $derived(
+		chartContext.config.binInheritanceFor(table, rawSelect, takesPartInBins(transforms))
+	);
+	const channelSelect = $derived(inheritSelectBins(rawSelect, binGrid));
 	const resolvedTip = $derived(resolveTip(tip, channelSelect));
 
 	/**

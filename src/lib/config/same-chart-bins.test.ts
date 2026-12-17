@@ -4,6 +4,7 @@ import { bin, isBinExpression } from '$lib/sql/bin';
 import { kde } from '$lib/transforms/kde';
 import { ChartConfig } from './ChartConfig.svelte';
 import {
+	bareBinKeys,
 	binClaimsOf,
 	gridOptions,
 	inheritSelectBins,
@@ -90,68 +91,103 @@ describe('inheritSelectBins', () => {
 
 	it('a bare bin() takes the grid and keeps its own offset', () => {
 		const line = { x: bin('v', { offset: 0.5 }), y: count() };
-		const out = inheritSelectBins(line, grids({ 'x:v': { step: 5 } }), true);
+		const out = inheritSelectBins(line, grids({ 'x:v': { step: 5 } }));
 		expect(optionsOf(out.x)).toEqual({ step: 5, offset: 0.5 });
 		const bare = inheritSelectBins(
 			{ x1: bin('v'), x2: bin('v', { offset: 1 }) },
-			grids({ 'x:v': { step: 5 } }),
-			true
+			grids({ 'x:v': { step: 5 } })
 		);
 		expect(optionsOf(bare.x1)).toEqual({ step: 5 });
 		expect(optionsOf(bare.x2)).toEqual({ step: 5, offset: 1 });
 	});
 
-	it('an explicit bin() keeps its own; a mark that does not take part is left as it is', () => {
+	it('an explicit bin() keeps its own', () => {
 		const own = { x: bin('v', { steps: 50 }) };
-		expect(inheritSelectBins(own, grids({ 'x:v': { step: 5 } }), true)).toBe(own);
-		const kdeLine = { x: bin('v') };
-		expect(inheritSelectBins(kdeLine, grids({ 'x:v': { step: 5 } }), false)).toBe(kdeLine);
+		expect(inheritSelectBins(own, grids({ 'x:v': { step: 5 } }))).toBe(own);
 	});
 
 	it('the same inherited node each time: a derived select settles', () => {
 		const node = bin('v');
 		const g = grids({ 'x:v': { step: 5 } });
-		expect(inheritSelectBins({ x: node }, g, true).x).toBe(
-			inheritSelectBins({ x: node }, g, true).x
-		);
+		expect(inheritSelectBins({ x: node }, g).x).toBe(inheritSelectBins({ x: node }, g).x);
 	});
 
 	it('a conflict: the bare bin() keeps its own, said once', () => {
 		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
 		const sel = { x: bin('conflicted') };
 		const g = grids({ 'x:conflicted': null });
-		expect(inheritSelectBins(sel, g, true)).toBe(sel);
-		inheritSelectBins(sel, g, true);
+		expect(inheritSelectBins(sel, g)).toBe(sel);
+		inheritSelectBins(sel, g);
 		expect(warn).toHaveBeenCalledTimes(1);
 		warn.mockRestore();
 	});
 
 	it('nothing to inherit: the select itself', () => {
 		const sel = { x: bin('v') };
-		expect(inheritSelectBins(sel, '{}', true)).toBe(sel);
-		expect(inheritSelectBins(sel, grids({ 'y:v': { step: 2 } }), true)).toBe(sel);
+		expect(inheritSelectBins(sel, '{}')).toBe(sel);
+		expect(inheritSelectBins(sel, grids({ 'y:v': { step: 2 } }))).toBe(sel);
+	});
+
+	it('bareBinKeys: the axis and field of each bare bin(), once', () => {
+		expect(
+			bareBinKeys({ x1: bin('v'), x2: bin('v', { offset: 1 }), y: bin('w', { step: 2 }) })
+		).toEqual(['x:v']);
+		expect(bareBinKeys({ x: 'v', y: count() })).toEqual([]);
 	});
 });
 
-describe('ChartConfig.binInheritance', () => {
-	it('from its visible marks: a hidden or derived one does not count, one leaving takes its grid', () => {
+describe('ChartConfig.binInheritanceFor', () => {
+	const histogram = (
+		config: ChartConfig,
+		id: string,
+		options: Record<string, unknown>,
+		field = 'delay'
+	) => config.registerMark(id, 'recty', { table: () => 'f', x: () => bin(field, options) });
+
+	it('from its visible marks: a hidden or derived one does not count, one removed takes its grid', () => {
 		const config = new ChartConfig();
-		config.registerMark('recty-1', 'recty', {
-			table: () => 'f',
-			x: () => bin('delay', { step: 5 })
-		});
-		config.registerMark('line-1', 'line', { table: () => 'f', x: () => bin('delay') });
+		histogram(config, 'recty-1', { step: 5 });
 		config.registerMark('line-2', 'line', {
 			table: () => 'f',
 			x: () => bin('delay', { steps: 99 }),
 			derived: () => true
 		});
-		expect(JSON.parse(config.binInheritance('f'))).toEqual({ 'x:delay': { step: 5 } });
-		expect(config.binInheritance('other')).toBe('{}');
+		const line = { x: bin('delay') };
+		expect(JSON.parse(config.binInheritanceFor('f', line, true))).toEqual({
+			'x:delay': { step: 5 }
+		});
+		expect(config.binInheritanceFor('other', line, true)).toBe('{}');
 		config.setMarkProp('recty-1', 'hidden', true);
-		expect(config.binInheritance('f')).toBe('{}');
+		expect(config.binInheritanceFor('f', line, true)).toBe('{}');
 		config.setMarkProp('recty-1', 'hidden', false);
 		config.unregisterMark('recty-1');
-		expect(config.binInheritance('f')).toBe('{}');
+		expect(config.binInheritanceFor('f', line, true)).toBe('{}');
+	});
+
+	it('reads no sibling for a mark with no bare bin(), or one that does not take part', () => {
+		const config = new ChartConfig();
+		let reads = 0;
+		config.registerMark('recty-1', 'recty', {
+			table: () => 'f',
+			x: () => {
+				reads++;
+				return bin('delay', { step: 5 });
+			}
+		});
+		const before = reads;
+		expect(config.binInheritanceFor('f', { x: 'delay', y: count() }, true)).toBe('{}');
+		expect(config.binInheritanceFor('f', { x: bin('delay', { steps: 40 }) }, true)).toBe('{}');
+		expect(config.binInheritanceFor('f', { x: bin('delay') }, false)).toBe('{}');
+		expect(reads).toBe(before);
+	});
+
+	it('only its own fields: bins on another field leave its string as it is', () => {
+		const config = new ChartConfig();
+		histogram(config, 'recty-1', { step: 5 }, 'distance');
+		expect(config.binInheritanceFor('f', { x: bin('delay') }, true)).toBe('{}');
+		histogram(config, 'recty-2', { step: 9 }, 'delay');
+		const withDelay = config.binInheritanceFor('f', { x: bin('delay') }, true);
+		histogram(config, 'recty-3', { step: 50 }, 'distance');
+		expect(config.binInheritanceFor('f', { x: bin('delay') }, true)).toBe(withDelay);
 	});
 });

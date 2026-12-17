@@ -223,19 +223,21 @@
 	});
 
 	// 2. Config — reads from entry
-	const channelSelect = $derived(
-		inheritSelectBins(
-			buildSelectFromChannels({
-				x1: ex1,
-				x2: ex2,
-				y1: ey1,
-				y2: ey2,
-				...(markColor.selectField && { fill: markColor.selectField })
-			}),
-			chartContext.config.binInheritance(entry.table),
-			takesPartInBins(entry.transforms)
-		)
+	// Three steps, so a change elsewhere in the chart stops at the grid's string
+	// (inheritSelectBins): the select, its inherited grid, the select with it.
+	const rawSelect = $derived(
+		buildSelectFromChannels({
+			x1: ex1,
+			x2: ex2,
+			y1: ey1,
+			y2: ey2,
+			...(markColor.selectField && { fill: markColor.selectField })
+		})
 	);
+	const binGrid = $derived(
+		chartContext.config.binInheritanceFor(entry.table, rawSelect, takesPartInBins(entry.transforms))
+	);
+	const channelSelect = $derived(inheritSelectBins(rawSelect, binGrid));
 	const resolvedTip = $derived(resolveTip(entry.tip, channelSelect));
 
 	// The mark's fit (fitDomain), resolved: y where the prop names no axis.

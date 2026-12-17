@@ -212,18 +212,20 @@
 	const setup = $derived(lifecycle.current);
 
 	// 2. Config — reads from entry
-	const channelSelect = $derived(
-		inheritSelectBins(
-			buildSelectFromChannels({
-				x: entry.x,
-				y: entry.y,
-				...(markColor.selectField && { fill: markColor.selectField }),
-				...(markSize.selectField && { r: markSize.selectField })
-			}),
-			chartContext.config.binInheritance(entry.table),
-			takesPartInBins(entry.transforms)
-		)
+	// Three steps, so a change elsewhere in the chart stops at the grid's string
+	// (inheritSelectBins): the select, its inherited grid, the select with it.
+	const rawSelect = $derived(
+		buildSelectFromChannels({
+			x: entry.x,
+			y: entry.y,
+			...(markColor.selectField && { fill: markColor.selectField }),
+			...(markSize.selectField && { r: markSize.selectField })
+		})
 	);
+	const binGrid = $derived(
+		chartContext.config.binInheritanceFor(entry.table, rawSelect, takesPartInBins(entry.transforms))
+	);
+	const channelSelect = $derived(inheritSelectBins(rawSelect, binGrid));
 	/** The column a dot an entity is of: `by` on dots is a column (an expression is a line's). */
 	const byColumn = $derived(typeof entry.by === 'string' ? entry.by : null);
 	// One dot an entity: a hover says which, first, unless the author lists what it says.

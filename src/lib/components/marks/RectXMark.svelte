@@ -202,19 +202,21 @@
 	const hasAggregateX = $derived(isNode(x2) && x2.type === 'AGGREGATE');
 
 	// 2. Config — reads from entry
-	const channelSelect = $derived(
-		inheritSelectBins(
-			buildSelectFromChannels({
-				x1,
-				x2,
-				y1: ey1,
-				y2: ey2,
-				...(markColor.selectField && { fill: markColor.selectField })
-			}),
-			chartContext.config.binInheritance(entry.table),
-			takesPartInBins(entry.transforms)
-		)
+	// Three steps, so a change elsewhere in the chart stops at the grid's string
+	// (inheritSelectBins): the select, its inherited grid, the select with it.
+	const rawSelect = $derived(
+		buildSelectFromChannels({
+			x1,
+			x2,
+			y1: ey1,
+			y2: ey2,
+			...(markColor.selectField && { fill: markColor.selectField })
+		})
 	);
+	const binGrid = $derived(
+		chartContext.config.binInheritanceFor(entry.table, rawSelect, takesPartInBins(entry.transforms))
+	);
+	const channelSelect = $derived(inheritSelectBins(rawSelect, binGrid));
 	// A `stat` over the bins (binStat), placed by withBinStat: refused with a
 	// message where the value is no total over bins.
 	const statProblem = $derived(binStatProblem(entry.stat, channelSelect));

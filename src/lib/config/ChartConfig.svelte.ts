@@ -13,7 +13,7 @@
 // on re-registration, preventing infinite loops.
 // =============================================================================
 
-import { binClaimsOf, resolveBinInheritance, type BinClaim } from './same-chart-bins';
+import { bareBinKeys, binClaimsOf, resolveBinInheritance, type BinClaim } from './same-chart-bins';
 import type { FitDomainProp } from '$lib/components/marks/utils/fit-domain';
 import { untrack } from 'svelte';
 import { SvelteMap } from 'svelte/reactivity';
@@ -661,20 +661,29 @@ export class ChartConfig {
 	}
 
 	/**
-	 * The `bin()` grids a bare `bin()` on `table` inherits from its siblings
-	 * (same-chart-bins.ts), as one string, for a mark's derived select. Of the
-	 * visible entries only: not a derived overlay, a hidden mark or a dynamic
-	 * layer leaving, as exportSpec reads them. Reactive: a sibling mounted,
-	 * unmounted, hidden or given other options changes it.
+	 * The `bin()` grids `select`'s bare `bin()`s on `table` inherit from the
+	 * mark's siblings (same-chart-bins.ts), as one string, for its derived
+	 * select. '{}' at once, reading no sibling, for a mark that does not take
+	 * part (a kde() of density or rate) or has no bare `bin()`: it takes no
+	 * dependency on the chart's other marks. Else of the visible entries only
+	 * (not a derived overlay, a hidden mark or a dynamic layer leaving, as
+	 * exportSpec reads them), and of its own bare bins' fields only, so a
+	 * change on another field leaves the string as it is.
 	 */
-	binInheritance(table: string | null | undefined): string {
-		if (typeof table !== 'string') return '{}';
+	binInheritanceFor(
+		table: string | null | undefined,
+		select: Record<string, unknown>,
+		takesPart: boolean
+	): string {
+		if (!takesPart || typeof table !== 'string') return '{}';
+		const keys = bareBinKeys(select);
+		if (keys.length === 0) return '{}';
 		const claims: BinClaim[] = [];
 		for (const entry of this.#entries.values()) {
 			if (entry.derived || entry.hidden || this.isDynamicLayerExiting(entry.id)) continue;
 			claims.push(...binClaimsOf(entry));
 		}
-		return resolveBinInheritance(claims, table);
+		return resolveBinInheritance(claims, table, keys);
 	}
 
 	/** Whether `markId` is a removed dynamic layer staying mounted while fading out. */

@@ -228,22 +228,24 @@
 	let showBothBoundaries = $derived(typeof entry.y1 === 'string' && !hasStackTransform);
 
 	// Config with _orderConfig for automatic ORDER BY (series, dimension) — reads from entry
-	const channelSelect = $derived(
-		inheritSelectBins(
-			buildSelectFromChannels({
-				// A bin() draws at its bins' centres and brings their edges (path-dim.ts).
-				...pathDimChannels('x', entry.x),
-				y: y2, // Alias for tooltip nearest-point query (expects 'y' column)
-				y1,
-				y2,
-				...(markColor.selectField && { fill: markColor.selectField }),
-				...(entry.by != null && markSeries.selectField && { by: markSeries.selectField }),
-				...(entry.order != null && { __order: entry.order })
-			}),
-			chartContext.config.binInheritance(entry.table),
-			takesPartInBins(entry.transforms)
-		)
+	// Three steps, so a change elsewhere in the chart stops at the grid's string
+	// (inheritSelectBins): the select, its inherited grid, the select with it.
+	const rawSelect = $derived(
+		buildSelectFromChannels({
+			// A bin() draws at its bins' centres and brings their edges (path-dim.ts).
+			...pathDimChannels('x', entry.x),
+			y: y2, // Alias for tooltip nearest-point query (expects 'y' column)
+			y1,
+			y2,
+			...(markColor.selectField && { fill: markColor.selectField }),
+			...(entry.by != null && markSeries.selectField && { by: markSeries.selectField }),
+			...(entry.order != null && { __order: entry.order })
+		})
 	);
+	const binGrid = $derived(
+		chartContext.config.binInheritanceFor(entry.table, rawSelect, takesPartInBins(entry.transforms))
+	);
+	const channelSelect = $derived(inheritSelectBins(rawSelect, binGrid));
 	const resolvedTip = $derived(resolveTip(entry.tip, channelSelect));
 
 	// The mark's fit (fitDomain), resolved: y where the prop names no axis.

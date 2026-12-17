@@ -103,16 +103,34 @@ function gridKey(options: Record<string, unknown>): string {
 /** An axis and a field as one key: the axis is one letter, so the colon cannot be the field's. */
 const claimKey = (axis: string, field: string) => `${axis}:${field}`;
 
+/** The keys (axis and field) of a select's bare `bin()`s: what it can inherit. */
+export function bareBinKeys(select: Record<string, unknown>): string[] {
+	const keys: string[] = [];
+	for (const channel of BIN_CHANNELS) {
+		const node = select[channel];
+		if (!isBinExpression(node) || Object.keys(gridOptions(node)).length > 0) continue;
+		const key = claimKey(channel[0], binFieldKey(node));
+		if (!keys.includes(key)) keys.push(key);
+	}
+	return keys;
+}
+
 /**
  * The grids a bare `bin()` on `table` inherits, by axis and field, as one
  * string (so a mark's derived state settles when nothing changed): a key
- * maps to the winning grid, or to null where two MANDATEs disagree.
+ * maps to the winning grid, or to null where two MANDATEs disagree. Only the
+ * `keys` asked for, when given: bins on another field change nothing.
  */
-export function resolveBinInheritance(claims: readonly BinClaim[], table: string): string {
+export function resolveBinInheritance(
+	claims: readonly BinClaim[],
+	table: string,
+	keys?: readonly string[]
+): string {
 	const best = new Map<string, { priority: number; grids: Map<string, Record<string, unknown>> }>();
 	for (const c of claims) {
 		if (c.table !== table) continue;
 		const key = claimKey(c.axis, c.field);
+		if (keys && !keys.includes(key)) continue;
 		const at = best.get(key);
 		if (!at || c.priority > at.priority) {
 			best.set(key, { priority: c.priority, grids: new Map([[gridKey(c.options), c.options]]) });
@@ -135,17 +153,23 @@ const said = new Set<string>();
 
 /**
  * `select` with each bare `bin()` given its inherited grid (`inheritance`,
- * resolveBinInheritance's string), keeping its own offset; the select itself
- * when nothing is inherited. Called by every mark that takes `bin()`, right
- * after buildSelectFromChannels, so its fit, its held axis and its lifecycle
- * all read the inherited `followsView`.
+ * ChartConfig.binInheritanceFor's string, '{}' for a mark that does not take
+ * part), keeping its own offset; the select itself when nothing is inherited.
+ * Every mark that takes `bin()` derives its select through it, in three
+ * steps so that a change elsewhere in the chart stops at the string:
+ *
+ *   rawSelect = $derived(buildSelectFromChannels(…))
+ *   binGrid = $derived(config.binInheritanceFor(table, rawSelect, takesPart))
+ *   channelSelect = $derived(inheritSelectBins(rawSelect, binGrid))
+ *
+ * so its fit, its held axis and its lifecycle all read the inherited
+ * `followsView`, and are rebuilt only when its grid changes.
  */
 export function inheritSelectBins<S extends Record<string, unknown>>(
 	select: S,
-	inheritance: string,
-	takesPart: boolean
+	inheritance: string
 ): S {
-	if (!takesPart || inheritance === '{}') return select;
+	if (inheritance === '{}') return select;
 	const grids = JSON.parse(inheritance) as Record<string, Record<string, unknown> | null>;
 	let out: S | null = null;
 	for (const channel of BIN_CHANNELS) {
