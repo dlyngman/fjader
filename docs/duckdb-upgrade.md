@@ -52,6 +52,22 @@ fails after an upgrade, the density's denominator is what to read first. The bro
 separate check yet: `/test/distribution-axis` panels 13–16 draw densities, and a bar of a density
 histogram whose area is not 1 shows as a y axis out of scale with the same chart's `kde()`.
 
+## A share of a band (`normalize()`, `stack({ offset: 'expand' })`)
+
+Both divide a row by its band's total, in SQL, as `CASE WHEN <the row has a value> THEN CASE WHEN
+COALESCE(total, 0) = 0 THEN <empty> ELSE value / total END ELSE 'NaN'::REAL END`, where `total` is
+`SUM(value) FILTER (WHERE <has a value>) OVER (PARTITION BY band[, facet])` and `<empty>` is `0`, or
+`'NaN'::REAL` on a line or an area (`emptyBandSql` in `transforms/index.ts`).
+
+| Assumption                                                                                                         | Check                                                                                                                                  | If it fails                                                              |
+| ------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------ |
+| A `SUM` whose `FILTER` passes no row of its partition is NULL, not 0: the `COALESCE` is what makes that band empty | node: `normalize-parity.integration.test.ts`, "a band with no value at all"; `stack-parity.integration.test.ts`, "a row with no value" | a band with no value comes back as NULLs, which no shader reads as a gap |
+| A `CASE` whose branches are an INTEGER `0`, a DOUBLE quotient and `'NaN'::REAL` is accepted, and keeps the NaN     | node: the same tests, on bars (`0`) and on a path (`'NaN'::REAL`)                                                                      | a binder error on every normalized or expanded mark                      |
+| A NaN value never passes `= 0`, so a row with no value is told from a band that totals 0 by the outer test alone   | node: the same tests, "a group with no value is a gap"                                                                                 | a missing row is drawn as a 0 share                                      |
+
+The browser engine has no separate check: `/test/stacked-area`, "Normalize, with a value missing"
+and "Expand, with a value missing", draw both.
+
 ## A query's time origin (`QueryParts.timeOrigins`)
 
 A row mark counts a time channel from an origin near the view: the channel is

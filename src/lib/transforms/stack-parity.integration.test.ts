@@ -60,6 +60,15 @@ SELECT * FROM (VALUES
 	('Feb', 'A', NULL),  ('Feb', 'B', 15.0),
 	('Mar', 'A', 20.0), ('Mar', 'B', 8.0)
 ) AS t(month, series, value);
+
+-- Feb totals 0. Mar has no value at all. Apr has one.
+CREATE TABLE stacked_holes AS
+SELECT * FROM (VALUES
+	('Jan', 'A', 10.0), ('Jan', 'B', 30.0),
+	('Feb', 'A', 0.0),  ('Feb', 'B', 0.0),
+	('Mar', 'A', NULL), ('Mar', 'B', NULL),
+	('Apr', 'A', NULL), ('Apr', 'B', 5.0)
+) AS t(month, series, value);
 `;
 
 // ---------------------------------------------------------------------------
@@ -248,6 +257,50 @@ describe('stack SQL/JS parity (native DuckDB)', () => {
 		const febA = sqlRows.find((r) => r.x === 'Feb' && r.fill === 'A')!;
 		expect(febA.y0).toBe('NaN');
 		expect(febA.y1).toBe('NaN');
+	});
+
+	describe('offset expand over bands with no value', () => {
+		const scenario = (config: MarkConfig): Scenario => ({
+			name: '',
+			table: 'stacked_holes',
+			direction: 'y',
+			config,
+			select: { x: column('month'), y2: castReal(sum('value')), fill: column('series') },
+			orderConfig: { seriesChannel: 'fill', dimensionChannel: 'x' },
+			offset: 'expand'
+		});
+		const BARS: MarkConfig = { ...NAN_CONFIG, markType: 'bary', table: 'stacked_holes' };
+		const AREA: MarkConfig = { ...BARS, markType: 'areay', path: true };
+		const edges = (rows: Record<string, unknown>[], month: string, series: string) => {
+			const row = rows.find((r) => r.x === month && r.fill === series)!;
+			return [row.y0, row.y1];
+		};
+
+		it('a band that totals 0 is 0 on bars and a gap on a path', async () => {
+			const bars = await runBothPaths(db, scenario(BARS));
+			expect(bars.sqlRows).toEqual(bars.jsRows);
+			expect(edges(bars.sqlRows, 'Feb', 'A')).toEqual([0, 0]);
+			expect(edges(bars.sqlRows, 'Feb', 'B')).toEqual([0, 0]);
+
+			const area = await runBothPaths(db, scenario(AREA));
+			expect(area.sqlRows).toEqual(area.jsRows);
+			expect(edges(area.sqlRows, 'Feb', 'A')).toEqual(['NaN', 'NaN']);
+			expect(edges(area.sqlRows, 'Feb', 'B')).toEqual(['NaN', 'NaN']);
+			// A band with values is the same on either.
+			expect(edges(area.sqlRows, 'Jan', 'B')).toEqual([0.25, 1]);
+		});
+
+		it('a row with no value is a gap, never NULL, and the rest of its band reaches 1', async () => {
+			for (const config of [BARS, AREA]) {
+				const { sqlRows, jsRows } = await runBothPaths(db, scenario(config));
+				expect(sqlRows).toEqual(jsRows);
+				expect(edges(sqlRows, 'Mar', 'A')).toEqual(['NaN', 'NaN']);
+				expect(edges(sqlRows, 'Mar', 'B')).toEqual(['NaN', 'NaN']);
+				expect(edges(sqlRows, 'Apr', 'A')).toEqual(['NaN', 'NaN']);
+				expect(edges(sqlRows, 'Apr', 'B')).toEqual([0, 1]);
+				expect(sqlRows.some((r) => r.y0 === null || r.y1 === null)).toBe(false);
+			}
+		});
 	});
 
 	it('filter is applied inside the stack CTE (crossfilter re-stacks the subset)', async () => {

@@ -1536,6 +1536,23 @@ function hasValue(expr: ExprNode) {
 	return sqlTag`(${expr} IS NOT NULL AND NOT ${isNaNValue(expr)})`;
 }
 
+/**
+ * What a row holds as its share of a band that totals 0 (normalize, a stack's
+ * `expand`): 0 on a mark whose rows span their band (a bar shrinks to
+ * nothing), a gap on one that joins its rows into a path (MarkConfig.path),
+ * where a 0 would draw a point no data put there. The same in SQL and in JS.
+ *
+ * A row with no value of its own is a gap on any mark, before this is asked.
+ */
+function emptyBandValue(config: MarkConfig | undefined): number {
+	return config?.path ? NaN : 0;
+}
+
+/** emptyBandValue as SQL: never a NULL, which an Arrow column would carry as one. */
+function emptyBandSql(config: MarkConfig | undefined): ExprNode {
+	return (config?.path ? sqlTag`'NaN'::REAL` : sqlTag`0`) as ExprNode;
+}
+
 /** An ORDER BY key that puts rows with no value (NULL or NaN) last. */
 function noValueLast(expr: ExprNode) {
 	return sqlTag`(NOT ${hasValue(expr)}) ASC`;
@@ -2013,8 +2030,14 @@ function stackSQL(
 				// normalised by a total pooled across cells would not reach 1.
 				const total = sqlTag`SUM(${valueCol}) FILTER (WHERE ${notNaN}) OVER (PARTITION BY ${partition})`;
 				if (options.offset === 'expand') {
-					lo = sqlTag`(${lo}) / NULLIF(${total}, 0)`;
-					hi = sqlTag`(${hi}) / NULLIF(${total}, 0)`;
+					// A row with no value keeps its NaN (over a NULL total it would
+					// be NULL), and a band that totals 0 has nothing to share:
+					// emptyBandSql.
+					const empty = emptyBandSql(config);
+					const share = (edge: ExprNode): ExprNode =>
+						sqlTag`CASE WHEN ${notNaN} THEN CASE WHEN COALESCE(${total}, 0) = 0 THEN ${empty} ELSE (${edge}) / (${total}) END ELSE 'NaN'::REAL END`;
+					lo = share(lo);
+					hi = share(hi);
 				} else {
 					lo = sqlTag`(${lo}) - (${total}) / 2`;
 					hi = sqlTag`(${hi}) - (${total}) / 2`;
@@ -2122,6 +2145,8 @@ function computeStack(
 	const order = seriesOrderOf(config, series);
 	const seriesCol = order && series ? data.getColumn(series) : null;
 	const layout = config?.rowLayout;
+	// What `expand` leaves in a band that totals 0, as the SQL stack does.
+	const empty = emptyBandValue(config);
 
 	if (layout?.kind === 'grid' && layout.facets * layout.bins * layout.series === n) {
 		const { facets: F, bins: B, series: S } = layout;
@@ -2152,10 +2177,14 @@ function computeStack(
 				hi[i] = total + v;
 				total += v;
 			}
-			if (offset === 'expand' && total !== 0) {
+			if (offset === 'expand') {
 				for (let s = 0; s < S; s++) {
-					lo[row + s] /= total;
-					hi[row + s] /= total;
+					const i = row + s;
+					// A row with no value stays NaN either way.
+					if (total !== 0) {
+						lo[i] /= total;
+						hi[i] /= total;
+					} else if (hi[i] === hi[i]) lo[i] = hi[i] = empty;
 				}
 			} else if (offset === 'center') {
 				for (let s = 0; s < S; s++) {
@@ -2210,7 +2239,7 @@ function computeStack(
 			if (total !== 0) {
 				lo[i] /= total;
 				hi[i] /= total;
-			}
+			} else if (hi[i] === hi[i]) lo[i] = hi[i] = empty;
 		}
 	} else if (offset === 'center') {
 		for (let i = 0; i < n; i++) {
@@ -2293,9 +2322,16 @@ function normalizeSQL(options: NormalizeOptions): SqlTransform {
 				? sqlTag`${instant}, ${column('__facet')}`
 				: instant;
 
+			// Of the rows with a value: one NaN in the sum would make every share
+			// in its band NaN. That row keeps its own NaN, and a band that totals
+			// 0 has nothing to share (emptyBandSql). Never a NULL.
+			const value = column(by) as ExprNode;
+			const valued = hasValue(value);
+			const total = sqlTag`SUM(${value}) FILTER (WHERE ${valued}) OVER (PARTITION BY ${partition})`;
+
 			const outSelect = passthroughSelect(aliases);
 			outSelect[by] =
-				sqlTag`${column(by)} * 100 / NULLIF(SUM(${column(by)}) OVER (PARTITION BY ${partition}), 0)`;
+				sqlTag`CASE WHEN ${valued} THEN CASE WHEN COALESCE(${total}, 0) = 0 THEN ${emptyBandSql(config)} ELSE ${value} * 100 / ${total} END ELSE 'NaN'::REAL END`;
 
 			return Query.from({ __normalize_base: query }).select(outSelect);
 		},
@@ -2510,6 +2546,9 @@ function normalizeJS(_options: NormalizeOptions): JsTransform {
 				for (let i = 0; i < n; i++) totals[i] = byGroup.get(keyOf(i)) || 0;
 			}
 
+			// As the SQL normalize: a row with no value keeps its NaN, and a band
+			// with nothing to share holds emptyBandValue.
+			const empty = emptyBandValue(config);
 			if (isStacked) {
 				// Normalize stacked data: scale y0/y1 by group total
 				const newY0 = new Float32Array(n);
@@ -2517,10 +2556,15 @@ function normalizeJS(_options: NormalizeOptions): JsTransform {
 				const newValue = new Float32Array(n);
 				for (let i = 0; i < n; i++) {
 					const total = totals[i];
-					if (total > 0) {
+					const value = Number(valueCol[i]);
+					if (value !== value) {
+						newY0[i] = newY1[i] = newValue[i] = NaN;
+					} else if (total > 0) {
 						newY0[i] = (Number(y0Col[i]) / total) * 100;
 						newY1[i] = (Number(y1Col[i]) / total) * 100;
-						newValue[i] = (Number(valueCol[i]) / total) * 100;
+						newValue[i] = (value / total) * 100;
+					} else {
+						newY0[i] = newY1[i] = newValue[i] = empty;
 					}
 				}
 				return data.withOverlays({ y0: newY0, y1: newY1, [valueField]: newValue });
@@ -2529,7 +2573,8 @@ function normalizeJS(_options: NormalizeOptions): JsTransform {
 			const newValue = new Float32Array(n);
 			for (let i = 0; i < n; i++) {
 				const total = totals[i];
-				newValue[i] = total > 0 ? ((Number(valueCol[i]) || 0) / total) * 100 : 0;
+				const value = Number(valueCol[i]);
+				newValue[i] = value !== value ? NaN : total !== 0 ? (value / total) * 100 : empty;
 			}
 			return data.withOverlays({ [valueField]: newValue });
 		},

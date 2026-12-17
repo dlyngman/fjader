@@ -88,6 +88,22 @@ describe('the JS stack: the grid’s stride path agrees with the Map path', () =
 		});
 	}
 
+	it('expand: a bin that totals 0 is 0 on bars and a gap on a path, either way', () => {
+		const { data, grid, runs } = faceted(VALUES3);
+		const t = jsStack('expand');
+		// The third bin, rows 6 to 8, is all zeros.
+		for (const config of [grid, runs]) {
+			expect(col(t.apply(data, config), 'y1').slice(6)).toEqual([0, 0, 0]);
+			const path = { ...config, path: true } as MarkConfig;
+			expect(col(t.apply(data, path), 'y0').slice(6)).toEqual([NaN, NaN, NaN]);
+			expect(col(t.apply(data, path), 'y1').slice(6)).toEqual([NaN, NaN, NaN]);
+			// A bin with values is the same on a path.
+			expect(col(t.apply(data, path), 'y1').slice(0, 3)).toEqual(
+				col(t.apply(data, config), 'y1').slice(0, 3)
+			);
+		}
+	});
+
 	it('stacks in the fill’s pinned order, its first at the base', () => {
 		const { data, grid, runs } = faceted(VALUES);
 		const pinned = (c: MarkConfig) =>
@@ -112,6 +128,19 @@ describe('the JS normalize, faceted, grid and Map', () => {
 			expect(y.map((v) => Math.round(v * 100) / 100)).toEqual([
 				33.33, 66.67, 42.86, 57.14, 33.33, 66.67, 42.86, 57.14
 			]);
+		});
+
+		it(`a row with no value stays a gap, and a bin that totals 0 follows the mark (${layout})`, () => {
+			const { data, ...configs } = faceted([
+				[
+					[1, NaN, 3],
+					[0, 0, 0]
+				]
+			]);
+			const config = configs[layout];
+			expect(col(jsNormalize().apply(data, config), 'y')).toEqual([25, NaN, 75, 0, 0, 0]);
+			const path = { ...config, path: true } as MarkConfig;
+			expect(col(jsNormalize().apply(data, path), 'y')).toEqual([25, NaN, 75, NaN, NaN, NaN]);
 		});
 
 		it(`stacked: each facet’s bin tops out at 100 (${layout})`, () => {

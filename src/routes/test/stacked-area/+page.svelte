@@ -28,6 +28,16 @@
 				) AS t(month, category, value)
 			`);
 
+			// The same, with a value missing (Feb, Books) and a month that totals 0 (Mar).
+			await queryEngine.exec(`
+				CREATE TABLE stacked_holes AS
+				SELECT month, category,
+					CASE WHEN month = 'Feb' AND category = 'Books' THEN NULL
+						WHEN month = 'Mar' THEN 0
+						ELSE value END AS value
+				FROM stacked_categories
+			`);
+
 			// Fine-resolution dataset: 500 x-positions x 5 series
 			await queryEngine.exec(`
 				CREATE TABLE stacked_timeseries AS

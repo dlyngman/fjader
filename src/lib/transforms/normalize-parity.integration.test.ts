@@ -14,7 +14,11 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import duckdb from 'duckdb';
 import { Query, column, sum, count, eq, literal, type ExprNode } from '@uwdata/mosaic-sql';
 import { normalize, stackY, TransformCompiler } from './index';
-import { buildQueryParts, assembleQuery } from '$lib/components/marks/lifecycle/query-builder';
+import {
+	buildQueryParts,
+	assembleQuery,
+	castReal
+} from '$lib/components/marks/lifecycle/query-builder';
 import { ColumnDataAccessor, type DataAccessor } from '$lib/data/DataAccessor';
 import type { MarkConfig } from '$lib/types';
 
@@ -58,6 +62,14 @@ SELECT * FROM (VALUES
 	(0, 'a'), (0, 'a'), (0, 'b'),
 	(5, 'a'), (5, 'b'), (5, 'b'), (5, 'b')
 ) AS t(bin, species);
+
+-- Band a: one group with no value. Band b: values that total 0. Band c: no value at all.
+CREATE TABLE holes AS
+SELECT * FROM (VALUES
+	('a', 'p', 10.0), ('a', 'q', 30.0), ('a', 'r', NULL),
+	('b', 'p', 0.0),  ('b', 'q', 0.0),
+	('c', 'p', NULL), ('c', 'q', NULL)
+) AS t(band, series, v);
 `;
 
 // ---------------------------------------------------------------------------
@@ -88,6 +100,7 @@ function accessorToRows(data: DataAccessor): Record<string, unknown>[] {
 
 function normalizeVal(v: unknown): unknown {
 	if (typeof v === 'bigint') return Number(v);
+	if (typeof v === 'number' && Number.isNaN(v)) return 'NaN';
 	// Round to 3 decimals: SQL path stays DOUBLE, JS path passes through
 	// Float32Array (~7 significant digits), so exact equality on percentages
 	// (0-100 range) needs slack below float32 precision.
@@ -213,6 +226,54 @@ describe('normalize SQL/JS parity (native DuckDB)', () => {
 			}
 		});
 	}
+
+	describe('rows and bands with no value', () => {
+		const select = { x: column('band'), y2: castReal(sum('v')), fill: column('series') };
+		const orderConfig = { seriesChannel: 'fill', dimensionChannel: 'x' };
+		const scenario = (config: MarkConfig): Scenario => ({
+			name: '',
+			table: 'holes',
+			config,
+			select,
+			orderConfig
+		});
+		const BARS: MarkConfig = { markType: 'bary', table: 'holes', x: 'x', y: 'y2', fill: 'fill' };
+		const LINE: MarkConfig = { ...BARS, markType: 'line', path: true };
+		const share = (rows: Record<string, unknown>[], band: string, series: string) =>
+			rows.find((r) => r.x === band && r.fill === series)!.y2;
+
+		it('a group with no value is a gap, and the rest of its band still shares 100', async () => {
+			const { sqlRows, jsRows } = await runBothPaths(db, scenario(BARS));
+			expect(sqlRows).toEqual(jsRows);
+			expect(share(sqlRows, 'a', 'p')).toBe(25);
+			expect(share(sqlRows, 'a', 'q')).toBe(75);
+			expect(share(sqlRows, 'a', 'r')).toBe('NaN');
+		});
+
+		it('a band that totals 0 is 0 on bars and a gap on a path', async () => {
+			const bars = await runBothPaths(db, scenario(BARS));
+			expect(bars.sqlRows).toEqual(bars.jsRows);
+			expect(share(bars.sqlRows, 'b', 'p')).toBe(0);
+			expect(share(bars.sqlRows, 'b', 'q')).toBe(0);
+
+			const line = await runBothPaths(db, scenario(LINE));
+			expect(line.sqlRows).toEqual(line.jsRows);
+			expect(share(line.sqlRows, 'b', 'p')).toBe('NaN');
+			expect(share(line.sqlRows, 'b', 'q')).toBe('NaN');
+			// A band with values is the same on either.
+			expect(share(line.sqlRows, 'a', 'q')).toBe(75);
+		});
+
+		it('a band with no value at all is gaps, never NULL', async () => {
+			for (const config of [BARS, LINE]) {
+				const { sqlRows, jsRows } = await runBothPaths(db, scenario(config));
+				expect(sqlRows).toEqual(jsRows);
+				expect(share(sqlRows, 'c', 'p')).toBe('NaN');
+				expect(share(sqlRows, 'c', 'q')).toBe('NaN');
+				expect(sqlRows.some((r) => r.y2 === null)).toBe(false);
+			}
+		});
+	});
 
 	it('commutes with stack: SQL-normalize-then-stack equals stack-then-legacy-JS-normalize', async () => {
 		const config: MarkConfig = { markType: 'area', table: 'sales', x: 'x', y: 'y2', fill: 'fill' };
