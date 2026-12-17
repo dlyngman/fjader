@@ -150,6 +150,12 @@ export interface AreasInputs {
 	 * catch-up result (MarkLifecycleV2.landsFor). 0: none.
 	 */
 	landsFor?: number;
+	/**
+	 * The rows' version (MarkLifecycleV2.rowsVersion), which `landsFor` is in
+	 * when given: it moves with a JS transform's parameter as well as a
+	 * result. Absent: `dataVersion`.
+	 */
+	rowsVersion?: number;
 }
 
 /** What a driver is handed in place of a component's context. */
@@ -687,7 +693,7 @@ export function areasDriver(context: AreasContext, inputs: AreasInputs): AreasDr
 
 		const columns: [number, ColumnData][] = [[AREA_BINDINGS.DIM, dimData]];
 		// Once per data version, whichever branch below reads it.
-		const landing = lands(dataVersion, landsFor);
+		const landing = lands(inputs.rowsVersion ?? dataVersion, landsFor);
 		let morphed: RendererCommit['morphed'] = null;
 		// Folded rows are matched by their positions as an array: a column on
 		// the GPU (no mark gives one on a grid) is drawn as it is.

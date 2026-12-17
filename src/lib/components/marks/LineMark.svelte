@@ -778,8 +778,12 @@
 		get dotsRung() {
 			return dotsRung;
 		},
+		// In rowsVersion's units: a param's change can land too (a Shift+scroll scrub).
 		get landsFor() {
-			return setup?.landsFor ?? 0;
+			return setup?.rowsLandFor ?? 0;
+		},
+		get rowsVersion() {
+			return setup?.rowsVersion || 0;
 		},
 		get onRest() {
 			return chartContext.config.hasRestListener(markId) ? reportRest : null;

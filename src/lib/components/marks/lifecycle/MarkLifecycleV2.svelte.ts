@@ -126,7 +126,13 @@ import {
 
 import { AdaptiveBinRung } from '$lib/lod/AdaptiveBinRung.svelte';
 import { DensityHost, countRowsInView, type HeldCount } from '$lib/lod/DensityHost.svelte';
-import { createRollingAvgParams, createTopNParam } from '$lib/lod/recipe-params';
+import {
+	createKdeParams,
+	createRollingAvgParams,
+	createTopNParam,
+	recipeOrder
+} from '$lib/lod/recipe-params';
+import { isKdeTransform } from '$lib/transforms/kde';
 import type {
 	MarkLODDiagnostics,
 	MarkParamSurface,
@@ -892,6 +898,12 @@ export class MarkLifecycleV2 {
 	#jsSeen: { dv: number; data: DataAccessor } | null = null;
 	/** JS transform parameter changes, counted: each is new values on the same result. */
 	#reparams = $state(0);
+	/** A Shift+scroll step wrote a param (createKdeParams' onScrub): its change lands at once. */
+	#scrubPending = false;
+	/** The rows version a Shift+scroll step's change made, which lands without a morph; or -1. */
+	#scrubLands = -1;
+	/** The data version a param last changed the values in: a catch-up result lands only untouched. */
+	#reparamDv = -1;
 	/**
 	 * The version of the rows the mark draws: a new result, or new values on
 	 * the same one from a JS transform's parameter. Zero before a result. The
@@ -1366,15 +1378,39 @@ export class MarkLifecycleV2 {
 				})
 			: [];
 
+		const kdeTransform = !config.passiveScales
+			? (this.#transformCompiler.jsTransforms.find(isKdeTransform) ?? null)
+			: null;
+		const kdeParams = kdeTransform
+			? createKdeParams({
+					getBaseAdjust: () => kdeTransform.kde.adjust(),
+					getBaseCommon:
+						kdeTransform.kde.stat === 'density' ? () => kdeTransform.kde.common() : null,
+					// What a Shift+scroll step changes lands at once (rowsLandFor).
+					onScrub: () => {
+						this.#scrubPending = true;
+					},
+					getParam: (id, base) => chartContext.config?.getParam?.(markId, id, base) ?? base,
+					setParam: (id, value, base) => chartContext.config?.setParam?.(markId, id, value, base)
+				})
+			: [];
+
 		if (
 			!config.passiveScales &&
-			(binParam || topNParam || rollingParams.length > 0 || ownParams || options?.onMarkLOD)
+			(binParam ||
+				topNParam ||
+				rollingParams.length > 0 ||
+				kdeParams.length > 0 ||
+				ownParams ||
+				options?.onMarkLOD)
 		) {
 			const binRung = this.#adaptiveBinRung;
-			const recipeParams: ParamDescriptor[] = [];
-			if (binParam) recipeParams.push(binParam);
-			if (topNParam) recipeParams.push(topNParam);
-			if (rollingParams.length > 0) recipeParams.push(...rollingParams);
+			const recipeParams = recipeOrder({
+				kde: kdeParams,
+				bin: binParam,
+				topN: topNParam,
+				rolling: rollingParams
+			});
 
 			// Cache the merged descriptor list and first scrubbable param keyed on
 			// `ownParams()` reference identity so wheel events allocate nothing.
@@ -1831,6 +1867,12 @@ export class MarkLifecycleV2 {
 				// A new result is the domain effect's; the same data is nothing.
 				if (!seen || seen.dv !== dv || seen.data === data) return;
 				this.#handleDataDomains(dv, true);
+				// Set before the version moves, which the drivers read them with.
+				this.#reparamDv = dv;
+				this.#scrubLands = this.#scrubPending
+					? this.dataVersion * 2 ** 20 + this.#reparams + 1
+					: -1;
+				this.#scrubPending = false;
 				this.#reparams++;
 			});
 		});
@@ -3402,6 +3444,30 @@ export class MarkLifecycleV2 {
 	 */
 	get landsFor(): number {
 		return this.#handle?.resultCause === 'catchUp' ? this.dataVersion : 0;
+	}
+
+	/**
+	 * The version of the rows the mark draws (#rowsVersion): a result, or a JS
+	 * transform's parameter changing its values. What a path renderer lands
+	 * by (rowsLandFor), so a param's change can land too.
+	 */
+	get rowsVersion(): number {
+		return this.#rowsVersion;
+	}
+
+	/**
+	 * The rows version that lands without animating, or 0, in rowsVersion's
+	 * units: a catch-up result's rows, unless a param has changed them since
+	 * (landsFor); and a change a Shift+scroll step made (a bandwidth scrubbed
+	 * by the wheel follows it at once, per pixel). A param changed any other
+	 * way (the palette, a toggle, the app) morphs, as a click's change does.
+	 */
+	get rowsLandFor(): number {
+		const rows = this.#rowsVersion;
+		if (rows !== 0 && rows === this.#scrubLands) return rows;
+		if (this.#handle?.resultCause === 'catchUp' && this.#reparamDv !== this.dataVersion)
+			return rows;
+		return 0;
 	}
 
 	/**
