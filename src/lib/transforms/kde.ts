@@ -14,7 +14,8 @@
  * - The bandwidth is the kernel's standard deviation in the binned axis's
  *   data units (on a time axis, its seconds): the curve keeps its shape when
  *   a zoom rebins. Absent, Silverman's rule per series, from the binned
- *   values as counts, and at least 1.5 bins (MIN_DEFAULT_BINS).
+ *   values as counts, in data units like the rest: it does not change with
+ *   the bin width (only through the bins' centres, by a little).
  * - `stat`: `density` (the default) divides by the total and the bin width,
  *   area 1, per facet (`common`, the default) or per series; `rate` divides
  *   by the bin width, in the measure's units per unit of the axis; `count` is
@@ -35,14 +36,6 @@
 import type { JsTransform, MarkConfig } from '$lib/types';
 import type { DataAccessor } from '$lib/data/DataAccessor';
 
-/**
- * The default bandwidth's floor, in bins. The bins are the finest detail the
- * data has once binned: on many rows Silverman's rule asks for less than a bin
- * (229k flights binned by 2 minutes: 0.97 minutes), and a kernel that narrow
- * only redraws the bins' steps. An explicit bandwidth is not floored.
- */
-export const MIN_DEFAULT_BINS = 1.5;
-
 /** What kde() writes: a density (area 1), a rate per unit of the axis, or a count per bin. */
 export type KdeStat = 'density' | 'rate' | 'count';
 /** How a lane meets the grid's ends: mirrored, or zero past them. */
@@ -52,7 +45,7 @@ export interface KdeOptions {
 	/**
 	 * The kernel's standard deviation, in the binned axis's data units. A
 	 * getter is read on each result. Absent (or not a positive number):
-	 * Silverman's rule, per series, and at least 1.5 bins.
+	 * Silverman's rule, per series.
 	 */
 	bandwidth?: number | (() => number | null | undefined);
 	/** `density` (the default), `rate` or `count`. */
@@ -343,10 +336,7 @@ export function kde(options: KdeOptions = {}): JsTransform {
 						? NaN
 						: (typeof fixed === 'number' && fixed > 0
 								? fixed
-								: Math.max(
-										silverman(lane, bins, at.start, at.width),
-										MIN_DEFAULT_BINS * at.width
-									)) / at.width;
+								: silverman(lane, bins, at.start, at.width)) / at.width;
 				}
 			}
 			// What each lane is divided by: its total (or its facet's) and the

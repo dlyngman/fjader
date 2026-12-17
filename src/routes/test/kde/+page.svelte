@@ -6,8 +6,10 @@
 	 * 1. Delay: the histogram, and over it the same bins as a KDE line in
 	 *    counts per bin (stat: 'count'), on the histogram's y axis.
 	 * 2. Delay by time of day, one density line a block, the bandwidth chosen
-	 *    below (in minutes of delay; "default": each series its own Silverman's,
-	 *    at least 1.5 bins), one total for the blocks or each its own.
+	 *    below (in minutes of delay; "default": each series its own Silverman's),
+	 *    one total for the blocks or each its own.
+	 * 2, 3 and 5 are binned finer (150 steps: delay is in whole minutes, so one
+	 * value a bin) than 1's histogram.
 	 * 3. Departure time by distance band, density areas stacked: kde() then
 	 *    the implicit JS stack, the bands adding up to area 1.
 	 * 5. Delay as an unstacked density area: its drawn top (y2) smoothed too.
@@ -143,7 +145,7 @@
 				<AxisBottom />
 				<LineMark
 					table="kde_flights"
-					x={bin('delay', { steps: 75 })}
+					x={bin('delay', { steps: 150 })}
 					y={count()}
 					stroke="block"
 					transforms={chosen}
@@ -164,7 +166,7 @@
 				<AxisBottom />
 				<AreaMarkY
 					table="kde_flights"
-					x={bin('time', { steps: 48 })}
+					x={bin('time', { steps: 150 })}
 					y={count()}
 					fill="dist_band"
 					transforms={density}
@@ -185,7 +187,7 @@
 				<AxisBottom />
 				<AreaMarkY
 					table="kde_flights"
-					x={bin('delay', { steps: 75 })}
+					x={bin('delay', { steps: 150 })}
 					y={count()}
 					transforms={density}
 					selection="brush"

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { kde, MIN_DEFAULT_BINS, silverman, smoothLane } from './kde';
+import { kde, silverman, smoothLane } from './kde';
 import { normalize, stackY, topN, withDenseCategories } from './index';
 import { parseTransforms } from '$lib/spec/TransformParser';
 import { ColumnDataAccessor } from '$lib/data/DataAccessor';
@@ -306,15 +306,25 @@ describe('kde(): what it writes', () => {
 		}
 	});
 
-	it('floors its default bandwidth at 1.5 bins', () => {
-		const { data, config } = grid(40, 5, [(lo) => (lo === 95 || lo === 100 ? 50000 : 0)]);
-		const lane = Float64Array.from(laneOf(data.getColumn('y'), 1, 0, 40));
-		expect(silverman(lane, 40, 0, 5)).toBeLessThan(5);
-		const auto = kde().apply(data, config).getColumn('y') as Float32Array;
-		const floored = kde({ bandwidth: MIN_DEFAULT_BINS * 5 })
-			.apply(data, config)
+	it('by default Silverman’s bandwidth, in data units: the same density at B and 2B bins', () => {
+		const coarse = grid(50, 2, [normal(50, 12, 10000)]);
+		const fine = grid(100, 1, [normal(50, 12, 10000)]);
+		const a = laneOf(kde().apply(coarse.data, coarse.config).getColumn('y'), 1, 0, 50);
+		const b = laneOf(kde().apply(fine.data, fine.config).getColumn('y'), 1, 0, 100);
+		const peak = Math.max(...a);
+		for (let k = 0; k < 50; k++) {
+			expect(Math.abs(a[k] - (b[2 * k] + b[2 * k + 1]) / 2) / peak).toBeLessThan(0.02);
+		}
+		// Not floored: a narrow pile of many rows keeps Silverman's narrow kernel.
+		const pile = grid(40, 5, [(lo) => (lo === 95 || lo === 100 ? 50000 : 0)]);
+		const lane = Float64Array.from(laneOf(pile.data.getColumn('y'), 1, 0, 40));
+		const h = silverman(lane, 40, 0, 5);
+		expect(h).toBeLessThan(5);
+		const auto = kde().apply(pile.data, pile.config).getColumn('y') as Float32Array;
+		const given = kde({ bandwidth: h })
+			.apply(pile.data, pile.config)
 			.getColumn('y') as Float32Array;
-		for (let b = 0; b < 40; b++) expect(auto[b]).toBeCloseTo(floored[b], 6);
+		for (let k = 0; k < 40; k++) expect(auto[k]).toBeCloseTo(given[k], 6);
 	});
 
 	it('leaves a series with no value (a gap) as it is', () => {

@@ -9,7 +9,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import duckdb from 'duckdb';
 import { column, count, sql, type ExprNode } from '@uwdata/mosaic-sql';
 import { withDenseCategories, TransformCompiler } from './index';
-import { kde, MIN_DEFAULT_BINS, silverman, type KdeOptions } from './kde';
+import { kde, silverman, type KdeOptions } from './kde';
 import {
 	buildQueryParts,
 	assembleQuery,
@@ -145,14 +145,14 @@ describe('kde() on a padded line, against DuckDB', () => {
 		for (let b = 0; b < BINS; b++) expect(Number.isNaN(smoothed[b * S + s])).toBe(true);
 	});
 
-	it('without a bandwidth, each series takes Silverman’s from its own counts, at least 1.5 bins', async () => {
+	it('without a bandwidth, each series takes Silverman’s from its own counts', async () => {
 		const { layout, raw, smoothed } = await run();
 		if (layout.kind !== 'grid') throw new Error('not a grid');
 		const S = layout.series;
 		const s = [...Array(S).keys()].find((k) => raw.stroke[k] === 0)!;
 		const lane = new Float64Array(BINS);
 		for (let b = 0; b < BINS; b++) lane[b] = Number.isNaN(raw.y[b * S + s]) ? 0 : raw.y[b * S + s];
-		const h = Math.max(silverman(lane, BINS, 0, 1), MIN_DEFAULT_BINS);
+		const h = silverman(lane, BINS, 0, 1);
 		const explicit = await run(h);
 		for (let b = 0; b < BINS; b++) {
 			expect(smoothed[b * S + s]).toBeCloseTo(explicit.smoothed[b * S + s], 4);
