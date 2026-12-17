@@ -1,8 +1,9 @@
 <script>
 	/**
-	 * Same-chart bin() inheritance (config/same-chart-bins.ts): a bare bin()
+	 * Same-chart bin() inheritance (config/same-chart.ts): a bare bin()
 	 * takes the grid an author wrote on a sibling's, in one chart, over one table
-	 * and field. Each panel says what to see.
+	 * and field (panels 1-3); a histogram with no stat adopts a sibling kde()'s
+	 * density (panels 4-5). Each panel says what to see.
 	 */
 	import { count } from '@uwdata/mosaic-sql';
 	import { onMount } from 'svelte';
@@ -21,13 +22,14 @@
 	let isLoaded = $state(false);
 	let loadError = $state(null);
 	let showHistogram = $state(true);
+	let showKde = $state(true);
 	const density = [kde()];
 
 	onMount(() => {
 		(async () => {
 			try {
 				await queryEngine.exec(
-					`CREATE TABLE scb AS SELECT delay, distance FROM read_parquet('${location.origin}/data/flights-200k.parquet') WHERE delay BETWEEN -30 AND 180`
+					`CREATE TABLE scb AS SELECT delay, distance, CASE WHEN distance < 500 THEN 'short' WHEN distance < 1000 THEN 'medium' ELSE 'long' END AS band FROM read_parquet('${location.origin}/data/flights-200k.parquet') WHERE delay BETWEEN -30 AND 180`
 				);
 				isLoaded = true;
 			} catch (error) {
@@ -112,6 +114,50 @@
 					inset={0.5}
 				/>
 				<LineMark table="scb" x={bin('delay')} y={count()} />
+			</ChartContainer>
+		</div>
+
+		<h3>4. A bare count histogram beside a density kde() line: it adopts density</h3>
+		<p class="expect">
+			Both on one y axis titled density, the bars under the curve. Untick the kde line: the
+			histogram goes back to counts (y titled by nothing, counts); tick it: density again (a
+			rebuild: it lands, not morphs, for now).
+		</p>
+		<label><input type="checkbox" bind:checked={showKde} /> kde line</label>
+		<div class="panel">
+			<ChartContainer xLabel="delay #4">
+				<Frame /><AxisLeft /><AxisBottom />
+				<RectYMark table="scb" x={bin('delay')} y={count()} opacity={0.35} inset={0.5} />
+				{#if showKde}
+					<LineMark table="scb" x={bin('delay', { steps: 150 })} y={count()} transforms={density} />
+				{/if}
+			</ChartContainer>
+		</div>
+
+		<h3>5. Stacked by distance band, kde lines by band: toggle kde.common in the palette</h3>
+		<p class="expect">
+			Over the kde lines, the command palette's kde.common: "common" (the default) and the stacked
+			bars add up to one density of area 1; "per series", each band's curve has area 1, and the
+			stacked bars follow without a rebuild (each band area 1, so the stack's area is 3).
+		</p>
+		<div class="panel">
+			<ChartContainer xLabel="delay #5">
+				<Frame /><AxisLeft /><AxisBottom />
+				<RectYMark
+					table="scb"
+					x={bin('delay')}
+					y={count()}
+					fill="band"
+					opacity={0.35}
+					inset={0.5}
+				/>
+				<LineMark
+					table="scb"
+					x={bin('delay', { steps: 150 })}
+					y={count()}
+					stroke="band"
+					transforms={density}
+				/>
 			</ChartContainer>
 		</div>
 	</div>
