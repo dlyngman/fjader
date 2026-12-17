@@ -413,6 +413,58 @@ export function windowColumnChannels(
 	return fieldToChannel;
 }
 
+/** What a window's columns resolve to over a mark's grouped rows (`resolveWindowColumns`). */
+export interface WindowColumns {
+	/** Each column ref of the window's definition, to the column of the grouped rows it reads. */
+	rewrites: Map<ExprNode, ExprNode>;
+	/** The exact time values it orders by (`exactOrder`), which the grouped rows must carry. */
+	exactOrders: ExactOrder[];
+	/** The first column it names that no channel carries, or null: the window cannot run. */
+	unselected: string | null;
+}
+
+/**
+ * The columns a window orders and partitions by, resolved against the mark's
+ * channels. ONE reading, for the base read's split and the preagg's rewrite:
+ * each used to walk the window itself, and they came to name a column
+ * differently (a preagg read left alone a name that an earlier channel
+ * shared, whatever column that channel carried).
+ *
+ * In this order, for each column:
+ * - Ordered by, and drawn on a time axis: its exact value (`exactOrder`).
+ * - Carried by a channel (`fieldToChannel`: as it is, or binned): that
+ *   channel.
+ * - Named as a channel of the mark (`selectDef`): that channel, as it is.
+ *   An expression channel is a column of nothing, so its name is all a
+ *   window can say.
+ * - Else `unselected`.
+ */
+export function resolveWindowColumns(
+	windowNode: WindowNode,
+	selectDef: Record<string, unknown>,
+	fieldToChannel: Map<string, string>,
+	time?: { channels?: Map<string, ExprNode>; bins?: Record<string, BinPadding> | null }
+): WindowColumns {
+	const rewrites = new Map<ExprNode, ExprNode>();
+	const exactOrders: ExactOrder[] = [];
+	let unselected: string | null = null;
+	const ordered = orderColumns(windowNode);
+	for (const col of collectColumns(windowNode.def as unknown as ExprNode)) {
+		const exact = ordered.has(col)
+			? exactOrder(windowNode, col.column, fieldToChannel, time?.channels, time?.bins)
+			: null;
+		if (exact) {
+			exactOrders.push(exact);
+			rewrites.set(col, sqlColumn(exact.alias) as ExprNode);
+			continue;
+		}
+		const alias = fieldToChannel.get(col.column);
+		if (alias) rewrites.set(col, sqlColumn(alias) as ExprNode);
+		else if (!(col.column in selectDef)) unselected ??= col.column;
+	}
+	return { rewrites, exactOrders, unselected };
+}
+
 /**
  * The columns a mark bins, each with the channel that carries its bins, from
  * the mark's select as it was given (its `bin()` nodes). The lower edge or
@@ -613,27 +665,12 @@ export function splitWindowSelect(
 			const windowNode = expr as unknown as WindowNode;
 			innerSelect[ch] = castReal(windowNode.func);
 
-			const rewriteMap = new Map<ExprNode, ExprNode>();
-			// A column no channel carries, the first of them: refused below. One
-			// named as a channel of the mark reads that channel, as it is.
-			let unselected: string | null = null;
-			const ordered = orderColumns(windowNode);
-			for (const col of collectColumns(windowNode.def as unknown as ExprNode)) {
-				// A span of time, ordered by a time channel's column: by its exact
-				// value, carried beside the channel, not by the channel's f32.
-				const exact = ordered.has(col)
-					? exactOrder(windowNode, col.column, fieldToChannel, time?.channels, time?.bins)
-					: null;
-				if (exact) {
-					exactOrders.set(exact.alias, exact);
-					rewriteMap.set(col, sqlColumn(exact.alias) as ExprNode);
-					continue;
-				}
-				const alias = fieldToChannel.get(col.column);
-				if (alias) rewriteMap.set(col, sqlColumn(alias) as ExprNode);
-				else if (!(col.column in selectDef)) unselected ??= col.column;
-			}
-			const outer = buildOuterWindow(ch, windowNode, rewriteMap);
+			// A span of time, ordered by a time channel's column: by its exact
+			// value, carried beside the channel, not by the channel's f32.
+			const columns = resolveWindowColumns(windowNode, selectDef, fieldToChannel, time);
+			const { unselected } = columns;
+			for (const exact of columns.exactOrders) exactOrders.set(exact.alias, exact);
+			const outer = buildOuterWindow(ch, windowNode, columns.rewrites);
 			if (!outer) {
 				throw new Error(
 					`splitWindowSelect: no outer aggregate for window on channel "${ch}" ` +

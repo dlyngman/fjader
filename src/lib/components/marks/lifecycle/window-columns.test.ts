@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { column, count, frameRows, preceding, currentRow, sql, sum } from '@uwdata/mosaic-sql';
 import { bin } from '$lib/sql/bin';
 import { binColumnsOf, splitWindowSelect, windowColumnChannels } from './query-builder';
+import { rewriteForPreagg } from '$lib/query-engine/sufficient-statistics';
 
 /**
  * A window is written over the table's columns and runs over the mark's
@@ -128,5 +129,46 @@ describe('a window over a binned column (splitWindowSelect)', () => {
 				null
 			)
 		).toThrow(/orders or partitions by "at"/);
+	});
+});
+
+describe('a window read from the base table and from a preagg table', () => {
+	// A column named like another channel: the table's "x" is drawn as the
+	// stroke, and the x channel is its "d". A window names the table's columns,
+	// so PARTITION BY "x" is by the stroke, on either read.
+	const channels = {
+		x: column('d'),
+		stroke: column('x'),
+		y: sum('value')
+			.partitionby('x')
+			.orderby('d')
+			.frame(frameRows([preceding(1), currentRow()]))
+	};
+	const passthrough = new Map([
+		['x', 'd'],
+		['stroke', 'x']
+	]);
+	const { x, stroke, y } = channels;
+	// The preagg read once left a name alone where a channel of that name came
+	// before the window in the select: every order must read the same.
+	it.each([
+		['the window last', { x, stroke, y }],
+		['the series first', { stroke, x, y }],
+		['the window first', { y, x, stroke }]
+	])('name a column the same way, with %s', (_name, selectDef) => {
+		const base = String(splitWindowSelect(selectDef, passthrough, null).windowChannels.y);
+		expect(base).toContain('PARTITION BY "stroke"');
+		expect(base).toContain('ORDER BY "x"');
+		const preagg = rewriteForPreagg(selectDef, passthrough);
+		expect(String(preagg!.windowChannels!.y)).toBe(base);
+	});
+
+	it('refuse a column no channel carries: the base read says so, the preagg read builds no table', () => {
+		const selectDef = { x: column('d'), y: sum('value').orderby('other') };
+		const carried = new Map([['x', 'd']]);
+		expect(() => splitWindowSelect(selectDef, carried, null)).toThrow(
+			/orders or partitions by "other"/
+		);
+		expect(rewriteForPreagg(selectDef, carried)).toBeNull();
 	});
 });
