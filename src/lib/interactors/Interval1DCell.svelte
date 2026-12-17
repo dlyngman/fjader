@@ -139,7 +139,9 @@
 		if (!event.shiftKey) return;
 		event.preventDefault();
 		event.stopPropagation();
-		drag.zoom(1 + shiftWheelDelta(event) * WHEEL_SENSITIVITY);
+		const s = scale();
+		if (!s) return;
+		drag.zoom(1 + shiftWheelDelta(event) * WHEEL_SENSITIVITY, s);
 		sayWidth();
 	}
 

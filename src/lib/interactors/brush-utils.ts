@@ -87,21 +87,6 @@ export function scaleBrushExtent1D(
 	return [center - newSize / 2, center + newSize / 2];
 }
 
-export function scaleBrushExtent2D(
-	xMin: number,
-	xMax: number,
-	yMin: number,
-	yMax: number,
-	scaleFactor: number
-): { x: [number, number]; y: [number, number] } {
-	const [newXMin, newXMax] = scaleBrushExtent1D(xMin, xMax, scaleFactor);
-	const [newYMin, newYMax] = scaleBrushExtent1D(yMin, yMax, scaleFactor);
-	return {
-		x: [newXMin, newXMax],
-		y: [newYMin, newYMax]
-	};
-}
-
 export function buildColumnRef(
 	field: string | ExprNode | null,
 	scaleState: { originSeconds?: number | null } | null

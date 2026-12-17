@@ -225,7 +225,8 @@
 		if (!event.shiftKey) return;
 		event.preventDefault();
 		event.stopPropagation();
-		axes.get(col)?.drag.zoom(1 + shiftWheelDelta(event) * WHEEL_SENSITIVITY);
+		const s = getAxisScale(col);
+		if (s) axes.get(col)?.drag.zoom(1 + shiftWheelDelta(event) * WHEEL_SENSITIVITY, s);
 	}
 
 	// Brush screen extents, one per active brush, at its axis's x-position —

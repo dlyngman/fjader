@@ -43,11 +43,29 @@ export class BrushState1D {
 		this.dataMax = sorted[1];
 	}
 
-	// Shift by delta (for move gesture)
+	/**
+	 * Shift by a delta in pixels (a move of the body). Each end through the
+	 * scale: one delta in data, taken at pixel 0, is the same distance on
+	 * screen only where the scale is linear. On a log axis it left one end
+	 * nearly where it was.
+	 */
 	shiftByScreen(screenDelta: number, scale: D3Scale): void {
-		const dataDelta = scale.invert!(screenDelta) - scale.invert!(0);
-		(this.dataMin as number) += dataDelta;
-		(this.dataMax as number) += dataDelta;
+		this.dataMin = scale.invert!(scale(this.dataMin) + screenDelta);
+		this.dataMax = scale.invert!(scale(this.dataMax) + screenDelta);
+	}
+
+	/**
+	 * Scale the brush about its centre ON SCREEN (shift+wheel), which is its
+	 * centre in data only on a linear scale: scaled in data, a brush on a log
+	 * axis grew to one side and below 0.
+	 */
+	zoomOnScreen(factor: number, scale: D3Scale): void {
+		const a = scale(this.dataMin);
+		const b = scale(this.dataMax);
+		const centre = (a + b) / 2;
+		const half = ((b - a) / 2) * factor;
+		this.dataMin = scale.invert!(centre - half);
+		this.dataMax = scale.invert!(centre + half);
 	}
 
 	clear(): void {

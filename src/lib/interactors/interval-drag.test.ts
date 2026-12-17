@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { scaleLinear } from 'd3-scale';
+import { scaleLinear, scaleLog, scaleSymlog } from 'd3-scale';
 import { CellPixels, IntervalDrag1D, IntervalDrag2D, type DragScale } from './interval-drag.svelte';
 import type { ChartContext } from '$lib/types';
 
@@ -134,11 +134,12 @@ describe('IntervalDrag1D', () => {
 		const { drag } = drag1D();
 		drag.setExternal(20, 50);
 		drag.press(A, 1, 40, 'left');
-		drag.zoom(2);
+		drag.zoom(2, scale);
 		expect([drag.brush.dataMin, drag.brush.dataMax]).toEqual([20, 50]);
 		drag.release(A, 1);
-		drag.zoom(2);
-		expect([drag.brush.dataMin, drag.brush.dataMax]).not.toEqual([20, 50]);
+		drag.zoom(2, scale);
+		// About its centre, 35: twice as wide.
+		expect(rangeOf(drag.brush)).toEqual([5, 65]);
 	});
 
 	it('a range the sink could not write (no column yet) is written by the next emit', () => {
@@ -213,6 +214,69 @@ describe('IntervalDrag1D', () => {
 		expect(sink.clear).not.toHaveBeenCalled();
 		drag.validate([50, 100]);
 		expect(sink.clear).toHaveBeenCalledTimes(1);
+	});
+});
+
+describe('a brush on an axis that is not linear', () => {
+	const A = {};
+	/** 1 to 1000 over 300 px: a decade every 100 px. */
+	const log = scaleLog().domain([1, 1000]).range([0, 300]) as unknown as DragScale;
+	const symlog = scaleSymlog().domain([-1000, 1000]).range([0, 300]) as unknown as DragScale;
+	const screen = (drag: IntervalDrag1D, s: DragScale) =>
+		[s(drag.brush.dataMin as number), s(drag.brush.dataMax as number)].map(
+			(px) => Math.round((px as number) * 1e6) / 1e6
+		);
+	/** A brush drawn from 100 px to 200 px through `s`. */
+	function drawn(s: DragScale) {
+		const made = drag1D();
+		made.drag.press(A, 1, 100, null);
+		made.drag.move(A, 1, 200, s);
+		made.drag.release(A, 1);
+		return made;
+	}
+
+	it.each([
+		['log', log],
+		['symlog', symlog]
+	])('%s: its body moves with the pointer, and keeps its width on screen', (_name, s) => {
+		const { drag } = drawn(s);
+		drag.press(A, 1, 150, 'move');
+		drag.move(A, 1, 170, s);
+		drag.move(A, 1, 200, s);
+		drag.release(A, 1);
+		expect(screen(drag, s)).toEqual([150, 250]);
+
+		drag.press(A, 1, 200, 'move');
+		drag.move(A, 1, 100, s);
+		drag.release(A, 1);
+		expect(screen(drag, s)).toEqual([50, 150]);
+	});
+
+	it('log: shift+wheel resizes it about its centre on screen, and stays above 0', () => {
+		const { drag } = drawn(log);
+		drag.zoom(1.5, log);
+		expect(screen(drag, log)).toEqual([75, 225]);
+		expect(drag.brush.dataMin as number).toBeGreaterThan(0);
+		// Far enough out that a linear resize crossed 0, where a log axis has nothing.
+		drag.zoom(4, log);
+		expect(drag.brush.dataMin as number).toBeGreaterThan(0);
+	});
+
+	it('2D: a rectangle on a log x moves and resizes the same way', () => {
+		const sink = { range: vi.fn(() => true), clear: vi.fn() };
+		const drag = new IntervalDrag2D(sink);
+		drag.press(A, 1, 100, 100, null);
+		drag.move(A, 1, 200, 160, log, yScale);
+		drag.release(A, 1);
+		drag.press(A, 1, 150, 130, 'move');
+		drag.move(A, 1, 200, 130, log, yScale);
+		drag.release(A, 1);
+		const px = (v: unknown) => Math.round(log(v as number) * 1e6) / 1e6;
+		expect([px(drag.brush.x.dataMin), px(drag.brush.x.dataMax)]).toEqual([150, 250]);
+
+		drag.zoom(1.5, log, yScale);
+		expect([px(drag.brush.x.dataMin), px(drag.brush.x.dataMax)]).toEqual([125, 275]);
+		expect(rangeOf(drag.brush.y)).toEqual([12.5, 57.5]);
 	});
 });
 

@@ -143,7 +143,9 @@
 		if (!event.shiftKey) return;
 		event.preventDefault();
 		event.stopPropagation();
-		drag.zoom(1 + shiftWheelDelta(event) * WHEEL_SENSITIVITY);
+		const { xScale, yScale } = chart;
+		if (!xScale || !yScale) return;
+		drag.zoom(1 + shiftWheelDelta(event) * WHEEL_SENSITIVITY, xScale, yScale);
 		sayWidths();
 	}
 
