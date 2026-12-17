@@ -18,6 +18,8 @@ import {
 	isColorFieldSpec
 } from './MarkRegistry';
 import type { PlotSpec, MarkSpec, TransformSpec } from './types';
+import { isKdeTransform, KDE_COMMON, KDE_PER_SERIES } from '$lib/transforms/kde';
+import { roundAdjust } from '$lib/lod/recipe-params';
 
 /** Props handled specially (not passthrough) or internal-only (skip entirely). */
 const SKIP_PROPS = new Set([
@@ -211,6 +213,17 @@ function serializeTransforms(
 			const out = { ...(t.spec as Record<string, unknown>) };
 			if (t.type === 'topN' && typeof out.n === 'number') {
 				out.n = config.getParam(markId, 'topN.n', out.n);
+			}
+			// A scrubbed bandwidth factor, and a density's total chosen in the palette.
+			if (isKdeTransform(t)) {
+				const adjust = config.getParam(markId, 'kde.adjust', t.kde.adjust());
+				if (adjust !== 1) out.adjust = roundAdjust(adjust);
+				else delete out.adjust;
+				if (t.kde.stat === 'density') {
+					const base = t.kde.common() ? KDE_COMMON : KDE_PER_SERIES;
+					const common = config.getParam(markId, 'kde.common', base);
+					if (common !== base || out.common !== undefined) out.common = common === KDE_COMMON;
+				}
 			}
 			result.push(out as unknown as TransformSpec);
 		}

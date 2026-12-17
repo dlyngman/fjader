@@ -373,6 +373,18 @@ describe('kde(): what it writes', () => {
 		warn.mockRestore();
 	});
 
+	it('adjust multiplies the bandwidth, given or Silverman’s; a getParam override wins', () => {
+		const { data, config } = grid(60, 1, [normal(30, 5, 1000)]);
+		const at = (t: ReturnType<typeof kde>, cfg = config) =>
+			(t.apply(data, cfg).getColumn('y') as Float32Array)[30];
+		expect(at(kde({ bandwidth: 2, adjust: 2 }))).toBeCloseTo(at(kde({ bandwidth: 4 })), 6);
+		const overridden = {
+			...config,
+			getParam: <T>(id: string, base: T) => (id === 'kde.adjust' ? (3 as T) : base)
+		} as unknown as MarkConfig;
+		expect(at(kde({ bandwidth: 2 }), overridden)).toBeCloseTo(at(kde({ bandwidth: 6 })), 6);
+	});
+
 	it('writes its spec with what it was given, and the Spec reads it back', () => {
 		expect(kde().spec).toEqual({ transform: 'kde' });
 		const spec = {

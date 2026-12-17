@@ -528,6 +528,8 @@ export interface KdeTransformSpec {
 	common?: boolean;
 	/** `reflect` (default) or `zero` past the grid's ends. */
 	boundary?: 'reflect' | 'zero';
+	/** A factor on the bandwidth, given or Silverman's (default 1). */
+	adjust?: number;
 }
 
 // =============================================================================

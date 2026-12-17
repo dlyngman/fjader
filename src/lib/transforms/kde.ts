@@ -60,6 +60,31 @@ export interface KdeOptions {
 	common?: boolean | (() => boolean | null | undefined);
 	/** `reflect` (the default) or `zero`. */
 	boundary?: KdeBoundary;
+	/**
+	 * A factor on the bandwidth, given or Silverman's (seaborn's `bw_adjust`,
+	 * R's `adjust`): 2 is twice as smooth. Default 1. A getter is read on each
+	 * result. Shift+scroll and the palette scrub it (`kde.adjust`).
+	 */
+	adjust?: number | (() => number | null | undefined);
+}
+
+/** The palette's values for `common` (`kde.common`). */
+export const KDE_COMMON = 'common';
+export const KDE_PER_SERIES = 'per series';
+
+/** A kde() transform, with what its params need of it (recipe-params.ts, createKdeParams). */
+export interface KdeTransform extends JsTransform {
+	readonly kde: {
+		readonly stat: KdeStat;
+		/** The authored factor (option or getter), before an override. */
+		readonly adjust: () => number;
+		/** The authored `common`, before an override. */
+		readonly common: () => boolean;
+	};
+}
+
+export function isKdeTransform(t: { type: string }): t is KdeTransform {
+	return t.type === 'kde' && 'kde' in t;
 }
 
 /**
@@ -271,12 +296,19 @@ function loadLane(
 	return any ? sum : NaN;
 }
 
-export function kde(options: KdeOptions = {}): JsTransform {
+export function kde(options: KdeOptions = {}): KdeTransform {
 	const given = options.bandwidth;
 	const bandwidth = typeof given === 'function' ? given : () => given;
 	const stat: KdeStat = options.stat ?? 'density';
 	const givenCommon = options.common;
 	const commonOf = typeof givenCommon === 'function' ? givenCommon : () => givenCommon;
+	const givenAdjust = options.adjust;
+	const adjustOf = typeof givenAdjust === 'function' ? givenAdjust : () => givenAdjust;
+	const baseAdjust = () => {
+		const a = adjustOf();
+		return typeof a === 'number' && a > 0 ? a : 1;
+	};
+	const baseCommon = () => commonOf() ?? true;
 	const boundary: KdeBoundary = options.boundary ?? 'reflect';
 	let warned = '';
 	const warnOnce = (why: string) => {
@@ -292,8 +324,10 @@ export function kde(options: KdeOptions = {}): JsTransform {
 			...(typeof given === 'number' && { bandwidth: given }),
 			...(options.stat !== undefined && { stat: options.stat }),
 			...(typeof givenCommon === 'boolean' && { common: givenCommon }),
-			...(options.boundary !== undefined && { boundary: options.boundary })
+			...(options.boundary !== undefined && { boundary: options.boundary }),
+			...(typeof givenAdjust === 'number' && { adjust: givenAdjust })
 		},
+		kde: { stat, adjust: baseAdjust, common: baseCommon },
 		apply(data: DataAccessor, config: MarkConfig): DataAccessor {
 			const value = config.valueAxis;
 			const layout = config.rowLayout;
@@ -330,6 +364,9 @@ export function kde(options: KdeOptions = {}): JsTransform {
 			const lane = laneScratch;
 			// Each lane's sigma and total from the first column, the same for all.
 			const fixed = bandwidth();
+			// The factor: an override from the palette or Shift+scroll, else the authored one.
+			const a = config.getParam ? config.getParam('kde.adjust', baseAdjust()) : baseAdjust();
+			const adjust = a > 0 ? a : 1;
 			const main = data.getColumn(primary) as ArrayLike<number>;
 			for (let f = 0; f < facets; f++) {
 				for (let s = 0; s < series; s++) {
@@ -337,16 +374,20 @@ export function kde(options: KdeOptions = {}): JsTransform {
 					totals[f * series + s] = total;
 					sigmas[f * series + s] = Number.isNaN(total)
 						? NaN
-						: (typeof fixed === 'number' && fixed > 0
+						: ((typeof fixed === 'number' && fixed > 0
 								? fixed
-								: silverman(lane, bins, at.start, at.width)) / at.width;
+								: silverman(lane, bins, at.start, at.width)) *
+								adjust) /
+							at.width;
 				}
 			}
 			// What each lane is divided by: its total (or its facet's) and the
 			// bin width for a density, the bin width for a rate, nothing for a
 			// count. A density of a signed measure means nothing: said once.
 			if (stat === 'density') {
-				const common = commonOf() ?? true;
+				const common = config.getParam
+					? config.getParam('kde.common', baseCommon() ? KDE_COMMON : KDE_PER_SERIES) === KDE_COMMON
+					: baseCommon();
 				for (let f = 0; f < facets; f++) {
 					let facetTotal = 0;
 					for (let s = 0; s < series; s++) {

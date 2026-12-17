@@ -2,6 +2,7 @@ import type { ParamDescriptor } from './param-types';
 import type { RollingAvgNode, SmoothMode } from '$lib/sql/rolling-avg';
 import type { LODConfig } from '$lib/types';
 import { isCoarserWheel } from './bin-multiplier';
+import { KDE_COMMON, KDE_PER_SERIES } from '$lib/transforms/kde';
 
 /** Shared authored base values for LineMark's LOD params (used by LineMark and exportSpec). */
 export function lodParamBases(
@@ -288,4 +289,119 @@ export function createRollingAvgParams(opts: RollingAvgParamsOptions): ParamDesc
 	};
 
 	return [windowParam, modeParam];
+}
+
+export const KDE_ADJUST_MIN = 0.1;
+export const KDE_ADJUST_MAX = 10;
+/** Shift+scroll: the factor grows by this every 60 pixels, continuously in between. */
+const KDE_ADJUST_RATIO = 1.25;
+/** A step moving the factor by less than this (in log, about 10 %) snaps; a larger one morphs. */
+const SNAP_LOG_RATIO = 0.1;
+
+/** A factor as said and exported: two significant digits. */
+export function roundAdjust(value: number): number {
+	return Number(value.toPrecision(2));
+}
+
+export interface KdeParamsOptions {
+	/** The authored factor (kde({ adjust }), or 1). */
+	getBaseAdjust: () => number;
+	/** The authored `common`; null for a stat it does not apply to (rate, count). */
+	getBaseCommon: (() => boolean) | null;
+	/** Before a Shift+scroll step writes: the change it makes lands at once (no morph). */
+	onScrub?: () => void;
+	getParam: <T extends number | string>(paramId: string, base: T) => T;
+	setParam: (paramId: string, value: number | string, base: number | string) => void;
+}
+
+/**
+ * kde()'s params: `kde.adjust`, the bandwidth factor, scrubbed by Shift+scroll
+ * continuously (a factor of 1.25 every 60 pixels, each pixel moving it, not
+ * notches) and set in the palette; and, for a density, `kde.common` (one
+ * total for the series, or each its own), a palette choice. Coarser (down) is
+ * smoother: a larger factor.
+ */
+export function createKdeParams(opts: KdeParamsOptions): ParamDescriptor[] {
+	const getAdjust = (): number => {
+		const base = opts.getBaseAdjust();
+		const raw = opts.getParam('kde.adjust', base);
+		return typeof raw === 'number' && raw > 0 ? raw : base;
+	};
+	const clamp = (v: number) => Math.min(KDE_ADJUST_MAX, Math.max(KDE_ADJUST_MIN, v));
+	const bound = (): 'min' | 'max' | null => {
+		const a = getAdjust();
+		if (a <= KDE_ADJUST_MIN) return 'min';
+		if (a >= KDE_ADJUST_MAX) return 'max';
+		return null;
+	};
+	const adjust: ParamDescriptor = {
+		id: 'kde.adjust',
+		label: 'bandwidth ×',
+		get: getAdjust,
+		set(value: number | string): void {
+			const v = Number(value);
+			if (!Number.isFinite(v) || v <= 0) return;
+			opts.setParam('kde.adjust', roundAdjust(clamp(v)), opts.getBaseAdjust());
+		},
+		range: { min: KDE_ADJUST_MIN, max: KDE_ADJUST_MAX, step: 0.1, bigStep: 1 },
+		scrub: {
+			step(wheel: number): boolean {
+				if (wheel === 0) return false;
+				const cur = getAdjust();
+				const next = clamp(cur * KDE_ADJUST_RATIO ** (wheel / STEP_PX));
+				if (next === cur) return false;
+				// A trackpad's small steps follow the wheel at once; a mouse wheel's
+				// notch (60 to 120 pixels, a factor of 1.25 or more) is a jump, and
+				// morphs as a palette edit does.
+				if (Math.abs(Math.log(next / cur)) < SNAP_LOG_RATIO) opts.onScrub?.();
+				opts.setParam('kde.adjust', next, opts.getBaseAdjust());
+				return true;
+			},
+			towards: (wheel) => (isCoarserWheel(wheel) ? 'max' : 'min'),
+			readout(): string {
+				const b = bound();
+				return `bandwidth ×${roundAdjust(getAdjust())}${b === 'max' ? ' · smoothest' : b === 'min' ? ' · sharpest' : ''}`;
+			},
+			bound
+		},
+		summary: () => `×${roundAdjust(getAdjust())}`
+	};
+	if (!opts.getBaseCommon) return [adjust];
+	const getBaseCommon = opts.getBaseCommon;
+	const baseCommon = () => (getBaseCommon() ? KDE_COMMON : KDE_PER_SERIES);
+	const common: ParamDescriptor = {
+		id: 'kde.common',
+		label: 'density total',
+		get: () => {
+			const raw = opts.getParam('kde.common', baseCommon());
+			return raw === KDE_COMMON || raw === KDE_PER_SERIES ? raw : baseCommon();
+		},
+		set(value: number | string): void {
+			if (value !== KDE_COMMON && value !== KDE_PER_SERIES) return;
+			opts.setParam('kde.common', value, baseCommon());
+		},
+		options: [KDE_COMMON, KDE_PER_SERIES]
+	};
+	return [adjust, common];
+}
+
+/**
+ * A mark's recipe params in palette order, the first scrubbable one being
+ * what Shift+scroll reaches (MarkParamSurface.getScrubParam). A kde() comes
+ * before the bins: on a smoothed curve the wheel scrubs its bandwidth, the
+ * bins staying in the palette. Shift+scroll over no mark reaches a binned
+ * mark's surface (ChartConfig.binnedMarkParams), so its bandwidth too.
+ */
+export function recipeOrder(params: {
+	kde: readonly ParamDescriptor[];
+	bin: ParamDescriptor | null;
+	topN: ParamDescriptor | null;
+	rolling: readonly ParamDescriptor[];
+}): ParamDescriptor[] {
+	return [
+		...params.kde,
+		...(params.bin ? [params.bin] : []),
+		...(params.topN ? [params.topN] : []),
+		...params.rolling
+	];
 }

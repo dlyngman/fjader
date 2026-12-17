@@ -15,8 +15,11 @@
 	 * 5. Delay as an unstacked density area: its drawn top (y2) smoothed too.
 	 * 4. Distance, with a brush that filters 1 to 3 and 5.
 	 *
-	 * Shift+scroll (more or fewer bins): 2, 3 and 5 keep their height, and 1's
-	 * line follows its bars.
+	 * Shift+scroll over a KDE curve, or over empty plot space where a KDE is
+	 * the chart's binned mark, scrubs its bandwidth factor (kde.adjust,
+	 * "bandwidth ×1.6"): the curve follows the wheel at once, the y axis eases.
+	 * The bins (and kde.common) are in the command palette. A palette edit or
+	 * a toggle morphs.
 	 */
 	import { count } from '@uwdata/mosaic-sql';
 	import { onMount } from 'svelte';
@@ -83,7 +86,8 @@
 		<h3>1. Delay: histogram and its KDE in counts (stat: 'count')</h3>
 		<p class="expect">
 			The line follows the bars, smoother, on their axis; at either end it meets the bars instead of
-			dipping (the ends reflect). Shift+scroll: bars and line change height together.
+			dipping (the ends reflect). Shift+scroll over the line: smoother or sharper, the bars staying;
+			over the bars: rebins both.
 		</p>
 		<div class="panel">
 			<ChartContainer xLabel="delay (min) #1" yLabel="flights #1">
@@ -112,7 +116,8 @@
 			Four smooth lines. "one total": night (few flights) is low, the others in proportion, the four
 			adding up to area 1; "each its own": every line has area 1, night as tall as the rest. A
 			larger bandwidth flattens them; the y axis follows (a smaller one raises the peaks), and a
-			hover shows the values drawn. Shift+scroll: the same height.
+			hover shows the values drawn. Shift+scroll over the lines: all four smoother or sharper at
+			once, following the wheel (no lag); the readout says the factor.
 		</p>
 		<div class="controls">
 			<label
@@ -157,7 +162,7 @@
 		<h3>3. Departure time by distance band, stacked</h3>
 		<p class="expect">
 			Smooth bands stacked without gaps or crossings, adding up to area 1; the edges at 0 and 24 h
-			meet the axis instead of dipping. Shift+scroll: the same height.
+			meet the axis instead of dipping. Shift+scroll: smoother or sharper, still adding up to 1.
 		</p>
 		<div class="panel">
 			<ChartContainer xLabel="time #3" yLabel="density (1/h) #3">
@@ -178,7 +183,7 @@
 		<h3>5. Delay, an unstacked area</h3>
 		<p class="expect">
 			One smooth area of area 1, the shape of the line in 1 (its drawn top is smoothed, not only its
-			value). Shift+scroll: the same height.
+			value). Shift+scroll: smoother or sharper; the area stays 1.
 		</p>
 		<div class="panel">
 			<ChartContainer xLabel="delay (min) #5" yLabel="density (1/min) #5">

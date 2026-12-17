@@ -153,6 +153,12 @@ export interface LinesInputs {
 	 */
 	landsFor?: number;
 	/**
+	 * The rows' version (MarkLifecycleV2.rowsVersion), which `landsFor` is in
+	 * when given: it moves with a JS transform's parameter as well as a
+	 * result. Absent: `dataVersion`.
+	 */
+	rowsVersion?: number;
+	/**
 	 * Told when the rows of a commit are at rest (MarkColumnsOptions.onRest):
 	 * once a commit, however it got there. A getter, asked when it happens.
 	 */
@@ -666,7 +672,7 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 		const columns: [number, ColumnData][] = [];
 		let morphed: RendererCommit['morphed'] = null;
 		// Once per data version, whichever branch below reads it.
-		const landing = lands(dataVersion, landsFor);
+		const landing = lands(inputs.rowsVersion ?? dataVersion, landsFor);
 		if (source) {
 			// Nothing: see above.
 		} else if (

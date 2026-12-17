@@ -495,8 +495,12 @@
 		get rebinSource() {
 			return setup?.rebinSource ?? null;
 		},
+		// In rowsVersion's units: a param's change can land too (a Shift+scroll scrub).
 		get landsFor() {
-			return setup?.landsFor ?? 0;
+			return setup?.rowsLandFor ?? 0;
+		},
+		get rowsVersion() {
+			return setup?.rowsVersion || 0;
 		},
 		get bottomMoves() {
 			return hasStackTransform || typeof y1 !== 'number';
@@ -601,8 +605,12 @@
 		get rebinSource() {
 			return setup?.rebinSource ?? null;
 		},
+		// In rowsVersion's units: a param's change can land too (a Shift+scroll scrub).
 		get landsFor() {
-			return setup?.landsFor ?? 0;
+			return setup?.rowsLandFor ?? 0;
+		},
+		get rowsVersion() {
+			return setup?.rowsVersion || 0;
 		}
 	};
 	const bottomOutlineInputs: LinesInputs = {
@@ -682,8 +690,12 @@
 		get rebinSource() {
 			return setup?.rebinSource ?? null;
 		},
+		// In rowsVersion's units: a param's change can land too (a Shift+scroll scrub).
 		get landsFor() {
-			return setup?.landsFor ?? 0;
+			return setup?.rowsLandFor ?? 0;
+		},
+		get rowsVersion() {
+			return setup?.rowsVersion || 0;
 		}
 	};
 
