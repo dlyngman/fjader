@@ -39,6 +39,7 @@ import {
 	assembleQuery,
 	castNumeric,
 	castReal,
+	gapChannels,
 	sharedBinKeys,
 	BIN_KEY_PREFIX,
 	type BinKey,
@@ -353,6 +354,11 @@ export function planPreagg(
  * themselves: the mark pads nothing, a transform would see the rows differently
  * (TransformCompiler.padRows), or a measure is not a count or a sum. A mean of
  * an empty bin would read 0 / 0 from a padding row, where padding gives 0.
+ *
+ * Not a count or a sum ITSELF (`gapChannels`, through the casts a channel
+ * carries), which is more than being made of them: a padding row holds 0 in
+ * every partial, so a ratio of sums reads 0 / 0 from it like the mean it is,
+ * and `sum(x) + 10` reads 10.
  */
 function padPlan(
 	descriptor: QueryDescriptor,
@@ -360,6 +366,7 @@ function padPlan(
 	binKeys: BinKey[]
 ): { pad: NonNullable<PreaggCreation['pad']>; where: ExprNode[] } | null {
 	const { parts, transformCompiler } = descriptor;
+	if (gapChannels(parts.selectDef).length > 0) return null;
 	for (const expr of Object.values(parts.selectDef)) {
 		if (!isNode(expr) || !isAggregateExpression(expr as ExprNode)) continue;
 		for (const agg of collectAggregates(expr as ExprNode)) {
