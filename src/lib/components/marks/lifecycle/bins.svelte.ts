@@ -107,6 +107,8 @@ export interface BinsHost {
 	readonly grid: () => ResultGrid | null;
 	/** Whether JS transforms follow the mark's query: such a mark is not padded. */
 	readonly hasJSTransforms: () => boolean;
+	/** Whether a transform needs every bin, not a window's (a density's total). */
+	readonly needsWholeExtent?: () => boolean;
 	/** The mark's fit, or null. */
 	readonly fit: () => ResolvedFit | null;
 	/** Whether the mark's data-derived domains are registered. */
@@ -619,6 +621,9 @@ export class Bins {
 	 */
 	#windowedAxis(): 'x' | 'y' | null {
 		if (this.#host.hasJSTransforms()) return null;
+		// A density divides by the total of every bin: a window's result holds
+		// the window's only (TransformCompiler.needsWholeExtent).
+		if (this.#host.needsWholeExtent?.()) return null;
 		if (this.binnedBoth()) {
 			return this.#host.domainsSet() || this.#host.passiveScales ? 'x' : null;
 		}

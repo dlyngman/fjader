@@ -19,6 +19,7 @@
 import { isNode } from '@uwdata/mosaic-sql';
 import { isBinExpression, type AutoBinNode } from '$lib/sql/bin';
 import { isKdeTransform } from '$lib/transforms/kde';
+import { isBinStatTransform } from '$lib/transforms';
 import type { Transform } from '$lib/types';
 
 /** The value channels of a value axis: the axis and its two edges. */
@@ -69,6 +70,8 @@ export function rebinChangesUnit(
 	if (!binned) return false;
 	const kde = transforms.find(isKdeTransform);
 	if (kde && kde.kde.stat !== 'count') return false;
+	// A rate or a density is divided by the bin width: its units stay.
+	if (transforms.some(isBinStatTransform)) return false;
 	return channelsOf(binned.value).some((ch) => isMass(select[ch]));
 }
 
@@ -86,13 +89,51 @@ export function rebinningAxisOf(
 	return rebinChangesUnit(select, transforms) ? binned.value : null;
 }
 
-/** The value axis held (no zoom, 0 in its domain): a kde()'s, or a rebinning total's. */
+/**
+ * Why a mark's `stat` cannot apply, or null: a rate or a density divides a
+ * total over bins (a `count()` or a `sum()`); an average per bin has none.
+ */
+export function binStatProblem(
+	stat: string | null | undefined,
+	select: Record<string, unknown>
+): string | null {
+	if (!stat || stat === 'count') return null;
+	return rebinChangesUnit(select, [])
+		? null
+		: `stat="${stat}" needs a count() or sum() over bins on the other axis`;
+}
+
+/**
+ * The value axis held (no zoom, 0 in its domain): a kde()'s, a binStat()'s (a
+ * histogram's rate or density), or a rebinning total's.
+ */
 export function distributionAxisOf(
 	select: Record<string, unknown>,
 	transforms: readonly Transform[]
 ): 'x' | 'y' | null {
-	if (transforms.some(isKdeTransform)) return binnedValueAxis(select)?.value ?? null;
+	if (transforms.some((t) => isKdeTransform(t) || isBinStatTransform(t))) {
+		return binnedValueAxis(select)?.value ?? null;
+	}
 	return rebinningAxisOf(select, transforms);
+}
+
+/**
+ * The value axis fitted by default (distributionFit), or null: a rebinning
+ * total's, whose units change with the bins; and a histogram's rate or
+ * density (binStat) over bins that follow the view, whose units stay but whose
+ * extent does not: finer bins are noisier and peak higher than coarse ones,
+ * and a density of a filtered subset is renormalized to area 1. A kde()'s
+ * density is not: smoothing keeps its peak steady across bin widths.
+ */
+export function fittedAxisOf(
+	select: Record<string, unknown>,
+	transforms: readonly Transform[]
+): 'x' | 'y' | null {
+	const rebinning = rebinningAxisOf(select, transforms);
+	if (rebinning) return rebinning;
+	if (!transforms.some(isBinStatTransform)) return null;
+	const binned = binnedValueAxis(select);
+	return binned && binned.bins.followsView ? binned.value : null;
 }
 
 /** What distributionAxisOf reads and withDistributionAxis sets. */

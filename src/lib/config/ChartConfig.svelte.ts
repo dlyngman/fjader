@@ -122,6 +122,10 @@ export interface MarkEntry {
 	dx?: number;
 	dy?: number;
 	fitDomain?: FitDomainProp;
+	/** A histogram's bins as totals, per unit of the binned axis, or a density (binStat). */
+	stat?: 'count' | 'density' | 'rate';
+	/** A density's total: the facet's (true) or each series' own. */
+	common?: boolean;
 	/** Non-destructive hide flag: tears down lifecycle/scales while preserving the entry. */
 	hidden?: boolean;
 	/** Overridden param values (written via ChartConfig.setParam; never exported raw). */

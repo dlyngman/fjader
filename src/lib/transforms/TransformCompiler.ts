@@ -7,7 +7,7 @@ import type { DataAccessor } from '$lib/data/DataAccessor';
  * padding gives their result: row filters (applied to the table's build), and
  * what runs after padding (rank, stack, normalize, the fit's extent).
  */
-const PAD_SAFE = new Set(['dense', 'filter', 'rank', 'stack', 'normalize', 'fitExtent']);
+const PAD_SAFE = new Set(['dense', 'filter', 'rank', 'stack', 'normalize', 'binStat', 'fitExtent']);
 
 export class TransformCompiler {
 	transforms: Transform[];
@@ -218,14 +218,41 @@ export class TransformCompiler {
 
 	/**
 	 * Whether a transform derives the measure on `axis`: a stack (on the axis
-	 * of its channels, y0/y1 or x0/x1) or a normalize (on the mark's value
-	 * axis). The axis then shows running sums or shares, not the column.
+	 * of its channels, y0/y1 or x0/x1), a normalize or a binStat (on the mark's
+	 * value axis). The axis then shows running sums, shares or densities, not
+	 * the column.
 	 */
 	derivesAxis(axis: 'x' | 'y', valueAxis: 'x' | 'y'): boolean {
 		return this.transforms.some((t) =>
 			t.type === 'stack'
 				? t.channels?.[0]?.[0] === axis
-				: t.type === 'normalize' && valueAxis === axis
+				: t.type === 'binStat'
+					? ((t as { binStat?: { axis?: 'x' | 'y' } }).binStat?.axis ?? valueAxis) === axis
+					: t.type === 'normalize' && valueAxis === axis
+		);
+	}
+
+	/**
+	 * The title a transform gives the mark's value axis (`density`, `rate` from
+	 * a binStat), or undefined: the column's, as without it. A chart's label wins.
+	 */
+	axisTitle(axis: 'x' | 'y', valueAxis: 'x' | 'y'): string | undefined {
+		const stat = this.transforms.find((t) => t.type === 'binStat') as
+			| (Transform & { binStat?: { stat: string; axis?: 'x' | 'y' } })
+			| undefined;
+		if (!stat?.binStat || (stat.binStat.axis ?? valueAxis) !== axis) return undefined;
+		return stat.binStat.stat;
+	}
+
+	/**
+	 * Whether a transform needs every bin of the result, not a bin window's: a
+	 * density divides by the total of all of them (binStat). Such a mark is
+	 * not windowed (Bins), and a window would not filter its source rows.
+	 */
+	needsWholeExtent(): boolean {
+		return this.transforms.some(
+			(t) =>
+				t.type === 'binStat' && (t as { binStat?: { stat: string } }).binStat?.stat === 'density'
 		);
 	}
 

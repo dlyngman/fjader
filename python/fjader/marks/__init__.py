@@ -733,6 +733,8 @@ def rect_x(
     tooltip_proximity: Literal["x", "y", "xy"] | None = None,
     tip: list[TipEntry] | Literal[False] | None = None,
     fit_domain: FitDomain | None = None,
+    stat: Literal["count", "density", "rate"] | None = None,
+    common: bool | None = None,
 ) -> RectXMark:
     """Horizontal rect mark (e.g. histograms along x-axis).
 
@@ -781,6 +783,12 @@ def rect_x(
             refits the mark's value axis once the data settles, ``'live'`` on every result,
             ``'x'`` or ``'y'`` names the axis, ``{'axis': ..., 'mode': ...}`` both; unset or
             ``False`` keeps the axis at its first result's domain.
+        stat: What the bins show: ``'count'`` (the value as aggregated, the default),
+            ``'rate'`` (per unit of the binned axis) or ``'density'`` (area 1). Needs a
+            ``fj.count()`` or ``fj.sum()`` over bins; the value axis is then held, as a
+            ``fj.kde()``'s, and titled ``density`` or ``rate``.
+        common: A density's total: the facet's (``True``, the default), so stacked series
+            add up to the whole's density, or each series' own (``False``), area 1 each.
     """
     return RectXMark(
         data=data, table=table, x=x, x1=x1, x2=x2, y=y, y1=y1, y2=y2,
@@ -791,6 +799,7 @@ def rect_x(
         sort=sort, domain=domain, tooltip=tooltip,
         tooltip_proximity=tooltip_proximity, tip=tip,
         fit_domain=fit_domain,
+        stat=stat, common=common,
     )
 
 
@@ -823,6 +832,8 @@ def rect_y(
     tooltip_proximity: Literal["x", "y", "xy"] | None = None,
     tip: list[TipEntry] | Literal[False] | None = None,
     fit_domain: FitDomain | None = None,
+    stat: Literal["count", "density", "rate"] | None = None,
+    common: bool | None = None,
 ) -> RectYMark:
     """Vertical rect mark (e.g. histograms along y-axis).
 
@@ -871,6 +882,12 @@ def rect_y(
             refits the mark's value axis once the data settles, ``'live'`` on every result,
             ``'x'`` or ``'y'`` names the axis, ``{'axis': ..., 'mode': ...}`` both; unset or
             ``False`` keeps the axis at its first result's domain.
+        stat: What the bins show: ``'count'`` (the value as aggregated, the default),
+            ``'rate'`` (per unit of the binned axis) or ``'density'`` (area 1). Needs a
+            ``fj.count()`` or ``fj.sum()`` over bins; the value axis is then held, as a
+            ``fj.kde()``'s, and titled ``density`` or ``rate``.
+        common: A density's total: the facet's (``True``, the default), so stacked series
+            add up to the whole's density, or each series' own (``False``), area 1 each.
     """
     return RectYMark(
         data=data, table=table, x=x, x1=x1, x2=x2, y=y, y1=y1, y2=y2,
@@ -881,6 +898,7 @@ def rect_y(
         sort=sort, domain=domain, tooltip=tooltip,
         tooltip_proximity=tooltip_proximity, tip=tip,
         fit_domain=fit_domain,
+        stat=stat, common=common,
     )
 
 

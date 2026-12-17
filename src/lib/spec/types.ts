@@ -415,6 +415,10 @@ export interface RectXMarkSpec extends BaseMarkSpec {
 	dy?: number;
 	preferredYScaleType?: ScaleType | null;
 	fitDomain?: FitDomainProp;
+	/** What the bins show: their totals (default), per unit of the bins, or a density. */
+	stat?: 'count' | 'density' | 'rate';
+	/** A density's total: the facet's (default) or each series' own. */
+	common?: boolean;
 }
 
 export interface RectYMarkSpec extends BaseMarkSpec {
@@ -432,6 +436,10 @@ export interface RectYMarkSpec extends BaseMarkSpec {
 	dy?: number;
 	preferredXScaleType?: ScaleType | null;
 	fitDomain?: FitDomainProp;
+	/** What the bins show: their totals (default), per unit of the bins, or a density. */
+	stat?: 'count' | 'density' | 'rate';
+	/** A density's total: the facet's (default) or each series' own. */
+	common?: boolean;
 }
 
 export interface TextMarkSpec extends BaseMarkSpec, ContinuousScaleTypeSpec {
