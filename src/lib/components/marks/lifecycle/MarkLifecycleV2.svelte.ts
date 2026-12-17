@@ -1864,8 +1864,14 @@ export class MarkLifecycleV2 {
 				}
 				const seen = this.#jsSeen;
 				this.#jsSeen = { dv, data };
-				// A new result is the domain effect's; the same data is nothing.
-				if (!seen || seen.dv !== dv || seen.data === data) return;
+				// A new result is the domain effect's, and takes a scrub's flag with
+				// it: a later palette edit or toggle must not snap for it.
+				if (!seen || seen.dv !== dv) {
+					this.#scrubPending = false;
+					return;
+				}
+				// The same data is nothing.
+				if (seen.data === data) return;
 				this.#handleDataDomains(dv, true);
 				// Set before the version moves, which the drivers read them with.
 				this.#reparamDv = dv;

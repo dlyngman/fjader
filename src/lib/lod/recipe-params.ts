@@ -295,6 +295,8 @@ export const KDE_ADJUST_MIN = 0.1;
 export const KDE_ADJUST_MAX = 10;
 /** Shift+scroll: the factor grows by this every 60 pixels, continuously in between. */
 const KDE_ADJUST_RATIO = 1.25;
+/** A step moving the factor by less than this (in log, about 10 %) snaps; a larger one morphs. */
+const SNAP_LOG_RATIO = 0.1;
 
 /** A factor as said and exported: two significant digits. */
 export function roundAdjust(value: number): number {
@@ -348,7 +350,10 @@ export function createKdeParams(opts: KdeParamsOptions): ParamDescriptor[] {
 				const cur = getAdjust();
 				const next = clamp(cur * KDE_ADJUST_RATIO ** (wheel / STEP_PX));
 				if (next === cur) return false;
-				opts.onScrub?.();
+				// A trackpad's small steps follow the wheel at once; a mouse wheel's
+				// notch (60 to 120 pixels, a factor of 1.25 or more) is a jump, and
+				// morphs as a palette edit does.
+				if (Math.abs(Math.log(next / cur)) < SNAP_LOG_RATIO) opts.onScrub?.();
 				opts.setParam('kde.adjust', next, opts.getBaseAdjust());
 				return true;
 			},

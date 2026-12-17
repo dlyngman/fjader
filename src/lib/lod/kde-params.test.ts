@@ -31,16 +31,35 @@ describe('createKdeParams', () => {
 			onScrub,
 			...s
 		});
-		expect(adjust.scrub!.step(30)).toBe(true);
-		expect(adjust.get()).toBeCloseTo(Math.sqrt(1.25), 12);
-		expect(adjust.scrub!.step(30)).toBe(true);
+		expect(adjust.scrub!.step(20)).toBe(true);
+		expect(adjust.get()).toBeCloseTo(1.25 ** (1 / 3), 12);
+		expect(adjust.scrub!.step(40)).toBe(true);
 		expect(adjust.get()).toBeCloseTo(1.25, 12);
 		// One pixel moves it: no notches.
 		const before = adjust.get() as number;
 		adjust.scrub!.step(-1);
 		expect(adjust.get()).toBeLessThan(before);
-		expect(onScrub).toHaveBeenCalledTimes(3);
+		// 20 and 1 pixels snap; 40 (a factor of 1.16) morphs.
+		expect(onScrub).toHaveBeenCalledTimes(2);
 		expect(adjust.scrub!.readout()).toBe('bandwidth ×1.2');
+	});
+
+	it('a trackpad’s small step snaps; a mouse wheel’s notch (60 px and more) morphs', () => {
+		const s = store();
+		const onScrub = vi.fn();
+		const [adjust] = createKdeParams({
+			getBaseAdjust: () => 1,
+			getBaseCommon: null,
+			onScrub,
+			...s
+		});
+		adjust.scrub!.step(4);
+		expect(onScrub).toHaveBeenCalledTimes(1);
+		adjust.scrub!.step(60);
+		adjust.scrub!.step(-120);
+		expect(onScrub).toHaveBeenCalledTimes(1);
+		// Both changed the value all the same.
+		expect(adjust.get()).toBeCloseTo(1.25 ** (4 / 60 + 1 - 2), 12);
 	});
 
 	it('stops at 0.1 and 10, says so, and a step there changes nothing', () => {
