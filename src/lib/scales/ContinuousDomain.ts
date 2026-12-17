@@ -132,6 +132,28 @@ export class ContinuousDomain {
 }
 
 /**
+ * The least share of the extent a new one inside it may fill and still leave
+ * the axis where it is (fitHolds).
+ */
+export const FIT_HOLD = 0.85;
+
+/**
+ * Whether a new extent leaves the axis at `current`: inside it, and filling at
+ * least FIT_HOLD of it. A fitted axis follows the view continuously and is not
+ * rounded, so without this every correction after a rebin (a moved window's
+ * result, the driving axis settling) nudged it by a few per cent, each its own
+ * spring and tick crossfade. Data that outgrows the axis, or shrinks well
+ * inside it (a rebin's change of unit), still moves it. Asked of the union of
+ * every mark's fit (LinearScaleState.setFit), so each mark's fit is stored
+ * whether or not the axis moves.
+ */
+export function fitHolds(next: ArrayLike<number>, current: ArrayLike<number>): boolean {
+	const span = current[1] - current[0];
+	if (!(span > 0)) return false;
+	return next[0] >= current[0] && next[1] <= current[1] && (next[1] - next[0]) / span >= FIT_HOLD;
+}
+
+/**
  * Pinned ends in place of an extent's: `lo`/`hi` null where the data decides.
  * Null when the pins cross the data's other end (no range to draw); the
  * caller then keeps the data's extent.

@@ -5,8 +5,7 @@ import {
 	windowedFit,
 	extentFromFitRow,
 	withBaseline,
-	withHeadroom,
-	fitHolds
+	withHeadroom
 } from './fit-domain';
 import { FitDomain, type FitDomainHost } from './fit-domain.svelte';
 
@@ -367,26 +366,5 @@ describe('withHeadroom: room past the data, the same for any data', () => {
 
 	it('a zero-width extent is left as it is', () => {
 		expect(withHeadroom([7, 7])).toEqual([7, 7]);
-	});
-});
-
-describe('fitHolds: a small correction leaves the axis where it is', () => {
-	it('inside the target and filling 85 % of it: holds', () => {
-		expect(fitHolds([0, 95.55], [0, 99.75])).toBe(true);
-		expect(fitHolds([0, 85], [0, 99.75])).toBe(true);
-	});
-
-	it('outgrowing the target, or shrinking well inside it (a change of unit): moves', () => {
-		expect(fitHolds([0, 104], [0, 99.75])).toBe(false);
-		expect(fitHolds([0, 26.25], [0, 99.75])).toBe(false);
-	});
-
-	it('a signed fit must sit inside at both ends', () => {
-		expect(fitHolds([-45, 65], [-50, 70])).toBe(true);
-		expect(fitHolds([-55, 65], [-50, 70])).toBe(false);
-	});
-
-	it('no target width: moves', () => {
-		expect(fitHolds([0, 1], [0, 0])).toBe(false);
 	});
 });

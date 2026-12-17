@@ -41,18 +41,17 @@ function isMass(value: unknown): boolean {
 /**
  * The binned axis's bins and the value axis across from it: bins on `x` or
  * `x1` (a line's x, a RectYMark's extent) give `y`; on `y` or `y1`, `x`.
- * Null without bins.
+ * Null without bins, or with bins on both axes.
  */
 export function binnedValueAxis(
 	select: Record<string, unknown>
 ): { bins: AutoBinNode; value: 'x' | 'y' } | null {
-	for (const [binned, value] of [
-		['x', 'y'],
-		['y', 'x']
-	] as const) {
-		const bins = [select[binned], select[`${binned}1`]].find(isBinExpression);
-		if (bins) return { bins, value };
-	}
+	const x = [select.x, select.x1].find(isBinExpression);
+	const y = [select.y, select.y1].find(isBinExpression);
+	// Bins on both axes (a heatmap): no value axis, whatever its transforms.
+	if (x && y) return null;
+	if (x) return { bins: x, value: 'y' };
+	if (y) return { bins: y, value: 'x' };
 	return null;
 }
 

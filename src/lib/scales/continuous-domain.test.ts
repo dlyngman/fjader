@@ -5,7 +5,7 @@
  */
 import { describe, it, expect } from 'vitest';
 import { scaleLinear } from 'd3-scale';
-import { ContinuousDomain, applyPins } from './ContinuousDomain';
+import { ContinuousDomain, applyPins, fitHolds } from './ContinuousDomain';
 import { LinearScaleState } from './LinearScaleState.svelte';
 import { LogScaleState } from './LogScaleState.svelte';
 import { TimeScaleState } from './TimeScaleState.svelte';
@@ -328,5 +328,55 @@ describe('a fitted axis is not rounded', () => {
 		expect(s.effectiveExtent).toEqual(niced(0, 6.6));
 		s.setFit([0, 7.35], 'mark-1', { instant: true });
 		expect(s.effectiveExtent).toEqual([0, 7.35]);
+	});
+});
+
+describe('fitHolds: a small correction leaves the axis where it is', () => {
+	it('inside the target and filling 85 % of it: holds', () => {
+		expect(fitHolds([0, 95.55], [0, 99.75])).toBe(true);
+		expect(fitHolds([0, 85], [0, 99.75])).toBe(true);
+	});
+
+	it('outgrowing the target, or shrinking well inside it (a change of unit): moves', () => {
+		expect(fitHolds([0, 104], [0, 99.75])).toBe(false);
+		expect(fitHolds([0, 26.25], [0, 99.75])).toBe(false);
+	});
+
+	it('a signed fit must sit inside at both ends', () => {
+		expect(fitHolds([-45, 65], [-50, 70])).toBe(true);
+		expect(fitHolds([-55, 65], [-50, 70])).toBe(false);
+	});
+
+	it('no target width: moves', () => {
+		expect(fitHolds([0, 1], [0, 0])).toBe(false);
+	});
+});
+
+describe('a held fit on a shared axis', () => {
+	it('every mark’s fit is stored though the axis holds: no stale fit narrows it later', () => {
+		const s = linear([0, 870]);
+		s.setFit([0, 1000], 'mark-1', { instant: true });
+		s.setFit([0, 200], 'mark-b', { instant: true });
+		expect(s.effectiveExtent).toEqual([0, 1000]);
+		// B grows inside the axis: a small correction, the axis holds.
+		s.setFit([0, 945], 'mark-b', { instant: true });
+		expect(s.effectiveExtent).toEqual([0, 1000]);
+		// A drops: the union is of B's current fit, [0, 945], not its old
+		// [0, 200], which narrowed the axis to [0, 315] and clipped B. Inside the
+		// axis and filling it, the union holds.
+		s.setFit([0, 315], 'mark-1', { instant: true });
+		expect(s.effectiveExtent).toEqual([0, 1000]);
+		// B shrinks well inside: the axis follows the union of both current fits.
+		s.setFit([0, 400], 'mark-b', { instant: true });
+		expect(s.effectiveExtent).toEqual([0, 400]);
+	});
+
+	it('a fit that outgrows the axis, or shrinks well inside it, moves it', () => {
+		const s = linear([0, 870]);
+		s.setFit([0, 1000], 'mark-1', { instant: true });
+		s.setFit([0, 1100], 'mark-1', { instant: true });
+		expect(s.effectiveExtent).toEqual([0, 1100]);
+		s.setFit([0, 300], 'mark-1', { instant: true });
+		expect(s.effectiveExtent).toEqual([0, 300]);
 	});
 });

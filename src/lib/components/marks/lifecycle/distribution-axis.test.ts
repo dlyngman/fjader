@@ -66,6 +66,10 @@ describe('distributionAxisOf: the axis held', () => {
 		expect(distributionAxisOf({ x1: bin('v'), y2: avg('w') }, [])).toBeNull();
 		expect(distributionAxisOf({ x: 'v', y: count() }, [kde()])).toBeNull();
 	});
+
+	it('none for bins on both axes (a heatmap), even with a kde()', () => {
+		expect(distributionAxisOf({ x: bin('a'), y: bin('b'), fill: count() }, [kde()])).toBeNull();
+	});
 });
 
 describe('withDistributionAxis', () => {

@@ -120,26 +120,6 @@ export function withHeadroom([lo, hi]: readonly [number, number]): [number, numb
 	return [lo !== 0 ? lo - pad : lo, hi !== 0 ? hi + pad : hi];
 }
 
-/**
- * The least share of the axis a fit inside it may fill and still leave the
- * axis where it is (fitHolds).
- */
-export const FIT_HOLD = 0.85;
-
-/**
- * Whether a new fit leaves the axis where it is heading (`target`): inside it,
- * and filling at least FIT_HOLD of it. A fit follows the view continuously and
- * is not rounded (ContinuousDomain), so without this every correction after a
- * rebin (a window's result, the driving axis settling) nudged the axis by a
- * few per cent, each its own spring and tick crossfade. Data that outgrows the
- * axis, or shrinks well inside it (a rebin's change of unit), still moves it.
- */
-export function fitHolds([lo, hi]: readonly [number, number], target: ArrayLike<number>): boolean {
-	const span = target[1] - target[0];
-	if (!(span > 0)) return false;
-	return lo >= target[0] && hi <= target[1] && (hi - lo) / span >= FIT_HOLD;
-}
-
 /** The fit as registered: widened to include 0 when the mark draws from a zero baseline. */
 export function withBaseline(
 	[lo, hi]: readonly [number, number],

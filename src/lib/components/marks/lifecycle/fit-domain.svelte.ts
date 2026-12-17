@@ -24,7 +24,6 @@ import {
 	extentFromFitRow,
 	fitSuppressed,
 	fitWindowUnchanged,
-	fitHolds,
 	withBaseline,
 	withHeadroom
 } from './fit-domain';
@@ -307,12 +306,6 @@ export class FitDomain {
 		// Room above the highest value (below the lowest) on a linear value axis.
 		const linear = scaleState?.scaleType === 'linear';
 		const [lo, hi] = linear ? withHeadroom(based) : based;
-		// Close enough to where the axis is heading: it stays (fitHolds).
-		const target = linear ? (scaleState as ContinuousScaleState).domain?.target : null;
-		if (target && fitHolds([lo, hi], target)) {
-			if (drivingDomain) this.#lastTarget = [drivingDomain[0], drivingDomain[1]];
-			return;
-		}
 		if (
 			// A flat extent with no baseline to widen it has no width to fit.
 			hi > lo &&
