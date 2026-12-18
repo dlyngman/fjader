@@ -3635,33 +3635,43 @@ export class MarkLifecycleV2 {
 		return !!this.resident && this.#selectionMask.masked && !this.#selectionMask.drawn?.ready;
 	}
 
-	// Processed data with JS transforms applied — reads from MarkHandle
-	data: DataAccessor | null = $derived.by(() => {
+	/**
+	 * The result as the JS transforms take it: one accessor a result, so its
+	 * columns are read once (ArrowDataAccessor's cache) and a parameter's
+	 * scrub, which reruns `data` on the same result, reads none again and
+	 * fills no constant again. A new result replaces it, and its arrays go
+	 * with it.
+	 */
+	#baseData: DataAccessor | null = $derived.by(() => {
 		const arrow = this.#handle?.arrowTable;
 		if (!arrow) return null;
 
 		// The query's select names its columns by channel: x, y, fill, …
-		let accessor: DataAccessor = new ArrowDataAccessor(arrow);
+		const accessor = new ArrowDataAccessor(arrow);
+		if (!this.#transformCompiler.hasJSTransforms()) return accessor;
+
+		// Constant channels as overlays, for the JS transforms to read
+		const constants = this.#config.constants;
+		if (!constants) return accessor;
+		const overlays: Record<string, Float32Array> = {};
+		for (const key in constants) {
+			if (!accessor.hasColumn(key)) {
+				const arr = new Float32Array(accessor.length);
+				arr.fill(constants[key]);
+				overlays[key] = arr;
+			}
+		}
+		return Object.keys(overlays).length > 0 ? accessor.withOverlays(overlays) : accessor;
+	});
+
+	// Processed data with JS transforms applied — reads from MarkHandle
+	data: DataAccessor | null = $derived.by(() => {
+		const accessor = this.#baseData;
+		if (!accessor) return null;
 
 		// Fast path: no JS transforms
 		if (!this.#transformCompiler.hasJSTransforms()) {
 			return accessor;
-		}
-
-		// Inject constant channel values as overlays
-		const constants = this.#config.constants;
-		if (constants) {
-			const overlays: Record<string, Float32Array> = {};
-			for (const key in constants) {
-				if (accessor.getColumn(key) === null) {
-					const arr = new Float32Array(accessor.length);
-					arr.fill(constants[key]);
-					overlays[key] = arr;
-				}
-			}
-			if (Object.keys(overlays).length > 0) {
-				accessor = accessor.withOverlays(overlays);
-			}
 		}
 
 		// Getters: a scale is read, and so tracked, only by a transform that uses

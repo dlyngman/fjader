@@ -200,6 +200,6 @@ export class MarkSeries {
 	ready: boolean = $derived.by(() => {
 		if (!this.#field) return true;
 		if (!this.scaleState?.ready) return false;
-		return !this.#idsOnColor || !!this.#setupState()?.data?.getColumn(SERIES_CHANNEL);
+		return !this.#idsOnColor || !!this.#setupState()?.data?.hasColumn(SERIES_CHANNEL);
 	});
 }

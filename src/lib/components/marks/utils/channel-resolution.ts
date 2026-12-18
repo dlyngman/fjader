@@ -98,11 +98,11 @@ export function resolveConstantChannel({
 	fallback
 }: Omit<ResolveChannelParams, 'instanceCount'>): number | null {
 	if (dataAccessor && tryColumns) {
-		for (const col of tryColumns) if (dataAccessor.getColumn(col)) return null;
+		for (const col of tryColumns) if (dataAccessor.hasColumn(col)) return null;
 	}
 	if (Array.isArray(value) || ArrayBuffer.isView(value)) return null;
 	if (typeof value === 'number') return value;
-	if (dataAccessor && channel && dataAccessor.getColumn(channel)) return null;
+	if (dataAccessor && channel && dataAccessor.hasColumn(channel)) return null;
 	return fallback ?? null;
 }
 
