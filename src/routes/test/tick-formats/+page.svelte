@@ -14,6 +14,8 @@
 	 *   4. symlog, both signs, "+,.0f"
 	 *   5. symlog, all negative, no format: ticks like -10k, not raw numbers
 	 *   6. time, "%b %Y"
+	 *   7. linear, no format of its own, on chart 1's scale: reads like chart 1
+	 *      (the format the charts on a scale agree on)
 	 */
 	import { initFjader } from '$lib';
 	import { onMount } from 'svelte';
@@ -55,7 +57,8 @@
 		{ title: '3. log, a function (same scale as 2)', x: 'pos', type: 'log', format: unit },
 		{ title: '4. symlog, both signs, "+,.0f"', x: 'mixed', type: 'symlog', format: '+,.0f' },
 		{ title: '5. symlog, all negative, no format', x: 'neg', type: 'symlog', format: null },
-		{ title: '6. time, "%b %Y"', x: 'day', type: null, format: '%b %Y' }
+		{ title: '6. time, "%b %Y"', x: 'day', type: null, format: '%b %Y' },
+		{ title: '7. linear, no format, same scale as 1', x: 'i', type: null, format: null }
 	];
 </script>
 

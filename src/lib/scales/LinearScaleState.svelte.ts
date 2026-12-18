@@ -416,15 +416,28 @@ export class LinearScaleState {
 	/** The revisions handed to RestTicks: unique, so a dropped count's next frame is new too. */
 	#tickRevision = 0;
 	/**
-	 * tickFormatFor's formatters, by count and then by format, with the tick
-	 * revision each was made for: consumers asking for different counts, or
+	 * tickFormatFor's formatters with the tick revision each was made for, by
+	 * count and then by format: consumers asking for different counts, or
 	 * charts sharing this scale and formatting it each their own way, do not
-	 * replace each other's. A handful of entries: a format is an axis prop.
+	 * replace each other's. A specifier (or none) by value; a function by
+	 * identity, weakly, so a chart's inline closure goes with the chart.
 	 */
 	#formatCache = new Map<
 		number,
-		Map<ValueFormat | null, { fn: (value: number) => string; revision: number }>
+		Map<string | null, { fn: (value: number) => string; revision: number }>
 	>();
+	#fnFormatCache = new WeakMap<
+		(value: unknown) => string,
+		Map<number, { fn: (value: number) => string; revision: number }>
+	>();
+	/** Each chart's axis format on this scale, by chart id (setAxisFormat). */
+	#axisFormats = new Map<string, ValueFormat>();
+	/**
+	 * The format the charts on this scale agree on, for a reader that passes
+	 * none: the one set where every chart that set one set the same, else null
+	 * (none set, or two disagree), whatever order they mounted in.
+	 */
+	#sharedFormat: ValueFormat | null = $state(null);
 
 	// --- Unit-change tween ---
 	/**
@@ -1251,8 +1264,33 @@ export class LinearScaleState {
 	 */
 	tickFormat(count?: number, format: ValueFormat | null = null): (value: number) => string {
 		this._version; // Register Svelte dependency for reactivity
-		if (typeof format === 'function') return this.adaptCustomFormat(format);
-		return this.buildTickFormat(count, format ?? undefined);
+		const effective = format ?? this.#sharedFormat;
+		if (typeof effective === 'function') return this.adaptCustomFormat(effective);
+		return this.buildTickFormat(count, effective ?? undefined);
+	}
+
+	/**
+	 * A chart's axis format on this scale (its AxisBottom's or AxisLeft's
+	 * tickFormat), or null to withdraw it (ChartScales, when the chart's
+	 * scale or format changes, or it goes). Charts sharing the scale that set
+	 * the same format make it the format of a reader passing none: a linked
+	 * chart with no axis format of its own reads like the one that has it.
+	 */
+	setAxisFormat(chartId: string, format: ValueFormat | null): void {
+		if (format == null) this.#axisFormats.delete(chartId);
+		else this.#axisFormats.set(chartId, format);
+		let shared: ValueFormat | null = null;
+		let first = true;
+		for (const f of this.#axisFormats.values()) {
+			if (first) {
+				shared = f;
+				first = false;
+			} else if (f !== shared) {
+				shared = null;
+				break;
+			}
+		}
+		if (shared !== this.#sharedFormat) this.#sharedFormat = shared;
 	}
 
 	/**
@@ -1298,19 +1336,32 @@ export class LinearScaleState {
 		format: ValueFormat | null = null
 	): (value: number) => string {
 		this._ticksVersion;
+		const effective = format ?? this.#sharedFormat;
 		this.#restFrame(count);
 		const revision = this.#restTicks.get(count)!.revision;
-		let byFormat = this.#formatCache.get(count);
-		if (!byFormat) this.#formatCache.set(count, (byFormat = new Map()));
-		const cached = byFormat.get(format);
+		let entries: Map<number, { fn: (value: number) => string; revision: number }> | undefined;
+		let byFormat:
+			| Map<string | null, { fn: (value: number) => string; revision: number }>
+			| undefined;
+		let cached: { fn: (value: number) => string; revision: number } | undefined;
+		if (typeof effective === 'function') {
+			entries = this.#fnFormatCache.get(effective);
+			if (!entries) this.#fnFormatCache.set(effective, (entries = new Map()));
+			cached = entries.get(count);
+		} else {
+			byFormat = this.#formatCache.get(count);
+			if (!byFormat) this.#formatCache.set(count, (byFormat = new Map()));
+			cached = byFormat.get(effective);
+		}
 		if (cached && cached.revision === revision) return cached.fn;
 		// Untracked: a subclass's tickFormat reads the per-frame version, and the
 		// formatter changes only with the ticks (the revision above).
-		const fn = untrack(() => this.tickFormat(count, format));
+		const fn = untrack(() => this.tickFormat(count, effective));
 		if (cached) {
 			cached.fn = fn;
 			cached.revision = revision;
-		} else byFormat.set(format, { fn, revision });
+		} else if (entries) entries.set(count, { fn, revision });
+		else byFormat!.set(effective as string | null, { fn, revision });
 		return fn;
 	}
 
@@ -1319,8 +1370,9 @@ export class LinearScaleState {
 	 * Useful for tooltips, labels, etc.
 	 */
 	formatValue(value: number, format: ValueFormat | null = null): string {
-		if (typeof format === 'function') return this.adaptCustomFormat(format)(value);
-		return this.formatPointValue(value, format ?? undefined);
+		const effective = format ?? this.#sharedFormat;
+		if (typeof effective === 'function') return this.adaptCustomFormat(effective)(value);
+		return this.formatPointValue(value, effective ?? undefined);
 	}
 
 	/**

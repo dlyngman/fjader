@@ -39,7 +39,8 @@ import { FacetCellScales } from './FacetCellScales';
 import {
 	LinearScaleState,
 	DEFAULT_PAN_LIMIT,
-	DEFAULT_ZOOM_LIMIT
+	DEFAULT_ZOOM_LIMIT,
+	type ValueFormat
 } from '$lib/scales/LinearScaleState.svelte';
 
 /** Type guard: narrows ScaleStateInstance to ContinuousScaleState via supportsPanZoom. */
@@ -97,6 +98,8 @@ interface ChartScalesConfig {
 	entranceGate?: EntranceGate | null;
 	/** Reactive getter for the chart's bin step multiplier (owned by ChartConfig). */
 	getBinStepMultiplier?: () => number;
+	/** The chart's axis formats (its declarations' tickFormat), registered on its scales (setAxisFormat). */
+	axisFormat?: (axis: 'x' | 'y') => ValueFormat | null;
 	/** Persist a clamped bin step multiplier back to ChartConfig. */
 	setBinStepMultiplier?: (value: number) => void;
 }
@@ -232,6 +235,27 @@ export class ChartScales {
 			);
 			this.#applyPinned('x', this.#xScaleInstance, this.config.xDomain ?? null);
 			this.#applyPinned('y', this.#yScaleInstance, this.config.yDomain ?? null);
+		});
+
+		// Effect: the chart's axis formats on its scales, for charts sharing a
+		// scale with no format of their own (LinearScaleState.setAxisFormat).
+		// Withdrawn when the scale or the format changes, and when the chart
+		// goes. Untracked: setting one writes the scale's shared format.
+		$effect(() => {
+			const x = this.#xScaleInstance;
+			const y = this.#yScaleInstance;
+			const fx = this.config.axisFormat?.('x') ?? null;
+			const fy = this.config.axisFormat?.('y') ?? null;
+			const chartId = this.chartId;
+			untrack(() => {
+				if (x instanceof LinearScaleState) x.setAxisFormat(chartId, fx);
+				if (y instanceof LinearScaleState) y.setAxisFormat(chartId, fy);
+			});
+			return () =>
+				untrack(() => {
+					if (x instanceof LinearScaleState) x.setAxisFormat(chartId, null);
+					if (y instanceof LinearScaleState) y.setAxisFormat(chartId, null);
+				});
 		});
 
 		// Effect: Notify GPU coordinator of scale mapping changes

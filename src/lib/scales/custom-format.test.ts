@@ -101,6 +101,46 @@ describe('one scale, two charts formatting it', () => {
 	});
 });
 
+describe('charts sharing a scale, by their axis formats (setAxisFormat)', () => {
+	const unit = (v: unknown) => `${v} u`;
+
+	it('a chart with no format of its own reads like the one that set one', () => {
+		const s = onScreen(new LogScaleState('x', [1, 100000]), 1, 100000);
+		s.setAxisFormat('overview', '$,.0f');
+		expect(s.formatValue(3000)).toBe('$3,000');
+		expect(s.tickFormatFor()(1000)).toBe('$1,000');
+	});
+
+	it('two that disagree each keep theirs, and a third with none reads the default', () => {
+		const s = onScreen(new LogScaleState('x', [1, 100000]), 1, 100000);
+		s.setAxisFormat('a', '$,.0f');
+		s.setAxisFormat('b', unit);
+		expect(s.formatValue(3000, '$,.0f')).toBe('$3,000');
+		expect(s.formatValue(3000, unit)).toBe('3000 u');
+		const plain = s.formatValue(3000);
+		expect(plain).not.toContain('$');
+		expect(plain).not.toContain('u');
+		// Whatever order they set it in.
+		const t = onScreen(new LogScaleState('x', [1, 100000]), 1, 100000);
+		t.setAxisFormat('b', unit);
+		t.setAxisFormat('a', '$,.0f');
+		expect(t.formatValue(3000)).toBe(plain);
+	});
+
+	it('the format goes with the chart that set it', () => {
+		const s = onScreen(new LogScaleState('x', [1, 100000]), 1, 100000);
+		const plain = s.formatValue(3000);
+		s.setAxisFormat('overview', '$,.0f');
+		s.setAxisFormat('overview', null);
+		expect(s.formatValue(3000)).toBe(plain);
+		// And when one of two that disagreed goes, the other's is shared again.
+		s.setAxisFormat('a', '$,.0f');
+		s.setAxisFormat('b', unit);
+		s.setAxisFormat('b', null);
+		expect(s.formatValue(3000)).toBe('$3,000');
+	});
+});
+
 describe('a symlog axis with no format', () => {
 	it('labels an all-negative axis as its magnitudes, not raw numbers', () => {
 		const s = onScreen(new SymlogScaleState('x', [-100000, -1]), -100000, -1);
