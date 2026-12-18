@@ -14,7 +14,8 @@ import {
 	resolveScaleConfiguration,
 	type ScaleRequirement
 } from '$lib/scales/ScalePriorities';
-import { ruleScaleRequirements } from './rule-scale';
+import { ruleFitAxis, ruleScaleRequirements } from './rule-scale';
+import { resolveFitDomain } from './fit-domain';
 
 /** What a line registers for x: its column's type, or the one it is given. */
 const line = (type: string): ScaleRequirement => ({
@@ -73,5 +74,26 @@ describe('ruleScaleRequirements', () => {
 			__fitDomain: true
 		});
 		expect(ruleScaleRequirements('x', 'linear', true, fit).x?.config).toEqual({});
+	});
+});
+
+describe("a rule's fitDomain with no axis named", () => {
+	it('fits the extent axis of a rule with an extent, as the X and Y marks mirror', () => {
+		// RuleMarkY y="category" x1="lo" x2="hi": x is the value axis, as on BarMarkX.
+		expect(resolveFitDomain(true, ruleFitAxis('y', true))?.axis).toBe('x');
+		expect(resolveFitDomain(true, ruleFitAxis('x', true))?.axis).toBe('y');
+	});
+
+	it('fits the position axis of a rule with none (no longer a y it does not have)', () => {
+		expect(resolveFitDomain(true, ruleFitAxis('x', false))?.axis).toBe('x');
+		expect(resolveFitDomain(true, ruleFitAxis('y', false))?.axis).toBe('y');
+	});
+
+	it('fits the axis the prop names, whatever the rule', () => {
+		expect(resolveFitDomain('y', ruleFitAxis('y', true))?.axis).toBe('y');
+		expect(resolveFitDomain({ axis: 'x', mode: 'live' }, ruleFitAxis('x', true))).toEqual({
+			axis: 'x',
+			mode: 'live'
+		});
 	});
 });

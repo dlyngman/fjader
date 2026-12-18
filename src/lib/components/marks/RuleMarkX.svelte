@@ -7,7 +7,12 @@
 	import { GridLine } from '../rendering';
 	import { rulesDriver, type RulesDriver, type RulesInputs } from '../rendering/RulesDriver.svelte';
 	import { getGPUContext } from '$lib/gpu';
-	import { rulePositionType, ruleScaleRequirements, RULE_SCALE_TYPES } from './utils/rule-scale';
+	import {
+		ruleFitAxis,
+		rulePositionType,
+		ruleScaleRequirements,
+		RULE_SCALE_TYPES
+	} from './utils/rule-scale';
 	import { isColorConstant, DEFAULT_STROKE_COLOR } from '$lib/scales/color-utils';
 	import {
 		buildSelectFromChannels,
@@ -220,8 +225,9 @@
 	// the schema loads, and the lifecycle waits for it.
 	const positionType = $derived(entry ? rulePositionType(entry.x, entry.table) : null);
 
-	// The mark's fit (fitDomain), resolved: y where the prop names no axis.
-	const resolvedFit = $derived(resolveFitDomain(entry?.fitDomain, 'y'));
+	// The mark's fit (fitDomain), resolved: its extent axis (y) where the prop
+	// names none and it has one, else its position axis (x).
+	const resolvedFit = $derived(resolveFitDomain(entry?.fitDomain, ruleFitAxis('x', hasExtent)));
 
 	const config = $derived.by(() => {
 		if (!entry || !positionType) return null;

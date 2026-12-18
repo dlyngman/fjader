@@ -32,6 +32,18 @@ export function rulePositionType(
 	return RULE_SCALE_TYPES.includes(type) ? type : 'linear';
 }
 
+/**
+ * The axis a rule's `fitDomain` fits where the prop names none: its extent
+ * axis when it has an extent (a range or error bar, whose span is the value),
+ * else its position axis. RuleMarkX: y, else x; RuleMarkY: x, else y, as the
+ * other X and Y marks mirror each other. A rule fits another axis when the
+ * prop names it (`fitDomain="y"`).
+ */
+export function ruleFitAxis(position: 'x' | 'y', hasExtent: boolean): 'x' | 'y' {
+	const cross = position === 'x' ? 'y' : 'x';
+	return hasExtent ? cross : position;
+}
+
 /** A rule's scale requirements: `position` is the axis its lines stand on. */
 export function ruleScaleRequirements(
 	position: 'x' | 'y',
