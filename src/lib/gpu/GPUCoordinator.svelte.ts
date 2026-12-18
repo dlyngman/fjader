@@ -93,6 +93,12 @@ import {
 
 /** How long the pointer rests over a chart before its pan image is drawn ahead, ms. */
 const IMAGE_PREP_DELAY_MS = 150;
+/**
+ * The longest a chart holds its last frame for a scale's first domain
+ * (#chartWaitsForDomains): a result normally lands in a few frames, and a
+ * table that fails or is empty gives none.
+ */
+const DOMAIN_WAIT_MS = 1000;
 
 /** Frames after a zoom in which no pan image is drawn whole (~250 ms at 120 Hz). */
 const IMAGE_AFTER_ZOOM_FRAMES = 30;
@@ -197,6 +203,8 @@ interface ChartConfig {
 	/** Whether both scales were known when `immediates` was written this frame. */
 	scalesKnown: boolean;
 	_lastRenderFrame: number;
+	/** When the chart began waiting for a scale's first domain (#chartWaitsForDomains), or 0. */
+	domainWaitSince: number;
 	_isDirty: boolean;
 	/** The entrance this chart makes, with reduced motion already applied. */
 	entranceMode: EntranceMode;
@@ -1970,7 +1978,35 @@ export class GPUCoordinator {
 		for (let i = 0; i < plan.length; i++) {
 			if (plan[i].renderer.scaleTypesStale) return true;
 		}
-		return false;
+		return this.#chartWaitsForDomains(chart);
+	}
+
+	/**
+	 * Whether a chart waits for a scale's first domain: an axis scale whose
+	 * domain is still the constructor's placeholder (LinearScaleState
+	 * .domainKnown), as a table switch leaves one for the moment before its
+	 * extent lands. Drawn then, the grid and the marks show [0, 100] for a
+	 * frame; held, the canvas keeps its last frame. A band axis has no
+	 * placeholder and never holds a chart. At most DOMAIN_WAIT_MS: a table
+	 * that fails or comes back empty gives no extent, and its chart must not
+	 * keep the last table's picture.
+	 */
+	#chartWaitsForDomains(chart: ChartConfig): boolean {
+		// Per frame for every chart: no array, no closure.
+		const unknown = this.#domainUnknown(chart.xScaleId) || this.#domainUnknown(chart.yScaleId);
+		if (!unknown) {
+			chart.domainWaitSince = 0;
+			return false;
+		}
+		const now = performance.now();
+		if (chart.domainWaitSince === 0) chart.domainWaitSince = now;
+		return now - chart.domainWaitSince < DOMAIN_WAIT_MS;
+	}
+
+	#domainUnknown(scaleId: string | null | undefined): boolean {
+		if (!scaleId) return false;
+		const scale = this.#scaleIdToInstance.get(scaleId) as { domainKnown?: boolean } | undefined;
+		return scale?.domainKnown === false;
 	}
 
 	/**
@@ -2908,6 +2944,7 @@ export class GPUCoordinator {
 			immediateRows: new Uint32Array(0),
 			scalesKnown: false,
 			_lastRenderFrame: -1,
+			domainWaitSince: 0,
 			_isDirty: false,
 			entranceMode: resolveEntrance(config.entrance),
 			entranceStarted: false,

@@ -688,6 +688,23 @@ export class LinearScaleState {
 	// EXTERNAL DOMAIN (for useXSelection consumer scales)
 	// ===========================================================================
 
+	/**
+	 * Whether the domain is the data's, not the constructor's placeholder
+	 * ([0, 100]): an extent has landed (a mark's data, an unused axis's
+	 * placeholder extent), another scale drives it (useXSelection), or both
+	 * ends are pinned. A chart drawing through a scale that is not holds its
+	 * last frame (GPUCoordinator): a table switch replaces the axis scales,
+	 * and a frame drawn before their first extent showed [0, 100].
+	 */
+	get domainKnown(): boolean {
+		const pinned = this.#pinned;
+		return (
+			this.#hadExtent ||
+			this.#externalDomainActive ||
+			(pinned !== null && pinned[0] != null && pinned[1] != null)
+		);
+	}
+
 	/** Set domain from external source (suppresses data-driven resetZoom). */
 	setExternalDomain(min: number, max: number): void {
 		this.#externalDomainActive = true;
