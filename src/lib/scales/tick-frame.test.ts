@@ -165,7 +165,7 @@ describe('tickFrame', () => {
 		s.discrete(() => s.domain.set([0, 100], { instant: true }));
 		frames(s, 30);
 		expect(s.tickFrame(5).some((e) => e.alpha < 1)).toBe(true);
-		s.setPanContext({ screenToDataRatio: 1, axis: 'y', initialScreenPos: 0 });
+		s.setPanContext({ screenSize: 500, axis: 'y', initialScreenPos: 0 });
 		frames(s, 1);
 		const frame = s.tickFrame(5);
 		expect(frame.map((e) => e.value)).toEqual(s.getTicks(5));

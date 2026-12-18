@@ -100,7 +100,7 @@ describe('the query origin keyed to the target', () => {
 		show(scale, 3 * YEAR, HOUR);
 		const moves = new OriginMoves(scale);
 		const width = 1000; // px
-		scale.setPanContext({ screenToDataRatio: HOUR / width, axis: 'x', initialScreenPos: 0 });
+		scale.setPanContext({ screenSize: width, axis: 'x', initialScreenPos: 0 });
 		// 200 screens, a 10 px step a frame.
 		for (let x = 0; x >= -200 * width; x -= 10) {
 			scale.updatePanPosition(x, 0);
@@ -150,7 +150,7 @@ describe('the query origin keyed to the target', () => {
 		const [lo] = scale.domain.current;
 		expect(lo).toBeGreaterThan(YEAR + 64 * HOUR);
 		expect(lo).toBeLessThan(9 * YEAR - 64 * HOUR);
-		scale.setPanContext({ screenToDataRatio: 1, axis: 'x', initialScreenPos: 0 });
+		scale.setPanContext({ screenSize: 1000, axis: 'x', initialScreenPos: 0 });
 		moves.look();
 		expect(moves.count).toBe(2);
 		const [a, b] = scale.domain.target;
@@ -216,7 +216,7 @@ describe('a t0 move', () => {
 	it('moves a drag in progress with it: the next pan step does not jump', () => {
 		const scale = tenYears();
 		show(scale, 5 * YEAR, HOUR);
-		scale.setPanContext({ screenToDataRatio: HOUR / 1000, axis: 'x', initialScreenPos: 0 });
+		scale.setPanContext({ screenSize: 1000, axis: 'x', initialScreenPos: 0 });
 		scale.updatePanPosition(-100, 0);
 		const before = scale.offsetToDate(scale.domain.target[0])!.getTime();
 		scale.addDatetimeExtent([new Date(T0 - YEAR * 1000), new Date(T0)], 'n', { instant: true });

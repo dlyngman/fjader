@@ -74,7 +74,11 @@ export class ParallelAxisReorder {
 		}
 		this.animatedAxisXPositions = positions;
 		if (allAtRest && this.#axisAnimating) {
-			for (const s of this.#axisSprings) {
+			// The others are at rest: snap them to their slots. Not the held
+			// axis, which is where the pointer is (it is not stepped either).
+			for (let d = 0; d < this.#axisSprings.length; d++) {
+				if (d === this.reorderDataIdx) continue;
+				const s = this.#axisSprings[d];
 				s.current = s.target;
 				s.velocity = 0;
 				s.configure(REORDER_STIFFNESS);

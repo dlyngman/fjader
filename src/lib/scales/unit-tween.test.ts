@@ -150,7 +150,7 @@ describe('a unit-change tween', () => {
 		const before = frames(s, 15);
 		const [lo, hi] = before[before.length - 1];
 		// A 500 px plot, dragged 100 px: a fifth of the drawn domain.
-		s.setPanContext({ screenToDataRatio: (hi - lo) / 500, axis: 'y', initialScreenPos: 0 });
+		s.setPanContext({ screenSize: 500, axis: 'y', initialScreenPos: 0 });
 		s.updatePanPosition(0, 100);
 		const target = s.domain.target;
 		s.updateRenderState(0);

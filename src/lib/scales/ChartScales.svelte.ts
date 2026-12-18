@@ -61,9 +61,8 @@ function columnTitle(channel: unknown): string | null | undefined {
 interface PanContext {
 	initialScreenPos: number;
 	initialDomain: number[];
-	screenToDataRatio: number;
 	domainWidth: number;
-	screenDimension: number;
+	screenSize: number;
 	axis: 'x' | 'y';
 	lastScreenPos: number;
 }
@@ -151,9 +150,8 @@ export class ChartScales {
 	_xPanContext: PanContext = {
 		initialScreenPos: 0,
 		initialDomain: [0, 0],
-		screenToDataRatio: 0,
 		domainWidth: 0,
-		screenDimension: 0,
+		screenSize: 0,
 		axis: 'x',
 		lastScreenPos: 0
 	};
@@ -161,9 +159,8 @@ export class ChartScales {
 	_yPanContext: PanContext = {
 		initialScreenPos: 0,
 		initialDomain: [0, 0],
-		screenToDataRatio: 0,
 		domainWidth: 0,
-		screenDimension: 0,
+		screenSize: 0,
 		axis: 'y',
 		lastScreenPos: 0
 	};
@@ -1052,9 +1049,8 @@ export class ChartScales {
 			this._xPanContext.initialScreenPos = x;
 			this._xPanContext.initialDomain[0] = currentDomain[0];
 			this._xPanContext.initialDomain[1] = currentDomain[1];
-			this._xPanContext.screenToDataRatio = (currentDomain[1] - currentDomain[0]) / innerWidth;
 			this._xPanContext.domainWidth = currentDomain[1] - currentDomain[0];
-			this._xPanContext.screenDimension = innerWidth;
+			this._xPanContext.screenSize = innerWidth;
 			this._xPanContext.lastScreenPos = x;
 
 			xInst.setPanContext(this._xPanContext);
@@ -1067,9 +1063,8 @@ export class ChartScales {
 			this._yPanContext.initialScreenPos = y;
 			this._yPanContext.initialDomain[0] = currentDomain[0];
 			this._yPanContext.initialDomain[1] = currentDomain[1];
-			this._yPanContext.screenToDataRatio = (currentDomain[1] - currentDomain[0]) / innerHeight;
 			this._yPanContext.domainWidth = currentDomain[1] - currentDomain[0];
-			this._yPanContext.screenDimension = innerHeight;
+			this._yPanContext.screenSize = innerHeight;
 			this._yPanContext.lastScreenPos = y;
 
 			yInst.setPanContext(this._yPanContext);
@@ -1172,9 +1167,8 @@ export class ChartScales {
 		const scale = this.#parallelScaleAt(idx);
 		if (!scale || !scale.supportsPanZoom) return false;
 
-		const currentDomain = scale.domain.current;
 		scale.setPanContext({
-			screenToDataRatio: (currentDomain[1] - currentDomain[0]) / innerHeight,
+			screenSize: innerHeight,
 			axis: 'y',
 			initialScreenPos: screenY
 		});
