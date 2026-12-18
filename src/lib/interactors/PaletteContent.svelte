@@ -23,7 +23,7 @@
 		NumericGroupDef
 	} from './palette-channels';
 	import { exportSpecJSON } from '$lib/spec/export';
-	import { numericRowValue, resetChartTab, writeNumericRow } from './palette-actions';
+	import { isOpenedRow, numericRowValue, resetChartTab, writeNumericRow } from './palette-actions';
 	import type { MarkParamSurface, ParamDescriptor } from '$lib/lod/param-types';
 	import type { DensityContext } from '$lib/lod/DensityHost.svelte';
 	import {
@@ -80,6 +80,8 @@
 	/** Whether the current expanded LOD session has already pushed an undo checkpoint. */
 	let lodCheckpointed = false;
 	let originalColumnName: string | null = $state(null);
+	/** What the expanded list's channel held when it opened: marked in the list, what Escape returns to. */
+	let openedValue: unknown = $state(undefined);
 	let keyboardNav = $state(false);
 	let filterRevealed = $state(false);
 	/** When true, the value panel shows a numeric scrubber instead of a list. */
@@ -529,13 +531,18 @@
 			const prop = optDef ? optDef.prop : channel;
 			const val = entry[prop as keyof MarkEntry];
 			originalColumnName = typeof val === 'string' ? val : null;
+			openedValue = val;
 		}
 
 		chartContext.config.checkpoint('palette');
 		checkpointed = true;
 		filterText = '';
 		filterRevealed = false;
-		valueHighlightRaw = 0;
+		// Opened on what it holds, so the arrows move from there.
+		valueHighlightRaw = Math.max(
+			0,
+			allValues.findIndex((row) => isOpenedRow(row, openedValue, !!expandedOptionDef))
+		);
 		focusZone = 'values';
 		updateFocus();
 	}
@@ -1460,7 +1467,8 @@
 										'val-row',
 										{
 											highlighted: keyboardNav && focusZone === 'values' && i === valueHighlight,
-											'constant-entry': isConstant
+											'constant-entry': isConstant,
+											opened: isOpenedRow(val, openedValue, !!expandedOptionDef)
 										}
 									]}
 									onpointerenter={() => {
@@ -1724,6 +1732,22 @@
 		color: inherit;
 		opacity: 0.85;
 		text-align: left;
+	}
+
+	/* What the channel held when the list opened: what Escape returns to. */
+	.val-row.opened {
+		position: relative;
+	}
+
+	/* A straight bar, clear of the row's rounded corners. */
+	.val-row.opened::before {
+		content: '';
+		position: absolute;
+		left: 0;
+		top: 3px;
+		bottom: 3px;
+		width: 2px;
+		background: var(--fjader-palette-text-secondary, rgba(255, 255, 255, 0.5));
 	}
 
 	.palette-panel:not(.keyboard-nav) .val-row:hover,
