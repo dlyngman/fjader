@@ -10,7 +10,6 @@ import {
 	stackY,
 	stackX,
 	normalize,
-	dodge,
 	withImplicitStack,
 	dense
 } from './index';
@@ -19,6 +18,10 @@ import type { MarkConfig } from '$lib/types';
 import { bin, AutoBinNode } from '../sql/bin';
 import { Query, count, gt, sum, column, type SelectQuery } from '@uwdata/mosaic-sql';
 import { ObjectDataAccessor } from '$lib/data/DataAccessor';
+import type { JsTransform } from '$lib/types';
+
+/** A JS-stage transform that changes nothing: stands for any (kde, a JS stack). */
+const jsStage = (): JsTransform => ({ stage: 'js', type: 'js-stage', apply: (data) => data });
 
 /** Helper: wrap plain objects as DataAccessor for tests. */
 function toAccessor(data: Record<string, unknown>[]) {
@@ -219,8 +222,8 @@ describe('Transforms', () => {
 			expect(result[1].stage).toBe('sql');
 		});
 
-		it('adds JS stack after a JS-stage transform (e.g. dodge), never SQL-after-JS', () => {
-			const result = withImplicitStack([dodge()], false, 'y');
+		it('adds JS stack after a JS-stage transform, never SQL-after-JS', () => {
+			const result = withImplicitStack([jsStage()], false, 'y');
 			expect(result[1].stage).toBe('js');
 			// Must not throw — this is the regression: the auto-injected stack
 			// used to always default to SQL, appended after a JS transform.
@@ -230,12 +233,12 @@ describe('Transforms', () => {
 
 	describe('TransformCompiler', () => {
 		it('separates SQL and JS transforms', () => {
-			const transforms = [filter(gt('revenue', 0)), topN(10), stack(), dodge()];
+			const transforms = [filter(gt('revenue', 0)), topN(10), stack(), jsStage()];
 
 			const compiler = new TransformCompiler(transforms);
 
 			expect(compiler.sqlTransforms).toHaveLength(3); // filter + topN + stack (SQL by default)
-			expect(compiler.jsTransforms).toHaveLength(1); // dodge
+			expect(compiler.jsTransforms).toHaveLength(1); // the JS stage
 		});
 
 		it('throws on invalid ordering', () => {

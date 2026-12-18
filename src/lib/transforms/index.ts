@@ -2602,58 +2602,6 @@ function normalizeJS(_options: NormalizeOptions): JsTransform {
 }
 
 // -----------------------------------------------------------------------------
-// dodge — offset items within groups (row-level operation)
-// -----------------------------------------------------------------------------
-
-interface DodgeOptions {
-	bandwidth?: number;
-}
-
-export function dodge(options: DodgeOptions = {}): JsTransform {
-	return {
-		stage: 'js',
-		type: 'dodge',
-		spec: { transform: 'dodge', ...(options.bandwidth ? { bandwidth: options.bandwidth } : {}) },
-		apply(data: DataAccessor, config: MarkConfig, scales?: ScaleMap) {
-			if (data.length === 0) return data;
-
-			const n = data.length;
-			const xField = config.x!;
-			const xCol = data.getColumn(xField);
-			if (!xCol) return data;
-
-			const bandwidth = scales?.x?.bandwidth?.() || options.bandwidth || 20;
-
-			const x0 = new Float32Array(n);
-			const x1 = new Float32Array(n);
-
-			// Detect groups and compute dodge offsets
-			let groupStart = 0;
-			for (let i = 0; i <= n; i++) {
-				if (i === n || (i > 0 && xCol[i] !== xCol[i - 1])) {
-					// Process group [groupStart, i)
-					const groupSize = i - groupStart;
-					const offset = bandwidth / groupSize;
-					const xVal = Number(xCol[groupStart]) || 0;
-					for (let j = groupStart; j < i; j++) {
-						const idx = j - groupStart;
-						x0[j] = xVal + idx * offset;
-						x1[j] = xVal + (idx + 1) * offset;
-					}
-					groupStart = i;
-				}
-			}
-
-			return data.withOverlays({ x0, x1 });
-		},
-		channels: ['x0', 'x1'],
-		describe() {
-			return 'Dodge by group';
-		}
-	};
-}
-
-// -----------------------------------------------------------------------------
 // withImplicitStack — Observable Plot's maybeStackY/maybeStackX pattern
 // -----------------------------------------------------------------------------
 

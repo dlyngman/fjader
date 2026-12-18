@@ -57,14 +57,6 @@ class TestJsTransforms:
         t = fj.normalize()
         assert t.to_dict() == {"transform": "normalize"}
 
-    def test_dodge_default(self):
-        t = fj.dodge()
-        assert t.to_dict() == {"transform": "dodge"}
-
-    def test_dodge_with_bandwidth(self):
-        t = fj.dodge(bandwidth=20)
-        assert t.to_dict() == {"transform": "dodge", "bandwidth": 20}
-
 
 class TestKde:
     def test_default(self):

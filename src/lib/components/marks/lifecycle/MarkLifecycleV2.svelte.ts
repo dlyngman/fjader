@@ -1884,7 +1884,7 @@ export class MarkLifecycleV2 {
 		// the same result, other values. The value axis registers again, as for
 		// a rebin, and the tooltip copy is written again (#rowsVersion). Only
 		// for a mark binned on one axis, the kind a smoothing pass walks: a
-		// transform that reads a scale (dodge) recomputes on every pan frame,
+		// transform that reads a scale (a band's width, say) recomputes on every pan frame,
 		// and must not register for it.
 		$effect(() => {
 			if (!this.setupComplete) return;
@@ -3688,7 +3688,7 @@ export class MarkLifecycleV2 {
 		}
 
 		// Getters: a scale is read, and so tracked, only by a transform that uses
-		// it (dodge, x's bandwidth; the stacks, none). Read here, both scales were
+		// it (a band's width, say; the stacks, none). Read here, both scales were
 		// dependencies of every mark with a JS transform, and one animating (a
 		// pan, a zoom) reran the transforms every frame with no data changed.
 		const chart = this.#chartContext;

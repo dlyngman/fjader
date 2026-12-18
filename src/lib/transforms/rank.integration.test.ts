@@ -13,11 +13,11 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import duckdb from 'duckdb';
 import { Query, column, sum, sql as sqlTag, type ExprNode } from '@uwdata/mosaic-sql';
 import type { SelectQuery } from '@uwdata/mosaic-sql';
+import type { JsTransform } from '$lib/types';
 import {
 	rank,
 	topN,
 	stackY,
-	dodge,
 	withRanking,
 	withDenseCategories,
 	TransformCompiler,
@@ -394,8 +394,9 @@ describe('withRanking', () => {
 	});
 
 	it('stays ahead of a JS transform, as staging requires', () => {
-		const out = withRanking([topN(3), dodge()], null);
-		expect(out.map((t) => t.type)).toEqual(['topN', 'rank', 'dodge']);
+		const jsStage: JsTransform = { stage: 'js', type: 'js-stage', apply: (data) => data };
+		const out = withRanking([topN(3), jsStage], null);
+		expect(out.map((t) => t.type)).toEqual(['topN', 'rank', 'js-stage']);
 		expect(() => new TransformCompiler(out)).not.toThrow();
 	});
 

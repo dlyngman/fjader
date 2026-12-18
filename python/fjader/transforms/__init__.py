@@ -5,7 +5,6 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Literal
 
 from .js import (
-    DodgeTransform,
     KdeTransform,
     NormalizeTransform,
     StackXTransform,
@@ -51,10 +50,6 @@ def stack_x(*, offset: StackOffset | None = None) -> StackXTransform:
 
 def normalize() -> NormalizeTransform:
     return NormalizeTransform()
-
-
-def dodge(*, bandwidth: float | None = None) -> DodgeTransform:
-    return DodgeTransform(bandwidth=bandwidth)
 
 
 def kde(

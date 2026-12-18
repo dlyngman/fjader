@@ -13,7 +13,6 @@ import {
 	stackY,
 	stackX,
 	normalize,
-	dodge,
 	kde
 } from '$lib/transforms';
 import type { Transform } from '$lib/types';
@@ -66,8 +65,6 @@ function parseTransform(spec: TransformSpec, js: boolean): Transform {
 				: stackX({ offset: spec.offset ?? undefined });
 		case 'normalize':
 			return js ? normalize({ by: spec.by, engine: 'js' }) : normalize({ by: spec.by });
-		case 'dodge':
-			return dodge({ bandwidth: spec.bandwidth });
 		case 'kde':
 			return kde({
 				bandwidth: spec.bandwidth,

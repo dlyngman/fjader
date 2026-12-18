@@ -43,7 +43,6 @@ from .transforms import (
     stack_y,
     stack_x,
     normalize,
-    dodge,
     kde,
 )
 
@@ -87,7 +86,7 @@ __all__ = [
     "hconcat", "vconcat",
     # Transforms
     "filter", "having", "limit", "orderby",
-    "topN", "stack_y", "stack_x", "normalize", "dodge", "kde",
+    "topN", "stack_y", "stack_x", "normalize", "kde",
     # Fields
     "count", "sum", "avg", "min_", "max_", "median", "bin", "window", "sql_expr", "colors",
     # Data
