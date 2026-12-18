@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { ChartConfig } from '$lib/config/ChartConfig.svelte';
 import { createOpacityParam } from '$lib/lod/recipe-params';
-import { numericRowValue, resetChartTab, writeNumericRow } from './palette-actions';
+import { isOpenedRow, numericRowValue, resetChartTab, writeNumericRow } from './palette-actions';
 
 function dots() {
 	const config = new ChartConfig();
@@ -52,5 +52,27 @@ describe("a mark's opacity row, after a Shift+scroll", () => {
 		const { config, entry, params } = dots();
 		writeNumericRow(config, 'dot-1', 'r', 6, params);
 		expect(entry.r).toBe(6);
+	});
+});
+
+describe('the row a value list opened on', () => {
+	it('is the column the channel held', () => {
+		expect(isOpenedRow({ name: 'species' }, 'species', false)).toBe(true);
+		expect(isOpenedRow({ name: 'island' }, 'species', false)).toBe(false);
+	});
+
+	it('is the constant entry for a constant', () => {
+		expect(isOpenedRow({ name: 'constant (4)', isConstantEntry: true }, 4, false)).toBe(true);
+		expect(isOpenedRow({ name: 'constant', isConstantEntry: true }, 'species', false)).toBe(false);
+	});
+
+	it("is an option's value, auto for one not set", () => {
+		expect(isOpenedRow({ name: 'Log', value: 'log' }, 'log', true)).toBe(true);
+		expect(isOpenedRow({ name: 'auto', value: null }, undefined, true)).toBe(true);
+		expect(isOpenedRow({ name: 'auto', value: null }, 'log', true)).toBe(false);
+	});
+
+	it('is none for a channel with nothing set', () => {
+		expect(isOpenedRow({ name: 'species' }, null, false)).toBe(false);
 	});
 });

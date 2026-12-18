@@ -49,3 +49,22 @@ export function writeNumericRow(
 	if (param) param.set(value);
 	else config.setMarkProp(entryId, prop, value);
 }
+
+/** A row of a palette value list: a column, an option (its value; null is auto), or the constant entry. */
+export interface ValueRow {
+	readonly name: string;
+	readonly value?: string | number | null;
+	readonly isConstantEntry?: boolean;
+}
+
+/**
+ * Whether `row` is what the channel held when its list opened: what Escape
+ * returns to while arrowing previews others. `option`: the list is of an
+ * option's values (matched by value, unset as auto), not of columns (by
+ * name, a number as the constant entry).
+ */
+export function isOpenedRow(row: ValueRow, opened: unknown, option: boolean): boolean {
+	if (option) return (row.value ?? null) === (opened ?? null);
+	if (row.isConstantEntry) return typeof opened === 'number';
+	return typeof opened === 'string' && row.name === opened;
+}
