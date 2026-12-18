@@ -199,6 +199,22 @@ export class TransformCompiler {
 		return result;
 	}
 
+	/**
+	 * The measure channels the SQL transforms compute wider than a REAL
+	 * (SqlTransform.realOutputs), of a result with these aliases: what a mark's
+	 * own read casts back at the end of its query.
+	 */
+	realOutputs(aliases: string[], facts?: Partial<MarkConfig>): string[] {
+		const config = this.#configFor(facts);
+		const out = new Set<string>();
+		for (const transform of this.sqlTransforms) {
+			for (const channel of transform.realOutputs?.(aliases, config) ?? []) {
+				if (aliases.includes(channel)) out.add(channel);
+			}
+		}
+		return [...out];
+	}
+
 	/** Channels a transform adds beyond the base select (e.g. stack's y0/y1) — SQL or JS stage. */
 	getAdditionalChannels(): string[] {
 		const channels: string[] = [];

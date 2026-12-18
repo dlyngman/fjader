@@ -68,6 +68,20 @@ COALESCE(total, 0) = 0 THEN <empty> ELSE value / total END ELSE 'NaN'::REAL END`
 The browser engine has no separate check: `/test/stacked-area`, "Normalize, with a value missing"
 and "Expand, with a value missing", draw both.
 
+## Measures back to REAL at the end of a mark's read (`assembleQuery`, `realOutputs`)
+
+A stack, a normalize and a binStat compute in DOUBLE. A mark's own read casts what they computed
+back to REAL in one last projection over the transformed query, `COALESCE(CAST(y0 AS REAL),
+'NaN'::REAL)`, so the column arrives as a Float32Array with no conversion in JS. A read something
+else takes (a tooltip, a fit) is left in DOUBLE.
+
+| Assumption                                                                                                                                       | Check                                                                                                         | If it fails                                                                           |
+| ------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
+| `SUM` of a REAL, and a REAL divided by a DOUBLE, are DOUBLE: the transforms' intermediate values are not rounded to f32                          | node: `real-outputs.integration.test.ts`, "the values are the DOUBLE ones, rounded once"                      | a stack's edges drift by an f32's step from the values they sum                       |
+| A REAL times an INTEGER is a REAL: `normalize()` casts the value to DOUBLE before `* 100`, or the share is rounded before the division           | node: the same file, "a normalized stack still tops out at exactly 100 in every band" (about 1 in 100 missed) | nothing, if the engine widens on its own; the cast is then redundant                  |
+| A `CAST(double AS REAL)` rounds to nearest, as `Math.fround` does: the cast gives the f32 a conversion in JS gave                                | node: the same file, each value against `Math.fround` of the DOUBLE one                                       | a mark's edges differ by a bit from what it drew before; nothing breaks               |
+| A subquery's column types pass through `SELECT "a", …` unchanged: what the projection does not cast (a rank, a fit's extent, a key) is as it was | node: the same file, "what is not a measure stays as it is"                                                   | a BIGINT rank or a DOUBLE extent changes type, and the reader of it sees other values |
+
 ## A query's time origin (`QueryParts.timeOrigins`)
 
 A row mark counts a time channel from an origin near the view: the channel is

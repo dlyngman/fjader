@@ -133,6 +133,16 @@ export interface SqlTransform {
 	 * built with them, so its reads need no padding of their own (`padded`).
 	 */
 	padRows?(aliases: string[], config?: MarkConfig): string | null;
+	/**
+	 * The measure channels this transform computes wider than a REAL (a sum
+	 * or a division, in DOUBLE), of a query with these aliases. A mark's own
+	 * read casts them back to REAL, once, at the END of the query
+	 * (assembleQuery), so they arrive as the Float32Array the GPU takes with
+	 * no conversion in JS. Never by the transform itself: a cast between two
+	 * transforms rounds what the next one sums (shares cast before a stack no
+	 * longer top out at 100).
+	 */
+	realOutputs?(aliases: string[], config?: MarkConfig): string[];
 	describe?(): string;
 }
 

@@ -303,6 +303,14 @@ export interface AssembleOptions {
 	window?: WindowWrap | null;
 	/** A binned mark's window (QueryParams.binWindow): `dense()` pads only its bins. */
 	binWindow?: BinWindow | null;
+	/**
+	 * A mark's own read: the measures its transforms computed in DOUBLE
+	 * (TransformCompiler.realOutputs) are cast to REAL in one last projection,
+	 * as its other numeric channels are in the select. Not for a read
+	 * something else takes (a tooltip, a fit), which wants the values as they
+	 * are.
+	 */
+	realOutputs?: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -1265,6 +1273,27 @@ export function assembleQuery(opts: AssembleOptions): Query {
 			.with({ [window.cteName]: result });
 	}
 
+	// The measures the transforms computed in DOUBLE, back to REAL: last, so
+	// every transform (and a window over them) saw the DOUBLE values.
+	if (opts.realOutputs && hasSQLTransforms) {
+		const exposed = selectAliases(result);
+		const wide = new Set(
+			transformCompiler.realOutputs(exposed, {
+				groupKeys: parts.groupKeys,
+				bins: parts.bins ?? null
+			})
+		);
+		if (wide.size > 0) {
+			const outer: Record<string, ExprNode> = {};
+			for (const alias of exposed) {
+				outer[alias] = wide.has(alias)
+					? castReal(sqlColumn(alias))
+					: (sqlColumn(alias) as ExprNode);
+			}
+			result = Query.from({ __real: result }).select(outer);
+		}
+	}
+
 	const alignment = hasSQLTransforms
 		? transformCompiler.alignment(Object.keys(selectDef), {
 				groupKeys: parts.groupKeys,
@@ -1566,6 +1595,7 @@ export function assembleMarkSQL(opts: MarkSQLOptions): string | null {
 			transformCompiler,
 			limit,
 			binWindow,
+			realOutputs: opts.cast,
 			window: { channels: split.windowChannels, cteName: '__window_cte' }
 		}).toString();
 	}
@@ -1588,6 +1618,7 @@ export function assembleMarkSQL(opts: MarkSQLOptions): string | null {
 		filter,
 		transformCompiler,
 		limit,
-		binWindow
+		binWindow,
+		realOutputs: opts.cast
 	}).toString();
 }

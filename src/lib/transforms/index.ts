@@ -1968,6 +1968,8 @@ function stackSQL(
 			...(options.offset ? { offset: options.offset } : {})
 		},
 		channels: [loName, hiName],
+		// Running sums, in DOUBLE.
+		realOutputs: () => [loName, hiName],
 		apply(query: SelectQuery, config?: MarkConfig) {
 			const aliases = getSelectAliases(query);
 			const { band, value, series } = resolveStackColumns(aliases, config, direction, onNoSeries);
@@ -2307,6 +2309,12 @@ function normalizeSQL(options: NormalizeOptions): SqlTransform {
 		stage: 'sql',
 		type: 'normalize',
 		spec: { transform: 'normalize', ...(options.by ? { by: options.by } : {}) },
+		// The share it writes over the value, a division in DOUBLE.
+		realOutputs(aliases: string[], config?: MarkConfig) {
+			const isHorizontal = valueAxisOf(config) === 'x';
+			const by = options.by ?? (isHorizontal ? config?.x : config?.y);
+			return by && aliases.includes(by) ? [by] : [];
+		},
 		apply(query: SelectQuery, config?: MarkConfig) {
 			const aliases = getSelectAliases(query);
 			const { by, band } = resolveValueAndBand(aliases, options, config, 'normalize');
@@ -2325,13 +2333,17 @@ function normalizeSQL(options: NormalizeOptions): SqlTransform {
 			// Of the rows with a value: one NaN in the sum would make every share
 			// in its band NaN. That row keeps its own NaN, and a band that totals
 			// 0 has nothing to share (emptyBandSql). Never a NULL.
+			// In DOUBLE, by an explicit cast: the value arrives a REAL, and a REAL
+			// times 100 is a REAL, rounded before the division. A band's shares
+			// then missed 100 by an f32's step about one time in a hundred.
 			const value = column(by) as ExprNode;
 			const valued = hasValue(value);
-			const total = sqlTag`SUM(${value}) FILTER (WHERE ${valued}) OVER (PARTITION BY ${partition})`;
+			const wide = sqlTag`CAST(${value} AS DOUBLE)`;
+			const total = sqlTag`SUM(${wide}) FILTER (WHERE ${valued}) OVER (PARTITION BY ${partition})`;
 
 			const outSelect = passthroughSelect(aliases);
 			outSelect[by] =
-				sqlTag`CASE WHEN ${valued} THEN CASE WHEN COALESCE(${total}, 0) = 0 THEN ${emptyBandSql(config)} ELSE ${value} * 100 / ${total} END ELSE 'NaN'::REAL END`;
+				sqlTag`CASE WHEN ${valued} THEN CASE WHEN COALESCE(${total}, 0) = 0 THEN ${emptyBandSql(config)} ELSE ${wide} * 100 / ${total} END ELSE 'NaN'::REAL END`;
 
 			return Query.from({ __normalize_base: query }).select(outSelect);
 		},
@@ -2409,6 +2421,11 @@ export function binStat(
 				return readCommon();
 			},
 			...(given ? { axis: given } : {})
+		},
+		// The value channels it divides, in DOUBLE.
+		realOutputs(aliases: string[], config?: MarkConfig) {
+			const valueAxis = given ?? (valueAxisOf(config) === 'x' ? 'x' : 'y');
+			return [valueAxis, `${valueAxis}1`, `${valueAxis}2`].filter((ch) => aliases.includes(ch));
 		},
 		apply(query: SelectQuery, config?: MarkConfig) {
 			const aliases = getSelectAliases(query);
