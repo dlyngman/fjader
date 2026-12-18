@@ -430,7 +430,10 @@
 			return { key, count, rows, slots: draw.slots, columns, test, origins };
 		}
 		const result = resultColumns(rows, {
-			slots: toFloat32(setup!.data?.getColumn(ENTITY_CHANNEL) ?? null),
+			slots: toFloat32(
+				setup!.data?.getColumn(ENTITY_CHANNEL) ?? null,
+				`${markId}:${ENTITY_CHANNEL}`
+			),
 			x: xData,
 			y: yData,
 			// A constant radius is one element, and no channel of an entity's.

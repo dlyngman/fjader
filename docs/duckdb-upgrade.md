@@ -68,6 +68,19 @@ COALESCE(total, 0) = 0 THEN <empty> ELSE value / total END ELSE 'NaN'::REAL END`
 The browser engine has no separate check: `/test/stacked-area`, "Normalize, with a value missing"
 and "Expand, with a value missing", draw both.
 
+## Reading a result's columns (`ArrowDataAccessor.getColumn`, flechette's `Column.toArray`)
+
+A column is read by the Arrow reader's own `toArray()`, with the options `tableFromIPC` is called
+with (none). What reaches the GPU must be a Float32Array, which a mark's read gets by casting in SQL;
+anything else is converted in JS and said (`gpu/f32-fallback`).
+
+| Assumption                                                                                                                        | Check                                                                                                | If it fails                                                                                 |
+| --------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| A REAL column of one record batch with no NULL is returned as the batch's own buffer: no copy                                     | node: `data/DataAccessor.test.ts`, "is the buffer that arrived"                                      | every channel is copied once per read; nothing draws wrong                                  |
+| A column reads the same from one batch and from several: an ENUM as its strings, a DATE as milliseconds, a BIGINT as numbers      | node: the same file, "reads the same in one batch and in several"                                    | a label, a tip or a CPU reader sees other values past about 2,048 rows than under them      |
+| A column holding NULLs is a plain array with `null` in those slots, never a typed array with a value there                        | node: the same file, "with a NULL"                                                                   | a NULL is read as 0                                                                         |
+| DuckDB sends a REAL as Float32, a DOUBLE as Float64, a BIGINT as Int64 (read as numbers), an ENUM as a dictionary, a DATE as days | node: `transforms/real-outputs.integration.test.ts` for the types a mark's read returns (`DESCRIBE`) | a channel arrives as another array type: converted in JS and said, until its query casts it |
+
 ## Measures back to REAL at the end of a mark's read (`assembleQuery`, `realOutputs`)
 
 A stack, a normalize and a binStat compute in DOUBLE. A mark's own read casts what they computed

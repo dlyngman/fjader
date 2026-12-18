@@ -1,5 +1,6 @@
 // src/lib/scales/SizeScaleState.svelte.ts
 import type { ScaleRegistry } from './ScaleRegistry.svelte';
+import { f32ForGpu } from '$lib/gpu/f32-fallback';
 import type { GPUCoordinator } from '$lib/gpu/GPUCoordinator.svelte';
 
 interface SizeScaleConfig {
@@ -92,8 +93,8 @@ export class SizeScaleState {
 	 * The vertex shader does the normalization and sqrt scaling.
 	 */
 	processDataForGPU(data: ArrayLike<number>): Float32Array {
-		if (data instanceof Float32Array) return data;
-		return new Float32Array(data);
+		// A size channel is cast to REAL in the query: a Float32Array as it is.
+		return f32ForGpu(data, `size:${this.#field}`);
 	}
 
 	// ============================================================

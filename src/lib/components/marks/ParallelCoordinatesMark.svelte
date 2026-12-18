@@ -14,6 +14,7 @@
 	import type { SelectionResponse } from '$lib/components/rendering/activity-reads';
 	import type { NullsResponse } from '$lib/types';
 	import { getContext, onDestroy } from 'svelte';
+	import { f32ForGpu } from '$lib/gpu/f32-fallback';
 	import { MarkLifecycleV2 } from './lifecycle/MarkLifecycleV2.svelte';
 	import { LifecycleMount, createMarkPresence } from './lifecycle/mount-lifecycle.svelte';
 	import { ParallelLines } from '../rendering';
@@ -186,7 +187,7 @@
 		for (const col of columnNames) {
 			const raw = setup.data.getColumn(col);
 			if (!raw) return null;
-			result[col] = raw instanceof Float32Array ? raw : new Float32Array(raw as number[]);
+			result[col] = f32ForGpu(raw, `${markId}:${col}`);
 		}
 		return result;
 	});

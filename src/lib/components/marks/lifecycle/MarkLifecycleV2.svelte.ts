@@ -22,6 +22,7 @@
  */
 
 import { edgesForGpu } from '$lib/gpu/bin-edges';
+import { f32ForGpu } from '$lib/gpu/f32-fallback';
 import type { ResolvedFit } from '../utils/fit-domain';
 import type { EntranceGate } from '$lib/animation/EntranceGate';
 import { untrack } from 'svelte';
@@ -3639,8 +3640,7 @@ export class MarkLifecycleV2 {
 		const arrow = this.#handle?.arrowTable;
 		if (!arrow) return null;
 
-		// No aliasMap needed — with forMosaic=false, the query SELECT uses
-		// channel names as aliases, so Arrow column names are already x, y, fill, etc.
+		// The query's select names its columns by channel: x, y, fill, …
 		let accessor: DataAccessor = new ArrowDataAccessor(arrow);
 
 		// Fast path: no JS transforms
@@ -3693,7 +3693,8 @@ export class MarkLifecycleV2 {
 		if (!this.#chartContext.fx || !this.data) return null;
 		const raw = this.data.getColumn('__facet');
 		if (!raw) return null;
-		return raw instanceof Float32Array ? raw : new Float32Array(raw as ArrayLike<number>);
+		// The facet's ids, cast to REAL in the query: a Float32Array as it is.
+		return f32ForGpu(raw, `${this.#markId}:__facet`);
 	});
 
 	/**
