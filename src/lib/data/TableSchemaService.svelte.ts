@@ -31,6 +31,13 @@ class TableSchemaServiceImpl {
 	 * data reloaded.
 	 */
 	#failed = new Set<string>();
+	/**
+	 * How often each table was made since the engine was set: an answer to a
+	 * DESCRIBE sent before the latest is dropped (a statement on another lane
+	 * can make the table while it is under way, and its failure is then not
+	 * the table's).
+	 */
+	#made = new Map<string, number>();
 	#off: Array<() => void> = [];
 
 	// Reactive version counter — read by $derived in inferMarkScaleType, MarkColor
@@ -42,6 +49,7 @@ class TableSchemaServiceImpl {
 		this.#schemas = new Map();
 		this.#pending.clear();
 		this.#failed.clear();
+		this.#made.clear();
 		this.#off = [
 			// Made (or made again): its columns are asked again.
 			queryEngine.onSourceMade((name) => this.#forget(name)),
@@ -51,9 +59,13 @@ class TableSchemaServiceImpl {
 	}
 
 	#forget(tableName: string): void {
-		const had = this.#schemas.has(tableName) || this.#failed.has(tableName);
+		this.#made.set(tableName, (this.#made.get(tableName) ?? 0) + 1);
+		// One under way is of the table before: the next read asks again.
+		const had =
+			this.#schemas.has(tableName) || this.#failed.has(tableName) || this.#pending.has(tableName);
 		this.#schemas.delete(tableName);
 		this.#failed.delete(tableName);
+		this.#pending.delete(tableName);
 		if (had) this.version++;
 	}
 
@@ -104,8 +116,10 @@ class TableSchemaServiceImpl {
 	#fetchSchema(tableName: string): Promise<void> {
 		let pending = this.#pending.get(tableName);
 		if (!pending) {
-			pending = this.#describe(tableName).finally(() => this.#pending.delete(tableName));
-			this.#pending.set(tableName, pending);
+			const fetch: Promise<void> = this.#describe(tableName).finally(() => {
+				if (this.#pending.get(tableName) === fetch) this.#pending.delete(tableName);
+			});
+			this.#pending.set(tableName, (pending = fetch));
 		}
 		return pending;
 	}
@@ -113,11 +127,13 @@ class TableSchemaServiceImpl {
 	async #describe(tableName: string): Promise<void> {
 		const engine = this.#queryEngine;
 		if (!engine) return;
+		const made = this.#made.get(tableName) ?? 0;
+		// Another engine since, or the table made since it was sent: not its answer.
+		const stale = () => engine !== this.#queryEngine || (this.#made.get(tableName) ?? 0) !== made;
 
 		try {
 			const columns = await engine.describe(tableName);
-			// Another engine since: its answer is not this one's.
-			if (engine !== this.#queryEngine) return;
+			if (stale()) return;
 			const schema = new Map<string, ColumnSchemaEntry>();
 			for (const col of columns) {
 				schema.set(col.name, {
@@ -128,7 +144,7 @@ class TableSchemaServiceImpl {
 			this.#schemas.set(tableName, schema);
 			this.version++;
 		} catch (e) {
-			if (engine !== this.#queryEngine) return;
+			if (stale()) return;
 			console.warn(`[TableSchemaService] Failed to query schema for ${tableName}:`, e);
 			this.#failed.add(tableName);
 			this.version++;

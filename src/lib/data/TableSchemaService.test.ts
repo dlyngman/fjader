@@ -59,4 +59,34 @@ describe('a schema asked for before its table is made', () => {
 		tableSchemaService.getSchema('late');
 		expect(describe).toHaveBeenCalledTimes(1);
 	});
+
+	it('drops a failure answered after the table was made, and asks again', async () => {
+		let failFirst: (e: Error) => void = () => {};
+		let calls = 0;
+		const sourceMade = new Set<(name: string) => void>();
+		const describe = vi.fn((table: string) => {
+			calls++;
+			// The first was sent before the table existed; its answer comes late.
+			if (calls === 1) return new Promise((_, reject) => (failFirst = reject));
+			return Promise.resolve([{ name: 'day', type: 'DATE' }]);
+		});
+		tableSchemaService.setQueryEngine({
+			describe,
+			onSourceMade: (listener: (name: string) => void) => {
+				sourceMade.add(listener);
+				return () => sourceMade.delete(listener);
+			},
+			onIdentityReset: () => () => {}
+		} as unknown as QueryEngine);
+		vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+		tableSchemaService.getSchema('late');
+		for (const listener of sourceMade) listener('late');
+		// Read again, as a consumer does on the version moving.
+		tableSchemaService.getSchema('late');
+		failFirst(new Error('Catalog Error: Table with name late does not exist!'));
+		await settle();
+		expect(tableSchemaService.getColumnType('late', 'day')).toBe('date');
+		expect(describe).toHaveBeenCalledTimes(2);
+	});
 });
