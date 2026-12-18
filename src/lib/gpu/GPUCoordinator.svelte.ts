@@ -3233,6 +3233,9 @@ export class GPUCoordinator {
 		// it from every writer is what left this one behind.
 		if (changed) {
 			chartConfig.needsPlanRebuild = true;
+			// New scales wait for their first domain afresh (#chartWaitsForDomains):
+			// a switch straight from a table that gave none still holds.
+			chartConfig.domainWaitSince = 0;
 			this.invalidateChart(chartId);
 		}
 	}

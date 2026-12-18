@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { LinearScaleState } from './LinearScaleState.svelte';
 import { TimeScaleState } from './TimeScaleState.svelte';
+import { LogScaleState } from './LogScaleState.svelte';
 
 /**
  * A scale's domain is known once it is the data's, not the constructor's
@@ -38,6 +39,14 @@ describe('a scale whose domain is known', () => {
 		const one = new LinearScaleState('y');
 		one.setPinnedDomain([0, null]);
 		expect(one.domainKnown).toBe(false);
+	});
+
+	it('is not, with pins the scale cannot take: a log axis pinned at 0', () => {
+		const s = new LogScaleState('y');
+		s.setPinnedDomain([0, 100]);
+		expect(s.domainKnown).toBe(false);
+		s.setPinnedDomain([1, 100]);
+		expect(s.domainKnown).toBe(true);
 	});
 
 	it('is, driven by another scale (useXSelection)', () => {
