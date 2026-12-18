@@ -2,6 +2,7 @@ import type { DataAccessor } from '$lib/data/DataAccessor';
 import type { AnyScaleState } from '$lib/scales';
 import type { BandScaleState } from '$lib/scales/BandScaleState.svelte';
 import { isCategoricalScale } from '$lib/scales/scale-categories';
+import { f32ForGpu } from '$lib/gpu/f32-fallback';
 
 type ArrayLike = Float32Array | Int32Array | Uint32Array | number[] | string[];
 
@@ -105,10 +106,16 @@ export function resolveConstantChannel({
 	return fallback ?? null;
 }
 
-export function toFloat32(data: ArrayLike | null): Float32Array | null {
+/**
+ * A channel's rows for the GPU: the Float32Array a mark's read gives, as it
+ * is. Anything else is converted and said (f32ForGpu), under `where`.
+ */
+export function toFloat32(
+	data: globalThis.ArrayLike<unknown> | null,
+	where = 'a channel'
+): Float32Array | null {
 	if (!data) return null;
-	if (data instanceof Float32Array) return data;
-	return new Float32Array(data as number[]);
+	return f32ForGpu(data, where);
 }
 
 /**
@@ -129,14 +136,16 @@ export function resolveChannelData({
 	if (!instanceCount) return null;
 	const raw = resolveChannel({ value, channel, dataAccessor, tryColumns, instanceCount, fallback });
 	if (!raw) return null;
+	const where = `${markId ?? 'a mark'}:${channel ?? tryColumns?.join('|') ?? 'a channel'}`;
 
 	if (isCategoricalScale(scaleType) && scaleState && 'processDataForGPU' in scaleState) {
 		return toFloat32(
-			(scaleState as BandScaleState).processDataForGPU(raw as string[] | Float32Array, markId)
+			(scaleState as BandScaleState).processDataForGPU(raw as string[] | Float32Array, markId),
+			where
 		);
 	}
 
-	return toFloat32(raw);
+	return toFloat32(raw, where);
 }
 
 export function computeInstanceCount(

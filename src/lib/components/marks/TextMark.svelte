@@ -367,7 +367,7 @@
 		// Drawn one an entity from a result: a row's key is its entity's slot.
 		const entitySlots =
 			setup?.entities && !setup.entities.slots
-				? toFloat32(data?.getColumn(ENTITY_CHANNEL) ?? null)
+				? toFloat32(data?.getColumn(ENTITY_CHANNEL) ?? null, `${markId}:${ENTITY_CHANNEL}`)
 				: null;
 		// A row's key: its category's id on the band axis it is aligned on, if any
 		// (a time bin's by its exact edge, the same whatever the GPU origin), and
@@ -439,7 +439,7 @@
 		// A string a row: its atlas slots must be this result's, or it waits.
 		if (!staticLabels && slotsFor !== data) return null;
 		const result = resultColumns(draw.rows, {
-			slots: toFloat32(data?.getColumn(ENTITY_CHANNEL) ?? null),
+			slots: toFloat32(data?.getColumn(ENTITY_CHANNEL) ?? null, `${markId}:${ENTITY_CHANNEL}`),
 			x: xData,
 			y: yData,
 			...(markColor.colorMode === 1 && { fill: markColor.data }),

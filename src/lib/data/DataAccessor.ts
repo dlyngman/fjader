@@ -3,12 +3,10 @@ import { binEdgeAlias } from '$lib/sql/bin';
 
 export class ArrowDataAccessor {
 	arrowTable: Table;
-	#aliasMap: Map<string, string> | null;
 	type = 'arrow' as const;
 
-	constructor(arrowTable: Table, aliasMap?: Map<string, string>) {
+	constructor(arrowTable: Table) {
 		this.arrowTable = arrowTable;
-		this.#aliasMap = aliasMap ?? null;
 	}
 
 	get length(): number {
@@ -16,78 +14,29 @@ export class ArrowDataAccessor {
 	}
 
 	get columnNames(): string[] {
-		if (this.#aliasMap) return [...this.#aliasMap.keys()];
 		return this.arrowTable.schema.fields.map((f) => f.name);
 	}
 
-	getColumn(name: string): Float32Array | ArrayLike<unknown> | null {
-		const arrowName = this.#aliasMap?.get(name) ?? name;
-		const col = this.arrowTable.getChild(arrowName);
-		if (!col) return null;
-
-		// Check if this is a string/dictionary column - must use toArray() for proper decoding
-		const dtype = col.type;
-		const isStringType =
-			dtype?.typeId === 5 || // Utf8
-			dtype?.typeId === 6 || // Binary
-			dtype?.typeId === 13 || // Dictionary (often used for categorical strings)
-			dtype?.toString?.().includes('Utf8') ||
-			dtype?.toString?.().includes('Dictionary');
-
-		// FAST PATH: Single chunk numeric - try to return underlying buffer directly.
-		// NULL handling: Query-level COALESCE(CAST(expr AS REAL), 'NaN'::REAL)
-		// converts SQL NULLs to the NaN float value, so Arrow columns from Fjader
-		// queries have nullCount=0 and clean buffers. GPU shaders detect NaN by its bit pattern (NanShaderLib)
-		// and discard those vertices to create gaps in lines/areas.
-		if (!isStringType && col.data.length === 1) {
-			const chunk = col.data[0];
-			const raw = chunk.values;
-
-			if (raw instanceof Float32Array) {
-				return raw;
-			}
-
-			// Numeric typed array - convert to Float32
-			if (
-				raw instanceof Float64Array ||
-				raw instanceof Int8Array ||
-				raw instanceof Int16Array ||
-				raw instanceof Int32Array ||
-				raw instanceof Uint8Array ||
-				raw instanceof Uint16Array ||
-				raw instanceof Uint32Array
-			) {
-				return new Float32Array(raw);
-			}
-		}
-
-		// SLOW PATH: Multi-chunk, string columns, or non-numeric - use toArray()
-		const arr = col.toArray();
-		if (!arr) return null;
-
-		// Ensure Float32Array for numeric types
-		if (arr instanceof Float32Array) {
-			return arr;
-		}
-
-		if (arr instanceof Float64Array) {
-			return new Float32Array(arr);
-		}
-
-		// Integer types → Float32
-		if (
-			arr instanceof Int8Array ||
-			arr instanceof Int16Array ||
-			arr instanceof Int32Array ||
-			arr instanceof Uint8Array ||
-			arr instanceof Uint16Array ||
-			arr instanceof Uint32Array
-		) {
-			return new Float32Array(arr);
-		}
-
-		// Non-numeric (strings, dates) - return as-is
-		return arr;
+	/**
+	 * A column as it arrived, by the Arrow reader's own reading
+	 * (`Column.toArray`), which is the same for one batch and for several:
+	 *
+	 * - The buffer itself, no copy, for a numeric column of one batch with no
+	 *   NULL. A mark's own read casts every measure to REAL and NULL to NaN in
+	 *   SQL (castReal, assembleQuery's last projection), so its channels arrive
+	 *   so: a Float32Array the GPU takes as it is.
+	 * - A typed array of the column's own type otherwise (a DOUBLE is a
+	 *   Float64Array, not rounded to f32 for what reads it here), joined into
+	 *   one where the result came in several batches.
+	 * - A plain array for what must be decoded (text, an ENUM, a DATE), and for
+	 *   a column holding NULLs, as `null`.
+	 *
+	 * Nothing is converted here. What hands a column to the GPU says so when
+	 * it is not a Float32Array (gpu/f32-fallback).
+	 */
+	getColumn(name: string): ArrayLike<unknown> | null {
+		const col = this.arrowTable.getChild(name);
+		return col ? (col.toArray() as ArrayLike<unknown>) : null;
 	}
 
 	/**

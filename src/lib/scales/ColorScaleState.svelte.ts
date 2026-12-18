@@ -1,4 +1,5 @@
 // src/lib/scales/ColorScaleState.svelte.ts
+import { f32ForGpu } from '$lib/gpu/f32-fallback';
 import { scaleOrdinal } from 'd3-scale';
 import type { ScaleOrdinal } from 'd3-scale';
 import {
@@ -527,8 +528,9 @@ export class ColorScaleState {
 			return indices;
 		}
 
-		// Continuous: convert to Float32Array
-		return new Float32Array(data as number[]);
+		// Continuous: a colour channel is cast to REAL in the query, and returned
+		// above. Anything else is converted, and said.
+		return f32ForGpu(data as ArrayLike<number>, `colour:${this.#field}`);
 	}
 
 	// ============================================================
