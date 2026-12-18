@@ -3418,7 +3418,8 @@ export class MarkLifecycleV2 {
 			select,
 			where,
 			box,
-			isInteger: this.#isIntegerColumn
+			isInteger: this.#isIntegerColumn,
+			timeOrigins: { x: this.#timeOrigin('x'), y: this.#timeOrigin('y') }
 		});
 	}
 

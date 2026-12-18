@@ -102,3 +102,41 @@ describe('a lookup over the table itself', () => {
 		expect(Number(rows[0].n)).toBeGreaterThan(0);
 	});
 });
+
+describe('a lookup on a time axis', () => {
+	// The axis's origin, as the scale's: 2024-01-01T00:00:00Z.
+	const t0 = Date.UTC(2024, 0, 1) / 1000;
+	const DAY = 86400;
+
+	beforeAll(async () => {
+		await all(`
+			CREATE TABLE days AS SELECT
+				DATE '2024-01-01' + i::INTEGER AS day,
+				TIMESTAMP '2024-01-01' + to_seconds(i * 3600) AS at,
+				i::DOUBLE AS v
+			FROM range(365) r(i)
+		`);
+	});
+
+	const lookupOn = (x: string, box: [number, number]) =>
+		tableLookupSql({
+			table: 'days',
+			select: { x, y: 'v' },
+			where: [],
+			box: { x: box, y: null },
+			timeOrigins: { x: t0 }
+		});
+
+	it('reads a DATE as seconds from the origin, and finds the days in the box', async () => {
+		// Days 99 to 101, as seconds from the origin.
+		const rows = await all(lookupOn('day', [99 * DAY, 101 * DAY]));
+		expect(rows.map((r) => Number(r.y)).sort((a, b) => a - b)).toEqual([99, 100, 101]);
+		for (const row of rows) expect(Number(row.x)).toBe(Number(row.y) * DAY);
+	});
+
+	it('reads a TIMESTAMP the same way', async () => {
+		const rows = await all(lookupOn('at', [10 * 3600, 12 * 3600]));
+		expect(rows.map((r) => Number(r.y)).sort((a, b) => a - b)).toEqual([10, 11, 12]);
+		for (const row of rows) expect(Number(row.x)).toBe(Number(row.y) * 3600);
+	});
+});

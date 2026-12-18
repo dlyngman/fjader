@@ -6,6 +6,7 @@
  */
 import { column as sqlColumn, isColumnParam, isColumnRef, isNode } from '@uwdata/mosaic-sql';
 import type { TooltipBox } from '$lib/interactors/TooltipManager.svelte';
+import { buildColumnRef, intervalPredicate } from '$lib/interactors/brush-utils';
 
 export interface TableLookup {
 	/** The base table: never the identity view, whose join a hover's scan would pay for. */
@@ -27,6 +28,14 @@ export interface TableLookup {
 	 * the copy's 12.8). The exact box is the nearest-row search's, outside.
 	 */
 	isInteger?: (column: string) => boolean;
+	/**
+	 * A time axis's origin, in epoch seconds (TimeScaleState.originSeconds):
+	 * the box and the hover are in seconds from it, as the scale's domain is,
+	 * so the channel is read as those seconds and the box asked of the column
+	 * itself against the instants, as a brush is (buildColumnRef,
+	 * intervalPredicate). A date or timestamp compared with a number fails.
+	 */
+	timeOrigins?: { x?: number | null; y?: number | null };
 }
 
 /** A channel's column, when it is one: its name, or a column node (not a param's). */
@@ -51,19 +60,30 @@ const finite = (range: [number, number] | null): range is [number, number] =>
  * excludes. A value in the select that is neither a column nor an
  * expression (a constant) is left out: it is no row's.
  */
-export function tableLookupSql({ table, select, where, box, isInteger }: TableLookup): string {
+export function tableLookupSql({
+	table,
+	select,
+	where,
+	box,
+	isInteger,
+	timeOrigins
+}: TableLookup): string {
 	const columns: string[] = [];
 	const conditions = [...where.map((w) => `(${w})`)];
 	for (const key in select) {
 		const value = select[key];
-		const expr =
-			typeof value === 'string'
-				? sqlColumn(value).toString()
-				: isNode(value)
-					? String(value)
-					: null;
-		if (expr === null) continue;
+		const node = typeof value === 'string' ? sqlColumn(value) : isNode(value) ? value : null;
+		if (node === null) continue;
+		const expr = String(node);
 		const positional = key === 'x' || key === 'y';
+		const origin = positional ? timeOrigins?.[key] : null;
+		const offset = origin != null ? buildColumnRef(node, { originSeconds: origin }) : null;
+		if (offset !== null) {
+			columns.push(`${offset} AS ${sqlColumn(key)}`);
+			const range = box[key];
+			if (finite(range)) conditions.push(String(intervalPredicate(offset, range[0], range[1])));
+			continue;
+		}
 		columns.push(`${positional ? `CAST(${expr} AS DOUBLE)` : expr} AS ${sqlColumn(key)}`);
 		const range = positional ? box[key] : null;
 		if (finite(range)) {
