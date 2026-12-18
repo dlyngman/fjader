@@ -8,7 +8,7 @@ import type { ExtentOptions, LinearScaleOptions } from './LinearScaleState.svelt
 import type { GPUCoordinator } from '$lib/gpu/GPUCoordinator.svelte';
 import { formatDate } from './format-date';
 import { originFar, originFor } from './time-origin';
-import type { GpuScaleState } from './LinearScaleState.svelte';
+import type { GpuScaleState, ValueFormat } from './LinearScaleState.svelte';
 
 /**
  * TimeScaleState extends LinearScaleState with datetime awareness.
@@ -357,12 +357,21 @@ export class TimeScaleState extends LinearScaleState {
 	}
 
 	/**
-	 * Returns a formatter function that converts offsets to datetime strings.
-	 * Uses d3's multi-resolution time format (adapts to zoom level).
+	 * Offsets as datetime strings: d3's multi-resolution format (adapts to the
+	 * zoom), or a d3 time specifier where one is set (`"%b %Y"`), in UTC.
 	 */
-	tickFormat(): (offset: number) => string {
-		this._version; // Svelte reactivity dependency (must be before #t0 check)
+	protected override buildTickFormat(
+		_count?: number,
+		specifier?: string
+	): (offset: number) => string {
 		if (!this.#t0) return (v: number) => String(v);
+		if (specifier) {
+			const fmt = this.#timeFormat(specifier);
+			return (offset: number) => {
+				const date = this.offsetToDate(offset);
+				return date ? fmt(date) : String(offset);
+			};
+		}
 		const [renderMin, renderMax] = this.domainForReactivity;
 		const minDate = new Date(this.#t0.getTime() + renderMin * this.#unit * 1000);
 		const maxDate = new Date(this.#t0.getTime() + renderMax * this.#unit * 1000);
@@ -377,22 +386,45 @@ export class TimeScaleState extends LinearScaleState {
 		};
 	}
 
-	/**
-	 * Format a single offset value to a datetime string.
-	 * Uses d3's multi-resolution tick format (adapts to zoom level).
-	 */
-	formatValue(offset: number): string {
-		return this.formatTooltipValue(offset);
+	/** An offset for tooltip display: as formatValue, in the chart axis's format where one is given. */
+	formatTooltipValue(offset: number, format: ValueFormat | null = null): string {
+		return this.formatValue(offset, format);
 	}
 
 	/**
-	 * Format an offset for tooltip display.
-	 * Shows all precision present in the data — never drops detail.
+	 * One offset for point display: all the precision present in the data,
+	 * never dropping detail, or the d3 time specifier where one is set.
 	 */
-	formatTooltipValue(offset: number): string {
+	protected override formatPointValue(offset: number, specifier?: string): string {
 		const date = this.offsetToDate(offset);
-		return date ? formatDate(date) : String(offset);
+		if (!date) return String(offset);
+		return specifier ? this.#timeFormat(specifier)(date) : formatDate(date);
 	}
+
+	/** A custom format function on a time axis is handed the instant, as a Date. */
+	protected override adaptCustomFormat(fn: (value: unknown) => string): (offset: number) => string {
+		let adapted = this.#adapted.get(fn);
+		if (!adapted) {
+			adapted = (offset: number) => {
+				const date = this.offsetToDate(offset);
+				return date ? fn(date) : String(offset);
+			};
+			this.#adapted.set(fn, adapted);
+		}
+		return adapted;
+	}
+	#adapted = new WeakMap<(value: unknown) => string, (offset: number) => string>();
+
+	/** A d3 time specifier compiled once (through d3-scale: no d3-time-format of our own), in UTC. */
+	#timeFormat(specifier: string): (date: Date) => string {
+		let fmt = this.#timeFormats.get(specifier);
+		if (!fmt) {
+			fmt = scaleUtc().tickFormat(0, specifier) as (date: Date) => string;
+			this.#timeFormats.set(specifier, fmt);
+		}
+		return fmt;
+	}
+	#timeFormats = new Map<string, (date: Date) => string>();
 
 	// ===========================================================================
 	// PRIVATE

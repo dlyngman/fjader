@@ -10,6 +10,13 @@ import { DT, Spring, SpringPair, SPRING_PRESETS } from '$lib/animation';
 import { ContinuousDomain, applyPins, fitHolds } from './ContinuousDomain';
 import type { GPUCoordinator } from '$lib/gpu/GPUCoordinator.svelte';
 import { untrack } from 'svelte';
+
+/**
+ * A value format, as an axis's tickFormat gives it: a d3 specifier, applied
+ * as the scale type formats (`'$,.0f'`, a time axis's `'%b %Y'`), or a
+ * function (a time axis hands it a Date).
+ */
+export type ValueFormat = string | ((value: unknown) => string);
 import { countScaleRead, READ_LINEAR } from './debug/scale-reads.svelte';
 
 /** How far past the data a user may pan, in data widths (`xPanLimit` unset). */
@@ -371,7 +378,6 @@ export class LinearScaleState {
 
 	// --- D3 Scale (reused to avoid allocation) ---
 	#sharedScale: ScaleLinear<number, number> = scaleLinear();
-	#customFormat: string | ((value: number) => string) | null = $state(null);
 
 	// --- GPU State (mutated in place for zero-alloc) ---
 	gpuState = {
@@ -410,13 +416,28 @@ export class LinearScaleState {
 	/** The revisions handed to RestTicks: unique, so a dropped count's next frame is new too. */
 	#tickRevision = 0;
 	/**
-	 * tickFormatFor's formatter per count, and what it was made for: per count,
-	 * so consumers asking for different counts do not replace each other's.
+	 * tickFormatFor's formatters with the tick revision each was made for, by
+	 * count and then by format: consumers asking for different counts, or
+	 * charts sharing this scale and formatting it each their own way, do not
+	 * replace each other's. A specifier (or none) by value; a function by
+	 * identity, weakly, so a chart's inline closure goes with the chart.
 	 */
 	#formatCache = new Map<
 		number,
-		{ fn: (value: number) => string; revision: number; custom: unknown }
+		Map<string | null, { fn: (value: number) => string; revision: number }>
 	>();
+	#fnFormatCache = new WeakMap<
+		(value: unknown) => string,
+		Map<number, { fn: (value: number) => string; revision: number }>
+	>();
+	/** Each chart's axis format on this scale, by chart id (setAxisFormat). */
+	#axisFormats = new Map<string, ValueFormat>();
+	/**
+	 * The format the charts on this scale agree on, for a reader that passes
+	 * none: the one set where every chart that set one set the same, else null
+	 * (none set, or two disagree), whatever order they mounted in.
+	 */
+	#sharedFormat: ValueFormat | null = $state(null);
 
 	// --- Unit-change tween ---
 	/**
@@ -1232,26 +1253,66 @@ export class LinearScaleState {
 	}
 
 	/**
-	 * Set a custom format for tick labels, margin labels, and tooltips.
-	 * String specifiers (e.g., "+%", ".2f") get dynamic precision from D3's scale.
-	 * Functions are used as-is with fixed behavior.
+	 * A formatter for tick values, in `format` where one is given (a d3
+	 * specifier, or a function), else in the format the charts on this scale
+	 * agree on (setAxisFormat), else the scale type's own. The format is the
+	 * chart axis's (its tickFormat), passed by whoever formats for that chart:
+	 * the scale may be shared by charts formatting it differently, so only a
+	 * format they all set is the scale's. Decided here, once, for every scale
+	 * type: a subclass supplies how
+	 * it builds a tick format (buildTickFormat), how it formats one value
+	 * (formatPointValue) and what a format function is handed
+	 * (adaptCustomFormat), never whether the format applies.
 	 */
-	setCustomFormat(format: string | ((value: number) => string) | null): void {
-		this.#customFormat = format ?? null;
+	tickFormat(count?: number, format: ValueFormat | null = null): (value: number) => string {
+		this._version; // Register Svelte dependency for reactivity
+		const effective = format ?? this.#sharedFormat;
+		if (typeof effective === 'function') return this.adaptCustomFormat(effective);
+		return this.buildTickFormat(count, effective ?? undefined);
 	}
 
 	/**
-	 * Get a formatter function for tick values.
-	 * String specifiers are passed to D3's scale.tickFormat(count, specifier)
-	 * which adapts precision to the current zoom level / tick step.
+	 * A chart's axis format on this scale (its AxisBottom's or AxisLeft's
+	 * tickFormat), or null to withdraw it (ChartScales, when the chart's
+	 * scale or format changes, or it goes). Charts sharing the scale that set
+	 * the same format make it the format of a reader passing none: a linked
+	 * chart with no axis format of its own reads like the one that has it.
 	 */
-	tickFormat(count: number = 5): (value: number) => string {
-		this._version; // Register Svelte dependency for reactivity
+	setAxisFormat(chartId: string, format: ValueFormat | null): void {
+		if (format == null) this.#axisFormats.delete(chartId);
+		else this.#axisFormats.set(chartId, format);
+		let shared: ValueFormat | null = null;
+		let first = true;
+		for (const f of this.#axisFormats.values()) {
+			if (first) {
+				shared = f;
+				first = false;
+			} else if (f !== shared) {
+				shared = null;
+				break;
+			}
+		}
+		if (shared !== this.#sharedFormat) this.#sharedFormat = shared;
+	}
+
+	/**
+	 * The scale type's tick format for `count` ticks, with a d3 specifier
+	 * where one is set. Linear: D3's scale.tickFormat(count, specifier), which
+	 * adapts precision to the tick step.
+	 */
+	protected buildTickFormat(count: number = 5, specifier?: string): (value: number) => string {
 		this.#sharedScale.domain([this.#renderMin, this.#renderMax]);
-		if (typeof this.#customFormat === 'function') return this.#customFormat;
-		return this.#sharedScale.tickFormat(count, this.#customFormat ?? undefined) as (
-			value: number
-		) => string;
+		return this.#sharedScale.tickFormat(count, specifier) as (value: number) => string;
+	}
+
+	/** A custom format function as this scale hands it a value: as it is here (a time axis gives a Date). */
+	protected adaptCustomFormat(fn: (value: unknown) => string): (value: number) => string {
+		return fn;
+	}
+
+	/** One value for point display (a tooltip, a margin label), with a d3 specifier where one is set. */
+	protected formatPointValue(value: number, specifier?: string): string {
+		return this.buildTickFormat(undefined, specifier)(value);
 	}
 
 	/**
@@ -1272,21 +1333,37 @@ export class LinearScaleState {
 	 * the ticks fix. Reactive like `tickFormat`; a consumer comparing formatters
 	 * by identity sees one per set of ticks.
 	 */
-	tickFormatFor(count: number = this.defaultTickCount): (value: number) => string {
+	tickFormatFor(
+		count: number = this.defaultTickCount,
+		format: ValueFormat | null = null
+	): (value: number) => string {
 		this._ticksVersion;
-		const custom = this.#customFormat;
+		const effective = format ?? this.#sharedFormat;
 		this.#restFrame(count);
 		const revision = this.#restTicks.get(count)!.revision;
-		const cached = this.#formatCache.get(count);
-		if (cached && cached.revision === revision && cached.custom === custom) return cached.fn;
+		let entries: Map<number, { fn: (value: number) => string; revision: number }> | undefined;
+		let byFormat:
+			| Map<string | null, { fn: (value: number) => string; revision: number }>
+			| undefined;
+		let cached: { fn: (value: number) => string; revision: number } | undefined;
+		if (typeof effective === 'function') {
+			entries = this.#fnFormatCache.get(effective);
+			if (!entries) this.#fnFormatCache.set(effective, (entries = new Map()));
+			cached = entries.get(count);
+		} else {
+			byFormat = this.#formatCache.get(count);
+			if (!byFormat) this.#formatCache.set(count, (byFormat = new Map()));
+			cached = byFormat.get(effective);
+		}
+		if (cached && cached.revision === revision) return cached.fn;
 		// Untracked: a subclass's tickFormat reads the per-frame version, and the
 		// formatter changes only with the ticks (the revision above).
-		const fn = untrack(() => this.tickFormat(count));
+		const fn = untrack(() => this.tickFormat(count, effective));
 		if (cached) {
 			cached.fn = fn;
 			cached.revision = revision;
-			cached.custom = custom;
-		} else this.#formatCache.set(count, { fn, revision, custom });
+		} else if (entries) entries.set(count, { fn, revision });
+		else byFormat!.set(effective as string | null, { fn, revision });
 		return fn;
 	}
 
@@ -1294,8 +1371,10 @@ export class LinearScaleState {
 	 * Format a single value according to the scale's formatter.
 	 * Useful for tooltips, labels, etc.
 	 */
-	formatValue(value: number): string {
-		return this.tickFormat()(value);
+	formatValue(value: number, format: ValueFormat | null = null): string {
+		const effective = format ?? this.#sharedFormat;
+		if (typeof effective === 'function') return this.adaptCustomFormat(effective)(value);
+		return this.formatPointValue(value, effective ?? undefined);
 	}
 
 	/**

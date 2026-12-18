@@ -124,12 +124,20 @@
 	// Scale-aware formatters for numeric values (same as MarginLabel)
 	const xFormat = $derived(
 		chart.xScaleState && chart.xScaleState.scaleType !== 'band'
-			? (v: number) => (chart.xScaleState as ContinuousScaleState).formatValue(v)
+			? (v: number) =>
+					(chart.xScaleState as ContinuousScaleState).formatValue(
+						v,
+						chart.axisFormat?.('x') ?? null
+					)
 			: null
 	);
 	const yFormat = $derived(
 		chart.yScaleState && chart.yScaleState.scaleType !== 'band'
-			? (v: number) => (chart.yScaleState as ContinuousScaleState).formatValue(v)
+			? (v: number) =>
+					(chart.yScaleState as ContinuousScaleState).formatValue(
+						v,
+						chart.axisFormat?.('y') ?? null
+					)
 			: null
 	);
 

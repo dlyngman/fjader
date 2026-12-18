@@ -36,7 +36,7 @@
 
 	/** One formatter per set of ticks (tickFormatFor), not one per frame of a pan. */
 	const formatter: (value: unknown) => string = $derived(
-		tickFormat ?? (scale.tickFormatFor(ticksNumber) as (value: unknown) => string)
+		scale.tickFormatFor(ticksNumber, tickFormat) as (value: unknown) => string
 	);
 
 	// --- Label strings → atlas slots, as GpuAxis holds them ---

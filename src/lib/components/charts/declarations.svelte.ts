@@ -22,7 +22,7 @@
  * throws.
  */
 import { getContext, onDestroy, type Snippet } from 'svelte';
-import type { AxisSpec, ParallelAxesSpec } from '../axes/axis-spec';
+import type { AxisSpec, ParallelAxesSpec, TickFormat } from '../axes/axis-spec';
 import type { ChartContext, ScaleStateInstance } from '$lib/types';
 import type { ChartConfig } from '$lib/config';
 import type { ColorUse } from '$lib/scales/ScaleRegistry.svelte';
@@ -174,6 +174,18 @@ export class DeclarationRegistry {
 
 	get axes(): AxisSpec[] {
 		return this.of('axis');
+	}
+
+	/**
+	 * The chart's tickFormat for an axis (its AxisBottom's for x, its
+	 * AxisLeft's for y), or null: what its margin label and tooltip format that
+	 * axis's values in too. The chart's, not the scale's, which another chart
+	 * may share and format otherwise.
+	 */
+	axisFormat(axis: 'x' | 'y'): TickFormat | null {
+		const side = axis === 'x' ? 'bottom' : 'left';
+		for (const spec of this.axes) if (spec.side === side && spec.tickFormat) return spec.tickFormat;
+		return null;
 	}
 
 	get parallel(): ParallelAxesSpec[] {

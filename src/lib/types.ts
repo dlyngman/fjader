@@ -884,6 +884,13 @@ export interface ChartContext {
 	reorderParallelAxis: (from: number, to: number) => void;
 	readonly parallelReorderState?: { dataIdx: number | null; currentX: number | null };
 	readonly animatedAxisXPositions?: number[];
+	/**
+	 * The chart's tickFormat for an axis (its AxisBottom's, its AxisLeft's), or
+	 * null: its margin label, tooltip and readouts format that axis's values in
+	 * it. Not the scale's: a scale shared by charts may be formatted by each
+	 * its own way.
+	 */
+	axisFormat?(axis: 'x' | 'y'): import('./scales/LinearScaleState.svelte').ValueFormat | null;
 
 	// Faceting
 	/** A column name or a fixed SQL expression. See ChartContainer's fx prop. */

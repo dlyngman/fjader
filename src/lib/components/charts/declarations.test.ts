@@ -62,6 +62,16 @@ describe('DeclarationRegistry', () => {
 		unregisterAxis();
 		expect(registry.declarations).toEqual([]);
 	});
+
+	it("gives each axis the chart's own format: its AxisBottom's for x, its AxisLeft's for y", () => {
+		const registry = new DeclarationRegistry();
+		const unit = (v: unknown) => `${v} u`;
+		expect(registry.axisFormat('x')).toBeNull();
+		registry.register({ kind: 'axis', spec: { ...axis('b'), tickFormat: '$,.0f' } });
+		registry.register({ kind: 'axis', spec: { ...axis('l', 'left'), tickFormat: unit } });
+		expect(registry.axisFormat('x')).toBe('$,.0f');
+		expect(registry.axisFormat('y')).toBe(unit);
+	});
 });
 
 describe('overlays', () => {

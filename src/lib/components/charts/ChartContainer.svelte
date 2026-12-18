@@ -495,6 +495,7 @@
 			gpuCoordinator,
 			scaleRegistry: scaleRegistry,
 			getFacetChartIds: () => facetChartIds,
+			axisFormat: (axis) => declarationRegistry.axisFormat(axis),
 			get xZoomLimit() {
 				return xZoomLimit;
 			},
@@ -775,6 +776,7 @@
 		get animatedAxisXPositions() {
 			return scales?.animatedAxisXPositions ?? [];
 		},
+		axisFormat: (axis) => declarationRegistry.axisFormat(axis),
 
 		get parallelScales() {
 			return scales?.parallelScales ?? null;
