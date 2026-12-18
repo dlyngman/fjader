@@ -279,11 +279,6 @@ const SEMANTIC_LOGIC_MAP: Record<string, Record<string, SemanticLogicDef>> = {
 			generate: (axis, channel) =>
 				`let scaled${axis.toUpperCase()} = scale${axis.toUpperCase()}(${channel});`
 		},
-		point: {
-			inputs: 1,
-			generate: (axis, channel) =>
-				`let scaled${axis.toUpperCase()}= scale${axis.toUpperCase()}(${channel});`
-		},
 		time: {
 			inputs: 1,
 			generate: (axis, channel) =>
@@ -342,7 +337,6 @@ const SCALE_FUNCTION_BASES: Record<string, string> = {
 	linear: 'scaleLinear',
 	time: 'scaleLinear',
 	band: 'scaleBand',
-	point: 'scaleBand',
 	log: 'scaleLog',
 	symlog: 'scaleSymlog'
 };
@@ -605,7 +599,7 @@ export class ScaleTemplateSystem {
 			const a = axis.toLowerCase();
 			const lo = `frameUniforms.rangeMin.${a}`;
 			const hi = `frameUniforms.rangeMax.${a}`;
-			if (type === 'band' || type === 'point') return '0.0';
+			if (type === 'band') return '0.0';
 			// Screen y runs downward: the low edge of a y axis is rangeMax.
 			if (type === 'log') return axis === 'X' ? lo : hi;
 			return `clamp(${_scaleFunctionName(type, axis)}From(0.0, chartScale${axis}()), ${lo}, ${hi})`;
@@ -638,19 +632,19 @@ export class ScaleTemplateSystem {
 
 	/**
 	 * `bandActivityX(value, group)` and `bandActivityY(value, group)`: how
-	 * selected a band or point axis's category is in the mark's filter group,
+	 * selected a band axis's category is in the mark's filter group,
 	 * 0..1, for selection dimming.
 	 *
 	 * Emitted for every shader, so a renderer can call both without knowing its
-	 * scale types: an axis that is not band or point returns 1.0. On a band or
-	 * point axis the value is an identity id and the chart's scale carries its
+	 * scale types: an axis that is not band returns 1.0. On a band
+	 * axis the value is an identity id and the chart's scale carries its
 	 * block base in p4, as for the slot lookup. A missing category (-1) or a NaN
 	 * is fully active, checked before the cast, since u32() of a negative or NaN
 	 * float is indeterminate in WGSL.
 	 */
 	_buildBandActivityHelpers(scaleTypes: { x: string; y: string }): string {
 		const helper = (axis: 'X' | 'Y', type: string) => {
-			if (type !== 'band' && type !== 'point') {
+			if (type !== 'band') {
 				return `fn bandActivity${axis}(value: f32, group: u32) -> f32 {
       return 1.0;
     }

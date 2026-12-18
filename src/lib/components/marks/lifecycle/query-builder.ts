@@ -880,7 +880,7 @@ export function sharedBinKeys(parts: QueryParts): BinKey[] {
 	// A channel dropped for NULLs (`nulls="drop"`) is filtered by its own
 	// expression on the base scan, where a keyed bin's edges are not: its bin
 	// keeps the one-level form. Marks drop categorical channels only, so this
-	// takes a binned channel on a band or point scale.
+	// takes a binned channel on a band scale.
 	const dropped = new Set<string>();
 	for (const { channel } of parts.nullDrops ?? []) {
 		if (bins[channel]) dropped.add(idOf(bins[channel]));

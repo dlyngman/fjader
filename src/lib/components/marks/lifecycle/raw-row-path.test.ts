@@ -44,7 +44,7 @@ describe('rawRowPath', () => {
 		['a JS transform', { jsTransforms: true }, /JS transform/],
 		['a limit', { limited: true }, /limit/],
 		['a band x axis', { xScaleType: 'band' }, /band axis/],
-		['a point y axis', { yScaleType: 'point' }, /band axis/],
+		['a band y axis', { yScaleType: 'band' }, /band axis/],
 		['a filtering selection', { filteredBySelection: true }, /selection filters/],
 		[
 			'a subquery in a channel',

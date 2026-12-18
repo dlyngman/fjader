@@ -428,13 +428,13 @@ export class ChartScales {
 
 	/**
 	 * What configures an axis's scale itself: the marks' resolved settings, and
-	 * on a band or point axis its column (`sourceField`), since two columns'
+	 * on a band axis its column (`sourceField`), since two columns'
 	 * categories are not one axis.
 	 */
 	#scaleConfig(axisConfig: ResolvedScaleConfiguration): Record<string, unknown> {
 		const cfg: Record<string, unknown> = { ...(axisConfig.config || {}) };
 		const col = axisConfig.columnName;
-		if (typeof col === 'string' && (axisConfig.type === 'band' || axisConfig.type === 'point')) {
+		if (typeof col === 'string' && axisConfig.type === 'band') {
 			cfg.sourceField = col;
 		}
 		return cfg;
@@ -481,7 +481,7 @@ export class ChartScales {
 	#ySource = $derived.by(() => this.selectionSourceScale('y'));
 
 	/**
-	 * The group this axis is named into, if it can be. Not on band or point: two
+	 * The group this axis is named into, if it can be. Not on band: two
 	 * columns' categories are not one axis. Time axes join, as numeric ones do:
 	 * each mark draws its own date column from the shared origin.
 	 */
@@ -489,7 +489,7 @@ export class ChartScales {
 		const share = axis === 'x' ? this.config.xScale : this.config.yScale;
 		if (!share) return null;
 		const { type } = config;
-		if (type !== 'band' && type !== 'point') return share;
+		if (type !== 'band') return share;
 		const warning = `${axis}:${type}:${share}`;
 		if (!this.#warnedGroup.has(warning)) {
 			this.#warnedGroup.add(warning);

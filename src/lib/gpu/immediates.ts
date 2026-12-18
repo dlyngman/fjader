@@ -3,7 +3,7 @@
  *
  * Every chart passes its x and y scales to the shaders as immediates on each
  * draw, so every zoom and pan goes through them. The resolve kernel declares
- * `requires immediate_address_space` too: every band and point axis and every
+ * `requires immediate_address_space` too: every band axis and every
  * ordinal colour scale depends on it to resolve its slots, as does every mark
  * that animates its channels, and the M4 line decimation uses it as well. So
  * the feature is not an optimisation the library can quietly do without — it

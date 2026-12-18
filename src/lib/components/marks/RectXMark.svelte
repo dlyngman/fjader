@@ -250,7 +250,7 @@
 		markType: 'rectx',
 		supportedScaleTypes: {
 			x: ['linear', 'identity'],
-			y: ['linear', 'band', 'point', 'time', 'log', 'symlog']
+			y: ['linear', 'band', 'time', 'log', 'symlog']
 		},
 		scaleRequirements: {
 			x: {

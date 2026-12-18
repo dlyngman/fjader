@@ -182,7 +182,6 @@ export class ScaleRegistry {
 			identity: new SvelteMap(),
 			time: new SvelteMap(),
 			band: new SvelteMap(),
-			point: new SvelteMap(),
 			ordinal: new SvelteMap(),
 			color: new SvelteMap(),
 			size: new SvelteMap()
@@ -429,7 +428,7 @@ export class ScaleRegistry {
 							this.#gpuCoordinator
 						)
 					);
-				} else if (['band', 'point'].includes(type)) {
+				} else if (type === 'band') {
 					this.scales[type].set(
 						key,
 						new BandScaleState(name, [], {
@@ -439,17 +438,13 @@ export class ScaleRegistry {
 							// `#paddingInner ?? #padding` fallback can never fire and a mark's
 							// `padding` prop did nothing at all.
 							//
-							// A point scale is the exception on the inner side: its bands have
-							// no width by definition, so paddingInner stays 1 and `padding`
-							// means the outer padding alone — which is what d3's scalePoint
-							// does with it too.
-							//
 							// `padding` itself is NOT forwarded: resolved here, both halves are
 							// always set, so the scale's own fallback is dead through this path
 							// and passing it would be a third place writing the same default.
 							paddingInner:
 								(config.paddingInner as number | undefined) ??
-								(type === 'point' ? 1 : ((config.padding as number | undefined) ?? 0.1)),
+								(config.padding as number | undefined) ??
+								0.1,
 							paddingOuter:
 								(config.paddingOuter as number | undefined) ??
 								(config.padding as number | undefined) ??

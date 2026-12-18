@@ -177,7 +177,7 @@ const CELL_OF_WGSL = /* wgsl */ `
       }
       // The grid (cellGrid): on an axis that pans, cells fixed in the scale's
       // own units, so a pan or a zoom within a step keeps every row in its
-      // cell; on a band or point axis, fixed on screen. Measured along each
+      // cell; on a band axis, fixed on screen. Measured along each
       // axis from its start (y from the bottom, as its domain runs), so the
       // grid needs nothing of the screen's direction. The first row and
       // column take the part of a cell before the plot's first line; a dot
@@ -879,7 +879,7 @@ const axisGrid = (): AxisGrid => ({ pans: false, step: NaN, cells: 0, phase: 0, 
  * out itself each frame from the chart's scales (`cullGrid` in WGSL), from
  * the step and an origin near p1 (`axisOrigin`), so a pan or a zoom within a
  * step uploads nothing; `phase` and `cells` here are the same in f64, for
- * the grid's size and for tests. A band or point axis, or a scale with no
+ * the grid's size and for tests. A band axis, or a scale with no
  * stretch, keeps a grid fixed on screen: phase 0, cells of `minCellPx`.
  * Written into `out`.
  */

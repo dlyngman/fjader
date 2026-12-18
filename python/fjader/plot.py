@@ -235,7 +235,7 @@ def plot(
             default axes on the same table and column share; an aggregate or
             a stacked or normalized measure is this chart's own. Labels are
             display only. A name shares with the charts naming it, across
-            columns or tables, on numeric and time axes (band and point axes
+            columns or tables, on numeric and time axes (band axes
             ignore it with a warning); ``False`` keeps the axis to this
             chart.
         y_scale: As ``x_scale``, for the y axis.

@@ -11,7 +11,7 @@
  * drawn nowhere.
  */
 
-const CATEGORICAL = new Set(['band', 'point']);
+const CATEGORICAL = new Set(['band']);
 
 export type ValueAxis = 'x' | 'y';
 

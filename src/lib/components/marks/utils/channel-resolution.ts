@@ -120,7 +120,7 @@ export function toFloat32(
 
 /**
  * Resolve channel data for GPU rendering in one call.
- * Combines resolveChannel() + optional band/point scale mapping + toFloat32().
+ * Combines resolveChannel() + optional band scale mapping + toFloat32().
  */
 export function resolveChannelData({
 	value,

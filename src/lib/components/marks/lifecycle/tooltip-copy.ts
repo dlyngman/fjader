@@ -73,7 +73,7 @@ export function copyFromQuery(copy: CopyFromQuery): string {
 	// Pre-cast numeric axis columns to DOUBLE (avoids DECIMAL overflow
 	// in distance math).
 	//
-	// Band/point axes: an axis WITH identity holds ids in the query's
+	// Band axes: an axis WITH identity holds ids in the query's
 	// result (`idChannels`), whether it selects an id column or its ids are
 	// joined after grouping, so it takes the plain CAST below and the
 	// tooltip table carries ids — matching TooltipManager, which translates

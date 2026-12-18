@@ -47,9 +47,8 @@ describe('channelRoles', () => {
 });
 
 describe('isCategoricalType', () => {
-	it('is a band or a point scale', () => {
+	it('is a band scale', () => {
 		expect(isCategoricalType('band')).toBe(true);
-		expect(isCategoricalType('point')).toBe(true);
 		for (const type of ['linear', 'log', 'time', '', null, undefined]) {
 			expect(isCategoricalType(type)).toBe(false);
 		}
@@ -64,10 +63,10 @@ describe('categoricalChannels', () => {
 		expect(categoricalChannels(roles, LINEAR)).toEqual(['by']);
 	});
 
-	it('is each band or point axis', () => {
+	it('is each band axis', () => {
 		expect(categoricalChannels(channelRoles({}), { ...LINEAR, xScaleType: 'band' })).toEqual(['x']);
 		expect(
-			categoricalChannels(channelRoles({}), { ...LINEAR, xScaleType: 'point', yScaleType: 'band' })
+			categoricalChannels(channelRoles({}), { ...LINEAR, xScaleType: 'band', yScaleType: 'band' })
 		).toEqual(['x', 'y']);
 	});
 

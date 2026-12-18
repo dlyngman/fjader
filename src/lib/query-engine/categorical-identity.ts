@@ -47,7 +47,7 @@
  * both dims and views carry a session suffix.
  *
  * Nothing here is reactive, and nothing here knows which scale kind is reading.
- * That is the point: band and point axes, the facet grid, ordinal colour and
+ * That is the point: band axes, the facet grid, ordinal colour and
  * the series scale all read the same columns from the same dim, and none of
  * them is special-cased here.
  */

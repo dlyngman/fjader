@@ -88,15 +88,6 @@ export const SCALE_CONFIG_SCHEMAS: Record<string, ScaleConfigSchema> = {
 		}
 	},
 
-	point: {
-		padding: {
-			type: 'number',
-			range: [0, 1],
-			strategy: RESOLUTION_STRATEGIES.MAX as (values: unknown[]) => unknown,
-			description: 'Padding around point scale range'
-		}
-	},
-
 	time: {
 		nice: {
 			type: 'boolean',

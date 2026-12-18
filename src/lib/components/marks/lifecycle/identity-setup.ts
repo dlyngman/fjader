@@ -170,7 +170,7 @@ export interface IdentitySetup {
  * back to: the CASE path for positional band channels is deleted.
  *
  * Reads every categorical channel, not only the positional axes: the two
- * band/point axes, then the facet key and the ordinal colour key below. They
+ * band axes, then the facet key and the ordinal colour key below. They
  * are registered in ONE call, because the call names the mark's view: the one
  * with an id column for each of these fields and no other, so the mark's
  * scans pay for its own joins only.
@@ -432,7 +432,7 @@ export async function ensureIdentityColumns(setup: IdentitySetup): Promise<void>
 		for (const { axis, key } of axes) {
 			const scale = setup.scaleOf(axis) as BandScaleState | null;
 			// Always there by now: `axes` holds only axes whose resolved type is
-			// band or point, and ChartScales resolves the scale instance eagerly
+			// band, and ChartScales resolves the scale instance eagerly
 			// from registerScaleType, in this mark's constructor, so the scale
 			// exists before setup runs. The guard is for the type, not a case.
 			if (!scale) continue;

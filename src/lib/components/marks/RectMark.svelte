@@ -248,8 +248,8 @@
 	const config = $derived({
 		markType: 'rect',
 		supportedScaleTypes: {
-			x: ['linear', 'band', 'point', 'time', 'log', 'symlog'],
-			y: ['linear', 'band', 'point', 'time', 'log', 'symlog']
+			x: ['linear', 'band', 'time', 'log', 'symlog'],
+			y: ['linear', 'band', 'time', 'log', 'symlog']
 		},
 		scaleRequirements: {
 			x: effectiveXScaleType

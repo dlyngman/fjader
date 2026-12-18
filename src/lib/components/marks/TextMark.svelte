@@ -132,8 +132,8 @@
 	const effectiveXScaleType = $derived.by(() => inferMarkScaleType(x, table, preferredXScaleType));
 	const effectiveYScaleType = $derived.by(() => inferMarkScaleType(y, table, preferredYScaleType));
 
-	/** Whether either axis is a band or point axis, as the mark infers it or the chart resolved it. */
-	const BAND_AXES = new Set(['band', 'point']);
+	/** Whether either axis is a band axis, as the mark infers it or the chart resolved it. */
+	const BAND_AXES = new Set(['band']);
 	const onBandAxis = $derived(
 		BAND_AXES.has(effectiveXScaleType ?? '') ||
 			BAND_AXES.has(effectiveYScaleType ?? '') ||
@@ -240,8 +240,8 @@
 	const config = $derived({
 		markType: 'text',
 		supportedScaleTypes: {
-			x: ['linear', 'band', 'point', 'time', 'log', 'symlog'],
-			y: ['linear', 'band', 'point', 'time', 'log', 'symlog']
+			x: ['linear', 'band', 'time', 'log', 'symlog'],
+			y: ['linear', 'band', 'time', 'log', 'symlog']
 		},
 		scaleRequirements: {
 			x: effectiveXScaleType

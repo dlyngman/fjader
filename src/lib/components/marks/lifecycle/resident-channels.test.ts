@@ -66,7 +66,7 @@ describe('residentSpecs', () => {
 	});
 
 	it('refuses a positional channel on a band axis, before asking what it holds', () => {
-		for (const scaleType of ['band', 'point']) {
+		for (const scaleType of ['band']) {
 			expect(
 				residentSpecs(
 					[{ channel: 'x', kind: 'number', source: 'name', scaleType }],

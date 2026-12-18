@@ -152,7 +152,7 @@ function aggregateOf(value: unknown): Measure | null {
 	return { fn: aggregate, field: typeof field === 'string' ? field : null };
 }
 
-const BAND_SCALES = new Set(['band', 'point', 'ordinal']);
+const BAND_SCALES = new Set(['band', 'ordinal']);
 
 function carriedOf(spec: MarkSpec): Pick<PointCloud, 'carried' | 'sameRows'> {
 	const transforms = spec.transforms ?? [];

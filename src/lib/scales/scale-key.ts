@@ -38,7 +38,7 @@ export interface AxisSpec {
 	chartId: string;
 	axis: 'x' | 'y';
 	type: string;
-	/** The named group, already refused on band and point axes. */
+	/** The named group, already refused on band axes. */
 	group: string | null;
 	/** `xScale={false}`. */
 	unshared: boolean;
@@ -65,7 +65,7 @@ export interface ScaleKey {
 	config: Record<string, unknown>;
 }
 
-const isBand = (type: string) => type === 'band' || type === 'point';
+const isBand = (type: string) => type === 'band';
 
 /** A named group's scale name: prefixed, so no column of the same text falls into it. */
 export const groupScaleName = (group: string) => `group:${group}`;

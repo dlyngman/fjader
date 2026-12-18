@@ -67,7 +67,7 @@ export function residentSpecs(
 			continue;
 		}
 		// Said as what it is: a category's column is "not a number" too.
-		if (scaleType === 'band' || scaleType === 'point') return 'it is on a band axis';
+		if (scaleType === 'band') return 'it is on a band axis';
 		if (isTemporalScale(scaleType)) {
 			// Seconds from an origin near the view, as the mark's query counts them
 			// (MarkLifecycleV2 #inlineTimeOffsets): a date or a timestamp, not a

@@ -128,8 +128,8 @@
 		inferMarkScaleType(entry.y, entry.table, entry.preferredYScaleType)
 	);
 
-	/** Whether either axis is a band or point axis, as the mark infers it or the chart resolved it. */
-	const BAND_AXES = new Set(['band', 'point']);
+	/** Whether either axis is a band axis, as the mark infers it or the chart resolved it. */
+	const BAND_AXES = new Set(['band']);
 	const onBandAxis = $derived(
 		BAND_AXES.has(effectiveXScaleType ?? '') ||
 			BAND_AXES.has(effectiveYScaleType ?? '') ||
@@ -244,8 +244,8 @@
 	const config = $derived({
 		markType: 'dot',
 		supportedScaleTypes: {
-			x: ['linear', 'identity', 'band', 'point', 'time', 'log', 'symlog'],
-			y: ['linear', 'identity', 'band', 'point', 'time', 'log', 'symlog']
+			x: ['linear', 'identity', 'band', 'time', 'log', 'symlog'],
+			y: ['linear', 'identity', 'band', 'time', 'log', 'symlog']
 		},
 		scaleRequirements: {
 			x: effectiveXScaleType

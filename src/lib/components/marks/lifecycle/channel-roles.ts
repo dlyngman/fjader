@@ -1,6 +1,6 @@
 /**
  * Which of a mark's channels play which part: its colour, its size, its
- * series, and the channels that carry CATEGORIES (a band or point axis, an
+ * series, and the channels that carry CATEGORIES (a band axis, an
  * ordinal colour, a series of its own, the chart's facet). Said once, so the
  * places that read them (the query's id columns, `nulls="drop"`, resident
  * columns, selection routing) cannot name them differently.
@@ -86,9 +86,9 @@ export function setupWaitsFor(
 	return null;
 }
 
-/** Whether a scale type has categories: a band or a point scale. */
+/** Whether a scale type has categories: a band scale. */
 export function isCategoricalType(scaleType: string | null | undefined): boolean {
-	return scaleType === 'band' || scaleType === 'point';
+	return scaleType === 'band';
 }
 
 /**

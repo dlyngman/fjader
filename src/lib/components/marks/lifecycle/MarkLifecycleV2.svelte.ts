@@ -838,7 +838,7 @@ export class MarkLifecycleV2 {
 
 	/**
 	 * The mark's categorical channels, each with the source expression it draws:
-	 * a band or point axis, an ordinal colour, a separate series, and the facet
+	 * a band axis, an ordinal colour, a separate series, and the facet
 	 * (`__facet`, from the chart's fx). What `nulls="drop"` filters.
 	 */
 	#categoricalChannels(select: Record<string, unknown>): [channel: string, source: unknown][] {
@@ -2378,7 +2378,7 @@ export class MarkLifecycleV2 {
 	 * Encode the categorical channels into the SELECT, replacing ViewManager's
 	 * view columns with direct SQL.
 	 *
-	 * One encoding: every categorical channel — band and point x and y, the
+	 * One encoding: every categorical channel — band x and y, the
 	 * facet grid, ordinal colour, a separate series — takes the view's identity
 	 * id column. Returns which channels did, each with its field's key.
 	 */
@@ -2405,7 +2405,7 @@ export class MarkLifecycleV2 {
 		// them as integers.
 		//
 		// By channel:
-		// - A band or point axis. One with no identity is one identityKeyFor
+		// - A band axis. One with no identity is one identityKeyFor
 		//   refused: bin(), or an aggregate. ensureIdentityColumns reports it;
 		//   there is no fallback to fall into, which is the point.
 		// - Ordinal colour. The fragment shader resolves the id to this scale's
@@ -2982,7 +2982,7 @@ export class MarkLifecycleV2 {
 	 */
 	#bandScaleForDomain(axis: 'x' | 'y'): BandScaleState | null {
 		const scale = this.#scaleOf(axis) as BandScaleState | null;
-		// Only a band or point axis has categories to follow; a value axis is
+		// Only a band axis has categories to follow; a value axis is
 		// the mark's own.
 		if (!isCategoricalType(this.#scaleTypeOf(axis)) || !this.#followsDomain) return scale;
 		scale?.removeMark(this.#markId);
@@ -3938,7 +3938,7 @@ export class MarkLifecycleV2 {
 		if (this.#bins.size > 0) return null;
 		const drivingAxis = fit.axis === 'y' ? 'x' : 'y';
 		const driving = this.#config.scaleRequirements?.[drivingAxis]?.type;
-		if (driving !== 'band' && driving !== 'point') return null;
+		if (driving !== 'band') return null;
 		return this.#getFitDomainChannels(fit.axis, this.#fitIncludesTransformChannels());
 	}
 

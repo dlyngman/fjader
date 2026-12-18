@@ -103,22 +103,6 @@ describe('ScaleRegistry band padding', () => {
 		expect(config.paddingInner).toBe(0.3);
 		expect(config.paddingOuter).toBe(0);
 	});
-
-	it('keeps a point scale at paddingInner 1, where `padding` is the outer one', () => {
-		// A point scale's bands have no width by definition, so the shorthand
-		// cannot be allowed to reach the inner half.
-		const reg = registry();
-		const scale = reg.getOrCreateScale(
-			'year',
-			'point',
-			{ sourceField: 'year', padding: 0.3 },
-			'chart-1'
-		) as BandScaleState;
-
-		const config = scale.getConfig();
-		expect(config.paddingInner).toBe(1);
-		expect(config.paddingOuter).toBe(0.3);
-	});
 });
 
 describe('ScaleRegistry color use (what a Legend infers from)', () => {

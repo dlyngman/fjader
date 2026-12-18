@@ -55,7 +55,7 @@ export function setScalesReady(
 		const scaleType = axis === 'x' ? actualXScaleType : actualYScaleType;
 		const needsDataDomain = channelsNeedingDataDomain.has(axis);
 
-		// For categorical scales (band/point) and time scales, mark ready immediately
+		// For categorical scales (band) and time scales, mark ready immediately
 		// (their domains are set by sidecar queries in fetchCategoricalDomains)
 		if (isCategoricalScale(scaleType) || isTemporalScale(scaleType)) {
 			scale.setReady();
@@ -378,7 +378,7 @@ export function registerDataDerivedDomains(
 	if (bandDomainFromData) {
 		for (const axis of ['x', 'y'] as const) {
 			const scaleType = axis === 'x' ? actualXScaleType : actualYScaleType;
-			if (scaleType !== 'band' && scaleType !== 'point') continue;
+			if (scaleType !== 'band') continue;
 
 			const bandScale = axis === 'x' ? xBandScaleState : yBandScaleState;
 
