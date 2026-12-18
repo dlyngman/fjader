@@ -19,7 +19,7 @@
 
 import type { ChartConfig } from '$lib/config/ChartConfig.svelte';
 import type { MarkSuggestionFacts } from '$lib/lod/param-types';
-import type { BinFieldSpec, MarkSpec, RectMarkSpec } from '$lib/spec/types';
+import type { BinFieldSpec, MarkSpec, RectMarkSpec, TransformSpec } from '$lib/spec/types';
 import { entryToMarkSpec } from '$lib/spec/export';
 import { OPACITY_MIN } from '$lib/lod/recipe-params';
 
@@ -108,12 +108,26 @@ export interface PointCloud {
 	/** A field the rows are coloured by, and its scheme. */
 	readonly color: string | null;
 	readonly scheme: MarkSpec['scheme'] | null;
-	/** What carries over to any mark shown in its place. */
+	/**
+	 * What carries over to any mark shown in its place: with the selection and
+	 * the tooltip, what says WHICH rows the mark shows (its row filters, and
+	 * what it does with NULLs).
+	 */
 	readonly carried: {
 		readonly selection?: string;
 		readonly selectionResponse?: MarkSpec['selectionResponse'];
 		readonly tooltip?: MarkSpec['tooltip'];
+		readonly nulls?: MarkSpec['nulls'];
+		readonly transforms?: TransformSpec[];
 	};
+	/**
+	 * Whether another mark can show the same rows: not when the mark has a
+	 * limit, or a transform other than a row filter (a having() filters
+	 * groups, which dots have none of; a topN or a limit keeps some rows).
+	 * A mark shown in its place would then show other rows and not say so, so
+	 * none is offered; the mark it replaced is still restored.
+	 */
+	readonly sameRows: boolean;
 }
 
 function isBin(value: unknown): value is BinFieldSpec {
@@ -140,11 +154,18 @@ function aggregateOf(value: unknown): Measure | null {
 
 const BAND_SCALES = new Set(['band', 'point', 'ordinal']);
 
-function carriedOf(spec: MarkSpec): PointCloud['carried'] {
+function carriedOf(spec: MarkSpec): Pick<PointCloud, 'carried' | 'sameRows'> {
+	const transforms = spec.transforms ?? [];
+	const filters = transforms.filter((t) => t.transform === 'filter');
 	return {
-		...(spec.selection != null && { selection: spec.selection }),
-		...(spec.selectionResponse != null && { selectionResponse: spec.selectionResponse }),
-		...(spec.tooltip != null && { tooltip: spec.tooltip })
+		carried: {
+			...(spec.selection != null && { selection: spec.selection }),
+			...(spec.selectionResponse != null && { selectionResponse: spec.selectionResponse }),
+			...(spec.tooltip != null && { tooltip: spec.tooltip }),
+			...(spec.nulls != null && { nulls: spec.nulls }),
+			...(filters.length > 0 && { transforms: filters })
+		},
+		sameRows: spec.limit == null && filters.length === transforms.length
 	};
 }
 
@@ -206,7 +227,7 @@ const DOTS: Representation = {
 			measure: null,
 			color: typeof fill === 'string' && !fill.startsWith('#') ? fill : null,
 			scheme: spec.scheme ?? null,
-			carried: carriedOf(spec)
+			...carriedOf(spec)
 		};
 	},
 	build: (cloud, { opacity, coloured }) => {
@@ -249,7 +270,7 @@ const BINNED_RECTS: Representation = {
 			measure,
 			color: null,
 			scheme: scheme ?? null,
-			carried: carriedOf(spec)
+			...carriedOf(spec)
 		};
 	},
 	build: (cloud) => {
@@ -341,6 +362,8 @@ function suggest(
 	}
 	const detail = rows ? ` · ${rows}` : '';
 	const restore = ctx.replacedMarkType === rep.markType;
+	// Only a mark of the same rows is built (PointCloud.sameRows).
+	if (!restore && !cloud.sameRows) return null;
 	const spec = rep.build(cloud, { opacity, coloured: true });
 	if (!restore && !spec) return null;
 	const replace: SuggestionAction = restore
