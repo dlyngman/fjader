@@ -1,4 +1,4 @@
-"""JS transform specs: topN, stackY, stackX, normalize, dodge, kde."""
+"""JS transform specs: topN, stackY, stackX, normalize, kde."""
 
 from __future__ import annotations
 
@@ -32,12 +32,6 @@ class StackXTransform(TransformSpec):
 @dataclass(frozen=True)
 class NormalizeTransform(TransformSpec):
     _transform_type: ClassVar[str] = "normalize"
-
-
-@dataclass(frozen=True)
-class DodgeTransform(TransformSpec):
-    _transform_type: ClassVar[str] = "dodge"
-    bandwidth: float | None = None
 
 
 @dataclass(frozen=True)

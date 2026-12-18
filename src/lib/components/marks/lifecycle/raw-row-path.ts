@@ -21,7 +21,7 @@ export interface RawRowFacts {
 	 * stack. Not a `filter()`, nor `nulls="drop"`: they reach the rows as a mask.
 	 */
 	sqlTransforms: boolean;
-	/** A JS transform needs the rows on the CPU: dodge. */
+	/** A JS transform needs the rows on the CPU. */
 	jsTransforms: boolean;
 	/** A `limit`: the rows drawn are not the table's. */
 	limited: boolean;
