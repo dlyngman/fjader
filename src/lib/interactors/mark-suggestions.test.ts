@@ -154,6 +154,55 @@ describe('finer past a bound: binned rects to dots', () => {
 	});
 });
 
+describe('the rows a mark shows are the rows its suggestions show', () => {
+	const FILTER = { transform: 'filter', condition: '"delay" > 0' } as const;
+	const specOf = (s: MarkSuggestion | undefined, mode: 'replace' | 'layer' = 'replace') => {
+		const action = s?.actions[mode];
+		return action && 'spec' in action ? (action.spec as unknown as Record<string, unknown>) : null;
+	};
+
+	it('dots of filtered rects keep the filter and what they do with NULLs, laid over them too', () => {
+		const filtered: MarkSpec = { ...HEATMAP, transforms: [FILTER], nulls: 'drop' };
+		const s = finer(ctx({ spec: filtered }));
+		expect(specOf(s)).toMatchObject({ mark: 'dot', transforms: [FILTER], nulls: 'drop' });
+		expect(specOf(s, 'layer')).toMatchObject({ mark: 'dot', transforms: [FILTER], nulls: 'drop' });
+	});
+
+	it('rects of filtered dots keep them too', () => {
+		const filtered: MarkSpec = { ...SCATTER, transforms: [FILTER, FILTER], nulls: 'drop' };
+		expect(specOf(coarser(ctx({ spec: filtered })))).toMatchObject({
+			mark: 'rect',
+			transforms: [FILTER, FILTER],
+			nulls: 'drop'
+		});
+	});
+
+	it('a mark with no filter gets none', () => {
+		expect(specOf(finer(ctx({})))).not.toHaveProperty('transforms');
+		expect(specOf(finer(ctx({})))).not.toHaveProperty('nulls');
+	});
+
+	it.each([
+		['a having()', { transforms: [{ transform: 'having', condition: 'count(*) > 5' }] }],
+		['a topN()', { transforms: [FILTER, { transform: 'topN', n: 5 }] }],
+		['a limit() transform', { transforms: [{ transform: 'limit', value: 100 }] }],
+		['a limit', { limit: 100 }]
+	])('none is offered for a mark with %s: no other mark shows those rows', (_name, extra) => {
+		const rects = { ...HEATMAP, ...extra } as MarkSpec;
+		expect(boundSuggestions(ctx({ spec: rects }), true)).toEqual([]);
+		const dots = { ...SCATTER, ...extra } as MarkSpec;
+		expect(boundSuggestions(ctx({ spec: dots }), false)).toEqual([]);
+		expect(markSuggestions(ctx({ spec: rects }))).toEqual([]);
+	});
+
+	it('the mark it replaced is still restored, and it keeps its name', () => {
+		const limited = { ...SCATTER, limit: 100 } as MarkSpec;
+		const back = coarser(ctx({ spec: limited, replacedMarkType: 'rect' }));
+		expect(back?.actions.replace).toEqual({ kind: 'restore', label: 'Restore binned rects' });
+		expect(representationName(limited, { x: 'linear', y: 'linear' })).toBe('dots');
+	});
+});
+
 describe('coarser past a bound: dots to binned rects', () => {
 	it('restores the binned rects the dots replaced', () => {
 		const s = coarser(ctx({ spec: SCATTER, replacedMarkType: 'rect' }))!;
