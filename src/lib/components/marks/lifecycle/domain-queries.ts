@@ -17,7 +17,7 @@ import { identityKeyFor } from '$lib/query-engine/identity-key';
 // ---------------------------------------------------------------------------
 
 /**
- * Fetch categorical (band/point), color, size, and series domains
+ * Fetch categorical (band), color, size, and series domains
  * via sidecar queries against the coordinator.
  *
  * Returns the number of fetches executed (for logging).
@@ -138,7 +138,7 @@ export async function fetchCategoricalDomains(
 	let deferredExplicitX: DimValue[] | null = null;
 	let deferredExplicitY: DimValue[] | null = null;
 
-	if (actualXScaleType === 'band' || actualXScaleType === 'point') {
+	if (actualXScaleType === 'band') {
 		if (skipBandFetch) {
 			// Registered from the data.
 		} else if (explicitDomain?.x && xScaleState) {
@@ -147,7 +147,7 @@ export async function fetchCategoricalDomains(
 			setupFetch('x', select.x, xScaleState);
 		}
 	}
-	if (actualYScaleType === 'band' || actualYScaleType === 'point') {
+	if (actualYScaleType === 'band') {
 		if (skipBandFetch) {
 			// Registered from the data.
 		} else if (explicitDomain?.y && yScaleState) {

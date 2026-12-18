@@ -874,7 +874,7 @@ export class GPUCoordinator {
 	#scaleResourcesLayout: GPUBindGroupLayout | null = null;
 	#scaleResourcesBindGroup: GPUBindGroup | null = null;
 	/**
-	 * Band identity id -> display slot, shared by every band and point scale at
+	 * Band identity id -> display slot, shared by every band scale at
 	 * a per-scale base carried in that scale's p4. This is the `from` half.
 	 *
 	 * The block layout is owned by identity-slot-packing.ts, which writes it;
@@ -1382,7 +1382,7 @@ export class GPUCoordinator {
 	}
 
 	/**
-	 * Pack every band/point scale's slot table into the shared buffer and assign
+	 * Pack every band scale's slot table into the shared buffer and assign
 	 * each one an offset, which #writeScaleParam then writes into its p4.
 	 *
 	 * Uploads only the range that moved: slot tables change on reorder, not per
@@ -1396,7 +1396,7 @@ export class GPUCoordinator {
 		const state = this.#identitySlots;
 		if (!state) return;
 
-		// Collect this frame's band/point scales into the reused array. The
+		// Collect this frame's band scales into the reused array. The
 		// packing itself is pure — see identity-slot-packing.ts, which is where the
 		// allocator, the capacity fallback and the eviction sweep are tested.
 		// Entries are pooled and overwritten in place: this runs every frame, and

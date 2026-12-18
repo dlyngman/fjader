@@ -9,7 +9,7 @@ describe('markValueAxis', () => {
 
 	it('puts the value on x for another mark over a categorical y', () => {
 		expect(markValueAxis('text', 'linear', 'band')).toBe('x');
-		expect(markValueAxis('dot', 'linear', 'point')).toBe('x');
+		expect(markValueAxis('dot', 'linear', 'band')).toBe('x');
 		expect(markValueAxis('text', undefined, 'band')).toBe('x');
 	});
 

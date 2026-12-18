@@ -23,7 +23,7 @@ import type { RowLayout } from '$lib/components/marks/lifecycle/row-layout';
 // ---------------------------------------------------------------------------
 
 export type ContinuousScaleType = 'linear' | 'log' | 'symlog' | 'pow' | 'identity';
-export type DiscreteScaleType = 'band' | 'point';
+export type DiscreteScaleType = 'band';
 export type TemporalScaleType = 'time';
 export type ScaleType = ContinuousScaleType | DiscreteScaleType | TemporalScaleType;
 
@@ -488,7 +488,7 @@ export type AxisDomainEnd = number | Date | string | null;
 export type AxisDomain = readonly [AxisDomainEnd, AxisDomainEnd];
 
 /**
- * Explicit category domain for band/point scales.
+ * Explicit category domain for band scales.
  *
  * DimValue rather than string: a band axis over an INTEGER or BIGINT column has
  * a numeric domain, and the entries are looked up in a dim keyed by the source

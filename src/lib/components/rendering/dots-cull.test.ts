@@ -348,7 +348,7 @@ describe("the grid's cells", () => {
 		expect(g.cellPx).toBeGreaterThanOrEqual(2);
 	});
 
-	it('are fixed on screen for a band or point axis, or a scale with no stretch', () => {
+	it('are fixed on screen for a band axis, or a scale with no stretch', () => {
 		const fixed = { pans: false, step: NaN, cells: 400, phase: 0, cellPx: 2 };
 		expect(cellGrid(5, 0.5, 800, 2, false)).toEqual(fixed);
 		expect(cellGrid(5, 0, 800, 2, true)).toEqual(fixed);

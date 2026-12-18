@@ -278,7 +278,7 @@ describe('named groups', () => {
 		expect(named).not.toBe(onX(chart({ xLabel: 'capture' }), 'arr_delay'));
 	});
 
-	it.each(['band', 'point'])('are ignored with one warning on a %s axis', (type) => {
+	it.each(['band'])('are ignored with one warning on a %s axis', (type) => {
 		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
 		const on = (column: string, xScale?: string) => {
 			const scales = chart({ xScale });
@@ -594,8 +594,8 @@ describe('scaleTypes when the sole mark unregisters (hide/show)', () => {
 		});
 
 		// A genuinely new requirement overrides the retained type.
-		expect(resolveScaleTypes({ x: { type: 'point' }, y: null }, { x: 'time', y: 'log' })).toEqual({
-			x: 'point',
+		expect(resolveScaleTypes({ x: { type: 'band' }, y: null }, { x: 'time', y: 'log' })).toEqual({
+			x: 'band',
 			y: 'log'
 		});
 

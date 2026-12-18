@@ -50,7 +50,7 @@ interface BandGpuConfig {
 }
 
 /**
- * BandScaleState manages categorical (band/point) scales.
+ * BandScaleState manages categorical (band) scales.
  *
  * It owns two spaces and the permutation between them: IDENTITY, the dim id a
  * channel carries, and DISPLAY, the slot a category occupies on the axis.

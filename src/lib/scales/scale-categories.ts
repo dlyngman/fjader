@@ -3,7 +3,7 @@
 
 const CONTINUOUS = new Set(['linear', 'log', 'symlog', 'time']);
 const NUMERIC = new Set(['linear', 'log', 'symlog']);
-const CATEGORICAL = new Set(['band', 'point']);
+const CATEGORICAL = new Set(['band']);
 const TEMPORAL = new Set(['time', 'utc']);
 
 /** Has a numeric domain that supports pan/zoom (linear, log, symlog, time). */

@@ -3,10 +3,10 @@
  *
  * Named for band scales until ordinal colour needed it too. It was never
  * band-specific: it maps an identity id to that scale's display position, and
- * the channels wanting that are band and point axes, the facet grid, and
+ * the channels wanting that are band axes, the facet grid, and
  * ordinal colour.
  *
- * Every band and point scale's slot table — identity id -> display slot —
+ * Every band scale's slot table — identity id -> display slot —
  * lives in ONE shared table, at a per-scale base the scale carries in its p4.
  * This module decides where each block goes and what the buffer holds; the
  * coordinator owns the GPU buffer and the upload.
@@ -70,7 +70,7 @@
  */
 
 /**
- * Floats GLOBALLY across every band and point scale on the page, headers
+ * Floats GLOBALLY across every band scale on the page, headers
  * included, and every live field's activity.
  *
  * No longer a binding limit: the tables are storage buffers, bound only to the

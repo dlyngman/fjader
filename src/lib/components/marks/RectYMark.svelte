@@ -253,7 +253,7 @@
 	const config = $derived({
 		markType: 'recty',
 		supportedScaleTypes: {
-			x: ['linear', 'band', 'point', 'time', 'log', 'symlog'],
+			x: ['linear', 'band', 'time', 'log', 'symlog'],
 			y: ['linear', 'identity']
 		},
 		scaleRequirements: {

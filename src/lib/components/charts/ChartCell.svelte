@@ -195,7 +195,7 @@
 	});
 
 	/**
-	 * A continuous y grows upward; a band or point y lists its slots from the top,
+	 * A continuous y grows upward; a band y lists its slots from the top,
 	 * as the GPU draws them (its base scale already runs that way).
 	 */
 	const yRange = (scaleType: string): [number, number] =>

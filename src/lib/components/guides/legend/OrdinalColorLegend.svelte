@@ -54,7 +54,7 @@
 		if (!chartContext || !key) return null;
 		for (const axis of ['x', 'y'] as const) {
 			const type = chartContext.scaleTypes?.[axis];
-			if (type !== 'band' && type !== 'point') continue;
+			if (type !== 'band') continue;
 			const band = chartContext[`${axis}ScaleState`] as BandScaleState | null;
 			if (!band) continue;
 			void band._version;

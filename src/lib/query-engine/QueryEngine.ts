@@ -557,7 +557,7 @@ export class QueryEngine {
 	 * relation the caller reads FROM (the table itself with no fields). Callers
 	 * naming the same fields share one view. See `categorical-identity.ts`.
 	 *
-	 * EVERY categorical channel reads these columns: band and point positional
+	 * EVERY categorical channel reads these columns: band positional
 	 * axes, the facet grid, ordinal colour and the series scale that shares its
 	 * class. Each selects the id column and keeps ids as its internal
 	 * representation; display position is resolved from the shared identity slot

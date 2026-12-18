@@ -6,7 +6,7 @@ from typing import Literal, TypedDict
 
 AggregateType = Literal["count", "sum", "avg", "min", "max", "median"]
 
-ScaleType = Literal["linear", "log", "symlog", "pow", "identity", "band", "point", "time"]
+ScaleType = Literal["linear", "log", "symlog", "pow", "identity", "band", "time"]
 
 ColorScheme = Literal[
     # Category
@@ -95,7 +95,7 @@ on every result. ``'x'`` or ``'y'``: that axis, settling. Or a
 
 
 class DomainConfig(TypedDict, total=False):
-    """Explicit category domain for band/point scales.
+    """Explicit category domain for band scales.
 
     Specifies the exact categories and their order for the axis.
     Values not in the domain are excluded; domain values with no data
