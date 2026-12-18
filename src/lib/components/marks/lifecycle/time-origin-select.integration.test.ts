@@ -116,7 +116,7 @@ async function rowsOf(
 			...extra
 		} as never,
 		{} as never,
-		{ onIdentityReset: () => () => {} } as never,
+		{ onIdentityReset: () => () => {}, onSourceMade: () => () => {} } as never,
 		chart as never,
 		'dot-1',
 		{ selection: { predicate: () => null } } as never
@@ -223,7 +223,7 @@ describe('a row mark’s time channel, counted from an origin near the view', ()
 				exactTime: true
 			} as never,
 			{} as never,
-			{ onIdentityReset: () => () => {} } as never,
+			{ onIdentityReset: () => () => {}, onSourceMade: () => () => {} } as never,
 			timeChart() as never,
 			'line-1',
 			{ selection: { predicate: () => null } } as never

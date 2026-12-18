@@ -69,7 +69,7 @@ function lifecycle(
 			...config
 		} as never,
 		{} as never,
-		{ onIdentityReset: () => () => {} } as never,
+		{ onIdentityReset: () => () => {}, onSourceMade: () => () => {} } as never,
 		context as never,
 		'mark-1',
 		{ selection: { predicate: () => null } } as never,

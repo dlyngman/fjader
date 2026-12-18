@@ -14,7 +14,9 @@ describe('inferMarkScaleType', () => {
 					{ name: 'started', type: 'TIMESTAMP' },
 					{ name: 'n', type: 'DOUBLE' }
 				];
-			}
+			},
+			onSourceMade: () => () => {},
+			onIdentityReset: () => () => {}
 		} as never);
 	});
 

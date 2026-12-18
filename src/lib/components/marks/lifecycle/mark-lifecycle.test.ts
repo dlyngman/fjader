@@ -28,7 +28,11 @@ function make(config: Record<string, unknown>) {
 			...config
 		} as never,
 		{ tooltip: true, fitDomain: null } as never,
-		anything({ onIdentityReset: () => () => {}, tableVersion: () => 1 }) as never,
+		anything({
+			onIdentityReset: () => () => {},
+			onSourceMade: () => () => {},
+			tableVersion: () => 1
+		}) as never,
 		anything({
 			chartId: 'chart-1',
 			scaleTypes: {},

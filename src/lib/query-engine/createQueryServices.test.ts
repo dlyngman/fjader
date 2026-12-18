@@ -9,7 +9,9 @@ function mockEngine() {
 		onFilterChange: vi.fn(),
 		onClauseChange: vi.fn(),
 		forgetSource: vi.fn(),
-		identitySqlFor: () => null
+		identitySqlFor: () => null,
+		onSourceMade: () => () => {},
+		onIdentityReset: () => () => {}
 	};
 }
 
