@@ -169,6 +169,8 @@
 		track: () => {
 			void config;
 			void scaleGeneration;
+			// Its filter group: read once, when the lifecycle is built.
+			void selection;
 		},
 		hidden: () => !presence.mounted,
 		create: () =>

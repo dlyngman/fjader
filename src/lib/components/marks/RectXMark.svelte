@@ -173,6 +173,8 @@
 		track: () => {
 			void config;
 			void scaleGeneration;
+			// Its filter group: read once, when the lifecycle is built.
+			void entry.selection;
 			void extentY.error;
 			void statProblem;
 		},

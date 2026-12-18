@@ -17,6 +17,7 @@ import {
 	getSchemeType,
 	parseColorToRGBA,
 	resolveColorScaleTypes,
+	isTransformType,
 	transformTypeToGPU,
 	applyTransform,
 	colorScaleTicks
@@ -35,7 +36,7 @@ import {
 	NULL_COLOR_RANK,
 	OTHER_COLOR_RANK
 } from '$lib/gpu/ColorScaleShaderLib';
-import { DEFAULT_MISSING_COLOR } from './theme';
+import { DEFAULT_MISSING_COLOR, THEME_SCHEME } from './theme';
 import type { SlotSource } from '$lib/gpu/identity-slot-packing';
 import { countScaleRead, READ_COLOR } from './debug/scale-reads.svelte';
 
@@ -52,6 +53,8 @@ interface ColorScaleConfig {
 	range?: readonly string[] | null;
 	/** Values pinned to palette positions: pinnedDomain[i] draws range[i]. */
 	pinnedDomain?: readonly ColorDomainValue[] | null;
+	/** The scheme is the theme's default for the type, not one a mark named: a type change takes the new type's. */
+	schemeIsDefault?: boolean;
 }
 
 const NO_COLORS: readonly string[] = [];
@@ -174,6 +177,12 @@ export class ColorScaleState {
 	 * sequential for a numeric one), or null. See #typeFor.
 	 */
 	#declaredType: ColorScaleType | null = null;
+	/**
+	 * Whether the scheme is the theme's default for the type (no mark named
+	 * one): a type change then takes the new type's default (a diverging
+	 * scale, the diverging ramp). A scheme a mark names (setScheme) stays.
+	 */
+	#schemeIsDefault = false;
 
 	/**
 	 * A scale's type from the one it was given and its scheme, when it is made
@@ -351,6 +360,7 @@ export class ColorScaleState {
 	) {
 		this.#field = config.field;
 		this.#scheme = config.scheme || 'viridis';
+		this.#schemeIsDefault = config.schemeIsDefault ?? !config.scheme;
 		this.#reverse = config.reverse ?? false;
 		this.#midpoint = config.midpoint;
 		this.#constant = config.constant ?? 1;
@@ -1035,6 +1045,7 @@ export class ColorScaleState {
 	 * Update the scheme. Triggers GPU re-upload.
 	 */
 	setScheme(newScheme: string): void {
+		this.#schemeIsDefault = false;
 		if (newScheme === this.#scheme) return;
 
 		const wasOrdinal = this.isOrdinal;
@@ -1131,33 +1142,53 @@ export class ColorScaleState {
 	}
 
 	/**
-	 * Update the normalization transform. Triggers GPU re-upload.
-	 * Called when the user changes the color scale type (e.g., linear → symlog)
-	 * while keeping the same field.
+	 * Set the scale's type, as a mark's colour channel declares it: a
+	 * transform (log, symlog, sqrt, pow) or a render type (sequential,
+	 * diverging, cyclical), on this one continuous scale, which keeps its
+	 * domain and GPU slot. Resolved as the constructor and setScheme resolve
+	 * it (#typeFor): a scheme with a type of its own (`rdbu`) still decides
+	 * the render type. A scheme that is the theme's default for the old type
+	 * becomes the new type's (a diverging scale draws the diverging ramp).
+	 * An ordinal scale is not changed here: a categorical field's channel
+	 * declares no type, and its palette is its own.
 	 */
 	setTransform(scaleType: ColorScaleType, constant?: number, exponent?: number): void {
-		const resolved = resolveColorScaleTypes(
-			scaleType,
-			this.#scheme,
-			this.#schemeTypeOf(this.#scheme)
-		);
+		if (this.isOrdinal || this.#declaredType === 'ordinal') return;
+		const scheme = this.#schemeIsDefault
+			? scaleType === 'diverging'
+				? THEME_SCHEME.diverging
+				: THEME_SCHEME.sequential
+			: this.#scheme;
+		const schemeType = this.#schemeTypeOf(scheme);
+		const effectiveType = isTransformType(scaleType)
+			? scaleType
+			: ColorScaleState.#typeFor(scaleType, schemeType);
+		const resolved = resolveColorScaleTypes(effectiveType, scheme, schemeType);
+		if (resolved.renderType === 'ordinal') return;
 
 		// No change — bail
 		if (
 			resolved.transformType === this.#transformType &&
+			resolved.renderType === this.#renderType &&
+			scheme === this.#scheme &&
 			(constant ?? 1) === this.#constant &&
 			(exponent ?? 1) === this.#exponent
 		) {
+			this.#declaredType = scaleType;
 			return;
 		}
 
-		this.#scaleType = scaleType;
+		const schemeChanged = scheme !== this.#scheme;
+		this.#scheme = scheme;
+		this.#scaleType = effectiveType;
 		this.#declaredType = scaleType;
 		this.#renderType = resolved.renderType;
 		this.#transformType = resolved.transformType;
 		this.#constant = constant ?? 1;
 		this.#exponent = exponent ?? 1;
 		this._version++;
+		// Filed under its palette, as setScheme files it.
+		if (schemeChanged) this.#registry.reportColorField?.(this);
 
 		if (this.domain.length > 0) {
 			this.#uploadToGPU();
@@ -1247,6 +1278,9 @@ export class ColorScaleState {
 		// (or a number) would miss it, and d3 would hand the value the next
 		// palette colour.
 		void this.#ranksRevision;
+		// And again when the scheme, transform or render type changes (setScheme,
+		// setTransform): a tooltip's or legend's swatch follows the dots.
+		void this._version;
 		if (this.#hasRanks()) return this.#rankedColor(value);
 		// No value to colour: the null colour, as the shader draws a NaN. d3
 		// would read null as 0 and hand it the ramp's colour there.
