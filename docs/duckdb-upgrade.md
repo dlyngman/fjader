@@ -220,6 +220,12 @@ of a column `WITH TIME ZONE` by its microseconds (`epoch_us(col) BETWEEN lo AND 
 `CASE WHEN typeof(col) = …`. What bins a brush (a preagg table's brush dimension) bins the offset
 as a DOUBLE from the instant's integer microseconds.
 
+A hover over a scatter drawn from its table (`tableLookupSql`, `components/marks/lifecycle/tooltip-source.ts`)
+reads its time channels and asks its box the same way: the channel as that DOUBLE offset, the box
+of the column against `make_timestamp` bounds. The rows below hold for it too, and
+`tooltip-source.integration.test.ts`, "a lookup on a time axis", checks a DATE and a TIMESTAMP
+column; if they fail, a hover on a time axis finds other rows than those under the pointer, or none.
+
 | Assumption                                                                                                                          | Check                                                                                                                                                           | If it fails                                                            |
 | ----------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
 | `typeof(col)` is known when the query is planned, so the CASE folds to one branch and the comparison is the plain one on the column | node: `mask-agreement.integration.test.ts`, "is planned as the plain comparison" (for the numeric CASE of the same shape); browser: `/test/query-load?bounds=1` | every brush frame pays a CASE a row, and loses the column's statistics |
