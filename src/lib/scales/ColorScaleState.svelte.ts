@@ -499,7 +499,7 @@ export class ColorScaleState {
 	 * Fast path: If data is already a Float32Array (from ViewManager-derived view),
 	 * returns it directly without processing.
 	 */
-	processDataForGPU(data: (string | number | null)[] | ArrayLike<number>): Float32Array {
+	processDataForGPU(data: (string | number | null)[] | ArrayLike<number>): Float32Array | null {
 		// Fast path: already Float32Array from derived view (zero-copy)
 		if (data instanceof Float32Array) {
 			return data;
@@ -529,7 +529,7 @@ export class ColorScaleState {
 		}
 
 		// Continuous: a colour channel is cast to REAL in the query, and returned
-		// above. Anything else is converted, and said.
+		// above. Anything else is refused, and said.
 		return f32ForGpu(data as ArrayLike<number>, `colour:${this.#field}`);
 	}
 

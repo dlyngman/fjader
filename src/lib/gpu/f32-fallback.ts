@@ -1,55 +1,55 @@
 /**
- * Where a column reached the GPU as something other than a Float32Array.
+ * A query's column on its way to the GPU: a Float32Array, or nothing.
  *
- * A mark's own read casts every numeric channel to REAL, and NULL to NaN, in
- * SQL, so a channel arrives as the Float32Array the GPU takes: no copy and no
- * work on it in JS. Where one arrives as anything else (a DOUBLE, an INTEGER,
- * a BOOLEAN, a plain array with NULLs in it), it is still converted here so
- * the mark draws, and SAID, once per place and kind: each is a channel whose
- * query should cast it, and the conversion goes once none is left.
+ * A mark's own read casts every channel the GPU reads as a number to REAL,
+ * and NULL to NaN, in SQL, so the column arrives as the Float32Array the GPU
+ * takes: no copy and no work on it in JS. A column that arrives as anything
+ * else (a DOUBLE, an INTEGER, a plain array) is NOT converted here: the mark
+ * draws nothing, and it is said, once per place and kind. It is a channel its
+ * query should have cast, and a conversion would hide that.
  */
 
-/** One place a column was converted, and what arrived there. */
-export interface F32Fallback {
+/** One place a column was refused, and what arrived there. */
+export interface F32Refusal {
 	/** Where: the mark and its channel (`dot-1a2b3c4d:x`), or a scale's field. */
 	readonly where: string;
 	/** What arrived: the array's constructor (`Float64Array`, `Array`). */
 	readonly arrived: string;
-	/** A plain array that held a NULL: it draws as 0, where a mark's read has NaN. */
+	/** A plain array that held a NULL. */
 	readonly nulls: boolean;
-	/** Times converted. */
+	/** Times refused. */
 	count: number;
 }
 
-const fallbacks = new Map<string, F32Fallback>();
+const refusals = new Map<string, F32Refusal>();
 
-/** Every place a column was converted since the page loaded (or `resetF32Fallbacks`). */
-export function f32Fallbacks(): readonly F32Fallback[] {
-	return [...fallbacks.values()];
+/** Every place a column was refused since the page loaded (or `resetF32Refusals`). */
+export function f32Refusals(): readonly F32Refusal[] {
+	return [...refusals.values()];
 }
 
-export function resetF32Fallbacks(): void {
-	fallbacks.clear();
+export function resetF32Refusals(): void {
+	refusals.clear();
 }
 
 /**
- * `data` as a Float32Array for the GPU: itself where it is one (the only
- * case a mark's own read should give); else converted, and noted under
- * `where`.
+ * `data`, a query's column, for the GPU: itself where it is a Float32Array,
+ * which is all a mark's own read gives. Null for anything else, said under
+ * `where`: what reads it draws nothing.
  */
-export function f32ForGpu(data: ArrayLike<unknown>, where: string): Float32Array {
+export function f32ForGpu(data: ArrayLike<unknown>, where: string): Float32Array | null {
 	if (data instanceof Float32Array) return data;
 	const arrived = (data as object).constructor?.name ?? typeof data;
 	const key = where + ' | ' + arrived;
-	const seen = fallbacks.get(key);
+	const seen = refusals.get(key);
 	if (seen) seen.count++;
 	else {
 		const nulls = Array.isArray(data) && data.includes(null);
-		fallbacks.set(key, { where, arrived, nulls, count: 1 });
-		console.debug(
-			`fjader: ${where} reached the GPU as ${arrived}${nulls ? ' holding NULLs' : ''}, ` +
-				'not a Float32Array: converted in JS. Its query should cast it to REAL.'
+		refusals.set(key, { where, arrived, nulls, count: 1 });
+		console.error(
+			`fjader: ${where} draws nothing: it reached the GPU as ${arrived}` +
+				`${nulls ? ' holding NULLs' : ''}, not a Float32Array. Its query should cast it to REAL.`
 		);
 	}
-	return new Float32Array(data as ArrayLike<number>);
+	return null;
 }

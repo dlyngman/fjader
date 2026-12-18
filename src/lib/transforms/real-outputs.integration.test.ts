@@ -225,3 +225,40 @@ describe('a mark’s own read returns its measures as REAL', () => {
 		expect(off).toEqual([]);
 	});
 });
+
+describe('a BOOLEAN column on a channel the GPU reads as a number', () => {
+	const flags = new Map([
+		['flag', { sqlType: 'BOOLEAN', jsType: 'boolean' }],
+		['v', { sqlType: 'DOUBLE', jsType: 'number' }]
+	]) as never;
+	const read = (select: Record<string, unknown>) =>
+		assembleMarkSQL({
+			table: 'f',
+			parts: buildQueryParts(select, null, false) as never,
+			schema: flags,
+			transformCompiler: new TransformCompiler([]),
+			filter: [],
+			binWindow: null,
+			cast: true
+		})!;
+
+	beforeAll(async () => {
+		await all(
+			'CREATE TABLE f AS SELECT * FROM (VALUES (true, 1.0), (false, 2.0), (NULL, 3.0)) t(flag, v)'
+		);
+	});
+
+	it('is cast to REAL in the query: 1, 0, and NaN for a NULL', async () => {
+		const query = read({ x: column('v'), y: column('flag'), r: column('flag') });
+		const types = await typesOf(query);
+		expect(types.y).toBe('FLOAT');
+		expect(types.r).toBe('FLOAT');
+		const rows = await all(query + ' ORDER BY x');
+		expect(rows.map((row) => row.y)).toEqual([1, 0, NaN]);
+	});
+
+	it('stays true and false on any other channel: a label, a tip', async () => {
+		const types = await typesOf(read({ x: column('v'), y: column('v'), label: column('flag') }));
+		expect(types.label).toBe('BOOLEAN');
+	});
+});

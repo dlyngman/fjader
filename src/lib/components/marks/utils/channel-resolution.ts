@@ -107,8 +107,8 @@ export function resolveConstantChannel({
 }
 
 /**
- * A channel's rows for the GPU: the Float32Array a mark's read gives, as it
- * is. Anything else is converted and said (f32ForGpu), under `where`.
+ * A query column's rows for the GPU: the Float32Array a mark's read gives, as
+ * it is. Anything else is refused and said (f32ForGpu), under `where`: null.
  */
 export function toFloat32(
 	data: globalThis.ArrayLike<unknown> | null,
@@ -137,15 +137,23 @@ export function resolveChannelData({
 	const raw = resolveChannel({ value, channel, dataAccessor, tryColumns, instanceCount, fallback });
 	if (!raw) return null;
 	const where = `${markId ?? 'a mark'}:${channel ?? tryColumns?.join('|') ?? 'a channel'}`;
+	// An array the caller gave as a prop (`x={[1, 2, 3]}`, with no table) is
+	// its own data, made a Float32Array once. A query's column is not: it is
+	// one already, or it is refused.
+	const forGpu = (data: globalThis.ArrayLike<unknown>): Float32Array | null =>
+		raw !== value
+			? toFloat32(data, where)
+			: data instanceof Float32Array
+				? data
+				: new Float32Array(data as number[]);
 
 	if (isCategoricalScale(scaleType) && scaleState && 'processDataForGPU' in scaleState) {
-		return toFloat32(
-			(scaleState as BandScaleState).processDataForGPU(raw as string[] | Float32Array, markId),
-			where
+		return forGpu(
+			(scaleState as BandScaleState).processDataForGPU(raw as string[] | Float32Array, markId)
 		);
 	}
 
-	return toFloat32(raw, where);
+	return forGpu(raw);
 }
 
 export function computeInstanceCount(

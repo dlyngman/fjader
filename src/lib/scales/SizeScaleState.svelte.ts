@@ -92,8 +92,9 @@ export class SizeScaleState {
 	 * Pass-through: raw data goes to GPU unchanged.
 	 * The vertex shader does the normalization and sqrt scaling.
 	 */
-	processDataForGPU(data: ArrayLike<number>): Float32Array {
-		// A size channel is cast to REAL in the query: a Float32Array as it is.
+	processDataForGPU(data: ArrayLike<number>): Float32Array | null {
+		// A size channel is cast to REAL in the query: a Float32Array as it is,
+		// or refused.
 		return f32ForGpu(data, `size:${this.#field}`);
 	}
 

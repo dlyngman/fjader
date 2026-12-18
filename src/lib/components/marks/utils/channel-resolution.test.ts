@@ -1,6 +1,6 @@
-import { describe, it, expect } from 'vitest';
-import { resolveChannel, resolveConstantChannel } from './channel-resolution';
-import type { DataAccessor } from '$lib/data/DataAccessor';
+import { describe, it, expect, vi } from 'vitest';
+import { resolveChannel, resolveChannelData, resolveConstantChannel } from './channel-resolution';
+import { ColumnDataAccessor, type DataAccessor } from '$lib/data/DataAccessor';
 
 /**
  * A channel that has one value for every row is handed to a renderer as that
@@ -52,5 +52,36 @@ describe('resolveConstantChannel', () => {
 			const filled = resolveChannel({ ...c, instanceCount: 3 }) as Float32Array;
 			expect(Array.from(filled)).toEqual(new Array(3).fill(resolveConstantChannel(c)));
 		}
+	});
+});
+
+describe('resolveChannelData: what reaches the GPU', () => {
+	it('a query column that is a Float32Array goes as it is', () => {
+		const y = Float32Array.of(1, 2, 3);
+		const data = new ColumnDataAccessor({ y }, 3);
+		expect(
+			resolveChannelData({ value: 'v', channel: 'y', dataAccessor: data, instanceCount: 3 })
+		).toBe(y);
+	});
+
+	it('a query column that is anything else is refused, not converted: null, and said', () => {
+		const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+		const data = new ColumnDataAccessor({ y: [1, 2, 3] }, 3);
+		const out = resolveChannelData({
+			value: 'v',
+			channel: 'y',
+			dataAccessor: data,
+			instanceCount: 3,
+			markId: 'dot-test'
+		});
+		expect(out).toBeNull();
+		expect(String(error.mock.calls[0][0])).toContain('dot-test:y draws nothing');
+		error.mockRestore();
+	});
+
+	it('an array given as a prop is the caller’s own data: made a Float32Array', () => {
+		const out = resolveChannelData({ value: [1, 2, 3], channel: 'y', instanceCount: 3 });
+		expect(out).toBeInstanceOf(Float32Array);
+		expect(Array.from(out!)).toEqual([1, 2, 3]);
 	});
 });

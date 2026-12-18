@@ -3693,7 +3693,7 @@ export class MarkLifecycleV2 {
 		if (!this.#chartContext.fx || !this.data) return null;
 		const raw = this.data.getColumn('__facet');
 		if (!raw) return null;
-		// The facet's ids, cast to REAL in the query: a Float32Array as it is.
+		// The facet's ids, cast to REAL in the query: a Float32Array as it is, or refused.
 		return f32ForGpu(raw, `${this.#markId}:__facet`);
 	});
 
