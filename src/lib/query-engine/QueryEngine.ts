@@ -510,6 +510,8 @@ export class QueryEngine {
 	);
 	/** Notified after clearQueryCache() drops the identity dims and views. */
 	#identityResetListeners = new Set<() => void>();
+	/** Notified when a table or view is made through the engine, by name (#noteDDL). */
+	#sourceMadeListeners = new Set<(name: string) => void>();
 
 	constructor(
 		connection: DuckDBConnection | Promise<DuckDBConnection>,
@@ -699,6 +701,17 @@ export class QueryEngine {
 	onIdentityReset(listener: () => void): () => void {
 		this.#identityResetListeners.add(listener);
 		return () => this.#identityResetListeners.delete(listener);
+	}
+
+	/**
+	 * Be told when a table or view is made through the engine (exec, execBatch,
+	 * an Arrow insert), by name, once it exists: what was asked of it before
+	 * (a schema, a mark's setup) can be asked again. Not for one made on the
+	 * app's own connection, as for every cache here.
+	 */
+	onSourceMade(listener: (name: string) => void): () => void {
+		this.#sourceMadeListeners.add(listener);
+		return () => this.#sourceMadeListeners.delete(listener);
 	}
 
 	#notifyIdentityReset(): void {
@@ -1420,6 +1433,14 @@ export class QueryEngine {
 		// Replacing a name re-opens its record: a view over a table, a new table.
 		this.#routing.forget(ddl.name);
 		if (ddl.kind === 'table') this.#routing.prior(ddl.name, 'fast');
+		// Copied, so a listener unsubscribing during the sweep cannot skip a peer.
+		for (const listener of [...this.#sourceMadeListeners]) {
+			try {
+				listener(ddl.name);
+			} catch (error) {
+				console.error('[QueryEngine] Source listener failed:', error);
+			}
+		}
 	}
 
 	/** Sources seen created through the engine, by name. */

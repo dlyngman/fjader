@@ -350,6 +350,7 @@ export class MarkLifecycleV2 {
 	#identityView: string | null = null;
 	/** Unsubscribe from the engine's identity resets. */
 	#identityResetOff: (() => void) | null = null;
+	#sourceMadeOff: (() => void) | null = null;
 
 	/**
 	 * The relation any query built from #resolvedQueryParts must read.
@@ -1528,6 +1529,13 @@ export class MarkLifecycleV2 {
 		// mark's query parts. Subscribed here rather than in an effect: it has to
 		// outlive setupComplete flipping, which is exactly what it manipulates.
 		this.#identityResetOff = this.#queryEngine.onIdentityReset(() => this.#onIdentityReset());
+		// Its table made after it mounted: a setup that failed for want of it
+		// runs again (and one under way is not sent twice: #setupInFlight).
+		this.#sourceMadeOff = this.#queryEngine.onSourceMade((name) => {
+			if (this.#destroyed || name !== this.#config.table || this.setupComplete) return;
+			this.#columns.clearFailure();
+			this.#setupEpoch++;
+		});
 
 		// Start reactive effects
 		this.#setupReactiveEffects();
@@ -4136,6 +4144,8 @@ export class MarkLifecycleV2 {
 		// mark's unmount releases it (ChartConfig.unregisterMark).
 		this.#identityResetOff?.();
 		this.#identityResetOff = null;
+		this.#sourceMadeOff?.();
+		this.#sourceMadeOff = null;
 		this.otherRows.unregister();
 		this.#others.releaseAll();
 		this.#handle?.destroy();

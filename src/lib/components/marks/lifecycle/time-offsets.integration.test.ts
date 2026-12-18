@@ -94,7 +94,7 @@ async function rowsOf(chart: ReturnType<typeof timeChart>, select: Record<string
 			select
 		} as never,
 		{} as never,
-		{ onIdentityReset: () => () => {} } as never,
+		{ onIdentityReset: () => () => {}, onSourceMade: () => () => {} } as never,
 		chart as never,
 		'dot-1',
 		{ selection: { predicate: () => null } } as never

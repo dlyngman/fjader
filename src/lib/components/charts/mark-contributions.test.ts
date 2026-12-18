@@ -191,7 +191,7 @@ describe('a successor whose config stops declaring a dimension', () => {
 					select: { x: 'bill_length' }
 				} as never,
 				{} as never,
-				{ onIdentityReset: () => () => {} } as never,
+				{ onIdentityReset: () => () => {}, onSourceMade: () => () => {} } as never,
 				chartContext as never,
 				'dot-1',
 				{} as never
@@ -235,7 +235,7 @@ describe('a lifecycle replaced while its mark stays (a rebuild, or waiting for a
 				select: { x: 'bill_length' }
 			} as never,
 			{} as never,
-			{ onIdentityReset: () => () => {} } as never,
+			{ onIdentityReset: () => () => {}, onSourceMade: () => () => {} } as never,
 			chartContext as never,
 			'dot-1',
 			{} as never
@@ -281,7 +281,7 @@ describe('a lifecycle built before its chart has scales (a faceted container)', 
 				select: { x: 'carrier' }
 			} as never,
 			{} as never,
-			{ onIdentityReset: () => () => {} } as never,
+			{ onIdentityReset: () => () => {}, onSourceMade: () => () => {} } as never,
 			chartContext as never,
 			'bary-1',
 			{} as never
@@ -323,7 +323,7 @@ describe('a parallel mark with a column named x', () => {
 				select: { x: 'x', bill_depth: 'bill_depth' }
 			} as never,
 			{} as never,
-			{ onIdentityReset: () => () => {} } as never,
+			{ onIdentityReset: () => () => {}, onSourceMade: () => () => {} } as never,
 			chartContext as never,
 			'line-1',
 			{} as never

@@ -10,6 +10,9 @@ export interface ColumnSchemaEntry {
 	jsType: JsColumnType;
 }
 
+/** What a table whose DESCRIBE failed reads as: no columns, so nothing waits on it (a linear guess). */
+const NO_COLUMNS: Map<string, ColumnSchemaEntry> = new Map();
+
 /**
  * TableSchemaService caches table schemas with JS type mapping.
  * Uses QueryEngine.describe() for the raw DESCRIBE query (already cached/deduped).
@@ -18,22 +21,57 @@ export interface ColumnSchemaEntry {
 class TableSchemaServiceImpl {
 	#queryEngine: QueryEngine | null = null;
 	#schemas = $state(new Map<string, Map<string, ColumnSchemaEntry>>());
+	/** A fetch under way, by table: one DESCRIBE however many ask. */
+	#pending = new Map<string, Promise<void>>();
+	/**
+	 * Tables whose DESCRIBE failed (most often: asked before the table was
+	 * made). They read as no columns, so a mark is not held back waiting for
+	 * them, but that is not cached as their schema, which would be for good:
+	 * they are asked again once the engine says the table was made, or the
+	 * data reloaded.
+	 */
+	#failed = new Set<string>();
+	#off: Array<() => void> = [];
 
 	// Reactive version counter — read by $derived in inferMarkScaleType, MarkColor
 	version = $state(0);
 
 	setQueryEngine(queryEngine: QueryEngine): void {
+		for (const off of this.#off) off();
 		this.#queryEngine = queryEngine;
+		this.#schemas = new Map();
+		this.#pending.clear();
+		this.#failed.clear();
+		this.#off = [
+			// Made (or made again): its columns are asked again.
+			queryEngine.onSourceMade((name) => this.#forget(name)),
+			// Reloaded: a failure may have been a table not loaded yet.
+			queryEngine.onIdentityReset(() => this.#retryFailed())
+		];
+	}
+
+	#forget(tableName: string): void {
+		const had = this.#schemas.has(tableName) || this.#failed.has(tableName);
+		this.#schemas.delete(tableName);
+		this.#failed.delete(tableName);
+		if (had) this.version++;
+	}
+
+	#retryFailed(): void {
+		if (this.#failed.size === 0) return;
+		this.#failed.clear();
+		this.version++;
 	}
 
 	getSchema(tableName: string): Map<string, ColumnSchemaEntry> | null {
 		if (this.#schemas.has(tableName)) {
 			return this.#schemas.get(tableName)!;
 		}
+		if (this.#failed.has(tableName)) return NO_COLUMNS;
 
 		// Trigger async fetch — reactive consumers re-derive when version bumps
 		if (this.#queryEngine) {
-			this.#fetchSchema(tableName);
+			void this.#fetchSchema(tableName);
 		}
 
 		return null;
@@ -45,7 +83,7 @@ class TableSchemaServiceImpl {
 	}
 
 	isReady(tableName: string): boolean {
-		return this.#schemas.has(tableName);
+		return this.#schemas.has(tableName) || this.#failed.has(tableName);
 	}
 
 	/**
@@ -60,14 +98,26 @@ class TableSchemaServiceImpl {
 		if (this.#queryEngine) {
 			await this.#fetchSchema(tableName);
 		}
-		return this.#schemas.get(tableName) ?? new Map();
+		return this.#schemas.get(tableName) ?? NO_COLUMNS;
 	}
 
-	async #fetchSchema(tableName: string): Promise<void> {
-		if (!this.#queryEngine) return;
+	#fetchSchema(tableName: string): Promise<void> {
+		let pending = this.#pending.get(tableName);
+		if (!pending) {
+			pending = this.#describe(tableName).finally(() => this.#pending.delete(tableName));
+			this.#pending.set(tableName, pending);
+		}
+		return pending;
+	}
+
+	async #describe(tableName: string): Promise<void> {
+		const engine = this.#queryEngine;
+		if (!engine) return;
 
 		try {
-			const columns = await this.#queryEngine.describe(tableName);
+			const columns = await engine.describe(tableName);
+			// Another engine since: its answer is not this one's.
+			if (engine !== this.#queryEngine) return;
 			const schema = new Map<string, ColumnSchemaEntry>();
 			for (const col of columns) {
 				schema.set(col.name, {
@@ -78,8 +128,9 @@ class TableSchemaServiceImpl {
 			this.#schemas.set(tableName, schema);
 			this.version++;
 		} catch (e) {
+			if (engine !== this.#queryEngine) return;
 			console.warn(`[TableSchemaService] Failed to query schema for ${tableName}:`, e);
-			this.#schemas.set(tableName, new Map());
+			this.#failed.add(tableName);
 			this.version++;
 		}
 	}
