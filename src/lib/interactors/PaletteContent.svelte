@@ -23,6 +23,7 @@
 		NumericGroupDef
 	} from './palette-channels';
 	import { exportSpecJSON } from '$lib/spec/export';
+	import { numericRowValue, resetChartTab, writeNumericRow } from './palette-actions';
 	import type { MarkParamSurface, ParamDescriptor } from '$lib/lod/param-types';
 	import type { DensityContext } from '$lib/lod/DensityHost.svelte';
 	import {
@@ -358,7 +359,7 @@
 		if (targetEntry) {
 			const numDef = getNumericChannels(targetEntry.markType)[channel];
 			if (numDef && !getAssignableChannels(targetEntry.markType).includes(channel)) {
-				const val = targetEntry[numDef.prop as keyof MarkEntry];
+				const val = numericRowValue(targetEntry, numDef.prop, markParamsList);
 				return val != null ? String(val) : 'auto';
 			}
 		}
@@ -453,13 +454,7 @@
 	function resetAll() {
 		if (isChartTab) {
 			chartContext.config.checkpoint('palette reset chart');
-			for (const entry of chartContext.config.entries.values()) {
-				if (entry.derived || chartContext.config.isDynamicLayerExiting(entry.id)) continue;
-				for (const def of Object.values(CHART_CHANNEL_DEFS)) {
-					chartContext.config.setMarkProp(entry.id, def.prop, null);
-				}
-			}
-			chartContext.config.revertChart();
+			resetChartTab(chartContext.config);
 		} else if (targetEntry) {
 			chartContext.config.checkpoint('palette reset all');
 			chartContext.config.revertMark(targetEntry.id);
@@ -516,7 +511,9 @@
 				? cp
 					? (cp as Record<string, unknown>)[numDef.prop]
 					: undefined
-				: targetEntry?.[numDef.prop as keyof MarkEntry];
+				: targetEntry
+					? numericRowValue(targetEntry, numDef.prop, markParamsList)
+					: undefined;
 			scrubberValue = typeof currentVal === 'number' ? currentVal : numDef.min;
 			scrubberText = String(scrubberValue);
 			focusZone = 'values';
@@ -633,7 +630,7 @@
 		if (isChartTab) {
 			chartContext.config.setChartProp(prop, clamped);
 		} else if (targetEntry) {
-			chartContext.config.setMarkProp(targetEntry.id, prop, clamped);
+			writeNumericRow(chartContext.config, targetEntry.id, prop, clamped, markParamsList);
 		}
 	}
 
@@ -784,11 +781,12 @@
 			return;
 		}
 
-		if (event.key === 'Escape') {
+		// Escape in the values is the open editor's (handleValueKeys): leaving a
+		// group's edit mode, or collapsing to the channels. Caught here, it
+		// collapsed every editor and undid its edits.
+		if (event.key === 'Escape' && focusZone !== 'values') {
 			event.preventDefault();
-			if (focusZone === 'values') {
-				collapseToChannels(true);
-			} else if (focusZone === 'tabs') {
+			if (focusZone === 'tabs') {
 				focusZone = 'channels';
 				updateFocus();
 			} else {
@@ -864,7 +862,7 @@
 
 	function resolveConstantValue(channel: string, def: NumericChannelDef): number {
 		if (!targetEntry) return def.min;
-		const currentVal = targetEntry[def.prop as keyof MarkEntry];
+		const currentVal = numericRowValue(targetEntry, def.prop, markParamsList);
 		if (typeof currentVal === 'number') return currentVal;
 		return lastConstantValues.get(channel) ?? def.min;
 	}
@@ -972,10 +970,8 @@
 		} else if (key === 'ArrowDown') {
 			event.preventDefault();
 			applyScrubberValue(scrubberValue - step);
-		} else if (key === 'Escape') {
-			event.preventDefault();
-			collapseToChannels(true);
-		} else if (key === 'ArrowLeft') {
+		} else if (key === 'Escape' || key === 'ArrowLeft') {
+			// An edit, not a preview: stepping out keeps it (Cmd+Z takes it back).
 			event.preventDefault();
 			commitScrubber();
 		} else if (key === 'Enter' && !event.repeat) {
@@ -1097,10 +1093,8 @@
 			event.preventDefault();
 			groupEditing = true;
 			updateFocus();
-		} else if (key === 'Escape') {
-			event.preventDefault();
-			collapseToChannels(true);
-		} else if (key === 'ArrowLeft') {
+		} else if (key === 'Escape' || key === 'ArrowLeft') {
+			// Edits, not previews: stepping out keeps them (Cmd+Z takes them back).
 			event.preventDefault();
 			collapseToChannels();
 		}
