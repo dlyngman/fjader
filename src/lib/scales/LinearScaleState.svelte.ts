@@ -1254,10 +1254,12 @@ export class LinearScaleState {
 
 	/**
 	 * A formatter for tick values, in `format` where one is given (a d3
-	 * specifier, or a function), else the scale type's own. The format is the
+	 * specifier, or a function), else in the format the charts on this scale
+	 * agree on (setAxisFormat), else the scale type's own. The format is the
 	 * chart axis's (its tickFormat), passed by whoever formats for that chart:
-	 * the scale may be shared by charts formatting it differently, so it keeps
-	 * none. Decided here, once, for every scale type: a subclass supplies how
+	 * the scale may be shared by charts formatting it differently, so only a
+	 * format they all set is the scale's. Decided here, once, for every scale
+	 * type: a subclass supplies how
 	 * it builds a tick format (buildTickFormat), how it formats one value
 	 * (formatPointValue) and what a format function is handed
 	 * (adaptCustomFormat), never whether the format applies.
