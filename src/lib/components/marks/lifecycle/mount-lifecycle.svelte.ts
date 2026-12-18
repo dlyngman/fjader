@@ -4,6 +4,13 @@ import { MarkPresence } from '$lib/lod/MarkPresence.svelte';
 import type { ChartContext } from '$lib/types';
 import type { MarkLifecycleV2 } from './MarkLifecycleV2.svelte';
 
+/**
+ * The longest a mark keeps its predecessor's renderer drawing while its
+ * successor cannot be built yet (LifecycleMount): a schema normally lands in a
+ * few frames, and a table that fails gives none.
+ */
+export const RETAIN_WAIT_MS = 1000;
+
 export interface LifecycleMountOptions {
 	markId: string;
 	chartContext: ChartContext;
@@ -38,6 +45,16 @@ export interface LifecycleMountOptions {
  */
 export class LifecycleMount {
 	current = $state.raw<MarkLifecycleV2 | null>(null);
+	/**
+	 * A replacement whose successor could not be built yet (create() gave
+	 * null: its table's schema not known, say, on a first switch to a new
+	 * table). The predecessor's renderer stays retained, drawing, until the
+	 * successor comes (and is told it replaces one), the mark hides or goes,
+	 * or RETAIN_WAIT_MS passes: a successor that never comes must not leave
+	 * the old picture up.
+	 */
+	#awaitingSuccessor = false;
+	#retainCap: ReturnType<typeof setTimeout> | null = null;
 	#suspended = false;
 	#needsResume = true;
 	#opts: LifecycleMountOptions;
@@ -55,6 +72,7 @@ export class LifecycleMount {
 	sync(isHidden: boolean = this.#opts.hidden()): void {
 		const { markId, chartContext, gpuCoordinator, create, retain = true } = this.#opts;
 		if (isHidden) {
+			this.#stopAwaiting();
 			gpuCoordinator?.releaseRetained(markId);
 			this.current?.destroy();
 			this.current = null;
@@ -72,20 +90,47 @@ export class LifecycleMount {
 		}
 		// A lifecycle built in place of another, the mark still mounted and shown:
 		// told so, since what the chart shows then is its predecessor's (its view).
-		const replaces = this.current !== null;
+		// Across a gap where the successor could not be built, it is still one.
+		const replaces = this.current !== null || this.#awaitingSuccessor;
+		// Once: a second markForRetain would put a sentinel over the renderer
+		// already retained and destroy it (GPUCoordinator.markForRetain).
 		if (this.current && retain) {
 			gpuCoordinator?.markForRetain(markId);
 		}
 		this.current?.destroy();
 		this.current = null;
 		this.current = create();
-		if (replaces) this.current?.replacesPredecessor();
-		if (!this.current) {
-			gpuCoordinator?.releaseRetained(markId);
+		if (this.current) {
+			this.#stopAwaiting();
+			if (replaces) this.current.replacesPredecessor();
+			return;
 		}
+		// No successor yet: a replacement keeps its predecessor drawing (its
+		// successor's renderer releases it once it draws), for at most the cap.
+		if (replaces && retain) {
+			if (!this.#awaitingSuccessor) {
+				this.#awaitingSuccessor = true;
+				this.#retainCap = setTimeout(() => {
+					this.#retainCap = null;
+					this.#awaitingSuccessor = false;
+					this.#opts.gpuCoordinator?.releaseRetained(markId);
+				}, RETAIN_WAIT_MS);
+			}
+			return;
+		}
+		gpuCoordinator?.releaseRetained(markId);
+	}
+
+	#stopAwaiting(): void {
+		if (this.#retainCap !== null) clearTimeout(this.#retainCap);
+		this.#retainCap = null;
+		this.#awaitingSuccessor = false;
 	}
 
 	destroy(): void {
+		// A predecessor still retained for a successor that will not come now.
+		if (this.#awaitingSuccessor) this.#opts.gpuCoordinator?.releaseRetained(this.#opts.markId);
+		this.#stopAwaiting();
 		this.current?.destroy();
 		this.current = null;
 	}

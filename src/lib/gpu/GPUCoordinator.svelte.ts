@@ -99,6 +99,11 @@ const IMAGE_PREP_DELAY_MS = 150;
  * table that fails or is empty gives none.
  */
 const DOMAIN_WAIT_MS = 1000;
+/**
+ * The longest a chart holds its last frame for a layer's first pipeline
+ * (#chartWaitsForPipelines): a compile normally lands in a frame or two.
+ */
+const PIPELINE_WAIT_MS = 1000;
 
 /** Frames after a zoom in which no pan image is drawn whole (~250 ms at 120 Hz). */
 const IMAGE_AFTER_ZOOM_FRAMES = 30;
@@ -205,6 +210,8 @@ interface ChartConfig {
 	_lastRenderFrame: number;
 	/** When the chart began waiting for a scale's first domain (#chartWaitsForDomains), or 0. */
 	domainWaitSince: number;
+	/** When the chart began waiting for a layer's first pipeline (#chartWaitsForPipelines), or 0. */
+	pipelineWaitSince: number;
 	_isDirty: boolean;
 	/** The entrance this chart makes, with reduced motion already applied. */
 	entranceMode: EntranceMode;
@@ -1974,10 +1981,24 @@ export class GPUCoordinator {
 	 * as built: a layer added since compiled for the types it was made under.
 	 */
 	#chartWaitsForPipelines(chart: ChartConfig): boolean {
+		// The plan as it will be drawn: a layer just added (a new scale's grid)
+		// asks for its pipeline here, and is seen to have none yet, before the
+		// frame takes the canvas (built later in the frame, it was drawn blank).
+		if (chart.needsPlanRebuild) this.#buildRenderPlanForChart(chart);
 		const plan = chart.renderPlan;
+		let compiling = false;
 		for (let i = 0; i < plan.length; i++) {
 			if (plan[i].renderer.scaleTypesStale) return true;
+			if (!plan[i].cachedPipeline) compiling = true;
 		}
+		// A layer whose first pipeline is still being made: drawn without it,
+		// the chart lacks that layer for a frame or two (the grid of a table
+		// switched to for the first time). Held, at most PIPELINE_WAIT_MS.
+		if (compiling) {
+			const now = performance.now();
+			if (chart.pipelineWaitSince === 0) chart.pipelineWaitSince = now;
+			if (now - chart.pipelineWaitSince < PIPELINE_WAIT_MS) return true;
+		} else chart.pipelineWaitSince = 0;
 		return this.#chartWaitsForDomains(chart);
 	}
 
@@ -2945,6 +2966,7 @@ export class GPUCoordinator {
 			scalesKnown: false,
 			_lastRenderFrame: -1,
 			domainWaitSince: 0,
+			pipelineWaitSince: 0,
 			_isDirty: false,
 			entranceMode: resolveEntrance(config.entrance),
 			entranceStarted: false,

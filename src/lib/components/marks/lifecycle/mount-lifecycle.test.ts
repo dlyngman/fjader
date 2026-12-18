@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { readdirSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { LifecycleMount } from './mount-lifecycle.svelte';
+import { LifecycleMount, RETAIN_WAIT_MS } from './mount-lifecycle.svelte';
 import { MarkContributions } from '$lib/components/charts/MarkContributions';
 import { LinearScaleState } from '$lib/scales/LinearScaleState.svelte';
 import type { MarkLifecycleV2 } from './MarkLifecycleV2.svelte';
@@ -129,23 +129,87 @@ describe('LifecycleMount', () => {
 		h.mount.destroy();
 	});
 
-	it('releases retain if a visible rebuild returns null from create()', () => {
-		let allowCreate = true;
-		const h = makeHarness({ shouldCreate: () => allowCreate });
-		h.events.length = 0;
+	describe('a replacement whose successor cannot be built yet (create() gives null)', () => {
+		// A first switch to a new table: its schema is not known, so the new
+		// lifecycle waits, and the old renderer must keep drawing meanwhile.
+		it('keeps the predecessor retained, and tells the successor it replaces one', () => {
+			let allowCreate = true;
+			const h = makeHarness({ shouldCreate: () => allowCreate });
+			h.events.length = 0;
 
-		allowCreate = false;
-		h.mount.sync(false);
+			allowCreate = false;
+			h.mount.sync(false);
+			expect(h.mount.current).toBeNull();
+			expect(h.events).toEqual(['markForRetain:dot-1', 'destroy:1', 'create:null']);
 
-		expect(h.mount.current).toBeNull();
-		expect(h.events).toEqual([
-			'markForRetain:dot-1',
-			'destroy:1',
-			'create:null',
-			'releaseRetained:dot-1'
-		]);
+			// Asked again, still nothing: retained once, not twice.
+			h.mount.sync(false);
+			expect(h.events.filter((e) => e.startsWith('markForRetain'))).toHaveLength(1);
+			expect(h.events).not.toContain('releaseRetained:dot-1');
 
-		h.mount.destroy();
+			allowCreate = true;
+			h.mount.sync(false);
+			expect(h.mount.current).not.toBeNull();
+			expect(h.created[1].replacesPredecessor).toHaveBeenCalledTimes(1);
+			// Released by the successor's renderer once it draws, not here.
+			expect(h.events).not.toContain('releaseRetained:dot-1');
+
+			h.mount.destroy();
+		});
+
+		it('lets the predecessor go after the cap, if no successor comes', () => {
+			vi.useFakeTimers();
+			try {
+				let allowCreate = true;
+				const h = makeHarness({ shouldCreate: () => allowCreate });
+				allowCreate = false;
+				h.mount.sync(false);
+				expect(h.events).not.toContain('releaseRetained:dot-1');
+				vi.advanceTimersByTime(RETAIN_WAIT_MS);
+				expect(h.events).toContain('releaseRetained:dot-1');
+				// A successor after that is not told it replaces anything.
+				allowCreate = true;
+				h.mount.sync(false);
+				expect(h.created[1].replacesPredecessor).not.toHaveBeenCalled();
+				h.mount.destroy();
+			} finally {
+				vi.useRealTimers();
+			}
+		});
+
+		it('lets the predecessor go when the mark hides or goes', () => {
+			vi.useFakeTimers();
+			try {
+				let allowCreate = true;
+				const hidden = makeHarness({ shouldCreate: () => allowCreate });
+				allowCreate = false;
+				hidden.mount.sync(false);
+				hidden.setHidden(true);
+				expect(hidden.events).toContain('releaseRetained:dot-1');
+
+				allowCreate = true;
+				const gone = makeHarness({ shouldCreate: () => allowCreate });
+				allowCreate = false;
+				gone.mount.sync(false);
+				gone.mount.destroy();
+				expect(gone.events).toContain('releaseRetained:dot-1');
+
+				// Neither cap fires later on a released renderer.
+				const before = [hidden.events.length, gone.events.length];
+				vi.advanceTimersByTime(RETAIN_WAIT_MS * 2);
+				expect([hidden.events.length, gone.events.length]).toEqual(before);
+				hidden.mount.destroy();
+			} finally {
+				vi.useRealTimers();
+			}
+		});
+
+		it('retains nothing on a first mount that cannot be built yet', () => {
+			const h = makeHarness({ shouldCreate: () => false });
+			expect(h.events).not.toContain('markForRetain:dot-1');
+			expect(h.events).toContain('releaseRetained:dot-1');
+			h.mount.destroy();
+		});
 	});
 
 	it('a dynamic layer remounted under its old id resumes MarkContributions and places extents', () => {
