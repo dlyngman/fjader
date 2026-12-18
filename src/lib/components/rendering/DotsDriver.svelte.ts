@@ -27,6 +27,7 @@ import {
 	DOTS_CULL_KERNELS,
 	DOTS_MARK_CONSTANTS_WGSL,
 	DotsCull,
+	noDotExpr,
 	ROW_MODE,
 	STACK_SHIFT,
 	type CullInputs
@@ -362,12 +363,13 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
       // large one (a share of the radius left a 1 px dot none). The circle's
       // edge is at the RADIUS, inside the quad, so the fade ends before the
       // quad does on every side.
-      // A dot of no radius (a size scale's 0, or a NaN) is no quad at all:
-      // with the margin alone it would be a faint speck at its centre.
+      // A dot of no radius (a size scale's 0, or a NaN, tested by its bits)
+      // is no quad at all: with the margin alone it would be a faint speck at
+      // its centre.
       let radiusWithPadding = select(
         0.0,
         displayRadius + max(1.5, frameUniforms.devicePixelRatio),
-        displayRadius > 0.0
+        !${noDotExpr('displayRadius')}
       );
       let worldPos = vec2<f32>(scaledX, scaledY) + quadPosition * radiusWithPadding;
       let normalizedPos = (worldPos / frameUniforms.resolution) * 2.0 - 1.0;

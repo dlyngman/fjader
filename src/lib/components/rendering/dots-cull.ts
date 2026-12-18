@@ -40,6 +40,17 @@ import { isNanExpr } from '$lib/gpu/NanShaderLib';
 import { UNIFORM_BYTES } from './uniform-sizes';
 
 /**
+ * Whether a dot has no radius to draw, as a WGSL expression of its radius in
+ * device pixels: zero or less (a size scale's 0), or NaN (a NULL radius).
+ * The NaN by its bits: a float test of it is folded away on Apple GPUs
+ * (`!(r > 0.0)` may become `r <= 0.0`, false for a NaN). The draw and
+ * `keepTop` share it, so a dot the draw does not draw is kept nowhere.
+ */
+export function noDotExpr(radius: string): string {
+	return `(${isNanExpr(radius)} || !(${radius} > 0.0))`;
+}
+
+/**
  * The dots' per-mark constants, as the draw reads them and `keepTop` does
  * (radius by the same rule). 64 bytes.
  */
@@ -155,7 +166,7 @@ const CELL_OF_WGSL = /* wgsl */ `
       // Drawn nowhere, kept nowhere: no position (by its bits: a float test
       // of NaN is folded away on Apple GPUs), or no radius (the draw's own
       // test). A NaN would pass no bounds test below and clamp into a cell.
-      if (${isNanExpr('scaledX')} || ${isNanExpr('scaledY')} || !(displayRadius > 0.0)) {
+      if (${isNanExpr('scaledX')} || ${isNanExpr('scaledY')} || ${noDotExpr('displayRadius')}) {
         return ${NO_CELL};
       }
       // The dot's quad, as the draw sizes it: kept when it reaches the plot.

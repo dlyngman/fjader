@@ -18,6 +18,8 @@ const DOT_PRECISION = 0.005;
 
 // JS implementation of GLSL smoothstep (Hermite interpolation)
 function smoothstep(edge0: number, edge1: number, x: number): number {
+	// No ramp (a threshold at or under the start): a step, not 0/0.
+	if (edge1 <= edge0) return x >= edge1 ? 1 : 0;
 	const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
 	return t * t * (3 - 2 * t);
 }

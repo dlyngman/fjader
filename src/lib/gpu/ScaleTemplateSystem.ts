@@ -203,7 +203,9 @@ const SCALE_FRAGMENTS: Record<string, ScaleFragment> = {
 				// an unmapped row would otherwise land at an arbitrary band.
 				// Off-screen rather than a true discard — a per-instance discard
 				// belongs in each mark's vertex shader, alongside FACET_DISCARD.
-				if (value < 0.0) {
+				// A NaN likewise, by its bits (a float test of it is folded away
+				// on Apple GPUs): u32() of it is as indeterminate.
+				if (value < 0.0 || ${isNanExpr('value')}) {
 					return -1.0e6;
 				}
 
