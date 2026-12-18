@@ -5,6 +5,7 @@
 import { scaleSymlog, scaleLog } from 'd3-scale';
 import type { ScaleSymLog } from 'd3-scale';
 import { format } from 'd3-format';
+import { pointFormat } from './point-format';
 import { LinearScaleState, DEFAULT_PAN_LIMIT, DEFAULT_ZOOM_LIMIT } from './LinearScaleState.svelte';
 import type { LinearScaleOptions, GpuScaleState } from './LinearScaleState.svelte';
 import type { GPUCoordinator } from '$lib/gpu/GPUCoordinator.svelte';
@@ -108,8 +109,8 @@ export class SymlogScaleState extends LinearScaleState {
 	 * Unlike tickFormat(), always returns a readable string — D3 log
 	 * tickFormat returns '' for non-significant values.
 	 */
-	override formatValue(value: number): string {
-		return SymlogScaleState.#pointFormat(value);
+	protected override formatPointValue(value: number, specifier?: string): string {
+		return specifier ? pointFormat(specifier)(value) : SymlogScaleState.#pointFormat(value);
 	}
 
 	override getBaseScale(axis: string, size: number): ScaleSymLog<number, number> {
@@ -173,22 +174,32 @@ export class SymlogScaleState extends LinearScaleState {
 		return [...new Set(ticks)].sort((a, b) => a - b);
 	}
 
-	override tickFormat(count: number = 10): (value: number) => string {
-		this._version;
+	/**
+	 * D3 log's tick format over the magnitudes on screen, either sign's (SI
+	 * prefixes, the in-between ticks thinned to ''): an all-negative axis is
+	 * labelled as its magnitudes are, `−1k`, not as raw numbers. With a
+	 * specifier, which ticks show is still the magnitude's call, but the label
+	 * is the specifier's of the value itself, so its sign is the value's
+	 * (`+1,000`, `−1,000`, `+0`).
+	 */
+	protected override buildTickFormat(
+		count: number = 10,
+		specifier?: string
+	): (value: number) => string {
 		const [min, max] = this.domainForReactivity;
-		const { hasPos, posDomain } = this.#logDomain(min, max);
-
-		// Use D3 log's tickFormat — handles SI prefixes (k, M, G) and label thinning
-		const logFmt = hasPos
-			? (scaleLog().domain(posDomain).tickFormat(count) as (v: number) => string)
-			: String;
+		const { hasPos, hasNeg, posDomain, negDomain } = this.#logDomain(min, max);
+		const lo = Math.min(hasPos ? posDomain[0] : Infinity, hasNeg ? negDomain[0] : Infinity);
+		const hi = Math.max(hasPos ? posDomain[1] : -Infinity, hasNeg ? negDomain[1] : -Infinity);
+		const magnitude =
+			lo < hi ? (scaleLog().domain([lo, hi]).tickFormat(count) as (v: number) => string) : String;
+		const exact = specifier ? pointFormat(specifier) : null;
 
 		return (value: number) => {
-			if (value === 0) return '0';
-			if (value > 0) return logFmt(value);
-			// Negative: format absolute value, prepend minus
-			const label = logFmt(-value);
-			return label ? '\u2212' + label : '';
+			if (value === 0) return exact ? exact(0) : '0';
+			const label = magnitude(Math.abs(value));
+			if (!label) return '';
+			if (exact) return exact(value);
+			return value < 0 ? '\u2212' + label : label;
 		};
 	}
 

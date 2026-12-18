@@ -27,16 +27,6 @@
 	}: Props = $props();
 	const c = getContext<ChartContext>('chart');
 
-	// Propagate custom format to scale state once it exists. Here, per cell, not
-	// in the AxisCenter declaration: a declaration reads no chart context (in a
-	// facet grid it sits in the hidden pass-through, not a cell). Idempotent on
-	// the shared scale, as GpuAxis's.
-	$effect(() => {
-		const s = c.yScaleState;
-		if (tickFormat && s && s.scaleType !== 'band')
-			(s as ContinuousScaleState).setCustomFormat(tickFormat);
-	});
-
 	// Compute axis x position: data-anchored or visually fixed
 	const axisX = $derived(fixed ? c.innerWidth / 2 : (c.xScale?.(anchor) ?? 0));
 
@@ -60,7 +50,13 @@
 	);
 
 	// Unified formatter interface
-	const tickFormatter = $derived(c.yScaleState?.tickFormat ? c.yScaleState.tickFormat() : String);
+	// The axis's own format, passed: not set on the scale, which charts may share.
+	const tickFormatter = $derived.by(() => {
+		const s = c.yScaleState;
+		if (!s) return String;
+		if (s.scaleType === 'band') return (s as BandScaleState).tickFormat();
+		return (s as ContinuousScaleState).tickFormat(undefined, tickFormat);
+	});
 </script>
 
 {#if c.isReady && c.scaleTypes && visible}

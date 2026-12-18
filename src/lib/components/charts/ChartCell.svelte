@@ -268,7 +268,8 @@
 			},
 			get yScaleState() {
 				return scales.yScaleState;
-			}
+			},
+			axisFormat: (axis: 'x' | 'y') => declarationRegistry.axisFormat(axis)
 		};
 
 		const tm = new TooltipManager(queryEngine, scaleProvider, chartConfig);
@@ -510,6 +511,7 @@
 		get animatedAxisXPositions() {
 			return scales?.animatedAxisXPositions ?? [];
 		},
+		axisFormat: (axis) => declarationRegistry.axisFormat(axis),
 		get parallelScales() {
 			return scales?.parallelScales ?? null;
 		},

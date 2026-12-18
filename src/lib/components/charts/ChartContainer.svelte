@@ -775,6 +775,7 @@
 		get animatedAxisXPositions() {
 			return scales?.animatedAxisXPositions ?? [];
 		},
+		axisFormat: (axis) => declarationRegistry.axisFormat(axis),
 
 		get parallelScales() {
 			return scales?.parallelScales ?? null;

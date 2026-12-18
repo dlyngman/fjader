@@ -2,7 +2,8 @@
 
 import type { OtherRowStats } from '$lib/components/marks/lifecycle/other-rows.svelte';
 import type { QueryEngine } from '$lib/query-engine/QueryEngine';
-import type { D3Scale, D3BandScale, ScaleStateInstance } from '$lib/types';
+import type { ContinuousScaleState, D3Scale, D3BandScale, ScaleStateInstance } from '$lib/types';
+import type { ValueFormat } from '$lib/scales/LinearScaleState.svelte';
 import type { TimeScaleState } from '$lib/scales/TimeScaleState.svelte';
 import type { BandScaleState } from '$lib/scales/BandScaleState.svelte';
 import type { DimValue } from '$lib/query-engine/categorical-identity';
@@ -123,6 +124,8 @@ interface ScaleProvider {
 	yScale: D3Scale | null;
 	xScaleState: ScaleStateInstance | null;
 	yScaleState: ScaleStateInstance | null;
+	/** The chart axis's tickFormat, which its tooltip formats values in too: the scale keeps none. */
+	axisFormat?(axis: 'x' | 'y'): ValueFormat | null;
 }
 
 interface QueryResult {
@@ -815,11 +818,17 @@ export class TooltipManager {
 			const scaleState =
 				axis === 'x' ? this.#scaleProvider.xScaleState : this.#scaleProvider.yScaleState;
 			if (scaleState && isTemporalScale(scaleState.scaleType)) {
-				return (scaleState as TimeScaleState).formatTooltipValue(value) ?? value;
+				return (
+					(scaleState as TimeScaleState).formatTooltipValue(value, this.#axisFormat(axis)) ?? value
+				);
 			}
 		}
 
 		return value;
+	}
+
+	#axisFormat(axis: 'x' | 'y'): ValueFormat | null {
+		return this.#scaleProvider.axisFormat?.(axis) ?? null;
 	}
 
 	/** Format a value for tooltip display, using scale formatter when available. */
@@ -828,7 +837,7 @@ export class TooltipManager {
 			const scaleState =
 				axis === 'x' ? this.#scaleProvider.xScaleState : this.#scaleProvider.yScaleState;
 			if (scaleState && scaleState.scaleType !== 'band' && 'formatValue' in scaleState) {
-				return (scaleState as { formatValue: (v: number) => string }).formatValue(value);
+				return (scaleState as ContinuousScaleState).formatValue(value, this.#axisFormat(axis));
 			}
 		}
 		if (typeof value === 'number') {
@@ -945,7 +954,8 @@ export class TooltipManager {
 				const scaleState = this.#scaleProvider.xScaleState;
 				point[fieldName] =
 					scaleState && isTemporalScale(scaleState.scaleType)
-						? ((scaleState as TimeScaleState).formatTooltipValue(value) ?? value)
+						? ((scaleState as TimeScaleState).formatTooltipValue(value, this.#axisFormat('x')) ??
+							value)
 						: value;
 				continue;
 			}
@@ -957,7 +967,8 @@ export class TooltipManager {
 				const scaleState = this.#scaleProvider.yScaleState;
 				point[fieldName] =
 					scaleState && isTemporalScale(scaleState.scaleType)
-						? ((scaleState as TimeScaleState).formatTooltipValue(value) ?? value)
+						? ((scaleState as TimeScaleState).formatTooltipValue(value, this.#axisFormat('y')) ??
+							value)
 						: value;
 				continue;
 			}

@@ -1351,7 +1351,11 @@ export class MarkLifecycleV2 {
 					const state = axis === 'x' ? chartContext.xScaleState : chartContext.yScaleState;
 					const formatValue =
 						state && 'formatValue' in state
-							? (v: number) => (state as ContinuousScaleState).formatValue(v)
+							? (v: number) =>
+									(state as ContinuousScaleState).formatValue(
+										v,
+										chartContext.axisFormat?.(axis) ?? null
+									)
 							: String;
 					return binIntervalText(bins, formatValue);
 				},

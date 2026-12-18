@@ -22,7 +22,7 @@
 
 	// A band axis's data point is the slot under the pointer, not a category:
 	// decode it through the slot table to what that slot displays.
-	const formatterFor = (ss: ScaleStateInstance | null | undefined) => {
+	const formatterFor = (ss: ScaleStateInstance | null | undefined, axis: 'x' | 'y') => {
 		if (!ss) return String;
 		if (ss.scaleType === 'band') {
 			const band = ss as BandScaleState;
@@ -31,10 +31,12 @@
 				return id === null ? '' : String(band.categoryAt(id) ?? '');
 			};
 		}
-		return (v: unknown) => (ss as ContinuousScaleState).formatValue(v as number);
+		// In the chart axis's format (its tickFormat), as its tick labels are.
+		const format = c.axisFormat?.(axis) ?? null;
+		return (v: unknown) => (ss as ContinuousScaleState).formatValue(v as number, format);
 	};
-	const xFormatter = $derived(formatterFor(c.xScaleState));
-	const yFormatter = $derived(formatterFor(c.yScaleState));
+	const xFormatter = $derived(formatterFor(c.xScaleState, 'x'));
+	const yFormatter = $derived(formatterFor(c.yScaleState, 'y'));
 	// A gesture's readout takes the spot while it is up (ReadoutCell).
 	const showX = $derived(
 		(show === 'both' || show === 'x') &&

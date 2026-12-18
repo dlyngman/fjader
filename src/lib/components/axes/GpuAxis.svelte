@@ -61,21 +61,16 @@
 	 * closure per frame of a pan, so formatted labels are kept until the ticks
 	 * change. Returned as is: wrapping it would make a new function each time.
 	 */
-	// A custom tickFormat is the scale's format too (tooltips, MarginLabel). Set
-	// here, per cell, not where the axis is declared: a declaration reads no
-	// chart context (charts/declarations).
-	$effect(() => {
-		const s = scale;
-		const format = spec.tickFormat;
-		if (format && s && s.scaleType !== 'band') (s as ContinuousScaleState).setCustomFormat(format);
-	});
-
 	const formatter: (value: unknown) => string = $derived.by(() => {
-		// A specifier string is applied by the scale's formatter (set above).
-		if (typeof spec.tickFormat === 'function') return spec.tickFormat;
+		// The axis's format, string or function, applied by the scale's
+		// formatter, as the chart's tooltip and margin label pass it too
+		// (ChartContext.axisFormat): a time axis hands a function the instant,
+		// as a Date. Passed, not set on the scale, which charts may share.
 		const s = scale;
 		if (s && 'tickFormatFor' in s)
-			return (s as ContinuousScaleState).tickFormatFor() as (value: unknown) => string;
+			return (s as ContinuousScaleState).tickFormatFor(undefined, spec.tickFormat) as (
+				value: unknown
+			) => string;
 		return String;
 	});
 

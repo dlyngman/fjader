@@ -10,6 +10,13 @@ import { DT, Spring, SpringPair, SPRING_PRESETS } from '$lib/animation';
 import { ContinuousDomain, applyPins, fitHolds } from './ContinuousDomain';
 import type { GPUCoordinator } from '$lib/gpu/GPUCoordinator.svelte';
 import { untrack } from 'svelte';
+
+/**
+ * A value format, as an axis's tickFormat gives it: a d3 specifier, applied
+ * as the scale type formats (`'$,.0f'`, a time axis's `'%b %Y'`), or a
+ * function (a time axis hands it a Date).
+ */
+export type ValueFormat = string | ((value: unknown) => string);
 import { countScaleRead, READ_LINEAR } from './debug/scale-reads.svelte';
 
 /** How far past the data a user may pan, in data widths (`xPanLimit` unset). */
@@ -371,7 +378,6 @@ export class LinearScaleState {
 
 	// --- D3 Scale (reused to avoid allocation) ---
 	#sharedScale: ScaleLinear<number, number> = scaleLinear();
-	#customFormat: string | ((value: number) => string) | null = $state(null);
 
 	// --- GPU State (mutated in place for zero-alloc) ---
 	gpuState = {
@@ -410,12 +416,14 @@ export class LinearScaleState {
 	/** The revisions handed to RestTicks: unique, so a dropped count's next frame is new too. */
 	#tickRevision = 0;
 	/**
-	 * tickFormatFor's formatter per count, and what it was made for: per count,
-	 * so consumers asking for different counts do not replace each other's.
+	 * tickFormatFor's formatters, by count and then by format, with the tick
+	 * revision each was made for: consumers asking for different counts, or
+	 * charts sharing this scale and formatting it each their own way, do not
+	 * replace each other's. A handful of entries: a format is an axis prop.
 	 */
 	#formatCache = new Map<
 		number,
-		{ fn: (value: number) => string; revision: number; custom: unknown }
+		Map<ValueFormat | null, { fn: (value: number) => string; revision: number }>
 	>();
 
 	// --- Unit-change tween ---
@@ -1232,26 +1240,39 @@ export class LinearScaleState {
 	}
 
 	/**
-	 * Set a custom format for tick labels, margin labels, and tooltips.
-	 * String specifiers (e.g., "+%", ".2f") get dynamic precision from D3's scale.
-	 * Functions are used as-is with fixed behavior.
+	 * A formatter for tick values, in `format` where one is given (a d3
+	 * specifier, or a function), else the scale type's own. The format is the
+	 * chart axis's (its tickFormat), passed by whoever formats for that chart:
+	 * the scale may be shared by charts formatting it differently, so it keeps
+	 * none. Decided here, once, for every scale type: a subclass supplies how
+	 * it builds a tick format (buildTickFormat), how it formats one value
+	 * (formatPointValue) and what a format function is handed
+	 * (adaptCustomFormat), never whether the format applies.
 	 */
-	setCustomFormat(format: string | ((value: number) => string) | null): void {
-		this.#customFormat = format ?? null;
+	tickFormat(count?: number, format: ValueFormat | null = null): (value: number) => string {
+		this._version; // Register Svelte dependency for reactivity
+		if (typeof format === 'function') return this.adaptCustomFormat(format);
+		return this.buildTickFormat(count, format ?? undefined);
 	}
 
 	/**
-	 * Get a formatter function for tick values.
-	 * String specifiers are passed to D3's scale.tickFormat(count, specifier)
-	 * which adapts precision to the current zoom level / tick step.
+	 * The scale type's tick format for `count` ticks, with a d3 specifier
+	 * where one is set. Linear: D3's scale.tickFormat(count, specifier), which
+	 * adapts precision to the tick step.
 	 */
-	tickFormat(count: number = 5): (value: number) => string {
-		this._version; // Register Svelte dependency for reactivity
+	protected buildTickFormat(count: number = 5, specifier?: string): (value: number) => string {
 		this.#sharedScale.domain([this.#renderMin, this.#renderMax]);
-		if (typeof this.#customFormat === 'function') return this.#customFormat;
-		return this.#sharedScale.tickFormat(count, this.#customFormat ?? undefined) as (
-			value: number
-		) => string;
+		return this.#sharedScale.tickFormat(count, specifier) as (value: number) => string;
+	}
+
+	/** A custom format function as this scale hands it a value: as it is here (a time axis gives a Date). */
+	protected adaptCustomFormat(fn: (value: unknown) => string): (value: number) => string {
+		return fn;
+	}
+
+	/** One value for point display (a tooltip, a margin label), with a d3 specifier where one is set. */
+	protected formatPointValue(value: number, specifier?: string): string {
+		return this.buildTickFormat(undefined, specifier)(value);
 	}
 
 	/**
@@ -1272,21 +1293,24 @@ export class LinearScaleState {
 	 * the ticks fix. Reactive like `tickFormat`; a consumer comparing formatters
 	 * by identity sees one per set of ticks.
 	 */
-	tickFormatFor(count: number = this.defaultTickCount): (value: number) => string {
+	tickFormatFor(
+		count: number = this.defaultTickCount,
+		format: ValueFormat | null = null
+	): (value: number) => string {
 		this._ticksVersion;
-		const custom = this.#customFormat;
 		this.#restFrame(count);
 		const revision = this.#restTicks.get(count)!.revision;
-		const cached = this.#formatCache.get(count);
-		if (cached && cached.revision === revision && cached.custom === custom) return cached.fn;
+		let byFormat = this.#formatCache.get(count);
+		if (!byFormat) this.#formatCache.set(count, (byFormat = new Map()));
+		const cached = byFormat.get(format);
+		if (cached && cached.revision === revision) return cached.fn;
 		// Untracked: a subclass's tickFormat reads the per-frame version, and the
 		// formatter changes only with the ticks (the revision above).
-		const fn = untrack(() => this.tickFormat(count));
+		const fn = untrack(() => this.tickFormat(count, format));
 		if (cached) {
 			cached.fn = fn;
 			cached.revision = revision;
-			cached.custom = custom;
-		} else this.#formatCache.set(count, { fn, revision, custom });
+		} else byFormat.set(format, { fn, revision });
 		return fn;
 	}
 
@@ -1294,8 +1318,9 @@ export class LinearScaleState {
 	 * Format a single value according to the scale's formatter.
 	 * Useful for tooltips, labels, etc.
 	 */
-	formatValue(value: number): string {
-		return this.tickFormat()(value);
+	formatValue(value: number, format: ValueFormat | null = null): string {
+		if (typeof format === 'function') return this.adaptCustomFormat(format)(value);
+		return this.formatPointValue(value, format ?? undefined);
 	}
 
 	/**
