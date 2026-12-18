@@ -84,7 +84,8 @@ interface PanContext {
 	initialMin: number;
 	initialMax: number;
 	domainWidth: number;
-	screenToDataRatio: number;
+	/** The plot's size along the axis, in the pointer's pixels. */
+	screenSize: number;
 	axis: 'x' | 'y';
 	startScreenPos: number;
 }
@@ -792,7 +793,8 @@ export class LinearScaleState {
 	 * Start a pan interaction.
 	 */
 	setPanContext(context: {
-		screenToDataRatio: number;
+		/** The plot's size along the axis, in the pointer's pixels. */
+		screenSize: number;
 		axis: 'x' | 'y';
 		initialScreenPos: number;
 	}): void {
@@ -823,7 +825,7 @@ export class LinearScaleState {
 			initialMin: panMin,
 			initialMax: panMax,
 			domainWidth: panMax - panMin,
-			screenToDataRatio: context.screenToDataRatio,
+			screenSize: context.screenSize,
 			axis: context.axis,
 			startScreenPos: context.initialScreenPos
 		};
@@ -845,11 +847,10 @@ export class LinearScaleState {
 			ctx.axis === 'x' ? screenX - ctx.startScreenPos : screenY - ctx.startScreenPos;
 		const sign = ctx.axis === 'x' ? -1 : 1;
 
-		// Derive screen size from stored pan context
-		const screenSize = ctx.domainWidth / ctx.screenToDataRatio;
-
-		// Convert screen motion to visual-space fraction
-		const normalizedDelta = (sign * screenDelta) / screenSize;
+		// Screen motion as a fraction of the plot. The plot's size is given, not
+		// worked out from a span: grabbed mid-zoom, the span drawn and the
+		// spring's differ by a frame's extrapolation.
+		const normalizedDelta = (sign * screenDelta) / ctx.screenSize;
 
 		// Shift in visual space and convert back to data space
 		const newMin = this.denormalizeValue(normalizedDelta, ctx.initialMin, ctx.initialMax);

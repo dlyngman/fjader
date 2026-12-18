@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { LinearScaleState } from './LinearScaleState.svelte';
 import { LogScaleState } from './LogScaleState.svelte';
+import { DT } from '$lib/animation/Spring';
 
 /**
  * A drag that grabs a zoom still settling takes over from the domain as
@@ -38,7 +39,7 @@ describe('a grab mid-zoom', () => {
 			const before = span(s);
 			frames(s, 1);
 			expect(span(s)).not.toBeCloseTo(before, 6);
-			s.setPanContext({ screenToDataRatio: 1, axis: 'x', initialScreenPos: 0 });
+			s.setPanContext({ screenSize: 500, axis: 'x', initialScreenPos: 0 });
 			const grabbed = span(s);
 			for (let i = 0; i < 40; i++) {
 				frames(s, 1);
@@ -51,8 +52,26 @@ describe('a grab mid-zoom', () => {
 		const s = onScreen(new LinearScaleState('x'), 0, 100);
 		frames(s, 2);
 		s.accumulateZoom(0.5, 2);
-		s.setPanContext({ screenToDataRatio: 1, axis: 'x', initialScreenPos: 0 });
+		s.setPanContext({ screenSize: 500, axis: 'x', initialScreenPos: 0 });
 		frames(s, 20);
 		expect(span(s)).toBeCloseTo(100, 6);
+	});
+
+	it('moves the view by the drag, in the plot the pointer is over', () => {
+		const s = onScreen(new LinearScaleState('x'), 0, 100);
+		s.accumulateZoom(0.5, 2);
+		// Frames as the loop runs them: six steps, drawn extrapolated into the
+		// next (by under a step), so the span drawn is not the spring's.
+		for (let f = 0; f < 3; f++) {
+			s._applyInput();
+			for (let i = 0; i < 6; i++) s.step();
+			s.updateRenderState(DT * 0.99);
+		}
+		s.setPanContext({ screenSize: 500, axis: 'x', initialScreenPos: 0 });
+		const [lo, hi] = s.domain.target;
+		s.updatePanPosition(-100, 0);
+		const moved = ((s.domain.target[0] - lo) / (hi - lo)) * 500;
+		expect(moved).toBeCloseTo(100, 6);
+		s.endPan();
 	});
 });
