@@ -736,6 +736,8 @@ export function preaggQuerySQL(
 		transformCompiler,
 		// The table was built with them.
 		skipRowFilters: true,
+		// The mark's own read, as the base read is.
+		realOutputs: true,
 		limit: params.limit,
 		// Read-time, like the base read: the table holds the whole extent.
 		binWindow: params.binWindow ?? null,
