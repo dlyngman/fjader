@@ -12,7 +12,6 @@ import { scaleOrdinal } from 'd3-scale';
 import type { GPUCoordinator } from '$lib/gpu/GPUCoordinator.svelte';
 import { MAX_COLOR_SLOTS } from '$lib/gpu/ColorScaleShaderLib';
 import type { ColorDomainValue, ColorScaleType } from '$lib/types';
-import { isTransformType } from './color-utils';
 import { ThemeColors } from './ThemeColors.svelte';
 import { THEME_SCHEME, type FjaderTheme } from './theme';
 import { canonicalKey } from './scale-key';
@@ -362,12 +361,15 @@ export class ScaleRegistry {
 			let key: string;
 
 			if (type === 'color') {
-				// Color scales: key by field + render type only (scheme and transform
-				// are mutable state). Transform types (log/symlog/sqrt/pow) are all
-				// continuous — they share one cache entry per field and update the
-				// normalization via setTransform().
+				// Color scales: one continuous scale per field, one ordinal (which
+				// holds identity tables a ramp has no use for). The rest is mutable
+				// state of that one scale: its scheme, transform (log, symlog, sqrt,
+				// pow) and render type (sequential, diverging, cyclical) are set on
+				// it (setScheme, setTransform), so a mark switching between them
+				// keeps the scale's domain and GPU slot instead of starting a new
+				// scale that has neither.
 				const scaleType = (config.type as string) || 'sequential';
-				const keyType = isTransformType(scaleType) ? 'sequential' : scaleType;
+				const keyType = scaleType === 'ordinal' ? 'ordinal' : 'continuous';
 				key = `${name}-color-${keyType}`;
 			} else {
 				// Other scales: key by full config (padding etc. matter)
@@ -476,6 +478,7 @@ export class ScaleRegistry {
 								field: name,
 								type: scaleType as ColorScaleType,
 								scheme: (config.scheme as string | undefined) || defaultScheme,
+								schemeIsDefault: !config.scheme,
 								domain: (config.domain as number[] | undefined) || [],
 								reverse: (config.reverse as boolean | undefined) ?? false,
 								midpoint: config.midpoint as number | undefined,

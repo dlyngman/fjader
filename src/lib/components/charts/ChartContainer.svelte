@@ -246,7 +246,9 @@
 	}
 
 	const defaultMargin = { top: 30, right: 50, bottom: 35, left: 75 };
-	const cellMargin = { ...defaultMargin, ...marginOverride };
+	// Derived: a margin prop changed after mount moves the plot (ChartCell syncs
+	// it into its layout; a palette override still wins there).
+	const cellMargin = $derived({ ...defaultMargin, ...marginOverride });
 
 	// The chart's declarations (axes, parallel axes, the plot border), read by
 	// every cell (charts/declarations).
@@ -269,7 +271,7 @@
 
 	// Layout — used for chartId (stable UUID) and legend positioning
 	const layout = new ChartLayout({
-		margin: cellMargin,
+		margin: untrack(() => cellMargin),
 		height: 250,
 		clipPadding
 	});
