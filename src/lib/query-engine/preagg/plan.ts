@@ -312,7 +312,7 @@ export function planPreagg(
 		// A window's exact order value is a date or a timestamp, never a number.
 		if (isWindowTimeColumn(ch)) continue;
 		if (isAggregateExpression(expr)) continue;
-		preaggCols[ch] = castNumeric(expr, schema) as ExprNode;
+		preaggCols[ch] = castNumeric(expr, schema, ch) as ExprNode;
 	}
 
 	// The mark's own channels whose ids are joined after grouping: the table is

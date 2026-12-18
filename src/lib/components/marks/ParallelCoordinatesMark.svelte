@@ -187,7 +187,10 @@
 		for (const col of columnNames) {
 			const raw = setup.data.getColumn(col);
 			if (!raw) return null;
-			result[col] = f32ForGpu(raw, `${markId}:${col}`);
+			// Cast to REAL in the query: a Float32Array as it is, or the mark draws nothing.
+			const column = f32ForGpu(raw, `${markId}:${col}`);
+			if (!column) return null;
+			result[col] = column;
 		}
 		return result;
 	});

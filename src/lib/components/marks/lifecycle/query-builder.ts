@@ -337,7 +337,18 @@ export function castReal(expr: unknown): ExprNode {
  * Every assembly path (flat, window CTE, preagg cube, preagg query) uses
  * this so the GPU sees one consistent column shape.
  */
-export function castNumeric(expr: unknown, schema: Map<string, ColumnSchema> | null): unknown {
+export function castNumeric(
+	expr: unknown,
+	schema: Map<string, ColumnSchema> | null,
+	/**
+	 * The channel the expression is selected as. A BOOLEAN column on a channel
+	 * the GPU reads as a number (a position, a radius) is cast too, to 0 and 1:
+	 * it would arrive as an array of booleans, which nothing draws. On any
+	 * other channel (a label, a tip) it stays true and false; on a band axis or
+	 * an ordinal colour the channel selects the column's ids, not the column.
+	 */
+	channel?: string
+): unknown {
 	if (expr == null) return expr;
 	if (isAggregateExpression(expr as ExprNode) || isWindowExpression(expr)) {
 		return castReal(expr);
@@ -348,8 +359,16 @@ export function castNumeric(expr: unknown, schema: Map<string, ColumnSchema> | n
 	if (isColumnRef(expr)) {
 		const jsType = schema?.get(expr.column)?.jsType;
 		if (jsType === 'number') return castReal(expr);
+		if (jsType === 'boolean' && channel !== undefined && isNumberChannel(channel)) {
+			return castReal(expr);
+		}
 	}
 	return expr;
+}
+
+/** The channels the GPU reads as a number whatever their column is: a position, a radius. */
+function isNumberChannel(channel: string): boolean {
+	return isPositionalChannel(channel) || channel === 'r';
 }
 
 // ---------------------------------------------------------------------------
@@ -692,7 +711,7 @@ export function splitWindowSelect(
 		} else if (isAggregateExpression(expr as ExprNode)) {
 			innerSelect[ch] = castReal(expr);
 		} else {
-			innerSelect[ch] = castNumeric(expr, schema);
+			innerSelect[ch] = castNumeric(expr, schema, ch);
 			innerGroupBy.push(sqlColumn(ch));
 			innerGroupChannels.push(ch);
 			// An unbinned time channel's exact value beside it, grouped by: the
@@ -1608,7 +1627,7 @@ export function assembleMarkSQL(opts: MarkSQLOptions): string | null {
 			// A value its id is joined from stays as it is: the join compares it
 			// with the dim's, which has the column's own type. The id comes REAL.
 			const joined = parts.idJoins?.some((join) => join.channel === ch);
-			castSelectDef[ch] = joined ? expr : castNumeric(expr, schema);
+			castSelectDef[ch] = joined ? expr : castNumeric(expr, schema, ch);
 		}
 		selected = { ...parts, selectDef: castSelectDef };
 	}
