@@ -35,8 +35,18 @@ export class ArrowDataAccessor {
 	 * it is not a Float32Array (gpu/f32-fallback).
 	 */
 	getColumn(name: string): ArrayLike<unknown> | null {
-		const col = this.arrowTable.getChild(name);
-		return col ? (col.toArray() as ArrayLike<unknown>) : null;
+		let column = this.#columns.get(name);
+		if (column === undefined) {
+			const col = this.arrowTable.getChild(name);
+			column = col ? (col.toArray() as ArrayLike<unknown>) : null;
+			this.#columns.set(name, column);
+		}
+		return column;
+	}
+
+	/** Whether the result has the column, without reading it. */
+	hasColumn(name: string): boolean {
+		return this.arrowTable.getChild(name) != null;
 	}
 
 	/**
@@ -58,6 +68,18 @@ export class ArrowDataAccessor {
 		return edges;
 	}
 	#binEdges = new Map<string, Float64Array | null>();
+
+	/**
+	 * The columns as read: a column of several record batches is joined into
+	 * one array when it is read, and a result is read by many (a mark's
+	 * channels, its transforms, its domain, every frame of a scrub). Read once
+	 * an accessor, the same array to every reader, which is also what tells one
+	 * result's rows from another's. Never written to: a reader that needs other
+	 * values makes its own array (an overlay). Kept by the accessor, not the
+	 * table: the query cache keeps tables for hours, and the joined arrays go
+	 * with the accessor (the lifecycle makes one a result).
+	 */
+	#columns = new Map<string, ArrayLike<unknown> | null>();
 
 	withOverlays(overlays: Record<string, Float32Array>): OverlayDataAccessor {
 		return new OverlayDataAccessor(this, new Map(Object.entries(overlays)));
@@ -90,6 +112,10 @@ export class OverlayDataAccessor {
 
 	getColumn(name: string): Float32Array | ArrayLike<unknown> | null {
 		return this.#overlays.get(name) ?? this.#base.getColumn(name);
+	}
+
+	hasColumn(name: string): boolean {
+		return this.#overlays.has(name) || this.#base.hasColumn(name);
 	}
 
 	/** The base's exact bin edges: an overlay adds channels and leaves the rows as they are. */
@@ -137,6 +163,10 @@ export class ColumnDataAccessor {
 
 	getColumn(name: string): Float32Array | unknown[] | null {
 		return this.#columns.get(name) ?? null;
+	}
+
+	hasColumn(name: string): boolean {
+		return this.#columns.has(name);
 	}
 
 	withOverlays(overlays: Record<string, Float32Array>): OverlayDataAccessor {
@@ -200,6 +230,10 @@ export class ObjectDataAccessor {
 
 		// Non-numeric → plain array
 		return this.data.map((d) => d?.[name] ?? null);
+	}
+
+	hasColumn(name: string): boolean {
+		return this.data.length > 0 && name in this.data[0];
 	}
 
 	withOverlays(overlays: Record<string, Float32Array>): OverlayDataAccessor {

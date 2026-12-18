@@ -6,7 +6,8 @@
  * path; given no layout, the Map path. Run: npx vitest bench --run kde-stack.
  */
 import { bench, describe } from 'vitest';
-import { ColumnDataAccessor } from '$lib/data/DataAccessor';
+import { columnFromArray, tableFromColumns, tableFromIPC, tableToIPC } from '@uwdata/flechette';
+import { ArrowDataAccessor, ColumnDataAccessor } from '$lib/data/DataAccessor';
 import { kde } from './kde';
 import { normalize, stackY } from './index';
 import type { MarkConfig } from '$lib/types';
@@ -67,6 +68,56 @@ for (const [series, bins] of [
 		});
 		bench('kde() + JS stack', () => {
 			stack.apply(density.apply(data, config), config);
+		});
+	});
+}
+
+/**
+ * The same grid as a result arrives: an Arrow table through IPC, in record
+ * batches of 2,048 rows as DuckDB sends them. Past one batch a column is
+ * joined into one array when it is read: the lifecycle makes one accessor a
+ * result, so a frame of a scrub reads through the same one (its column cache);
+ * a new accessor a frame is what a frame cost before it.
+ */
+function arrowGrid(series: number, bins: number) {
+	const { data, config } = grid(series, bins);
+	const columns = Object.fromEntries(
+		['x', 'y', 'fill'].map((name) => [
+			name,
+			columnFromArray(data.getColumn(name) as Float32Array, undefined, { maxBatchRows: 2048 })
+		])
+	);
+	const table = tableFromIPC(tableToIPC(tableFromColumns(columns), {})!);
+	return { table, config, batches: table.getChild('y')!.data.length };
+}
+
+for (const [series, bins] of [
+	[8, 120],
+	[8, 1024],
+	[8, 4096]
+] as const) {
+	const { table, config, batches } = arrowGrid(series, bins);
+	describe(`Arrow, ${series} series × ${bins} bins (${series * bins} rows, ${batches} batches)`, () => {
+		const density = kde();
+		const result = new ArrowDataAccessor(table);
+		bench('kde(), one accessor a result', () => {
+			density.apply(result, config);
+		});
+		bench('kde(), a new accessor a frame', () => {
+			density.apply(new ArrowDataAccessor(table), config);
+		});
+		bench('the columns kde() reads, one accessor a result', () => {
+			result.getColumn('y');
+			result.getColumn('y');
+			result.getColumn('y');
+			result.getColumn('x');
+		});
+		bench('the columns kde() reads, a new accessor a frame', () => {
+			const data = new ArrowDataAccessor(table);
+			data.getColumn('y');
+			data.getColumn('y');
+			data.getColumn('y');
+			data.getColumn('x');
 		});
 	});
 }

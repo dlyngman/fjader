@@ -394,7 +394,7 @@ export function registerDataDerivedDomains(
 				// order, because a bar mark stacks by default and the window that
 				// stacking adds re-partitions by the band column, discarding any
 				// order the ranked query had. See RANK_COLUMN.
-				const ranked = data.getColumn(RANK_COLUMN) != null;
+				const ranked = data.hasColumn(RANK_COLUMN);
 				const ids = extractIdsRankedFromData(data, axis, RANK_COLUMN);
 				// Used as ranked on both axes: slot 0 is at the left of x and the
 				// top of y, where a ranking is read from.

@@ -437,7 +437,7 @@ export function kde(options: KdeOptions = {}): KdeTransform {
 			// Every column on the value axis the result has: a line's `y`, an
 			// area's `y` with its drawn top `y2` and baseline `y1` (a ribbon
 			// between two measures stays one, smoothing being linear).
-			const names = [value, `${value}1`, `${value}2`].filter((name) => data.getColumn(name));
+			const names = [value, `${value}1`, `${value}2`].filter((name) => data.hasColumn(name));
 			const primary = names[0];
 			const at = primary ? binPositions(data, band, bins, series) : null;
 			if (!primary || !at) {

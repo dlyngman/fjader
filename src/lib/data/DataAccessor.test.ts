@@ -5,7 +5,7 @@
  * values whether the result came in one batch or several.
  */
 
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import {
 	bool,
 	columnFromArray,
@@ -68,6 +68,27 @@ describe('ArrowDataAccessor.getColumn', () => {
 
 	it('a DOUBLE keeps its precision: it is not rounded to f32 for what reads it on the CPU', () => {
 		expect(read([0.1, 0.2], float64(), 1)).toBeInstanceOf(Float64Array);
+	});
+
+	it('reads a column once an accessor: the same array to every reader of it', () => {
+		const table = tableOf([1.5, 2.5, 3.5, 4.5], float32(), 2);
+		const toArray = vi.spyOn(table.getChild('c')!, 'toArray');
+		const data = new ArrowDataAccessor(table);
+		const first = data.getColumn('c');
+		expect(data.getColumn('c')).toBe(first);
+		expect(toArray).toHaveBeenCalledTimes(1);
+		// The cache is the accessor's, not the table's: a table the query cache
+		// keeps does not keep the joined arrays of an accessor that is gone.
+		expect(new ArrowDataAccessor(table).getColumn('c')).not.toBe(first);
+	});
+
+	it('says whether it has a column without reading it', () => {
+		const table = tableOf([1.5, 2.5, 3.5, 4.5], float32(), 2);
+		const toArray = vi.spyOn(table.getChild('c')!, 'toArray');
+		const data = new ArrowDataAccessor(table);
+		expect(data.hasColumn('c')).toBe(true);
+		expect(data.hasColumn('other')).toBe(false);
+		expect(toArray).not.toHaveBeenCalled();
 	});
 
 	it('is null for a column the result does not have', () => {

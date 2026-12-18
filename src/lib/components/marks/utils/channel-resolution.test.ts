@@ -9,7 +9,10 @@ import { ColumnDataAccessor, type DataAccessor } from '$lib/data/DataAccessor';
  */
 
 const accessor = (columns: Record<string, Float32Array>) =>
-	({ getColumn: (name: string) => columns[name] ?? null }) as unknown as DataAccessor;
+	({
+		getColumn: (name: string) => columns[name] ?? null,
+		hasColumn: (name: string) => name in columns
+	}) as unknown as DataAccessor;
 
 describe('resolveConstantChannel', () => {
 	it('is the number, for a numeric prop', () => {
