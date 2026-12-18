@@ -4256,7 +4256,12 @@ export class GPUCoordinator {
 					const work = list[j];
 					if (work.owner !== layer.renderer) continue;
 					this.#placementFrameGroup = face.frameGroup;
-					work.fn(this.#openPlacement, face.scales, face.scalesRows, this.#imageViewport(face));
+					// Counted from the layer's own origins where it said others than
+					// its scales' (a time origin that moved since its rows were read),
+					// as the image's draw and its placement while shown are.
+					const immediates = this.#immediatesFor(chart, work.owner, face.scales, false);
+					const rows = immediates !== face.scales ? this.#layerImmediateRows : face.scalesRows;
+					work.fn(this.#openPlacement, immediates, rows, this.#imageViewport(face));
 				}
 			}
 			this.#closePlacement();
