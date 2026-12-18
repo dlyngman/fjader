@@ -193,6 +193,12 @@ fn getColorFromScale(
 ) -> vec4<f32> {
     let config = colorConfigs[scaleIndex];
 
+    // NULL as NaN, by its bits; before the ordinal cast, as u32() of a NaN is
+    // indeterminate in WGSL and would pick an arbitrary palette slot.
+    if (${isNanExpr('value')}) {
+        return nullColor;
+    }
+
     if (config.scaleType == COLOR_SCALE_ORDINAL) {
         // 0-based indexing: -1 = null, 0+ = valid categories
         if (value < 0.0) {
@@ -200,10 +206,6 @@ fn getColorFromScale(
         }
         let catIdx = u32(value);
         return samplePalette(config, catIdx, nullColor, otherColor);
-    }
-
-    if (${isNanExpr('value')}) {
-        return nullColor;
     }
 
     // Log requires strictly positive values — treat ≤0 as unmappable

@@ -88,7 +88,9 @@ export class AnimationLoop {
 
 	#frame(time: number): void {
 		const now = time;
-		let delta = (now - this.#lastTime) / 1000;
+		// Never negative: the first frame's timestamp is when the frame began,
+		// which can be before start() read the clock.
+		let delta = Math.max(0, (now - this.#lastTime) / 1000);
 		this.#lastTime = now;
 
 		if (delta > MAX_DELTA) {

@@ -115,3 +115,15 @@ describe('DotsRung', () => {
 		expect('readout' in rung).toBe(false);
 	});
 });
+
+describe('a threshold at the ramp start', () => {
+	it('gives a finite radius, not 0/0', () => {
+		const { rung } = setup({ measured: true, avgSpacing: 8 }, 8, 3);
+		expect(rung.targetRadius).toBe(3);
+	});
+
+	it('gives none below it', () => {
+		const { rung } = setup({ measured: true, avgSpacing: 7 }, 8, 3);
+		expect(rung.targetRadius).toBe(0);
+	});
+});

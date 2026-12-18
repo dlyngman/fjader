@@ -16,8 +16,10 @@ import {
 	axisOrigin,
 	ORIGIN_DRIFT,
 	DOTS_CULL_KERNELS,
+	noDotExpr,
 	type CullInputs
 } from './dots-cull';
+import dotsDriverSource from './DotsDriver.svelte.ts?raw';
 import { BitsetCompactor, ScratchBuffer } from '$lib/gpu/BitsetCompactor';
 import type { PlotViewport } from '$lib/gpu/plot-viewport';
 
@@ -539,6 +541,24 @@ describe('a culling run again', () => {
 		immediates[0] = 3.3 + (ORIGIN_DRIFT + 1) / 128;
 		frame();
 		expect(uploads()).toBe(3);
+	});
+});
+
+describe('a dot with no radius', () => {
+	// A NULL radius arrives as NaN. A float test of it is folded away on
+	// Apple GPUs, so the test is by its bits, and the draw and keepTop share it.
+	it('is tested by its bits as well as by its sign', () => {
+		expect(noDotExpr('r')).toContain('bitcast<u32>(r)');
+		expect(noDotExpr('r')).toContain('!(r > 0.0)');
+	});
+
+	it('is kept nowhere by keepTop', () => {
+		const keepTop = DOTS_CULL_KERNELS.find((k) => k.name === 'cull-keep-top')!;
+		expect(keepTop.code).toContain(noDotExpr('displayRadius'));
+	});
+
+	it('is no quad in the draw', () => {
+		expect(dotsDriverSource).toContain("!${noDotExpr('displayRadius')}");
 	});
 });
 
