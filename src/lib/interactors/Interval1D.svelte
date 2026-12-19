@@ -139,9 +139,13 @@
 	const brushGroup = untrack(() => selection);
 	$effect(() => chart.registerBrushTarget(isX ? 'x' : 'y', brushGroup));
 
-	// Clear the brush when the shared scale's domain no longer holds it.
+	// Clear the brush when the shared scale's domain no longer holds it. The
+	// domain is read only while a brush is drawn: with none, this tracks the
+	// brush, not a domain that moves every frame of a pan.
 	$effect(() => {
-		if (scaleState instanceof LinearScaleState) drag.validate(scaleState.domain.current);
+		drag.validate(() =>
+			scaleState instanceof LinearScaleState ? scaleState.domain.current : null
+		);
 	});
 
 	// A linked chart's pan or zoom (selectionSource 'external'): follow it and

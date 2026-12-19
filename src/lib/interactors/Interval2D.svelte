@@ -137,11 +137,13 @@
 		}
 	};
 
-	// Clear the brush when a shared scale's domain no longer holds it.
+	// Clear the brush when a shared scale's domain no longer holds it. The
+	// domains are read only while a brush is drawn: with none, this tracks the
+	// brush, not domains that move every frame of a pan.
 	$effect(() => {
 		drag.validate(
-			linear(chart.xScaleState)?.domain.current ?? null,
-			linear(chart.yScaleState)?.domain.current ?? null
+			() => linear(chart.xScaleState)?.domain.current ?? null,
+			() => linear(chart.yScaleState)?.domain.current ?? null
 		);
 	});
 
