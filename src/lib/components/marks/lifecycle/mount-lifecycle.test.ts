@@ -289,6 +289,18 @@ describe('all mark components wire their lifecycle, _markId, hidden, and hide-ga
 		(f) => f.endsWith('Mark.svelte') || /Mark[XY]\.svelte$/.test(f)
 	);
 
+	/**
+	 * A mark's source, with the shared module a pair calls (barMark in
+	 * bar-mark.svelte.ts for BarMarkY and BarMarkX): its lifecycle, colour and
+	 * driver are written there.
+	 */
+	const markSource = (file: string): string => {
+		const source = readFileSync(marksDir + file, 'utf8');
+		return source.includes('barMark(host')
+			? source + readFileSync(marksDir + 'bar-mark.svelte.ts', 'utf8')
+			: source;
+	};
+
 	it('covers all 13 mark components', () => {
 		expect(marks.length).toBe(13);
 	});
@@ -296,7 +308,7 @@ describe('all mark components wire their lifecycle, _markId, hidden, and hide-ga
 	it.each(marks)(
 		'%s mounts its lifecycle and presence, accepts _markId & hidden, and gates scale helpers',
 		(file) => {
-			const source = readFileSync(marksDir + file, 'utf8');
+			const source = markSource(file);
 			if (source.includes('new MarkHost(')) {
 				// The host makes the presence and the LifecycleMount, and owns the
 				// teardown, the tooltip and the drivers: none of them by hand.
@@ -332,7 +344,7 @@ describe('all mark components wire their lifecycle, _markId, hidden, and hide-ga
 	// A hand-written list of fields missed `table` on lines: the mark kept the
 	// old table's rows where the new one had the same columns.
 	it.each(marks)('%s rebuilds its lifecycle when its config changes', (file) => {
-		const source = readFileSync(marksDir + file, 'utf8');
+		const source = markSource(file);
 		const track = /\n\t\ttrack: \(\) => \{([\s\S]*?)\n\t\t\}/.exec(source)?.[1];
 		expect(track).toContain('void config;');
 	});
