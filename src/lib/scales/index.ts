@@ -1,5 +1,5 @@
 // src/lib/scales/index.js
-export { setScaleRegistry, getScaleState, ScaleRegistry } from './ScaleRegistry.svelte';
+export { setScaleRegistry, ScaleRegistry } from './ScaleRegistry.svelte';
 export type { AnyScaleState } from './ScaleRegistry.svelte';
 
 export { LinearScaleState } from './LinearScaleState.svelte';
