@@ -5,16 +5,9 @@
  * Supports linear, band, and color scales
  */
 
-interface BufferLayout {
-	size: number;
-	fields: string[];
-}
-
 interface ScaleFragment {
 	declaration: () => string;
-	functionCall: (value: string, suffix: string) => string;
 	implementation: (suffix: string, axis: string) => string;
-	bufferLayout: BufferLayout;
 }
 
 export interface AxisDefinition {
@@ -35,7 +28,6 @@ interface SemanticLogicDef {
 
 interface ShaderResult {
 	shaderCode: string;
-	bufferLayouts: Record<string, BufferLayout & { type: string }>;
 	cacheKey: string;
 }
 
@@ -75,8 +67,6 @@ const SCALE_FRAGMENTS: Record<string, ScaleFragment> = {
       `;
 		},
 
-		functionCall: (value, suffix) => `scaleLinear${suffix}(${value})`,
-
 		implementation: (suffix, axis) => `
       fn scaleLinear${suffix}From(value: f32, scale: ScaleParam) -> f32 {
         // The domain step shared with the fold (ScaleNormalize).
@@ -98,12 +88,7 @@ const SCALE_FRAGMENTS: Record<string, ScaleFragment> = {
 						return rangeMin + normalized * rangeSize;`
 				}
       }
-    `,
-
-		bufferLayout: {
-			size: 4 * 4, // 4 f32 values = 16 bytes
-			fields: ['domainMin', 'domainMax', 'domainScale', '_pad']
-		}
+    `
 	},
 
 	log: {
@@ -117,8 +102,6 @@ const SCALE_FRAGMENTS: Record<string, ScaleFragment> = {
         };
       `;
 		},
-
-		functionCall: (value, suffix) => `scaleLog${suffix}(${value})`,
 
 		implementation: (suffix, axis) => `
       fn scaleLog${suffix}From(value: f32, scale: ScaleParam) -> f32 {
@@ -135,12 +118,7 @@ const SCALE_FRAGMENTS: Record<string, ScaleFragment> = {
 						: `return rangeMin + normalized * rangeSize;`
 				}
       }
-    `,
-
-		bufferLayout: {
-			size: 4 * 4,
-			fields: ['logDomainMin', 'logDomainMax', 'logDomainScale', '_pad']
-		}
+    `
 	},
 
 	symlog: {
@@ -154,8 +132,6 @@ const SCALE_FRAGMENTS: Record<string, ScaleFragment> = {
         };
       `;
 		},
-
-		functionCall: (value, suffix) => `scaleSymlog${suffix}(${value})`,
 
 		implementation: (suffix, axis) => `
       fn scaleSymlog${suffix}From(value: f32, scale: ScaleParam) -> f32 {
@@ -172,12 +148,7 @@ const SCALE_FRAGMENTS: Record<string, ScaleFragment> = {
 						: `return rangeMin + normalized * rangeSize;`
 				}
       }
-    `,
-
-		bufferLayout: {
-			size: 4 * 4,
-			fields: ['symlogDomainMin', 'symlogDomainMax', 'symlogDomainScale', 'constant']
-		}
+    `
 	},
 
 	band: {
@@ -191,8 +162,6 @@ const SCALE_FRAGMENTS: Record<string, ScaleFragment> = {
         };
       `;
 		},
-
-		functionCall: (value, suffix) => `scaleBand${suffix}(${value})`,
 
 		implementation: (suffix, axis) => `
 			fn scaleBand${suffix}From(value: f32, scale: ScaleParam) -> f32 {
@@ -243,12 +212,7 @@ const SCALE_FRAGMENTS: Record<string, ScaleFragment> = {
 				// like a list and its exit (one past the last slot) is the list's end.
 				return rangeMin + bandLayout.x + bandLayout.y * 0.5;
 			}
-  	`,
-
-		bufferLayout: {
-			size: 4 * 4, // 4 f32 values = 16 bytes
-			fields: ['categoryCount', 'paddingInner', 'paddingOuter', '_pad']
-		}
+  	`
 	}
 };
 
@@ -366,7 +330,6 @@ export const CHART_SCALE_IMMEDIATE_SIZE = 64;
  */
 export class ScaleTemplateSystem {
 	shaderCache = new Map<string, ShaderResult>();
-	bufferLayoutCache = new Map<string, unknown>();
 
 	constructor() {}
 
@@ -376,7 +339,7 @@ export class ScaleTemplateSystem {
 	 * @param {string} markShaderCode - Mark-specific shader code (dots, rects, etc.)
 	 * @param {Object} [rendererDefinition] - Optional declarative renderer definition
 	 * @param {string} [markType] - Mark type identifier (dots, rects, rule, etc.)
-	 * @returns {Object} { shaderCode: string, bufferLayouts: Object }
+	 * @returns {Object} { shaderCode: string, cacheKey: string }
 	 */
 	generateShader(
 		scaleTypes: { x: string; y: string },
@@ -511,12 +474,8 @@ export class ScaleTemplateSystem {
       ${processedMarkShader}
     `;
 
-		// Build buffer layout information
-		const bufferLayouts = this._buildBufferLayouts(scaleTypes, xFragment, yFragment);
-
 		return {
 			shaderCode: shaderCode.trim(),
-			bufferLayouts,
 			cacheKey: `${scaleTypes.x}-${scaleTypes.y}-${rendererDefinition.x?.concept || 'none'}-${rendererDefinition.y?.concept || 'none'}`
 		};
 	}
@@ -915,16 +874,9 @@ export class ScaleTemplateSystem {
 		const xImpl = SCALE_FRAGMENTS[scaleTypes.x].implementation('X', 'x');
 		implementations.push(xImpl);
 
-		// Generate Y axis implementation (only if different from X)
-		// This prevents duplicate function definitions
-		if (scaleTypes.y !== scaleTypes.x) {
-			const yImpl = SCALE_FRAGMENTS[scaleTypes.y].implementation('Y', 'y');
-			implementations.push(yImpl);
-		} else {
-			// Same scale type for both axes, but need Y version
-			const yImpl = SCALE_FRAGMENTS[scaleTypes.y].implementation('Y', 'y');
-			implementations.push(yImpl);
-		}
+		// Y's implementation, with its own suffix: the same scale type on both
+		// axes still needs a Y version.
+		implementations.push(SCALE_FRAGMENTS[scaleTypes.y].implementation('Y', 'y'));
 
 		return implementations.join('\n');
 	}
@@ -1008,29 +960,6 @@ export class ScaleTemplateSystem {
 	}
 
 	/**
-	 * Build buffer layout specifications for GPUCoordinator
-	 * @private
-	 */
-	_buildBufferLayouts(
-		scaleTypes: { x: string; y: string },
-		xFragment: ScaleFragment,
-		yFragment: ScaleFragment
-	): Record<string, BufferLayout & { type: string }> {
-		const layouts = {
-			x: {
-				type: scaleTypes.x,
-				...xFragment.bufferLayout
-			},
-			y: {
-				type: scaleTypes.y,
-				...yFragment.bufferLayout
-			}
-		};
-
-		return layouts;
-	}
-
-	/**
 	 * Validate that scale types are supported
 	 * @private
 	 */
@@ -1062,7 +991,6 @@ export class ScaleTemplateSystem {
 	 */
 	clearCache(): void {
 		this.shaderCache.clear();
-		this.bufferLayoutCache.clear();
 	}
 }
 

@@ -713,37 +713,6 @@ interface PipelineResult {
 }
 
 // =============================================================================
-// HELPER CLASSES
-// =============================================================================
-
-/**
- * Rolling average calculator for performance metrics.
- * Filters out negative/invalid values (important for GPU timestamps).
- */
-class NonNegativeRollingAverage {
-	#total = 0;
-	#samples: number[] = [];
-	#cursor = 0;
-	#numSamples;
-
-	constructor(numSamples: number = 120) {
-		this.#numSamples = numSamples;
-	}
-
-	addSample(v: number): void {
-		if (!Number.isNaN(v) && Number.isFinite(v) && v >= 0) {
-			this.#total += v - (this.#samples[this.#cursor] || 0);
-			this.#samples[this.#cursor] = v;
-			this.#cursor = (this.#cursor + 1) % this.#numSamples;
-		}
-	}
-
-	get(): number {
-		return this.#samples.length > 0 ? this.#total / this.#samples.length : 0;
-	}
-}
-
-// =============================================================================
 // GPU COORDINATOR
 // =============================================================================
 
@@ -797,7 +766,6 @@ export class GPUCoordinator {
 			string,
 			{ module: GPUShaderModule; refCount: number; createdAt: number }
 		>(), // key -> { module, refCount }
-		bindGroupLayouts: new Map<string, { layout: GPUBindGroupLayout; refCount: number }>(), // key -> { layout, refCount }
 		computePipelines: new Map<string, { pipeline: GPUComputePipeline; refCount: number }>()
 	};
 
@@ -805,7 +773,6 @@ export class GPUCoordinator {
 	// CHART MANAGEMENT
 	// =========================================================================
 	#registeredCharts = new Map<string, ChartConfig>(); // chartId -> chartConfig
-	// #msaaCache = new Map(); // chartId -> { texture, view }
 	#dirtyChartsArray: ChartConfig[] = [];
 	#retainedRenderers = new Map<string, { destroy: () => void }>();
 	#pendingReleases: { destroy: () => void }[] = [];
@@ -988,17 +955,6 @@ export class GPUCoordinator {
 	#submitArray: [GPUCommandBuffer | null] = [null]; // Reused array for queue.submit()
 	#framesInFlight = 0;
 	#maxFramesInFlight = 2; // Double-buffering: allow 2 frames in flight
-
-	// =========================================================================
-	// PERFORMANCE TRACKING (used for debugging — accessed via dev console)
-	// =========================================================================
-	// eslint-disable-next-line no-unused-private-class-members
-	#fpsAverage = new NonNegativeRollingAverage(30);
-	// eslint-disable-next-line no-unused-private-class-members
-	#cpuAverage = new NonNegativeRollingAverage(30);
-	// eslint-disable-next-line no-unused-private-class-members
-	#gpuAverage = new NonNegativeRollingAverage(30);
-	timings = $state({ cpu: '0', fps: '0', gpu: '0' });
 
 	/**
 	 * Why the device was lost, or null while there is one. Every chart shows
@@ -3123,12 +3079,6 @@ export class GPUCoordinator {
 			this.#chartIOVisible.delete(chartId);
 			this.#visibilityCallbacks.delete(chartId);
 
-			// const msaa = this.#msaaCache.get(chartId);
-			// if (msaa) {
-			// 	msaa.texture.destroy();
-			// 	this.#msaaCache.delete(chartId);
-			// }
-
 			this.#pendingScaleMappings.delete(chartId);
 		}
 	}
@@ -3888,73 +3838,6 @@ export class GPUCoordinator {
 			chartConfig.image.next = -1;
 		}
 	}
-
-	// =========================================================================
-	// RENDER PASS DESCRIPTOR
-	// =========================================================================
-
-	// #createRenderPassDescriptor(textureView, canvas, chartId) {
-	// 	const chart = this.#registeredCharts.get(chartId);
-
-	// 	if (this.#msaaSampleCount > 1) {
-	// 		let msaa = this.#msaaCache.get(chartId);
-
-	// 		if (!msaa || msaa.texture.width !== canvas.width || msaa.texture.height !== canvas.height) {
-	// 			msaa?.texture.destroy();
-
-	// 			const newTexture = this.#device.createTexture({
-	// 				size: { width: canvas.width, height: canvas.height },
-	// 				sampleCount: this.#msaaSampleCount,
-	// 				format: this.#presentationFormat,
-	// 				usage: GPUTextureUsage.RENDER_ATTACHMENT
-	// 			});
-
-	// 			msaa = { texture: newTexture, view: newTexture.createView() };
-	// 			this.#msaaCache.set(chartId, msaa);
-
-	// 			if (chart) chart.renderPassDescriptor = null;
-	// 		}
-
-	// 		if (chart?.renderPassDescriptor) {
-	// 			chart.renderPassDescriptor.colorAttachments[0].resolveTarget = textureView;
-	// 			return chart.renderPassDescriptor;
-	// 		}
-
-	// 		const desc = {
-	// 			colorAttachments: [
-	// 				{
-	// 					view: msaa.view,
-	// 					resolveTarget: textureView,
-	// 					clearValue: { r: 0, g: 0, b: 0, a: 0 },
-	// 					loadOp: 'clear',
-	// 					storeOp: 'store'
-	// 				}
-	// 			]
-	// 		};
-
-	// 		if (chart) chart.renderPassDescriptor = desc;
-	// 		return desc;
-	// 	} else {
-	// 		if (chart?.renderPassDescriptor) {
-	// 			chart.renderPassDescriptor.colorAttachments[0].view = textureView;
-	// 			return chart.renderPassDescriptor;
-	// 		}
-
-	// 		const desc = {
-	// 			colorAttachments: [
-	// 				{
-	// 					view: textureView,
-	// 					clearValue: { r: 0, g: 0, b: 0, a: 0 },
-	// 					loadOp: 'clear',
-	// 					storeOp: 'store'
-	// 				}
-	// 			]
-	// 		};
-
-	// 		if (chart) chart.renderPassDescriptor = desc;
-	// 		return desc;
-	// 	}
-	// }
 
 	/** The chart's multisampled texture, at the canvas's size. */
 	#ensureMsaa(chartConfig: ChartConfig): GPUTextureView {
@@ -6133,12 +6016,6 @@ fn fragmentMain(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32
 		this.#animatedSources.clear();
 		this.#animatedSourcesArray.length = 0;
 		this.#hoveredCharts.clear();
-
-		// Cleanup MSAA textures
-		// for (const msaa of this.#msaaCache.values()) {
-		// 	msaa.texture?.destroy();
-		// }
-		// this.#msaaCache.clear();
 
 		this.#scaleResourcesLayout = null;
 		this.#scaleResourcesBindGroup = null;

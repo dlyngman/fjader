@@ -18,8 +18,6 @@ export class AnimationLoop {
 	#onRender: (accumulator: number) => void;
 	#onIdleCheck: (() => boolean) | null;
 
-	#frameCount = 0;
-	#physicsStepsThisFrame = 0;
 	#lastDelta = 0;
 
 	#boundFrame: (time: number) => void;
@@ -66,24 +64,12 @@ export class AnimationLoop {
 		this.stop();
 	}
 
-	get frameCount(): number {
-		return this.#frameCount;
-	}
-
-	get physicsStepsLastFrame(): number {
-		return this.#physicsStepsThisFrame;
-	}
-
 	get lastDelta(): number {
 		return this.#lastDelta;
 	}
 
 	get accumulator(): number {
 		return this.#accumulator;
-	}
-
-	get isRunning(): boolean {
-		return this.#isRunning && this.#rafId !== null;
 	}
 
 	#frame(time: number): void {
@@ -100,16 +86,12 @@ export class AnimationLoop {
 		this.#lastDelta = delta;
 		this.#accumulator += delta;
 
-		this.#physicsStepsThisFrame = 0;
 		while (this.#accumulator >= DT) {
 			this.#onPhysicsStep();
 			this.#accumulator -= DT;
-			this.#physicsStepsThisFrame++;
 		}
 
 		this.#onRender(this.#accumulator);
-
-		this.#frameCount++;
 
 		const shouldContinue = this.#onIdleCheck ? !this.#onIdleCheck() : true;
 
