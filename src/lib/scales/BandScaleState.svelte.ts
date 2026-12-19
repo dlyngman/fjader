@@ -1112,13 +1112,7 @@ export class BandScaleState {
 		return this.#resolver.debugExtents();
 	}
 
-	// No-op methods for API consistency with LinearScaleState
-	applyZoomDomain(): void {
-		return;
-	}
-	applyPanDomain(): void {
-		return;
-	}
+	/** A band axis does not zoom: ChartScales resets every axis it holds. */
 	resetZoom(): void {
 		return;
 	}

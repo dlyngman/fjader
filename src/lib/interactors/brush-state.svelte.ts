@@ -75,15 +75,6 @@ export class BrushState1D {
 		this.resizeEdge = null;
 	}
 
-	// Normalize to ensure dataMin <= dataMax (swap if needed)
-	normalize(): void {
-		if (this.dataMin != null && this.dataMax != null && this.dataMin > this.dataMax) {
-			const temp = this.dataMin;
-			this.dataMin = this.dataMax;
-			this.dataMax = temp;
-		}
-	}
-
 	// Set both values (Svelte 5 batches these updates automatically)
 	setExtent(min: number | Date, max: number | Date): void {
 		this.dataMin = min;

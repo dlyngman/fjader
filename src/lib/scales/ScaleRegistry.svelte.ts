@@ -1,5 +1,5 @@
 // src/lib/scales/ScaleRegistry.svelte.ts
-import { setContext, getContext, untrack } from 'svelte';
+import { setContext, untrack } from 'svelte';
 import { SvelteMap } from 'svelte/reactivity';
 import { LinearScaleState } from './LinearScaleState.svelte';
 import { TimeScaleState } from './TimeScaleState.svelte';
@@ -8,7 +8,6 @@ import { SymlogScaleState } from './SymlogScaleState.svelte';
 import { BandScaleState } from './BandScaleState.svelte';
 import { ColorScaleState } from './ColorScaleState.svelte';
 import { SizeScaleState } from './SizeScaleState.svelte';
-import { scaleOrdinal } from 'd3-scale';
 import type { GPUCoordinator } from '$lib/gpu/GPUCoordinator.svelte';
 import { MAX_COLOR_SLOTS } from '$lib/gpu/ColorScaleShaderLib';
 import type { ColorDomainValue, ColorScaleType } from '$lib/types';
@@ -499,13 +498,6 @@ export class ScaleRegistry {
 							this.#gpuCoordinator
 						)
 					);
-				} else if (['ordinal', 'categorical'].includes(type)) {
-					this.scales[type].set(
-						key,
-						scaleOrdinal()
-							.range(['#EFB605', '#FFF84A', '#FF0266'])
-							.domain(['Adelie', 'Gentoo', 'Chinstrap']) as unknown as AnyScaleState
-					);
 				} else {
 					// Fallback
 					this.scales[type].set(
@@ -983,18 +975,4 @@ export class ScaleRegistry {
 export function setScaleRegistry(theme?: FjaderTheme): ScaleRegistry {
 	const state = new ScaleRegistry(theme);
 	return setContext('scale-registry', state);
-}
-
-export function getScaleState(
-	name: string,
-	type: string = 'linear',
-	config: Record<string, unknown> = {},
-	chartId: string | null = null
-): AnyScaleState | null {
-	const scaleRegistry = getContext<ScaleRegistry>('scale-registry');
-	if (!scaleRegistry) {
-		console.error('No Registry');
-		return null;
-	}
-	return scaleRegistry.getOrCreateScale(name, type, config, chartId);
 }

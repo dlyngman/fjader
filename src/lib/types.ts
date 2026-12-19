@@ -763,8 +763,6 @@ export interface ChartContext {
 	// D3 scales (cell-local, mutated in place)
 	readonly xScale: D3Scale | null;
 	readonly yScale: D3Scale | null;
-	readonly xTargetScale: D3Scale | null;
-	readonly yTargetScale: D3Scale | null;
 
 	readonly xLabel: string | null | undefined;
 	readonly yLabel: string | null | undefined;

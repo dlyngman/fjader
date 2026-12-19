@@ -213,31 +213,6 @@
 		return ss.updateScaleDomain(ownYScale!) as D3Scale;
 	});
 
-	const cellXTargetScale = $derived.by((): D3Scale | null => {
-		const ss = scales?.xScaleState;
-		if (!layout.isReady || !ss) return null;
-		ss.domainForReactivity;
-		// Target scales can reuse the same cell-local copy since they read the same state
-		if (ownXSource !== ss) {
-			ownXScale = (ss.getBaseScale('x', layout.innerWidth) as CellScale).copy();
-			ownXSource = ss;
-		}
-		ownXScale!.range([0, layout.innerWidth]);
-		return ss.updateScaleDomain(ownXScale!) as D3Scale;
-	});
-
-	const cellYTargetScale = $derived.by((): D3Scale | null => {
-		const ss = scales?.yScaleState;
-		if (!layout.isReady || !ss) return null;
-		ss.domainForReactivity;
-		if (ownYSource !== ss) {
-			ownYScale = (ss.getBaseScale('y', layout.innerHeight) as CellScale).copy();
-			ownYSource = ss;
-		}
-		ownYScale!.range(yRange(ss.scaleType));
-		return ss.updateScaleDomain(ownYScale!) as D3Scale;
-	});
-
 	// --- Band scale support (cell-local $derived) ---
 	const xBandwidth = $derived.by(() => {
 		if (scales?.scaleTypes?.x !== 'band' || !cellXScale || !layout.isReady) return 0;
@@ -389,16 +364,6 @@
 			scales?.yScaleState?.domainForReactivity;
 			layout.innerHeight;
 			return cellYScale;
-		},
-		get xTargetScale() {
-			scales?.xScaleState?.domainForReactivity;
-			layout.innerWidth;
-			return cellXTargetScale;
-		},
-		get yTargetScale() {
-			scales?.yScaleState?.domainForReactivity;
-			layout.innerHeight;
-			return cellYTargetScale;
 		},
 
 		get xLabel() {

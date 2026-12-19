@@ -59,15 +59,6 @@ function columnTitle(channel: unknown): string | null | undefined {
 	return isColumnRef(field) && !isColumnParam(field) ? field.column : null;
 }
 
-interface PanContext {
-	initialScreenPos: number;
-	initialDomain: number[];
-	domainWidth: number;
-	screenSize: number;
-	axis: 'x' | 'y';
-	lastScreenPos: number;
-}
-
 /**
  * Adapter that registers axis position springs with GPUCoordinator's animation loop.
  * Implements the ScaleInstance interface so the existing 360Hz physics step drives the springs.
@@ -148,25 +139,6 @@ export class ChartScales {
 	#reorder: ParallelAxisReorder | null = null;
 
 	active = $state(false);
-
-	// --- MEMORY POOLS ---
-	_xPanContext: PanContext = {
-		initialScreenPos: 0,
-		initialDomain: [0, 0],
-		domainWidth: 0,
-		screenSize: 0,
-		axis: 'x',
-		lastScreenPos: 0
-	};
-
-	_yPanContext: PanContext = {
-		initialScreenPos: 0,
-		initialDomain: [0, 0],
-		domainWidth: 0,
-		screenSize: 0,
-		axis: 'y',
-		lastScreenPos: 0
-	};
 
 	// Fallback only when constructed standalone without ChartConfig getters (unit tests).
 	#fallbackBinMultiplier = $state(1.0);
@@ -265,20 +237,12 @@ export class ChartScales {
 
 			if (xScale?.id && yScale?.id && this.gpuCoordinator) {
 				const mapping = { xScaleId: xScale.id, yScaleId: yScale.id };
-				const trySetMapping = () => {
-					try {
-						this.gpuCoordinator.setChartScaleMapping(this.chartId, mapping);
-						const facetIds = this.#getFacetChartIds?.();
-						if (facetIds) {
-							for (const cellId of facetIds) {
-								this.gpuCoordinator.setChartScaleMapping(cellId, mapping);
-							}
-						}
-					} catch (_error) {
-						setTimeout(trySetMapping, 10);
-					}
-				};
-				trySetMapping();
+				// A chart the coordinator has not registered yet is queued there
+				// (setChartScaleMapping): no retry needed.
+				this.gpuCoordinator.setChartScaleMapping(this.chartId, mapping);
+				for (const cellId of this.#getFacetChartIds?.() ?? []) {
+					this.gpuCoordinator.setChartScaleMapping(cellId, mapping);
+				}
 			}
 		});
 
@@ -772,16 +736,6 @@ export class ChartScales {
 		return this.#yScaleInstance.updateScaleDomain(this.baseYScale) as D3Scale;
 	}
 
-	get xTargetScale(): D3Scale | null {
-		if (!this.layout.isReady || !this.baseXScale || !this.#xScaleInstance) return null;
-		return this.#xScaleInstance.updateScaleDomain(this.baseXScale) as D3Scale;
-	}
-
-	get yTargetScale(): D3Scale | null {
-		if (!this.layout.isReady || !this.baseYScale || !this.#yScaleInstance) return null;
-		return this.#yScaleInstance.updateScaleDomain(this.baseYScale) as D3Scale;
-	}
-
 	currentXDataPoint = $derived(this.#xScaleInstance?.currentDataPoint);
 	currentYDataPoint = $derived(this.#yScaleInstance?.currentDataPoint);
 	currentXScreenPoint = $derived(this.xScale?.(this.currentXDataPoint));
@@ -988,14 +942,6 @@ export class ChartScales {
 		this.#parallelAxisOrder = order;
 	};
 
-	getRegisteredScaleRequirementsSummary = () => {
-		return {
-			x: this.scaleRequirements.x,
-			y: this.scaleRequirements.y,
-			resolvedTypes: this.scaleTypes
-		};
-	};
-
 	clearCurrentDataPoints = (): void => {
 		if (this.#xScaleInstance) this.#xScaleInstance.currentDataPoint = null;
 		if (this.#yScaleInstance) this.#yScaleInstance.currentDataPoint = null;
@@ -1068,30 +1014,12 @@ export class ChartScales {
 
 		const xInst = this.#xScaleInstance;
 		if (activePanX && isPanZoomScale(xInst)) {
-			const currentDomain = xInst.domain.current;
-
-			this._xPanContext.initialScreenPos = x;
-			this._xPanContext.initialDomain[0] = currentDomain[0];
-			this._xPanContext.initialDomain[1] = currentDomain[1];
-			this._xPanContext.domainWidth = currentDomain[1] - currentDomain[0];
-			this._xPanContext.screenSize = innerWidth;
-			this._xPanContext.lastScreenPos = x;
-
-			xInst.setPanContext(this._xPanContext);
+			xInst.setPanContext({ screenSize: innerWidth, axis: 'x', initialScreenPos: x });
 		}
 
 		const yInst = this.#yScaleInstance;
 		if (activePanY && isPanZoomScale(yInst)) {
-			const currentDomain = yInst.domain.current;
-
-			this._yPanContext.initialScreenPos = y;
-			this._yPanContext.initialDomain[0] = currentDomain[0];
-			this._yPanContext.initialDomain[1] = currentDomain[1];
-			this._yPanContext.domainWidth = currentDomain[1] - currentDomain[0];
-			this._yPanContext.screenSize = innerHeight;
-			this._yPanContext.lastScreenPos = y;
-
-			yInst.setPanContext(this._yPanContext);
+			yInst.setPanContext({ screenSize: innerHeight, axis: 'y', initialScreenPos: y });
 		}
 	};
 
@@ -1271,88 +1199,6 @@ export class ChartScales {
 			this.#fallbackBinMultiplier = next;
 		}
 		return true;
-	}
-
-	getContextData() {
-		const coordinator = this;
-		return {
-			get xScale() {
-				return coordinator.xScale;
-			},
-			get yScale() {
-				return coordinator.yScale;
-			},
-			get xTargetScale() {
-				return coordinator.xTargetScale;
-			},
-			get yTargetScale() {
-				return coordinator.yTargetScale;
-			},
-			get xLabel() {
-				return coordinator.xLabel;
-			},
-			get yLabel() {
-				return coordinator.yLabel;
-			},
-			get currentXDataPoint() {
-				return coordinator.currentXDataPoint;
-			},
-			get currentYDataPoint() {
-				return coordinator.currentYDataPoint;
-			},
-			get currentXScreenPoint() {
-				return coordinator.currentXScreenPoint;
-			},
-			get currentYScreenPoint() {
-				return coordinator.currentYScreenPoint;
-			},
-			get xScaleState() {
-				return coordinator.xScaleState;
-			},
-			get yScaleState() {
-				return coordinator.yScaleState;
-			},
-			get scaleTypes() {
-				return coordinator.scaleTypes;
-			},
-			get scalesReady() {
-				return coordinator.scalesReady;
-			},
-			get active() {
-				return coordinator.active;
-			},
-			get scaleConfigurations() {
-				return coordinator.scaleConfigurations;
-			},
-			get xBandwidth() {
-				return coordinator.xBandwidth;
-			},
-			get yBandwidth() {
-				return coordinator.yBandwidth;
-			},
-			registerScaleType: coordinator.registerScaleType,
-			unregisterScaleType: coordinator.unregisterScaleType,
-			setParallelColumns: coordinator.setParallelColumns,
-			reorderParallelAxis: coordinator.reorderParallelAxis,
-			get parallelReorderState() {
-				return {
-					dataIdx: coordinator.reorderDataIdx,
-					currentX: coordinator.reorderCurrentX
-				};
-			},
-			get parallelScales() {
-				return coordinator.parallelScales;
-			},
-			get animatedAxisXPositions() {
-				return coordinator.animatedAxisXPositions;
-			},
-			getRegisteredScaleRequirementsSummary: coordinator.getRegisteredScaleRequirementsSummary,
-			get binStepMultiplier() {
-				return coordinator.binStepMultiplier;
-			},
-			adjustBinMultiplier: (d: number) => coordinator.adjustBinMultiplier(d),
-			setBinStepMultiplier: (v: number) => coordinator.setBinStepMultiplier(v)
-		};
 	}
 
 	/**
