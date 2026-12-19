@@ -307,10 +307,6 @@ export class TransformCompiler {
 		return parts.join('\n');
 	}
 
-	isEmpty(): boolean {
-		return this.transforms.length === 0;
-	}
-
 	hasSQLTransforms(): boolean {
 		return this.sqlTransforms.length > 0;
 	}
