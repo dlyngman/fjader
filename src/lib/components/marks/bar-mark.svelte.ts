@@ -4,7 +4,6 @@ import { withFacetKeys } from '$lib/gpu/text/TextSlots';
 import { LABEL_MARK_HOST, LABEL_RENDERER_HOST, type LabelMarkHost } from '../labels/label-host';
 import { LabelRendererHolder } from '../labels/LabelRendererHolder.svelte';
 import { BOX_RECORD_WGSL } from '$lib/gpu/placement';
-import { MarkLifecycleV2 } from './lifecycle/MarkLifecycleV2.svelte';
 import type { MarkHost } from './lifecycle/mark-host.svelte';
 import { rectsDriver, type RectsInputs } from '../rendering/RectsDriver.svelte';
 import { zeroBaselineFor } from './utils/zero-baseline';
@@ -194,14 +193,7 @@ export function barMark(host: MarkHost, bar: BarChannels): void {
 			reportPropProblem(chartContext, markId, valueError);
 			if (valueError) return null;
 			return entry.table && valueType && queryEngine
-				? new MarkLifecycleV2(
-						config,
-						reactiveConfig,
-						queryEngine,
-						chartContext,
-						markId,
-						host.filterGroup
-					)
+				? host.createLifecycle(config, reactiveConfig)
 				: null;
 		}
 	});
@@ -402,10 +394,6 @@ export function barMark(host: MarkHost, bar: BarChannels): void {
 
 	host.mountDriver({
 		canDraw: () => canDraw,
-		make: () =>
-			rectsDriver(
-				{ chartContext, webGPUContext: host.webGPUContext, gpuCoordinator: host.gpuCoordinator },
-				rectsInputs
-			)
+		make: (env) => rectsDriver(env, rectsInputs)
 	});
 }
