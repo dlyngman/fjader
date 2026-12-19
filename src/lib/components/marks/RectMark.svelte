@@ -3,7 +3,6 @@
 	import { reportPropProblem } from './utils/prop-problem';
 	import { resolveFitDomain } from './utils/fit-domain';
 	import type { FitDomainProp } from './utils/fit-domain';
-	import { untrack } from 'svelte';
 	import { MarkHost } from './lifecycle/mark-host.svelte';
 	import { createOpacityParam } from '$lib/lod/recipe-params';
 	import type { MarkParamSurface, ParamDescriptor } from '$lib/lod/param-types';
@@ -442,15 +441,9 @@
 			return entry.dy ?? 0;
 		},
 		get onRest() {
-			return chartContext.config.hasRestListener(markId) ? reportRest : null;
+			return host.onRest;
 		}
 	};
-
-	function reportRest(): void {
-		untrack(() => {
-			if (setup?.resultIsCurrent) chartContext.config.notifyRest(markId);
-		});
-	}
 
 	// An empty result leaves `canDraw` false so no driver commits; the host still
 	// reports rest once the result is current, so handoffs never stall.
@@ -464,7 +457,7 @@
 	const canDraw = $derived(
 		!!(
 			presence.mounted &&
-			(setup?.gpuReady || !table) &&
+			(setup?.gpuReady || !entry.table) &&
 			markColor.ready &&
 			x0Data &&
 			x1Data &&

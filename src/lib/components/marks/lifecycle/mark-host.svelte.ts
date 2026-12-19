@@ -200,7 +200,7 @@ export class MarkHost {
 		// A boolean of its own: a driver made sets `current`, which leaves a kept
 		// driver wanted, so the effect below does not run again for it.
 		const wanted = $derived(
-			opts.keep ? this.presence.mounted && (opts.canDraw() || current !== null) : opts.canDraw()
+			opts.keep ? this.presence.mounted && (current !== null || opts.canDraw()) : opts.canDraw()
 		);
 		$effect(() => {
 			if (!wanted) return;
@@ -219,6 +219,21 @@ export class MarkHost {
 			}
 		};
 	}
+
+	/**
+	 * What a driver calls when what it drew is at rest (its `onRest` input),
+	 * or null when the chart has no rest listener for the mark: the mark is at
+	 * rest once its result is current. Read by the driver's own effects.
+	 */
+	get onRest(): (() => void) | null {
+		return this.chartContext.config.hasRestListener(this.markId) ? this.#reportRest : null;
+	}
+
+	#reportRest = (): void => {
+		untrack(() => {
+			if (this.lifecycle?.resultIsCurrent) this.chartContext.config.notifyRest(this.markId);
+		});
+	};
 
 	/**
 	 * Say the mark is at rest when its result is empty: an empty result leaves

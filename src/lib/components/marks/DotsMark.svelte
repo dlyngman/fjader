@@ -1,7 +1,6 @@
 <script lang="ts">
 	import { inheritSelectBins, takesPartInBins } from '$lib/config/same-chart';
 	import { distributionFit } from './utils/distribution-fit';
-	import { untrack } from 'svelte';
 	import { MarkHost } from './lifecycle/mark-host.svelte';
 	import { createOpacityParam } from '$lib/lod/recipe-params';
 	import type { ParamDescriptor } from '$lib/lod/param-types';
@@ -443,7 +442,7 @@
 	const canDraw = $derived(
 		!!(
 			presence.mounted &&
-			(setup?.gpuReady || !table) &&
+			(setup?.gpuReady || !entry.table) &&
 			markColor.ready &&
 			markSize.ready &&
 			xData &&
@@ -455,7 +454,9 @@
 	 * Whether the scales the mark draws with are ready: the driver commits only
 	 * then, and keeps drawing what it last committed meanwhile.
 	 */
-	const scalesReady = $derived((setup?.gpuReady || !table) && markColor.ready && markSize.ready);
+	const scalesReady = $derived(
+		(setup?.gpuReady || !entry.table) && markColor.ready && markSize.ready
+	);
 
 	/** What the driver draws from: getters, so its effects track the mark's state. */
 	const dotInputs: DotsInputs = {
@@ -551,15 +552,9 @@
 			return setup?.gpuOrigins;
 		},
 		get onRest() {
-			return chartContext.config.hasRestListener(markId) ? reportRest : null;
+			return host.onRest;
 		}
 	};
-
-	function reportRest(): void {
-		untrack(() => {
-			if (setup?.resultIsCurrent) chartContext.config.notifyRest(markId);
-		});
-	}
 
 	// An empty result leaves `canDraw` false so no driver commits; the host still
 	// reports rest once the result is current, so handoffs never stall.
