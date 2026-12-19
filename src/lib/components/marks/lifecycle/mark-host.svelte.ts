@@ -138,11 +138,12 @@ export class MarkHost {
 	/**
 	 * A lifecycle for this mark, from its config: what `create` returns once the
 	 * mark has what it needs. The query engine, chart, id and filter group are
-	 * the host's.
+	 * the host's; `options` are the lifecycle's own (a mark's onMarkLOD).
 	 */
 	createLifecycle(
 		config: ConstructorParameters<typeof MarkLifecycleV2>[0],
-		reactiveConfig: ConstructorParameters<typeof MarkLifecycleV2>[1]
+		reactiveConfig: ConstructorParameters<typeof MarkLifecycleV2>[1],
+		options?: ConstructorParameters<typeof MarkLifecycleV2>[6]
 	): MarkLifecycleV2 {
 		return new MarkLifecycleV2(
 			config,
@@ -150,7 +151,8 @@ export class MarkHost {
 			this.queryEngine,
 			this.chartContext,
 			this.markId,
-			this.filterGroup
+			this.filterGroup,
+			options
 		);
 	}
 

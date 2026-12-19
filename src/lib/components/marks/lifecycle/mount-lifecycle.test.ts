@@ -291,7 +291,8 @@ describe('all mark components wire their lifecycle, _markId, hidden, and hide-ga
 
 	/**
 	 * A mark's source, with the shared module a pair calls (barMark in
-	 * bar-mark.svelte.ts, areaMark in area-mark.svelte.ts): its lifecycle,
+	 * bar-mark.svelte.ts, areaMark in area-mark.svelte.ts, axisRectMark in
+	 * axis-rect-mark.svelte.ts): its lifecycle,
 	 * colour and drivers are written there.
 	 */
 	const markSource = (file: string): string => {
@@ -300,6 +301,8 @@ describe('all mark components wire their lifecycle, _markId, hidden, and hide-ga
 			return source + readFileSync(marksDir + 'bar-mark.svelte.ts', 'utf8');
 		if (source.includes('areaMark(host'))
 			return source + readFileSync(marksDir + 'area-mark.svelte.ts', 'utf8');
+		if (source.includes('axisRectMark(host'))
+			return source + readFileSync(marksDir + 'axis-rect-mark.svelte.ts', 'utf8');
 		return source;
 	};
 
