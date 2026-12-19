@@ -283,7 +283,7 @@ describe('LifecycleMount', () => {
 	});
 });
 
-describe('all mark components wire LifecycleMount, _markId, hidden, and hide-gated scale helpers', () => {
+describe('all mark components wire their lifecycle, _markId, hidden, and hide-gated scale helpers', () => {
 	const marksDir = fileURLToPath(new URL('..', import.meta.url));
 	const marks = readdirSync(marksDir).filter(
 		(f) => f.endsWith('Mark.svelte') || /Mark[XY]\.svelte$/.test(f)
@@ -294,11 +294,19 @@ describe('all mark components wire LifecycleMount, _markId, hidden, and hide-gat
 	});
 
 	it.each(marks)(
-		'%s uses LifecycleMount, createMarkPresence, accepts _markId & hidden, and gates scale helpers',
+		'%s mounts its lifecycle and presence, accepts _markId & hidden, and gates scale helpers',
 		(file) => {
 			const source = readFileSync(marksDir + file, 'utf8');
-			expect(source).toContain('new LifecycleMount(');
-			expect(source).toContain('createMarkPresence(');
+			if (source.includes('new MarkHost(')) {
+				// The host makes the presence and the LifecycleMount, and owns the
+				// teardown, the tooltip and the drivers: none of them by hand.
+				expect(source).toContain('host.mountLifecycle(');
+				expect(source).not.toContain('onDestroy(');
+				expect(source).not.toContain('$effect(');
+			} else {
+				expect(source).toContain('new LifecycleMount(');
+				expect(source).toContain('createMarkPresence(');
+			}
 			expect(source).toContain('_markId ?? generateMarkId(');
 			expect(source).toContain('hidden = false');
 
