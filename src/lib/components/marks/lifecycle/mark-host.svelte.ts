@@ -1,0 +1,165 @@
+import { getContext, onDestroy, untrack } from 'svelte';
+import { getGPUContext } from '$lib/gpu';
+import type { GPUCoordinator } from '$lib/gpu/GPUCoordinator.svelte';
+import type { MarkEntry, PropGetters } from '$lib/config/ChartConfig.svelte';
+import type { MarkPresence } from '$lib/lod/MarkPresence.svelte';
+import type { FilterGroup } from '$lib/query-engine/FilterGroup.svelte';
+import type { FilterGroupRegistry } from '$lib/query-engine/FilterGroupRegistry.svelte';
+import type { QueryEngine } from '$lib/query-engine/QueryEngine';
+import type { ScaleRegistry } from '$lib/scales/ScaleRegistry.svelte';
+import type { ChartContext, WebGPUCanvasContext } from '$lib/types';
+import type { MarkLifecycleV2 } from './MarkLifecycleV2.svelte';
+import { createMarkPresence, LifecycleMount } from './mount-lifecycle.svelte';
+
+type TooltipManager = NonNullable<ChartContext['tooltipManager']>;
+/** What a mark registers with the chart's tooltip manager. */
+export type TooltipRegistration = Parameters<TooltipManager['registerMark']>[1];
+
+/** A GPU driver as the host holds it: made by the mark, destroyed by the host. */
+export interface MarkDriver {
+	destroy(): void;
+}
+
+export interface MarkHostOptions {
+	markId: string;
+	/** The mark's type on ChartConfig ('bary', 'dots', …): spec export reads it. */
+	markType: string;
+	/** The mark's props as getters, registered on ChartConfig (`entry`). */
+	props: PropGetters;
+	/** A derived layer (a smoothing overlay): no presence registration, no entrance fade. */
+	isDerived?: boolean;
+	/** Whether the mark is still reading what it asked for (MarkPresenceOptions.reading). */
+	reading?: () => boolean;
+}
+
+/**
+ * What every mark component does around its own channels, written once: the
+ * contexts it reads, its ChartConfig entry, its presence, its lifecycle mount,
+ * its tooltip registration, its drivers, and its teardown, in that order.
+ *
+ * Built in the mark's script, like LifecycleMount: the effects it makes belong
+ * to the component. The mark keeps what is its own: channels, scale
+ * requirements, data resolution, its drivers' inputs, label hosts, and the
+ * snippets it renders.
+ *
+ * Teardown does not depend on the order Svelte runs a component's effect
+ * cleanups and onDestroy callbacks in: the host holds every driver it made
+ * and destroys them first (a driver retains its renderer by mark id), then the
+ * lifecycle, then takes the mark off the chart and releases what is retained.
+ */
+export class MarkHost {
+	readonly markId: string;
+	readonly chartContext: ChartContext;
+	readonly queryEngine: QueryEngine;
+	readonly scaleRegistry: ScaleRegistry;
+	readonly filterGroups: FilterGroupRegistry;
+	readonly gpuCoordinator: GPUCoordinator | null;
+	readonly webGPUContext: WebGPUCanvasContext;
+	readonly entry: MarkEntry;
+	readonly presence: MarkPresence;
+
+	#mount: LifecycleMount | null = null;
+	/** The drivers alive now: plain, not reactive, read only at teardown. */
+	#drivers = new Set<MarkDriver>();
+
+	constructor(opts: MarkHostOptions) {
+		const { markId, markType, props, isDerived, reading } = opts;
+		this.markId = markId;
+		this.chartContext = getContext<ChartContext>('chart');
+		this.queryEngine = getContext<QueryEngine>('query-engine');
+		this.scaleRegistry = getContext<ScaleRegistry>('scale-registry');
+		this.filterGroups = getContext<FilterGroupRegistry>('filter-groups');
+		this.gpuCoordinator = getGPUContext();
+		this.webGPUContext = getContext<WebGPUCanvasContext>('webgpu-canvas');
+		this.entry = this.chartContext.config.registerMark(markId, markType, props);
+		this.presence = createMarkPresence({
+			markId,
+			chartContext: this.chartContext,
+			intent: () => !this.entry.hidden,
+			isDerived,
+			reading
+		});
+		onDestroy(() => this.#teardown());
+	}
+
+	/** The mark's lifecycle, once built (null while waiting, hidden or rebuilding). */
+	get lifecycle(): MarkLifecycleV2 | null {
+		return this.#mount?.current ?? null;
+	}
+
+	/** The filter group the mark's `selection` names. */
+	get filterGroup(): FilterGroup {
+		return this.filterGroups.get(this.entry.selection as string | undefined);
+	}
+
+	/**
+	 * Build the lifecycle, and rebuild it when what `track` reads changes. Call
+	 * it once what `create` reads is declared. The mark's selection is tracked
+	 * here, for every mark: its filter group is read when the lifecycle is built.
+	 */
+	mountLifecycle(opts: {
+		track: () => void;
+		create: () => MarkLifecycleV2 | null;
+		retain?: boolean;
+	}): void {
+		this.#mount = new LifecycleMount({
+			markId: this.markId,
+			chartContext: this.chartContext,
+			gpuCoordinator: this.gpuCoordinator,
+			track: () => {
+				void this.entry.selection;
+				opts.track();
+			},
+			hidden: () => !this.presence.mounted,
+			create: opts.create,
+			retain: opts.retain
+		});
+	}
+
+	/**
+	 * Register the mark's tooltip while it can answer one: the chart has a
+	 * tooltip manager, the mark wants tooltips (`enabled`, its `tooltip` prop
+	 * by default), its lifecycle has a tooltip table, and it is interactive.
+	 * `build` runs untracked: what it reads (scale types, the colour scale)
+	 * must not unregister and register the mark again.
+	 */
+	mountTooltip(
+		build: () => TooltipRegistration,
+		enabled: () => unknown = () => this.entry.tooltip
+	): void {
+		$effect(() => {
+			const tm = this.chartContext.tooltipManager;
+			if (!tm || !enabled() || !this.lifecycle?.tooltipEnabled || !this.presence.interactive)
+				return;
+			untrack(() => tm.registerMark(this.markId, build()));
+			return () => tm.unregisterMark(this.markId);
+		});
+	}
+
+	/**
+	 * Make a driver while `canDraw` holds, and again when `key` changes (a
+	 * curve compiled into the shader). Only those two are read here: the
+	 * driver is made untracked, and its own effects (children of this one)
+	 * track what they read. A mark with several drivers calls this for each.
+	 */
+	mountDriver(opts: { canDraw: () => boolean; make: () => MarkDriver; key?: () => unknown }): void {
+		$effect(() => {
+			if (!opts.canDraw()) return;
+			opts.key?.();
+			const driver = untrack(opts.make);
+			this.#drivers.add(driver);
+			return () => {
+				if (this.#drivers.delete(driver)) driver.destroy();
+			};
+		});
+	}
+
+	#teardown(): void {
+		for (const driver of this.#drivers) driver.destroy();
+		this.#drivers.clear();
+		this.#mount?.destroy();
+		// The chart takes back what the mark contributed (extents, requirements).
+		this.chartContext.unregisterMark(this.markId);
+		this.gpuCoordinator?.releaseRetained(this.markId);
+	}
+}
