@@ -13,7 +13,6 @@
 import { SCALE_PRIORITIES } from '$lib/scales/ScalePriorities';
 import type { FieldRef } from '$lib/types';
 import { inferMarkScaleType } from './inferMarkScaleType';
-import { fitScaleConfig, type ResolvedFit } from './fit-domain';
 
 /** The scale types a rule draws on, either axis. */
 export const RULE_SCALE_TYPES = ['linear', 'time', 'log', 'symlog'];
@@ -49,16 +48,21 @@ export function ruleScaleRequirements(
 	position: 'x' | 'y',
 	positionType: string,
 	hasExtent: boolean,
-	fit: ResolvedFit | null = null
+	/** The fitted axis (the mark's fitDomain, resolved), or null: its mode is not the config's. */
+	fitAxis: 'x' | 'y' | null = null
 ) {
 	const cross = position === 'x' ? 'y' : 'x';
 	const own = {
 		type: positionType,
 		priority: SCALE_PRIORITIES.ACCEPT,
-		config: fitScaleConfig(fit, position)
+		config: fitAxis === position ? { __fitDomain: true } : {}
 	};
 	const extent = hasExtent
-		? { type: 'linear', priority: SCALE_PRIORITIES.ACCEPT, config: fitScaleConfig(fit, cross) }
+		? {
+				type: 'linear',
+				priority: SCALE_PRIORITIES.ACCEPT,
+				config: fitAxis === cross ? { __fitDomain: true } : {}
+			}
 		: null;
 	return position === 'x' ? { x: own, y: extent } : { x: extent, y: own };
 }

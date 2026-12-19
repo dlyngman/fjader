@@ -32,12 +32,18 @@ export interface DriverSlot<D extends MarkDriver> {
 	readonly current: D | null;
 }
 
-export interface MarkHostOptions {
+export interface MarkHostOptions<E extends MarkEntry | null = MarkEntry> {
 	markId: string;
 	/** The mark's type on ChartConfig ('bary', 'dots', …): spec export reads it. */
 	markType: string;
-	/** The mark's props as getters, registered on ChartConfig (`entry`). */
-	props: PropGetters;
+	/**
+	 * The mark's props as getters, registered on ChartConfig (`entry`). Null for
+	 * a mark that registers nothing (a rule drawn from constants): its entry is
+	 * then null, and `hidden` says whether it is hidden.
+	 */
+	props: E extends MarkEntry ? PropGetters : PropGetters | null;
+	/** Whether a mark with no entry is hidden (an entry's own `hidden` otherwise). */
+	hidden?: () => boolean;
 	/** A derived layer (a smoothing overlay): no presence registration, no entrance fade. */
 	isDerived?: boolean;
 	/** Whether the mark is still reading what it asked for (MarkPresenceOptions.reading). */
@@ -59,7 +65,7 @@ export interface MarkHostOptions {
  * and destroys them first (a driver retains its renderer by mark id), then the
  * lifecycle, then takes the mark off the chart and releases what is retained.
  */
-export class MarkHost {
+export class MarkHost<E extends MarkEntry | null = MarkEntry> {
 	readonly markId: string;
 	readonly chartContext: ChartContext;
 	readonly queryEngine: QueryEngine;
@@ -67,7 +73,8 @@ export class MarkHost {
 	readonly filterGroups: FilterGroupRegistry;
 	readonly gpuCoordinator: GPUCoordinator | null;
 	readonly webGPUContext: WebGPUCanvasContext;
-	readonly entry: MarkEntry;
+	/** The mark's ChartConfig entry; null only for a host made with `props: null`. */
+	readonly entry: E;
 	readonly presence: MarkPresence;
 
 	#mount: LifecycleMount | null = null;
@@ -76,8 +83,8 @@ export class MarkHost {
 	/** What every driver is made with (mountDriver's `make`). */
 	readonly #env: DriverEnv;
 
-	constructor(opts: MarkHostOptions) {
-		const { markId, markType, props, isDerived, reading } = opts;
+	constructor(opts: MarkHostOptions<E>) {
+		const { markId, markType, props, isDerived, reading, hidden } = opts;
 		this.markId = markId;
 		this.chartContext = getContext<ChartContext>('chart');
 		this.queryEngine = getContext<QueryEngine>('query-engine');
@@ -90,11 +97,13 @@ export class MarkHost {
 			webGPUContext: this.webGPUContext,
 			gpuCoordinator: this.gpuCoordinator
 		};
-		this.entry = this.chartContext.config.registerMark(markId, markType, props);
+		this.entry = (
+			props ? this.chartContext.config.registerMark(markId, markType, props) : null
+		) as E;
 		this.presence = createMarkPresence({
 			markId,
 			chartContext: this.chartContext,
-			intent: () => !this.entry.hidden,
+			intent: () => !(this.entry ? this.entry.hidden : hidden?.()),
 			isDerived,
 			reading
 		});
@@ -108,7 +117,7 @@ export class MarkHost {
 
 	/** The filter group the mark's `selection` names. */
 	get filterGroup(): FilterGroup {
-		return this.filterGroups.get(this.entry.selection as string | undefined);
+		return this.filterGroups.get(this.entry?.selection as string | undefined);
 	}
 
 	/**
@@ -126,7 +135,7 @@ export class MarkHost {
 			chartContext: this.chartContext,
 			gpuCoordinator: this.gpuCoordinator,
 			track: () => {
-				void this.entry.selection;
+				void this.entry?.selection;
 				opts.track();
 			},
 			hidden: () => !this.presence.mounted,
@@ -165,7 +174,7 @@ export class MarkHost {
 	 */
 	mountTooltip(
 		build: () => TooltipRegistration,
-		enabled: () => unknown = () => this.entry.tooltip
+		enabled: () => unknown = () => this.entry?.tooltip
 	): void {
 		$effect(() => {
 			const tm = this.chartContext.tooltipManager;
