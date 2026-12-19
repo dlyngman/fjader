@@ -8,7 +8,7 @@ import type { FilterGroupRegistry } from '$lib/query-engine/FilterGroupRegistry.
 import type { QueryEngine } from '$lib/query-engine/QueryEngine';
 import type { ScaleRegistry } from '$lib/scales/ScaleRegistry.svelte';
 import type { ChartContext, WebGPUCanvasContext } from '$lib/types';
-import type { MarkLifecycleV2 } from './MarkLifecycleV2.svelte';
+import { MarkLifecycleV2 } from './MarkLifecycleV2.svelte';
 import { createMarkPresence, LifecycleMount } from './mount-lifecycle.svelte';
 
 type TooltipManager = NonNullable<ChartContext['tooltipManager']>;
@@ -18,6 +18,18 @@ export type TooltipRegistration = Parameters<TooltipManager['registerMark']>[1];
 /** A GPU driver as the host holds it: made by the mark, destroyed by the host. */
 export interface MarkDriver {
 	destroy(): void;
+}
+
+/** What a driver is made with: the chart, its canvas and the GPU coordinator. */
+export interface DriverEnv {
+	chartContext: ChartContext;
+	webGPUContext: WebGPUCanvasContext;
+	gpuCoordinator: GPUCoordinator | null;
+}
+
+/** A driver slot: the driver alive now, or null. Reactive. */
+export interface DriverSlot<D extends MarkDriver> {
+	readonly current: D | null;
 }
 
 export interface MarkHostOptions {
@@ -59,8 +71,10 @@ export class MarkHost {
 	readonly presence: MarkPresence;
 
 	#mount: LifecycleMount | null = null;
-	/** The drivers alive now: plain, not reactive, read only at teardown. */
+	/** The drivers alive now, in the order they were made: plain, read only at teardown. */
 	#drivers = new Set<MarkDriver>();
+	/** What every driver is made with (mountDriver's `make`). */
+	readonly #env: DriverEnv;
 
 	constructor(opts: MarkHostOptions) {
 		const { markId, markType, props, isDerived, reading } = opts;
@@ -71,6 +85,11 @@ export class MarkHost {
 		this.filterGroups = getContext<FilterGroupRegistry>('filter-groups');
 		this.gpuCoordinator = getGPUContext();
 		this.webGPUContext = getContext<WebGPUCanvasContext>('webgpu-canvas');
+		this.#env = {
+			chartContext: this.chartContext,
+			webGPUContext: this.webGPUContext,
+			gpuCoordinator: this.gpuCoordinator
+		};
 		this.entry = this.chartContext.config.registerMark(markId, markType, props);
 		this.presence = createMarkPresence({
 			markId,
@@ -117,6 +136,25 @@ export class MarkHost {
 	}
 
 	/**
+	 * A lifecycle for this mark, from its config: what `create` returns once the
+	 * mark has what it needs. The query engine, chart, id and filter group are
+	 * the host's.
+	 */
+	createLifecycle(
+		config: ConstructorParameters<typeof MarkLifecycleV2>[0],
+		reactiveConfig: ConstructorParameters<typeof MarkLifecycleV2>[1]
+	): MarkLifecycleV2 {
+		return new MarkLifecycleV2(
+			config,
+			reactiveConfig,
+			this.queryEngine,
+			this.chartContext,
+			this.markId,
+			this.filterGroup
+		);
+	}
+
+	/**
 	 * Register the mark's tooltip while it can answer one: the chart has a
 	 * tooltip manager, the mark wants tooltips (`enabled`, its `tooltip` prop
 	 * by default), its lifecycle has a tooltip table, and it is interactive.
@@ -140,22 +178,38 @@ export class MarkHost {
 	 * Make a driver while `canDraw` holds, and again when `key` changes (a
 	 * curve compiled into the shader). Only those two are read here: the
 	 * driver is made untracked, and its own effects (children of this one)
-	 * track what they read. A mark with several drivers calls this for each.
+	 * track what they read. A mark with several drivers calls this for each,
+	 * in the order they mount; the slot returned is the driver alive now, for
+	 * a driver that reads another's buffers (an area's outlines, its fill's).
 	 */
-	mountDriver(opts: { canDraw: () => boolean; make: () => MarkDriver; key?: () => unknown }): void {
+	mountDriver<D extends MarkDriver>(opts: {
+		canDraw: () => boolean;
+		make: (env: DriverEnv) => D;
+		key?: () => unknown;
+	}): DriverSlot<D> {
+		let current = $state.raw<D | null>(null);
 		$effect(() => {
 			if (!opts.canDraw()) return;
 			opts.key?.();
-			const driver = untrack(opts.make);
+			const driver = untrack(() => opts.make(this.#env));
 			this.#drivers.add(driver);
+			current = driver;
 			return () => {
+				if (current === driver) current = null;
 				if (this.#drivers.delete(driver)) driver.destroy();
 			};
 		});
+		return {
+			get current() {
+				return current;
+			}
+		};
 	}
 
 	#teardown(): void {
-		for (const driver of this.#drivers) driver.destroy();
+		// Last made first: a driver may read an earlier one's buffers (an area's
+		// outlines read its fill's).
+		for (const driver of [...this.#drivers].reverse()) driver.destroy();
 		this.#drivers.clear();
 		this.#mount?.destroy();
 		// The chart takes back what the mark contributed (extents, requirements).

@@ -1,0 +1,543 @@
+import { inheritSelectBins, takesPartInBins } from '$lib/config/same-chart';
+import { distributionFit } from './utils/distribution-fit';
+import { pathDimChannels, pathDimTooltipColumns } from './utils/path-dim';
+import { READS_RUNS_AND_GRIDS } from './lifecycle/row-layout';
+import { outlineColor } from './utils/area-outline';
+import type { MarkHost } from './lifecycle/mark-host.svelte';
+import { areasDriver, AREA_BINDINGS, type AreasInputs } from '../rendering/AreasDriver.svelte';
+import { linesDriver, type LinesInputs } from '../rendering/LinesDriver.svelte';
+import { parseColorToRGBA } from '$lib/scales/color-utils';
+import { zeroBaselineFor } from './utils/zero-baseline';
+import { SCALE_PRIORITIES } from '$lib/scales/ScalePriorities';
+import {
+	buildSelectFromChannels,
+	buildConstantsFromChannels,
+	resolveChannelData,
+	computeInstanceCount,
+	buildTooltipConfig,
+	MarkColor,
+	MarkSeries,
+	inferMarkScaleType,
+	resolveTip
+} from './utils';
+import { buildReactiveConfig } from './utils/reactive-config';
+import { withImplicitStack } from '$lib/transforms';
+import type { CurveType, FieldRef } from '$lib/types';
+
+/** An area's channels, named for what they are rather than for an axis. */
+export interface AreaChannels {
+	/** The axis the values run along: 'y' for AreaMarkY, 'x' for AreaMarkX. */
+	axis: 'x' | 'y';
+	/** The independent dimension, along the other axis. */
+	dim: () => FieldRef;
+	/** The value shorthand (`y`, `x`): stacked when the area has series. */
+	value: () => FieldRef;
+	/** The area's floor (`y1`, `x1`); with `hi`, explicit edges instead of a stack. */
+	lo: () => number | FieldRef | undefined;
+	/** The area's top (`y2`, `x2`). */
+	hi: () => FieldRef | undefined;
+}
+
+/**
+ * An area mark, either way round: AreaMarkY and AreaMarkX are this, with
+ * their channels named for their axes. Called in the component's script after
+ * its MarkHost: the effects and the drivers are the component's.
+ *
+ * The value axis V is `axis`, the dimension axis D the other. The query's
+ * channels are named for them: D, V (the top, for the tooltip's nearest
+ * point), V1 (the floor), V2 (the top); a stack writes V0 and V1.
+ */
+export function areaMark(host: MarkHost, area: AreaChannels): void {
+	const { entry, chartContext, queryEngine, scaleRegistry, presence, markId } = host;
+	const V = area.axis;
+	const D = V === 'y' ? 'x' : 'y';
+	const V0 = `${V}0`;
+	const V1 = `${V}1`;
+	const V2 = `${V}2`;
+	const markType = entry.markType;
+
+	// Observable Plot pattern: the value shorthand → auto-stack, explicit edges → opt-out
+	const hasExplicitBounds = $derived(area.lo() !== undefined || area.hi() !== undefined);
+	const hasSeriesGrouping = $derived(entry.fill != null || entry.by != null);
+	const lo = $derived(area.lo() ?? 0);
+	const hi = $derived(area.hi() ?? area.value());
+	// Skip implicit stack for single-series areas: no-op that breaks zero-copy
+	const effectiveTransforms = $derived(
+		withImplicitStack(entry.transforms ?? [], hasExplicitBounds || !hasSeriesGrouping, V)
+	);
+
+	// Map user-facing 'monotone' and 'bump' to the variant along the dimension axis
+	const effectiveCurve = $derived.by((): CurveType => {
+		const c = (entry.curve ?? 'linear') as CurveType;
+		if (c === 'monotone') return D === 'x' ? 'monotone-x' : 'monotone-y';
+		if (c === 'bump') return D === 'x' ? 'bump-x' : 'bump-y';
+		return c;
+	});
+
+	// 0. Scale Type Inference — reads from entry. The value axis from the top
+	// (V2, not V1, which is the floor).
+	const dimScaleType = $derived.by(() =>
+		inferMarkScaleType(
+			area.dim(),
+			entry.table,
+			D === 'x' ? entry.preferredXScaleType : entry.preferredYScaleType
+		)
+	);
+	const valueScaleType = $derived.by(() =>
+		inferMarkScaleType(
+			hi ?? area.value(),
+			entry.table,
+			V === 'x' ? entry.preferredXScaleType : entry.preferredYScaleType
+		)
+	);
+	const effectiveXScaleType = $derived(V === 'y' ? dimScaleType : valueScaleType);
+	const effectiveYScaleType = $derived(V === 'y' ? valueScaleType : dimScaleType);
+
+	// Series grouping: `by` overrides fill for grouping
+	const seriesChannelKey = entry.by != null ? 'by' : 'fill';
+	const markSeries = new MarkSeries(
+		() => entry.by ?? entry.fill,
+		seriesChannelKey,
+		() => setup,
+		scaleRegistry,
+		chartContext,
+		() => markColor.scaleState,
+		() => !presence.mounted
+	);
+
+	// Color: fill determines area color — reads from entry
+	const markColor = new MarkColor(
+		() => entry.fill,
+		() => entry.scheme,
+		'fill',
+		() => entry.table,
+		() => setup,
+		scaleRegistry,
+		chartContext,
+		() => !presence.mounted,
+		() => presence.interactive
+	);
+
+	const setup = $derived(host.lifecycle);
+
+	/** The outline's colour, and the fill's activity it dims by (see area-outline.ts). */
+	const outline = $derived(outlineColor(entry.stroke, markColor));
+
+	const hasStackTransform = $derived(effectiveTransforms.some((t) => t.type === 'stack'));
+	const showBothBoundaries = $derived(typeof area.lo() === 'string' && !hasStackTransform);
+
+	// Config with _orderConfig for automatic ORDER BY (series, dimension) — reads from entry
+	// Three steps, so a change elsewhere in the chart stops at the grid's string
+	// (inheritSelectBins): the select, its inherited grid, the select with it.
+	// V aliases the top, for the tooltip's nearest-point query; x's channels
+	// come before y's, as the select always had them.
+	const rawSelect = $derived(
+		buildSelectFromChannels({
+			// A bin() draws at its bins' centres and brings their edges (path-dim.ts).
+			...(V === 'y'
+				? { ...pathDimChannels('x', area.dim()), y: hi, y1: lo, y2: hi }
+				: { x: hi, ...pathDimChannels('y', area.dim()), x1: lo, x2: hi }),
+			...(markColor.selectField && { fill: markColor.selectField }),
+			...(entry.by != null && markSeries.selectField && { by: markSeries.selectField }),
+			...(entry.order != null && { __order: entry.order })
+		})
+	);
+	const binGrid = $derived(
+		chartContext.config.binInheritanceFor(entry.table, rawSelect, takesPartInBins(entry.transforms))
+	);
+	const channelSelect = $derived(inheritSelectBins(rawSelect, binGrid));
+	const resolvedTip = $derived(resolveTip(entry.tip, channelSelect));
+
+	// The mark's fit (fitDomain), resolved: its value axis where the prop names none.
+	const resolvedFit = $derived(
+		distributionFit(entry.fitDomain, channelSelect, effectiveTransforms, V)
+	);
+	const resolvedFitAxis = $derived(resolvedFit?.axis ?? null);
+
+	const config = $derived({
+		markType,
+		supportedScaleTypes: {
+			x: ['linear', 'time', 'log', 'symlog'],
+			y: ['linear', 'time', 'log', 'symlog']
+		},
+		scaleRequirements: {
+			x: effectiveXScaleType
+				? {
+						type: effectiveXScaleType,
+						priority: SCALE_PRIORITIES.PREFER,
+						config: resolvedFitAxis === 'x' ? { __fitDomain: true } : {}
+					}
+				: null,
+			y: effectiveYScaleType
+				? {
+						type: effectiveYScaleType,
+						priority: SCALE_PRIORITIES.PREFER,
+						config: resolvedFitAxis === 'y' ? { __fitDomain: true } : {}
+					}
+				: null
+		},
+		// The value scale reads the top (V2), not the floor (V1).
+		inferredScaleColumns: V === 'y' ? { x: area.dim(), y: hi } : { x: hi, y: area.dim() },
+		table: entry.table,
+		transforms: effectiveTransforms,
+		select: { ...channelSelect, ...resolvedTip.extraSelect },
+		// A time dimension of the table's rows is drawn from a column derived on
+		// the GPU, exact at any zoom. A SQL stack passes the exact values through
+		// (it is a window over the row query); a binned or aggregated area's
+		// query selects none, and it draws its arrays as before.
+		exactTime: true,
+		// The fill and its outline read a padded grid as well as runs (PathShaderLib).
+		_rowLayouts: READS_RUNS_AND_GRIDS,
+		// Ensures SQL ORDER BY series, dimension for consistent stacking and path rendering
+		_orderConfig: {
+			seriesChannel: markSeries.selectField ? seriesChannelKey : null,
+			dimensionChannel: entry.order != null ? '__order' : D
+		},
+		// Its series scale (MarkSeries) reads the series ids: setup waits for it.
+		seriesScale: true,
+		// Area charts with aggregates should include zero in the domain
+		zeroBaseline: zeroBaselineFor(V, hi),
+		// A constant floor the author gave (not the default 0): the value axis
+		// reaches it (MarkLifecycleV2's constant ends).
+		constants: buildConstantsFromChannels({ [V1]: area.lo() })
+	});
+
+	const reactiveConfig = buildReactiveConfig(entry, {
+		resolveFitDomain: () => resolvedFit
+	});
+
+	// Rebuild only when a scale is replaced, not on its first resolution.
+	const scaleGeneration = $derived(chartContext.scaleGeneration);
+
+	// --- SETUP LIFECYCLE ---
+	host.mountLifecycle({
+		track: () => {
+			void config;
+			void scaleGeneration;
+		},
+		create: () =>
+			// Not until scale type inference has resolved
+			entry.table && effectiveXScaleType && effectiveYScaleType && queryEngine
+				? host.createLifecycle(config, reactiveConfig)
+				: null
+	});
+
+	const instanceCount = $derived(computeInstanceCount(setup?.data, area.dim(), hi));
+
+	// --- DATA RESOLUTION ---
+
+	// A time bin's exact edges less the origin (MarkLifecycleV2.edgeData);
+	// else the result's rows as an array.
+	const dimArray = () =>
+		resolveChannelData({
+			value: area.dim(),
+			channel: D,
+			dataAccessor: setup?.data,
+			instanceCount
+		});
+	const dimData = $derived.by(() => (setup ? setup.edgeData(D, dimArray) : dimArray()));
+
+	// The top (V2): a stack's V1, else the top prop, else the default column
+	const topData = $derived.by(() =>
+		resolveChannelData({
+			value: hi,
+			channel: V2,
+			dataAccessor: setup?.data,
+			instanceCount,
+			tryColumns: hasStackTransform ? [V1] : undefined
+		})
+	);
+
+	// The floor (V1): a stack's V0, else the floor prop, else 0
+	const bottomData = $derived.by(() =>
+		resolveChannelData({
+			value: lo,
+			channel: V1,
+			dataAccessor: setup?.data,
+			instanceCount,
+			tryColumns: hasStackTransform ? [V0] : undefined,
+			fallback: 0
+		})
+	);
+
+	// Series data comes from MarkSeries (uses scale infrastructure)
+	const seriesData = $derived(markSeries.data);
+
+	// Stroke outline color: parse CSS color string, or inherit from fill color
+	const strokeConstantColor = $derived.by(() => {
+		if (entry.stroke) return parseColorToRGBA(entry.stroke as string);
+		return markColor.constantColor;
+	});
+
+	// Auto-dots: negative dotRadius signals density-based fade to the vertex shader
+	const effectiveDotRadius = $derived.by(() => {
+		const dr = entry.dotRadius ?? 0;
+		if (!entry.autoDots) return dr;
+		const baseR = dr > 0 ? dr : 2.5;
+		return -baseR;
+	});
+
+	// Full data domain span for density calculation: the dimension axis's
+	const fullDomainSpan = $derived.by(() => {
+		const dimScale = D === 'x' ? chartContext.xScaleState : chartContext.yScaleState;
+		if (!dimScale || !('effectiveExtent' in dimScale)) return 0;
+		const [min, max] = dimScale.effectiveExtent;
+		return max - min;
+	});
+
+	host.mountTooltip(() =>
+		buildTooltipConfig({
+			tempTable: setup!.tooltipTableName,
+			markType,
+			chartContext,
+			channelFields: setup!.channelFieldMap,
+			offScaleAxes: setup!.offScaleAxes,
+			colorColumn: 'fill',
+			...(entry.by != null && { seriesColumn: 'by', markSeries }),
+			// Stacked areas: containment-based proximity (V0 ≤ cursor ≤ V1)
+			// A bin() on the dimension shows as its range, not as one of its three values.
+			columns: {
+				...(hasStackTransform && { [V]: V1, [`${V}Low`]: V0, [`${V}High`]: V1 }),
+				...pathDimTooltipColumns(D, area.dim())
+			},
+			markColor,
+			proximityAxis: entry.tooltipProximity,
+			constantRadius: entry.dotRadius ? Number(entry.dotRadius) : undefined,
+			displayFields: resolvedTip.displayFields,
+			displayLabels: resolvedTip.displayLabels
+		})
+	);
+
+	/**
+	 * Whether there is something to draw, and whether it has an outline, as
+	 * booleans of their own: the drivers depend on THOSE and not on the arrays
+	 * or the stroke width. A new result is a new array, and must reach a
+	 * driver's effects without remaking the driver.
+	 */
+	const canDraw = $derived(
+		Boolean(
+			presence.mounted &&
+				(setup?.gpuReady || !entry.table) &&
+				markColor.ready &&
+				markSeries.ready &&
+				dimData &&
+				topData &&
+				bottomData
+		)
+	);
+	const hasOutline = $derived((entry.strokeWidth ?? 0) > 0);
+
+	// --- The fill: an areas driver, made before the outlines, as it mounted before them ---
+
+	/** What the fill draws from: getters, so its effects track the mark's state. */
+	const fillInputs: AreasInputs = {
+		get markId() {
+			return markId;
+		},
+		get origins() {
+			return setup?.gpuOrigins;
+		},
+		get dimData() {
+			return dimData!;
+		},
+		get topData() {
+			return topData!;
+		},
+		get bottomData() {
+			return bottomData!;
+		},
+		get seriesData() {
+			return seriesData;
+		},
+		get curve() {
+			return effectiveCurve;
+		},
+		get colorValueData() {
+			return markColor.data;
+		},
+		get colorMode() {
+			return markColor.colorMode;
+		},
+		get colorScaleIndex() {
+			return markColor.colorScaleIndex;
+		},
+		get groupIndex() {
+			return setup?.groupIndex ?? 0;
+		},
+		get activitySeriesMode() {
+			return markSeries.activityMode;
+		},
+		get activitySeriesScaleIndex() {
+			return markSeries.activityScaleIndex;
+		},
+		get constantColor() {
+			return markColor.constantColor;
+		},
+		// A stack's bands do not overlap, so they draw opaque by default: their
+		// shades as the legend shows them. Areas drawn over one another (no
+		// stack) default to half, so each stays readable through the others.
+		get fillOpacity() {
+			return entry.fillOpacity ?? (hasStackTransform ? 1 : 0.5);
+		},
+		get dotRadius() {
+			return effectiveDotRadius;
+		},
+		get fullDomainSpan() {
+			return fullDomainSpan;
+		},
+		get showBottomDots() {
+			return showBothBoundaries;
+		},
+		get orientation() {
+			return V === 'y' ? ('vertical' as const) : ('horizontal' as const);
+		},
+		get facetData() {
+			return setup?.facetData;
+		},
+		get dataVersion() {
+			return setup?.dataVersion || 0;
+		},
+		get grow() {
+			return !hasExplicitBounds;
+		},
+		get rebinSource() {
+			return setup?.rebinSource ?? null;
+		},
+		// In rowsVersion's units: a param's change can land too (a Shift+scroll scrub).
+		get landsFor() {
+			return setup?.rowsLandFor ?? 0;
+		},
+		get rowsVersion() {
+			return setup?.rowsVersion || 0;
+		},
+		get bottomMoves() {
+			return hasStackTransform || typeof lo !== 'number';
+		},
+		get stacked() {
+			return hasStackTransform;
+		},
+		get seriesCount() {
+			return markSeries.selectField ? (markSeries.scaleState?.domain?.length ?? 0) : 0;
+		}
+	};
+
+	// The curve is compiled into the shader: another curve is another driver.
+	const fill = host.mountDriver({
+		canDraw: () => canDraw,
+		key: () => effectiveCurve,
+		make: (env) => areasDriver(env, fillInputs)
+	});
+
+	/**
+	 * What an outline draws from: getters, so its effects track the mark's
+	 * state. The fill's own buffers, edge by edge: its `edge` (the top or the
+	 * floor) as it stands on the GPU, or as its store has it while a
+	 * transition's samples are drawn.
+	 */
+	const outlineInputs = (edge: 'top' | 'bottom'): LinesInputs => {
+		const valueBinding = edge === 'top' ? AREA_BINDINGS.TOP : AREA_BINDINGS.BOTTOM;
+		const valueName = edge === 'top' ? 'value' : 'bottom';
+		const valueData = () => (edge === 'top' ? topData! : bottomData!);
+		return {
+			get partOf() {
+				return markId;
+			},
+			source: {
+				get renderer() {
+					return fill.current?.renderer ?? null;
+				},
+				get columns() {
+					return fill.current?.columns ?? null;
+				},
+				names: V === 'y' ? { x: 'dim', y: valueName } : { x: valueName, y: 'dim' },
+				x: V === 'y' ? AREA_BINDINGS.DIM : valueBinding,
+				y: V === 'y' ? valueBinding : AREA_BINDINGS.DIM,
+				series: AREA_BINDINGS.SERIES,
+				color: AREA_BINDINGS.COLOR,
+				facet: AREA_BINDINGS.FACET
+			},
+			get xData() {
+				return V === 'y' ? dimData! : valueData();
+			},
+			get yData() {
+				return V === 'y' ? valueData() : dimData!;
+			},
+			get seriesData() {
+				return seriesData;
+			},
+			get curve() {
+				return effectiveCurve;
+			},
+			get colorValueData() {
+				return outline.colorValueData;
+			},
+			get colorMode() {
+				return outline.colorMode;
+			},
+			get colorScaleIndex() {
+				return outline.colorScaleIndex;
+			},
+			get activityColorMode() {
+				return outline.activityColorMode;
+			},
+			get activityColorScaleIndex() {
+				return outline.activityColorScaleIndex;
+			},
+			get groupIndex() {
+				return setup?.groupIndex ?? 0;
+			},
+			get activitySeriesMode() {
+				return markSeries.activityMode;
+			},
+			get activitySeriesScaleIndex() {
+				return markSeries.activityScaleIndex;
+			},
+			get constantColor() {
+				return strokeConstantColor;
+			},
+			get strokeWidth() {
+				return entry.strokeWidth ?? 0;
+			},
+			get zIndex() {
+				return 1;
+			},
+			get facetData() {
+				return setup?.facetData;
+			},
+			get dataVersion() {
+				return setup?.dataVersion || 0;
+			},
+			get grow() {
+				return hasExplicitBounds ? null : V;
+			},
+			get rebinSource() {
+				return setup?.rebinSource ?? null;
+			},
+			// In rowsVersion's units: a param's change can land too (a Shift+scroll scrub).
+			get landsFor() {
+				return setup?.rowsLandFor ?? 0;
+			},
+			get rowsVersion() {
+				return setup?.rowsVersion || 0;
+			},
+			get dimAxis() {
+				return D;
+			}
+		};
+	};
+	const topOutlineInputs = outlineInputs('top');
+	const bottomOutlineInputs = outlineInputs('bottom');
+
+	// A driver per outline, each on its own conditions, so that an outline
+	// coming or going leaves the other, and the fill, as they are.
+	host.mountDriver({
+		canDraw: () => canDraw && hasOutline,
+		key: () => effectiveCurve,
+		make: (env) => linesDriver(env, topOutlineInputs)
+	});
+	host.mountDriver({
+		canDraw: () => canDraw && hasOutline && showBothBoundaries,
+		key: () => effectiveCurve,
+		make: (env) => linesDriver(env, bottomOutlineInputs)
+	});
+}

@@ -291,14 +291,16 @@ describe('all mark components wire their lifecycle, _markId, hidden, and hide-ga
 
 	/**
 	 * A mark's source, with the shared module a pair calls (barMark in
-	 * bar-mark.svelte.ts for BarMarkY and BarMarkX): its lifecycle, colour and
-	 * driver are written there.
+	 * bar-mark.svelte.ts, areaMark in area-mark.svelte.ts): its lifecycle,
+	 * colour and drivers are written there.
 	 */
 	const markSource = (file: string): string => {
 		const source = readFileSync(marksDir + file, 'utf8');
-		return source.includes('barMark(host')
-			? source + readFileSync(marksDir + 'bar-mark.svelte.ts', 'utf8')
-			: source;
+		if (source.includes('barMark(host'))
+			return source + readFileSync(marksDir + 'bar-mark.svelte.ts', 'utf8');
+		if (source.includes('areaMark(host'))
+			return source + readFileSync(marksDir + 'area-mark.svelte.ts', 'utf8');
+		return source;
 	};
 
 	it('covers all 13 mark components', () => {
