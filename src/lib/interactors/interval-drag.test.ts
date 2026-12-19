@@ -210,10 +210,20 @@ describe('IntervalDrag1D', () => {
 	it('clears when the domain no longer holds it', () => {
 		const { drag, sink } = drag1D();
 		drag.setExternal(10, 30);
-		drag.validate([0, 100]);
+		drag.validate(() => [0, 100]);
 		expect(sink.clear).not.toHaveBeenCalled();
-		drag.validate([50, 100]);
+		drag.validate(() => [50, 100]);
 		expect(sink.clear).toHaveBeenCalledTimes(1);
+	});
+
+	it('reads no domain while no brush is drawn: an effect then tracks the brush alone', () => {
+		const { drag } = drag1D();
+		const domain = vi.fn(() => [0, 100]);
+		drag.validate(domain);
+		expect(domain).not.toHaveBeenCalled();
+		drag.setExternal(10, 30);
+		drag.validate(domain);
+		expect(domain).toHaveBeenCalledTimes(1);
 	});
 });
 
@@ -371,6 +381,29 @@ describe('IntervalDrag2D', () => {
 		drag.release(A, 1);
 		expect(rangeOf(drag.brush.y)).toEqual([10, 20]);
 		expect([drag.brush.x.dataMin, drag.brush.x.dataMax]).toEqual([20, 50]);
+	});
+
+	it('reads no domain while no brush is drawn, and clears when one no longer holds it', () => {
+		const sink = { range: vi.fn((..._: number[]) => true), clear: vi.fn() };
+		const drag = new IntervalDrag2D(sink);
+		const x = vi.fn(() => [0, 100]);
+		const y = vi.fn((): number[] | null => [0, 100]);
+		drag.validate(x, y);
+		expect(x).not.toHaveBeenCalled();
+		expect(y).not.toHaveBeenCalled();
+
+		drag.brush.x.setExtent(20, 50);
+		drag.brush.y.setExtent(20, 50);
+		drag.validate(x, y);
+		expect([x.mock.calls.length, y.mock.calls.length]).toEqual([1, 1]);
+		expect(sink.clear).not.toHaveBeenCalled();
+		// A y scale that is not linear gives no domain: x alone decides.
+		y.mockReturnValue(null);
+		drag.validate(x, y);
+		expect(sink.clear).not.toHaveBeenCalled();
+		x.mockReturnValue([60, 100]);
+		drag.validate(x, y);
+		expect(sink.clear).toHaveBeenCalledTimes(1);
 	});
 });
 

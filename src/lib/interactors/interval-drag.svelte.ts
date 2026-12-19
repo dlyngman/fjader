@@ -172,10 +172,16 @@ export class IntervalDrag1D {
 		this.#lastMax = max;
 	}
 
-	/** Clear the brush when the domain no longer holds it. */
-	validate(domain: ArrayLike<number>): void {
+	/**
+	 * Clear the brush when the domain no longer holds it. The domain is a
+	 * getter, read only while a brush is drawn: an effect calling this with no
+	 * brush then tracks the brush alone, not a domain that moves every frame.
+	 */
+	validate(domain: () => ArrayLike<number> | null): void {
+		if (!this.brush.active) return;
+		const d = domain();
 		// Always as 'linear': fjader's time scales use float offsets, not Dates.
-		if (this.brush.active && !this.brush.validate(domain[0], domain[1], 'linear')) this.clear();
+		if (d && !this.brush.validate(d[0], d[1], 'linear')) this.clear();
 	}
 
 	/** Write the range if it changed. */
@@ -363,9 +369,15 @@ export class IntervalDrag2D {
 		this.emit();
 	}
 
-	validate(xDomain: ArrayLike<number> | null, yDomain: ArrayLike<number> | null): void {
+	/** As IntervalDrag1D.validate: the domains read only while a brush is drawn. */
+	validate(
+		xDomainOf: () => ArrayLike<number> | null,
+		yDomainOf: () => ArrayLike<number> | null
+	): void {
 		const { brush } = this;
 		if (!brush.active) return;
+		const xDomain = xDomainOf();
+		const yDomain = yDomainOf();
 		// Both checked: validate() clears its own axis when out of range.
 		const xBad = xDomain != null && !brush.x.validate(xDomain[0], xDomain[1], 'linear');
 		const yBad = yDomain != null && !brush.y.validate(yDomain[0], yDomain[1], 'linear');
