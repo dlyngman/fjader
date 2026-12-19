@@ -69,11 +69,10 @@ describe('ruleScaleRequirements', () => {
 	});
 
 	it('a fitted axis is marked, so it is the chart’s own', () => {
-		const fit = { axis: 'y', mode: 'settle' } as const;
-		expect(ruleScaleRequirements('x', 'linear', true, fit).y?.config).toEqual({
+		expect(ruleScaleRequirements('x', 'linear', true, 'y').y?.config).toEqual({
 			__fitDomain: true
 		});
-		expect(ruleScaleRequirements('x', 'linear', true, fit).x?.config).toEqual({});
+		expect(ruleScaleRequirements('x', 'linear', true, 'y').x?.config).toEqual({});
 	});
 });
 

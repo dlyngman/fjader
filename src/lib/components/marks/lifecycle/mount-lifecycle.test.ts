@@ -303,6 +303,9 @@ describe('all mark components wire their lifecycle, _markId, hidden, and hide-ga
 			return source + readFileSync(marksDir + 'area-mark.svelte.ts', 'utf8');
 		if (source.includes('axisRectMark(host'))
 			return source + readFileSync(marksDir + 'axis-rect-mark.svelte.ts', 'utf8');
+		// A rule's module makes its MarkHost too (with no entry for a rule of constants).
+		if (source.includes('ruleMark('))
+			return source + readFileSync(marksDir + 'rule-mark.svelte.ts', 'utf8');
 		return source;
 	};
 
@@ -314,7 +317,7 @@ describe('all mark components wire their lifecycle, _markId, hidden, and hide-ga
 		'%s mounts its lifecycle and presence, accepts _markId & hidden, and gates scale helpers',
 		(file) => {
 			const source = markSource(file);
-			if (source.includes('new MarkHost(')) {
+			if (/new MarkHost[<(]/.test(source)) {
 				// The host makes the presence and the LifecycleMount, and owns the
 				// teardown, the tooltip and the drivers: none of them by hand.
 				expect(source).toContain('host.mountLifecycle(');
