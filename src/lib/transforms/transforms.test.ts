@@ -349,7 +349,7 @@ describe('Transforms', () => {
 			// Zooming scales the step; `INTERVAL 6.78 day` would be a parser error.
 			const stats = { date: { min: 0, max: 400 * 86_400_000 } };
 			const weekly = bin('date', { interval: 'day', step: 7 });
-			const sqlAt = (m: number) => String(weekly.resolve(stats, 'time', null, null, m));
+			const sqlAt = (m: number) => String(weekly.resolve(stats, 'time', null, m));
 			expect(sqlAt(1)).toContain('INTERVAL 7 day');
 			expect(sqlAt(1.03)).toContain('INTERVAL 7 day');
 			expect(sqlAt(1.2)).toContain('INTERVAL 6 day');
@@ -360,9 +360,7 @@ describe('Transforms', () => {
 			});
 			// A numeric step keeps its fraction.
 			expect(
-				String(
-					bin('v', { step: 7 }).resolve({ v: { min: 0, max: 100 } }, 'linear', null, null, 1.2)
-				)
+				String(bin('v', { step: 7 }).resolve({ v: { min: 0, max: 100 } }, 'linear', null, 1.2))
 			).not.toContain('INTERVAL');
 		});
 

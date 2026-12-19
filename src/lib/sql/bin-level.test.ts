@@ -12,8 +12,7 @@ const TIME_INFO = { t: { min: T0 * 1000, max: (T0 + 400 * 86_400) * 1000, type: 
 
 const numeric = (domain: [number, number] | null, multiplier = 1) =>
 	bin('v').padding(INFO, 'linear', domain, multiplier);
-const sqlOf = (domain: [number, number] | null) =>
-	String(bin('v').resolve(INFO, 'linear', null, domain));
+const sqlOf = (domain: [number, number] | null) => String(bin('v').resolve(INFO, 'linear', domain));
 
 describe('rebinLevel', () => {
 	it('is 0 for the whole extent, and one more for each ratio narrower', () => {
@@ -161,7 +160,7 @@ describe('a bound on the bins (a path mark, which must stay padded)', () => {
 	it('gives the expression and its padding the same bins', () => {
 		const node = bin('v');
 		const pad = node.padding(INFO, 'linear', [0, 3], 1, null, 150) as { alpha: number };
-		expect(String(node.resolve(INFO, 'linear', null, [0, 3], 1, 150))).toContain(
+		expect(String(node.resolve(INFO, 'linear', [0, 3], 1, 150))).toContain(
 			`CAST(${JSON.stringify(pad.alpha)} AS DOUBLE)`
 		);
 	});

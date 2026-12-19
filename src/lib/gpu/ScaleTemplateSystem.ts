@@ -383,9 +383,9 @@ export class ScaleTemplateSystem {
 		const yFragment = SCALE_FRAGMENTS[scaleTypes.y];
 
 		// Build shader sections
-		const declarations = this._buildDeclarations(xFragment, yFragment);
+		const declarations = this._buildDeclarations(xFragment);
 		const bandHelpers = this._buildBandHelpers(scaleTypes);
-		const implementations = this._buildImplementations(scaleTypes, xFragment, yFragment);
+		const implementations = this._buildImplementations(scaleTypes);
 		const scaleFunctions = this._buildScaleFunctions(
 			scaleTypes,
 			xFragment,
@@ -484,7 +484,7 @@ export class ScaleTemplateSystem {
 	 * Build declarations section for scale uniforms
 	 * @private
 	 */
-	_buildDeclarations(xFragment: ScaleFragment, yFragment: ScaleFragment): string {
+	_buildDeclarations(xFragment: ScaleFragment): string {
 		// We can just use the one from xFragment since they are identical.
 		const structDef = xFragment.declaration();
 
@@ -863,11 +863,7 @@ export class ScaleTemplateSystem {
 	 * Only generates the implementations needed for this scale combination
 	 * @private
 	 */
-	_buildImplementations(
-		scaleTypes: { x: string; y: string },
-		xFragment: ScaleFragment,
-		yFragment: ScaleFragment
-	): string {
+	_buildImplementations(scaleTypes: { x: string; y: string }): string {
 		const implementations = [];
 
 		// Generate X axis implementation

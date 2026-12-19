@@ -1,6 +1,6 @@
 // src/lib/data/TableSchemaService.svelte.ts
 
-import type { QueryEngine, ColumnInfo } from '$lib/query-engine/QueryEngine';
+import type { QueryEngine } from '$lib/query-engine/QueryEngine';
 import { mapSqlTypeToJs, type JsColumnType } from '$lib/query-engine/QueryEngine';
 
 export type { JsColumnType };

@@ -12,7 +12,6 @@
 	import { SCALE_PRIORITIES } from '$lib/scales/ScalePriorities';
 	import {
 		buildSelectFromChannels,
-		resolveChannel,
 		toFloat32,
 		resolveChannelData,
 		resolveConstantChannel,
@@ -20,7 +19,6 @@
 		buildTooltipConfig,
 		MarkColor,
 		MarkSize,
-		normalizeSortConfig,
 		inferMarkScaleType,
 		generateMarkId,
 		resolveTip
