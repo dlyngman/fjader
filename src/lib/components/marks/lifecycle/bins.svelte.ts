@@ -190,7 +190,6 @@ export class Bins {
 		return node.resolve(
 			fieldInfo,
 			scaleType,
-			null,
 			currentDomain,
 			multiplier,
 			maxBins,

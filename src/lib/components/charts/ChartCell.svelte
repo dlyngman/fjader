@@ -641,7 +641,7 @@
 		pointerOverSvg = false;
 	}
 
-	function handleChartPointerEnter(event: PointerEvent) {
+	function handleChartPointerEnter() {
 		chartHover.set(layout.chartId, true);
 		activateSources();
 		hoverSettle.enter();

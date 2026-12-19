@@ -2586,12 +2586,12 @@ export class GPUCoordinator {
 		);
 	}
 
-	registerScale(scaleId: string, scaleType: string = 'linear'): void {
+	registerScale(): void {
 		if (!this.#initialized) return;
 		this.#handleScaleTopologyChange();
 	}
 
-	unregisterScale(scaleId: string): void {
+	unregisterScale(): void {
 		this.#handleScaleTopologyChange();
 	}
 
@@ -2818,7 +2818,7 @@ export class GPUCoordinator {
 
 	addAnimatingScale(scale: ScaleInstance): void {
 		if (!this.#scaleIdToInstance.has(scale.id)) {
-			this.registerScale(scale.id, 'linear');
+			this.registerScale();
 			if (!this.#scaleIdToInstance.has(scale.id)) {
 				console.error(`Scale ${scale.id} still not registered after auto-register`);
 				return;

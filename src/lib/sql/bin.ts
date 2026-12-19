@@ -274,7 +274,6 @@ export class AutoBinNode implements ChannelRecipe {
 	resolve(
 		fieldInfo: Record<string, FieldInfo>,
 		scaleType: string,
-		timeOffset: number | null = null,
 		currentDomain: [number, number] | null = null,
 		binStepMultiplier: number = 1.0,
 		maxBins: number = Infinity,

@@ -18,8 +18,7 @@ import type {
 	JsTransform,
 	Transform,
 	MarkConfig,
-	NormalizedSortConfig,
-	ScaleMap
+	NormalizedSortConfig
 } from '$lib/types';
 import type { DataAccessor } from '$lib/data/DataAccessor';
 import {

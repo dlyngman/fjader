@@ -3,7 +3,7 @@ import { isGpuColumn, type GpuColumn } from '$lib/gpu/gpu-column';
 import { edgesForGpu } from '$lib/gpu/bin-edges';
 import { UNIFORM_STAND_IN_BYTES } from './uniform-sizes';
 import type { GPUCoordinator, DataBindingEntry, LayerRegistrationResult } from '$lib/gpu';
-import type { ChartContext, WebGPUCanvasContext } from '$lib/types';
+import type { ChartContext } from '$lib/types';
 import {
 	MorphedChannels,
 	type ClockHost,

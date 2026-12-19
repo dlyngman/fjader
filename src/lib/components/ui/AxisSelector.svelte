@@ -3,7 +3,7 @@
 		options = [],
 		value = '',
 		label = 'Select an option',
-		onChange = (value: string) => {}
+		onChange = () => {}
 	} = $props<{
 		options: Array<{ value: string; label: string }>;
 		value: string;

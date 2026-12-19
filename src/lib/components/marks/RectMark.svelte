@@ -27,7 +27,6 @@
 	import type {
 		ChannelRef,
 		FieldRef,
-		ScaleType,
 		BaseMarkProps,
 		BandScaleProps,
 		ContinuousScaleTypeProps,

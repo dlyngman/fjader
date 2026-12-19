@@ -1203,7 +1203,7 @@ export class ColorScaleState {
 	/**
 	 * Register a mark's data extent with this scale.
 	 */
-	addMark(extent: (string | number)[], markId: string): void {
+	addMark(extent: (string | number)[], _markId: string): void {
 		// For now, simple domain overwrite
 		// TODO: Aggregate across multiple marks if needed
 		this.setDomain(extent);
@@ -1212,7 +1212,7 @@ export class ColorScaleState {
 	/**
 	 * Unregister a mark from this scale.
 	 */
-	removeMark(markId: string): void {
+	removeMark(_markId: string): void {
 		// TODO: Remove mark's contribution to domain
 	}
 

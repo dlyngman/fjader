@@ -26,7 +26,7 @@ import { f32ForGpu } from '$lib/gpu/f32-fallback';
 import type { ResolvedFit } from '../utils/fit-domain';
 import type { EntranceGate } from '$lib/animation/EntranceGate';
 import { untrack } from 'svelte';
-import type { Table } from '@uwdata/flechette';
+
 import {
 	Query,
 	isNode,
@@ -37,10 +37,9 @@ import {
 	cast,
 	min,
 	max,
-	isNotNull,
-	and
+	isNotNull
 } from '@uwdata/mosaic-sql';
-import type { ExprNode, ExprValue, FilterExpr, GroupByExpr } from '@uwdata/mosaic-sql';
+import type { ExprNode, ExprValue, FilterExpr } from '@uwdata/mosaic-sql';
 import type { ScaleRequirement } from '$lib/scales/ScalePriorities';
 import { TransformCompiler } from '$lib/transforms/TransformCompiler';
 import {
@@ -72,7 +71,7 @@ import type { ProblemSeverity } from '$lib/config';
 import type { QueryEngine } from '$lib/query-engine/QueryEngine';
 import { MarkHandle } from '$lib/query-engine/MarkHandle.svelte';
 import type { FilterGroup } from '$lib/query-engine/FilterGroup.svelte';
-import { isContinuousScale, isTemporalScale } from '$lib/scales/scale-categories';
+
 import { buildSchemaMap, type ColumnSchema } from '$lib/query-engine/QueryEngine';
 import { isBinExpression } from '$lib/sql/bin';
 import { isRollingAvgExpression, type RollingAvgNode, type SmoothMode } from '$lib/sql/rolling-avg';
@@ -144,7 +143,7 @@ import type {
 } from '$lib/lod/param-types';
 import { maxResidentRows } from './raw-row-path';
 import { binIntervalText } from '$lib/components/charts/readout-format';
-import { generateMarkId, buildChannelFieldMap, resolveSortChannel } from '../utils';
+import { buildChannelFieldMap, resolveSortChannel } from '../utils';
 import { buildExpressionLabel, isLabeledTipEntry } from '../utils/channel-field-map';
 import { detectChannelsNeedingDataDomain, fieldStatsFields } from './domain-computation';
 import { fitChannels, fitSelect, fitWindowWhere, windowEdges, windowedFit } from './fit-domain';

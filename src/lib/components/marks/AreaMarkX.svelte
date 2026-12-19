@@ -25,7 +25,6 @@
 		buildTooltipConfig,
 		MarkColor,
 		MarkSeries,
-		normalizeSortConfig,
 		inferMarkScaleType,
 		generateMarkId,
 		resolveTip
