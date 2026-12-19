@@ -178,7 +178,11 @@ import {
 	registersPositional,
 	rebinValueScale
 } from './domain-registration';
-import { fetchCategoricalDomains, fetchGlobalAggregates } from './domain-queries';
+import {
+	fetchCategoricalDomains,
+	fetchGlobalAggregates,
+	setupExtentChannels
+} from './domain-queries';
 import { transformScaleKey } from './transform-scale-key';
 import { OtherRows, type SplitPlan } from './other-rows.svelte';
 import type { PlaceExtent, PlaceColumnExtent } from '$lib/components/charts/MarkContributions';
@@ -2115,7 +2119,7 @@ export class MarkLifecycleV2 {
 					this.#queryEngine,
 					this.#config.table,
 					this.#config.select,
-					this.#channelsNeedingDataDomain,
+					setupExtentChannels(this.#channelsNeedingDataDomain, this.#filteredAtSetup()),
 					this.#bins.size,
 					() => this.#buildQueryForAggregates(),
 					this.#chartContext.xScaleState as ContinuousScaleState | null,
@@ -3063,6 +3067,12 @@ export class MarkLifecycleV2 {
 		const axis = aligned?.[0];
 		return axis === 'x' || axis === 'y' ? axis : null;
 	});
+
+	/** Whether a selection clause filters this mark now (what its next query would apply). */
+	#filteredAtSetup(): boolean {
+		const predicate = untrack(() => this.#filterGroup.selection.predicate(this.#route));
+		return Array.isArray(predicate) ? predicate.length > 0 : predicate != null;
+	}
 
 	/**
 	 * Build a query for fetchGlobalAggregates.
