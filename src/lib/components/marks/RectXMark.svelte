@@ -15,6 +15,7 @@
 	import { isCategoricalScale } from '$lib/scales/scale-categories';
 	import {
 		buildSelectFromChannels,
+		buildConstantsFromChannels,
 		resolveChannelData,
 		computeInstanceCount,
 		buildTooltipConfig,
@@ -288,7 +289,10 @@
 		}),
 		// Bars of an aggregate start at zero. A total over bins that follow the view
 		// is also held (distribution-axis.ts).
-		zeroBaseline: zeroBaselineFor('x', x2)
+		zeroBaseline: zeroBaselineFor('x', x2),
+		// A constant start the author gave (not the default 0): the value axis
+		// reaches it (MarkLifecycleV2's constant ends).
+		constants: buildConstantsFromChannels({ x1: entry.x1 })
 	});
 
 	const reactiveConfig = buildReactiveConfig(entry, {

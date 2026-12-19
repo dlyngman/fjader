@@ -160,8 +160,11 @@ export function barMark(host: MarkHost, bar: BarChannels): void {
 		table: entry.table,
 		transforms: effectiveTransforms,
 		select: { ...channelSelect, ...resolvedTip.extraSelect, ...labelSelect },
-		// A constant end, for the transforms that read it as a column.
-		constants: buildConstantsFromChannels(ends),
+		// A constant end the author gave (not the default 0 of a length): the
+		// value axis reaches it, and JS transforms read it as a column.
+		constants: buildConstantsFromChannels(
+			V === 'y' ? { y1: bar.lo(), y2: bar.hi() } : { x1: bar.lo(), x2: bar.hi() }
+		),
 		// Ensures SQL ORDER BY series, dimension for consistent stacking
 		...(markColor.selectField && {
 			_orderConfig: {

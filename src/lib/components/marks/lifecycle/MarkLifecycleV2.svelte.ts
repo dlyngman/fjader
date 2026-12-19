@@ -145,7 +145,12 @@ import { maxResidentRows } from './raw-row-path';
 import { binIntervalText } from '$lib/components/charts/readout-format';
 import { buildChannelFieldMap, resolveSortChannel } from '../utils';
 import { buildExpressionLabel, isLabeledTipEntry } from '../utils/channel-field-map';
-import { detectChannelsNeedingDataDomain, fieldStatsFields } from './domain-computation';
+import {
+	constantEnds,
+	detectChannelsNeedingDataDomain,
+	fieldStatsFields,
+	type AxisEnds
+} from './domain-computation';
 import { fitChannels, fitSelect, fitWindowWhere, windowEdges, windowedFit } from './fit-domain';
 import { layoutFor, rowLayoutOf, RUNS, type ReadableLayout, type RowLayout } from './row-layout';
 import type { RebinSource } from '$lib/gpu/bin-remap';
@@ -329,6 +334,11 @@ export class MarkLifecycleV2 {
 
 	// --- Transforms ---
 	#transformCompiler: TransformCompiler;
+	/**
+	 * The constant ends the mark draws from (a bar's y1={50}), by axis: each
+	 * extent made for an axis reaches them, as a zero baseline reaches 0.
+	 */
+	#constantEnds: AxisEnds;
 	#transformConfig: MarkConfig;
 	/** The mark's bins: their plan, their window and their rebins. */
 	readonly #bins: Bins;
@@ -1219,6 +1229,10 @@ export class MarkLifecycleV2 {
 			),
 			this.#transformConfig
 		);
+		this.#constantEnds = constantEnds(
+			config.constants,
+			this.#transformCompiler.hasStackTransform()
+		);
 
 		this.#bins = new Bins({
 			select: config.select,
@@ -1279,6 +1293,7 @@ export class MarkLifecycleV2 {
 				this.#buildFitDomainQuery(fittedAxis, drivingDomain),
 			place: this.#placeExtent,
 			zeroBaseline: config.zeroBaseline,
+			constantEnds: this.#constantEnds,
 			failed: (message) => this.#report('fit', 'warning', message),
 			fitted: () => this.#resolve('fit')
 		});
@@ -2132,7 +2147,8 @@ export class MarkLifecycleV2 {
 					(kind) => {
 						this.#domainFailure = null;
 						this.#resolve(kind);
-					}
+					},
+					this.#constantEnds
 				),
 				this.#fetchFieldStats(),
 				this.#ensureIdentity(superseded)
@@ -2172,7 +2188,8 @@ export class MarkLifecycleV2 {
 					this.actualYScaleType,
 					this.#markId,
 					this.#placeExtent,
-					this.#placeColumnExtent
+					this.#placeColumnExtent,
+					this.#constantEnds
 				);
 			}
 
@@ -2864,7 +2881,8 @@ export class MarkLifecycleV2 {
 					instantFor,
 					colorState,
 					this.#transformCompiler.hasCategoryReducingTransforms(),
-					this.#handle?.resultParts?.timeOrigins
+					this.#handle?.resultParts?.timeOrigins,
+					this.#constantEnds
 				);
 			};
 			// A change of unit: inside `discrete()` the value axis tweens its
