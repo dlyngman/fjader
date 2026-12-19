@@ -1,15 +1,13 @@
 <script lang="ts">
 	import { inheritSelectBins, takesPartInBins } from '$lib/config/same-chart';
 	import { reportPropProblem } from './utils/prop-problem';
-	import { resolveFitDomain, fitScaleConfig } from './utils/fit-domain';
+	import { resolveFitDomain } from './utils/fit-domain';
 	import type { FitDomainProp } from './utils/fit-domain';
-	import { getContext, onDestroy, untrack } from 'svelte';
-	import { MarkLifecycleV2 } from './lifecycle/MarkLifecycleV2.svelte';
-	import { createMarkPresence, LifecycleMount } from './lifecycle/mount-lifecycle.svelte';
+	import { untrack } from 'svelte';
+	import { MarkHost } from './lifecycle/mark-host.svelte';
 	import { createOpacityParam } from '$lib/lod/recipe-params';
 	import type { MarkParamSurface, ParamDescriptor } from '$lib/lod/param-types';
-	import { rectsDriver, type RectsDriver, type RectsInputs } from '../rendering/RectsDriver.svelte';
-	import { getGPUContext } from '$lib/gpu';
+	import { rectsDriver, type RectsInputs } from '../rendering/RectsDriver.svelte';
 	import { SCALE_PRIORITIES } from '$lib/scales/ScalePriorities';
 	import { rectExtent } from './utils/extent-axes';
 	import { isCategoricalScale } from '$lib/scales/scale-categories';
@@ -30,13 +28,8 @@
 		BaseMarkProps,
 		BandScaleProps,
 		ContinuousScaleTypeProps,
-		RectOffsetProps,
-		ChartContext,
-		WebGPUCanvasContext
+		RectOffsetProps
 	} from '$lib/types';
-	import type { ScaleRegistry } from '$lib/scales/ScaleRegistry.svelte';
-	import type { QueryEngine } from '$lib/query-engine/QueryEngine';
-	import type { FilterGroupRegistry } from '$lib/query-engine/FilterGroupRegistry.svelte';
 
 	interface Props extends BaseMarkProps, BandScaleProps, ContinuousScaleTypeProps, RectOffsetProps {
 		x?: ChannelRef | null;
@@ -87,45 +80,46 @@
 	}: Props = $props();
 
 	const markId = _markId ?? generateMarkId('rect');
-	const queryEngine = getContext<QueryEngine>('query-engine');
-	const chartContext = getContext<ChartContext>('chart');
-	const scaleRegistry = getContext<ScaleRegistry>('scale-registry');
-	const filterGroups = getContext<FilterGroupRegistry>('filter-groups');
-	const gpuCoordinator = getGPUContext();
-
-	// --- ChartConfig registration ---
-	const entry = chartContext.config.registerMark(markId, 'rect', {
-		table: () => table,
-		x: () => x,
-		x1: () => x1Prop,
-		x2: () => x2Prop,
-		y: () => y,
-		y1: () => y1Prop,
-		y2: () => y2Prop,
-		fill: () => fill,
-		scheme: () => scheme,
-		opacity: () => opacity,
-		transforms: () => transforms,
-		selection: () => selection,
-		selectionResponse: () => selectionResponse,
-		nulls: () => nulls,
-		holdsEntrance: () => holdsEntrance,
-		limit: () => limit,
-		preferredXScaleType: () => preferredXScaleType,
-		preferredYScaleType: () => preferredYScaleType,
-		fitDomain: () => fitDomain,
-		padding: () => padding,
-		paddingInner: () => paddingInner,
-		paddingOuter: () => paddingOuter,
-		inset: () => inset,
-		dx: () => dx,
-		dy: () => dy,
-		sort: () => sort,
-		domain: () => domain,
-		tooltip: () => tooltip,
-		tip: () => tip,
-		hidden: () => hidden
+	// Contexts, the ChartConfig entry, presence, and teardown (MarkHost).
+	const host = new MarkHost({
+		markId,
+		markType: 'rect',
+		props: {
+			table: () => table,
+			x: () => x,
+			x1: () => x1Prop,
+			x2: () => x2Prop,
+			y: () => y,
+			y1: () => y1Prop,
+			y2: () => y2Prop,
+			fill: () => fill,
+			scheme: () => scheme,
+			opacity: () => opacity,
+			transforms: () => transforms,
+			selection: () => selection,
+			selectionResponse: () => selectionResponse,
+			nulls: () => nulls,
+			holdsEntrance: () => holdsEntrance,
+			limit: () => limit,
+			preferredXScaleType: () => preferredXScaleType,
+			preferredYScaleType: () => preferredYScaleType,
+			fitDomain: () => fitDomain,
+			padding: () => padding,
+			paddingInner: () => paddingInner,
+			paddingOuter: () => paddingOuter,
+			inset: () => inset,
+			dx: () => dx,
+			dy: () => dy,
+			sort: () => sort,
+			domain: () => domain,
+			tooltip: () => tooltip,
+			tip: () => tip,
+			hidden: () => hidden
+		},
+		// Read when a crossfade's wait runs out, after `setup` is declared below.
+		reading: () => setup?.reading ?? false
 	});
+	const { entry, chartContext, queryEngine, scaleRegistry, presence } = host;
 
 	// --- EXTENTS --- reads from entry: bin() or explicit edges on each axis
 	const extentX = $derived(rectExtent('RectMark', 'x', entry.x, { lo: entry.x1, hi: entry.x2 }));
@@ -144,14 +138,6 @@
 	const effectiveYScaleType = $derived.by(() =>
 		inferMarkScaleType(ey1, entry.table, entry.preferredYScaleType)
 	);
-
-	const presence = createMarkPresence({
-		markId,
-		chartContext,
-		intent: () => !entry.hidden,
-		// Read when a crossfade's wait runs out, after `setup` is declared below.
-		reading: () => setup?.reading ?? false
-	});
 
 	// 1. Color Logic — reads from entry
 	const markColor = new MarkColor(
@@ -178,41 +164,7 @@
 	];
 	const NO_PARAMS: readonly ParamDescriptor[] = [];
 
-	// --- SETUP LIFECYCLE ---
-	const lifecycle = new LifecycleMount({
-		markId,
-		chartContext,
-		gpuCoordinator,
-		track: () => {
-			void config;
-			void scaleGeneration;
-			// Its filter group: read once, when the lifecycle is built.
-			void entry.selection;
-			void extentError;
-		},
-		hidden: () => !presence.mounted,
-		create: () => {
-			// A plain channel on an extent axis: said once per config, nothing drawn.
-			reportPropProblem(chartContext, markId, extentError);
-			if (extentError) return null;
-			// Gate on BOTH scale types being resolved
-			return entry.table && effectiveXScaleType && effectiveYScaleType && queryEngine
-				? new MarkLifecycleV2(
-						config,
-						reactiveConfig,
-						queryEngine,
-						chartContext,
-						markId,
-						filterGroups.get(entry.selection as string | undefined),
-						{
-							onMarkLOD,
-							params: () => (typeof entry.opacity === 'number' ? opacityParams : NO_PARAMS)
-						}
-					)
-				: null;
-		}
-	});
-	const setup = $derived(lifecycle.current);
+	const setup = $derived(host.lifecycle);
 
 	// Band scale config (applies only when axis resolves to band) — reads from entry
 	const bandScaleConfig = $derived.by(() => {
@@ -243,6 +195,9 @@
 
 	// The mark's fit (fitDomain), resolved: y where the prop names no axis.
 	const resolvedFit = $derived(resolveFitDomain(entry.fitDomain, 'y'));
+	// The fitted axis alone reaches the config: a change of mode is the
+	// lifecycle's (reactiveConfig.fitDomain), not a rebuild.
+	const fitAxis = $derived(resolvedFit?.axis ?? null);
 
 	const config = $derived({
 		markType: 'rect',
@@ -256,7 +211,11 @@
 						type: effectiveXScaleType,
 						priority: SCALE_PRIORITIES.PREFER,
 						config:
-							effectiveXScaleType === 'band' ? bandScaleConfig : fitScaleConfig(resolvedFit, 'x')
+							effectiveXScaleType === 'band'
+								? bandScaleConfig
+								: fitAxis === 'x'
+									? { __fitDomain: true }
+									: {}
 					}
 				: null,
 			y: effectiveYScaleType
@@ -264,7 +223,11 @@
 						type: effectiveYScaleType,
 						priority: SCALE_PRIORITIES.PREFER,
 						config:
-							effectiveYScaleType === 'band' ? bandScaleConfig : fitScaleConfig(resolvedFit, 'y')
+							effectiveYScaleType === 'band'
+								? bandScaleConfig
+								: fitAxis === 'y'
+									? { __fitDomain: true }
+									: {}
 					}
 				: null
 		},
@@ -287,6 +250,27 @@
 
 	// Rebuild only when a scale is replaced, not on its first resolution.
 	let scaleGeneration = $derived(chartContext.scaleGeneration);
+
+	// --- SETUP LIFECYCLE ---
+	host.mountLifecycle({
+		track: () => {
+			void config;
+			void scaleGeneration;
+			void extentError;
+		},
+		create: () => {
+			// A plain channel on an extent axis: said once per config, nothing drawn.
+			reportPropProblem(chartContext, markId, extentError);
+			if (extentError) return null;
+			// Gate on BOTH scale types being resolved
+			return entry.table && effectiveXScaleType && effectiveYScaleType && queryEngine
+				? host.createLifecycle(config, reactiveConfig, {
+						onMarkLOD,
+						params: () => (typeof entry.opacity === 'number' ? opacityParams : NO_PARAMS)
+					})
+				: null;
+		}
+	});
 
 	let instanceCount = $derived(computeInstanceCount(setup?.data));
 
@@ -369,36 +353,23 @@
 		})
 	);
 
-	// Tooltip registration — guard conditions are tracked; registration body
-	// runs in untrack() to avoid reactive deps on scaleTypes/colorScaleState
-	// that cause spurious unregister/re-register cycles.
-	$effect(() => {
-		const tm = chartContext.tooltipManager;
-		if (!tm || !entry.tooltip || !setup?.tooltipEnabled || !presence.interactive) return;
-		untrack(() => {
-			tm.registerMark(
-				markId,
-				buildTooltipConfig({
-					tempTable: setup!.tooltipTableName,
-					markType: 'rect',
-					chartContext,
-					columns: { xLow: 'x1', xHigh: 'x2', yLow: 'y1', yHigh: 'y2' },
-					channelFields: setup!.channelFieldMap,
-					offScaleAxes: setup!.offScaleAxes,
-					colorColumn: 'fill',
-					bandAxes: { x: true, y: true },
-					markColor,
-					displayFields: resolvedTip.displayFields,
-					displayLabels: resolvedTip.displayLabels
-				})
-			);
-		});
-		return () => tm.unregisterMark(markId);
-	});
+	host.mountTooltip(() =>
+		buildTooltipConfig({
+			tempTable: setup!.tooltipTableName,
+			markType: 'rect',
+			chartContext,
+			columns: { xLow: 'x1', xHigh: 'x2', yLow: 'y1', yHigh: 'y2' },
+			channelFields: setup!.channelFieldMap,
+			offScaleAxes: setup!.offScaleAxes,
+			colorColumn: 'fill',
+			bandAxes: { x: true, y: true },
+			markColor,
+			displayFields: resolvedTip.displayFields,
+			displayLabels: resolvedTip.displayLabels
+		})
+	);
 
 	// --- The renderer: a rects driver, made once the mark has what it draws ---
-
-	const webGPUContext = getContext<WebGPUCanvasContext>('webgpu-canvas');
 
 	/** What the driver draws from: getters, so its effects track the mark's state. */
 	const rectsInputs: RectsInputs = {
@@ -481,25 +452,12 @@
 		});
 	}
 
-	// An empty result (`instanceCount === 0`) leaves `canDraw` false so no driver
-	// commits; still report rest once `resultIsCurrent` so handoffs never stall.
-	$effect(() => {
-		if (
-			!presence.mounted ||
-			!setup ||
-			setup.dataVersion <= 0 ||
-			instanceCount !== 0 ||
-			!chartContext.config.hasRestListener(markId)
-		) {
-			return;
-		}
-		untrack(() => {
-			if (setup.resultIsCurrent) chartContext.config.notifyRest(markId);
-		});
-	});
+	// An empty result leaves `canDraw` false so no driver commits; the host still
+	// reports rest once the result is current, so handoffs never stall.
+	host.reportRestWhenEmpty(() => instanceCount);
 
 	/**
-	 * Whether there is something to draw. A boolean of its own, so the effect
+	 * Whether there is something to draw. A boolean of its own, so the driver
 	 * below depends on THAT and not on the arrays: a new result is a new array,
 	 * and must reach the driver's effects without remaking the driver.
 	 */
@@ -515,26 +473,8 @@
 		)
 	);
 
-	let rects = $state.raw<RectsDriver | null>(null);
-	// Only `canDraw` is read here; the driver is made untracked, and its own
-	// effects (this one's children) track what they read. Before onDestroy: the
-	// driver retains its renderer by mark id, which onDestroy then releases.
-	$effect(() => {
-		if (!canDraw) return;
-		const driver = untrack(() =>
-			rectsDriver({ chartContext, webGPUContext, gpuCoordinator }, rectsInputs)
-		);
-		rects = driver;
-		return () => {
-			driver.destroy();
-			if (rects === driver) rects = null;
-		};
-	});
-
-	onDestroy(() => {
-		lifecycle.destroy();
-		// The chart takes back what the mark contributed (extents, requirements).
-		chartContext.unregisterMark(markId);
-		gpuCoordinator?.releaseRetained(markId);
+	host.mountDriver({
+		canDraw: () => canDraw,
+		make: (env) => rectsDriver(env, rectsInputs)
 	});
 </script>

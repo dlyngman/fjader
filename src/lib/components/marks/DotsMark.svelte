@@ -1,14 +1,12 @@
 <script lang="ts">
 	import { inheritSelectBins, takesPartInBins } from '$lib/config/same-chart';
 	import { distributionFit } from './utils/distribution-fit';
-	import { getContext, onDestroy, untrack } from 'svelte';
-	import { MarkLifecycleV2 } from './lifecycle/MarkLifecycleV2.svelte';
-	import { createMarkPresence, LifecycleMount } from './lifecycle/mount-lifecycle.svelte';
+	import { untrack } from 'svelte';
+	import { MarkHost } from './lifecycle/mark-host.svelte';
 	import { createOpacityParam } from '$lib/lod/recipe-params';
 	import type { ParamDescriptor } from '$lib/lod/param-types';
-	import { dotsDriver, type DotsDriver, type DotsInputs } from '../rendering/DotsDriver.svelte';
+	import { dotsDriver, type DotsInputs } from '../rendering/DotsDriver.svelte';
 	import { cullCell, cullK, cullSaturation } from '../rendering/dots-cull';
-	import { getGPUContext } from '$lib/gpu';
 	import { SCALE_PRIORITIES } from '$lib/scales/ScalePriorities';
 	import {
 		buildSelectFromChannels,
@@ -26,17 +24,7 @@
 	import { buildReactiveConfig } from './utils/reactive-config';
 	import { ENTITY_CHANNEL } from './lifecycle/query-builder';
 	import { resultColumns, type EntityInput, type EntityResult } from '../rendering/entity-morph';
-	import type {
-		FieldRef,
-		ColorProp,
-		BaseMarkProps,
-		ContinuousScaleTypeProps,
-		ChartContext,
-		WebGPUCanvasContext
-	} from '$lib/types';
-	import type { ScaleRegistry } from '$lib/scales/ScaleRegistry.svelte';
-	import type { QueryEngine } from '$lib/query-engine/QueryEngine';
-	import type { FilterGroupRegistry } from '$lib/query-engine/FilterGroupRegistry.svelte';
+	import type { FieldRef, ColorProp, BaseMarkProps, ContinuousScaleTypeProps } from '$lib/types';
 
 	interface Props extends BaseMarkProps, ContinuousScaleTypeProps {
 		x: FieldRef;
@@ -84,39 +72,40 @@
 	}: Props = $props();
 
 	const markId = _markId ?? generateMarkId('dot');
-	const queryEngine = getContext<QueryEngine>('query-engine');
-	const chartContext = getContext<ChartContext>('chart');
-	const scaleRegistry = getContext<ScaleRegistry>('scale-registry');
-	const filterGroups = getContext<FilterGroupRegistry>('filter-groups');
-	const gpuCoordinator = getGPUContext();
-
-	// --- ChartConfig registration ---
-	const entry = chartContext.config.registerMark(markId, 'dot', {
-		table: () => table,
-		x: () => x,
-		y: () => y,
-		fill: () => fill,
-		scheme: () => scheme,
-		opacity: () => opacity,
-		r: () => r,
-		radiusRange: () => radiusRange,
-		by: () => by,
-		transforms: () => transforms,
-		selection: () => selection,
-		selectionResponse: () => selectionResponse,
-		nulls: () => nulls,
-		holdsEntrance: () => holdsEntrance,
-		limit: () => limit,
-		preferredXScaleType: () => preferredXScaleType,
-		preferredYScaleType: () => preferredYScaleType,
-		sort: () => sort,
-		domain: () => domain,
-		tooltip: () => tooltip,
-		tooltipProximity: () => tooltipProximity,
-		tip: () => tip,
-		fitDomain: () => fitDomain,
-		hidden: () => hidden
+	// Contexts, the ChartConfig entry, presence, and teardown (MarkHost).
+	const host = new MarkHost({
+		markId,
+		markType: 'dot',
+		props: {
+			table: () => table,
+			x: () => x,
+			y: () => y,
+			fill: () => fill,
+			scheme: () => scheme,
+			opacity: () => opacity,
+			r: () => r,
+			radiusRange: () => radiusRange,
+			by: () => by,
+			transforms: () => transforms,
+			selection: () => selection,
+			selectionResponse: () => selectionResponse,
+			nulls: () => nulls,
+			holdsEntrance: () => holdsEntrance,
+			limit: () => limit,
+			preferredXScaleType: () => preferredXScaleType,
+			preferredYScaleType: () => preferredYScaleType,
+			sort: () => sort,
+			domain: () => domain,
+			tooltip: () => tooltip,
+			tooltipProximity: () => tooltipProximity,
+			tip: () => tip,
+			fitDomain: () => fitDomain,
+			hidden: () => hidden
+		},
+		// Read when a crossfade's wait runs out, after `setup` is declared below.
+		reading: () => setup?.reading ?? false
 	});
+	const { entry, chartContext, queryEngine, scaleRegistry, presence, gpuCoordinator } = host;
 
 	// 0. Scale Type Inference — reads from entry
 	const effectiveXScaleType = $derived.by(() =>
@@ -134,14 +123,6 @@
 			BAND_AXES.has(chartContext.scaleTypes?.x ?? '') ||
 			BAND_AXES.has(chartContext.scaleTypes?.y ?? '')
 	);
-
-	const presence = createMarkPresence({
-		markId,
-		chartContext,
-		intent: () => !entry.hidden,
-		// Read when a crossfade's wait runs out, after `setup` is declared below.
-		reading: () => setup?.reading ?? false
-	});
 
 	// 1. Color Logic — reads from entry
 	const markColor = new MarkColor(
@@ -180,36 +161,7 @@
 	/** A constant opacity's alpha column: one 1, the opacity itself being the renderer's. */
 	const ONE = Float32Array.of(1);
 
-	const lifecycle = new LifecycleMount({
-		markId,
-		chartContext,
-		gpuCoordinator,
-		track: () => {
-			void config;
-			void scaleGeneration;
-			// Its filter group: read once, when the lifecycle is built.
-			void entry.selection;
-		},
-		hidden: () => !presence.mounted,
-		create: () => {
-			return entry.table && effectiveXScaleType && effectiveYScaleType && queryEngine
-				? new MarkLifecycleV2(
-						config,
-						reactiveConfig,
-						queryEngine,
-						chartContext,
-						markId,
-						filterGroups.get(entry.selection as string | undefined),
-						{
-							// A radius computed by a function needs the rows in JS.
-							residentRows: () => typeof entry.r !== 'function',
-							params: () => (typeof entry.opacity === 'number' ? opacityParams : NO_PARAMS)
-						}
-					)
-				: null;
-		}
-	});
-	const setup = $derived(lifecycle.current);
+	const setup = $derived(host.lifecycle);
 
 	// 2. Config — reads from entry
 	// Three steps, so a change elsewhere in the chart stops at the grid's string
@@ -282,6 +234,22 @@
 
 	// Rebuild only when a scale is replaced, not on its first resolution.
 	let scaleGeneration = $derived(chartContext.scaleGeneration);
+
+	// --- SETUP LIFECYCLE ---
+	host.mountLifecycle({
+		track: () => {
+			void config;
+			void scaleGeneration;
+		},
+		create: () =>
+			entry.table && effectiveXScaleType && effectiveYScaleType && queryEngine
+				? host.createLifecycle(config, reactiveConfig, {
+						// A radius computed by a function needs the rows in JS.
+						residentRows: () => typeof entry.r !== 'function',
+						params: () => (typeof entry.opacity === 'number' ? opacityParams : NO_PARAMS)
+					})
+				: null
+	});
 
 	// The table's resident columns, when the mark draws from them and not from
 	// a query result (MarkLifecycleV2.resident): each channel below is then
@@ -445,39 +413,27 @@
 		return { key, count, slots, columns, origins, lands: setup!.landsFor > 0 };
 	});
 
-	// Tooltip registration — guard conditions are tracked; registration body
-	// runs in untrack() to avoid reactive deps on scaleTypes/colorScaleState
-	// that cause spurious unregister/re-register cycles.
-	$effect(() => {
-		const tm = chartContext.tooltipManager;
-		if (!tm || !entry.tooltip || !setup?.tooltipEnabled || !presence.interactive) return;
-		untrack(() => {
-			tm.registerMark(markId, {
-				// Drawn from its table's resident rows, a hover reads the table itself.
-				source: setup!.tooltipSource,
-				...buildTooltipConfig({
-					tempTable: setup!.tooltipTableName,
-					markType: 'dot',
-					chartContext,
-					channelFields: setup!.channelFieldMap,
-					offScaleAxes: setup!.offScaleAxes,
-					colorColumn: 'fill',
-					bandAxes: { x: true, y: true },
-					markColor,
-					proximityAxis: entry.tooltipProximity,
-					constantRadius: typeof entry.r === 'number' ? entry.r : undefined,
-					sizeScaleState: markSize.scaleState,
-					displayFields: resolvedTip.displayFields,
-					displayLabels: resolvedTip.displayLabels
-				})
-			});
-		});
-		return () => tm.unregisterMark(markId);
-	});
+	host.mountTooltip(() => ({
+		// Drawn from its table's resident rows, a hover reads the table itself.
+		source: setup!.tooltipSource,
+		...buildTooltipConfig({
+			tempTable: setup!.tooltipTableName,
+			markType: 'dot',
+			chartContext,
+			channelFields: setup!.channelFieldMap,
+			offScaleAxes: setup!.offScaleAxes,
+			colorColumn: 'fill',
+			bandAxes: { x: true, y: true },
+			markColor,
+			proximityAxis: entry.tooltipProximity,
+			constantRadius: typeof entry.r === 'number' ? entry.r : undefined,
+			sizeScaleState: markSize.scaleState,
+			displayFields: resolvedTip.displayFields,
+			displayLabels: resolvedTip.displayLabels
+		})
+	}));
 
 	// --- The renderer: a dots driver, made once the mark has what it draws ---
-
-	const webGPUContext = getContext<WebGPUCanvasContext>('webgpu-canvas');
 
 	/**
 	 * Whether there is something to draw. A boolean of its own, so the effect
@@ -605,53 +561,22 @@
 		});
 	}
 
-	// An empty result (`instanceCount === 0`) leaves `canDraw` false so no driver
-	// commits; still report rest once `resultIsCurrent` so handoffs never stall.
-	$effect(() => {
-		if (
-			!presence.mounted ||
-			!setup ||
-			setup.dataVersion <= 0 ||
-			instanceCount !== 0 ||
-			!chartContext.config.hasRestListener(markId)
-		) {
-			return;
-		}
-		untrack(() => {
-			if (setup.resultIsCurrent) chartContext.config.notifyRest(markId);
-		});
-	});
+	// An empty result leaves `canDraw` false so no driver commits; the host still
+	// reports rest once the result is current, so handoffs never stall.
+	host.reportRestWhenEmpty(() => instanceCount);
 
-	let dots = $state.raw<DotsDriver | null>(null);
 	/**
-	 * Whether the mark has a driver: from when it can first draw until it is
-	 * unmounted or hidden, NOT whenever `canDraw` dips. A column switch
-	 * replaces the mark's lifecycle, and for a few frames its inputs are
-	 * missing; the driver sees both sides of it (a switch travels:
-	 * ColumnSwitches) and keeps drawing what it last committed through any
-	 * other gap. Faceting is compiled into the driver, and a chart cell's `fx`
-	 * is fixed for its life, so it never asks for another driver.
+	 * The driver: from when the mark can first draw until it is unmounted or
+	 * hidden, NOT whenever `canDraw` dips (keep). A column switch replaces the
+	 * mark's lifecycle, and for a few frames its inputs are missing; the driver
+	 * sees both sides of it (a switch travels: ColumnSwitches) and keeps drawing
+	 * what it last committed through any other gap. Faceting is compiled into
+	 * the driver, and a chart cell's `fx` is fixed for its life, so it never
+	 * asks for another driver.
 	 */
-	const keepDriver = $derived(presence.mounted && (canDraw || dots !== null));
-	// Only `keepDriver` is read here; the driver is made untracked, and its own
-	// effects (this one's children) track what they read. Setting `dots` below
-	// leaves `keepDriver` true, so this does not run again for it.
-	$effect(() => {
-		if (!keepDriver) return;
-		const driver = untrack(() =>
-			dotsDriver({ chartContext, webGPUContext, gpuCoordinator }, dotInputs)
-		);
-		dots = driver;
-		return () => {
-			driver.destroy();
-			if (dots === driver) dots = null;
-		};
-	});
-
-	onDestroy(() => {
-		lifecycle.destroy();
-		// The chart takes back what the mark contributed (extents, requirements).
-		chartContext.unregisterMark(markId);
-		gpuCoordinator?.releaseRetained(markId);
+	host.mountDriver({
+		canDraw: () => canDraw,
+		keep: true,
+		make: (env) => dotsDriver(env, dotInputs)
 	});
 </script>

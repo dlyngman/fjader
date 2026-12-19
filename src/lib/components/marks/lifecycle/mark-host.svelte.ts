@@ -188,10 +188,22 @@ export class MarkHost {
 		canDraw: () => boolean;
 		make: (env: DriverEnv) => D;
 		key?: () => unknown;
+		/**
+		 * Keep the driver from when it can first draw until the mark is unmounted
+		 * or hidden, not only while `canDraw` holds: a column switch replaces the
+		 * lifecycle, and for a few frames its inputs are missing; the driver sees
+		 * both sides of it and keeps drawing what it last committed (Dots, Text).
+		 */
+		keep?: boolean;
 	}): DriverSlot<D> {
 		let current = $state.raw<D | null>(null);
+		// A boolean of its own: a driver made sets `current`, which leaves a kept
+		// driver wanted, so the effect below does not run again for it.
+		const wanted = $derived(
+			opts.keep ? this.presence.mounted && (opts.canDraw() || current !== null) : opts.canDraw()
+		);
 		$effect(() => {
-			if (!opts.canDraw()) return;
+			if (!wanted) return;
 			opts.key?.();
 			const driver = untrack(() => opts.make(this.#env));
 			this.#drivers.add(driver);
@@ -206,6 +218,30 @@ export class MarkHost {
 				return current;
 			}
 		};
+	}
+
+	/**
+	 * Say the mark is at rest when its result is empty: an empty result leaves
+	 * `canDraw` false, so no driver commits and none reports rest, and a
+	 * handoff waiting on the mark (a crossfade, a switch) must not stall. Once
+	 * the result is current, for a chart that listens.
+	 */
+	reportRestWhenEmpty(count: () => number): void {
+		$effect(() => {
+			const setup = this.lifecycle;
+			if (
+				!this.presence.mounted ||
+				!setup ||
+				setup.dataVersion <= 0 ||
+				count() !== 0 ||
+				!this.chartContext.config.hasRestListener(this.markId)
+			) {
+				return;
+			}
+			untrack(() => {
+				if (setup.resultIsCurrent) this.chartContext.config.notifyRest(this.markId);
+			});
+		});
 	}
 
 	#teardown(): void {
