@@ -1,11 +1,4 @@
-export {
-	getSourceType,
-	processData,
-	processAlphaData,
-	processColorData,
-	buildSelectFromChannels,
-	buildConstantsFromChannels
-} from './data-processing';
+export { buildSelectFromChannels, buildConstantsFromChannels } from './data-processing';
 
 export {
 	resolveChannel,

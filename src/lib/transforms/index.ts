@@ -1975,7 +1975,6 @@ function stackSQL(
 			const { band, value, series } = resolveStackColumns(aliases, config, direction, onNoSeries);
 
 			const valueCol = column(value);
-			const bandCol = column(band);
 			const notNaN = sqlTag`NOT isnan(${valueCol})`;
 
 			// A facet cell is its own stack. `__facet` joins the partition key

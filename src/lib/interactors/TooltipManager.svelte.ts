@@ -889,17 +889,11 @@ export class TooltipManager {
 				suppressedKeys.add(pair.highKey);
 				mergedRanges.push({ ...pair, label: lowField! });
 			} else if (!lowInMap || !highInMap) {
-				// An endpoint not in channelFields → transform-injected (e.g., stack)
-				// Suppress the pair keys; also suppress any extra range columns on this axis
-				// (e.g., y2 when stack produces y0/y1) so the value column shows alone
+				// An endpoint not in channelFields → transform-injected (e.g., stack):
+				// suppress the pair's keys. Other range columns on the axis (y2 when
+				// stack produces y0/y1) stay: that is the value column shown alone.
 				suppressedKeys.add(pair.lowKey);
 				suppressedKeys.add(pair.highKey);
-				const axisPattern = pair.axis === 'y' ? /^y\d$/ : /^x\d$/;
-				for (const k of Object.keys(row)) {
-					if (axisPattern.test(k) && !suppressedKeys.has(k)) {
-						// Don't suppress — this is the value column we want to keep
-					}
-				}
 			}
 			// Both in channelFields with different names → keep separate (do nothing)
 		}

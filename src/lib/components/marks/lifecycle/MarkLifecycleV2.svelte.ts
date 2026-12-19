@@ -2089,7 +2089,7 @@ export class MarkLifecycleV2 {
 			}
 
 			// Batch all domain queries + schema fetch in parallel
-			const [schemaColumns, fetchCount, aggResult, fieldStats] = await Promise.all([
+			const [schemaColumns, , aggResult, fieldStats] = await Promise.all([
 				// Fetch table schema (cached on QueryEngine, needed for CAST type decisions)
 				this.#queryEngine.describe(this.#config.table),
 				fetchCategoricalDomains(
