@@ -9,6 +9,7 @@ import type { SizeScaleState } from '$lib/scales/SizeScaleState.svelte';
 import type { ContinuousScaleState } from '$lib/types';
 import type { PlaceExtent } from '$lib/components/charts/MarkContributions';
 import { isBinExpression } from '$lib/sql/bin';
+import { includeIn, NO_ENDS, type AxisEnds } from './domain-computation';
 import { isComputedChannel } from '$lib/sql/expression-utils';
 import { identityKeyFor } from '$lib/query-engine/identity-key';
 
@@ -352,7 +353,9 @@ export async function fetchGlobalAggregates(
 	stale: () => boolean = () => false,
 	/** Say that the extent query failed (`domain`, a warning), and that it did not. */
 	report?: (kind: string, severity: ProblemSeverity, message: string) => void,
-	resolve?: (kind: string) => void
+	resolve?: (kind: string) => void,
+	/** The constant ends the mark draws from (constantEnds): the extents reach them. */
+	ends: AxisEnds = NO_ENDS
 ): Promise<{ globalAggregatesSet: boolean }> {
 	// Only proceed if we have channels needing data-derived domains
 	if (channelsNeedingDataDomain.size === 0) {
@@ -418,13 +421,21 @@ export async function fetchGlobalAggregates(
 
 		// Step 4: Apply extents to scales
 		if (channelsNeedingDataDomain.has('x') && extents.min_x != null && extents.max_x != null) {
-			const xExtent = [extents.min_x as number, extents.max_x as number];
+			const xExtent = includeIn(
+				[extents.min_x as number, extents.max_x as number],
+				ends.x,
+				xScaleState?.scaleType
+			);
 			if (xScaleState && place('x', xScaleState))
 				xScaleState.addMark(xExtent, markId, { axis: 'x' });
 		}
 
 		if (channelsNeedingDataDomain.has('y') && extents.min_y != null && extents.max_y != null) {
-			const yExtent = [extents.min_y as number, extents.max_y as number];
+			const yExtent = includeIn(
+				[extents.min_y as number, extents.max_y as number],
+				ends.y,
+				yScaleState?.scaleType
+			);
 			if (yScaleState && place('y', yScaleState))
 				yScaleState.addMark(yExtent, markId, { axis: 'y' });
 		}

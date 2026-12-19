@@ -20,6 +20,7 @@
 	import { SCALE_PRIORITIES } from '$lib/scales/ScalePriorities';
 	import {
 		buildSelectFromChannels,
+		buildConstantsFromChannels,
 		resolveChannelData,
 		computeInstanceCount,
 		buildTooltipConfig,
@@ -291,7 +292,10 @@
 		// Its series scale (MarkSeries) reads the series ids: setup waits for it.
 		seriesScale: true,
 		// Area charts with aggregates should include zero in the domain
-		zeroBaseline: zeroBaselineFor('x', x2)
+		zeroBaseline: zeroBaselineFor('x', x2),
+		// A constant start the author gave (not the default 0): the value axis
+		// reaches it (MarkLifecycleV2's constant ends).
+		constants: buildConstantsFromChannels({ x1: entry.x1 })
 	});
 
 	const reactiveConfig = buildReactiveConfig(entry, {

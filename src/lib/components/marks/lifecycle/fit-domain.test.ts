@@ -81,6 +81,7 @@ function fit(over: Partial<FitDomainHost> = {}) {
 		buildQuery: () => null,
 		place: () => true,
 		zeroBaseline: undefined,
+		constantEnds: {},
 		failed: vi.fn(),
 		fitted: vi.fn(),
 		...over
@@ -114,6 +115,14 @@ describe('a fit asked for', () => {
 		await controller.request('y', [0, 100]);
 		await controller.request('y', [50, 150]);
 		expect(y.setFit).toHaveBeenCalledTimes(2);
+	});
+
+	it('reaches a constant end the mark draws from: a bar from 1, its values 2 to 8', async () => {
+		const { controller, y } = fit({ constantEnds: { y: [1] } });
+		await controller.request('y', [0, 100]);
+		const [lo, hi] = y.setFit.mock.calls[0][0];
+		expect(lo).toBeLessThanOrEqual(1);
+		expect(hi).toBeGreaterThan(8);
 	});
 
 	it('includes zero on an axis with a zero baseline', async () => {

@@ -18,7 +18,10 @@ import { isBinExpression } from '$lib/sql/bin';
 import {
 	computeExtentFromData,
 	extractCategoriesFromData,
-	extractIdsRankedFromData
+	extractIdsRankedFromData,
+	includeIn,
+	NO_ENDS,
+	type AxisEnds
 } from './domain-computation';
 import { RANK_COLUMN } from '$lib/transforms';
 
@@ -111,7 +114,9 @@ export function setInitialContinuousDomains(
 	/** Before each extent write: the chart records where it lands (false: the mark has left). */
 	place: PlaceExtent,
 	/** The same for a parallel mark's column scales (aliases other than x and y). */
-	placeColumn: PlaceColumnExtent
+	placeColumn: PlaceColumnExtent,
+	/** The constant ends the mark draws from (constantEnds): the axis reaches them. */
+	ends: AxisEnds = NO_ENDS
 ): void {
 	if (!fieldInfo) return;
 
@@ -146,6 +151,10 @@ export function setInitialContinuousDomains(
 					combinedMax = Math.max(combinedMax, info.max as number);
 					found = true;
 				}
+			}
+
+			if (found && (alias === 'x' || alias === 'y') && !time) {
+				[combinedMin, combinedMax] = includeIn([combinedMin, combinedMax], ends[alias], scaleType);
 			}
 
 			if (found) {
@@ -284,7 +293,9 @@ export function registerDataDerivedDomains(
 	 * What the result counted each axis's time channels from, in the scale's
 	 * own seconds (QueryParts.timeOrigins): added to an extent read from it.
 	 */
-	timeOrigins?: { x?: number; y?: number }
+	timeOrigins?: { x?: number; y?: number },
+	/** The constant ends the mark draws from (constantEnds), as the zero baseline. */
+	ends: AxisEnds = NO_ENDS
 ): RegisterDomainsResult {
 	if (!data || data.length === 0) {
 		return { dataDerivedDomainsSet: false, skipDomainUpdateForAxis };
@@ -344,6 +355,7 @@ export function registerDataDerivedDomains(
 			if (zeroBaseline?.x) {
 				extent = [Math.min(0, extent[0]), Math.max(0, extent[1])];
 			}
+			extent = includeIn(extent, ends.x, actualXScaleType);
 
 			const instant = !!xScaleState && (instantFor?.(xScaleState) ?? false);
 			if (xScaleState && place('x', xScaleState))
@@ -364,6 +376,7 @@ export function registerDataDerivedDomains(
 			if (zeroBaseline?.y) {
 				extent = [Math.min(0, extent[0]), Math.max(0, extent[1])];
 			}
+			extent = includeIn(extent, ends.y, actualYScaleType);
 
 			const instant = !!yScaleState && (instantFor?.(yScaleState) ?? false);
 			if (yScaleState && place('y', yScaleState))

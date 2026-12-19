@@ -20,6 +20,7 @@ import type { PlaceExtent } from '$lib/components/charts/MarkContributions';
 import type { QueryEngine } from '$lib/query-engine/QueryEngine';
 import type { ContinuousScaleState, ScaleStateInstance } from '$lib/types';
 import type { ResolvedFit } from '../utils/fit-domain';
+import { includeIn, type AxisEnds } from './domain-computation';
 import {
 	extentFromFitRow,
 	fitSuppressed,
@@ -69,6 +70,8 @@ export interface FitDomainHost {
 	/** Asked before each extent write (ChartContext.placeExtent). */
 	readonly place: PlaceExtent;
 	readonly zeroBaseline: { x?: boolean; y?: boolean } | undefined;
+	/** The constant ends the mark draws from: a fit reaches them, as the zero baseline. */
+	readonly constantEnds: AxisEnds;
 	/** A fit's query failed, on a mark still there and for a fit not superseded. */
 	readonly failed: (message: string) => void;
 	/** A fit was answered: what failed before does not any more. */
@@ -302,7 +305,11 @@ export class FitDomain {
 		// axis (a query or timeout in flight) is not this mark's any more.
 		if (this.#host.fit()?.axis !== fittedAxis) return;
 		const scaleState = this.#host.scaleOf(fittedAxis);
-		const based = withBaseline(extent, !!this.#host.zeroBaseline?.[fittedAxis]);
+		const based = includeIn(
+			withBaseline(extent, !!this.#host.zeroBaseline?.[fittedAxis]),
+			this.#host.constantEnds[fittedAxis],
+			scaleState?.scaleType
+		);
 		// Room above the highest value (below the lowest) on a linear value axis.
 		const linear = scaleState?.scaleType === 'linear';
 		const [lo, hi] = linear ? withHeadroom(based) : based;

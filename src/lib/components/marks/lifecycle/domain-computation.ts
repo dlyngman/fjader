@@ -247,3 +247,52 @@ export function fieldStatsFields(
 	}
 	return fields;
 }
+
+/** Numbers a mark draws from on each axis, whatever its data: its constant ends. */
+export interface AxisEnds {
+	readonly x?: readonly number[];
+	readonly y?: readonly number[];
+}
+
+export const NO_ENDS: AxisEnds = {};
+
+/**
+ * The constant ends a mark draws from (`config.constants`: a bar's y1={50}, a
+ * rule's x1={0}), by axis. None for a stacked mark: a stack replaces its ends
+ * with the stacked ones, which are its data.
+ */
+export function constantEnds(
+	constants: Record<string, number> | null | undefined,
+	stacked: boolean
+): AxisEnds {
+	if (!constants || stacked) return NO_ENDS;
+	const ends: { x?: number[]; y?: number[] } = {};
+	for (const axis of ['x', 'y'] as const) {
+		for (const key of [axis, `${axis}1`, `${axis}2`]) {
+			const value = constants[key];
+			if (typeof value === 'number' && Number.isFinite(value)) (ends[axis] ??= []).push(value);
+		}
+	}
+	return ends;
+}
+
+/**
+ * An extent widened to hold `values`, the constant ends a mark draws from, as
+ * a zero baseline widens it to hold 0. On a log axis only what it can show (a
+ * positive value); a time axis as it is (a numeric end against dates is
+ * refused before this).
+ */
+export function includeIn(
+	extent: readonly [number, number],
+	values: readonly number[] | undefined,
+	scaleType: string | undefined
+): [number, number] {
+	let [lo, hi] = extent;
+	if (!values || scaleType === 'time') return [lo, hi];
+	for (const v of values) {
+		if (scaleType === 'log' && !(v > 0)) continue;
+		if (v < lo) lo = v;
+		if (v > hi) hi = v;
+	}
+	return [lo, hi];
+}
