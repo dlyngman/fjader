@@ -52,14 +52,15 @@
 	);
 </script>
 
-{#if c.xScaleState && c.yScaleState && c.innerHeight && c.innerWidth}
+<!-- The hovered cell only: another cell tracks its own hover, not the pointer. -->
+{#if c.pointerInCell && c.xScaleState && c.yScaleState && c.innerHeight && c.innerWidth}
 	<g class="margin-label">
-		{#if isValid(c.currentXScreenPoint) && isValid(c.currentXDataPoint) && showX && c.pointerInCell}
+		{#if isValid(c.currentXScreenPoint) && isValid(c.currentXDataPoint) && showX}
 			<text text-anchor="middle" x={c.currentXScreenPoint} y={-5}>
 				{xFormatter(c.currentXDataPoint)}
 			</text>
 		{/if}
-		{#if isValid(c.currentYScreenPoint) && isValid(c.currentYDataPoint) && showY && c.pointerInCell}
+		{#if isValid(c.currentYScreenPoint) && isValid(c.currentYDataPoint) && showY}
 			<text
 				text-anchor="start"
 				dominant-baseline="middle"
