@@ -6,7 +6,7 @@
  * too, or the mark waits for them and never draws.
  */
 import { describe, it, expect } from 'vitest';
-import { fetchCategoricalDomains } from './domain-queries';
+import { setupExtentChannels, fetchCategoricalDomains } from './domain-queries';
 import type { QueryEngine } from '$lib/query-engine/QueryEngine';
 import type { ColorScaleState } from '$lib/scales/ColorScaleState.svelte';
 
@@ -78,5 +78,17 @@ describe('a series domain', () => {
 		expect(shared.domain).toEqual([0, 1]);
 		// One dim request for the field: the colour branch's, not again for the series.
 		expect(dims.length).toBe(1);
+	});
+});
+
+describe('the setup extent query', () => {
+	const channels = new Set(['y']);
+
+	it('is asked where a selection filters the mark at setup: its first result is filtered', () => {
+		expect(setupExtentChannels(channels, true)).toBe(channels);
+	});
+
+	it('is not asked otherwise: the first result is the whole extent', () => {
+		expect(setupExtentChannels(channels, false).size).toBe(0);
 	});
 });

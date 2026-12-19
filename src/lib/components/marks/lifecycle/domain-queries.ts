@@ -311,6 +311,21 @@ export async function fetchCategoricalDomains(
 // fetchGlobalAggregates
 // ---------------------------------------------------------------------------
 
+const NO_CHANNELS: Set<string> = new Set();
+
+/**
+ * The channels the setup extent query (fetchGlobalAggregates) is asked for:
+ * only where a selection filters the mark at setup. Its first result is then
+ * filtered, and the unfiltered extent has to come from elsewhere. Unfiltered,
+ * the first result IS the whole extent and registers it
+ * (registerDataDerivedDomains): the query's answer would be replaced, and it
+ * took DuckDB time every chart's first query waited behind (on
+ * /test/query-load?scale=10&cat=1, every chart entered 59 to 85 ms later).
+ */
+export function setupExtentChannels(channels: Set<string>, filtered: boolean): Set<string> {
+	return filtered ? channels : NO_CHANNELS;
+}
+
 /**
  * Fetch global min/max extents for aggregated fields using a "sidecar" query.
  * Runs the same aggregation as the main query but without filters, wrapped
