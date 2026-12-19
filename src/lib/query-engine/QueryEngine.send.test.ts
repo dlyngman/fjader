@@ -752,3 +752,45 @@ describe('QueryEngine execBatch', () => {
 		expect(records.map((r) => r.kind)).toEqual(['exec', 'query']);
 	});
 });
+
+describe("a mark's query answered from the cache", () => {
+	it('supersedes the query pending for the mark: its result would be dropped, so it is not sent', async () => {
+		// A brush moved back to a place it has been: the mark's query there is
+		// in the cache. One query is in flight and the one before it waits;
+		// the waiting one's answer lands after the cached one's, older, and the
+		// handle drops it (handle._nextQuery), so DuckDB need not run it.
+		const sent: string[] = [];
+		let releaseA!: () => void;
+		const gateA = new Promise<void>((resolve) => (releaseA = resolve));
+		const conn: DuckDBConnection = {
+			async query(sql: string) {
+				sent.push(sql);
+				if (sql === 'SELECT A') await gateA;
+				return { numRows: 0, get: () => undefined } as never;
+			},
+			async exec() {},
+			async close() {}
+		};
+		const engine = new QueryEngine(conn);
+		const opts = { callerId: 'mark-1' };
+
+		await engine.query('SELECT C', opts); // cached
+		const a = engine.query('SELECT A', opts); // in flight
+		await vi.waitFor(() => expect(sent).toContain('SELECT A'));
+		const b = engine.query('SELECT B', opts); // pending
+		const c = engine.query('SELECT C', opts); // a cache hit
+		await expect(c).resolves.toBeDefined();
+		const bSettled = b.then(
+			() => 'resolved',
+			(e: Error) => e.name
+		);
+
+		releaseA();
+		await a;
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(sent).not.toContain('SELECT B');
+		expect(await bSettled).toBe('AbortError');
+		// The in-flight one ran to its end: shown while brushing, by design.
+		expect(sent.filter((s) => s === 'SELECT A')).toHaveLength(1);
+	});
+});

@@ -1099,15 +1099,25 @@ export class QueryEngine {
 			slow: opts?.slow
 		};
 
-		// Cache check: return cached result immediately, bypassing
-		// inflight/pending bookkeeping entirely.
+		// Cache check: return a cached result at once, without the inflight
+		// bookkeeping. It still supersedes a query pending for the same caller:
+		// that one's result would land after this, older, and be dropped (a
+		// mark's handle keeps the latest query's), so it is not sent at all.
+		// The one in flight runs on: shown while brushing, by design.
 		// Opt out with cache: false for queries against volatile temp tables.
 		// On by default for a mark's query; an ad-hoc one (no callerId) reads and
 		// writes the cache only when it asks to (the `cache` option).
 		const useCache = opts?.callerId ? opts.cache !== false : opts?.cache === true;
 		if (useCache) {
 			const hit = this.#lookupCache(this.#cacheKey(sqlStr));
-			if (hit !== undefined) return hit instanceof Promise ? hit : Promise.resolve(hit);
+			if (hit !== undefined) {
+				const pending = opts?.callerId ? this.#pending.get(opts.callerId) : undefined;
+				if (pending) {
+					this.#pending.delete(opts!.callerId!);
+					pending.reject(new DOMException('Query superseded', 'AbortError'));
+				}
+				return hit instanceof Promise ? hit : Promise.resolve(hit);
+			}
 		}
 
 		if (opts?.callerId) {
