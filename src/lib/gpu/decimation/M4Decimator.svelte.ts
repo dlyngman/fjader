@@ -127,32 +127,295 @@ const CONTROL_BUFFER_SIZE = 20;
  */
 export const m4Parity = { swapScale: false };
 
+/** The layouts and pipelines M4 runs with: the device's, not a line's. */
+interface M4Kernels {
+	inputLayout: GPUBindGroupLayout;
+	emitInputLayout: GPUBindGroupLayout;
+	outputLayout: GPUBindGroupLayout;
+	windowLayout: GPUBindGroupLayout;
+	windowScanLayout: GPUBindGroupLayout;
+	planLayout: GPUBindGroupLayout;
+	scanLayout: GPUBindGroupLayout;
+	controlLayout: GPUBindGroupLayout;
+	passthroughInputLayout: GPUBindGroupLayout;
+	halfOutputLayout: GPUBindGroupLayout;
+	initBinsPipeline: GPUComputePipeline;
+	binPointsPipeline: GPUComputePipeline;
+	findMinMaxPipeline: GPUComputePipeline;
+	windowPipeline: GPUComputePipeline;
+	windowScanPipeline: GPUComputePipeline;
+	planPipeline: GPUComputePipeline;
+	scanPipeline: GPUComputePipeline;
+	emitPipeline: GPUComputePipeline;
+	passthroughXYPipeline: GPUComputePipeline;
+	passthroughSCPipeline: GPUComputePipeline;
+}
+
+const KERNELS = new WeakMap<GPUDevice, M4Kernels>();
+
+/**
+ * The device's M4 kernels, made by its first line. Nothing in them is a
+ * line's: the binning shader is chosen by the device's features alone.
+ */
+function kernelsFor(device: GPUDevice): M4Kernels {
+	const cached = KERNELS.get(device);
+	if (cached) return cached;
+	const k = {} as M4Kernels;
+	// Group 0 for passes 0, 1, 2 — input data + config + bins
+	k.inputLayout = device.createBindGroupLayout({
+		label: 'm4-input-layout',
+		entries: [
+			{ binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+			{ binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+			{ binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+			{ binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+			{ binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+			{ binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } }
+		]
+	});
+
+	// Group 1 for control (merged indirect+decision)
+	k.controlLayout = device.createBindGroupLayout({
+		label: 'm4-control-layout',
+		entries: [{ binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } }]
+	});
+
+	// Group 0 for pass 5 (emit) — x, y, color, config, plan (no decision)
+	k.emitInputLayout = device.createBindGroupLayout({
+		label: 'm4-emit-input-layout',
+		entries: [
+			{ binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+			{ binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+			{ binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+			{ binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+			{ binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } }
+		]
+	});
+
+	// Group 1 for output arrays — pass 5
+	k.outputLayout = device.createBindGroupLayout({
+		label: 'm4-output-layout',
+		entries: [
+			{ binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+			{ binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+			{ binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+			{ binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } }
+		]
+	});
+
+	// Group 0 for pass 3 (plan) — x, y, config, bins (read as plain u32s), plan
+	k.planLayout = device.createBindGroupLayout({
+		label: 'm4-plan-layout',
+		entries: [
+			{ binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+			{ binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+			{ binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+			{ binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+			{ binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } }
+		]
+	});
+
+	// Windowed passthrough: config, bins (read as plain u32s), windows
+	k.windowLayout = device.createBindGroupLayout({
+		label: 'm4-window-layout',
+		entries: [
+			{ binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+			{ binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+			{ binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } }
+		]
+	});
+
+	// Windowed passthrough's offsets: config, windows, control (the draw's count)
+	k.windowScanLayout = device.createBindGroupLayout({
+		label: 'm4-window-scan-layout',
+		entries: [
+			{ binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+			{ binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+			{ binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } }
+		]
+	});
+
+	// Group 0 for pass 4 (scan) — config, plan
+	k.scanLayout = device.createBindGroupLayout({
+		label: 'm4-scan-layout',
+		entries: [
+			{ binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+			{ binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } }
+		]
+	});
+
+	// Group 0 for pass 6a/6b (passthrough) — 2 data + config + control + windows
+	k.passthroughInputLayout = device.createBindGroupLayout({
+		label: 'm4-passthrough-input-layout',
+		entries: [
+			{ binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+			{ binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
+			{ binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
+			{ binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+			{ binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } }
+		]
+	});
+
+	// Group 1 for pass 6a/6b — 2 output channels
+	k.halfOutputLayout = device.createBindGroupLayout({
+		label: 'm4-half-output-layout',
+		entries: [
+			{ binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+			{ binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } }
+		]
+	});
+
+	// Pass 0: [inputLayout, controlLayout]
+	const inputControlLayout = device.createPipelineLayout({
+		label: 'm4-input-control-layout',
+		bindGroupLayouts: [k.inputLayout, k.controlLayout]
+	});
+
+	// Passes 1, 2: the same groups, plus the x scale as immediates
+	const inputControlScaleLayout = device.createPipelineLayout({
+		label: 'm4-input-control-scale-layout',
+		bindGroupLayouts: [k.inputLayout, k.controlLayout],
+		immediateSize: X_SCALE_IMMEDIATE_SIZE
+	});
+
+	// Pass 3: [planLayout]
+	const windowLayout = device.createPipelineLayout({
+		label: 'm4-window-pipeline-layout',
+		bindGroupLayouts: [k.windowLayout]
+	});
+	const windowScanLayout = device.createPipelineLayout({
+		label: 'm4-window-scan-pipeline-layout',
+		bindGroupLayouts: [k.windowScanLayout]
+	});
+
+	// The decision (control[4]) as group 1, which the plan reads.
+	// The x scale as immediates: a boundary bin's side of the view.
+	const planLayout = device.createPipelineLayout({
+		label: 'm4-plan-pipeline-layout',
+		bindGroupLayouts: [k.planLayout, k.controlLayout],
+		immediateSize: X_SCALE_IMMEDIATE_SIZE
+	});
+
+	// Pass 4: [scanLayout]
+	const scanLayout = device.createPipelineLayout({
+		label: 'm4-scan-pipeline-layout',
+		bindGroupLayouts: [k.scanLayout]
+	});
+
+	// Pass 5: [emitInputLayout, outputLayout]
+	const emitLayout = device.createPipelineLayout({
+		label: 'm4-emit-layout',
+		bindGroupLayouts: [k.emitInputLayout, k.outputLayout]
+	});
+
+	// Passes 6a, 6b: [passthroughInputLayout, halfOutputLayout]
+	const passthroughLayout = device.createPipelineLayout({
+		label: 'm4-passthrough-layout',
+		bindGroupLayouts: [k.passthroughInputLayout, k.halfOutputLayout]
+	});
+
+	k.initBinsPipeline = device.createComputePipeline({
+		label: 'm4-init-bins',
+		layout: inputControlLayout,
+		compute: {
+			module: device.createShaderModule({ code: INIT_BINS_SHADER }),
+			entryPoint: 'main'
+		}
+	});
+
+	k.binPointsPipeline = device.createComputePipeline({
+		label: 'm4-bin-points',
+		layout: inputControlScaleLayout,
+		compute: {
+			// Subgroup-reduced atomics where the device has them (GPUCoordinator
+			// asks for `subgroups` when the adapter offers it); the same bins.
+			module: device.createShaderModule({
+				code: device.features?.has('subgroups') ? BIN_POINTS_SUBGROUP_SHADER : BIN_POINTS_SHADER
+			}),
+			entryPoint: 'main'
+		}
+	});
+
+	k.findMinMaxPipeline = device.createComputePipeline({
+		label: 'm4-find-minmax',
+		layout: inputControlScaleLayout,
+		compute: {
+			module: device.createShaderModule({ code: FIND_MINMAX_SHADER }),
+			entryPoint: 'main'
+		}
+	});
+
+	k.windowPipeline = device.createComputePipeline({
+		label: 'm4-window',
+		layout: windowLayout,
+		compute: {
+			module: device.createShaderModule({ code: WINDOW_SHADER }),
+			entryPoint: 'main'
+		}
+	});
+
+	k.windowScanPipeline = device.createComputePipeline({
+		label: 'm4-window-scan',
+		layout: windowScanLayout,
+		compute: {
+			module: device.createShaderModule({ code: WINDOW_SCAN_SHADER }),
+			entryPoint: 'main'
+		}
+	});
+
+	k.planPipeline = device.createComputePipeline({
+		label: 'm4-plan',
+		layout: planLayout,
+		compute: {
+			module: device.createShaderModule({ code: PLAN_SHADER }),
+			entryPoint: 'main'
+		}
+	});
+
+	k.scanPipeline = device.createComputePipeline({
+		label: 'm4-scan',
+		layout: scanLayout,
+		compute: {
+			module: device.createShaderModule({ code: SCAN_SHADER }),
+			entryPoint: 'main'
+		}
+	});
+
+	k.emitPipeline = device.createComputePipeline({
+		label: 'm4-emit',
+		layout: emitLayout,
+		compute: {
+			module: device.createShaderModule({ code: EMIT_SHADER }),
+			entryPoint: 'main'
+		}
+	});
+
+	k.passthroughXYPipeline = device.createComputePipeline({
+		label: 'm4-passthrough-xy',
+		layout: passthroughLayout,
+		compute: {
+			module: device.createShaderModule({ code: PASSTHROUGH_XY_SHADER }),
+			entryPoint: 'main'
+		}
+	});
+
+	k.passthroughSCPipeline = device.createComputePipeline({
+		label: 'm4-passthrough-sc',
+		layout: passthroughLayout,
+		compute: {
+			module: device.createShaderModule({ code: PASSTHROUGH_SC_SHADER }),
+			entryPoint: 'main'
+		}
+	});
+	KERNELS.set(device, k);
+	return k;
+}
+
 export class M4Decimator {
 	#device: GPUDevice;
 
-	// Compute pipelines (one per kernel)
-	#initBinsPipeline: GPUComputePipeline | null = null;
-	#binPointsPipeline: GPUComputePipeline | null = null;
-	#findMinMaxPipeline: GPUComputePipeline | null = null;
-	#windowPipeline: GPUComputePipeline | null = null;
-	#windowScanPipeline: GPUComputePipeline | null = null;
-	#planPipeline: GPUComputePipeline | null = null;
-	#scanPipeline: GPUComputePipeline | null = null;
-	#emitPipeline: GPUComputePipeline | null = null;
-	#passthroughXYPipeline: GPUComputePipeline | null = null;
-	#passthroughSCPipeline: GPUComputePipeline | null = null;
-
-	// Bind group layouts
-	#inputLayout: GPUBindGroupLayout | null = null;
-	#emitInputLayout: GPUBindGroupLayout | null = null;
-	#outputLayout: GPUBindGroupLayout | null = null;
-	#windowLayout: GPUBindGroupLayout | null = null;
-	#windowScanLayout: GPUBindGroupLayout | null = null;
-	#planLayout: GPUBindGroupLayout | null = null;
-	#scanLayout: GPUBindGroupLayout | null = null;
-	#controlLayout: GPUBindGroupLayout | null = null;
-	#passthroughInputLayout: GPUBindGroupLayout | null = null;
-	#halfOutputLayout: GPUBindGroupLayout | null = null;
+	/** The device's layouts and pipelines, shared by its lines. */
+	#k: M4Kernels;
 
 	// Buffers
 	#configBuffer: GPUBuffer | null = null;
@@ -222,8 +485,7 @@ export class M4Decimator {
 	constructor(device: GPUDevice, scales: M4ScaleSource) {
 		this.#device = device;
 		this.#scales = scales;
-		this.#createLayouts();
-		this.#createPipelines();
+		this.#k = kernelsFor(device);
 		this.#createConfigBuffer();
 		this.#createControlBuffers();
 	}
@@ -320,7 +582,7 @@ export class M4Decimator {
 			});
 			this.#windowBindGroup = this.#device.createBindGroup({
 				label: 'm4-window',
-				layout: this.#windowLayout!,
+				layout: this.#k.windowLayout,
 				entries: [
 					{ binding: 0, resource: { buffer: this.#configBuffer! } },
 					{ binding: 1, resource: { buffer: this.#binBuffer } },
@@ -329,7 +591,7 @@ export class M4Decimator {
 			});
 			this.#windowScanBindGroup = this.#device.createBindGroup({
 				label: 'm4-window-scan',
-				layout: this.#windowScanLayout!,
+				layout: this.#k.windowScanLayout,
 				entries: [
 					{ binding: 0, resource: { buffer: this.#configBuffer! } },
 					{ binding: 1, resource: { buffer: this.#windowBuffer } },
@@ -338,7 +600,7 @@ export class M4Decimator {
 			});
 			this.#scanBindGroup = this.#device.createBindGroup({
 				label: 'm4-scan',
-				layout: this.#scanLayout!,
+				layout: this.#k.scanLayout,
 				entries: [
 					{ binding: 0, resource: { buffer: this.#configBuffer! } },
 					{ binding: 1, resource: { buffer: this.#planBuffer } }
@@ -435,7 +697,7 @@ export class M4Decimator {
 		let pass = commandEncoder.beginComputePass(split ? SPLIT_PASSES[0] : this.#passDescriptor);
 
 		// 0: Decision + initialize bins
-		pass.setPipeline(this.#initBinsPipeline!);
+		pass.setPipeline(this.#k.initBinsPipeline);
 		pass.setBindGroup(0, this.#inputBindGroups.get('initBins')!);
 		pass.setBindGroup(1, this.#controlBindGroup!);
 		pass.dispatchWorkgroups(binWorkgroups);
@@ -444,7 +706,7 @@ export class M4Decimator {
 		// 1: Count visible points + bin points (if decimating). It and the next
 		// read the x scale as immediates; each pushes its own, after its
 		// pipeline, so neither relies on what the other left.
-		pass.setPipeline(this.#binPointsPipeline!);
+		pass.setPipeline(this.#k.binPointsPipeline);
 		pass.setBindGroup(0, this.#inputBindGroups.get('binPoints')!);
 		pass.setBindGroup(1, this.#controlBindGroup!);
 		pass.setImmediates(0, this.#xScale);
@@ -454,18 +716,18 @@ export class M4Decimator {
 		// Windowed (a passthrough, or auto counting the rows in view): each
 		// series' window, then their offsets, the draw's count and, in auto, the
 		// decision (both return at once otherwise).
-		pass.setPipeline(this.#windowPipeline!);
+		pass.setPipeline(this.#k.windowPipeline);
 		pass.setBindGroup(0, this.#windowBindGroup!);
 		pass.dispatchWorkgroups(this.#numSeries);
 
 		if (split) pass = this.#nextPass(commandEncoder, pass, 3);
-		pass.setPipeline(this.#windowScanPipeline!);
+		pass.setPipeline(this.#k.windowScanPipeline);
 		pass.setBindGroup(0, this.#windowScanBindGroup!);
 		pass.dispatchWorkgroups(1);
 
 		if (split) pass = this.#nextPass(commandEncoder, pass, 4);
 		// 2: Find min/max indices (skips unless decimating: control[4])
-		pass.setPipeline(this.#findMinMaxPipeline!);
+		pass.setPipeline(this.#k.findMinMaxPipeline);
 		pass.setBindGroup(0, this.#inputBindGroups.get('findMinMax')!);
 		pass.setBindGroup(1, this.#controlBindGroup!);
 		pass.setImmediates(0, this.#xScale);
@@ -473,7 +735,7 @@ export class M4Decimator {
 
 		if (split) pass = this.#nextPass(commandEncoder, pass, 5);
 		// 3: Plan each bin: its unique points and their count (empty unless decimating)
-		pass.setPipeline(this.#planPipeline!);
+		pass.setPipeline(this.#k.planPipeline);
 		pass.setBindGroup(0, this.#inputBindGroups.get('plan')!);
 		pass.setBindGroup(1, this.#controlBindGroup!);
 		pass.setImmediates(0, this.#xScale);
@@ -481,27 +743,27 @@ export class M4Decimator {
 
 		if (split) pass = this.#nextPass(commandEncoder, pass, 6);
 		// 4: Each bin's offset in its series: a workgroup a series
-		pass.setPipeline(this.#scanPipeline!);
+		pass.setPipeline(this.#k.scanPipeline);
 		pass.setBindGroup(0, this.#scanBindGroup!);
 		pass.dispatchWorkgroups(this.#numSeries);
 
 		if (split) pass = this.#nextPass(commandEncoder, pass, 7);
 		// 5: Emit at final places, NaN after (always runs: all NaN in passthrough)
-		pass.setPipeline(this.#emitPipeline!);
+		pass.setPipeline(this.#k.emitPipeline);
 		pass.setBindGroup(0, this.#inputBindGroups.get('emit')!);
 		pass.setBindGroup(1, this.#outputBindGroup!);
 		pass.dispatchWorkgroups(binWorkgroups);
 
 		if (split) pass = this.#nextPass(commandEncoder, pass, 8);
 		// 6a: Passthrough x,y copy + set indirect count (skips in decimate)
-		pass.setPipeline(this.#passthroughXYPipeline!);
+		pass.setPipeline(this.#k.passthroughXYPipeline);
 		pass.setBindGroup(0, this.#passXYInputBindGroup!);
 		pass.setBindGroup(1, this.#passXYOutputBindGroup!);
 		pass.dispatchWorkgroups(pointWorkgroups);
 
 		if (split) pass = this.#nextPass(commandEncoder, pass, 9);
 		// 6b: Passthrough series,color copy (skips in decimate)
-		pass.setPipeline(this.#passthroughSCPipeline!);
+		pass.setPipeline(this.#k.passthroughSCPipeline);
 		pass.setBindGroup(0, this.#passSCInputBindGroup!);
 		pass.setBindGroup(1, this.#passSCOutputBindGroup!);
 		pass.dispatchWorkgroups(pointWorkgroups);
@@ -689,7 +951,7 @@ export class M4Decimator {
 
 		this.#controlBindGroup = this.#device.createBindGroup({
 			label: 'm4-control-bind-group',
-			layout: this.#controlLayout!,
+			layout: this.#k.controlLayout,
 			entries: [{ binding: 0, resource: { buffer: this.#controlBuffer } }]
 		});
 	}
@@ -752,7 +1014,7 @@ export class M4Decimator {
 
 		this.#outputBindGroup = this.#device.createBindGroup({
 			label: 'm4-output-bind-group',
-			layout: this.#outputLayout!,
+			layout: this.#k.outputLayout,
 			entries: [
 				{ binding: 0, resource: { buffer: this.#outputBuffers.x! } },
 				{ binding: 1, resource: { buffer: this.#outputBuffers.y! } },
@@ -778,259 +1040,6 @@ export class M4Decimator {
 		if (needed <= this.#outputCapacity) return;
 		this.#allocateOutputBuffers(needed);
 		this.#inputBindGroups.clear();
-	}
-
-	#createLayouts(): void {
-		// Group 0 for passes 0, 1, 2 — input data + config + bins
-		this.#inputLayout = this.#device.createBindGroupLayout({
-			label: 'm4-input-layout',
-			entries: [
-				{ binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
-				{ binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
-				{ binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
-				{ binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
-				{ binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-				{ binding: 5, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } }
-			]
-		});
-
-		// Group 1 for control (merged indirect+decision)
-		this.#controlLayout = this.#device.createBindGroupLayout({
-			label: 'm4-control-layout',
-			entries: [{ binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } }]
-		});
-
-		// Group 0 for pass 5 (emit) — x, y, color, config, plan (no decision)
-		this.#emitInputLayout = this.#device.createBindGroupLayout({
-			label: 'm4-emit-input-layout',
-			entries: [
-				{ binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
-				{ binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
-				{ binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
-				{ binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-				{ binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } }
-			]
-		});
-
-		// Group 1 for output arrays — pass 5
-		this.#outputLayout = this.#device.createBindGroupLayout({
-			label: 'm4-output-layout',
-			entries: [
-				{ binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
-				{ binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
-				{ binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
-				{ binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } }
-			]
-		});
-
-		// Group 0 for pass 3 (plan) — x, y, config, bins (read as plain u32s), plan
-		this.#planLayout = this.#device.createBindGroupLayout({
-			label: 'm4-plan-layout',
-			entries: [
-				{ binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
-				{ binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
-				{ binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-				{ binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
-				{ binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } }
-			]
-		});
-
-		// Windowed passthrough: config, bins (read as plain u32s), windows
-		this.#windowLayout = this.#device.createBindGroupLayout({
-			label: 'm4-window-layout',
-			entries: [
-				{ binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-				{ binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
-				{ binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } }
-			]
-		});
-
-		// Windowed passthrough's offsets: config, windows, control (the draw's count)
-		this.#windowScanLayout = this.#device.createBindGroupLayout({
-			label: 'm4-window-scan-layout',
-			entries: [
-				{ binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-				{ binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
-				{ binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } }
-			]
-		});
-
-		// Group 0 for pass 4 (scan) — config, plan
-		this.#scanLayout = this.#device.createBindGroupLayout({
-			label: 'm4-scan-layout',
-			entries: [
-				{ binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-				{ binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } }
-			]
-		});
-
-		// Group 0 for pass 6a/6b (passthrough) — 2 data + config + control + windows
-		this.#passthroughInputLayout = this.#device.createBindGroupLayout({
-			label: 'm4-passthrough-input-layout',
-			entries: [
-				{ binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
-				{ binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } },
-				{ binding: 2, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
-				{ binding: 3, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
-				{ binding: 4, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'read-only-storage' } }
-			]
-		});
-
-		// Group 1 for pass 6a/6b — 2 output channels
-		this.#halfOutputLayout = this.#device.createBindGroupLayout({
-			label: 'm4-half-output-layout',
-			entries: [
-				{ binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
-				{ binding: 1, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } }
-			]
-		});
-	}
-
-	#createPipelines(): void {
-		// Pass 0: [inputLayout, controlLayout]
-		const inputControlLayout = this.#device.createPipelineLayout({
-			label: 'm4-input-control-layout',
-			bindGroupLayouts: [this.#inputLayout!, this.#controlLayout!]
-		});
-
-		// Passes 1, 2: the same groups, plus the x scale as immediates
-		const inputControlScaleLayout = this.#device.createPipelineLayout({
-			label: 'm4-input-control-scale-layout',
-			bindGroupLayouts: [this.#inputLayout!, this.#controlLayout!],
-			immediateSize: X_SCALE_IMMEDIATE_SIZE
-		});
-
-		// Pass 3: [planLayout]
-		const windowLayout = this.#device.createPipelineLayout({
-			label: 'm4-window-pipeline-layout',
-			bindGroupLayouts: [this.#windowLayout!]
-		});
-		const windowScanLayout = this.#device.createPipelineLayout({
-			label: 'm4-window-scan-pipeline-layout',
-			bindGroupLayouts: [this.#windowScanLayout!]
-		});
-
-		// The decision (control[4]) as group 1, which the plan reads.
-		// The x scale as immediates: a boundary bin's side of the view.
-		const planLayout = this.#device.createPipelineLayout({
-			label: 'm4-plan-pipeline-layout',
-			bindGroupLayouts: [this.#planLayout!, this.#controlLayout!],
-			immediateSize: X_SCALE_IMMEDIATE_SIZE
-		});
-
-		// Pass 4: [scanLayout]
-		const scanLayout = this.#device.createPipelineLayout({
-			label: 'm4-scan-pipeline-layout',
-			bindGroupLayouts: [this.#scanLayout!]
-		});
-
-		// Pass 5: [emitInputLayout, outputLayout]
-		const emitLayout = this.#device.createPipelineLayout({
-			label: 'm4-emit-layout',
-			bindGroupLayouts: [this.#emitInputLayout!, this.#outputLayout!]
-		});
-
-		// Passes 6a, 6b: [passthroughInputLayout, halfOutputLayout]
-		const passthroughLayout = this.#device.createPipelineLayout({
-			label: 'm4-passthrough-layout',
-			bindGroupLayouts: [this.#passthroughInputLayout!, this.#halfOutputLayout!]
-		});
-
-		this.#initBinsPipeline = this.#device.createComputePipeline({
-			label: 'm4-init-bins',
-			layout: inputControlLayout,
-			compute: {
-				module: this.#device.createShaderModule({ code: INIT_BINS_SHADER }),
-				entryPoint: 'main'
-			}
-		});
-
-		this.#binPointsPipeline = this.#device.createComputePipeline({
-			label: 'm4-bin-points',
-			layout: inputControlScaleLayout,
-			compute: {
-				// Subgroup-reduced atomics where the device has them (GPUCoordinator
-				// asks for `subgroups` when the adapter offers it); the same bins.
-				module: this.#device.createShaderModule({
-					code: this.#device.features?.has('subgroups')
-						? BIN_POINTS_SUBGROUP_SHADER
-						: BIN_POINTS_SHADER
-				}),
-				entryPoint: 'main'
-			}
-		});
-
-		this.#findMinMaxPipeline = this.#device.createComputePipeline({
-			label: 'm4-find-minmax',
-			layout: inputControlScaleLayout,
-			compute: {
-				module: this.#device.createShaderModule({ code: FIND_MINMAX_SHADER }),
-				entryPoint: 'main'
-			}
-		});
-
-		this.#windowPipeline = this.#device.createComputePipeline({
-			label: 'm4-window',
-			layout: windowLayout,
-			compute: {
-				module: this.#device.createShaderModule({ code: WINDOW_SHADER }),
-				entryPoint: 'main'
-			}
-		});
-
-		this.#windowScanPipeline = this.#device.createComputePipeline({
-			label: 'm4-window-scan',
-			layout: windowScanLayout,
-			compute: {
-				module: this.#device.createShaderModule({ code: WINDOW_SCAN_SHADER }),
-				entryPoint: 'main'
-			}
-		});
-
-		this.#planPipeline = this.#device.createComputePipeline({
-			label: 'm4-plan',
-			layout: planLayout,
-			compute: {
-				module: this.#device.createShaderModule({ code: PLAN_SHADER }),
-				entryPoint: 'main'
-			}
-		});
-
-		this.#scanPipeline = this.#device.createComputePipeline({
-			label: 'm4-scan',
-			layout: scanLayout,
-			compute: {
-				module: this.#device.createShaderModule({ code: SCAN_SHADER }),
-				entryPoint: 'main'
-			}
-		});
-
-		this.#emitPipeline = this.#device.createComputePipeline({
-			label: 'm4-emit',
-			layout: emitLayout,
-			compute: {
-				module: this.#device.createShaderModule({ code: EMIT_SHADER }),
-				entryPoint: 'main'
-			}
-		});
-
-		this.#passthroughXYPipeline = this.#device.createComputePipeline({
-			label: 'm4-passthrough-xy',
-			layout: passthroughLayout,
-			compute: {
-				module: this.#device.createShaderModule({ code: PASSTHROUGH_XY_SHADER }),
-				entryPoint: 'main'
-			}
-		});
-
-		this.#passthroughSCPipeline = this.#device.createComputePipeline({
-			label: 'm4-passthrough-sc',
-			layout: passthroughLayout,
-			compute: {
-				module: this.#device.createShaderModule({ code: PASSTHROUGH_SC_SHADER }),
-				entryPoint: 'main'
-			}
-		});
 	}
 
 	#ensureInputBindGroups(inputBuffers: M4InputBuffers): void {
@@ -1066,14 +1075,14 @@ export class M4Decimator {
 			'initBins',
 			this.#device.createBindGroup({
 				label: 'm4-input-initBins',
-				layout: this.#inputLayout!,
+				layout: this.#k.inputLayout,
 				entries: makeEntries(false)
 			})
 		);
 
 		const dataBindGroup = this.#device.createBindGroup({
 			label: 'm4-input-data',
-			layout: this.#inputLayout!,
+			layout: this.#k.inputLayout,
 			entries: makeEntries(true)
 		});
 
@@ -1084,7 +1093,7 @@ export class M4Decimator {
 			'plan',
 			this.#device.createBindGroup({
 				label: 'm4-input-plan',
-				layout: this.#planLayout!,
+				layout: this.#k.planLayout,
 				entries: [
 					{ binding: 0, resource: { buffer: inputBuffers.x } },
 					{ binding: 1, resource: { buffer: inputBuffers.y } },
@@ -1099,7 +1108,7 @@ export class M4Decimator {
 			'emit',
 			this.#device.createBindGroup({
 				label: 'm4-input-emit',
-				layout: this.#emitInputLayout!,
+				layout: this.#k.emitInputLayout,
 				entries: [
 					{ binding: 0, resource: { buffer: inputBuffers.x } },
 					{ binding: 1, resource: { buffer: inputBuffers.y } },
@@ -1121,7 +1130,7 @@ export class M4Decimator {
 		// Pass 6a input: xIn, yIn, config, control, windows
 		this.#passXYInputBindGroup = this.#device.createBindGroup({
 			label: 'm4-pass-xy-input',
-			layout: this.#passthroughInputLayout!,
+			layout: this.#k.passthroughInputLayout,
 			entries: [
 				{ binding: 0, resource: { buffer: inputBuffers.x } },
 				{ binding: 1, resource: { buffer: inputBuffers.y } },
@@ -1134,7 +1143,7 @@ export class M4Decimator {
 		// Pass 6b input: seriesIn, colorIn, config, control, windows
 		this.#passSCInputBindGroup = this.#device.createBindGroup({
 			label: 'm4-pass-sc-input',
-			layout: this.#passthroughInputLayout!,
+			layout: this.#k.passthroughInputLayout,
 			entries: [
 				{ binding: 0, resource: { buffer: inputBuffers.series } },
 				{ binding: 1, resource: { buffer: inputBuffers.color } },
@@ -1147,7 +1156,7 @@ export class M4Decimator {
 		// Pass 6a output: xOut, yOut
 		this.#passXYOutputBindGroup = this.#device.createBindGroup({
 			label: 'm4-pass-xy-output',
-			layout: this.#halfOutputLayout!,
+			layout: this.#k.halfOutputLayout,
 			entries: [
 				{ binding: 0, resource: { buffer: this.#outputBuffers.x! } },
 				{ binding: 1, resource: { buffer: this.#outputBuffers.y! } }
@@ -1157,7 +1166,7 @@ export class M4Decimator {
 		// Pass 6b output: seriesOut, colorOut
 		this.#passSCOutputBindGroup = this.#device.createBindGroup({
 			label: 'm4-pass-sc-output',
-			layout: this.#halfOutputLayout!,
+			layout: this.#k.halfOutputLayout,
 			entries: [
 				{ binding: 0, resource: { buffer: this.#outputBuffers.series! } },
 				{ binding: 1, resource: { buffer: this.#outputBuffers.color! } }

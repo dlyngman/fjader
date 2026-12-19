@@ -10,7 +10,7 @@ beforeAll(() => {
 	g.GPUShaderStage ??= { COMPUTE: 4 };
 });
 
-function setup(opts: { split?: boolean; features?: string[] } = {}) {
+function setup(opts: { split?: boolean; features?: string[]; device?: GPUDevice } = {}) {
 	const log: string[] = [];
 	const destroyed: string[] = [];
 	const buffer = (label = '') =>
@@ -19,15 +19,22 @@ function setup(opts: { split?: boolean; features?: string[] } = {}) {
 	const gpu: string[] = [];
 	/** Each compute pipeline's shader, by the pipeline's label. */
 	const shaders = new Map<string, string>();
-	const device = {
+	const made = { pipelines: 0, shaders: 0, layouts: 0 };
+	const device = (opts.device ?? {
 		// The test devices of older tests have no `features`: left out, as there.
 		...(opts.features ? { features: new Set(opts.features) } : {}),
 		createBuffer: ({ label }: { label?: string }) => {
 			gpu.push(`create ${label}`);
 			return buffer(label);
 		},
-		createShaderModule: ({ code }: { code: string }) => ({ code }),
-		createBindGroupLayout: () => ({}),
+		createShaderModule: ({ code }: { code: string }) => {
+			made.shaders++;
+			return { code };
+		},
+		createBindGroupLayout: () => {
+			made.layouts++;
+			return {};
+		},
 		createPipelineLayout: () => ({}),
 		createComputePipeline: ({
 			label,
@@ -36,6 +43,7 @@ function setup(opts: { split?: boolean; features?: string[] } = {}) {
 			label?: string;
 			compute: { module: { code: string } };
 		}) => {
+			made.pipelines++;
 			shaders.set(label ?? '', compute.module.code);
 			return { label };
 		},
@@ -44,7 +52,7 @@ function setup(opts: { split?: boolean; features?: string[] } = {}) {
 			return { label };
 		},
 		queue: { writeBuffer: (b: { label: string }) => gpu.push(`write ${b.label}`) }
-	} as unknown as GPUDevice;
+	}) as unknown as GPUDevice;
 	const encoder = {
 		beginComputePass({ label }: { label?: string }) {
 			log.push(`pass ${label}`);
@@ -80,7 +88,20 @@ function setup(opts: { split?: boolean; features?: string[] } = {}) {
 		m4.encode(encoder, buffers, points, version, originX);
 		return [...log];
 	};
-	return { m4, scale, origins, inputs, buffer, frame, retired, destroyed, gpu, shaders };
+	return {
+		m4,
+		device,
+		made,
+		scale,
+		origins,
+		inputs,
+		buffer,
+		frame,
+		retired,
+		destroyed,
+		gpu,
+		shaders
+	};
 }
 
 describe('M4Decimator.outputFor', () => {
@@ -173,6 +194,23 @@ describe('M4Decimator binning kernel', () => {
 		for (const [label, code] of plain) {
 			if (label !== 'm4-bin-points') expect(sub.get(label), label).toBe(code);
 		}
+	});
+});
+
+describe('M4Decimator kernels', () => {
+	it('are made once a device: a second line on it makes no pipeline, shader or layout', () => {
+		const first = setup();
+		expect(first.made.pipelines).toBe(10);
+		const counts = { ...first.made };
+		const second = setup({ device: first.device });
+		expect(first.made).toEqual(counts);
+		// The shared kernels still run: the second line encodes its ten dispatches.
+		expect(second.frame().filter((c) => c === 'dispatch')).toHaveLength(10);
+	});
+
+	it('are made again for another device', () => {
+		setup();
+		expect(setup().made.pipelines).toBe(10);
 	});
 });
 
