@@ -188,7 +188,8 @@ export function ruleMark(rule: RuleChannels, props: RuleProps): RuleView {
 		() => (entry ? entry.stroke : constantStroke),
 		() => (entry ? entry.scheme : props.scheme()),
 		'stroke',
-		() => props.table(),
+		// The entry's table, as the other marks read it; a rule of constants has none.
+		() => (entry ? entry.table : props.table()),
 		() => setup,
 		scaleRegistry,
 		chartContext,
