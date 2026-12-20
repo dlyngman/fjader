@@ -68,8 +68,13 @@ export interface RendererHostOptions {
 	 * the mark's presence says.
 	 */
 	initialLayerAlpha?: number;
-	/** Declared `opacity` uniform slot: the mark's opacity, eased (BaseGPURenderer.easeOpacityTo). */
-	opacity?: { binding: number; offset: number } | null;
+	/**
+	 * Declared `opacity` uniform slot and the mark's opacity: the host eases the
+	 * renderer's uniform to `value` whenever it changes (BaseGPURenderer.easeOpacityTo),
+	 * with no commit; a new renderer starts at it. The driver writes 1 at the
+	 * offset in its own uniform, and the renderer writes its value over that.
+	 */
+	opacity?: { binding: number; offset: number; value: () => number } | null;
 	/** Declared colour scale index slot: a rebin crossfade freezes its outgoing rows' colour. */
 	colorScaleIndex?: { binding: number; offset: number } | null;
 	/** Optional lookup for a commit-rest callback; null/undefined skips rest work. */
@@ -184,6 +189,17 @@ export class RendererHost {
 			if (renderer) untrack(() => void renderer.syncScaleTypes());
 		});
 
+		// The opacity, eased on the renderer's uniform: a scrubbed opacity, or a
+		// layer dimming the mark under it, glides with no commit.
+		const opacityValue = options.opacity?.value;
+		if (opacityValue) {
+			$effect(() => {
+				const value = opacityValue();
+				const renderer = this.renderer;
+				untrack(() => renderer?.easeOpacityTo(value));
+			});
+		}
+
 		// A faceted layer draws in each facet cell, registered as the cells resolve.
 		const { draw, faceted, retainId, gpuCoordinator } = options;
 		if (draw && faceted) {
@@ -287,7 +303,7 @@ export class RendererHost {
 				readsChartScales,
 				space,
 				layerAlpha,
-				opacity,
+				opacity: opacity ? { binding: opacity.binding, offset: opacity.offset } : null,
 				colorScaleIndex,
 				getCommitRest,
 				originsFrom,

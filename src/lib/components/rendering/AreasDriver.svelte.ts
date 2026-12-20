@@ -238,6 +238,11 @@ export function areasDriver(context: AreasContext, inputs: AreasInputs): AreasDr
 		zIndex,
 		label: 'Areas',
 		layerAlpha: { binding: AREA_BINDINGS.CONSTANTS, offset: UNIFORM_OFFSETS.LAYER_ALPHA },
+		opacity: {
+			binding: AREA_BINDINGS.CONSTANTS,
+			offset: UNIFORM_OFFSETS.FILL_OPACITY,
+			value: () => fillOpacity
+		},
 		// The renderer this one replaces and is kept as (RendererHost.end).
 		retainId: inputs.markId || undefined,
 		geometry: { vertices: () => createAreaGeometry(resolution), label: `areas-geometry-${curve}` },
@@ -268,6 +273,8 @@ export function areasDriver(context: AreasContext, inputs: AreasInputs): AreasDr
 		view.setUint32(UNIFORM_OFFSETS.GRID_SERIES, 0, true);
 		view.setUint32(UNIFORM_OFFSETS.SAMPLED, 1, true);
 		view.setFloat32(UNIFORM_OFFSETS.LAYER_ALPHA, renderer?.layerAlpha ?? 1, true);
+		// The fill opacity as drawn now: one easing goes on in the copy.
+		view.setFloat32(UNIFORM_OFFSETS.FILL_OPACITY, renderer?.opacity ?? 1, true);
 		return bytes;
 	};
 	/** One sub-segment's quad: what a sample is drawn with (its dots are hidden). */
@@ -748,7 +755,8 @@ export function areasDriver(context: AreasContext, inputs: AreasInputs): AreasDr
 		view.setFloat32(UNIFORM_OFFSETS.CONSTANT_COLOR + 4, constantColor[1], LE);
 		view.setFloat32(UNIFORM_OFFSETS.CONSTANT_COLOR + 8, constantColor[2], LE);
 		view.setFloat32(UNIFORM_OFFSETS.CONSTANT_COLOR + 12, constantColor[3], LE);
-		view.setFloat32(UNIFORM_OFFSETS.FILL_OPACITY, fillOpacity, LE);
+		// The renderer's to keep (RendererHost `opacity`): written back over this.
+		view.setFloat32(UNIFORM_OFFSETS.FILL_OPACITY, 1, LE);
 		view.setFloat32(UNIFORM_OFFSETS.DOT_RADIUS, dotRadius, LE);
 		view.setUint32(UNIFORM_OFFSETS.SHOW_BOTTOM_DOTS, showBottomDots ? 1 : 0, LE);
 		view.setFloat32(UNIFORM_OFFSETS.FULL_DOMAIN_SPAN, fullDomainSpan, LE);

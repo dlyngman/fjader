@@ -23,6 +23,9 @@ import {
 import { buildReactiveConfig } from './utils/reactive-config';
 import type { ColorProp, FieldRef } from '$lib/types';
 
+/** One alpha for every rule, read by stride 0: the same array for every commit, never uploaded again. */
+const ONE = new Float32Array([1]);
+
 /** A rule's channels, named for what they are rather than for an axis. */
 export interface RuleChannels {
 	markId: string;
@@ -314,15 +317,9 @@ export function ruleMark(rule: RuleChannels, props: RuleProps): RuleView {
 		return setup ? setup.edgeData(X2, array) : array();
 	});
 
-	const opacityData = $derived(
-		resolveChannelData({
-			value: entry?.opacity ?? props.opacity(),
-			channel: 'opacity',
-			dataAccessor: setup?.data,
-			instanceCount,
-			fallback: 1
-		})
-	);
+	// A rule's opacity is a constant: the renderer's uniform, eased when it
+	// changes (RendererHost `opacity`), over one alpha read by stride 0.
+	const opacity = $derived(entry?.opacity ?? props.opacity());
 
 	host.mountTooltip(() =>
 		buildTooltipConfig({
@@ -370,7 +367,10 @@ export function ruleMark(rule: RuleChannels, props: RuleProps): RuleView {
 			return markColor.data;
 		},
 		get alphaData() {
-			return opacityData;
+			return ONE;
+		},
+		get opacity() {
+			return opacity;
 		},
 		get colorMode() {
 			return markColor.colorMode;
