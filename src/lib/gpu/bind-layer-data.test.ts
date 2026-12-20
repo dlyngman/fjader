@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { bindLayerData } from './GPUCoordinator.svelte';
+import { bindLayerData } from './bind-layer-data';
 
 /**
  * A layer's data bind group is set in the run's pass only once its external
