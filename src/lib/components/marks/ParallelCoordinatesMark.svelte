@@ -69,6 +69,7 @@
 			columns: () => columns,
 			stroke: () => stroke,
 			scheme: () => scheme,
+			opacity: () => opacity,
 			selection: () => selection,
 			selectionResponse: () => selectionResponse,
 			nulls: () => nulls,
@@ -213,7 +214,7 @@
 		axisScaleIds={currentScaleIds}
 		axisXPositions={currentAxisXPositions}
 		{strokeWidth}
-		{opacity}
+		opacity={entry.opacity ?? 1}
 		{curve}
 		{rowCount}
 		axisCount={columnNames.length}

@@ -154,6 +154,7 @@ const MARK_NUMERIC_CHANNELS: Record<string, Record<string, NumericChannelDef>> =
 		r: { prop: 'r', min: 0.5, max: 30, step: 0.5, decimals: 1 }
 	},
 	line: {
+		opacity: { prop: 'opacity', min: 0, max: 1, step: 0.05, decimals: 2 },
 		strokeWidth: { prop: 'strokeWidth', min: 0.5, max: 10, step: 0.5, decimals: 1 }
 	},
 	areay: {
