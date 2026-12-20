@@ -17,6 +17,13 @@ export interface FrameUniformInputs {
 	_facetVersion: number;
 }
 
+/**
+ * Bytes of a chart's frame uniforms (FrameUniforms in ScaleTemplateSystem):
+ * resolution, range, DPR, facet index, null colour; the plot's origin and
+ * the cell's size for layers in the margins; the Other colour.
+ */
+export const FRAME_UNIFORM_BYTES = 96;
+
 export function frameUniformIsStale(chart: FrameUniformInputs): boolean {
 	return !!chart.facetScale && chart.facetScale._version !== chart._facetVersion;
 }
