@@ -400,17 +400,7 @@ export class PanImages {
 			}
 		}
 		const whole = prep.slices === 0;
-		const imagePass = this.#beginImagePass(encoder, chart, face, whole || prep.next === 0);
-		const bound = bindLayerData(imagePass, layer.renderer, null);
-		const drew =
-			bound !== null &&
-			(whole
-				? (layer.draw(imagePass), true)
-				: (layer.drawImageSlice?.(imagePass, prep.next) ?? false));
-		imagePass.end();
-		// As drawn: see #contentAsDrawn.
-		if (drew && (whole || prep.next === 0)) face.content = this.#contentAsDrawn(layer);
-		if (!drew) {
+		if (!this.#drawFace(encoder, chart, face, whole, prep.next)) {
 			this.count('prep:stopped');
 			this.#prep = null;
 			return;
@@ -1382,15 +1372,9 @@ export class PanImages {
 	 */
 	draw(encoder: GPUCommandEncoder, chart: ChartConfig): void {
 		const image = chart.image!;
-		const layer = image.layer;
 		if (chart.imageWhole) {
 			const front = image.front!;
-			const pass = this.#beginImagePass(encoder, chart, front, true);
-			const bound = bindLayerData(pass, layer.renderer, null);
-			if (bound !== null) layer.draw(pass);
-			pass.end();
-			front.drawn = bound !== null;
-			front.content = this.#contentAsDrawn(layer);
+			front.drawn = this.#drawFace(encoder, chart, front, true, 0);
 			// Not drawable now (a buffer given up): the layer is drawn instead.
 			if (!front.drawn) chart.imageUse = null;
 			return;
@@ -1400,12 +1384,7 @@ export class PanImages {
 		const slice = chart.imageSlice;
 		if (slice < 0) return;
 		const back = image.back!;
-		const pass = this.#beginImagePass(encoder, chart, back, slice === 0);
-		const bound = bindLayerData(pass, layer.renderer, null);
-		const drew = bound !== null && (layer.drawImageSlice?.(pass, slice) ?? false);
-		pass.end();
-		if (drew && slice === 0) back.content = this.#contentAsDrawn(layer);
-		if (!drew) {
+		if (!this.#drawFace(encoder, chart, back, false, slice)) {
 			this.count('renew:stopped');
 			image.next = -1;
 			image.back = null;
@@ -1424,6 +1403,34 @@ export class PanImages {
 		image.admit = 0;
 		image.back = null;
 		image.next = -1;
+	}
+
+	/**
+	 * Draw the chart's image layer into `face`: `whole`, or its slice
+	 * `slice` (drawn onto what the face holds, the first cleared), under the
+	 * face's frame and widened scales. False when it drew nothing: its data
+	 * could not be bound, or the slice was not drawn. The face's content is
+	 * taken as drawn after its first draw (#contentAsDrawn). Every drawing of a
+	 * face goes through here: whole at once, a renewal's slices in a pan, the
+	 * drawing ahead while the pointer rests.
+	 */
+	#drawFace(
+		encoder: GPUCommandEncoder,
+		chart: ChartConfig,
+		face: ImageFace,
+		whole: boolean,
+		slice: number
+	): boolean {
+		const layer = chart.image!.layer;
+		const first = whole || slice === 0;
+		const pass = this.#beginImagePass(encoder, chart, face, first);
+		const bound = bindLayerData(pass, layer.renderer, null);
+		const drew =
+			bound !== null &&
+			(whole ? (layer.draw(pass), true) : (layer.drawImageSlice?.(pass, slice) ?? false));
+		pass.end();
+		if (drew && first) face.content = this.#contentAsDrawn(layer);
+		return drew;
 	}
 
 	/**
