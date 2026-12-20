@@ -237,6 +237,7 @@ export function textsDriver(context: TextsContext, inputs: TextsInputs): TextsDr
 		zIndex,
 		label: 'Texts',
 		layerAlpha: { binding: BINDINGS.CONSTANTS, offset: UNIFORM_OFFSETS.LAYER_ALPHA },
+		opacity: { binding: BINDINGS.CONSTANTS, offset: UNIFORM_OFFSETS.OPACITY, value: () => opacity },
 		// The renderer this one replaces and is kept as (RendererHost.end).
 		retainId: markId || undefined,
 		geometry: { vertices: () => corners, label: 'texts-geometry' },
@@ -562,7 +563,8 @@ export function textsDriver(context: TextsContext, inputs: TextsInputs): TextsDr
 		view.setFloat32(UNIFORM_OFFSETS.DY, dy, LE);
 		view.setUint32(UNIFORM_OFFSETS.LINE_ANCHOR, LINE_ANCHOR[lineAnchor], LE);
 		view.setFloat32(UNIFORM_OFFSETS.ROTATION, (rotate * Math.PI) / 180, LE);
-		view.setFloat32(UNIFORM_OFFSETS.OPACITY, opacity, LE);
+		// The renderer's to keep (RendererHost `opacity`): written back over this.
+		view.setFloat32(UNIFORM_OFFSETS.OPACITY, 1, LE);
 		view.setFloat32(UNIFORM_OFFSETS.LAYER_ALPHA, 1, LE);
 		// A one-element array is a constant. (One row of a per-row array reads
 		// element 0 either way.)

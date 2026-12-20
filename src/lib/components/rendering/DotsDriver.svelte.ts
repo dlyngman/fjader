@@ -263,7 +263,7 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 		zIndex,
 		label: 'Dots',
 		layerAlpha: { binding: BINDINGS.CONSTANTS, offset: UNIFORM_OFFSETS.LAYER_ALPHA },
-		opacity: { binding: BINDINGS.CONSTANTS, offset: UNIFORM_OFFSETS.OPACITY },
+		opacity: { binding: BINDINGS.CONSTANTS, offset: UNIFORM_OFFSETS.OPACITY, value: () => opacity },
 		getCommitRest: () => inputs.onRest,
 		// The renderer this one replaces and is kept as (RendererHost.end).
 		retainId: markId || undefined,
@@ -560,13 +560,6 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 		cullInputs.k = cullK;
 		cullInputs.saturate = cullSaturate;
 		untrack(() => renderer?.invalidateLayer());
-	});
-	// The opacity, eased on the renderer's uniform: a scrubbed opacity morphs
-	// with no commit.
-	$effect(() => {
-		const value = opacity;
-		const r = renderer;
-		untrack(() => r?.easeOpacityTo(value));
 	});
 	/** Whether the last commit drew nothing (blank): one is enough. */
 	let blanked = false;

@@ -35,7 +35,9 @@ const UNIFORM_OFFSETS = {
 	STROKE_WIDTH: 8,
 	GROUP_INDEX: 12,
 	CONSTANT_COLOR: 16,
-	LAYER_ALPHA: 32
+	LAYER_ALPHA: 32,
+	OPACITY: 36,
+	ALPHA_STRIDE: 40
 };
 
 /** The rules' per-mark constants, as the shader reads them. 48 bytes. */
@@ -47,8 +49,8 @@ const MARK_CONSTANTS_WGSL = `
       groupIndex: u32,
       constantColor: vec4<f32>,
       layerAlpha: f32,
-      _pad2: f32,
-      _pad3: f32,
+      opacity: f32,             // The mark's opacity, eased (RendererHost's opacity)
+      alphaStride: u32,         // 0: one alpha for every rule; 1: one a row
       _pad4: f32,
     };`;
 
@@ -66,7 +68,14 @@ export interface RulesInputs {
 	extent0?: Float32Array | null;
 	extent1?: Float32Array | null;
 	colorValueData: Float32Array | null;
+	/**
+	 * Each rule's alpha, multiplied into the opacity: a value a row, or ONE
+	 * element for every rule alike, read by stride 0 (the same array from
+	 * result to result is not uploaded again).
+	 */
 	alphaData: Float32Array | null;
+	/** The mark's constant opacity: a renderer uniform, eased when it changes. Default 1. */
+	opacity?: number;
 	facetData?: Float32Array | null;
 	zIndex?: number;
 	colorMode?: number;
@@ -122,6 +131,7 @@ export function rulesDriver(
 	const originY = $derived(inputs.origins?.y ?? 0);
 	const colorValueData = $derived(inputs.colorValueData ?? null);
 	const alphaData = $derived(inputs.alphaData ?? null);
+	const opacity = $derived(inputs.opacity ?? 1);
 	const facetData = $derived(inputs.facetData ?? null);
 	const colorMode = $derived(inputs.colorMode ?? 0);
 	const colorScaleIndex = $derived(inputs.colorScaleIndex ?? 0);
@@ -175,6 +185,7 @@ export function rulesDriver(
 		zIndex,
 		label: `Rule${PU} mark`,
 		layerAlpha: { binding: BINDINGS.CONSTANTS, offset: UNIFORM_OFFSETS.LAYER_ALPHA },
+		opacity: { binding: BINDINGS.CONSTANTS, offset: UNIFORM_OFFSETS.OPACITY, value: () => opacity },
 		// The renderer this one replaces and is kept as (RendererHost.end).
 		retainId: markId || undefined,
 		geometry: {
@@ -219,7 +230,7 @@ export function rulesDriver(
       ${hasExtent ? `let ${Q}0 = ${Q}0Values[instanceIdx];` : ''}
       ${hasExtent ? `let ${Q}1 = ${Q}1Values[instanceIdx];` : ''}
       let colorValue = colorValues[instanceIdx];
-      let alpha = alphaValues[instanceIdx];
+      let alpha = alphaValues[instanceIdx * markConstants.alphaStride];
 
       // ${PU} axis scaling — position concept
       {{${PU}_AXIS_LOGIC}}
@@ -246,7 +257,7 @@ export function rulesDriver(
       var output: VertexOutput;
       output.position = vec4<f32>(normalizedPos.x, -normalizedPos.y, 0.0, 1.0);
       output.colorValue = colorValue;
-      output.alpha = alpha * markConstants.layerAlpha * entranceAlpha(0u) * selectionDim(
+      output.alpha = alpha * markConstants.opacity * markConstants.layerAlpha * entranceAlpha(0u) * selectionDim(
         ${markActivityWGSL(ACTIVITY_READS, {
 					color: 'markConstants.colorMode, markConstants.colorScaleIndex, colorValue',
 					x: P === 'x' ? 'x' : 'x0',
@@ -349,7 +360,12 @@ export function rulesDriver(
 		view.setFloat32(UNIFORM_OFFSETS.CONSTANT_COLOR + 8, constantColor[2], LE);
 		view.setFloat32(UNIFORM_OFFSETS.CONSTANT_COLOR + 12, constantColor[3], LE);
 		view.setFloat32(UNIFORM_OFFSETS.LAYER_ALPHA, 1, LE);
-		// padding at 36-47
+		// The renderer's to keep (RendererHost `opacity`): written back over this.
+		view.setFloat32(UNIFORM_OFFSETS.OPACITY, 1, LE);
+		// A one-element array is a constant. (One row of a per-row array reads
+		// element 0 either way.)
+		view.setUint32(UNIFORM_OFFSETS.ALPHA_STRIDE, alphaData?.length === 1 ? 0 : 1, LE);
+		// padding at 44-47
 
 		renderer.commit({
 			binning: null,

@@ -269,6 +269,12 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 		zIndex,
 		label: 'Lines',
 		layerAlpha: { binding: BINDINGS.CONSTANTS, offset: UNIFORM_OFFSETS.LAYER_ALPHA },
+		// The opacity times the smoothing step-back: both glide.
+		opacity: {
+			binding: BINDINGS.CONSTANTS,
+			offset: UNIFORM_OFFSETS.GLOBAL_ALPHA,
+			value: () => globalAlpha
+		},
 		// Drawing a source's buffers: drawn through params counted from the
 		// origins that source's positions count from, not this line's.
 		originsFrom: inputs.source ? () => inputs.source!.renderer : undefined,
@@ -312,6 +318,8 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 		view.setUint32(UNIFORM_OFFSETS.GRID_SERIES, 0, true);
 		view.setUint32(UNIFORM_OFFSETS.SAMPLED, 1, true);
 		view.setFloat32(UNIFORM_OFFSETS.LAYER_ALPHA, renderer?.layerAlpha ?? 1, true);
+		// The opacity as drawn now: one easing goes on in the copy.
+		view.setFloat32(UNIFORM_OFFSETS.GLOBAL_ALPHA, renderer?.opacity ?? 1, true);
 		return bytes;
 	};
 	const m4ComputeKey = `m4-${crypto.randomUUID()}`;
@@ -735,7 +743,8 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 		// only while its spring runs, so a new result under a view whose count
 		// stays (a brush) would otherwise put the mark's 0 here for good.
 		view.setFloat32(UNIFORM_OFFSETS.DOT_RADIUS, dotsRung ? dotsRung.dotRadius : dotRadius, LE);
-		view.setFloat32(UNIFORM_OFFSETS.GLOBAL_ALPHA, globalAlpha, LE);
+		// The renderer's to keep (RendererHost `opacity`): written back over this.
+		view.setFloat32(UNIFORM_OFFSETS.GLOBAL_ALPHA, 1, LE);
 		const grid = rowLayout.kind === 'grid' ? rowLayout : null;
 		view.setUint32(UNIFORM_OFFSETS.GRID_BINS, grid?.bins ?? 0, LE);
 		view.setUint32(UNIFORM_OFFSETS.GRID_SERIES, grid?.series ?? 0, LE);

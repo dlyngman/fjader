@@ -1,6 +1,5 @@
 import { isNegativeOrNanExpr } from '$lib/gpu/NanShaderLib';
 import { UNIFORM_BYTES } from './uniform-sizes';
-import { untrack } from 'svelte';
 import type { LabelRendererHolder } from '../labels/LabelRendererHolder.svelte';
 import { RendererHost } from './RendererHost.svelte';
 import type { GPUCoordinator } from '$lib/gpu';
@@ -253,7 +252,7 @@ export function rectsDriver(context: RectsContext, inputs: RectsInputs): RectsDr
 		zIndex,
 		label: 'Rects',
 		layerAlpha: { binding: BINDINGS.CONSTANTS, offset: UNIFORM_OFFSETS.LAYER_ALPHA },
-		opacity: { binding: BINDINGS.CONSTANTS, offset: UNIFORM_OFFSETS.OPACITY },
+		opacity: { binding: BINDINGS.CONSTANTS, offset: UNIFORM_OFFSETS.OPACITY, value: () => opacity },
 		// A rebin crossfade's outgoing rows keep the colour they were drawn with.
 		colorScaleIndex: { binding: BINDINGS.CONSTANTS, offset: UNIFORM_OFFSETS.COLOR_SCALE_INDEX },
 		getCommitRest: () => inputs.onRest,
@@ -266,13 +265,6 @@ export function rectsDriver(context: RectsContext, inputs: RectsInputs): RectsDr
 		detached: true
 	});
 	const renderer = $derived(host.renderer);
-	// The opacity, eased on the renderer's uniform: dimming rects under a layer
-	// morphs with no commit and no placement pass.
-	$effect(() => {
-		const value = opacity;
-		const r = renderer;
-		untrack(() => r?.easeOpacityTo(value));
-	});
 	const initializationError = $derived(host.error);
 
 	const rectVertexCount = 6;
