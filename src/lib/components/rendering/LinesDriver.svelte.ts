@@ -9,9 +9,8 @@ import { UNIFORM_BYTES } from './uniform-sizes';
 import { RendererHost } from './RendererHost.svelte';
 import type { BaseGPURenderer, ColumnData, RendererCommit } from './BaseGPURenderer.svelte';
 import { columnReady, type GpuColumn } from '$lib/gpu/gpu-column';
-import { MarkColumns, type ColumnName, type CommitRows } from './MarkColumns';
-import { ONE_SERIES, PATH_BINNING, pathStoreScales, runPoints, runSeriesIds } from './path-store';
-import { untrack } from 'svelte';
+import type { ColumnName, MarkColumns } from './MarkColumns';
+import { PathCore, PATH_BINNING } from './path-store';
 import type { GPUCoordinator } from '$lib/gpu';
 import { getCurveWGSL, getCurveResolution } from '$lib/gpu/CurveShaderLib';
 import { NAN_WGSL } from '$lib/gpu/NanShaderLib';
@@ -290,15 +289,6 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 	const initializationError = $derived(host.error);
 
 	/**
-	 * This line's columns as it draws them: its own rows, or a transition's
-	 * samples while its shape travels (MarkColumns). Every commit goes through
-	 * it, and each binding asks it at the draw. For a line of its own rows,
-	 * whatever its curve: one drawn from a source (an area's outline) is not
-	 * taken yet. Made the first time it is needed (`ensureStore`).
-	 */
-	let store: MarkColumns | null = null;
-	const alongDimX = dimAxis === 'x';
-	/**
 	 * For a line drawn from a source: its own constants for the source's
 	 * samples, the uniform it last committed, and what the buffer was last
 	 * written from. The commit's effect does not run when the source starts
@@ -309,20 +299,43 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 	let lastUniform: Uint8Array | null = null;
 	let writtenUniform: Uint8Array | null = null;
 	let writtenCount = -1;
-	/** The uniform for `count` samples drawn as runs: this line's style, no grid. */
-	const sampleConstants = (uniform: Uint8Array, count: number): Uint8Array => {
-		const bytes = uniform.slice();
-		const view = new DataView(bytes.buffer);
-		view.setUint32(UNIFORM_OFFSETS.POINT_COUNT, count, true);
-		view.setUint32(UNIFORM_OFFSETS.GRID_BINS, 0, true);
-		view.setUint32(UNIFORM_OFFSETS.GRID_SERIES, 0, true);
-		view.setUint32(UNIFORM_OFFSETS.SAMPLED, 1, true);
-		view.setFloat32(UNIFORM_OFFSETS.LAYER_ALPHA, renderer?.layerAlpha ?? 1, true);
-		// The opacity as drawn now: one easing goes on in the copy.
-		view.setFloat32(UNIFORM_OFFSETS.GLOBAL_ALPHA, renderer?.opacity ?? 1, true);
-		return bytes;
-	};
 	const m4ComputeKey = `m4-${crypto.randomUUID()}`;
+	const alongDimX = dimAxis === 'x';
+	/**
+	 * This line's columns as it draws them: its own rows, or a transition's
+	 * samples while its shape travels (MarkColumns). Every commit goes through
+	 * it, and each binding asks it at the draw. For a line of its own rows,
+	 * whatever its curve: one drawn from a source (an area's outline) makes no
+	 * store (`ensureStore`).
+	 */
+	const path = new PathCore({
+		device: () => webGPUContext.getDevice()!,
+		host: gpuCoordinator,
+		label: () => `lines-${markId || partOf || m4ComputeKey}`,
+		renderer: () => host.renderer ?? null,
+		chartContext,
+		curve,
+		alongDimX,
+		faceted,
+		bindings: {
+			dim: alongDimX ? BINDINGS.X : BINDINGS.Y,
+			value: alongDimX ? BINDINGS.Y : BINDINGS.X,
+			series: BINDINGS.SERIES,
+			colour: BINDINGS.COLOR,
+			facet: BINDINGS.FACET,
+			constants: BINDINGS.CONSTANTS
+		},
+		offsets: {
+			pointCount: UNIFORM_OFFSETS.POINT_COUNT,
+			opacity: UNIFORM_OFFSETS.GLOBAL_ALPHA,
+			gridBins: UNIFORM_OFFSETS.GRID_BINS,
+			gridSeries: UNIFORM_OFFSETS.GRID_SERIES,
+			sampled: UNIFORM_OFFSETS.SAMPLED,
+			layerAlpha: UNIFORM_OFFSETS.LAYER_ALPHA
+		},
+		onRest: () => inputs.onRest?.(),
+		gridAfterRunsMoved: true
+	});
 
 	// Resolution and vertex count derived from curve type
 	const resolution = getCurveResolution(curve);
@@ -654,10 +667,6 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 	// glides while that axis refits. Runs are replaced.
 	const SCALED_Y = [BINDINGS.Y];
 	const SCALED_X = [BINDINGS.X];
-	/** Whether the result before this one was runs: a grid after it has no map to say it moved. */
-	let saidRuns = false;
-	const aggregated = (source: RebinSource) => source.aggregated?.() ?? false;
-	const seriesIdsOf = runSeriesIds();
 	const lands = landingTracker();
 	/** Zeros for a series or colour not yet arrived: one array while the row count stays. */
 	let zeros: Float32Array | null = null;
@@ -789,78 +798,20 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 			if (!source) inputs.onRest?.();
 			return;
 		}
-		// What the store needs to know of these rows, to resample them.
-		let said: CommitRows | null = null;
-		if (rowLayout.kind === 'grid' && !decimator) {
-			said = {
-				count: rawCount,
+		columnsStore.commit(
+			commit,
+			path.rows({
 				layout: rowLayout,
-				// A grid's rows are bin first: its series are its first rows.
-				seriesIds: seriesData ? Array.from(seriesData.subarray(0, rowLayout.series)) : [0],
-				// The rebin source's word, asked without holding: any decision at all
-				// says the rows are not the ones on screen. Untracked: it reads
-				// the lifecycle's state, which this effect must not follow.
-				// After runs there is no map (theirs is no grid's side): a grid's
-				// rows are aggregates, and those are then other values.
-				rowsMoved: rebinSource
-					? untrack(
-							() => rebinSource.takeRebin(false) !== null || (saidRuns && aggregated(rebinSource))
-						)
-					: false,
-				lands: landing
-			};
-			saidRuns = false;
-		} else if (rowLayout.kind === 'runs' && rawCount > 1 && !(faceted && decimator)) {
-			// Runs. Their series are the scale's, with the NULL series (a
-			// decimator drops it; raw rows may have it): no row is read for
-			// them. A decimator bins along x only, and in one facet. Faceted,
-			// their facets are the facet scale's ids, the same for every result;
-			// none said until the facet column and scale are there.
-			const m4 = decimator;
-			const series = !seriesData ? 0 : m4 ? m4.series : seriesCount;
-			// Untracked: read for this result, not followed (the facet scale is not
-			// this effect's to re-run on).
-			const facets = faceted ? untrack(() => chartContext.facetBandScale?.idSpan ?? 0) : 1;
-			const facetsReady = !faceted || (!!facetData && facets > 0);
-			if ((!seriesData || series > 0) && (!m4 || alongX) && facetsReady) {
-				const seriesIds = seriesData ? seriesIdsOf(series) : ONE_SERIES;
-				// Only AGGREGATES are a shape that moved: a count a bin, a mean
-				// a date, other values under a filter or other bins. The data's
-				// own rows stay where they are, a filter changing which of
-				// them there are: nothing travels, as ever.
-				const moved = rebinSource ? untrack(() => aggregated(rebinSource)) : false;
-				said = {
-					count: rawCount,
-					layout: rowLayout,
-					seriesIds,
-					facets,
-					rowsMoved: moved,
-					lands: landing,
-					// What a decimator says a series has; else the longest series
-					// in one facet, read from aggregated rows only and only when one
-					// travels.
-					points: m4
-						? () => m4.pointsFor(rawCount)
-						: runPoints(seriesData, rawCount, moved, faceted ? facetData : null),
-					drawn: m4
-						? () => {
-								const out = m4.outputFor(rawCount);
-								return (
-									out && {
-										dim: out.x,
-										value: out.y,
-										series: out.series,
-										colour: out.color,
-										count: out.count
-									}
-								);
-							}
-						: undefined
-				};
-			}
-		}
-		if (rowLayout.kind === 'runs') saidRuns = true;
-		columnsStore.commit(commit, said);
+				count: rawCount,
+				seriesData,
+				seriesCount: () => seriesCount,
+				facetData,
+				rebinSource,
+				lands: landing,
+				decimator,
+				decimatedAlongX: alongX
+			})
+		);
 	});
 
 	// Wire DotsRung render target: its radius, one field of the constants. Through
@@ -924,7 +875,7 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 				m4.encode(
 					commandEncoder,
 					inputs,
-					store?.rowCount ?? xData?.length ?? 0,
+					path.store?.rowCount ?? xData?.length ?? 0,
 					// A column bound where it is may change under its buffer with
 					// no write: its version counts too.
 					renderer.morphs ? NaN : renderer.attributeVersion + renderer.columnContentVersion,
@@ -966,55 +917,16 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 		return new Float32Array(verts);
 	}
 
-	/**
-	 * The store, made the first time it is needed: by the commit below or by
-	 * `ready`, whichever runs first. Which does is not this driver's to say:
-	 * the renderer's resources are announced (and the commit's effect may run)
-	 * before `ready` is called. A first commit that missed the store would
-	 * leave it with no rows to compare the next with, and the first rebin
-	 * would not travel.
-	 */
-	let destroyed = false;
+	/** The store, unless this line draws from a source's (PathCore.ensure). */
 	function ensureStore(r: BaseGPURenderer): MarkColumns | null {
-		if (store || destroyed || source) return store;
-		const bindings = {
-			dim: alongDimX ? BINDINGS.X : BINDINGS.Y,
-			value: alongDimX ? BINDINGS.Y : BINDINGS.X,
-			series: BINDINGS.SERIES,
-			colour: BINDINGS.COLOR,
-			facet: BINDINGS.FACET,
-			constants: BINDINGS.CONSTANTS
-		};
-		const columns = new MarkColumns({
-			device: webGPUContext.getDevice()!,
-			host: gpuCoordinator,
-			label: `lines-${markId || partOf || m4ComputeKey}`,
-			renderer: () => host.renderer ?? null,
-			charts: () => r.flushCharts() as string[],
-			curve,
-			swap: !alongDimX,
-			faceted,
-			bindings,
-			...pathStoreScales(chartContext, alongDimX),
-			constantsFor: sampleConstants,
-			onRest: () => inputs.onRest?.()
-		});
-		store = columns;
-		// Every binding asks the store at the draw: the samples' buffer
-		// while a transition's are drawn, this renderer's own otherwise.
-		const from = (name: ColumnName, binding: number) => () =>
-			columns.buffer(name) ?? r.getBuffer(binding);
-		(Object.keys(bindings) as ColumnName[]).forEach((name) => {
-			if (name === 'facet' && !faceted) return;
-			r.setExternalBinding(bindings[name], from(name, bindings[name]));
-		});
-		return store;
+		return source ? null : path.ensure(r);
 	}
 
 	function drawLines(passEncoder: GPURenderPassEncoder) {
 		// The samples while a transition's are drawn, the rows otherwise: a
 		// result of one row draws nothing itself, and its samples still do.
 		// Its own store's, or its source's.
+		const store = path.store;
 		const samples = store?.drawing ? store : source?.columns?.drawing ? source.columns : null;
 		const count = samples ? samples.count : renderer.instanceCount;
 		if (!host.geometry || count === 0) return;
@@ -1026,7 +938,7 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 					.queue.writeBuffer(
 						sourceSampleConstants,
 						0,
-						sampleConstants(lastUniform, count) as Uint8Array<ArrayBuffer>
+						path.sampleConstants(lastUniform, count) as Uint8Array<ArrayBuffer>
 					);
 				writtenCount = count;
 				writtenUniform = lastUniform;
@@ -1102,9 +1014,7 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 	const destroy = (): void =>
 		host.end({
 			before: () => {
-				destroyed = true;
-				store?.destroy();
-				store = null;
+				path.destroy();
 				if (source?.columns && host.renderer) source.columns.forget(host.renderer);
 				if (sourceSampleConstants) gpuCoordinator.retire(sourceSampleConstants);
 				sourceSampleConstants = null;
