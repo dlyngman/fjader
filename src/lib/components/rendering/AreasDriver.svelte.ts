@@ -9,16 +9,8 @@ import { UNIFORM_BYTES } from './uniform-sizes';
 import { RendererHost } from './RendererHost.svelte';
 import type { BaseGPURenderer, ColumnData, RendererCommit } from './BaseGPURenderer.svelte';
 import { columnReady, type GpuColumn } from '$lib/gpu/gpu-column';
-import { MarkColumns, type ColumnName, type CommitRows } from './MarkColumns';
-import {
-	gridExtents,
-	ONE_SERIES,
-	PATH_BINNING,
-	pathStoreScales,
-	runPoints,
-	runSeriesIds
-} from './path-store';
-import { untrack } from 'svelte';
+import type { MarkColumns } from './MarkColumns';
+import { gridExtents, PathCore, PATH_BINNING } from './path-store';
 import type { GPUCoordinator } from '$lib/gpu/GPUCoordinator.svelte';
 import { getCurveWGSL, getCurveResolution } from '$lib/gpu/CurveShaderLib';
 import { NAN_WGSL } from '$lib/gpu/NanShaderLib';
@@ -213,7 +205,6 @@ export function areasDriver(context: AreasContext, inputs: AreasInputs): AreasDr
 	const bottomMoves = $derived(inputs.bottomMoves ?? true);
 	const stacked = $derived(inputs.stacked ?? false);
 	const seriesCount = $derived(inputs.seriesCount ?? 0);
-	const seriesIdsOf = runSeriesIds();
 	const landsFor = $derived(inputs.landsFor ?? 0);
 
 	/** How the rows are laid out; a refused layout draws nothing (the lifecycle says why). */
@@ -254,38 +245,24 @@ export function areasDriver(context: AreasContext, inputs: AreasInputs): AreasDr
 	const renderer = $derived(host.renderer);
 	const initializationError = $derived(host.error);
 
+	// Read once: the driver is made anew for another orientation's mark.
+	const alongDimX = orientation !== 'horizontal';
 	/**
 	 * This area's columns as it draws them: its own rows, or a transition's
 	 * samples while its shape travels (MarkColumns), both edges. Every commit
 	 * goes through it, each binding asks it at the draw, and its outlines draw
-	 * from it too. Made the first time it is needed (`ensureStore`).
+	 * from it too.
 	 */
-	let store: MarkColumns | null = null;
-	let destroyed = false;
-	// Read once: the driver is made anew for another orientation's mark.
-	const alongDimX = orientation !== 'horizontal';
-	/** The uniform for `count` samples drawn as runs: this area's style, no grid. */
-	const sampleConstants = (uniform: Uint8Array, count: number): Uint8Array => {
-		const bytes = uniform.slice();
-		const view = new DataView(bytes.buffer);
-		view.setUint32(UNIFORM_OFFSETS.POINT_COUNT, count, true);
-		view.setUint32(UNIFORM_OFFSETS.GRID_BINS, 0, true);
-		view.setUint32(UNIFORM_OFFSETS.GRID_SERIES, 0, true);
-		view.setUint32(UNIFORM_OFFSETS.SAMPLED, 1, true);
-		view.setFloat32(UNIFORM_OFFSETS.LAYER_ALPHA, renderer?.layerAlpha ?? 1, true);
-		// The fill opacity as drawn now: one easing goes on in the copy.
-		view.setFloat32(UNIFORM_OFFSETS.FILL_OPACITY, renderer?.opacity ?? 1, true);
-		return bytes;
-	};
-	/** One sub-segment's quad: what a sample is drawn with (its dots are hidden). */
-	const SAMPLED_VERTICES = 6;
-	/**
-	 * By the commit below or by `ready`, whichever runs first: the renderer's
-	 * resources are announced before `ready` is called.
-	 */
-	function ensureStore(r: BaseGPURenderer): MarkColumns | null {
-		if (store || destroyed) return store;
-		const bindings = {
+	const path = new PathCore({
+		device: () => webGPUContext.getDevice()!,
+		host: gpuCoordinator,
+		label: () => `areas-${markId || crypto.randomUUID()}`,
+		renderer: () => host.renderer ?? null,
+		chartContext,
+		curve,
+		alongDimX,
+		faceted,
+		bindings: {
 			dim: AREA_BINDINGS.DIM,
 			value: AREA_BINDINGS.TOP,
 			bottom: AREA_BINDINGS.BOTTOM,
@@ -293,34 +270,20 @@ export function areasDriver(context: AreasContext, inputs: AreasInputs): AreasDr
 			colour: AREA_BINDINGS.COLOR,
 			facet: AREA_BINDINGS.FACET,
 			constants: AREA_BINDINGS.CONSTANTS
-		};
-		const columns = new MarkColumns({
-			device: webGPUContext.getDevice()!,
-			host: gpuCoordinator,
-			label: `areas-${markId || crypto.randomUUID()}`,
-			renderer: () => host.renderer ?? null,
-			charts: () => r.flushCharts() as string[],
-			curve,
-			swap: !alongDimX,
-			faceted,
-			area: true,
-			// Asked at each start: untracked there, it follows the mark.
-			seam: () => stacked,
-			bindings,
-			...pathStoreScales(chartContext, alongDimX),
-			constantsFor: sampleConstants
-		});
-		store = columns;
-		// Every binding asks the store at the draw: the samples' buffer while
-		// a transition's are drawn, this renderer's own otherwise.
-		const from = (name: ColumnName, binding: number) => () =>
-			columns.buffer(name) ?? r.getBuffer(binding);
-		(Object.keys(bindings) as ColumnName[]).forEach((name) => {
-			if (name === 'facet' && !faceted) return;
-			r.setExternalBinding(bindings[name], from(name, bindings[name]));
-		});
-		return store;
-	}
+		},
+		offsets: {
+			pointCount: UNIFORM_OFFSETS.POINT_COUNT,
+			opacity: UNIFORM_OFFSETS.FILL_OPACITY,
+			gridBins: UNIFORM_OFFSETS.GRID_BINS,
+			gridSeries: UNIFORM_OFFSETS.GRID_SERIES,
+			sampled: UNIFORM_OFFSETS.SAMPLED,
+			layerAlpha: UNIFORM_OFFSETS.LAYER_ALPHA
+		},
+		area: true,
+		seam: () => stacked
+	});
+	/** One sub-segment's quad: what a sample is drawn with (its dots are hidden). */
+	const SAMPLED_VERTICES = 6;
 
 	// Resolution and vertex count derived from curve type
 	const resolution = getCurveResolution(curve);
@@ -786,57 +749,24 @@ export function areasDriver(context: AreasContext, inputs: AreasInputs): AreasDr
 			uniforms: [[AREA_BINDINGS.CONSTANTS, new Uint8Array(buffer)]],
 			count: drawable ? dimData.length : 0
 		};
-		const columnsStore = ensureStore(renderer);
+		const columnsStore = path.ensure(renderer);
 		if (!columnsStore) {
 			renderer.commit(commit);
 			return;
 		}
-		// What the store needs to know of these rows, to resample them.
-		let said: CommitRows | null = null;
-		if (rowLayout.kind === 'grid') {
-			said = {
-				count: dimData.length,
+		columnsStore.commit(
+			commit,
+			path.rows({
 				layout: rowLayout,
-				// A grid's rows are bin first: its series are its first rows.
-				seriesIds: seriesData ? Array.from(seriesData.subarray(0, rowLayout.series)) : [0],
-				// A stack's bands: which of them there are and over which
-				// bins, since one a topN left out keeps its rows and its id,
-				// and a share of an empty total is a gap at a band's end.
-				extents: stacked ? gridExtents(topData, rowLayout) : undefined,
-				// The rebin source's word, asked without holding and untracked
-				// (it reads the lifecycle's state): any decision at all says the
-				// rows are not the ones on screen.
-				rowsMoved: rebinSource ? untrack(() => rebinSource.takeRebin(false)) !== null : false,
-				lands: landing
-			};
-		} else if (rowLayout.kind === 'runs' && drawable) {
-			// Runs: an unbinned aggregate (a sum a date), or bins finer than
-			// padding holds. Their series are the scale's, with the NULL series:
-			// no row is read for them. Faceted, their facets are the facet
-			// scale's ids, the same for every result; none said until the facet
-			// column and scale are there. Only AGGREGATES are a shape that
-			// moved; the data's own rows stay where they are under a filter, and
-			// nothing travels (LinesDriver says the same).
-			// Untracked: read for this result, not followed (the facet scale is not
-			// this effect's to re-run on).
-			const facets = faceted ? untrack(() => chartContext.facetBandScale?.idSpan ?? 0) : 1;
-			const facetsReady = !faceted || (!!facetData && facets > 0);
-			if ((!seriesData || seriesCount > 0) && facetsReady) {
-				const moved = rebinSource ? untrack(() => rebinSource.aggregated?.() ?? false) : false;
-				said = {
-					count: dimData.length,
-					layout: rowLayout,
-					seriesIds: seriesData ? seriesIdsOf(seriesCount) : ONE_SERIES,
-					facets,
-					rowsMoved: moved,
-					lands: landing,
-					// The longest series in one facet, read from aggregated rows
-					// only and only when one travels.
-					points: runPoints(seriesData, dimData.length, moved, faceted ? facetData : null)
-				};
-			}
-		}
-		columnsStore.commit(commit, said);
+				count: dimData.length,
+				seriesData,
+				seriesCount: () => seriesCount,
+				facetData,
+				rebinSource,
+				lands: landing,
+				extents: (grid) => (stacked ? gridExtents(topData, grid) : undefined)
+			})
+		);
 	});
 
 	// Geometry: N sub-segment quads (6N vertices) + 2 dot circle quads (12 vertices).
@@ -870,6 +800,7 @@ export function areasDriver(context: AreasContext, inputs: AreasInputs): AreasDr
 
 	function drawAreas(passEncoder: GPURenderPassEncoder) {
 		// The samples while a transition's are drawn, the rows otherwise.
+		const store = path.store;
 		const samples = store?.drawing ? store : null;
 		const count = samples ? samples.count : renderer.instanceCount;
 		if (!host.geometry || count === 0) return;
@@ -895,18 +826,14 @@ export function areasDriver(context: AreasContext, inputs: AreasInputs): AreasDr
 		async ready(r) {
 			// Series and colour are in the commit (zeros until their data).
 
-			ensureStore(r);
+			path.ensure(r);
 		}
 	});
 
 	// The renderer and its geometry: retained for a successor, or destroyed (RendererHost.end).
 	const destroy = (): void =>
 		host.end({
-			before: () => {
-				destroyed = true;
-				store?.destroy();
-				store = null;
-			}
+			before: () => path.destroy()
 		});
 
 	return {
@@ -914,7 +841,7 @@ export function areasDriver(context: AreasContext, inputs: AreasInputs): AreasDr
 			return renderer ?? null;
 		},
 		get columns() {
-			return store;
+			return path.store;
 		},
 		get error() {
 			return initializationError;
