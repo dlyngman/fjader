@@ -1,8 +1,7 @@
 <script lang="ts">
 	import { inheritSelectBins, takesPartInBins } from '$lib/config/same-chart';
-	import { getContext, onDestroy, untrack } from 'svelte';
-	import { MarkLifecycleV2 } from './lifecycle/MarkLifecycleV2.svelte';
-	import { LifecycleMount, createMarkPresence } from './lifecycle/mount-lifecycle.svelte';
+	import { getContext, untrack } from 'svelte';
+	import { MarkHost } from './lifecycle/mark-host.svelte';
 	import { SCALE_PRIORITIES } from '$lib/scales/ScalePriorities';
 	import {
 		buildSelectFromChannels,
@@ -17,7 +16,7 @@
 		resolveTip
 	} from './utils';
 	import { buildReactiveConfig } from './utils/reactive-config';
-	import { textsDriver, type TextsDriver, type TextsInputs } from '../rendering/TextsDriver.svelte';
+	import { textsDriver, type TextsInputs } from '../rendering/TextsDriver.svelte';
 	import { TextSlots, withFacetKeys } from '$lib/gpu/text/TextSlots';
 	import { ATLAS_MAX_ENTRIES } from '$lib/gpu/text/atlas-bindings';
 	import { entityClockKey } from '$lib/animation/EntityClock';
@@ -33,10 +32,6 @@
 		ChartContext,
 		WebGPUCanvasContext
 	} from '$lib/types';
-	import type { QueryEngine } from '$lib/query-engine/QueryEngine';
-	import type { GPUCoordinator } from '$lib/gpu/GPUCoordinator.svelte';
-	import type { FilterGroupRegistry } from '$lib/query-engine/FilterGroupRegistry.svelte';
-	import type { ScaleRegistry } from '$lib/scales/ScaleRegistry.svelte';
 
 	/**
 	 * Text, drawn on the GPU. Each row's string is rasterized once into the
@@ -122,11 +117,16 @@
 	if (untrack(() => table) && untrack(() => holdsEntrance) !== false && !untrack(() => hidden)) {
 		getContext<ChartContext>('chart').config?.entrance.hold(markId);
 	}
-	const queryEngine = getContext<QueryEngine>('query-engine');
-	const chartContext = getContext<ChartContext>('chart');
-	const gpuCoordinator = getContext<GPUCoordinator | undefined>('gpu-coordinator') ?? null;
-	const filterGroups = getContext<FilterGroupRegistry>('filter-groups');
-	const scaleRegistry = getContext<ScaleRegistry>('scale-registry');
+	// Contexts, presence, and teardown (MarkHost). No ChartConfig entry: its
+	// hidden and selection are its own props.
+	const host = new MarkHost<null>({
+		markId,
+		markType: 'text',
+		props: null,
+		hidden: () => hidden,
+		selection: () => selection
+	});
+	const { chartContext, queryEngine, scaleRegistry, presence } = host;
 
 	// --- Scale Type Inference ---
 	const effectiveXScaleType = $derived.by(() => inferMarkScaleType(x, table, preferredXScaleType));
@@ -140,12 +140,6 @@
 			BAND_AXES.has(chartContext.scaleTypes?.x ?? '') ||
 			BAND_AXES.has(chartContext.scaleTypes?.y ?? '')
 	);
-
-	const presence = createMarkPresence({
-		markId,
-		chartContext,
-		intent: () => !hidden
-	});
 
 	// --- Color ---
 
@@ -161,38 +155,7 @@
 		() => presence.interactive
 	);
 
-	// --- Setup Lifecycle ---
-	const lifecycle = new LifecycleMount({
-		markId,
-		chartContext,
-		gpuCoordinator,
-		track: () => {
-			void config;
-			void scaleGeneration;
-			// Its filter group: read once, when the lifecycle is built.
-			void selection;
-		},
-		hidden: () => !presence.mounted,
-		create: () =>
-			table && effectiveXScaleType && effectiveYScaleType && queryEngine
-				? new MarkLifecycleV2(
-						config,
-						reactiveConfig,
-						queryEngine,
-						chartContext,
-						markId,
-						filterGroups.get(selection as string | undefined),
-						{
-							// Its columns only as labels one an entity: it draws no table's rows.
-							residentRows: () => byMode === 'resident',
-							residentAs: 'entities',
-							entitiesAtMost: ATLAS_MAX_ENTRIES,
-							entitiesFromResult: byMode === 'queried'
-						}
-					)
-				: null
-	});
-	const setup = $derived(lifecycle.current);
+	const setup = $derived(host.lifecycle);
 	/** The page's text colour at the canvas, followed through theme switches (TextAtlas.watchColor). */
 	const pageText = textAtlas.watchColor('currentColor', webGPUContext.getTextColor());
 	/** No fill: the page's text colour at the canvas, as SVG text's currentColor was. */
@@ -295,6 +258,24 @@
 
 	// Rebuild only when a scale is replaced, not on its first resolution.
 	let scaleGeneration = $derived(chartContext.scaleGeneration);
+
+	// --- Setup Lifecycle ---
+	host.mountLifecycle({
+		track: () => {
+			void config;
+			void scaleGeneration;
+		},
+		create: () =>
+			table && effectiveXScaleType && effectiveYScaleType && queryEngine
+				? host.createLifecycle(config, reactiveConfig, {
+						// Its columns only as labels one an entity: it draws no table's rows.
+						residentRows: () => byMode === 'resident',
+						residentAs: 'entities',
+						entitiesAtMost: ATLAS_MAX_ENTRIES,
+						entitiesFromResult: byMode === 'queried'
+					})
+				: null
+	});
 
 	let instanceCount = $derived(computeInstanceCount(setup?.data, x, y));
 
@@ -520,32 +501,24 @@
 		});
 	});
 
-	// Tooltip registration — guard conditions are tracked; registration body
-	// runs in untrack() to avoid reactive deps on scaleTypes/colorScaleState
-	// that cause spurious unregister/re-register cycles.
-	$effect(() => {
-		const tm = chartContext.tooltipManager;
-		if (!tm || !tooltip || !setup?.tooltipEnabled || !presence.interactive) return;
-		untrack(() => {
-			tm.registerMark(
-				markId,
-				buildTooltipConfig({
-					tempTable: setup!.tooltipTableName,
-					markType: 'text',
-					chartContext,
-					channelFields: setup!.channelFieldMap,
-					offScaleAxes: setup!.offScaleAxes,
-					colorColumn: 'fill',
-					bandAxes: { x: true, y: true },
-					markColor,
-					proximityAxis: tooltipProximity,
-					displayFields: resolvedTip.displayFields,
-					displayLabels: resolvedTip.displayLabels
-				})
-			);
-		});
-		return () => tm.unregisterMark(markId);
-	});
+	// Its tooltip is its own prop (off by default): no entry holds it.
+	host.mountTooltip(
+		() =>
+			buildTooltipConfig({
+				tempTable: setup!.tooltipTableName,
+				markType: 'text',
+				chartContext,
+				channelFields: setup!.channelFieldMap,
+				offScaleAxes: setup!.offScaleAxes,
+				colorColumn: 'fill',
+				bandAxes: { x: true, y: true },
+				markColor,
+				proximityAxis: tooltipProximity,
+				displayFields: resolvedTip.displayFields,
+				displayLabels: resolvedTip.displayLabels
+			}),
+		() => tooltip
+	);
 
 	// --- The renderer: a driver, made once the mark has what it draws ---
 
@@ -656,40 +629,23 @@
 	 */
 	const scalesReady = $derived((setup?.gpuReady || !table) && markColor.ready);
 
-	let texts = $state.raw<TextsDriver | null>(null);
 	/**
-	 * Whether the mark has a driver: from when it can first draw until it is
-	 * unmounted or hidden, NOT whenever `canDraw` dips. A lifecycle replaced
-	 * (another scale type, another x) leaves its inputs missing for a few
-	 * frames, and the driver keeps drawing what it last committed through the
-	 * gap, as DotsMark's does. A result with no rows is not a gap: `empty`.
+	 * The driver: from when the mark can first draw until it is unmounted or
+	 * hidden, NOT whenever `canDraw` dips (keep). A lifecycle replaced (another
+	 * scale type, another x) leaves its inputs missing for a few frames, and the
+	 * driver keeps drawing what it last committed through the gap, as DotsMark's
+	 * does. A result with no rows is not a gap: `empty`.
 	 */
-	const keepDriver = $derived(presence.mounted && (canDraw || texts !== null));
-	// Only `keepDriver` is read here; the driver is made untracked, and its own
-	// effects (this one's children) track what they read. Before onDestroy: the
-	// driver retains its renderer by mark id, which onDestroy then releases.
-	// Setting `texts` below leaves `keepDriver` true, so this does not run
-	// again for it.
-	$effect(() => {
-		if (!keepDriver) return;
-		const driver = untrack(() =>
-			textsDriver({ chartContext, webGPUContext, gpuCoordinator }, textsInputs)
-		);
-		texts = driver;
-		return () => {
-			driver.destroy();
-			if (texts === driver) texts = null;
-		};
+	host.mountDriver({
+		canDraw: () => canDraw,
+		keep: true,
+		make: (env) => textsDriver(env, textsInputs)
 	});
 
-	onDestroy(() => {
+	// Its text slots and the page colour it watches: after its driver, before its lifecycle.
+	host.onTeardown(() => {
 		textSlots.destroy();
 		entityTextSlots.destroy();
 		textAtlas.unwatchColor(pageText);
-		lifecycle.destroy();
-		// The chart takes back what the mark contributed (extents, requirements)
-		// and releases its entrance hold.
-		chartContext.unregisterMark(markId);
-		gpuCoordinator?.releaseRetained(markId);
 	});
 </script>
