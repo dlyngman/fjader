@@ -44,6 +44,8 @@ export interface MarkHostOptions<E extends MarkEntry | null = MarkEntry> {
 	props: E extends MarkEntry ? PropGetters : PropGetters | null;
 	/** Whether a mark with no entry is hidden (an entry's own `hidden` otherwise). */
 	hidden?: () => boolean;
+	/** The filter group a mark with no entry is in (an entry's own `selection` otherwise). */
+	selection?: () => unknown;
 	/**
 	 * A derived layer (a smoothing overlay): no presence registration, no
 	 * entrance fade. A function is asked once, with the chart (a line asks
@@ -84,6 +86,8 @@ export class MarkHost<E extends MarkEntry | null = MarkEntry> {
 	readonly isDerived: boolean;
 
 	#mount: LifecycleMount | null = null;
+	/** The selection of a mark with no entry (MarkHostOptions.selection). */
+	readonly #selection: (() => unknown) | undefined;
 	/** What the mark tears down itself (onTeardown), after its drivers. */
 	#teardowns: (() => void)[] = [];
 	/** The drivers alive now, in the order they were made: plain, read only at teardown. */
@@ -92,7 +96,8 @@ export class MarkHost<E extends MarkEntry | null = MarkEntry> {
 	readonly #env: DriverEnv;
 
 	constructor(opts: MarkHostOptions<E>) {
-		const { markId, markType, props, isDerived, reading, hidden } = opts;
+		const { markId, markType, props, isDerived, reading, hidden, selection } = opts;
+		this.#selection = selection;
 		this.markId = markId;
 		this.chartContext = getContext<ChartContext>('chart');
 		this.queryEngine = getContext<QueryEngine>('query-engine');
@@ -125,9 +130,14 @@ export class MarkHost<E extends MarkEntry | null = MarkEntry> {
 		return this.#mount?.current ?? null;
 	}
 
+	/** The mark's `selection`: its entry's, or a mark with no entry's own. */
+	get selection(): unknown {
+		return this.entry ? this.entry.selection : this.#selection?.();
+	}
+
 	/** The filter group the mark's `selection` names. */
 	get filterGroup(): FilterGroup {
-		return this.filterGroups.get(this.entry?.selection as string | undefined);
+		return this.filterGroups.get(this.selection as string | undefined);
 	}
 
 	/**
@@ -145,7 +155,7 @@ export class MarkHost<E extends MarkEntry | null = MarkEntry> {
 			chartContext: this.chartContext,
 			gpuCoordinator: this.gpuCoordinator,
 			track: () => {
-				void this.entry?.selection;
+				void this.selection;
 				opts.track();
 			},
 			hidden: () => !this.presence.mounted,

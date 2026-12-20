@@ -13,19 +13,14 @@
 <script lang="ts">
 	import type { SelectionResponse } from '$lib/components/rendering/activity-reads';
 	import type { NullsResponse } from '$lib/types';
-	import { getContext, onDestroy } from 'svelte';
 	import { f32ForGpu } from '$lib/gpu/f32-fallback';
-	import { MarkLifecycleV2 } from './lifecycle/MarkLifecycleV2.svelte';
-	import { LifecycleMount, createMarkPresence } from './lifecycle/mount-lifecycle.svelte';
+	import { MarkHost } from './lifecycle/mark-host.svelte';
 	import { ParallelLines } from '../rendering';
 	import { PARALLEL_MAX_AXES } from '../rendering/uniform-sizes';
 	import { SCALE_PRIORITIES } from '$lib/scales/ScalePriorities';
 	import { buildSelectFromChannels, MarkColor, generateMarkId } from './utils';
 	import { buildReactiveConfig } from './utils/reactive-config';
-	import type { FieldRef, ChartContext, ColorScheme, CurveType, Transform } from '$lib/types';
-	import type { ScaleRegistry } from '$lib/scales/ScaleRegistry.svelte';
-	import type { QueryEngine } from '$lib/query-engine/QueryEngine';
-	import type { FilterGroupRegistry } from '$lib/query-engine/FilterGroupRegistry.svelte';
+	import type { FieldRef, ColorScheme, CurveType, Transform } from '$lib/types';
 
 	interface Props {
 		table: string;
@@ -64,24 +59,25 @@
 	}: Props = $props();
 
 	const markId = _markId ?? generateMarkId('parallel');
-	const queryEngine = getContext<QueryEngine>('query-engine');
-	const chartContext = getContext<ChartContext>('chart');
-	const scaleRegistry = getContext<ScaleRegistry>('scale-registry');
-	const filterGroups = getContext<FilterGroupRegistry>('filter-groups');
-
-	// --- ChartConfig registration ---
-	const entry = chartContext.config.registerMark(markId, 'parallel', {
-		table: () => table,
-		columns: () => columns,
-		stroke: () => stroke,
-		scheme: () => scheme,
-		selection: () => selection,
-		selectionResponse: () => selectionResponse,
-		nulls: () => nulls,
-		holdsEntrance: () => holdsEntrance,
-		transforms: () => transforms,
-		hidden: () => hidden
+	// Contexts, the ChartConfig entry, presence, and teardown (MarkHost). It
+	// draws through ParallelLines, in the markup: no driver of the host's.
+	const host = new MarkHost({
+		markId,
+		markType: 'parallel',
+		props: {
+			table: () => table,
+			columns: () => columns,
+			stroke: () => stroke,
+			scheme: () => scheme,
+			selection: () => selection,
+			selectionResponse: () => selectionResponse,
+			nulls: () => nulls,
+			holdsEntrance: () => holdsEntrance,
+			transforms: () => transforms,
+			hidden: () => hidden
+		}
 	});
+	const { entry, chartContext, queryEngine, scaleRegistry, presence } = host;
 
 	// Column names as strings (handles both string column names and ExprNode).
 	// At most PARALLEL_MAX_AXES: the lines' and axes' per-axis arrays are sized
@@ -99,12 +95,6 @@
 		return all.slice(0, PARALLEL_MAX_AXES);
 	});
 
-	const presence = createMarkPresence({
-		markId,
-		chartContext,
-		intent: () => !entry.hidden
-	});
-
 	// Color: stroke determines line color
 	const markColor = new MarkColor(
 		() => entry.stroke,
@@ -118,32 +108,7 @@
 		() => presence.interactive
 	);
 
-	// --- SETUP LIFECYCLE ---
-	const lifecycle = new LifecycleMount({
-		markId,
-		chartContext,
-		gpuCoordinator: null,
-		retain: false,
-		track: () => {
-			void config;
-			void scaleGeneration;
-			// Its filter group: read once, when the lifecycle is built.
-			void entry.selection;
-		},
-		hidden: () => !presence.mounted,
-		create: () =>
-			entry.table && queryEngine
-				? new MarkLifecycleV2(
-						config,
-						reactiveConfig,
-						queryEngine,
-						chartContext,
-						markId,
-						filterGroups.get(entry.selection as string | undefined)
-					)
-				: null
-	});
-	const setup = $derived(lifecycle.current);
+	const setup = $derived(host.lifecycle);
 
 	// Build select: each column name as key+value, plus stroke if present
 	const channelSelect = $derived(
@@ -180,6 +145,17 @@
 
 	// Rebuild only when a scale is replaced, not on its first resolution.
 	let scaleGeneration = $derived(chartContext.scaleGeneration);
+
+	// --- SETUP LIFECYCLE ---
+	// No renderer of its own to keep across a rebuild: ParallelLines remounts.
+	host.mountLifecycle({
+		retain: false,
+		track: () => {
+			void config;
+			void scaleGeneration;
+		},
+		create: () => (entry.table && queryEngine ? host.createLifecycle(config, reactiveConfig) : null)
+	});
 
 	// --- DATA RESOLUTION FOR RENDERER ---
 
@@ -220,12 +196,6 @@
 		// Reversed only for the parity page's control; see parallelParity.
 		const states = parallelParity.reverseScales ? [...ps.scaleStates].reverse() : ps.scaleStates;
 		return states.map((scale) => scale.id);
-	});
-
-	onDestroy(() => {
-		lifecycle.destroy();
-		// The chart takes back what the mark contributed (extents, requirements).
-		chartContext.unregisterMark(markId);
 	});
 </script>
 

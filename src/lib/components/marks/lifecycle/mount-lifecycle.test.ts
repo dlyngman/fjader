@@ -314,23 +314,20 @@ describe('all mark components wire their lifecycle, _markId, hidden, and hide-ga
 	});
 
 	it.each(marks)(
-		'%s mounts its lifecycle and presence, accepts _markId & hidden, and gates scale helpers',
+		'%s is hosted (MarkHost), accepts _markId & hidden, and gates scale helpers',
 		(file) => {
 			const source = markSource(file);
-			if (/new MarkHost[<(]/.test(source)) {
-				// The host makes the presence and the LifecycleMount, and owns the
-				// teardown, the tooltip and the drivers: none of them by hand. A mark
-				// may keep effects that push its own state out (a line's M4 and LOD
-				// rungs), but no teardown, tooltip registration or driver of its own.
-				expect(source).toContain('host.mountLifecycle(');
-				expect(source).not.toContain('onDestroy(');
-				expect(source).not.toContain('new LifecycleMount(');
-				expect(source).not.toContain('tm.registerMark(');
-				expect(source).not.toMatch(/Driver\(\{ chartContext, webGPUContext/);
-			} else {
-				expect(source).toContain('new LifecycleMount(');
-				expect(source).toContain('createMarkPresence(');
-			}
+			// Every mark is hosted (MarkHost).
+			expect(source).toMatch(/new MarkHost[<(]/);
+			// The host makes the presence and the LifecycleMount, and owns the
+			// teardown, the tooltip and the drivers: none of them by hand. A mark
+			// may keep effects that push its own state out (a line's M4 and LOD
+			// rungs), but no teardown, tooltip registration or driver of its own.
+			expect(source).toContain('host.mountLifecycle(');
+			expect(source).not.toContain('onDestroy(');
+			expect(source).not.toContain('new LifecycleMount(');
+			expect(source).not.toContain('tm.registerMark(');
+			expect(source).not.toMatch(/Driver\(\{ chartContext, webGPUContext/);
 			expect(source).toContain('_markId ?? generateMarkId(');
 			expect(source).toContain('hidden = false');
 
