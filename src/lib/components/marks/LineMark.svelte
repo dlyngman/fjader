@@ -102,6 +102,7 @@
 			scheme: () => scheme,
 			curve: () => curve,
 			strokeWidth: () => strokeWidth,
+			opacity: () => opacity,
 			dotRadius: () => dotRadius,
 			transforms: () => transforms,
 			selection: () => selection,
@@ -655,7 +656,8 @@
 	// --- SMOOTHING OVERLAY ---
 	// The line steps back while an overlay is away from it or travelling back
 	// to it; not before the overlay has first drawn on it (SmoothRung.dimsLine).
-	const effectiveGlobalAlpha = $derived(opacity * (smoothRung?.dimsLine ? 0.3 : 1.0));
+	// The entry's opacity: what the palette, Copy spec or a layer over the line set.
+	const effectiveGlobalAlpha = $derived((entry.opacity ?? 1) * (smoothRung?.dimsLine ? 0.3 : 1.0));
 
 	// --- The renderer: a lines driver, made once the mark has what it draws ---
 

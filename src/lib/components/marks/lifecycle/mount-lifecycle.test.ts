@@ -349,6 +349,14 @@ describe('all mark components wire their lifecycle, _markId, hidden, and hide-ga
 		}
 	);
 
+	// A prop the mark draws with reaches ChartConfig, so Copy spec, the palette
+	// and a layer dimming the mark under it read and write what it draws.
+	it.each(marks)('%s registers its opacity on ChartConfig when it has one', (file) => {
+		const source = markSource(file);
+		if (!/\n\t\topacity\?:/.test(source)) return;
+		expect(source).toMatch(/opacity: (\(\) => opacity|props\.opacity)/);
+	});
+
 	// The lifecycle is built from `config`, so any change to it needs a rebuild.
 	// A hand-written list of fields missed `table` on lines: the mark kept the
 	// old table's rows where the new one had the same columns.
