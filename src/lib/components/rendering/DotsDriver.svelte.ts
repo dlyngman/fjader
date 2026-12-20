@@ -265,12 +265,16 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 		layerAlpha: { binding: BINDINGS.CONSTANTS, offset: UNIFORM_OFFSETS.LAYER_ALPHA },
 		opacity: { binding: BINDINGS.CONSTANTS, offset: UNIFORM_OFFSETS.OPACITY },
 		getCommitRest: () => inputs.onRest,
+		// The renderer this one replaces and is kept as (RendererHost.end).
+		retainId: markId || undefined,
+		geometry: { vertices: () => createQuadGeometry(), label: 'dots-geometry' },
+		draw: (pass) => drawDots(pass),
+		faceted: faceted,
 		// Destroyed by this driver's destroy, not with a component.
 		detached: true
 	});
 	const renderer = $derived(host.renderer);
 	const initializationError = $derived(host.error);
-	let quadGeometryBuffer: GPUBuffer | undefined;
 
 	const quadVertexCount = 6;
 
@@ -899,27 +903,8 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 		};
 	});
 
-	// Facet layer registration (reactive — fires when FacetCells resolve)
-	$effect(() => {
-		if (!renderer?.resourcesCreated || !faceted) return;
-		const ids = chartContext.facetChartIds;
-		if (!ids?.length) return;
-		renderer.registerFacetLayers(ids, drawDots);
-	});
-
 	function createQuadGeometry() {
 		return new Float32Array([-1, -1, 1, -1, -1, 1, 1, -1, 1, 1, -1, 1]);
-	}
-
-	function initializeDotsGeometry() {
-		const device = webGPUContext.getDevice();
-		const quadVertices = createQuadGeometry();
-		quadGeometryBuffer = device.createBuffer({
-			size: quadVertices.byteLength,
-			usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
-			label: 'dots-geometry'
-		});
-		device.queue.writeBuffer(quadGeometryBuffer, 0, quadVertices);
 	}
 
 	/**
@@ -929,18 +914,18 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 	 */
 	function drawSlice(passEncoder: GPURenderPassEncoder, slice: number): boolean {
 		const slices = drawsList ? cull.sliceArgs : null;
-		if (!slices || !quadGeometryBuffer || faceted) return false;
+		if (!slices || !host.geometry || faceted) return false;
 		if (renderer.bindsElsewhere) {
 			if (!renderer.syncExternal()) return false;
 			passEncoder.setBindGroup(1, renderer.perDataBindGroup!);
 		}
-		passEncoder.setVertexBuffer(0, quadGeometryBuffer);
+		passEncoder.setVertexBuffer(0, host.geometry);
 		passEncoder.drawIndirect(slices, slice * 16);
 		return true;
 	}
 
 	function drawDots(passEncoder: GPURenderPassEncoder) {
-		if (!quadGeometryBuffer || renderer.instanceCount === 0) return;
+		if (!host.geometry || renderer.instanceCount === 0) return;
 		if (renderer.bindsElsewhere) {
 			// A table's column may have been given up or replaced since the bind
 			// group was built: nothing is drawn until every one has its buffer,
@@ -948,7 +933,7 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 			if (!renderer.syncExternal()) return;
 			passEncoder.setBindGroup(1, renderer.perDataBindGroup!);
 		}
-		passEncoder.setVertexBuffer(0, quadGeometryBuffer);
+		passEncoder.setVertexBuffer(0, host.geometry);
 		if (faceted) {
 			// The faceted pipeline declares vertex slot 1, so drawing without it is
 			// a validation error that invalidates the entire command buffer — every
@@ -977,46 +962,20 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 			rendererDefinition: dotRendererDefinition,
 			// A faceted scatter is not culled: its facet is a per-instance attribute.
 			kernels: faceted ? undefined : DOTS_CULL_KERNELS
-		},
-		async ready(r) {
-			initializeDotsGeometry();
-			// Non-faceted: register with the single chart canvas.
-			// Faceted: registration handled by the reactive $effect above.
-			if (!faceted) r.registerLayer(drawDots);
 		}
 	});
 
-	// Clean up retained renderer from a previous instance once this renderer has data
-	$effect(() => {
-		if (renderer?.resourcesCreated && markId) {
-			gpuCoordinator?.releaseRetained(markId);
-		}
-	});
-
-	const destroy = () => {
-		// From the host, not through this function's deriveds: it runs as the
-		// effect that made the driver is torn down, after them.
-		const r = host.renderer;
-		// Every column held, and every switch's new column: none stays held.
-		switches.destroy();
-		entities.destroy();
-		uploads.clear();
-		holdMask(null);
-		const qgb = quadGeometryBuffer;
-		host.destroy();
-		const retained =
-			r &&
-			markId &&
-			gpuCoordinator?.retainRenderer(markId, {
-				destroy() {
-					qgb?.destroy();
-					r.destroy();
-				}
-			});
-		if (retained) return;
-		if (qgb) qgb.destroy();
-		if (r) r.destroy();
-	};
+	// The renderer and its geometry: retained for a successor, or destroyed (RendererHost.end).
+	const destroy = (): void =>
+		host.end({
+			before: () => {
+				// Every column held, and every switch's new column: none stays held.
+				switches.destroy();
+				entities.destroy();
+				uploads.clear();
+				holdMask(null);
+			}
+		});
 
 	return {
 		get error() {

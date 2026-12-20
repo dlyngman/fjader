@@ -272,12 +272,16 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 		// Drawing a source's buffers: drawn through params counted from the
 		// origins that source's positions count from, not this line's.
 		originsFrom: inputs.source ? () => inputs.source!.renderer : undefined,
+		// The renderer this one replaces and is kept as (RendererHost.end).
+		retainId: inputs.markId || undefined,
+		geometry: { vertices: () => createLineGeometry(resolution), label: `lines-geometry-${curve}` },
+		draw: (pass) => drawLines(pass),
+		faceted: faceted,
 		// Destroyed by this driver's destroy, not with a component.
 		detached: true
 	});
 	const renderer = $derived(host.renderer);
 	const initializationError = $derived(host.error);
-	let quadGeometryBuffer: GPUBuffer;
 
 	/**
 	 * This line's columns as it draws them: its own rows, or a transition's
@@ -928,14 +932,6 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 		};
 	});
 
-	// Facet layer registration (reactive — fires when FacetCells resolve)
-	$effect(() => {
-		if (!renderer?.resourcesCreated || !faceted) return;
-		const ids = chartContext.facetChartIds;
-		if (!ids?.length) return;
-		renderer.registerFacetLayers(ids, drawLines);
-	});
-
 	// Geometry: N sub-segment quads (6N vertices) + 1 join circle quad (6 vertices).
 	// Sub-segment quads: quadPosition.x = t value [0..1], .y = side {-1, 1}
 	// Circle quad: quadPosition = [-1..1] for SDF
@@ -1006,24 +1002,13 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 		return store;
 	}
 
-	function initializeGeometry() {
-		const device = webGPUContext.getDevice();
-		const quadVertices = createLineGeometry(resolution);
-		quadGeometryBuffer = device.createBuffer({
-			size: quadVertices.byteLength,
-			usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
-			label: `lines-geometry-${curve}`
-		});
-		device.queue.writeBuffer(quadGeometryBuffer, 0, quadVertices);
-	}
-
 	function drawLines(passEncoder: GPURenderPassEncoder) {
 		// The samples while a transition's are drawn, the rows otherwise: a
 		// result of one row draws nothing itself, and its samples still do.
 		// Its own store's, or its source's.
 		const samples = store?.drawing ? store : source?.columns?.drawing ? source.columns : null;
 		const count = samples ? samples.count : renderer.instanceCount;
-		if (!quadGeometryBuffer || count === 0) return;
+		if (!host.geometry || count === 0) return;
 		if (samples && source && sourceSampleConstants && lastUniform) {
 			// This line's constants for its source's samples, when either changed.
 			if (writtenCount !== count || writtenUniform !== lastUniform) {
@@ -1052,7 +1037,7 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 		if (m4?.renderBindGroup) {
 			passEncoder.setBindGroup(1, m4.renderBindGroup);
 		}
-		passEncoder.setVertexBuffer(0, quadGeometryBuffer);
+		passEncoder.setVertexBuffer(0, host.geometry);
 		if (m4?.indirectBuffer) {
 			passEncoder.drawIndirect(m4.indirectBuffer, 0);
 		} else {
@@ -1069,12 +1054,6 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 			rendererDefinition: lineRendererDefinition
 		},
 		async ready(r) {
-			initializeGeometry();
-
-			// Non-faceted: register with the single chart canvas.
-			// Faceted: registration handled by the reactive $effect above.
-			if (!faceted) r.registerLayer(drawLines);
-
 			if (source) {
 				// The source's buffers, looked up when this binds
 				// (BaseGPURenderer.syncExternal). The facet index only on a facet
@@ -1110,42 +1089,22 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 		}
 	});
 
-	// Release retained renderer from a previous instance once this one has data
-	$effect(() => {
-		if (renderer?.resourcesCreated && markId) {
-			gpuCoordinator?.releaseRetained(markId);
-		}
-	});
-
-	const destroy = (): void => {
-		destroyed = true;
-		store?.destroy();
-		store = null;
-		if (source?.columns && host.renderer) source.columns.forget(host.renderer);
-		if (sourceSampleConstants) gpuCoordinator.retire(sourceSampleConstants);
-		sourceSampleConstants = null;
-		host.destroy();
-		// From the host and the inputs, not through this function's deriveds:
-		// it runs as the effect that made the driver is torn down, after them.
-		const r = host.renderer;
-		const id = inputs.markId ?? '';
-		const qgb = quadGeometryBuffer;
-		const key = m4ComputeKey;
-		const retained =
-			r &&
-			id &&
-			gpuCoordinator?.retainRenderer(id, {
-				destroy() {
-					gpuCoordinator.removeComputeWork(key);
-					qgb?.destroy();
-					r.destroy();
-				}
-			});
-		if (retained) return;
-		gpuCoordinator.removeComputeWork(m4ComputeKey);
-		if (qgb) qgb.destroy();
-		if (r) r.destroy();
-	};
+	// The renderer and its geometry: retained for a successor, or destroyed (RendererHost.end).
+	const destroy = (): void =>
+		host.end({
+			before: () => {
+				destroyed = true;
+				store?.destroy();
+				store = null;
+				if (source?.columns && host.renderer) source.columns.forget(host.renderer);
+				if (sourceSampleConstants) gpuCoordinator.retire(sourceSampleConstants);
+				sourceSampleConstants = null;
+			},
+			withRenderer: () => {
+				// Its decimation runs as long as the line draws, retained or not.
+				gpuCoordinator.removeComputeWork(m4ComputeKey);
+			}
+		});
 
 	return {
 		get error() {
