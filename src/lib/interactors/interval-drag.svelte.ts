@@ -60,7 +60,7 @@ interface DragAxes {
  * pointer (a second finger or pen), are not its own. Pointer capture stays with
  * the cell, which owns the element. Allocation-free per move and per emit.
  */
-class IntervalDrag {
+export class IntervalDrag {
 	readonly #d: DragAxes;
 	#owner: object | null = null;
 	/** The pointer that pressed (its pointerId), while a cell owns the drag. */
@@ -100,15 +100,25 @@ class IntervalDrag {
 		return this.#owner !== null;
 	}
 
+	/** Each axis's brush state, in coordinate order. */
+	get axes(): readonly BrushState1D[] {
+		return this.#d.axes;
+	}
+
+	/** What the drag is doing: idle, creating, moving or resizing. */
+	get phase(): BrushState1D['phase'] {
+		return this.#d.top.phase;
+	}
+
 	/** Every axis has a range. */
-	#active(): boolean {
+	get active(): boolean {
 		const { axes } = this.#d;
 		for (let i = 0; i < axes.length; i++) if (!axes[i].active) return false;
 		return true;
 	}
 
 	/** A press at (c0, c1) inner pixels, on `handle` of the rectangle or on the plot (null). */
-	protected pressAt(
+	pressAt(
 		owner: object,
 		pointerId: number,
 		c0: number,
@@ -133,7 +143,7 @@ class IntervalDrag {
 	}
 
 	/** A move of the owner's pointer to (c0, c1), through the cell's scale per axis. */
-	protected moveTo(
+	moveTo(
 		owner: object,
 		pointerId: number,
 		c0: number,
@@ -150,7 +160,7 @@ class IntervalDrag {
 		) {
 			this.#hasDragged = true;
 			if (top.phase === 'idle') {
-				if (this.#active()) this.clear();
+				if (this.active) this.clear();
 				top.phase = 'creating';
 			}
 		}
@@ -187,7 +197,7 @@ class IntervalDrag {
 		if (!this.owns(owner, pointerId)) return false;
 		this.#owner = null;
 		const { phase } = this.#d.top;
-		if (!this.#hasDragged && this.#active() && (phase === 'idle' || phase === 'moving')) {
+		if (!this.#hasDragged && this.active && (phase === 'idle' || phase === 'moving')) {
 			this.clear();
 			return true;
 		}
@@ -207,10 +217,10 @@ class IntervalDrag {
 	}
 
 	/** Shift+wheel on the rectangle: scale it about its centre on screen, through the cell's scales. */
-	protected zoomAxes(scaleFactor: number, s0: DragScale, s1: DragScale | null): void {
+	zoomAxes(scaleFactor: number, s0: DragScale, s1: DragScale | null): void {
 		// Not during a drag: a resize keeps the edge it started from, which a
 		// zoom would move under it.
-		if (!this.#active() || this.#owner !== null) return;
+		if (!this.active || this.#owner !== null) return;
 		const { axes } = this.#d;
 		for (let i = 0; i < axes.length; i++) axes[i].zoomOnScreen(scaleFactor, (i === 0 ? s0 : s1)!);
 		this.emit();
@@ -225,7 +235,7 @@ class IntervalDrag {
 		d0: () => ArrayLike<number> | null,
 		d1: (() => ArrayLike<number> | null) | null
 	): void {
-		if (!this.#active()) return;
+		if (!this.active) return;
 		const { axes } = this.#d;
 		let bad = false;
 		// Every axis checked: validate() clears its own axis when out of range.
@@ -239,7 +249,7 @@ class IntervalDrag {
 
 	/** Write the range if it changed. */
 	emit(): void {
-		if (!this.#active()) return;
+		if (!this.active) return;
 		const { axes } = this.#d;
 		const range = this.#range;
 		const last = this.#last;

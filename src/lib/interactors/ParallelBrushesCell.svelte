@@ -6,11 +6,12 @@
 	 * every axis's range. What needs the cell stays here: its width and height,
 	 * hover, pointer capture and pan-mode keys.
 	 */
-	import { getContext, onDestroy, onMount } from 'svelte';
+	import { getContext } from 'svelte';
 	import type { SvelteMap } from 'svelte/reactivity';
 	import BrushOverlay from './BrushOverlay.svelte';
 	import type { ParallelAxis } from './ParallelAxisSource.svelte';
-	import { createPanModeHandlers, brushHandleAt, WHEEL_SENSITIVITY } from './brush-utils';
+	import { brushHandleAt, WHEEL_SENSITIVITY } from './brush-utils';
+	import { brushCell } from './brush-cell.svelte';
 	import { shiftWheelDelta } from './wheel';
 	import type { CellPixels, DragScale } from './interval-drag.svelte';
 	import type { LinearScaleState } from '$lib/scales/LinearScaleState.svelte';
@@ -54,27 +55,24 @@
 	function activateHoveredAxis() {
 		if (hoveredAxis) activateAxis(hoveredAxis);
 	}
-	chart.activators.add(activateHoveredAxis);
 
 	/** The axis this cell is dragging, by column; its drag is the axis's. */
 	let activeAxis: string | null = null;
 
-	onDestroy(() => {
-		chart.activators.delete(activateHoveredAxis);
-		// A drag this cell held ends here; its size stays the axes' until
-		// another cell activates them.
-		if (activeAxis != null) axes.get(activeAxis)?.drag.abandon(chart);
-		pixels.release(chart);
-	});
-
-	// Pan mode (Space key) — when active, pointer events fall through to ChartCell for pan
-	let isPanModeActive = false;
-	const { handleKeyDown, handleKeyUp, handleBlur } = createPanModeHandlers(
-		(active) => {
-			isPanModeActive = active;
+	// Pan mode (Space): a press falls through to ChartCell, which pans the axes.
+	const cell = brushCell(chart, {
+		name: 'ParallelBrushes',
+		activate: activateHoveredAxis,
+		pixels,
+		// A drag this cell held ends here.
+		end: () => {
+			if (activeAxis != null) axes.get(activeAxis)?.drag.abandon(chart);
 		},
-		() => chart.reroutePress()
-	);
+		down: handlePointerDown,
+		move: handlePointerMove,
+		up: handlePointerUp,
+		dragEnd: handleDragEnd
+	});
 
 	// Animated x-positions from ChartScales (smooth transitions during reorder)
 	const animPositions = $derived(chart.animatedAxisXPositions ?? []);
@@ -147,7 +145,7 @@
 	function handlePointerDown(target: Element, pointerId: number, innerPoint: Point) {
 		if (!ps) return false;
 		if (activeAxis != null) return true;
-		if (isPanModeActive) return false; // Fall through to ChartCell for parallel axis pan
+		if (cell.panMode) return false; // Fall through to ChartCell for parallel axis pan
 
 		const hit = brushHandleAt(target);
 		const col = hit?.owner ?? nearestAxis(innerPoint.x);
@@ -159,14 +157,7 @@
 		if (hit) hoverAxis(col);
 
 		if (!axis.drag.press(chart, pointerId, innerPoint.y, hit?.handle ?? null)) return false;
-		try {
-			target.setPointerCapture(pointerId);
-		} catch {
-			// Without capture no release may reach this cell, and a drag held
-			// waiting for one would block the axis in every cell.
-			axis.drag.abandon(chart);
-			return false;
-		}
+		if (!cell.capture(target, pointerId, () => axis.drag.abandon(chart))) return false;
 		activeAxis = col;
 		pixels.use(chart);
 		return true;
@@ -180,7 +171,7 @@
 	function handlePointerMove(event: PointerEvent, innerPoint: Point) {
 		if (activeAxis == null) {
 			// A hover move: track the axis under the pointer, and let ChartCell go on.
-			if (!isPanModeActive) hoverAxis(nearestAxis(innerPoint.x));
+			if (!cell.panMode) hoverAxis(nearestAxis(innerPoint.x));
 			return false;
 		}
 		const axis = axes.get(activeAxis);
@@ -253,34 +244,13 @@
 		});
 		return screens;
 	});
-
-	onMount(() => {
-		// A cell has one pointer-down hook: a second brush in it (IntervalX and
-		// IntervalY together) would silently replace the first.
-		if (chart.onInteractorPointerDown)
-			console.warn(
-				'fjader: a chart cell already has a brush; ParallelBrushes replaces it. ' +
-					'Use one brush per chart (Interval2D for both axes).'
-			);
-		chart.onInteractorPointerDown = handlePointerDown;
-		chart.onInteractorPointerMove = handlePointerMove;
-		chart.onInteractorPointerUp = handlePointerUp;
-		chart.onInteractorDragEnd = handleDragEnd;
-
-		return () => {
-			// Only if they are still this brush's: another brush in the cell may
-			// have taken them since (the warning above), and keeps them.
-			if (chart.onInteractorPointerDown === handlePointerDown) {
-				chart.onInteractorPointerDown = null;
-				chart.onInteractorPointerMove = null;
-				chart.onInteractorPointerUp = null;
-				chart.onInteractorDragEnd = null;
-			}
-		};
-	});
 </script>
 
-<svelte:window onkeydown={handleKeyDown} onkeyup={handleKeyUp} onblur={handleBlur} />
+<svelte:window
+	onkeydown={cell.keys.handleKeyDown}
+	onkeyup={cell.keys.handleKeyUp}
+	onblur={cell.keys.handleBlur}
+/>
 
 {#if ps}
 	{#each brushScreens as screen (screen.col)}

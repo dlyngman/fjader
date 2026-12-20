@@ -6,7 +6,7 @@
 	import type { FilterGroupRegistry } from '$lib/query-engine/FilterGroupRegistry.svelte';
 	import { buildColumnRef, intervalPredicate } from './brush-utils';
 	import { CellPixels, IntervalDrag1D, type IntervalShared } from './interval-drag.svelte';
-	import Interval1DCell from './Interval1DCell.svelte';
+	import IntervalCell from './IntervalCell.svelte';
 
 	/**
 	 * A one-axis brush: drag in the plot to select a range on x or y.
@@ -14,7 +14,7 @@
 	 * A declaration, split by responsibility: this registers the brush once for
 	 * the chart and holds its range in data space, its clause and what follows
 	 * the shared scale (validation, a linked chart's pan); each cell
-	 * (Interval1DCell) turns its pointer events into the drag through its own
+	 * (IntervalCell) turns its pointer events into the drag through its own
 	 * scale and draws the range. In a facet grid it is one selection: a drag in
 	 * any cell replaces it, and every cell draws it.
 	 */
@@ -172,9 +172,13 @@
 		handle.destroy();
 	});
 
+	/** The axis a cell brushes on: one array each, not one a render. */
+	const X_AXIS = ['x'] as const;
+	const Y_AXIS = ['y'] as const;
+
 	declareOverlay(cell, { slot: 'interactors' });
 </script>
 
 {#snippet cell()}
-	<Interval1DCell {shared} axis={isX ? 'x' : 'y'} />
+	<IntervalCell {shared} axes={isX ? X_AXIS : Y_AXIS} />
 {/snippet}
