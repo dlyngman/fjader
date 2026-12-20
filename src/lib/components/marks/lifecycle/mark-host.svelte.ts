@@ -44,8 +44,12 @@ export interface MarkHostOptions<E extends MarkEntry | null = MarkEntry> {
 	props: E extends MarkEntry ? PropGetters : PropGetters | null;
 	/** Whether a mark with no entry is hidden (an entry's own `hidden` otherwise). */
 	hidden?: () => boolean;
-	/** A derived layer (a smoothing overlay): no presence registration, no entrance fade. */
-	isDerived?: boolean;
+	/**
+	 * A derived layer (a smoothing overlay): no presence registration, no
+	 * entrance fade. A function is asked once, with the chart (a line asks
+	 * ChartConfig whether its id is a derived layer's).
+	 */
+	isDerived?: boolean | ((chartContext: ChartContext) => boolean);
 	/** Whether the mark is still reading what it asked for (MarkPresenceOptions.reading). */
 	reading?: () => boolean;
 }
@@ -76,8 +80,12 @@ export class MarkHost<E extends MarkEntry | null = MarkEntry> {
 	/** The mark's ChartConfig entry; null only for a host made with `props: null`. */
 	readonly entry: E;
 	readonly presence: MarkPresence;
+	/** Whether the mark is a derived layer (MarkHostOptions.isDerived). */
+	readonly isDerived: boolean;
 
 	#mount: LifecycleMount | null = null;
+	/** What the mark tears down itself (onTeardown), after its drivers. */
+	#teardowns: (() => void)[] = [];
 	/** The drivers alive now, in the order they were made: plain, read only at teardown. */
 	#drivers = new Set<MarkDriver>();
 	/** What every driver is made with (mountDriver's `make`). */
@@ -97,6 +105,8 @@ export class MarkHost<E extends MarkEntry | null = MarkEntry> {
 			webGPUContext: this.webGPUContext,
 			gpuCoordinator: this.gpuCoordinator
 		};
+		this.isDerived =
+			typeof isDerived === 'function' ? isDerived(this.chartContext) : (isDerived ?? false);
 		this.entry = (
 			props ? this.chartContext.config.registerMark(markId, markType, props) : null
 		) as E;
@@ -104,7 +114,7 @@ export class MarkHost<E extends MarkEntry | null = MarkEntry> {
 			markId,
 			chartContext: this.chartContext,
 			intent: () => !(this.entry ? this.entry.hidden : hidden?.()),
-			isDerived,
+			isDerived: this.isDerived,
 			reading
 		});
 		onDestroy(() => this.#teardown());
@@ -232,7 +242,12 @@ export class MarkHost<E extends MarkEntry | null = MarkEntry> {
 	/**
 	 * What a driver calls when what it drew is at rest (its `onRest` input),
 	 * or null when the chart has no rest listener for the mark: the mark is at
-	 * rest once its result is current. Read by the driver's own effects.
+	 * rest once its result is current, the rows its query's as it is now (a
+	 * result of the query before, still in flight when a param changed, comes
+	 * to rest too and is not what is waited for). Read by the driver's own
+	 * effects; the report itself is untracked, because the store can say a
+	 * commit's rest from inside the driver's effect, which must not then
+	 * follow the mark's query.
 	 */
 	get onRest(): (() => void) | null {
 		return this.chartContext.config.hasRestListener(this.markId) ? this.#reportRest : null;
@@ -268,11 +283,20 @@ export class MarkHost<E extends MarkEntry | null = MarkEntry> {
 		});
 	}
 
+	/**
+	 * Something the mark tears down itself (a rung, a decimator): after its
+	 * drivers, before its lifecycle.
+	 */
+	onTeardown(fn: () => void): void {
+		this.#teardowns.push(fn);
+	}
+
 	#teardown(): void {
 		// Last made first: a driver may read an earlier one's buffers (an area's
 		// outlines read its fill's).
 		for (const driver of [...this.#drivers].reverse()) driver.destroy();
 		this.#drivers.clear();
+		for (const fn of this.#teardowns) fn();
 		this.#mount?.destroy();
 		// The chart takes back what the mark contributed (extents, requirements).
 		this.chartContext.unregisterMark(this.markId);

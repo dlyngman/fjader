@@ -319,10 +319,14 @@ describe('all mark components wire their lifecycle, _markId, hidden, and hide-ga
 			const source = markSource(file);
 			if (/new MarkHost[<(]/.test(source)) {
 				// The host makes the presence and the LifecycleMount, and owns the
-				// teardown, the tooltip and the drivers: none of them by hand.
+				// teardown, the tooltip and the drivers: none of them by hand. A mark
+				// may keep effects that push its own state out (a line's M4 and LOD
+				// rungs), but no teardown, tooltip registration or driver of its own.
 				expect(source).toContain('host.mountLifecycle(');
 				expect(source).not.toContain('onDestroy(');
-				expect(source).not.toContain('$effect(');
+				expect(source).not.toContain('new LifecycleMount(');
+				expect(source).not.toContain('tm.registerMark(');
+				expect(source).not.toMatch(/Driver\(\{ chartContext, webGPUContext/);
 			} else {
 				expect(source).toContain('new LifecycleMount(');
 				expect(source).toContain('createMarkPresence(');

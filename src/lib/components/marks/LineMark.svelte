@@ -5,10 +5,9 @@
 	import { pathDimChannels, pathDimTooltipColumns } from './utils/path-dim';
 	import { isBinExpression } from '$lib/sql/bin';
 	import { READS_RUNS_AND_GRIDS } from './lifecycle/row-layout';
-	import { getContext, onDestroy, untrack } from 'svelte';
-	import { MarkLifecycleV2 } from './lifecycle/MarkLifecycleV2.svelte';
-	import { LifecycleMount, createMarkPresence } from './lifecycle/mount-lifecycle.svelte';
-	import { linesDriver, type LinesDriver, type LinesInputs } from '../rendering/LinesDriver.svelte';
+	import { untrack } from 'svelte';
+	import { MarkHost } from './lifecycle/mark-host.svelte';
+	import { linesDriver, type LinesInputs } from '../rendering/LinesDriver.svelte';
 	import { SCALE_PRIORITIES } from '$lib/scales/ScalePriorities';
 	import {
 		buildSelectFromChannels,
@@ -22,7 +21,6 @@
 		resolveTip
 	} from './utils';
 	import { buildReactiveConfig } from './utils/reactive-config';
-	import { getGPUContext } from '$lib/gpu';
 	import { M4Decimator, m4Parity } from '$lib/gpu/decimation/M4Decimator.svelte';
 	import { DotsRung } from '$lib/lod/DotsRung.svelte';
 	import { SmoothRung } from '$lib/lod/SmoothRung.svelte';
@@ -36,13 +34,8 @@
 		BaseMarkProps,
 		ContinuousScaleTypeProps,
 		ConnectedTopologyProps,
-		LODConfig,
-		ChartContext,
-		WebGPUCanvasContext
+		LODConfig
 	} from '$lib/types';
-	import type { ScaleRegistry } from '$lib/scales/ScaleRegistry.svelte';
-	import type { QueryEngine } from '$lib/query-engine/QueryEngine';
-	import type { FilterGroupRegistry } from '$lib/query-engine/FilterGroupRegistry.svelte';
 
 	interface Props extends BaseMarkProps, ContinuousScaleTypeProps, ConnectedTopologyProps {
 		x: FieldRef;
@@ -95,49 +88,43 @@
 	});
 
 	const markId = _markId ?? generateMarkId('line');
-	const queryEngine = getContext<QueryEngine>('query-engine');
-	const chartContext = getContext<ChartContext>('chart');
-	const scaleRegistry = getContext<ScaleRegistry>('scale-registry');
-	const filterGroups = getContext<FilterGroupRegistry>('filter-groups');
-	const gpuCoordinator = getGPUContext();
-	const isDerived = chartContext.config.isDerivedLayer(markId);
-
-	// --- ChartConfig registration ---
-	const entry = chartContext.config.registerMark(markId, 'line', {
-		table: () => table,
-		x: () => x,
-		y: () => y,
-		stroke: () => stroke,
-		by: () => by,
-		order: () => order,
-		scheme: () => scheme,
-		curve: () => curve,
-		strokeWidth: () => strokeWidth,
-		dotRadius: () => dotRadius,
-		transforms: () => transforms,
-		selection: () => selection,
-		selectionResponse: () => selectionResponse,
-		nulls: () => nulls,
-		holdsEntrance: () => holdsEntrance,
-		limit: () => limit,
-		preferredXScaleType: () => preferredXScaleType,
-		preferredYScaleType: () => preferredYScaleType,
-		sort: () => sort,
-		domain: () => domain,
-		tooltip: () => tooltip,
-		tooltipProximity: () => tooltipProximity,
-		tip: () => tip,
-		fitDomain: () => fitDomain,
-		lod: () => lod,
-		hidden: () => hidden
-	});
-
-	const presence = createMarkPresence({
+	// Contexts, the ChartConfig entry, presence, and teardown (MarkHost).
+	const host = new MarkHost({
 		markId,
-		chartContext,
-		intent: () => !entry.hidden,
-		isDerived
+		markType: 'line',
+		props: {
+			table: () => table,
+			x: () => x,
+			y: () => y,
+			stroke: () => stroke,
+			by: () => by,
+			order: () => order,
+			scheme: () => scheme,
+			curve: () => curve,
+			strokeWidth: () => strokeWidth,
+			dotRadius: () => dotRadius,
+			transforms: () => transforms,
+			selection: () => selection,
+			selectionResponse: () => selectionResponse,
+			nulls: () => nulls,
+			holdsEntrance: () => holdsEntrance,
+			limit: () => limit,
+			preferredXScaleType: () => preferredXScaleType,
+			preferredYScaleType: () => preferredYScaleType,
+			sort: () => sort,
+			domain: () => domain,
+			tooltip: () => tooltip,
+			tooltipProximity: () => tooltipProximity,
+			tip: () => tip,
+			fitDomain: () => fitDomain,
+			lod: () => lod,
+			hidden: () => hidden
+		},
+		// A smoothing overlay is a derived layer of its line (mountDerivedLayer).
+		isDerived: (chart) => chart.config.isDerivedLayer(markId)
 	});
+	const { entry, chartContext, queryEngine, scaleRegistry, presence, gpuCoordinator, isDerived } =
+		host;
 
 	// 0. Scale Type Inference — reads from entry
 	const effectiveXScaleType = $derived.by(() =>
@@ -173,36 +160,7 @@
 		() => !isDerived && presence.interactive
 	);
 
-	// --- SETUP LIFECYCLE ---
-	const lifecycle = new LifecycleMount({
-		markId,
-		chartContext,
-		gpuCoordinator,
-		track: () => {
-			// Not `lod`: config does not read it, so a smoothing or dots change
-			// leaves the lifecycle as it is.
-			void config;
-			void scaleGeneration;
-			// Its filter group: read once, when the lifecycle is built.
-			void entry.selection;
-		},
-		hidden: () => !presence.mounted,
-		create: () =>
-			entry.table && effectiveXScaleType && effectiveYScaleType && queryEngine
-				? new MarkLifecycleV2(
-						config,
-						reactiveConfig,
-						queryEngine,
-						chartContext,
-						markId,
-						filterGroups.get(entry.selection as string | undefined),
-						// The lifecycle owns the mark's param surface: these are the line's own
-						// params, read when the palette or the wheel asks.
-						{ onMarkLOD, params: ownParams, diagnostics: ownDiagnostics }
-					)
-				: null
-	});
-	const setup = $derived(lifecycle.current);
+	const setup = $derived(host.lifecycle);
 
 	// Config with _orderConfig for automatic ORDER BY (series, dimension) — reads from entry
 	// Three steps, so a change elsewhere in the chart stops at the grid's string
@@ -282,6 +240,26 @@
 
 	// Rebuild only when a scale is replaced, not on its first resolution.
 	let scaleGeneration = $derived(chartContext.scaleGeneration);
+
+	// --- SETUP LIFECYCLE ---
+	host.mountLifecycle({
+		track: () => {
+			// Not `lod`: config does not read it, so a smoothing or dots change
+			// leaves the lifecycle as it is.
+			void config;
+			void scaleGeneration;
+		},
+		create: () =>
+			entry.table && effectiveXScaleType && effectiveYScaleType && queryEngine
+				? // The lifecycle owns the mark's param surface: these are the line's own
+					// params, read when the palette or the wheel asks.
+					host.createLifecycle(config, reactiveConfig, {
+						onMarkLOD,
+						params: ownParams,
+						diagnostics: ownDiagnostics
+					})
+				: null
+	});
 
 	let instanceCount = $derived(computeInstanceCount(setup?.data, entry.x, entry.y));
 
@@ -655,38 +633,24 @@
 		m4Decimator.configure(numBins, numSeries, scaleState?.id ?? null);
 	});
 
-	// Tooltip registration — only guard conditions are tracked.
-	// The registration body runs in untrack to avoid reactive dependencies
-	// on scaleTypes, colorScaleState, etc. that recompute when overlay marks
-	// register scale requirements (causing spurious unregister/re-register
-	// cycles that clear currentMarkId).
-	$effect(() => {
-		const tm = chartContext.tooltipManager;
-		if (!tm || !entry.tooltip || !setup?.tooltipEnabled || !presence.interactive) return;
-
-		untrack(() => {
-			tm.registerMark(
-				markId,
-				buildTooltipConfig({
-					tempTable: setup!.tooltipTableName,
-					markType: 'line',
-					chartContext,
-					channelFields: setup!.channelFieldMap,
-					offScaleAxes: setup!.offScaleAxes,
-					colorColumn: 'stroke',
-					...(entry.by != null && { seriesColumn: 'by', markSeries }),
-					// A bin() shows as its range, not as one of its three values.
-					...(isBinExpression(entry.x) && { columns: pathDimTooltipColumns('x', entry.x) }),
-					markColor,
-					proximityAxis: entry.tooltipProximity,
-					constantRadius: entry.dotRadius ? Number(entry.dotRadius) : undefined,
-					displayFields: resolvedTip.displayFields,
-					displayLabels: resolvedTip.displayLabels
-				})
-			);
-		});
-		return () => tm.unregisterMark(markId);
-	});
+	host.mountTooltip(() =>
+		buildTooltipConfig({
+			tempTable: setup!.tooltipTableName,
+			markType: 'line',
+			chartContext,
+			channelFields: setup!.channelFieldMap,
+			offScaleAxes: setup!.offScaleAxes,
+			colorColumn: 'stroke',
+			...(entry.by != null && { seriesColumn: 'by', markSeries }),
+			// A bin() shows as its range, not as one of its three values.
+			...(isBinExpression(entry.x) && { columns: pathDimTooltipColumns('x', entry.x) }),
+			markColor,
+			proximityAxis: entry.tooltipProximity,
+			constantRadius: entry.dotRadius ? Number(entry.dotRadius) : undefined,
+			displayFields: resolvedTip.displayFields,
+			displayLabels: resolvedTip.displayLabels
+		})
+	);
 
 	// --- SMOOTHING OVERLAY ---
 	// The line steps back while an overlay is away from it or travelling back
@@ -694,8 +658,6 @@
 	const effectiveGlobalAlpha = $derived(opacity * (smoothRung?.dimsLine ? 0.3 : 1.0));
 
 	// --- The renderer: a lines driver, made once the mark has what it draws ---
-
-	const webGPUContext = getContext<WebGPUCanvasContext>('webgpu-canvas');
 
 	/**
 	 * Whether there is something to draw. A boolean of its own, so the effect
@@ -789,44 +751,15 @@
 			return setup?.rowsVersion || 0;
 		},
 		get onRest() {
-			return chartContext.config.hasRestListener(markId) ? reportRest : null;
+			return host.onRest;
 		}
 	};
 
-	/**
-	 * The store says a commit's rows are at rest. That is this mark's news
-	 * only when those rows are its query's as it is now: a result of the
-	 * query before (another smoothing window, still in flight when the window
-	 * changed) comes to rest too, and is not what is waited for.
-	 *
-	 * Untracked. The store says a commit's rest from inside the commit when
-	 * nothing travels (a first result, rows handed straight on), which is
-	 * inside the line driver's own effect: read tracked, that effect would
-	 * follow this mark's query parts and the rung's state, and write its rows
-	 * again on every change of the smoothing window, before the new ones
-	 * have arrived.
-	 */
-	function reportRest(): void {
-		untrack(() => {
-			if (setup?.resultIsCurrent) chartContext.config.notifyRest(markId);
-		});
-	}
-
-	let lines = $state.raw<LinesDriver | null>(null);
 	// The curve is compiled into the shader: another curve is another driver.
-	// Only that and `canDraw` are read here; the driver is made untracked, and
-	// its own effects (this one's children) track what they read.
-	$effect(() => {
-		if (!canDraw) return;
-		void effectiveCurve;
-		const driver = untrack(() =>
-			linesDriver({ chartContext, webGPUContext, gpuCoordinator }, lineInputs)
-		);
-		lines = driver;
-		return () => {
-			driver.destroy();
-			if (lines === driver) lines = null;
-		};
+	host.mountDriver({
+		canDraw: () => canDraw,
+		key: () => effectiveCurve,
+		make: (env) => linesDriver(env, lineInputs)
 	});
 
 	// --- DERIVED SMOOTHING LAYER ---
@@ -879,13 +812,10 @@
 		};
 	});
 
-	onDestroy(() => {
+	// The rungs and the decimator are the line's own: after its driver, before its lifecycle.
+	host.onTeardown(() => {
 		dotsRung?.destroy();
 		smoothRung?.destroy();
 		m4Decimator?.destroy();
-		lifecycle.destroy();
-		// The chart takes back what the mark contributed (extents, requirements).
-		chartContext.unregisterMark(markId);
-		gpuCoordinator?.releaseRetained(markId);
 	});
 </script>
