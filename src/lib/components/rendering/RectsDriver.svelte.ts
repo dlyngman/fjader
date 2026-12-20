@@ -257,6 +257,11 @@ export function rectsDriver(context: RectsContext, inputs: RectsInputs): RectsDr
 		// A rebin crossfade's outgoing rows keep the colour they were drawn with.
 		colorScaleIndex: { binding: BINDINGS.CONSTANTS, offset: UNIFORM_OFFSETS.COLOR_SCALE_INDEX },
 		getCommitRest: () => inputs.onRest,
+		// The renderer this one replaces and is kept as (RendererHost.end).
+		retainId: markId || undefined,
+		geometry: { vertices: () => createRectGeometry(), label: 'rects-geometry' },
+		draw: (pass) => drawRects(pass),
+		faceted: faceted,
 		// Destroyed by this driver's destroy, not with a component.
 		detached: true
 	});
@@ -269,7 +274,6 @@ export function rectsDriver(context: RectsContext, inputs: RectsInputs): RectsDr
 		untrack(() => r?.easeOpacityTo(value));
 	});
 	const initializationError = $derived(host.error);
-	let rectGeometryBuffer: GPUBuffer;
 
 	const rectVertexCount = 6;
 
@@ -753,32 +757,13 @@ export function rectsDriver(context: RectsContext, inputs: RectsInputs): RectsDr
 		});
 	});
 
-	// Facet layer registration (reactive — fires when FacetCells resolve)
-	$effect(() => {
-		if (!renderer?.resourcesCreated || !faceted) return;
-		const ids = chartContext.facetChartIds;
-		if (!ids?.length) return;
-		renderer.registerFacetLayers(ids, drawRects);
-	});
-
 	function createRectGeometry() {
 		return new Float32Array([0, 0, 1, 0, 0, 1, 1, 0, 1, 1, 0, 1]);
 	}
 
-	async function initializeRectGeometry() {
-		const device = webGPUContext.getDevice();
-		const rectVertices = createRectGeometry();
-		rectGeometryBuffer = device.createBuffer({
-			size: rectVertices.byteLength,
-			usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
-			label: 'rects-geometry'
-		});
-		device.queue.writeBuffer(rectGeometryBuffer, 0, rectVertices);
-	}
-
 	function drawRects(passEncoder: GPURenderPassEncoder) {
-		if (!rectGeometryBuffer || renderer.instanceCount === 0) return;
-		passEncoder.setVertexBuffer(0, rectGeometryBuffer);
+		if (!host.geometry || renderer.instanceCount === 0) return;
+		passEncoder.setVertexBuffer(0, host.geometry);
 		if (faceted) {
 			// The faceted pipeline declares vertex slot 1, so drawing without it is
 			// a validation error that invalidates the entire command buffer — every
@@ -798,42 +783,11 @@ export function rectsDriver(context: RectsContext, inputs: RectsInputs): RectsDr
 			dataBindingConfig,
 			rendererDefinition: rectRendererDefinition,
 			placement
-		},
-		async ready(r) {
-			await initializeRectGeometry();
-
-			// Non-faceted: register with the single chart canvas.
-			// Faceted: registration handled by the reactive $effect above.
-			if (!faceted) r.registerLayer(drawRects);
 		}
 	});
 
-	// Release retained renderer from a previous instance once this one has data
-	$effect(() => {
-		if (renderer?.resourcesCreated && markId) {
-			gpuCoordinator?.releaseRetained(markId);
-		}
-	});
-
-	const destroy = () => {
-		// From the host, not through this function's deriveds: it runs as the
-		// effect that made the driver is torn down, after them.
-		const r = host.renderer;
-		const rgb = rectGeometryBuffer;
-		host.destroy();
-		const retained =
-			r &&
-			markId &&
-			gpuCoordinator?.retainRenderer(markId, {
-				destroy() {
-					rgb?.destroy();
-					r.destroy();
-				}
-			});
-		if (retained) return;
-		if (rgb) rgb.destroy();
-		if (r) r.destroy();
-	};
+	// The renderer and its geometry: retained for a successor, or destroyed (RendererHost.end).
+	const destroy = (): void => host.end();
 
 	return {
 		get error() {

@@ -175,12 +175,19 @@ export function rulesDriver(
 		zIndex,
 		label: `Rule${PU} mark`,
 		layerAlpha: { binding: BINDINGS.CONSTANTS, offset: UNIFORM_OFFSETS.LAYER_ALPHA },
+		// The renderer this one replaces and is kept as (RendererHost.end).
+		retainId: markId || undefined,
+		geometry: {
+			vertices: () => new Float32Array([0, 0, 1, 0, 0, 1, 1, 0, 1, 1, 0, 1]),
+			label: `rule${PU}-mark-geometry`
+		},
+		draw: (pass) => drawRules(pass),
+		faceted: faceted,
 		// Destroyed by this driver's destroy, not with a component.
 		detached: true
 	});
 	const renderer = $derived(host.renderer);
 	const initializationError = $derived(host.error);
-	let lineGeometryBuffer: GPUBuffer | undefined;
 
 	/** The selection activities this shader reads; routing reads the same table. */
 	const ACTIVITY_READS = activityReads(`rule${P}`, hasExtent);
@@ -357,29 +364,10 @@ export function rulesDriver(
 		});
 	});
 
-	// Facet layer registration
-	$effect(() => {
-		if (!renderer?.resourcesCreated || !faceted) return;
-		const ids = chartContext.facetChartIds;
-		if (!ids?.length) return;
-		renderer.registerFacetLayers(ids, drawRules);
-	});
-
-	function initializeLineGeometry() {
-		const device = webGPUContext.getDevice();
-		const lineVertices = new Float32Array([0, 0, 1, 0, 0, 1, 1, 0, 1, 1, 0, 1]);
-		lineGeometryBuffer = device.createBuffer({
-			size: lineVertices.byteLength,
-			usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
-			label: `rule${PU}-mark-geometry`
-		});
-		device.queue.writeBuffer(lineGeometryBuffer, 0, lineVertices);
-	}
-
 	function drawRules(passEncoder: GPURenderPassEncoder) {
 		const r = renderer;
-		if (!lineGeometryBuffer || !r || r.instanceCount === 0) return;
-		passEncoder.setVertexBuffer(0, lineGeometryBuffer);
+		if (!host.geometry || !r || r.instanceCount === 0) return;
+		passEncoder.setVertexBuffer(0, host.geometry);
 		if (faceted) {
 			// The faceted pipeline declares vertex slot 1, so drawing without it is
 			// a validation error that invalidates the entire command buffer — every
@@ -398,39 +386,11 @@ export function rulesDriver(
 			vertexBufferLayout,
 			dataBindingConfig,
 			rendererDefinition
-		},
-		async ready(r) {
-			initializeLineGeometry();
-			if (!faceted) r.registerLayer(drawRules);
 		}
 	});
 
-	// Release retained renderer from a previous instance once this one has data
-	$effect(() => {
-		if (renderer?.resourcesCreated && markId) {
-			gpuCoordinator?.releaseRetained(markId);
-		}
-	});
-
-	const destroy = () => {
-		// From the host, not through this function's deriveds: it runs as the
-		// effect that made the driver is torn down, after them.
-		const r = host.renderer;
-		const lgb = lineGeometryBuffer;
-		host.destroy();
-		const retained =
-			r &&
-			markId &&
-			gpuCoordinator?.retainRenderer(markId, {
-				destroy() {
-					lgb?.destroy();
-					r.destroy();
-				}
-			});
-		if (retained) return;
-		if (lgb) lgb.destroy();
-		if (r) r.destroy();
-	};
+	// The renderer and its geometry: retained for a successor, or destroyed (RendererHost.end).
+	const destroy = (): void => host.end();
 
 	return {
 		get error() {

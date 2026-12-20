@@ -74,6 +74,26 @@ export interface RendererHostOptions {
 	colorScaleIndex?: { binding: number; offset: number } | null;
 	/** Optional lookup for a commit-rest callback; null/undefined skips rest work. */
 	getCommitRest?: () => (() => void) | null | undefined;
+	/**
+	 * The mark whose renderer this one replaces, and is kept as when it goes
+	 * (GPUCoordinator.retainRenderer): released once this one has its
+	 * resources, retained under it at `end`. Unset for a layer that only draws
+	 * at a mark's place without being the mark's renderer: an area's outline
+	 * has its area's `markId`, for its order and presence, and no retain.
+	 */
+	retainId?: string;
+	/**
+	 * The layer's geometry: a vertex buffer at slot 0, made once the pipeline
+	 * exists (before `ready`) as `host.geometry`, and destroyed with the
+	 * renderer, or kept with it when it is retained.
+	 */
+	geometry?: { vertices: () => Float32Array; label: string };
+	/**
+	 * The layer's draw: registered on the chart's canvas once `ready` has run,
+	 * or, `faceted`, on each facet cell's as the cells resolve.
+	 */
+	draw?: (pass: GPURenderPassEncoder) => void;
+	faceted?: boolean;
 	/** Another renderer whose buffers this one draws: its origins (BaseGPURenderer `originsFrom`). */
 	originsFrom?: () => {
 		readonly originsSaid: boolean;
@@ -102,6 +122,8 @@ export class RendererHost {
 	renderer: BaseGPURenderer | null = $state(null);
 	/** The failure message, if bringing it up threw. */
 	error: string | null = $state(null);
+	/** The layer's geometry (RendererHostOptions.geometry), once the pipeline exists. */
+	geometry: GPUBuffer | null = null;
 
 	#options: RendererHostOptions;
 	/** The layer's place among its chart's: its mark's, in declaration order. */
@@ -161,6 +183,50 @@ export class RendererHost {
 			const renderer = this.renderer;
 			if (renderer) untrack(() => void renderer.syncScaleTypes());
 		});
+
+		// A faceted layer draws in each facet cell, registered as the cells resolve.
+		const { draw, faceted, retainId, gpuCoordinator } = options;
+		if (draw && faceted) {
+			$effect(() => {
+				const renderer = this.renderer;
+				if (!renderer?.resourcesCreated) return;
+				const ids = this.#options.chartContext.facetChartIds;
+				if (!ids?.length) return;
+				renderer.registerFacetLayers(ids, draw);
+			});
+		}
+
+		// The predecessor's renderer, kept drawing while this one came up
+		// (retainRenderer): let go once this one has its resources.
+		if (retainId) {
+			$effect(() => {
+				if (this.renderer?.resourcesCreated) gpuCoordinator?.releaseRetained(retainId);
+			});
+		}
+	}
+
+	/**
+	 * The driver is done with its renderer: `before` runs at once (what the
+	 * driver holds that goes now), then the renderer, its geometry and
+	 * `withRenderer` (what must last as long as the renderer draws: a
+	 * decimator's compute work) are retained together under `retainId` for a
+	 * successor to release, or destroyed now when nothing retains them.
+	 */
+	end(hooks: { before?: () => void; withRenderer?: () => void } = {}): void {
+		hooks.before?.();
+		const renderer = this.renderer;
+		const geometry = this.geometry;
+		this.destroy();
+		const finish = () => {
+			hooks.withRenderer?.();
+			geometry?.destroy();
+			renderer?.destroy();
+		};
+		const id = this.#options.retainId;
+		const retained =
+			renderer && id && this.#options.gpuCoordinator?.retainRenderer(id, { destroy: finish });
+		if (retained) return;
+		finish();
 	}
 
 	/**
@@ -252,8 +318,22 @@ export class RendererHost {
 			// (or retained) the renderer it saw published above; registering a
 			// layer for it now would draw a destroyed renderer.
 			if (this.#destroyed) return;
+			const geometry = this.#options.geometry;
+			if (geometry) {
+				const device = ctx.getDevice()!;
+				const vertices = geometry.vertices();
+				this.geometry = device.createBuffer({
+					size: vertices.byteLength,
+					usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
+					label: geometry.label
+				});
+				device.queue.writeBuffer(this.geometry, 0, vertices as Float32Array<ArrayBuffer>);
+			}
 			await m.ready?.(renderer);
 			if (this.#destroyed) return;
+			// Faceted: each cell's layer, registered as the cells resolve (constructor).
+			const draw = this.#options.draw;
+			if (draw && !this.#options.faceted) renderer.registerLayer(draw);
 			const livePresence = markId
 				? (chartContext.config?.presenceForRenderer?.(markId) ?? null)
 				: null;

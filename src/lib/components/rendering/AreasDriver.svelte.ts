@@ -238,12 +238,16 @@ export function areasDriver(context: AreasContext, inputs: AreasInputs): AreasDr
 		zIndex,
 		label: 'Areas',
 		layerAlpha: { binding: AREA_BINDINGS.CONSTANTS, offset: UNIFORM_OFFSETS.LAYER_ALPHA },
+		// The renderer this one replaces and is kept as (RendererHost.end).
+		retainId: inputs.markId || undefined,
+		geometry: { vertices: () => createAreaGeometry(resolution), label: `areas-geometry-${curve}` },
+		draw: (pass) => drawAreas(pass),
+		faceted: faceted,
 		// Destroyed by this driver's destroy, not with a component.
 		detached: true
 	});
 	const renderer = $derived(host.renderer);
 	const initializationError = $derived(host.error);
-	let areaGeometryBuffer: GPUBuffer;
 
 	/**
 	 * This area's columns as it draws them: its own rows, or a transition's
@@ -827,14 +831,6 @@ export function areasDriver(context: AreasContext, inputs: AreasInputs): AreasDr
 		columnsStore.commit(commit, said);
 	});
 
-	// Facet layer registration (reactive — fires when FacetCells resolve)
-	$effect(() => {
-		if (!renderer?.resourcesCreated || !faceted) return;
-		const ids = chartContext.facetChartIds;
-		if (!ids?.length) return;
-		renderer.registerFacetLayers(ids, drawAreas);
-	});
-
 	// Geometry: N sub-segment quads (6N vertices) + 2 dot circle quads (12 vertices).
 	// Sub-segment quads: quadCorner.x = t value [0..1], .y = boundary {0=bottom, 1=top}
 	// Circle quads: quadCorner = [-1..1] for SDF (top at 6N, bottom at 6N+6)
@@ -864,22 +860,11 @@ export function areasDriver(context: AreasContext, inputs: AreasInputs): AreasDr
 		return new Float32Array(verts);
 	}
 
-	function initializeGeometry() {
-		const device = webGPUContext.getDevice();
-		const areaVertices = createAreaGeometry(resolution);
-		areaGeometryBuffer = device.createBuffer({
-			size: areaVertices.byteLength,
-			usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
-			label: `areas-geometry-${curve}`
-		});
-		device.queue.writeBuffer(areaGeometryBuffer, 0, areaVertices);
-	}
-
 	function drawAreas(passEncoder: GPURenderPassEncoder) {
 		// The samples while a transition's are drawn, the rows otherwise.
 		const samples = store?.drawing ? store : null;
 		const count = samples ? samples.count : renderer.instanceCount;
-		if (!areaGeometryBuffer || count === 0) return;
+		if (!host.geometry || count === 0) return;
 		if (store || renderer.bindsElsewhere) {
 			// Nothing to draw until every buffer is there. Set again after the
 			// sync: a rebuild this frame replaced the bind group the coordinator
@@ -887,7 +872,7 @@ export function areasDriver(context: AreasContext, inputs: AreasInputs): AreasDr
 			if (!renderer.syncExternal()) return;
 			passEncoder.setBindGroup(1, renderer.perDataBindGroup!);
 		}
-		passEncoder.setVertexBuffer(0, areaGeometryBuffer);
+		passEncoder.setVertexBuffer(0, host.geometry);
 		passEncoder.draw(samples ? SAMPLED_VERTICES : areaVertexCount, count);
 	}
 
@@ -900,48 +885,21 @@ export function areasDriver(context: AreasContext, inputs: AreasInputs): AreasDr
 			rendererDefinition: areaRendererDefinition
 		},
 		async ready(r) {
-			initializeGeometry();
-
-			// Non-faceted: register with the single chart canvas.
-			// Faceted: registration handled by the reactive $effect above.
-			if (!faceted) r.registerLayer(drawAreas);
-
 			// Series and colour are in the commit (zeros until their data).
 
 			ensureStore(r);
 		}
 	});
 
-	// Release retained renderer from a previous instance once this one has data
-	$effect(() => {
-		if (renderer?.resourcesCreated && markId) {
-			gpuCoordinator?.releaseRetained(markId);
-		}
-	});
-
-	const destroy = (): void => {
-		destroyed = true;
-		store?.destroy();
-		store = null;
-		host.destroy();
-		// From the host and the inputs, not through this function's deriveds:
-		// it runs as the effect that made the driver is torn down, after them.
-		const r = host.renderer;
-		const id = inputs.markId ?? '';
-		const agb = areaGeometryBuffer;
-		const retained =
-			r &&
-			id &&
-			gpuCoordinator?.retainRenderer(id, {
-				destroy() {
-					agb?.destroy();
-					r.destroy();
-				}
-			});
-		if (retained) return;
-		if (agb) agb.destroy();
-		if (r) r.destroy();
-	};
+	// The renderer and its geometry: retained for a successor, or destroyed (RendererHost.end).
+	const destroy = (): void =>
+		host.end({
+			before: () => {
+				destroyed = true;
+				store?.destroy();
+				store = null;
+			}
+		});
 
 	return {
 		get renderer() {

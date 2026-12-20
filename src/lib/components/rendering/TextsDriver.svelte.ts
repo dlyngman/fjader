@@ -237,12 +237,16 @@ export function textsDriver(context: TextsContext, inputs: TextsInputs): TextsDr
 		zIndex,
 		label: 'Texts',
 		layerAlpha: { binding: BINDINGS.CONSTANTS, offset: UNIFORM_OFFSETS.LAYER_ALPHA },
+		// The renderer this one replaces and is kept as (RendererHost.end).
+		retainId: markId || undefined,
+		geometry: { vertices: () => corners, label: 'texts-geometry' },
+		draw: (pass) => drawTexts(pass),
+		faceted: perCell,
 		// Destroyed by this driver's destroy, not with a component.
 		detached: true
 	});
 	const renderer = $derived(host.renderer);
 	const initializationError = $derived(host.error);
-	let quadGeometryBuffer: GPUBuffer;
 
 	const ACTIVITY_READS = activityReads('text');
 
@@ -584,20 +588,12 @@ export function textsDriver(context: TextsContext, inputs: TextsInputs): TextsDr
 			count: set ? Math.min(x.length, slots.length) : slots.length
 		});
 	});
-	// A facet grid's cells, as they resolve: one layer per cell.
-	$effect(() => {
-		if (!renderer?.resourcesCreated || !perCell) return;
-		const ids = chartContext.facetChartIds;
-		if (!ids?.length) return;
-		renderer.registerFacetLayers(ids, drawTexts);
-	});
-
 	// A quad's corners in [0, 1]², two triangles.
 	const corners = new Float32Array([0, 0, 1, 0, 0, 1, 1, 0, 1, 1, 0, 1]);
 
 	function drawTexts(passEncoder: GPURenderPassEncoder) {
-		if (!quadGeometryBuffer || renderer.instanceCount === 0) return;
-		passEncoder.setVertexBuffer(0, quadGeometryBuffer);
+		if (!host.geometry || renderer.instanceCount === 0) return;
+		passEncoder.setVertexBuffer(0, host.geometry);
 		if (filtered) {
 			// The faceted pipeline declares vertex slot 1: drawing without it is a
 			// validation error that loses every mark in the submit (#193). Skip
@@ -617,45 +613,17 @@ export function textsDriver(context: TextsContext, inputs: TextsInputs): TextsDr
 			vertexBufferLayout,
 			dataBindingConfig,
 			rendererDefinition: textRendererDefinition
-		},
-		async ready(r) {
-			const device = webGPUContext.getDevice()!;
-			quadGeometryBuffer = device.createBuffer({
-				size: corners.byteLength,
-				usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST,
-				label: 'texts-geometry'
-			});
-			device.queue.writeBuffer(quadGeometryBuffer, 0, corners);
-			// Faceted: each cell's layer, registered as the cells resolve (above).
-			if (!perCell) r.registerLayer(drawTexts);
 		}
 	});
 
-	$effect(() => {
-		if (renderer?.resourcesCreated && markId) gpuCoordinator?.releaseRetained(markId);
-	});
-
-	const destroy = () => {
-		entities.destroy();
-		uploads.clear();
-		// From the host, not through this function's deriveds: it runs as the
-		// effect that made the driver is torn down, after them.
-		const r = host.renderer;
-		const qgb = quadGeometryBuffer;
-		host.destroy();
-		const retained =
-			r &&
-			markId &&
-			gpuCoordinator?.retainRenderer(markId, {
-				destroy() {
-					qgb?.destroy();
-					r.destroy();
-				}
-			});
-		if (retained) return;
-		qgb?.destroy();
-		r?.destroy();
-	};
+	// The renderer and its geometry: retained for a successor, or destroyed (RendererHost.end).
+	const destroy = (): void =>
+		host.end({
+			before: () => {
+				entities.destroy();
+				uploads.clear();
+			}
+		});
 
 	return {
 		get error() {
