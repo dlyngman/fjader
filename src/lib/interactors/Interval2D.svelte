@@ -7,14 +7,14 @@
 	import type { FilterGroupRegistry } from '$lib/query-engine/FilterGroupRegistry.svelte';
 	import { buildColumnRef, intervalPredicate } from './brush-utils';
 	import { CellPixels, IntervalDrag2D, type IntervalShared } from './interval-drag.svelte';
-	import Interval2DCell from './Interval2DCell.svelte';
+	import IntervalCell from './IntervalCell.svelte';
 
 	/**
 	 * A two-axis brush: drag in the plot to select a rectangle.
 	 *
 	 * A declaration, split as Interval1D is: this registers once for the chart
 	 * and holds the rectangle in data space and its clause; each cell
-	 * (Interval2DCell) drives the drag through its own scales and draws it. In a
+	 * (IntervalCell) drives the drag through its own scales and draws it. In a
 	 * facet grid it is one selection, drawn in every cell.
 	 */
 	interface Props {
@@ -152,9 +152,12 @@
 		handle.destroy();
 	});
 
+	/** The axes a cell brushes on, in the drag's order. */
+	const XY = ['x', 'y'] as const;
+
 	declareOverlay(cell, { slot: 'interactors' });
 </script>
 
 {#snippet cell()}
-	<Interval2DCell {shared} />
+	<IntervalCell {shared} axes={XY} />
 {/snippet}
