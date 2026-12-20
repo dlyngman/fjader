@@ -667,7 +667,7 @@
 	const canDraw = $derived(
 		Boolean(
 			presence.mounted &&
-				(setup?.gpuReady || !table) &&
+				(setup?.gpuReady || !entry.table) &&
 				markColor.ready &&
 				markSeries.ready &&
 				xData &&
