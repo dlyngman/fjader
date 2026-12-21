@@ -10,6 +10,7 @@ import type { EntranceMode } from '$lib/types';
 import type { EntranceGate } from '$lib/animation/EntranceGate';
 import { scaleTemplateSystem, CHART_SCALE_IMMEDIATE_SIZE } from './ScaleTemplateSystem';
 import type { RendererDefinition } from './ScaleTemplateSystem';
+import { AsyncCache } from './shared-resources';
 import type { ScaleRegistry } from '$lib/scales/ScaleRegistry.svelte';
 import type { FilterGroupRegistry } from '$lib/query-engine/FilterGroupRegistry.svelte';
 import type { FieldActivity } from '$lib/query-engine/FieldActivity.svelte';
@@ -594,30 +595,14 @@ export class GPUCoordinator {
 	#canTimestamp = false;
 
 	// =========================================================================
-	// RESOURCE REGISTRY (Renderer → Resources tracking)
+	// COMPILED RESOURCES (shared-resources.ts)
 	// =========================================================================
-	// Maps rendererId → Map<resourceKey, {type, key}>
-	// This is the single source of truth for "who owns what"
-	#rendererRegistry = new Map<
-		string,
-		// `types`: the scale types an entry was acquired for (releaseRendererTypes).
-		Map<string, { type: string; key: string; types: string }>
-	>();
-
-	// =========================================================================
-	// SHARED RESOURCES (Reference Counted)
-	// =========================================================================
-	#sharedResources = {
-		pipelines: new Map<
-			string,
-			{ pipeline: GPURenderPipeline; refCount: number; createdAt: number }
-		>(), // key -> { pipeline, refCount }
-		shaderModules: new Map<
-			string,
-			{ module: GPUShaderModule; refCount: number; createdAt: number }
-		>(), // key -> { module, refCount }
-		computePipelines: new Map<string, { pipeline: GPUComputePipeline; refCount: number }>()
-	};
+	// Made once a key and kept for the device's life: WebGPU has no destroy
+	// for them, and the keys are a small fixed product (mark or kernel type,
+	// scale types, concepts, samples).
+	#shaderModules = new Map<string, GPUShaderModule>();
+	#pipelines = new AsyncCache<GPURenderPipeline>();
+	#computePipelines = new AsyncCache<GPUComputePipeline>();
 
 	// =========================================================================
 	// CHART MANAGEMENT
@@ -829,9 +814,6 @@ export class GPUCoordinator {
 		if (this.lost !== null) return;
 		this.#animationLoop?.requestStart();
 	}
-
-	// Promise cache for pipeline creation (prevents "thundering herd")
-	#pipelineCreationPromises = new Map<string, Promise<GPURenderPipeline>>();
 
 	// =========================================================================
 	// CONSTRUCTOR
@@ -2050,20 +2032,18 @@ export class GPUCoordinator {
 	// =========================================================================
 
 	/**
-	 * Acquire pipeline resources for a renderer.
-	 * Tracks acquisition in registry for proper cleanup.
+	 * A render pipeline for a mark type under the chart's scale types, with the
+	 * layouts it draws through: compiled once a key (shared-resources.ts) and
+	 * kept, its shader generated only when it is compiled.
 	 *
-	 * @param {string} rendererId - Unique renderer identifier
-	 * @param {string} markType - Mark type (dots, rects, etc.)
-	 * @param {object} scaleTypes - {x: string, y: string}
-	 * @param {string} markShaderCode - Mark-specific shader code
-	 * @param {array} vertexBufferLayout - Vertex buffer layout
-	 * @param {array} dataBindingConfig - Data binding configuration
-	 * @param {object} [rendererDefinition] - Optional declarative renderer definition
-	 * @returns {Promise<{pipeline, frameLayout, dataLayout}>}
+	 * @param markType - Mark type (dots, rects, etc.)
+	 * @param scaleTypes - {x: string, y: string}
+	 * @param markShaderCode - Mark-specific shader code
+	 * @param vertexBufferLayout - Vertex buffer layout
+	 * @param dataBindingConfig - Data binding configuration
+	 * @param rendererDefinition - The renderer's declarative definition
 	 */
 	async acquirePipeline(
-		rendererId: string,
 		markType: string,
 		scaleTypes: { x: string; y: string },
 		markShaderCode: string,
@@ -2082,128 +2062,86 @@ export class GPUCoordinator {
 					"Define the renderer's semantic concepts (position/extent) and placeholders."
 			);
 		}
-		if (!rendererId) throw new Error('acquirePipeline requires a rendererId');
 
-		// Generate stable resource key (includes scale types and renderer definition)
+		// Stable key: the mark type, the scale types and the definition's concepts.
 		const topologySuffix = `${scaleTypes.x}-${scaleTypes.y}`;
 		const defSuffix = `-${rendererDefinition.x?.concept || 'none'}-${rendererDefinition.y?.concept || 'none'}`;
 		const resourceKey = `${markType}-${topologySuffix}${defSuffix}`;
 
-		// Prepare local registry for this renderer
-		if (!this.#rendererRegistry.has(rendererId)) {
-			this.#rendererRegistry.set(rendererId, new Map());
-		}
-		const localRegistry = this.#rendererRegistry.get(rendererId)!;
-
-		// --- Acquire Shader (with idempotency check) ---
-		let shaderModule: GPUShaderModule | undefined;
-		const shaderLookupKey = `shader:${resourceKey}`;
-
-		if (localRegistry.has(shaderLookupKey)) {
-			// Already owned by this renderer - get reference without incrementing refCount
-			const cached = this.#sharedResources.shaderModules.get(resourceKey);
-			if (!cached) {
-				// Defensive: global cache inconsistent, clear local entry
-				localRegistry.delete(shaderLookupKey);
-			} else {
-				shaderModule = cached.module;
-			}
-		}
-
-		if (!shaderModule) {
-			// Create/Get and increment RefCount
-			// Pass rendererDefinition and markType to generateShader
-			const templateResult = scaleTemplateSystem.generateShader(
-				scaleTypes,
-				markShaderCode,
-				rendererDefinition,
-				markType
-			);
-			shaderModule = await this.#getOrCreateSharedShader(resourceKey, templateResult.shaderCode);
-			localRegistry.set(shaderLookupKey, {
-				type: 'shader',
-				key: resourceKey,
-				types: topologySuffix
-			});
-		}
-
-		// --- Acquire Layouts ---
 		const frameLayout = this.#getOrCreateFrameLayout();
 		const dataLayout = this.#getOrCreateDataLayout(markType, dataBindingConfig);
 
-		// --- Acquire Pipeline (with idempotency check) ---
-		let pipeline: GPURenderPipeline | undefined;
 		// A pipeline is for one sample count; the coordinator's keeps the key
 		// every pipeline had.
 		const samples = Math.min(sampleCount, this.#msaaSampleCount) > 1 ? this.#msaaSampleCount : 1;
 		const pipelineKey =
 			samples === this.#msaaSampleCount ? resourceKey : `${resourceKey}-s${samples}`;
-		const pipelineLookupKey = `pipeline:${pipelineKey}`;
 
-		if (localRegistry.has(pipelineLookupKey)) {
-			const cached = this.#sharedResources.pipelines.get(pipelineKey);
-			if (!cached) {
-				localRegistry.delete(pipelineLookupKey);
-			} else {
-				pipeline = cached.pipeline;
-			}
-		}
+		const pipeline = await this.#pipelines.acquire(pipelineKey, () => {
+			const shaderModule = this.#shaderModule(
+				resourceKey,
+				() =>
+					scaleTemplateSystem.generateShader(
+						scaleTypes,
+						markShaderCode,
+						rendererDefinition,
+						markType
+					).shaderCode
+			);
+			const pipelineLayout = this.#device!.createPipelineLayout({
+				label: `${pipelineKey}-pipeline-layout`,
+				bindGroupLayouts: [frameLayout, dataLayout, this.#scaleResourcesLayout!],
+				// The same for every render pipeline, so it adds no cache
+				// permutations — and it has to be: a draw needs every declared
+				// byte set, and the pass sets exactly this many.
+				immediateSize: CHART_SCALE_IMMEDIATE_SIZE
+			});
 
-		if (!pipeline) {
-			// Create/Get and increment RefCount
-			// Note: pipelineLayout created inside callback to avoid waste when cached
-			pipeline = await this.#getOrCreateSharedPipeline(pipelineKey, async () => {
-				const pipelineLayout = this.#device!.createPipelineLayout({
-					label: `${pipelineKey}-pipeline-layout`,
-					bindGroupLayouts: [frameLayout, dataLayout, this.#scaleResourcesLayout!],
-					// The same for every render pipeline, so it adds no cache
-					// permutations — and it has to be: a draw needs every declared
-					// byte set, and the pass sets exactly this many.
-					immediateSize: CHART_SCALE_IMMEDIATE_SIZE
-				});
-
-				return this.#device!.createRenderPipeline({
-					label: `${pipelineKey}-pipeline`,
-					layout: pipelineLayout,
-					vertex: {
-						module: shaderModule!,
-						entryPoint: 'vertexMain',
-						buffers: vertexBufferLayout || []
-					},
-					fragment: {
-						module: shaderModule!,
-						entryPoint: 'fragmentMain',
-						targets: [
-							{
-								format: this.#presentationFormat!,
-								blend: {
-									color: {
-										srcFactor: 'one',
-										dstFactor: 'one-minus-src-alpha',
-										operation: 'add'
-									},
-									alpha: {
-										srcFactor: 'one',
-										dstFactor: 'one-minus-src-alpha',
-										operation: 'add'
-									}
+			return this.#device!.createRenderPipeline({
+				label: `${pipelineKey}-pipeline`,
+				layout: pipelineLayout,
+				vertex: {
+					module: shaderModule,
+					entryPoint: 'vertexMain',
+					buffers: vertexBufferLayout || []
+				},
+				fragment: {
+					module: shaderModule,
+					entryPoint: 'fragmentMain',
+					targets: [
+						{
+							format: this.#presentationFormat!,
+							blend: {
+								color: {
+									srcFactor: 'one',
+									dstFactor: 'one-minus-src-alpha',
+									operation: 'add'
+								},
+								alpha: {
+									srcFactor: 'one',
+									dstFactor: 'one-minus-src-alpha',
+									operation: 'add'
 								}
 							}
-						]
-					},
-					primitive: { topology: 'triangle-list' },
-					multisample: { count: samples }
-				});
+						}
+					]
+				},
+				primitive: { topology: 'triangle-list' },
+				multisample: { count: samples }
 			});
-
-			localRegistry.set(pipelineLookupKey, {
-				type: 'pipeline',
-				key: pipelineKey,
-				types: topologySuffix
-			});
-		}
+		});
 
 		return { pipeline, frameLayout, dataLayout };
+	}
+
+	/** The shader module for `key`, made from `code()` the first time. */
+	#shaderModule(key: string, code: () => string): GPUShaderModule {
+		let module = this.#shaderModules.get(key);
+		if (!module) {
+			module = this.#device!.createShaderModule({ label: key, code: code() });
+			this.#shaderModules.set(key, module);
+		}
+		return module;
 	}
 
 	/**
@@ -2212,11 +2150,10 @@ export class GPUCoordinator {
 	 * definition and scale types), so the kernel places rows with exactly the
 	 * code the draw used to. Groups 0 and 2 are the render pipelines' own
 	 * layouts; group 1 is the kernel's. Immediates are the chart's, the same
-	 * size as every render pipeline's. Shared and refcounted like render
-	 * pipelines, released with the renderer.
+	 * size as every render pipeline's. Compiled once a key and kept, as render
+	 * pipelines are; two acquires while it compiles share the one compile.
 	 */
 	async acquireComputePipeline(
-		rendererId: string,
 		kernelType: string,
 		scaleTypes: { x: string; y: string },
 		kernelCode: string,
@@ -2224,23 +2161,10 @@ export class GPUCoordinator {
 		rendererDefinition: RendererDefinition,
 		entryPoint = 'placeMain'
 	): Promise<{ pipeline: GPUComputePipeline; dataLayout: GPUBindGroupLayout }> {
-		if (!rendererId) throw new Error('acquireComputePipeline requires a rendererId');
 		const defSuffix = `-${rendererDefinition.x?.concept || 'none'}-${rendererDefinition.y?.concept || 'none'}`;
 		const resourceKey = `${kernelType}-${scaleTypes.x}-${scaleTypes.y}${defSuffix}`;
-		if (!this.#rendererRegistry.has(rendererId)) this.#rendererRegistry.set(rendererId, new Map());
-		const localRegistry = this.#rendererRegistry.get(rendererId)!;
 		const dataLayout = this.#getOrCreateDataLayout(kernelType, dataBindingConfig);
-
-		const lookupKey = `compute:${resourceKey}`;
-		const owned = localRegistry.has(lookupKey)
-			? this.#sharedResources.computePipelines.get(resourceKey)
-			: undefined;
-		if (owned) return { pipeline: owned.pipeline, dataLayout };
-
-		let entry = this.#sharedResources.computePipelines.get(resourceKey);
-		if (entry) {
-			entry.refCount++;
-		} else {
+		const pipeline = await this.#computePipelines.acquire(resourceKey, () => {
 			const { shaderCode } = scaleTemplateSystem.generateShader(
 				scaleTypes,
 				kernelCode,
@@ -2253,156 +2177,13 @@ export class GPUCoordinator {
 				bindGroupLayouts: [this.#getOrCreateFrameLayout(), dataLayout, this.#scaleResourcesLayout!],
 				immediateSize: CHART_SCALE_IMMEDIATE_SIZE
 			});
-			const pipeline = await this.#device!.createComputePipelineAsync({
+			return this.#device!.createComputePipelineAsync({
 				label: resourceKey,
 				layout,
 				compute: { module, entryPoint }
 			});
-			// The renderer may have been released while this awaited (a mark that
-			// mounted and unmounted): its registry is gone, nothing would release
-			// a count taken now, so take none. Its caller drops the result.
-			if (this.#rendererRegistry.get(rendererId) !== localRegistry) {
-				return { pipeline, dataLayout };
-			}
-			// Another acquire may have finished while this one awaited.
-			entry = this.#sharedResources.computePipelines.get(resourceKey);
-			if (entry) entry.refCount++;
-			else {
-				entry = { pipeline, refCount: 1 };
-				this.#sharedResources.computePipelines.set(resourceKey, entry);
-			}
-		}
-		localRegistry.set(lookupKey, {
-			type: 'computePipeline',
-			key: resourceKey,
-			types: `${scaleTypes.x}-${scaleTypes.y}`
 		});
-		return { pipeline: entry.pipeline, dataLayout };
-	}
-
-	/**
-	 * Release all resources tracked for a specific renderer ID.
-	 * Called by BaseGPURenderer.destroy()
-	 */
-	releaseRenderer(rendererId: string): void {
-		const localRegistry = this.#rendererRegistry.get(rendererId);
-		if (!localRegistry) return;
-
-		for (const res of localRegistry.values()) this.#releaseEntry(res);
-
-		this.#rendererRegistry.delete(rendererId);
-	}
-
-	/**
-	 * Release what a renderer acquired for one pair of scale types, and nothing
-	 * else: a compile superseded by a newer one (other types) gives back its own
-	 * pipeline, shader and kernels, while the newer compile's stay held.
-	 */
-	releaseRendererTypes(rendererId: string, scaleTypes: { x: string; y: string }): void {
-		const localRegistry = this.#rendererRegistry.get(rendererId);
-		if (!localRegistry) return;
-		const types = `${scaleTypes.x}-${scaleTypes.y}`;
-		for (const [lookupKey, res] of localRegistry) {
-			if (res.types !== types) continue;
-			this.#releaseEntry(res);
-			localRegistry.delete(lookupKey);
-		}
-	}
-
-	#releaseEntry(res: { type: string; key: string }): void {
-		if (res.type === 'computePipeline') {
-			const entry = this.#sharedResources.computePipelines.get(res.key);
-			if (entry && --entry.refCount <= 0) this.#sharedResources.computePipelines.delete(res.key);
-		} else if (res.type === 'pipeline') {
-			this.#releaseSharedPipeline(res.key);
-		} else if (res.type === 'shader') {
-			this.#releaseSharedShader(res.key);
-		}
-	}
-
-	// =========================================================================
-	// INTERNAL REF-COUNTING (Private)
-	// =========================================================================
-
-	async #getOrCreateSharedPipeline(
-		key: string,
-		createFn: () => Promise<GPURenderPipeline>
-	): Promise<GPURenderPipeline> {
-		// Fast path: Check cache first
-		const existing = this.#sharedResources.pipelines.get(key);
-		if (existing) {
-			existing.refCount++;
-			return existing.pipeline;
-		}
-
-		// In-flight path: Return existing promise if creation is already in progress
-		// This eliminates the "thundering herd" problem - all concurrent requests
-		// for the same pipeline share a single creation promise
-		if (this.#pipelineCreationPromises.has(key)) {
-			const pipeline = await this.#pipelineCreationPromises.get(key)!;
-			// After await completes, increment refCount on the now-cached pipeline
-			const cached = this.#sharedResources.pipelines.get(key);
-			if (cached) {
-				cached.refCount++;
-				return cached.pipeline;
-			}
-			return pipeline;
-		}
-
-		// Cold path: Create new pipeline and cache the promise
-		const creationPromise = (async () => {
-			try {
-				const pipeline = await createFn();
-				this.#sharedResources.pipelines.set(key, {
-					pipeline,
-					refCount: 1,
-					createdAt: Date.now()
-				});
-				return pipeline;
-			} finally {
-				// Clean up promise cache regardless of success/failure
-				this.#pipelineCreationPromises.delete(key);
-			}
-		})();
-
-		this.#pipelineCreationPromises.set(key, creationPromise);
-		return creationPromise;
-	}
-
-	#releaseSharedPipeline(key: string): void {
-		const resource = this.#sharedResources.pipelines.get(key);
-		if (!resource) return;
-
-		resource.refCount--;
-		if (resource.refCount <= 0) {
-			this.#sharedResources.pipelines.delete(key);
-		}
-	}
-
-	async #getOrCreateSharedShader(key: string, code: string): Promise<GPUShaderModule> {
-		const existing = this.#sharedResources.shaderModules.get(key);
-		if (existing) {
-			existing.refCount++;
-			return existing.module;
-		}
-
-		const module = this.#device!.createShaderModule({ code });
-		this.#sharedResources.shaderModules.set(key, {
-			module,
-			refCount: 1,
-			createdAt: Date.now()
-		});
-		return module;
-	}
-
-	#releaseSharedShader(key: string): void {
-		const resource = this.#sharedResources.shaderModules.get(key);
-		if (!resource) return;
-
-		resource.refCount--;
-		if (resource.refCount <= 0) {
-			this.#sharedResources.shaderModules.delete(key);
-		}
+		return { pipeline, dataLayout };
 	}
 
 	// =========================================================================
@@ -4523,11 +4304,10 @@ fn fragmentMain(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32
 		}
 		this.#pendingReleases.length = 0;
 
-		// Force release all renderer resources
-		for (const rendererId of this.#rendererRegistry.keys()) {
-			this.releaseRenderer(rendererId);
-		}
-		this.#rendererRegistry.clear();
+		// Compiled for this device: none is kept for the next.
+		this.#shaderModules.clear();
+		this.#pipelines.clear();
+		this.#computePipelines.clear();
 
 		this.#animatedSources.clear();
 		this.#animatedSourcesArray.length = 0;

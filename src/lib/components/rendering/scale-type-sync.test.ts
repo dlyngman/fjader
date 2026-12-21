@@ -43,19 +43,15 @@ function fakes(
 	/** Every scale-type pair a pipeline has been acquired for, in order. */
 	const acquired: { x: string; y: string }[] = [];
 	const plansRebuilt: string[] = [];
-	/** What compiles gave back: everything (`all`), or one pair of types. */
-	const released: string[] = [];
 	const errors: unknown[] = [];
 
 	const coordinator = {
-		async acquirePipeline(_rendererId: string, _markType: string, types: { x: string; y: string }) {
+		async acquirePipeline(_markType: string, types: { x: string; y: string }) {
 			acquired.push({ ...types });
 			if (hold?.(types)) await new Promise<void>((finish) => pending.push(finish));
 			if (fail?.(types)) throw new Error(`no pipeline for ${types.x},${types.y}`);
 			return { pipeline: { id: `${types.x}-${types.y}` }, dataLayout: {} };
 		},
-		releaseRenderer: () => released.push('all'),
-		releaseRendererTypes: (_id: string, t: Types) => released.push(`${t.x},${t.y}`),
 		rebuildRenderPlan: (chartId: string) => plansRebuilt.push(chartId),
 		registerLayer: () => ({ remove: () => {} }),
 		invalidateChart: () => {}
@@ -85,7 +81,7 @@ function fakes(
 		rendererDefinition: {}
 	};
 
-	return { renderer, acquired, plansRebuilt, released, errors, chartContext, init, release };
+	return { renderer, acquired, plansRebuilt, errors, chartContext, init, release };
 }
 
 describe('a renderer whose chart resolves its scale type late', () => {
@@ -182,16 +178,15 @@ describe('a scale type that changes while a compile runs', () => {
 		expect(plansRebuilt).toEqual(['chart-1']);
 	});
 
-	it('a superseded compile releases only what it acquired, not the newer compile’s pipeline', async () => {
+	it('a superseded compile finishing last leaves the newer compile’s pipeline', async () => {
 		// band → linear → band: the linear compile is slow, the band one (cached)
 		// finishes first; the linear one, superseded, finishing after it must not
-		// take the band pipeline with it.
-		const { renderer, acquired, released, chartContext, init, release } = fakes(
+		// replace the band pipeline.
+		const { renderer, acquired, chartContext, init, release } = fakes(
 			{ x: 'band', y: 'linear' },
 			{ hold: (t) => t.x === 'linear' }
 		);
 		await renderer.initialize(init);
-		released.length = 0;
 
 		chartContext.scaleTypes.x = 'linear';
 		const away = renderer.syncScaleTypes();
@@ -202,10 +197,8 @@ describe('a scale type that changes while a compile runs', () => {
 		await release();
 		await away;
 		expect(acquired.at(-1)).toEqual({ x: 'band', y: 'linear' });
-		// 'all': the first recompile gave back the mount's pipeline as it started.
-		// Then the superseded one gave back its own, linear, and not band.
-		expect(released).toEqual(['all', 'linear,linear']);
 		expect(renderer.resourcesCreated).toBe(true);
+		expect(renderer.pipeline).toEqual({ id: 'band-linear' });
 	});
 });
 

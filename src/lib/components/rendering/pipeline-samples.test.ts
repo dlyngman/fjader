@@ -30,12 +30,10 @@ async function setup(markType: string) {
 	const coordinator = {
 		msaaSampleCount: 4,
 		acquirePipeline: async (...args: unknown[]) => {
-			const samples = args[7] as number;
+			const samples = args[6] as number;
 			asked.push(samples);
 			return { pipeline: { samples }, dataLayout: {} };
 		},
-		releaseRenderer: () => {},
-		releaseRendererTypes: () => {},
 		rebuildRenderPlan: (chartId: string) => rebuilt.push(chartId),
 		registerLayer: () => ({ remove: () => {} }),
 		invalidateChart: () => {},
