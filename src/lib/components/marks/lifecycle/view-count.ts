@@ -21,7 +21,7 @@
  *   a view with an end at infinity.
  */
 import { column, type ExprNode } from '@uwdata/mosaic-sql';
-import { buildColumnRef, intervalPredicate } from '$lib/interactors/brush-utils';
+import { buildColumnRef, intervalPredicate } from '$lib/sql/predicates';
 import { channelExprKind } from '$lib/sql/expression-utils';
 import type { QueryParts } from './query-builder';
 

@@ -5,7 +5,7 @@
 	import { LinearScaleState } from '$lib/scales/LinearScaleState.svelte';
 	import type { FieldRef } from '$lib/types';
 	import type { FilterGroupRegistry } from '$lib/query-engine/FilterGroupRegistry.svelte';
-	import { buildColumnRef, intervalPredicate } from './brush-utils';
+	import { buildColumnRef, intervalPredicate } from '$lib/sql/predicates';
 	import { CellPixels, IntervalDrag2D, type IntervalShared } from './interval-drag.svelte';
 	import IntervalCell from './IntervalCell.svelte';
 

@@ -15,7 +15,7 @@
 	import { onDestroy } from 'svelte';
 	import type { SvelteMap } from 'svelte/reactivity';
 	import { column as sqlColumn } from '@uwdata/mosaic-sql';
-	import { intervalPredicate } from './brush-utils';
+	import { intervalPredicate } from '$lib/sql/predicates';
 	import type { LinearScaleState } from '$lib/scales/LinearScaleState.svelte';
 	import type { FilterGroup } from '$lib/query-engine/FilterGroup.svelte';
 	import { IntervalDrag1D as Drag, type CellPixels } from './interval-drag.svelte';

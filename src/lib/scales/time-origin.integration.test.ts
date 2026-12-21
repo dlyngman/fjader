@@ -8,7 +8,7 @@ import { describe, it, expect, afterAll } from 'vitest';
 import duckdb from 'duckdb';
 import { column } from '@uwdata/mosaic-sql';
 import { TimeScaleState } from './TimeScaleState.svelte';
-import { buildColumnRef } from '$lib/interactors/brush-utils';
+import { buildColumnRef } from '$lib/sql/predicates';
 
 const db = new duckdb.Database(':memory:');
 const all = (sql: string) =>

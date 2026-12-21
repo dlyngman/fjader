@@ -4,7 +4,7 @@
 	import { TimeScaleState } from '$lib/scales/TimeScaleState.svelte';
 	import type { FilterGroupRegistry } from '$lib/query-engine/FilterGroupRegistry.svelte';
 	import type { Clause } from '$lib/query-engine/CrossfilterSelection.svelte';
-	import { buildColumnRef, intervalPredicate } from './brush-utils';
+	import { buildColumnRef, intervalPredicate } from '$lib/sql/predicates';
 	import { parseOffset, applyOffset, formatOffsetLabel } from './calendar-offset';
 	import { ClauseRelay } from './relay-clauses';
 	import DerivedInterval1DCell from './DerivedInterval1DCell.svelte';

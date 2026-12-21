@@ -20,7 +20,7 @@ import { QueryEngine, type DuckDBConnection } from './QueryEngine';
 import { FilterGroup } from './FilterGroup.svelte';
 import type { MarkHandle } from './MarkHandle.svelte';
 import { TransformCompiler } from '$lib/transforms/TransformCompiler';
-import { buildColumnRef, intervalPredicate } from '$lib/interactors/brush-utils';
+import { buildColumnRef, intervalPredicate } from '$lib/sql/predicates';
 import {
 	assembleMarkSQL,
 	buildQueryParts,

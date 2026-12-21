@@ -212,7 +212,7 @@ the view's x-range (`view-count.ts`): on the same page (2026-12-15, medians of t
 counts went from 2.3 s a sweep to 0.16 s, 1.1 s a zoom to 0.18 s, and the lines' own queries,
 no longer queued behind them in the one worker, from 0.69 s to 0.34 s in the sweep.
 
-## A brush on a time axis (`src/lib/interactors/brush-utils.ts`)
+## A brush on a time axis (`src/lib/sql/predicates.ts`)
 
 A brush's range is asked of the time COLUMN against timestamp bounds
 (`col BETWEEN make_timestamp(lo) AND make_timestamp(hi)`, whole microseconds rounded inwards), and

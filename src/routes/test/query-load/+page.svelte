@@ -56,7 +56,7 @@
 	import { topN } from '$lib';
 	import { bin } from '$lib/sql/bin';
 	import { attachQueryLog } from '$lib/query-engine/debug/query-log';
-	import { intervalPredicate } from '$lib/interactors/brush-utils';
+	import { intervalPredicate } from '$lib/sql/predicates';
 	import { f32AtLeast, f32AtMost, realLiteral } from '$lib/query-engine/mask-clauses';
 
 	// ?share=N: the lanes' slice share, one slice per N ms (QueryEngineOptions

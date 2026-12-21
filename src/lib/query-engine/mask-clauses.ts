@@ -11,7 +11,7 @@ import { ident } from '$lib/sql/text';
  * compares it with f32 bounds; the bounds are rounded INWARDS (`lo` up, `hi`
  * down, to the nearest f32), so for a value that is itself an f32 `value >=
  * lo` says what it says of the brush's doubles. The brush's own SQL
- * (`intervalPredicate`, interactors/brush-utils.ts) rounds the same way for a
+ * (`intervalPredicate`, sql/predicates.ts) rounds the same way for a
  * REAL column, with these functions, and compares every other type at its
  * own. So the two agree exactly for a REAL column and for integers below
  * 2^24. A DOUBLE (or a larger integer) is rounded on its way to the GPU, and

@@ -10,7 +10,7 @@ import duckdb from 'duckdb';
 import { column, count, eq, isBetween, isIn, literal } from '@uwdata/mosaic-sql';
 import { QueryEngine, type BrushActivation, type DuckDBConnection } from './QueryEngine';
 import { buildBinExpr } from './sufficient-statistics';
-import { buildColumnRef } from '$lib/interactors/brush-utils';
+import { buildColumnRef } from '$lib/sql/predicates';
 import { FilterGroup } from './FilterGroup.svelte';
 import type { MarkHandle } from './MarkHandle.svelte';
 import { TransformCompiler } from '$lib/transforms/TransformCompiler';
