@@ -62,6 +62,9 @@ export const OTHER_COLOR_RANK = -3;
  */
 export const MAX_COLOR_SLOTS = 64;
 
+/** Number of colour stops per ramp slot. Shared with ColorScaleState for bakeGradient(). */
+export const COLOR_RAMP_RESOLUTION = 256;
+
 export const COLOR_SCALE_STRUCTS = /* wgsl */ `
 struct ColorConfig {
     domainMin: f32,         // byte 0  — pre-transformed for non-linear types
