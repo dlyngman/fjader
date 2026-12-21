@@ -35,14 +35,14 @@ describe('rebin detection by bin spec', () => {
 		expect(isRebin(a, b)).toBe(true);
 	});
 
-	it("a user's step: no rebin for a shift+scroll notch that keeps it, one when it halves", () => {
+	it("a user's step: no rebin for a shift+scroll notch that keeps it, one at the next nice step", () => {
 		const node = new AutoBinNode('v', { step: 2 });
 		const a = binSpecKey(spec(node, numeric, 'linear', 1));
 		expect(isRebin(a, binSpecKey(spec(node, numeric, 'linear', 1.035)))).toBe(false);
 		expect(isRebin(a, binSpecKey(spec(node, numeric, 'linear', 1.5)))).toBe(true);
 	});
 
-	it('catches a whole-unit interval moving a level (10 to 5 days)', () => {
+	it('catches an interval moving to the next one auto-bins choose (10 days to 7)', () => {
 		const node = new AutoBinNode('ts', { interval: 'day', step: 10 });
 		const a = binSpecKey(spec(node, days, 'time', 1, T0));
 		expect(isRebin(a, binSpecKey(spec(node, days, 'time', 1.1, T0)))).toBe(false);

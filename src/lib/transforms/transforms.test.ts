@@ -347,18 +347,19 @@ describe('Transforms', () => {
 		});
 
 		it('re-buckets a time interval by whole units when the step multiplier changes', () => {
-			// The multiplier moves the step on a ladder of whole units that nest
-			// (ladderStep); `INTERVAL 6.78 day` would be a parser error.
+			// The multiplier moves the interval through the ones auto-bins choose
+			// (ladderInterval); `INTERVAL 6.78 day` would be a parser error.
 			const stats = { date: { min: 0, max: 400 * 86_400_000 } };
 			const weekly = bin('date', { interval: 'day', step: 7 });
 			const sqlAt = (m: number) => String(weekly.resolve(stats, 'time', null, m));
 			expect(sqlAt(1)).toContain('INTERVAL 7 day');
 			expect(sqlAt(1.03)).toContain('INTERVAL 7 day');
 			expect(sqlAt(1.2)).toContain('INTERVAL 7 day');
-			expect(sqlAt(0.5)).toContain('INTERVAL 14 day');
-			expect(sqlAt(2)).toContain('INTERVAL 1 day');
-			expect(sqlAt(20)).toContain('INTERVAL 1 day');
-			expect(weekly.padding(stats, 'time', null, 2, 0)).toMatchObject({
+			expect(sqlAt(0.5)).toContain('INTERVAL 7 day');
+			expect(sqlAt(0.3)).toContain('INTERVAL 1 month');
+			expect(sqlAt(5)).toContain('INTERVAL 1 day');
+			expect(sqlAt(20)).toContain('INTERVAL 6 hour');
+			expect(weekly.padding(stats, 'time', null, 5, 0)).toMatchObject({
 				interval: 'INTERVAL 1 day'
 			});
 			// A numeric step keeps its fraction.
