@@ -5,8 +5,9 @@
 import { noteTransition, transitionsObserved } from '$lib/animation/transition-log';
 import { scaleLinear } from 'd3-scale';
 import type { ScaleLinear, ScaleContinuousNumeric } from 'd3-scale';
-import { extent as d3Extent } from 'd3-array';
+import { extent as d3Extent, tickStep } from 'd3-array';
 import { DT, Spring, SpringPair, SPRING_PRESETS } from '$lib/animation';
+import { finerFormat } from './point-format';
 import { ContinuousDomain, applyPins, fitHolds } from './ContinuousDomain';
 import type { GPUCoordinator } from '$lib/gpu/GPUCoordinator.svelte';
 import { untrack } from 'svelte';
@@ -1323,9 +1324,26 @@ export class LinearScaleState {
 		return fn;
 	}
 
-	/** One value for point display (a tooltip, a margin label), with a d3 specifier where one is set. */
-	protected formatPointValue(value: number, specifier?: string): string {
-		return this.buildTickFormat(undefined, specifier)(value);
+	/**
+	 * One value for point display (a tooltip, a margin label), with a d3
+	 * specifier where one is set. As its ticks are written, or finer where
+	 * `resolution` takes more decimals (formatValue).
+	 */
+	protected formatPointValue(value: number, specifier?: string, resolution?: number): string {
+		const finer = resolution
+			? finerFormat(specifier ?? ',f', resolution, tickStep(this.#renderMin, this.#renderMax, 5))
+			: null;
+		return (finer ?? this.buildTickFormat(undefined, specifier))(value);
+	}
+
+	/**
+	 * How much of the data one pixel is, on a plot `size` pixels long: the
+	 * `resolution` of a value read off the screen. 0 where that is no one
+	 * number: any scale but a linear one.
+	 */
+	pixelResolution(size: number): number {
+		if (this.scaleType !== 'linear' || !(size > 0)) return 0;
+		return Math.abs(this.#renderMax - this.#renderMin) / size;
 	}
 
 	/**
@@ -1383,11 +1401,18 @@ export class LinearScaleState {
 	/**
 	 * Format a single value according to the scale's formatter.
 	 * Useful for tooltips, labels, etc.
+	 *
+	 * `resolution`: the value is known to about this much, so format it at
+	 * least this finely. The ticks' decimals say the ticks, and round a finer
+	 * value away (3.5 as 4 on an axis of whole numbers). A pixel's worth of
+	 * data for a value under the pointer (pixelResolution), stepResolution for
+	 * a bin's step or edges. A format function is left as it is, and so is a
+	 * time axis, which always writes an instant in full.
 	 */
-	formatValue(value: number, format: ValueFormat | null = null): string {
+	formatValue(value: number, format: ValueFormat | null = null, resolution?: number): string {
 		const effective = format ?? this.#sharedFormat;
 		if (typeof effective === 'function') return this.adaptCustomFormat(effective)(value);
-		return this.formatPointValue(value, effective ?? undefined);
+		return this.formatPointValue(value, effective ?? undefined, resolution);
 	}
 
 	/**

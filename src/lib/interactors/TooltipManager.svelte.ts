@@ -7,6 +7,7 @@ import type { ValueFormat } from '$lib/scales/LinearScaleState.svelte';
 import type { TimeScaleState } from '$lib/scales/TimeScaleState.svelte';
 import type { BandScaleState } from '$lib/scales/BandScaleState.svelte';
 import type { DimValue } from '$lib/query-engine/categorical-identity';
+import { binRangeText } from '$lib/components/charts/readout-format';
 import { isTemporalScale } from '$lib/scales/scale-categories';
 import type { MarkParamSurface } from '$lib/lod/param-types';
 import type { ChartConfig } from '$lib/config/ChartConfig.svelte';
@@ -831,13 +832,20 @@ export class TooltipManager {
 		return this.#scaleProvider.axisFormat?.(axis) ?? null;
 	}
 
-	/** Format a value for tooltip display, using scale formatter when available. */
-	#formatValue(value: unknown, axis?: 'x' | 'y'): string {
+	/**
+	 * Format a value for tooltip display, using scale formatter when available,
+	 * at least as finely as `resolution` (the scale's formatValue).
+	 */
+	#formatValue(value: unknown, axis?: 'x' | 'y', resolution?: number): string {
 		if (typeof value === 'number' && axis) {
 			const scaleState =
 				axis === 'x' ? this.#scaleProvider.xScaleState : this.#scaleProvider.yScaleState;
 			if (scaleState && scaleState.scaleType !== 'band' && 'formatValue' in scaleState) {
-				return (scaleState as ContinuousScaleState).formatValue(value, this.#axisFormat(axis));
+				return (scaleState as ContinuousScaleState).formatValue(
+					value,
+					this.#axisFormat(axis),
+					resolution
+				);
 			}
 		}
 		if (typeof value === 'number') {
@@ -1013,7 +1021,7 @@ export class TooltipManager {
 				const highVal = this.#resolveValue(r.axis, r.highKey, row[r.highKey], config);
 				return [
 					r.label,
-					`${this.#formatValue(lowVal, r.axis)}\u2013${this.#formatValue(highVal, r.axis)}`
+					binRangeText(lowVal, highVal, (v, resolution) => this.#formatValue(v, r.axis, resolution))
 				];
 			});
 

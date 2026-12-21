@@ -282,6 +282,40 @@ describe('the bins readout', () => {
 	});
 });
 
+describe('the palette’s step row', () => {
+	const stepRow = (stepLabel?: () => string | null) => {
+		const edges: Record<string, number[]> = { x1: [0], x2: [0.5] };
+		const rung = new AdaptiveBinRung(
+			{ addFrameCallback: () => {}, removeFrameCallback: () => {} } as never,
+			{ xScaleState: { domain: { target: [0, 10] } }, binStepMultiplier: 1 } as never,
+			{
+				binAxes: ['x'],
+				getData: () => ({ getColumn: (ch) => edges[ch] ?? null, length: 1 }),
+				levelOf: () => 0,
+				binsDiffer: () => true,
+				triggerReBin: () => {},
+				stepLabel
+			}
+		);
+		const row = rung
+			.param()
+			.readouts?.()
+			.find((r) => r.label === 'step');
+		rung.destroy();
+		return row?.value;
+	};
+
+	it('as the readout writes the step', () => {
+		expect(stepRow(() => '0.5')).toBe('0.5');
+		expect(stepRow(() => '1 h')).toBe('1 h');
+	});
+
+	it('the first bin’s width where the step has no words', () => {
+		expect(stepRow(() => null)).toBe('0.500');
+		expect(stepRow()).toBe('0.500');
+	});
+});
+
 describe('the bins readout at the multiplier’s bounds', () => {
 	function rungAt(multiplier: number, held: 'finest' | 'coarsest' | null = null) {
 		return new AdaptiveBinRung(

@@ -31,9 +31,16 @@
 				return id === null ? '' : String(band.categoryAt(id) ?? '');
 			};
 		}
-		// In the chart axis's format (its tickFormat), as its tick labels are.
+		// In the chart axis's format (its tickFormat), as its tick labels are, and
+		// to the pixel the pointer is on: finer than the ticks.
 		const format = c.axisFormat?.(axis) ?? null;
-		return (v: unknown) => (ss as ContinuousScaleState).formatValue(v as number, format);
+		const state = ss as ContinuousScaleState;
+		return (v: unknown) =>
+			state.formatValue(
+				v as number,
+				format,
+				state.pixelResolution(axis === 'x' ? c.innerWidth : c.innerHeight)
+			);
 	};
 	const xFormatter = $derived(formatterFor(c.xScaleState, 'x'));
 	const yFormatter = $derived(formatterFor(c.yScaleState, 'y'));

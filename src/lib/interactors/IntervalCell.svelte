@@ -143,7 +143,8 @@
 			const text = brushWidthText(
 				axis === 'x' ? chart.xScaleState : chart.yScaleState,
 				b.dataMin as number,
-				b.dataMax as number
+				b.dataMax as number,
+				axis === 'x' ? chart.innerWidth : chart.innerHeight
 			);
 			const s = scaleOf(axis);
 			if (text && s) chart.readout?.show(chart.chartId, axis, text, place(s, b));

@@ -3,7 +3,8 @@
 	 * Same-chart bin() inheritance (config/same-chart.ts): a bare bin()
 	 * takes the grid an author wrote on a sibling's, in one chart, over one table
 	 * and field (panels 1-3); a histogram with no stat adopts a sibling kde()'s
-	 * density (panels 4-5); a fixed step under Shift+scroll (panel 6). Each
+	 * density (panels 4-5); a fixed step under Shift+scroll (panel 6);
+	 * readouts finer than the ticks (panels 7-8). Each
 	 * panel says what to see.
 	 */
 	import { count } from '@uwdata/mosaic-sql';
@@ -15,7 +16,10 @@
 		AxisLeft,
 		AxisBottom,
 		RectYMark,
-		LineMark
+		LineMark,
+		Crosshair,
+		MarginLabel,
+		Interval1D
 	} from '$lib/components';
 	import { bin } from '$lib/sql/bin';
 
@@ -30,7 +34,7 @@
 		(async () => {
 			try {
 				await queryEngine.exec(
-					`CREATE TABLE scb AS SELECT delay, distance, CASE WHEN distance < 500 THEN 'short' WHEN distance < 1000 THEN 'medium' ELSE 'long' END AS band FROM read_parquet('${location.origin}/data/flights-200k.parquet') WHERE delay BETWEEN -30 AND 180`
+					`CREATE TABLE scb AS SELECT delay, delay / 10.0 AS tens, distance, CASE WHEN distance < 500 THEN 'short' WHEN distance < 1000 THEN 'medium' ELSE 'long' END AS band FROM read_parquet('${location.origin}/data/flights-200k.parquet') WHERE delay BETWEEN -30 AND 180`
 				);
 				isLoaded = true;
 			} catch (error) {
@@ -181,6 +185,33 @@
 					inset={0.5}
 				/>
 				<LineMark table="scb" x={bin('delay')} y={count()} />
+			</ChartContainer>
+		</div>
+
+		<h3>7. Bins of 0.5 on whole-number ticks: every readout keeps its decimals</h3>
+		<p class="expect">
+			Tooltip: 3–3.5, and −1.5 to −1 where an edge is negative. Crosshair label: a decimal, 3.2, not
+			3. Drag a brush: its width too, Δ 2.4. Shift+scroll: the readout and the palette's step row
+			say the same (0.5, 0.2, 0.1).
+		</p>
+		<div class="panel">
+			<ChartContainer xLabel="delay in tens of minutes" yLabel="flights #7">
+				<Frame /><AxisLeft /><AxisBottom />
+				<RectYMark table="scb" x={bin('tens', { step: 0.5 })} y={count()} inset={0.5} />
+				<Crosshair /><MarginLabel /><Interval1D />
+			</ChartContainer>
+		</div>
+
+		<h3>8. The same with tickFormat '$,.0f'</h3>
+		<p class="expect">
+			Ticks stay whole ($5); the tooltip ($3–$3.5), the crosshair label ($3.2), the brush's width
+			and the step gain decimals and keep the $.
+		</p>
+		<div class="panel">
+			<ChartContainer xScale={false} xLabel="as dollars" yLabel="flights #8">
+				<Frame /><AxisLeft /><AxisBottom tickFormat="$,.0f" />
+				<RectYMark table="scb" x={bin('tens', { step: 0.5 })} y={count()} inset={0.5} />
+				<Crosshair /><MarginLabel /><Interval1D />
 			</ChartContainer>
 		</div>
 	</div>
