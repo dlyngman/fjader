@@ -190,7 +190,9 @@ export class MarkHost<E extends MarkEntry | null = MarkEntry> {
 	 * tooltip manager, the mark wants tooltips (`enabled`, its `tooltip` prop
 	 * by default), its lifecycle has a tooltip table, and it is interactive.
 	 * `build` runs untracked: what it reads (scale types, the colour scale)
-	 * must not unregister and register the mark again.
+	 * must not unregister and register the mark again. A `bin()` channel's step
+	 * is asked of the lifecycle when a value is written, not here: it changes
+	 * with the view and Shift+scroll.
 	 */
 	mountTooltip(
 		build: () => TooltipRegistration,
@@ -200,7 +202,12 @@ export class MarkHost<E extends MarkEntry | null = MarkEntry> {
 			const tm = this.chartContext.tooltipManager;
 			if (!tm || !enabled() || !this.lifecycle?.tooltipEnabled || !this.presence.interactive)
 				return;
-			untrack(() => tm.registerMark(this.markId, build()));
+			untrack(() =>
+				tm.registerMark(this.markId, {
+					...build(),
+					binStep: (channel) => this.lifecycle?.binStepOf(channel) ?? null
+				})
+			);
 			return () => tm.unregisterMark(this.markId);
 		});
 	}

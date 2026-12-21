@@ -8,6 +8,7 @@ import type { TimeScaleState } from '$lib/scales/TimeScaleState.svelte';
 import type { BandScaleState } from '$lib/scales/BandScaleState.svelte';
 import type { DimValue } from '$lib/query-engine/categorical-identity';
 import { binRangeText } from '$lib/components/charts/readout-format';
+import { binValueResolution } from '$lib/scales/point-format';
 import { isTemporalScale } from '$lib/scales/scale-categories';
 import type { MarkParamSurface } from '$lib/lod/param-types';
 import type { ChartConfig } from '$lib/config/ChartConfig.svelte';
@@ -75,6 +76,8 @@ interface TooltipMarkRegistration {
 	markType: string;
 	scaleTypes: { x: string; y: string };
 	channelFields?: Record<string, string>;
+	/** The step of a channel's numeric bins now, null when it has none: a getter, as a rebin changes it. */
+	binStep?: (channel: string) => number | null;
 	/** Axes the mark's values are not in the units of (a stack with offset 'expand'). */
 	offScaleAxes?: { x: boolean; y: boolean };
 	columns?: {
@@ -209,6 +212,8 @@ export class TooltipManager {
 	currentMarkType: string | null = $state(null);
 	currentColorField: string | null = $state(null);
 	currentChannelFields: Record<string, string> | null = $state(null);
+	/** The hovered mark's bin steps, asked when a value is written (binResolution). */
+	#currentBinStep: TooltipMarkRegistration['binStep'] | null = $state.raw(null);
 	/** The hovered mark's off-scale axes: their values are written as numbers. */
 	currentOffScaleAxes: { x: boolean; y: boolean } | null = $state(null);
 	currentDisplayFields: string[] | null = $state(null);
@@ -295,6 +300,21 @@ export class TooltipManager {
 		if (colorField) {
 			this.#stickyCategory = this.currentPoints[this.focusedIndex]?.[colorField] ?? null;
 		}
+	}
+
+	/**
+	 * How finely to write the value the point holds under `key` on `axis`, where
+	 * a `bin()` placed it (a dot, a text or a rule at its bin): undefined for
+	 * any other value.
+	 */
+	binResolution(key: string, axis: 'x' | 'y', value: number): number | undefined {
+		if (!this.#currentBinStep || !this.currentChannelFields) return undefined;
+		for (const [channel, field] of Object.entries(this.currentChannelFields)) {
+			if (channel[0] !== axis || (field || channel) !== key) continue;
+			const step = this.#currentBinStep(channel);
+			if (step) return binValueResolution(value, step);
+		}
+		return undefined;
 	}
 
 	/**
@@ -467,6 +487,7 @@ export class TooltipManager {
 				this.currentMarkId = markId;
 				this.currentMarkType = config.markType;
 				this.currentChannelFields = config.channelFields ?? null;
+				this.#currentBinStep = config.binStep ?? null;
 				this.currentOffScaleAxes = config.offScaleAxes ?? null;
 				this.currentDisplayFields = config.displayFields ?? null;
 				this.currentDisplayLabels = config.displayLabels ?? null;
@@ -1055,6 +1076,7 @@ export class TooltipManager {
 		this.currentMarkType = null;
 		this.currentColorField = null;
 		this.currentChannelFields = null;
+		this.#currentBinStep = null;
 		this.currentOffScaleAxes = null;
 		this.currentDisplayFields = null;
 		this.currentDisplayLabels = null;

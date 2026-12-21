@@ -4,7 +4,7 @@
 	 * takes the grid an author wrote on a sibling's, in one chart, over one table
 	 * and field (panels 1-3); a histogram with no stat adopts a sibling kde()'s
 	 * density (panels 4-5); a fixed step under Shift+scroll (panel 6);
-	 * readouts finer than the ticks (panels 7-8). Each
+	 * readouts finer than the ticks (panels 7-9). Each
 	 * panel says what to see.
 	 */
 	import { count } from '@uwdata/mosaic-sql';
@@ -17,6 +17,7 @@
 		AxisBottom,
 		RectYMark,
 		LineMark,
+		DotsMark,
 		Crosshair,
 		MarginLabel,
 		Interval1D
@@ -213,6 +214,25 @@
 				<Frame /><AxisLeft /><AxisBottom tickFormat="$,.0f" />
 				<RectYMark table="scb" x={bin('tens', { step: 0.5 })} y={count()} inset={0.5} />
 				<Crosshair /><MarginLabel /><Interval1D />
+			</ChartContainer>
+		</div>
+
+		<h3>9. Dots at bins of 0.5, by their centre and by their lower edge</h3>
+		<p class="expect">
+			The tooltip's x: 3.25 at a centre (blue), 3.5 or 3 at an edge (orange), not 3 or 4 for each.
+			Shift+scroll to 0.2 or 1: it follows the new bins.
+		</p>
+		<div class="panel">
+			<ChartContainer xScale={false} xLabel="tens of minutes" yLabel="flights #9">
+				<Frame /><AxisLeft /><AxisBottom />
+				<DotsMark
+					table="scb"
+					x={bin('tens', { step: 0.5, offset: 0.5 })}
+					y={count()}
+					r={4}
+					fill="steelblue"
+				/>
+				<DotsMark table="scb" x={bin('tens', { step: 0.5 })} y={count()} r={4} fill="orange" />
 			</ChartContainer>
 		</div>
 	</div>

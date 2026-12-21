@@ -124,19 +124,21 @@
 	// Scale-aware formatters for numeric values (same as MarginLabel)
 	const xFormat = $derived(
 		chart.xScaleState && chart.xScaleState.scaleType !== 'band'
-			? (v: number) =>
+			? (v: number, resolution?: number) =>
 					(chart.xScaleState as ContinuousScaleState).formatValue(
 						v,
-						chart.axisFormat?.('x') ?? null
+						chart.axisFormat?.('x') ?? null,
+						resolution
 					)
 			: null
 	);
 	const yFormat = $derived(
 		chart.yScaleState && chart.yScaleState.scaleType !== 'band'
-			? (v: number) =>
+			? (v: number, resolution?: number) =>
 					(chart.yScaleState as ContinuousScaleState).formatValue(
 						v,
-						chart.axisFormat?.('y') ?? null
+						chart.axisFormat?.('y') ?? null,
+						resolution
 					)
 			: null
 	);
@@ -161,7 +163,8 @@
 			const offScale =
 				channel && !/^[xy][01]$/.test(key) && tm?.currentOffScaleAxes?.[channel as 'x' | 'y'];
 			const fmt = offScale ? null : channel === 'x' ? xFormat : channel === 'y' ? yFormat : null;
-			if (fmt) return fmt(value);
+			// A bin's value on its axis, as finely as the bin takes.
+			if (fmt) return fmt(value, tm?.binResolution(key, channel as 'x' | 'y', value));
 			return commaFormat(value);
 		}
 		return String(categoryLabel(value));
