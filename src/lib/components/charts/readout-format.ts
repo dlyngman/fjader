@@ -71,6 +71,18 @@ const INTERVAL_UNITS: Record<string, [string, number]> = {
 };
 
 /**
+ * A step in the axis's format where that can say it, else to three digits.
+ * An axis formats its ticks, and a step is often finer than they are: an
+ * axis of whole numbers writes a step of 2.5 as 3 and one of 1.25 as 1. The
+ * format says it when a step a tenth larger or smaller reads differently.
+ */
+function stepText(step: number, formatValue: (value: number) => string): string {
+	const text = formatValue(step);
+	if (!(step > 0) || !Number.isFinite(step)) return text;
+	return text === formatValue(step * 1.1) || text === formatValue(step * 0.9) ? sig(step) : text;
+}
+
+/**
  * A level of detail's bins: their declared interval, `1 h bins`, or for
  * numeric bins their step in the axis's format, `bins of 2.5`. Null for an
  * interval it does not read.
@@ -79,7 +91,7 @@ export function binIntervalText(
 	bins: BinPadding,
 	formatValue: (value: number) => string
 ): string | null {
-	if (bins.kind === 'number') return `bins of ${formatValue(bins.alpha)}`;
+	if (bins.kind === 'number') return `bins of ${stepText(bins.alpha, formatValue)}`;
 	const m = /INTERVAL\s+(\d+(?:\.\d+)?)\s+(\w+?)s?\b/i.exec(bins.interval);
 	const unit = m ? INTERVAL_UNITS[m[2].toLowerCase()] : undefined;
 	if (!m || !unit) return null;

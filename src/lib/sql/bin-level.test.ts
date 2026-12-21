@@ -4,7 +4,8 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import { bin, rebinLevel, REBIN_RATIO } from './bin';
+import { bin, ladderStep, rebinLevel, REBIN_RATIO } from './bin';
+import { BIN_MULTIPLIER_MAX, BIN_MULTIPLIER_MIN } from '$lib/lod/bin-multiplier';
 
 const INFO = { v: { min: 0, max: 1000 } };
 const T0 = Date.UTC(2024, 0, 1) / 1000;
@@ -244,5 +245,102 @@ describe('the steps across the view that view-following bins are resolved for', 
 	it('are null for bins that keep their step', () => {
 		expect(bin('v', { step: 5 }).viewSteps()).toBeNull();
 		expect(bin('t', { interval: 'day' }).viewSteps()).toBeNull();
+	});
+});
+
+describe('a fixed step under the step multiplier', () => {
+	/** The multipliers Shift+scroll passes through, a notch at a time (ChartScales.adjustBinMultiplier). */
+	function notches(delta: number): number[] {
+		const out = [1];
+		for (;;) {
+			const m = out[out.length - 1];
+			const next = Math.max(BIN_MULTIPLIER_MIN, Math.min(BIN_MULTIPLIER_MAX, m + m * delta));
+			if (Math.abs(next - m) <= 0.001) return out;
+			out.push(next);
+		}
+	}
+	type Grid = { min: number; alpha: number; count: number };
+	const edges = (g: Grid) => Array.from({ length: g.count + 1 }, (_, k) => g.min + g.alpha * k);
+	/** Every edge of the coarser grid is an edge of the finer one, inside the finer one's span. */
+	function nests(a: Grid, b: Grid): boolean {
+		const [coarse, fine] = a.alpha >= b.alpha ? [a, b] : [b, a];
+		const hi = fine.min + fine.alpha * fine.count;
+		return edges(coarse)
+			.filter((e) => e >= fine.min && e <= hi)
+			.every((e) => {
+				const nearest = fine.min + fine.alpha * Math.round((e - fine.min) / fine.alpha);
+				return Math.abs(nearest - e) <= 1e-9 * Math.max(1, Math.abs(e));
+			});
+	}
+
+	it.each([10, 7, 0.3])(
+		'step %d: each notch keeps the grid or nests with the one before',
+		(step) => {
+			const info = { v: { min: -63, max: 987 } };
+			const grid = (multiplier: number) =>
+				bin('v', { step }).padding(info, 'linear', null, multiplier) as Grid;
+			for (const delta of [0.035, -0.035]) {
+				const walk = notches(delta);
+				expect(walk.length).toBeGreaterThan(50);
+				const widths = new Set<number>();
+				let before = grid(walk[0]);
+				expect(before.alpha).toBe(step);
+				for (const multiplier of walk.slice(1)) {
+					const now = grid(multiplier);
+					expect(nests(before, now), `${before.alpha} to ${now.alpha}`).toBe(true);
+					widths.add(now.alpha);
+					before = now;
+				}
+				// Finer to the multiplier's max (20: four halvings), coarser to its min (0.1: three doublings).
+				const expected =
+					delta > 0
+						? [step / 16, step / 8, step / 4, step / 2, step]
+						: [step, step * 2, step * 4, step * 8];
+				// The width is the bins' span over their count (numericBins): the step
+				// to a rounding, which the nesting above allows for.
+				const found = [...widths].sort((a, b) => a - b);
+				expect(found).toHaveLength(expected.length);
+				found.forEach((width, i) => expect(width).toBeCloseTo(expected[i], 9));
+			}
+		}
+	);
+
+	it('is the step given at a multiplier of 1, and within a rounding of it', () => {
+		expect(ladderStep(10, 1, false)).toBe(10);
+		expect(ladderStep(10, 1.4, false)).toBe(10);
+		expect(ladderStep(10, 1.42, false)).toBe(5);
+		expect(ladderStep(10, 0.72, false)).toBe(10);
+		expect(ladderStep(10, 0.7, false)).toBe(20);
+		expect(ladderStep(10, NaN, false)).toBe(10);
+	});
+
+	it('a time interval keeps whole units: divided by its smallest factor, doubled freely', () => {
+		expect(ladderStep(6, 2, true)).toBe(3);
+		expect(ladderStep(6, 4, true)).toBe(1);
+		expect(ladderStep(12, 20, true)).toBe(1);
+		expect(ladderStep(12, 4, true)).toBe(3);
+		expect(ladderStep(7, 1.4, true)).toBe(7);
+		expect(ladderStep(7, 2, true)).toBe(1);
+		expect(ladderStep(15, 2, true)).toBe(5);
+		expect(ladderStep(8, 20, true)).toBe(1);
+		expect(ladderStep(1, 4, true)).toBe(1);
+		expect(ladderStep(6, 0.5, true)).toBe(12);
+		expect(ladderStep(6, 0.25, true)).toBe(24);
+		const hours = (multiplier: number) =>
+			(
+				bin('t', { interval: 'hour', step: 6 }).padding(
+					TIME_INFO,
+					'time',
+					null,
+					multiplier,
+					T0
+				) as {
+					interval: string;
+				}
+			).interval;
+		expect(hours(1)).toBe(hours(1.3));
+		expect(hours(2)).not.toBe(hours(1));
+		expect(hours(2)).toContain('3');
+		expect(hours(4)).toBe(hours(20));
 	});
 });

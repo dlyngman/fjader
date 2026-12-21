@@ -213,6 +213,35 @@ export function rebinLevel(viewWidth: number, extentWidth: number): number {
 	return (levels >= 0 ? Math.round(levels) : Math.ceil(levels - 1e-9)) + 0;
 }
 
+/**
+ * A mark's own `step` under the chart's step multiplier (Shift+scroll): the
+ * step halved or doubled, `round(log2(multiplier))` times. Not the step
+ * divided by the multiplier: that is another grid on every wheel notch (10,
+ * 9.66, 9.34, …), no two of which share their edges, so each rebin cut every
+ * bar at a different place and the cuts drifted across the chart in a wave.
+ * Bins of a fixed step start on a multiple of it, so a step and its half or
+ * its double nest: a finer step splits each bar, a coarser one merges whole
+ * bars, and a mark sharing the bins (a line over a histogram) changes with it.
+ *
+ * `whole`: a time interval's step counts whole units (`INTERVAL 1.5 hour` is
+ * not SQL), so a finer level divides it by its smallest factor instead: by 2
+ * while it is even (12 h, 6 h, 3 h), then by what is left (3 h to 1 h, 7 days
+ * to 1 day). A divisor nests as a half does. At one unit it stays.
+ */
+export function ladderStep(step: number, multiplier: number, whole: boolean): number {
+	if (!(multiplier > 0) || !Number.isFinite(multiplier)) return step;
+	let level = Math.round(Math.log2(multiplier));
+	if (level <= 0) return step * 2 ** -level + 0;
+	if (!whole) return step / 2 ** level;
+	let units = Math.max(1, Math.round(step));
+	for (; level > 0 && units > 1; level--) {
+		let factor = 2;
+		while (units % factor !== 0) factor++;
+		units /= factor;
+	}
+	return units;
+}
+
 /** A JS number as a DOUBLE literal: a bare 0.1 would be read as a DECIMAL. */
 function sqlDouble(n: number): string {
 	return `CAST(${JSON.stringify(n)} AS DOUBLE)`;
@@ -516,10 +545,7 @@ export class AutoBinNode implements ChannelRecipe {
 				binOptions.steps = Math.max(1, Math.round(binOptions.steps * binStepMultiplier));
 			}
 			if (binOptions.step) {
-				// A time interval counts whole units: `INTERVAL 6.78 day` is not SQL.
-				binOptions.step = binOptions.interval
-					? Math.max(1, Math.round(binOptions.step / binStepMultiplier))
-					: binOptions.step / binStepMultiplier;
+				binOptions.step = ladderStep(binOptions.step, binStepMultiplier, !!binOptions.interval);
 			}
 		}
 
