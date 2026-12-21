@@ -11,7 +11,7 @@ import {
 	following
 } from '@uwdata/mosaic-sql';
 import { TransformCompiler } from '$lib/transforms/TransformCompiler';
-import { topN } from '$lib/transforms';
+import { topN, stack } from '$lib/transforms';
 import { buildSchemaMap } from '$lib/query-engine/QueryEngine';
 import {
 	buildQueryParts,
@@ -275,6 +275,31 @@ describe('assembleQuery', () => {
 		// The drop's own predicate: topN's ranking tests its value for NULL too.
 		expect(s.split('"c" IS NOT NULL').length - 1).toBe(1);
 		expect(s.indexOf('ROW_NUMBER')).toBeLessThan(s.indexOf('FROM "t"'));
+	});
+
+	it('casts back to REAL only where a transform computes a measure (hasRealOutputs)', () => {
+		const config = { markType: 'barY', table: 't', x: 'x', y: 'y' };
+		const read = (compiler: TransformCompiler, select: Record<string, unknown>) =>
+			String(
+				assembleQuery({
+					table: 't',
+					parts: buildQueryParts(select, undefined, true),
+					transformCompiler: compiler,
+					realOutputs: true
+				})
+			);
+
+		// topN computes no measure: nothing is asked of it, and nothing wraps its query.
+		const ranked = new TransformCompiler([topN(3)], config);
+		expect(ranked.hasRealOutputs).toBe(false);
+		expect(read(ranked, { x: 'c', y: count() })).not.toContain('__real');
+
+		// stack's y0 and y1 are DOUBLE sums: one last projection casts them.
+		const stacked = new TransformCompiler([stack()], config);
+		expect(stacked.hasRealOutputs).toBe(true);
+		const s = read(stacked, { x: 'c', y: count(), fill: 's' });
+		expect(s).toContain('AS "__real"');
+		expect(s).toContain('("y1")::REAL');
 	});
 
 	it('adds ORDER BY for connected config', () => {

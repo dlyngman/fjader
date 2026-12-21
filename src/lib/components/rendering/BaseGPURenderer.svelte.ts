@@ -963,14 +963,28 @@ export class BaseGPURenderer {
 	 * with nothing compiled yet (the layer draws nothing anyway), for a layer
 	 * that does not read the chart's scales, after a failed compile (no
 	 * pipeline is coming: what was built draws, as before), and once
-	 * destroyed. Read each frame for each layer of a chart about to draw: no
-	 * allocation (not #scaleTypes()).
+	 * destroyed.
+	 *
+	 * Reads the chart's types through its context, a reactive read: for
+	 * debugCharts and a chart with no scales mapped yet. The frame asks
+	 * `scaleTypesStaleFor` with the types it already holds.
 	 */
 	get scaleTypesStale(): boolean {
+		const types = this.#chartContext.scaleTypes;
+		return this.scaleTypesStaleFor(types?.x, types?.y);
+	}
+
+	/**
+	 * `scaleTypesStale` against types the caller names: the coordinator's, read
+	 * once per chart from the scales the chart's frame is written from (plain
+	 * fields), so each frame's check for each layer is two string compares with
+	 * no signal read and no allocation (not #scaleTypes()). An axis with no
+	 * type named falls back as the compile does.
+	 */
+	scaleTypesStaleFor(xType: string | undefined, yType: string | undefined): boolean {
 		const built = this.#builtScaleTypes;
 		if (!built || !this.#readsChartScales || this.#compileFailed || this.#isDestroyed) return false;
-		const types = this.#chartContext.scaleTypes;
-		return built.x !== (types?.x || this.#xScaleType) || built.y !== (types?.y || this.#yScaleType);
+		return built.x !== (xType || this.#xScaleType) || built.y !== (yType || this.#yScaleType);
 	}
 
 	/**

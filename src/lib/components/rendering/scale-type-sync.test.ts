@@ -283,6 +283,28 @@ describe('whether the pipeline is stale (scaleTypesStale: the chart waits to dra
 		expect(renderer.scaleTypesStale).toBe(false);
 	});
 
+	it('against types the frame names (scaleTypesStaleFor): the mapped scales’, not the context’s', async () => {
+		const { renderer, chartContext, init } = fakes({ x: 'linear', y: 'linear' });
+		expect(renderer.scaleTypesStaleFor('log', 'linear')).toBe(false);
+		await renderer.initialize(init);
+		expect(renderer.scaleTypesStaleFor('linear', 'linear')).toBe(false);
+		expect(renderer.scaleTypesStaleFor('log', 'linear')).toBe(true);
+		expect(renderer.scaleTypesStaleFor('linear', 'band')).toBe(true);
+		// An axis with no type named falls back as the compile does.
+		expect(renderer.scaleTypesStaleFor(undefined, undefined)).toBe(false);
+
+		// The context's types moved and the pipeline followed: the scale still
+		// mapped is the old one, whose params this pipeline would misplace.
+		chartContext.scaleTypes.x = 'log';
+		await renderer.syncScaleTypes();
+		expect(renderer.scaleTypesStale).toBe(false);
+		expect(renderer.scaleTypesStaleFor('linear', 'linear')).toBe(true);
+		expect(renderer.scaleTypesStaleFor('log', 'linear')).toBe(false);
+
+		renderer.destroy();
+		expect(renderer.scaleTypesStaleFor('linear', 'linear')).toBe(false);
+	});
+
 	it('rebuilds say nothing: none is drawn wrong', async () => {
 		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
 		try {

@@ -1302,16 +1302,27 @@ export function assembleQuery(opts: AssembleOptions): Query {
 			.with({ [window.cteName]: result });
 	}
 
+	// What is true of this query, for the questions asked of the transforms
+	// after they ran: ONE object, so the compiler merges it over the mark's
+	// config once (TransformCompiler.#configFor).
+	const orderFacts = {
+		groupKeys: parts.groupKeys,
+		bins: parts.bins ?? null,
+		// The window too: past the whole extent's row limit, only the window
+		// pads, and without it the rows would go unordered.
+		binWindow
+	};
+	/** The result's aliases, once they have been read. */
+	let resultAliases: string[] | null = null;
+
 	// The measures the transforms computed in DOUBLE, back to REAL: last, so
 	// every transform (and a window over them) saw the DOUBLE values.
-	if (opts.realOutputs && hasSQLTransforms) {
+	// Only where a transform computes one (stack, normalize, binStat): most
+	// marks' reads skip this whole step, on every brush move.
+	if (opts.realOutputs && hasSQLTransforms && transformCompiler.hasRealOutputs) {
 		const exposed = selectAliases(result);
-		const wide = new Set(
-			transformCompiler.realOutputs(exposed, {
-				groupKeys: parts.groupKeys,
-				bins: parts.bins ?? null
-			})
-		);
+		resultAliases = exposed;
+		const wide = new Set(transformCompiler.realOutputs(exposed, orderFacts));
 		if (wide.size > 0) {
 			const outer: Record<string, ExprNode> = {};
 			for (const alias of exposed) {
@@ -1324,13 +1335,7 @@ export function assembleQuery(opts: AssembleOptions): Query {
 	}
 
 	const alignment = hasSQLTransforms
-		? transformCompiler.alignment(Object.keys(selectDef), {
-				groupKeys: parts.groupKeys,
-				bins: parts.bins ?? null,
-				// The window too: past the whole extent's row limit, only the window
-				// pads, and without it the rows would go unordered.
-				binWindow
-			})
+		? transformCompiler.alignment(Object.keys(selectDef), orderFacts)
 		: null;
 	const order = outerOrder(orderChannels, alignment);
 	if (order) {
@@ -1340,7 +1345,8 @@ export function assembleQuery(opts: AssembleOptions): Query {
 		// alone the database returns them in its own order: the rows are then
 		// not bin after bin, which is what reads them at stride (the layout, a
 		// rebin's map, a fit) and what a path draws.
-		const exposed = new Set(selectAliases(result));
+		// The projection to REAL kept every alias: read once for both.
+		const exposed = new Set(resultAliases ?? selectAliases(result));
 		result = result.orderby(
 			...order.flatMap((ch) => {
 				const exact = binEdgeAlias(ch);

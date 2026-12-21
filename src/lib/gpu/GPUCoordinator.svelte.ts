@@ -265,6 +265,12 @@ export interface LayerConfig {
 		 * chart is not drawn this frame (#chartWaitsForPipelines).
 		 */
 		readonly scaleTypesStale?: boolean;
+		/**
+		 * The same against types the caller names (BaseGPURenderer
+		 * .scaleTypesStaleFor): what the frame asks, with the types of the
+		 * chart's mapped scales.
+		 */
+		scaleTypesStaleFor?: (xType: string | undefined, yType: string | undefined) => boolean;
 	};
 	/** Whether the layer wants multisampling (layer-msaa.ts). Unset: it requires it. */
 	msaa?: MsaaPreference;
@@ -1353,9 +1359,22 @@ export class GPUCoordinator {
 		// frame takes the canvas (built later in the frame, it was drawn blank).
 		if (chart.needsPlanRebuild) this.#buildRenderPlanForChart(chart);
 		const plan = chart.renderPlan;
+		// The types of the scales this chart's frame is written from, read once
+		// for all its layers: plain fields, where a layer's own answer reads the
+		// chart's reactive types through its context, per layer per frame. A
+		// pipeline is stale against THESE: it places their params. Before both
+		// scales are mapped there is nothing to compare, and the layer answers.
+		const xType = chart.xScaleId ? this.#scaleIdToInstance.get(chart.xScaleId)?.type : undefined;
+		const yType = chart.yScaleId ? this.#scaleIdToInstance.get(chart.yScaleId)?.type : undefined;
+		const mapped = xType !== undefined && yType !== undefined;
 		let compiling = false;
 		for (let i = 0; i < plan.length; i++) {
-			if (plan[i].renderer.scaleTypesStale) return true;
+			const renderer = plan[i].renderer;
+			const stale =
+				mapped && renderer.scaleTypesStaleFor
+					? renderer.scaleTypesStaleFor(xType, yType)
+					: renderer.scaleTypesStale;
+			if (stale) return true;
 			if (!plan[i].cachedPipeline) compiling = true;
 		}
 		// A layer whose first pipeline is still being made: drawn without it,
