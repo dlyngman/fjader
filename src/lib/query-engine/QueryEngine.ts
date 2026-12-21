@@ -19,6 +19,7 @@
  */
 
 import { tableFromIPC, type Table } from '@uwdata/flechette';
+import { ident } from '$lib/sql/text';
 export type { BrushActivation } from './sufficient-statistics';
 import { assembleMarkSQL, type QueryParts } from '$lib/components/marks/lifecycle/query-builder';
 import { Preagg, type BuildEvent } from './preagg/Preagg';
@@ -1587,7 +1588,7 @@ export class QueryEngine {
 	async slotLabels(table: string, expr: string, limit: number): Promise<unknown[]> {
 		const name = await this.entitySlots(table, expr);
 		const sql =
-			`SELECT value FROM "${name.replaceAll('"', '""')}" ` +
+			`SELECT value FROM ${ident(name)} ` +
 			`WHERE id < ${Math.max(0, Math.floor(limit))} ORDER BY id`;
 		return this.#entityFact(table, sql, readEntityLabels);
 	}
@@ -1688,12 +1689,11 @@ export class QueryEngine {
 	}
 
 	async #fetchDescribe(table: string): Promise<ColumnInfo[]> {
-		const escaped = table.replaceAll('"', '""');
 		// A source not seen created through the engine is looked up in the
 		// catalog, off the critical path: until the answer it reads sliced.
 		void this.#classifySource(table);
 		const result = await this.#queryRaw(
-			`DESCRIBE "${escaped}"`,
+			`DESCRIBE ${ident(table)}`,
 			{ class: 'interaction' },
 			'describe'
 		);
@@ -1878,7 +1878,7 @@ export class QueryEngine {
 			}
 		);
 		// The notebook widget's load path: a table made from Arrow is a table.
-		if (options.create) this.#noteDDL(`CREATE TABLE "${options.name.replaceAll('"', '""')}" (x)`);
+		if (options.create) this.#noteDDL(`CREATE TABLE ${ident(options.name)} (x)`);
 	}
 
 	// -----------------------------------------------------------------

@@ -1,4 +1,5 @@
 import type { Table } from '@uwdata/flechette';
+import { dimMatch, ident } from '$lib/sql/text';
 
 /**
  * A table's column as the GPU holds it resident: one value a row, in rowid
@@ -37,8 +38,6 @@ export type TableColumnSpec =
 	 */
 	| { encoding: 'slot'; expr: string };
 
-const quote = (name: string): string => `"${name.replace(/"/g, '""')}"`;
-
 /** The part of a column's key that says what it holds: `encoding:expression`. */
 export function tableColumnExpr(spec: TableColumnSpec): string {
 	if (spec.encoding === 'time') return `time:${spec.expr}@${spec.from}`;
@@ -67,29 +66,29 @@ export function tableColumnSql(table: string, spec: TableColumnSpec): string {
 	if (spec.encoding === 'time') {
 		return (
 			`SELECT COALESCE(CAST((epoch(${spec.expr}) - ${spec.from}) AS REAL), 'NaN'::REAL) AS v ` +
-			`FROM ${quote(table)} ORDER BY rowid`
+			`FROM ${ident(table)} ORDER BY rowid`
 		);
 	}
 	if (spec.encoding === 'f32') {
 		return (
 			`SELECT COALESCE(CAST((${spec.expr}) AS REAL), 'NaN'::REAL) AS v ` +
-			`FROM ${quote(table)} ORDER BY rowid`
+			`FROM ${ident(table)} ORDER BY rowid`
 		);
 	}
 	if (spec.encoding === 'slot') {
 		return (
 			`WITH __dplot_e AS (SELECT (${spec.expr}) AS __dplot_by, min(rowid) AS __dplot_first ` +
-			`FROM ${quote(table)} GROUP BY 1), ` +
+			`FROM ${ident(table)} GROUP BY 1), ` +
 			`__dplot_s AS (SELECT __dplot_by, row_number() OVER (ORDER BY __dplot_first) - 1 AS __dplot_slot FROM __dplot_e) ` +
 			`SELECT CAST(s.__dplot_slot AS REAL) AS v ` +
-			`FROM (SELECT rowid AS __dplot_rowid, (${spec.expr}) AS __dplot_by FROM ${quote(table)}) t ` +
+			`FROM (SELECT rowid AS __dplot_rowid, (${spec.expr}) AS __dplot_by FROM ${ident(table)}) t ` +
 			`JOIN __dplot_s s ON t.__dplot_by IS NOT DISTINCT FROM s.__dplot_by ORDER BY t.__dplot_rowid`
 		);
 	}
 	return (
 		`SELECT CAST(COALESCE(d.id, -1) AS REAL) AS v ` +
-		`FROM (SELECT rowid AS __dplot_rowid, (${spec.keySql}) AS __dplot_key FROM ${quote(table)}) t ` +
-		`LEFT JOIN ${quote(spec.dim)} d ON t.__dplot_key IS NOT DISTINCT FROM d.value AND d.label IS NULL ` +
+		`FROM (SELECT rowid AS __dplot_rowid, (${spec.keySql}) AS __dplot_key FROM ${ident(table)}) t ` +
+		`LEFT JOIN ${ident(spec.dim)} d ON ${dimMatch('t.__dplot_key', 'd')} ` +
 		`ORDER BY t.__dplot_rowid`
 	);
 }
@@ -109,7 +108,7 @@ export function tableColumnSql(table: string, spec: TableColumnSpec): string {
 export function tableMaskSql(table: string, predicate: string): string {
 	return (
 		`SELECT bit_or(CASE WHEN (${predicate}) THEN (1::UINTEGER << (rowid % 32)::UINTEGER) ` +
-		`ELSE 0::UINTEGER END) AS w FROM ${quote(table)} GROUP BY rowid // 32 ORDER BY rowid // 32`
+		`ELSE 0::UINTEGER END) AS w FROM ${ident(table)} GROUP BY rowid // 32 ORDER BY rowid // 32`
 	);
 }
 
@@ -140,7 +139,7 @@ export type TableRows = { ok: true; rows: number } | { ok: false; why: string };
 
 /** One statement, shared by every mark on a table version. */
 export function tableRowsSql(table: string): string {
-	return `SELECT count(*)::DOUBLE AS n, max(rowid)::DOUBLE AS hi FROM ${quote(table)}`;
+	return `SELECT count(*)::DOUBLE AS n, max(rowid)::DOUBLE AS hi FROM ${ident(table)}`;
 }
 
 /** `tableRowsSql`'s answer. */
@@ -187,7 +186,7 @@ export function entityCountSql(table: string, expr: string): string {
 	return (
 		`SELECT count(*)::DOUBLE AS n, ` +
 		`(count(DISTINCT v) + CASE WHEN count(*) > count(v) THEN 1 ELSE 0 END)::DOUBLE AS k ` +
-		`FROM (SELECT (${expr}) AS v FROM ${quote(table)})`
+		`FROM (SELECT (${expr}) AS v FROM ${ident(table)})`
 	);
 }
 
@@ -219,9 +218,9 @@ export function slotTableSql(name: string, table: string, expr: string, rowids: 
 		? [', min(rowid) AS __dplot_first', '__dplot_first']
 		: ['', '__dplot_by NULLS LAST'];
 	return (
-		`CREATE OR REPLACE TABLE ${quote(name)} AS SELECT __dplot_by AS value, NULL::VARCHAR AS label, ` +
+		`CREATE OR REPLACE TABLE ${ident(name)} AS SELECT __dplot_by AS value, NULL::VARCHAR AS label, ` +
 		`(row_number() OVER (ORDER BY ${order}) - 1)::INT AS id ` +
-		`FROM (SELECT (${expr}) AS __dplot_by${first} FROM ${quote(table)} GROUP BY 1)`
+		`FROM (SELECT (${expr}) AS __dplot_by${first} FROM ${ident(table)} GROUP BY 1)`
 	);
 }
 
@@ -236,7 +235,7 @@ export function slotTableSql(name: string, table: string, expr: string, rowids: 
 export function entityLabelsSql(table: string, expr: string, limit: number): string {
 	return (
 		`SELECT __dplot_by AS value FROM (SELECT (${expr}) AS __dplot_by, min(rowid) AS __dplot_first ` +
-		`FROM ${quote(table)} GROUP BY 1) ORDER BY __dplot_first LIMIT ${Math.max(0, Math.floor(limit))}`
+		`FROM ${ident(table)} GROUP BY 1) ORDER BY __dplot_first LIMIT ${Math.max(0, Math.floor(limit))}`
 	);
 }
 
@@ -260,7 +259,7 @@ export function entityAttributesSql(
 	const pairs = others.map((_, i) => `count(DISTINCT (e, o${i}))::DOUBLE AS k${i}`);
 	return (
 		`SELECT ${['count(DISTINCT row(e))::DOUBLE AS n', ...pairs].join(', ')} FROM (SELECT (${expr}) AS e` +
-		`${others.map((other, i) => `, (${other}) AS o${i}`).join('')} FROM ${quote(table)})`
+		`${others.map((other, i) => `, (${other}) AS o${i}`).join('')} FROM ${ident(table)})`
 	);
 }
 
@@ -278,7 +277,7 @@ export function readEntityAttributes(result: Table, count: number): boolean[] {
 export function entityUniqueSql(table: string, expr: string, at: string): string {
 	return (
 		`SELECT count(*)::DOUBLE AS n, count(DISTINCT (e, p))::DOUBLE AS k ` +
-		`FROM (SELECT (${expr}) AS e, (${at}) AS p FROM ${quote(table)})`
+		`FROM (SELECT (${expr}) AS e, (${at}) AS p FROM ${ident(table)})`
 	);
 }
 

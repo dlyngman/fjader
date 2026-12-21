@@ -44,6 +44,7 @@ import { WINDOW_TIME_PREFIX, isWindowTimeColumn } from '$lib/sql/window-time';
 import type { BinPadding, BinWindow } from '$lib/types';
 import { binWindowSourceFilter } from '$lib/transforms';
 import { SERIES_CHANNEL } from './channel-roles';
+import { dimMatch, ident } from '$lib/sql/text';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -1025,8 +1026,7 @@ function groupedBase(
 		.map(
 			(join, i) =>
 				`${join.below === undefined ? 'LEFT JOIN' : 'JOIN'} ${ident(join.dim)} AS ${ID_JOIN}${i} ` +
-				`ON ${GROUPED}.${ident(join.channel)} IS NOT DISTINCT FROM ${ID_JOIN}${i}.value ` +
-				`AND ${ID_JOIN}${i}.label IS NULL` +
+				`ON ${dimMatch(`${GROUPED}.${ident(join.channel)}`, `${ID_JOIN}${i}`)}` +
 				(join.below === undefined ? '' : ` AND ${ID_JOIN}${i}.id < ${Math.floor(join.below)}`)
 		)
 		.join(' ');
@@ -1357,11 +1357,6 @@ export interface TipExtrasOptions {
 	/** The mark's selection predicate. */
 	filter: unknown[];
 	transformCompiler: TransformCompiler;
-}
-
-/** A SQL identifier, quoted, with any double quote in it doubled. */
-export function ident(name: string): string {
-	return `"${name.replace(/"/g, '""')}"`;
 }
 
 /** The position channels: what a query's time origin (QueryParts.timeOrigins) counts. */

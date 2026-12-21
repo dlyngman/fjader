@@ -1,4 +1,5 @@
 import type { Clause } from './CrossfilterSelection.svelte';
+import { ident } from '$lib/sql/text';
 
 /**
  * Which of a selection's clauses the GPU can evaluate over a table's resident
@@ -214,7 +215,6 @@ export function maskIntervals(
 }
 
 /** A column of the table, quoted for SQL. */
-const quoted = (column: string): string => `"${column.replace(/"/g, '""')}"`;
 
 /**
  * An interval as SQL that passes exactly the rows the GPU's mask does: the
@@ -225,7 +225,7 @@ const quoted = (column: string): string => `"${column.replace(/"/g, '""')}"`;
  * from the mask by a row within one f32 step of an edge; this cannot.
  */
 export function f32IntervalSql(interval: MaskInterval): string {
-	const value = `CAST(${quoted(interval.column)} AS REAL)`;
+	const value = `CAST(${ident(interval.column)} AS REAL)`;
 	return (
 		`NOT isnan(${value}) AND ${value} >= ${realLiteral(interval.lo)}` +
 		` AND ${value} <= ${realLiteral(interval.hi)}`
