@@ -3466,6 +3466,16 @@ export class MarkLifecycleV2 {
 		return buildChannelFieldMap(this.#config.select);
 	}
 
+	/**
+	 * The step of a numeric `bin()` channel in the rows on screen, or null for
+	 * any other channel. Reactive: read again when a rebin's result lands.
+	 */
+	binStepOf(channel: string): number | null {
+		void this.dataVersion;
+		const bins = this.#builtParts()?.bins?.[channel];
+		return bins?.kind === 'number' ? bins.alpha : null;
+	}
+
 	/** The axes this mark's values are not in the units of (TransformCompiler.rescalesAxis). */
 	get offScaleAxes(): { x: boolean; y: boolean } {
 		return {

@@ -137,6 +137,15 @@ export function ownResolution(value: number, resolution: number): number {
 }
 
 /**
+ * The resolution of one value placed by bins of `step`, its bin's edge or its
+ * centre: half the step's, as a centre is half a step on (3.25 of a bin of
+ * 0.5, 3.5 of one of 1), and no finer than the value takes.
+ */
+export function binValueResolution(value: number, step: number): number {
+	return ownResolution(value, stepResolution(step / 2));
+}
+
+/**
  * An axis's specifier for ticks `step` apart, the largest `max` in size: with
  * more precision than its author gave where the ticks take it, so that zoomed
  * in no two read alike (`$,.0f` at 3, 3.5 and 4). The author's precision is
