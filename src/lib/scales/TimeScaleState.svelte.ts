@@ -3,10 +3,12 @@
 // =============================================================================
 
 import { scaleUtc } from 'd3-scale';
+import { untrack } from 'svelte';
 import { LinearScaleState, extentSource, extentSources } from './LinearScaleState.svelte';
 import type { ExtentOptions, LinearScaleOptions } from './LinearScaleState.svelte';
 import type { GPUCoordinator } from '$lib/gpu/GPUCoordinator.svelte';
 import { formatDate } from './format-date';
+import { PerView } from './point-format';
 import { originFar, originFor } from './time-origin';
 import type { GpuScaleState, ValueFormat } from './LinearScaleState.svelte';
 
@@ -359,20 +361,22 @@ export class TimeScaleState extends LinearScaleState {
 	/**
 	 * Offsets as datetime strings: d3's multi-resolution format (adapts to the
 	 * zoom), or a d3 time specifier where one is set (`"%b %Y"`), in UTC.
+	 * Where two ticks would read alike in the specifier, d3's: a date has no
+	 * decimals to add (#tellsTicks).
 	 */
 	protected override buildTickFormat(
-		_count?: number,
+		count: number = 5,
 		specifier?: string
 	): (offset: number) => string {
 		if (!this.#t0) return (v: number) => String(v);
-		if (specifier) {
+		const [renderMin, renderMax] = this.domainForReactivity;
+		if (specifier && this.#tellsTicks.of(specifier, renderMin, renderMax, count)) {
 			const fmt = this.#timeFormat(specifier);
 			return (offset: number) => {
 				const date = this.offsetToDate(offset);
 				return date ? fmt(date) : String(offset);
 			};
 		}
-		const [renderMin, renderMax] = this.domainForReactivity;
 		const minDate = new Date(this.#t0.getTime() + renderMin * this.#unit * 1000);
 		const maxDate = new Date(this.#t0.getTime() + renderMax * this.#unit * 1000);
 
@@ -393,12 +397,38 @@ export class TimeScaleState extends LinearScaleState {
 
 	/**
 	 * One offset for point display: all the precision present in the data,
-	 * never dropping detail, or the d3 time specifier where one is set.
+	 * never dropping detail, or the d3 time specifier where one is set and the
+	 * axis's ticks are written in it (#tellsTicks).
 	 */
 	protected override formatPointValue(offset: number, specifier?: string): string {
 		const date = this.offsetToDate(offset);
 		if (!date) return String(offset);
-		return specifier ? this.#timeFormat(specifier)(date) : formatDate(date);
+		if (!specifier) return formatDate(date);
+		// Untracked: a readout is written again when its value is, not on every
+		// frame of a zoom.
+		const view = untrack(this.#view);
+		return this.#tellsTicks.of(specifier, view[0], view[1], null)
+			? this.#timeFormat(specifier)(date)
+			: formatDate(date);
+	}
+	#view = () => this.domain.current;
+
+	/**
+	 * Whether a specifier writes no two ticks of the view alike: not `%b %Y`
+	 * zoomed in to days, nor `%H:%M` zoomed out past one. With fewer than two
+	 * ticks, whether it tells the view's ends apart.
+	 */
+	#tellsTicks = new PerView((specifier, min, max, count) => {
+		const fmt = this.#timeFormat(specifier);
+		const ticks = this.ticksFor(min, max, count);
+		const labels = (ticks.length < 2 ? [min, max] : ticks).map((v) => fmt(this.offsetToDate(v)!));
+		return new Set(labels).size === labels.length;
+	});
+
+	/** The origin moved: the same offsets are other dates. */
+	protected override invalidateTicks(): void {
+		this.#tellsTicks.invalidate();
+		super.invalidateTicks();
 	}
 
 	/** A custom format function on a time axis is handed the instant, as a Date. */

@@ -6,7 +6,7 @@ import { scaleLog } from 'd3-scale';
 import type { ScaleLogarithmic } from 'd3-scale';
 import { format } from 'd3-format';
 import { untrack } from 'svelte';
-import { DistinctSpecifiers, pointFormat } from './point-format';
+import { PerView, distinctSpecifier, pointFormat } from './point-format';
 import { LinearScaleState, DEFAULT_PAN_LIMIT, DEFAULT_ZOOM_LIMIT } from './LinearScaleState.svelte';
 import type { LinearScaleOptions, GpuScaleState } from './LinearScaleState.svelte';
 import type { GPUCoordinator } from '$lib/gpu/GPUCoordinator.svelte';
@@ -29,9 +29,10 @@ export class LogScaleState extends LinearScaleState {
 	#logScale: ScaleLogarithmic<number, number> = scaleLog();
 	static #pointFormat = format('.4~s');
 	#view = () => this.domain.current;
-	#distinct = new DistinctSpecifiers((min, max, count) => {
+	#distinct = new PerView((specifier, min, max, count) => {
 		const labels = this.#d3Labels(min, max, count);
-		return this.ticksFor(min, max, count).filter((tick) => labels(tick) !== '');
+		const shown = this.ticksFor(min, max, count).filter((tick) => labels(tick) !== '');
+		return distinctSpecifier(specifier, shown);
 	});
 
 	constructor(
@@ -124,7 +125,7 @@ export class LogScaleState extends LinearScaleState {
 		// Untracked: a readout is written again when its value is, not on every
 		// frame of a zoom.
 		const view = untrack(this.#view);
-		const distinct = this.#distinct.of(specifier, view[0], view[1], this.defaultTickCount);
+		const distinct = this.#distinct.of(specifier, view[0], view[1], null, this.defaultTickCount);
 		return pointFormat(distinct, resolution)(value);
 	}
 

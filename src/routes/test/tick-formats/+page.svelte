@@ -13,7 +13,7 @@
 	 *      one scale, two charts each formatting it their own way
 	 *   4. symlog, both signs, "+,.0f"
 	 *   5. symlog, all negative, no format: ticks like -10k, not raw numbers
-	 *   6. time, "%b %Y"
+	 *   6. time, "%b %Y"; zoomed in to days, d3's own labels, and the hover's full date
 	 *   7. linear, no format of its own, on chart 1's scale: reads like chart 1
 	 *      (the format the charts on a scale agree on)
 	 *   8. linear, ".2s", on a column of its own

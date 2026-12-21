@@ -205,26 +205,39 @@ export function distinctSpecifier(specifier: string, ticks: readonly number[]): 
 const MOST_PRECISION = 12;
 
 /**
- * A scale's distinctSpecifier by specifier, worked out again only when the
- * view or the tick count changes: a hover asks for it on every move.
+ * What a scale works out of a specifier for the ticks of its view (a log
+ * axis's distinctSpecifier), kept by specifier and worked out again only when
+ * the view or the tick count changes: a hover asks for it on every move.
  */
-export class DistinctSpecifiers {
-	#shownTicks: (min: number, max: number, count: number) => number[];
-	#kept = new Map<string, { min: number; max: number; count: number; distinct: string }>();
+export class PerView<T> {
+	#work: (specifier: string, min: number, max: number, count: number) => T;
+	#kept = new Map<string, { min: number; max: number; count: number; result: T }>();
 
-	/** `shownTicks`: the ticks labelled in a view, without the thinned ones. */
-	constructor(shownTicks: (min: number, max: number, count: number) => number[]) {
-		this.#shownTicks = shownTicks;
+	constructor(work: (specifier: string, min: number, max: number, count: number) => T) {
+		this.#work = work;
 	}
 
-	of(specifier: string, min: number, max: number, count: number): string {
-		let kept = this.#kept.get(specifier);
-		if (kept && kept.min === min && kept.max === max && kept.count === count) return kept.distinct;
-		if (!kept) this.#kept.set(specifier, (kept = { min, max, count, distinct: specifier }));
-		kept.min = min;
-		kept.max = max;
-		kept.count = count;
-		kept.distinct = distinctSpecifier(specifier, this.#shownTicks(min, max, count));
-		return kept.distinct;
+	/**
+	 * Without a `count`, for the one last asked for: a value under the pointer
+	 * is written as the axis writes its ticks, however many it has. `initial`
+	 * before any axis asked.
+	 */
+	of(specifier: string, min: number, max: number, count: number | null, initial = 5): T {
+		const kept = this.#kept.get(specifier);
+		const n = count ?? kept?.count ?? initial;
+		if (kept && kept.min === min && kept.max === max && kept.count === n) return kept.result;
+		const result = this.#work(specifier, min, max, n);
+		if (kept) {
+			kept.min = min;
+			kept.max = max;
+			kept.count = n;
+			kept.result = result;
+		} else this.#kept.set(specifier, { min, max, count: n, result });
+		return result;
+	}
+
+	/** The same view shows other ticks: a time axis's origin moved. The counts stay. */
+	invalidate(): void {
+		for (const kept of this.#kept.values()) kept.min = NaN;
 	}
 }
