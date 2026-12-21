@@ -39,6 +39,13 @@ interface SlotBaseConsumer {
 /** No fields to pack, for a coordinator without filter groups. */
 const NO_FIELDS: readonly FieldActivity[] = [];
 
+/** What the identity-slot pack reads of a scale: its id, and the slots and field it offers, if any. */
+interface SlotScale {
+	id: string;
+	slots?: SlotSource;
+	identityKey?: string | null;
+}
+
 /** What a write made stale, counted for the pan images (PanImages.count). */
 export type ScaleResourcesWrite = 'stale:config' | 'stale:slots' | 'stale:resolve';
 
@@ -76,6 +83,8 @@ export class ScaleResources {
 	#slotBaseConsumers: (SlotBaseConsumer | null)[] = [];
 	/** Reused for the four-byte config patch. */
 	#slotBasePatch = new Uint32Array(1);
+	/** The same four bytes, for the written copy: one view, made once. */
+	#slotBasePatchBytes = new Uint8Array(this.#slotBasePatch.buffer);
 
 	/** What the render stages read: `mix(from, to, t)`, written by compute. */
 	#identitySlotResolved: GPUBuffer | null = null;
@@ -356,7 +365,7 @@ export class ScaleResources {
 	 * the ones after it — cheap, since it is a running sum over a handful of
 	 * scales.
 	 */
-	updateIdentitySlots(all: readonly unknown[], registry: FilterGroupRegistry | null): void {
+	updateIdentitySlots(all: readonly SlotScale[], registry: FilterGroupRegistry | null): void {
 		const state = this.#identitySlots;
 		if (!state) return;
 
@@ -371,11 +380,7 @@ export class ScaleResources {
 		const consumers = this.#slotBaseConsumers;
 		consumers.length = 0;
 		for (let i = 0; i < all.length; i++) {
-			const scale = all[i] as {
-				id: string;
-				slots?: SlotSource;
-				identityKey?: string | null;
-			};
+			const scale = all[i];
 			// Any scale that offers slots wants them packed. It used to gate on
 			// band|point, which was the same set at the time; ordinal colour offers
 			// them now, and gating on the type would have meant listing every kind
@@ -516,7 +521,7 @@ export class ScaleResources {
 			this.#slotBasePatch
 		);
 		this.#colorWritten.set(
-			new Uint8Array(this.#slotBasePatch.buffer, this.#slotBasePatch.byteOffset, 4),
+			this.#slotBasePatchBytes,
 			slot * COLOR_CONFIG_BYTES + COLOR_CONFIG_SLOT_BASE_OFFSET
 		);
 		this.#colorWrittenSinceSubmit = true;
@@ -625,6 +630,7 @@ export class ScaleResources {
 		this.#identitySlotResolved = null;
 		this.#slotResolveBindGroup = null;
 		this.#identitySlots = null;
+		this.#colorWrittenSinceSubmit = false;
 		this.#layout = null;
 		this.#bindGroup = null;
 		this.#device = null;
