@@ -6,6 +6,8 @@
 
     uv run scripts/measure/trace.py ~/Downloads/Trace-20261120T101500.json.gz
     uv run scripts/measure/trace.py main=Trace-a.json.gz branch=Trace-b.json.gz --window brush
+    uv run scripts/measure/trace.py main=Trace-a.json.gz branch=Trace-b.json.gz --window brush --diff
+    uv run scripts/measure/trace.py Trace-a.json.gz --window brush --children 'assembleQuery'
 
 Reads a trace saved from DevTools → Performance (.json or .json.gz). Splits it into windows by the
 test pages' User Timing marks: `fjader:phase:<name>` starts a phase, which runs to the next phase
@@ -27,7 +29,21 @@ trace's CPU profile (samples about every 0.1 to 1 ms): `self` is time in the fun
 code, `total` includes what it called, each with its share of the window's sampled time that
 was not idle. `--match PATTERN` keeps only functions whose name or file matches (`--match
 'lod/|lifecycle'`), and implies --functions. A production build's names are minified: record on
-the dev server to read them, and compare shares there, not milliseconds.
+the dev server to read them, and compare shares there, not milliseconds; or build with
+`npx vite build --minify false`, a production build that keeps its names.
+
+Between two traces, or to see inside a function (each of these reads the CPU profile too, and
+names a function without its line, `name (dir/file)`, so that one which moved is still one function; the
+line stays where a file has several functions of that name in a trace, as anonymous ones):
+- `--diff`: the functions whose self and total time changed most from the first trace to the
+  second, in place of the largest.
+- `--children PATTERN`: for each function matching the regex, its total time by what it called
+  directly (and `(self)`). A callee is counted once per sample, so no row exceeds the total; under
+  a function that calls itself (a tree's toString) the rows can add up to more than it.
+- `--callers PATTERN`: for each matching function, its self time by the nearest caller in the
+  page's own code: who is behind a hot function of a dependency. Own code is a function whose URL
+  matches `--own` (default `/src/`, the dev server's); a production build has none, and is told so.
+`--names` gives the plain tables those names too.
 
 With --gc, garbage collection as interruptions, per window: a collection that takes 30 ms of one
 task drops frames however small the window's total is. Per window: GC self time, split into
@@ -188,6 +204,8 @@ class Trace:
         self.parents: dict[tuple, tuple | None] = {}
         self.functions: dict[tuple, str | None] = {}
         self.idle: set[tuple] = set()
+        # (name, dir/file, line, url without its query) per function node.
+        self.frames: dict[tuple, tuple[str, str, int, str]] = {}
         profiles = [
             e
             for e in events
@@ -231,6 +249,12 @@ class Trace:
                         else ''
                     )
                     self.functions[key] = name + where
+                    self.frames[key] = (
+                        name,
+                        '/'.join(file),
+                        frame.get('lineNumber', 0) + 1,
+                        url.split('?')[0],
+                    )
                 for node, delta in zip(
                     data.get('cpuProfile', {}).get('samples', []), data.get('timeDeltas', [])
                 ):
@@ -243,6 +267,51 @@ class Trace:
                 dur = timed[i + 1][0] - t if i + 1 < len(timed) else 0.0
                 self.samples.append((t, dur, node))
 
+    def call_tree(
+        self, window: tuple[str, float, float], names: dict[tuple, str], own: set[tuple]
+    ) -> tuple[dict, dict, dict]:
+        """Per function named by `names`, in the window, ms: [self, total]; its total by direct
+        callee ('(self)' for its own code); and its self time by the nearest caller among the
+        `own` nodes ('(none)' without one)."""
+        _, a, b = window
+        totals: dict[str, list[float]] = defaultdict(lambda: [0.0, 0.0])
+        children: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
+        callers: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
+        # A node's stack, leaf first, as (name, whether own): the same for each of its samples.
+        stacks: dict[tuple, list[tuple[str, bool]]] = {}
+        for at, dur, node in self.samples:
+            if not (a <= at < b):
+                continue
+            stack = stacks.get(node)
+            if stack is None:
+                stack = []
+                walk = node
+                while walk is not None:
+                    if self.functions.get(walk) is not None:
+                        stack.append((names[walk], walk in own))
+                    walk = self.parents.get(walk)
+                stacks[node] = stack
+            if not stack:
+                continue
+            ms = dur / 1000
+            leaf = stack[0][0]
+            totals[leaf][0] += ms
+            children[leaf]['(self)'] += ms
+            seen: set[str] = set()
+            edges: set[tuple[str, str]] = set()
+            for i, (name, _) in enumerate(stack):
+                if name not in seen:
+                    seen.add(name)
+                    totals[name][1] += ms
+                # Once per sample, as the total is: a function on the stack twice calls a
+                # callee twice, in one sample's time.
+                if i > 0 and (name, stack[i - 1][0]) not in edges:
+                    edges.add((name, stack[i - 1][0]))
+                    children[name][stack[i - 1][0]] += ms
+            caller = next((n for n, is_own in stack[1:] if is_own and n != leaf), '(none)')
+            callers[leaf][caller] += ms
+        return totals, children, callers
+
     def self_times(self, window: tuple[str, float, float]) -> dict[str, float]:
         _, a, b = window
         totals: dict[str, float] = defaultdict(float)
@@ -250,6 +319,28 @@ class Trace:
             if a <= s < b:
                 totals[name] += own / 1000
         return totals
+
+
+def plain_names(traces: list[Trace]) -> None:
+    """Give each trace `plain`: its function nodes named without a position, `name (dir/file)`,
+    so a function that moved lines, or whose file changed above it, is the same function in two
+    traces. Where a file has several functions of one name in a trace (anonymous ones, a class's
+    methods of the same name), the name says too little and the line stays, in every trace."""
+    several: set[tuple[str, str]] = set()
+    for trace in traces:
+        lines: dict[tuple[str, str], set[int]] = defaultdict(set)
+        for name, file, line, _ in trace.frames.values():
+            lines[(name, file)].add(line)
+        several |= {key for key, at in lines.items() if len(at) > 1}
+    for trace in traces:
+        trace.plain = {}
+        for node, (name, file, line, _) in trace.frames.items():
+            if not file:
+                trace.plain[node] = name
+            elif (name, file) in several:
+                trace.plain[node] = f'{name} ({file}:{line})'
+            else:
+                trace.plain[node] = f'{name} ({file})'
 
 
 def merged(trace: Trace) -> dict[str, list[tuple[str, float, float]]]:
@@ -287,13 +378,47 @@ def main() -> int:
         metavar='PATTERN',
         help='only functions whose name or file matches this regex (implies --functions)',
     )
+    parser.add_argument(
+        '--names',
+        action='store_true',
+        help='name functions without their line, so one that moved is one function',
+    )
+    parser.add_argument(
+        '--diff',
+        action='store_true',
+        help='functions by their change from the first trace to the second, not by size',
+    )
+    parser.add_argument(
+        '--children',
+        metavar='PATTERN',
+        help='what each function matching this regex called, by time',
+    )
+    parser.add_argument(
+        '--callers',
+        metavar='PATTERN',
+        help="each matching function's self time by its nearest caller in own code",
+    )
+    parser.add_argument(
+        '--own',
+        metavar='PATTERN',
+        default='/src/',
+        help="URLs of the page's own code, for --callers (default /src/, the dev server's)",
+    )
     args = parser.parse_args()
-    keep = None
-    if args.match is not None:
+
+    def regex(option: str, value: str | None) -> re.Pattern | None:
+        if value is None:
+            return None
         try:
-            keep = re.compile(args.match)
+            return re.compile(value)
         except re.error as e:
-            parser.error(f'--match: not a regular expression: {e}')
+            parser.error(f'{option}: not a regular expression: {e}')
+
+    keep = regex('--match', args.match)
+    of_children = regex('--children', args.children)
+    of_callers = regex('--callers', args.callers)
+    own_code = regex('--own', args.own)
+    tree = args.diff or of_children is not None or of_callers is not None
 
     traces: dict[str, Trace] = {}
     for arg in args.traces:
@@ -304,6 +429,8 @@ def main() -> int:
         traces[label or p.name.split('.')[0]] = Trace(load(p))
 
     labels = list(traces)
+    if args.diff and len(labels) != 2:
+        parser.error('--diff compares two traces')
     windows = {label: merged(t) for label, t in traces.items()}
     order: list[str] = []
     for label in labels:
@@ -374,20 +501,48 @@ def main() -> int:
     for n in names[: args.top]:
         print(f'| {n} | ' + ' | '.join(f'{per_label[label].get(n, 0.0):.1f}' for label in labels) + ' |')
 
-    if args.functions or keep is not None:
+    if args.functions or keep is not None or tree:
+        plain = args.names or tree
+        if plain:
+            plain_names(list(traces.values()))
         per_fn: dict[str, dict[str, list[float]]] = {}
+        per_children: dict[str, dict[str, dict[str, float]]] = {}
+        per_callers: dict[str, dict[str, dict[str, float]]] = {}
+        # Every function's [self, total]: --match narrows the tables, not what these look inside.
+        per_total: dict[str, dict[str, list[float]]] = {}
+        own_nodes: dict[str, set[tuple]] = {}
         busy: dict[str, float] = {}
         for label in labels:
+            trace = traces[label]
             acc: dict[str, list[float]] = defaultdict(lambda: [0.0, 0.0])
+            kids: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
+            above: dict[str, dict[str, float]] = defaultdict(lambda: defaultdict(float))
+            every: dict[str, list[float]] = defaultdict(lambda: [0.0, 0.0])
+            own_nodes[label] = {
+                node for node, frame in trace.frames.items() if own_code.search(frame[3])
+            }
             busy[label] = 0.0
             for w in windows[label].get(focus, []):
-                times, sampled = traces[label].function_times(w)
+                times, sampled = trace.function_times(w)
                 busy[label] += sampled
+                if plain:
+                    times, children, callers = trace.call_tree(w, trace.plain, own_nodes[label])
+                    for n, by in children.items():
+                        for callee, ms in by.items():
+                            kids[n][callee] += ms
+                    for n, by in callers.items():
+                        for caller, ms in by.items():
+                            above[n][caller] += ms
                 for n, (own, whole) in times.items():
+                    every[n][0] += own
+                    every[n][1] += whole
                     if keep is None or keep.search(n):
                         acc[n][0] += own
                         acc[n][1] += whole
             per_fn[label] = acc
+            per_children[label] = kids
+            per_callers[label] = above
+            per_total[label] = every
         if not any(busy.values()):
             print('\nNo CPU profile samples for the page main thread in this window.')
             return 0
@@ -404,19 +559,124 @@ def main() -> int:
             return f'{ms:.1f} ({share:.1f} %)'
 
         matching = f', matching `{args.match}`' if keep is not None else ''
-        for column, title in ((0, 'self'), (1, 'total (with what it called)')):
-            fns = sorted(
-                {n for acc in per_fn.values() for n in acc},
-                key=lambda n: -max(acc[n][column] if n in acc else 0.0 for acc in per_fn.values()),
+        columns = ((0, 'self'), (1, 'total (with what it called)'))
+        if args.diff:
+            first, second = labels
+            sampled = f'sampled time not idle: {busy[first]:.0f} and {busy[second]:.0f} ms'
+
+            def ms_of(label: str, n: str, column: int) -> float:
+                return per_fn[label][n][column] if n in per_fn[label] else 0.0
+
+            for column, title in columns:
+                changes = sorted(
+                    (
+                        (ms_of(second, n, column) - ms_of(first, n, column), n)
+                        for n in {n for acc in per_fn.values() for n in acc}
+                    ),
+                    key=lambda change: (-change[0], change[1]),
+                )
+                for rows, direction in (
+                    ([c for c in changes if c[0] > 0][: args.top], 'increases'),
+                    ([c for c in reversed(changes) if c[0] < 0][: args.top], 'decreases'),
+                ):
+                    print(
+                        f'\nJavaScript functions in `{focus}` by {title} time: the largest '
+                        f'{direction} from `{first}` to `{second}`, ms ({sampled}; top '
+                        f'{args.top}{matching}):\n'
+                    )
+                    print(f'| function | {first} | {second} | change |')
+                    print('|---|---|---|---|')
+                    for change, n in rows:
+                        print(
+                            f'| {n} | {ms_of(first, n, column):.1f} | '
+                            f'{ms_of(second, n, column):.1f} | {change:+.1f} |'
+                        )
+        elif args.functions or keep is not None:
+            for column, title in columns:
+                fns = sorted(
+                    {n for acc in per_fn.values() for n in acc},
+                    key=lambda n: -max(acc[n][column] if n in acc else 0.0 for acc in per_fn.values()),
+                )
+                print(
+                    f'\nJavaScript functions in `{focus}` by {title} time, ms (share of sampled time '
+                    f'not idle; top {args.top}{matching}):\n'
+                )
+                print('| function | ' + ' | '.join(labels) + ' |')
+                print('|---|' + '---|' * len(labels))
+                for n in fns[: args.top]:
+                    print(f'| {n} | ' + ' | '.join(cell(label, n, column) for label in labels) + ' |')
+
+        def breakdown(
+            pattern: re.Pattern,
+            option: str,
+            given: str,
+            parts: dict[str, dict[str, dict[str, float]]],
+            column: int,
+            title: str,
+            part: str,
+        ) -> None:
+            """A table per function matching `pattern`: its time by part (callee or caller)."""
+            totals = per_total
+            found = sorted(
+                {n for label in labels for n in totals[label] if pattern.search(n)},
+                key=lambda n: -max(totals[label].get(n, [0.0, 0.0])[column] for label in labels),
             )
-            print(
-                f'\nJavaScript functions in `{focus}` by {title} time, ms (share of sampled time '
-                f'not idle; top {args.top}{matching}):\n'
+            if not found:
+                print(f'\nNo function in `{focus}` matches `{given}` ({option}).')
+                return
+            shown = found[:10]
+            if len(found) > len(shown):
+                print(
+                    f'\n{len(found)} functions match `{given}` ({option}): the {len(shown)} '
+                    'with the most time.'
+                )
+            for n in shown:
+                of = ', '.join(
+                    f'{label} {totals[label].get(n, [0.0, 0.0])[column]:.1f}' for label in labels
+                )
+                print(f'\n`{n}` in `{focus}`: its {title}, ms ({of}; top {args.top}):\n')
+                print(f'| {part} | ' + ' | '.join(labels) + ' |')
+                print('|---|' + '---|' * len(labels))
+                rows = sorted(
+                    {k for label in labels for k in parts[label].get(n, {})},
+                    key=lambda k: -max(parts[label].get(n, {}).get(k, 0.0) for label in labels),
+                )
+                for k in rows[: args.top]:
+                    print(
+                        f'| {k} | '
+                        + ' | '.join(f'{parts[label].get(n, {}).get(k, 0.0):.1f}' for label in labels)
+                        + ' |'
+                    )
+
+        if of_children is not None:
+            breakdown(
+                of_children,
+                '--children',
+                args.children,
+                per_children,
+                1,
+                'total time by what it called',
+                'callee',
             )
-            print('| function | ' + ' | '.join(labels) + ' |')
-            print('|---|' + '---|' * len(labels))
-            for n in fns[: args.top]:
-                print(f'| {n} | ' + ' | '.join(cell(label, n, column) for label in labels) + ' |')
+        if of_callers is not None:
+            without = [label for label in labels if not own_nodes[label]]
+            if without:
+                print(
+                    f'\nNo function of {", ".join(f"`{label}`" for label in without)} has a URL '
+                    f'matching `{args.own}` (--own): a production build? Its callers cannot be '
+                    'told from its dependencies; give --own a pattern of its own code, or record '
+                    'on the dev server.'
+                )
+            else:
+                breakdown(
+                    of_callers,
+                    '--callers',
+                    args.callers,
+                    per_callers,
+                    0,
+                    'self time by its nearest caller in own code',
+                    'caller',
+                )
     return 0
 
 
