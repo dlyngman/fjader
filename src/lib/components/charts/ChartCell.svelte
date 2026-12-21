@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { createChartContext } from './chart-context';
 	import type { ScaleGeneration } from '$lib/scales/ScaleGeneration.svelte';
 	import type { ChartVisibility } from './ChartVisibility.svelte';
 	import { SETTLE_MS, type ChartHover } from './ChartHover.svelte';
@@ -304,223 +305,116 @@
 	});
 
 	// --- Chart context ---
-	const chartContext: ChartContext = {
-		// Layout — cell-specific
-		get width() {
-			return layout.width;
-		},
-		get height() {
-			return layout.height;
-		},
-		get innerWidth() {
-			return layout.innerWidth;
-		},
-		get innerHeight() {
-			return layout.innerHeight;
-		},
-		get margin() {
-			return layout.margin;
-		},
-		get chartId() {
-			return layout.chartId;
-		},
-		get clipPathId() {
-			return layout.clipPathId;
-		},
-		get clipPathUrl() {
-			return layout.clipPathUrl;
-		},
-		get isReady() {
-			return layout.isReady;
-		},
-		get innerTransform() {
-			return layout.innerTransform;
-		},
-		get dimensions() {
-			return layout.dimensions;
-		},
-
-		updateWidth: (w) => layout.updateWidth(w),
-		updateHeight: (h) => layout.updateHeight(h),
-		updateMargin: (m) => layout.updateMargin(m),
-		toInnerCoordinates: (p) => layout.toInnerCoordinates(p),
-		toScreenCoordinates: (p) => layout.toScreenCoordinates(p),
-		isWithinInnerBounds: (p) => layout.isWithinInnerBounds(p),
-		getActiveAxes: (p) => layout.getActiveAxes(p),
-		reset: () => layout.reset(),
-		getDebugInfo: () => layout.getDebugInfo(),
-
-		// D3 scales — cell-local (cached $derived)
-		// Read domainForReactivity so template expressions track _version (domain changes).
-		// Read layout dimensions so template expressions also track range changes (resize).
-		// Without these, $derived returns the same D3 scale reference (mutated in place)
-		// and Svelte's === check considers it unchanged, skipping axis tick updates.
-		get xScale() {
-			scales?.xScaleState?.domainForReactivity;
-			layout.innerWidth;
-			return cellXScale;
-		},
-		get yScale() {
-			scales?.yScaleState?.domainForReactivity;
-			layout.innerHeight;
-			return cellYScale;
-		},
-
-		get xLabel() {
-			return scales?.xLabel;
-		},
-		get yLabel() {
-			return scales?.yLabel;
-		},
-		get xTitle() {
-			return scales?.xTitle ?? null;
-		},
-		get yTitle() {
-			return scales?.yTitle ?? null;
-		},
-		get xColumnName() {
-			return scales?.xColumnName ?? null;
-		},
-		get yColumnName() {
-			return scales?.yColumnName ?? null;
-		},
-
-		get readout() {
-			return chartReadout;
-		},
-
-		// Data points — from shared scale state
-		get currentXDataPoint() {
-			return scales?.xScaleState?.currentDataPoint;
-		},
-		get currentYDataPoint() {
-			return scales?.yScaleState?.currentDataPoint;
-		},
-		// The hovered cell uses the pointer's own position: projecting the data
-		// point back would drift when the animation loop moves the domain between
-		// the inversion and this render. A cell sharing the scale but not under the
-		// pointer projects the shared data point through its own layout, which is
-		// what syncs crosshairs across charts and facet cells.
-		get currentXScreenPoint() {
-			if (currentInnerX !== null) return currentInnerX;
-			const ss = scales?.xScaleState;
-			const dp = ss?.currentDataPoint;
-			if (!ss || dp === null || dp === undefined) return null;
-			ss.domainForReactivity;
-			return ss.scaleDataToScreen(dp, layout.innerWidth, false);
-		},
-		get currentYScreenPoint() {
-			if (currentInnerY !== null) return currentInnerY;
-			const ss = scales?.yScaleState;
-			const dp = ss?.currentDataPoint;
-			if (!ss || dp === null || dp === undefined) return null;
-			ss.domainForReactivity;
-			return ss.scaleDataToScreen(dp, layout.innerHeight, true);
-		},
-		get pointerInCell() {
-			return currentInnerX !== null;
-		},
-
-		// Scale states + types — shared
-		get xScaleState() {
-			return scales?.xScaleState;
-		},
-		get scaleGeneration() {
-			return scaleGeneration.value;
-		},
-		axisWithoutMarks: (axis) => scales?.axisWithoutMarks(axis) ?? false,
-		get visible() {
-			return chartVisibility.visible;
-		},
-		shownElsewhere: (scale) => chartVisibility.shownElsewhere(scale),
-		get hovered() {
-			return chartHover.hovered;
-		},
-		get gesturing() {
-			return chartHover.gesturing;
-		},
-		get yScaleState() {
-			return scales?.yScaleState;
-		},
-		get scaleTypes() {
-			return scales?.scaleTypes;
-		},
-		get scalesReady() {
-			return scales?.scalesReady;
-		},
-		get active() {
-			return scales?.active;
-		},
-
-		// Band support — cell-local $derived
-		get xBandwidth() {
-			return xBandwidth;
-		},
-		get yBandwidth() {
-			return yBandwidth;
-		},
-
-		// Scale registration — the container's, which queues until ChartScales exists
-		registerScaleType,
-		unregisterScaleType,
-		placeExtent,
-		placeColumnExtent,
-		unregisterMark,
-		suspendMark,
-		resumeMark,
-		setParallelColumns,
-		reorderParallelAxis: (from, to) => scales?.reorderParallelAxis(from, to),
-		get parallelReorderState() {
-			return { dataIdx: scales?.reorderDataIdx ?? null, currentX: scales?.reorderCurrentX ?? null };
-		},
-		get animatedAxisXPositions() {
-			return scales?.animatedAxisXPositions ?? [];
-		},
-		axisFormat: (axis) => declarationRegistry.axisFormat(axis),
-		get parallelScales() {
-			return scales?.parallelScales ?? null;
-		},
-		get binStepMultiplier() {
-			return scales?.binStepMultiplier;
-		},
-		adjustBinMultiplier: (delta: number) => scales?.adjustBinMultiplier(delta) ?? false,
-		setBinStepMultiplier: (value: number) => scales?.setBinStepMultiplier(value),
-
-		// Tooltip — cell-local
-		get tooltipManager() {
-			return tooltipManager;
-		},
-
-		// Faceting — from parent
-		fx: facetingProps.fx,
-		fxDomain: facetingProps.fxDomain ?? null,
-		get isFaceted() {
-			return facetingProps.isFaceted;
-		},
-		get facetChartIds() {
-			return facetingProps.facetChartIds;
-		},
-		get facetBandScale() {
-			return facetingProps.facetBandScale;
-		},
-
-		// Configuration store — from parent ChartContainer
-		config: chartConfig,
-		gpuCoordinator,
-
-		// Pointer hooks — cell-local (mutable slots set by interactors)
-		onChartClick: null,
-		onInteractorPointerDown: null,
-		onInteractorPointerMove: null,
-		onInteractorPointerUp: null,
-		onInteractorDragEnd: null,
-		reroutePress: () => reroutePress(),
-		activators: new Set()
-	};
-
-	setContext('chart', chartContext);
 	// The chart's declarations: its overlays, drawn in this cell's SVG below.
 	const declarationRegistry = getContext<DeclarationRegistry>(DECLARATION_REGISTRY);
+	const chartContext = createChartContext(
+		{
+			layout,
+			scales: () => scales,
+			// Props, read at each access as the context's members read them.
+			get chartReadout() {
+				return chartReadout;
+			},
+			get chartVisibility() {
+				return chartVisibility;
+			},
+			get chartHover() {
+				return chartHover;
+			},
+			get scaleGeneration() {
+				return scaleGeneration;
+			},
+			declarationRegistry,
+			get chartConfig() {
+				return chartConfig;
+			},
+			get gpuCoordinator() {
+				return gpuCoordinator;
+			},
+			registerScaleType,
+			unregisterScaleType,
+			placeExtent,
+			placeColumnExtent,
+			unregisterMark,
+			suspendMark,
+			resumeMark,
+			setParallelColumns
+		},
+		{
+			get xScale() {
+				scales?.xScaleState?.domainForReactivity;
+				layout.innerWidth;
+				return cellXScale;
+			},
+			get yScale() {
+				scales?.yScaleState?.domainForReactivity;
+				layout.innerHeight;
+				return cellYScale;
+			},
+
+			get currentXDataPoint() {
+				return scales?.xScaleState?.currentDataPoint;
+			},
+			get currentYDataPoint() {
+				return scales?.yScaleState?.currentDataPoint;
+			},
+			// The hovered cell uses the pointer's own position: projecting the data
+			// point back would drift when the animation loop moves the domain between
+			// the inversion and this render. A cell sharing the scale but not under the
+			// pointer projects the shared data point through its own layout, which is
+			// what syncs crosshairs across charts and facet cells.
+			get currentXScreenPoint() {
+				if (currentInnerX !== null) return currentInnerX;
+				const ss = scales?.xScaleState;
+				const dp = ss?.currentDataPoint;
+				if (!ss || dp === null || dp === undefined) return null;
+				ss.domainForReactivity;
+				return ss.scaleDataToScreen(dp, layout.innerWidth, false);
+			},
+			get currentYScreenPoint() {
+				if (currentInnerY !== null) return currentInnerY;
+				const ss = scales?.yScaleState;
+				const dp = ss?.currentDataPoint;
+				if (!ss || dp === null || dp === undefined) return null;
+				ss.domainForReactivity;
+				return ss.scaleDataToScreen(dp, layout.innerHeight, true);
+			},
+			get pointerInCell() {
+				return currentInnerX !== null;
+			},
+
+			get xBandwidth() {
+				return xBandwidth;
+			},
+			get yBandwidth() {
+				return yBandwidth;
+			},
+
+			get binStepMultiplier() {
+				return scales?.binStepMultiplier;
+			},
+			get tooltipManager() {
+				return tooltipManager;
+			},
+
+			// Faceting — from parent
+			fx: facetingProps.fx,
+			fxDomain: facetingProps.fxDomain ?? null,
+			get isFaceted() {
+				return facetingProps.isFaceted;
+			},
+			get facetChartIds() {
+				return facetingProps.facetChartIds;
+			},
+			get facetBandScale() {
+				return facetingProps.facetBandScale;
+			},
+
+			reroutePress: () => reroutePress()
+		}
+	);
+
+	setContext('chart', chartContext);
 
 	// --- Pointer event handling ---
 	const pointerBuffer = { x: 0, y: 0 };
