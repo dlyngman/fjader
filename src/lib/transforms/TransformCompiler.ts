@@ -20,6 +20,17 @@ export class TransformCompiler {
 	 * y → y2 alias resolution for extent-based marks).
 	 */
 	markConfig: MarkConfig | undefined;
+	/**
+	 * Whether any SQL transform computes a measure wider than a REAL
+	 * (SqlTransform.realOutputs: stack, normalize, binStat). Without one, a
+	 * mark's read has nothing to cast back, and query assembly skips the
+	 * question: asked on every brush move for every mark.
+	 */
+	readonly hasRealOutputs: boolean;
+	/** The facts last merged over the mark config, and the result (#configFor). */
+	#mergedFacts: Partial<MarkConfig> | undefined;
+	#mergedFrom: MarkConfig | undefined;
+	#merged: MarkConfig | undefined;
 
 	constructor(transforms: Transform[] = [], markConfig?: MarkConfig) {
 		this.transforms = transforms;
@@ -28,6 +39,7 @@ export class TransformCompiler {
 		// Separate by stage
 		this.sqlTransforms = transforms.filter((t): t is SqlTransform => t.stage === 'sql');
 		this.jsTransforms = transforms.filter((t): t is JsTransform => t.stage === 'js');
+		this.hasRealOutputs = this.sqlTransforms.some((t) => !!t.realOutputs);
 
 		// Validate ordering (SQL must come before JS)
 		this.#validateStaging();
@@ -167,8 +179,20 @@ export class TransformCompiler {
 		return this.sqlTransforms.map((transform) => transform.spec);
 	}
 
+	/**
+	 * The mark config with a query's facts over it. One assembly asks several
+	 * questions with the same facts object (assembleQuery: the alignment, the
+	 * REAL outputs), and gets the one merge: kept for the object last given,
+	 * which its caller does not write to afterwards.
+	 */
 	#configFor(facts: Partial<MarkConfig> | undefined): MarkConfig | undefined {
-		return facts ? ({ ...this.markConfig, ...facts } as MarkConfig) : this.markConfig;
+		if (!facts) return this.markConfig;
+		if (facts !== this.#mergedFacts || this.markConfig !== this.#mergedFrom) {
+			this.#mergedFacts = facts;
+			this.#mergedFrom = this.markConfig;
+			this.#merged = { ...this.markConfig, ...facts } as MarkConfig;
+		}
+		return this.#merged;
 	}
 
 	/**
