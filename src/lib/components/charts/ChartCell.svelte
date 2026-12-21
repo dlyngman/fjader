@@ -305,6 +305,7 @@
 	});
 
 	// --- Chart context ---
+	// The chart's declarations: its overlays, drawn in this cell's SVG below.
 	const declarationRegistry = getContext<DeclarationRegistry>(DECLARATION_REGISTRY);
 	const chartContext = createChartContext(
 		{
@@ -382,7 +383,6 @@
 				return currentInnerX !== null;
 			},
 
-			// Scale states + types — shared
 			get xBandwidth() {
 				return xBandwidth;
 			},
@@ -390,7 +390,6 @@
 				return yBandwidth;
 			},
 
-			// Scale registration — the container's, which queues until ChartScales exists
 			get binStepMultiplier() {
 				return scales?.binStepMultiplier;
 			},
@@ -411,13 +410,11 @@
 				return facetingProps.facetBandScale;
 			},
 
-			// Configuration store — from parent ChartContainer
 			reroutePress: () => reroutePress()
 		}
 	);
 
 	setContext('chart', chartContext);
-	// The chart's declarations: its overlays, drawn in this cell's SVG below.
 
 	// --- Pointer event handling ---
 	const pointerBuffer = { x: 0, y: 0 };
