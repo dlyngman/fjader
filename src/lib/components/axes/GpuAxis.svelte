@@ -65,10 +65,11 @@
 		// The axis's format, string or function, applied by the scale's
 		// formatter, as the chart's tooltip and margin label pass it too
 		// (ChartContext.axisFormat): a time axis hands a function the instant,
-		// as a Date. Passed, not set on the scale, which charts may share.
+		// as a Date. Passed, not set on the scale, which charts may share. For as
+		// many ticks as are drawn: their step gives the decimals.
 		const s = scale;
 		if (s && 'tickFormatFor' in s)
-			return (s as ContinuousScaleState).tickFormatFor(undefined, spec.tickFormat) as (
+			return (s as ContinuousScaleState).tickFormatFor(spec.ticksNumber, spec.tickFormat) as (
 				value: unknown
 			) => string;
 		return String;

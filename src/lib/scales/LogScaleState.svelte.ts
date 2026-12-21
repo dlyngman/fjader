@@ -5,7 +5,7 @@
 import { scaleLog } from 'd3-scale';
 import type { ScaleLogarithmic } from 'd3-scale';
 import { format } from 'd3-format';
-import { pointFormat } from './point-format';
+import { distinctSpecifier, pointFormat } from './point-format';
 import { LinearScaleState, DEFAULT_PAN_LIMIT, DEFAULT_ZOOM_LIMIT } from './LinearScaleState.svelte';
 import type { LinearScaleOptions, GpuScaleState } from './LinearScaleState.svelte';
 import type { GPUCoordinator } from '$lib/gpu/GPUCoordinator.svelte';
@@ -119,15 +119,23 @@ export class LogScaleState extends LinearScaleState {
 			: LogScaleState.#pointFormat(value);
 	}
 
-	/** D3's log tick format: the in-between ticks thinned to '', the specifier on the rest. */
+	/**
+	 * D3's log tick format: the in-between ticks thinned to '', the specifier on
+	 * the rest, more precise where two of those would read alike.
+	 */
 	protected override buildTickFormat(
 		count: number = 5,
 		specifier?: string
 	): (value: number) => string {
 		const [min, max] = this.domainForReactivity;
-		return scaleLog()
-			.domain([Math.max(min, LOG_MIN_CLAMP), Math.max(max, LOG_MIN_CLAMP)])
-			.tickFormat(count, specifier) as (value: number) => string;
+		const scale = scaleLog().domain([Math.max(min, LOG_MIN_CLAMP), Math.max(max, LOG_MIN_CLAMP)]);
+		const labels = scale.tickFormat(count, specifier) as (value: number) => string;
+		if (!specifier) return labels;
+		const shown = this.ticksFor(min, max, count).filter((tick) => labels(tick) !== '');
+		const distinct = distinctSpecifier(specifier, shown);
+		return distinct === specifier
+			? labels
+			: (scale.tickFormat(count, distinct) as (value: number) => string);
 	}
 
 	// ===========================================================================

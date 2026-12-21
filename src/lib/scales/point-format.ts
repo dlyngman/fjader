@@ -1,4 +1,10 @@
-import { format, formatSpecifier, precisionFixed } from 'd3-format';
+import {
+	format,
+	formatSpecifier,
+	precisionFixed,
+	precisionPrefix,
+	precisionRound
+} from 'd3-format';
 
 /**
  * A d3 number specifier compiled once and kept: a tooltip or a margin label
@@ -127,4 +133,70 @@ export function ownResolution(value: number, resolution: number): number {
 		own = coarser;
 	}
 	return own;
+}
+
+/**
+ * An axis's specifier for ticks `step` apart, the largest `max` in size: with
+ * more precision than its author gave where the ticks take it, so that zoomed
+ * in no two read alike (`$,.0f` at 3, 3.5 and 4). The author's precision is
+ * the least it has; d3 picks one only where the specifier leaves it open.
+ */
+export function tickSpecifier(specifier: string, step: number, max: number): string {
+	if (!(step > 0) || !Number.isFinite(step)) return specifier;
+	const spec = formatSpecifier(specifier);
+	const own = spec.type === 'd' ? 0 : spec.precision;
+	if (own == null) return specifier;
+	const takes = precisionFor(spec.type, step, max);
+	return takes > own ? withPrecision(specifier, takes) : specifier;
+}
+
+/** The precision d3 gives a specifier of `type` for ticks `step` apart (d3-scale's tickFormat). */
+function precisionFor(type: string, step: number, max: number): number {
+	switch (type) {
+		case 'f':
+		case 'd':
+			return precisionFixed(step);
+		case '%':
+			return precisionFixed(step) - 2;
+		case 's':
+			return precisionPrefix(step, max);
+		case 'e':
+			return precisionRound(step, max) - 1;
+		case '':
+		case 'g':
+		case 'p':
+		case 'r':
+			return precisionRound(step, max);
+		default:
+			return 0;
+	}
+}
+
+/**
+ * tickSpecifier for ticks of no one step (a log axis's): the least precision
+ * at which no two of `ticks` read alike, and none but 0 reads as 0. Trimmed where it is more than the
+ * author's, as d3 trims a log axis's: `$0.5` beside `$100`, not `$100.0`.
+ */
+export function distinctSpecifier(specifier: string, ticks: readonly number[]): string {
+	const spec = formatSpecifier(specifier);
+	const own = spec.type === 'd' ? 0 : spec.precision;
+	if (own == null) return specifier;
+	const values = [...new Set([0, ...ticks])];
+	let candidate = specifier;
+	for (let precision = own; precision <= MOST_PRECISION; precision++) {
+		if (precision > own) candidate = withPrecision(specifier, precision, true);
+		if (new Set(values.map(format(candidate))).size === values.length) return candidate;
+	}
+	// No precision tells them apart (a type that has none): the author's own.
+	return specifier;
+}
+const MOST_PRECISION = 12;
+
+function withPrecision(specifier: string, precision: number, trim = false): string {
+	const spec = formatSpecifier(specifier);
+	// A `d` rounds to a whole number whatever its precision.
+	if (spec.type === 'd') spec.type = 'f';
+	spec.precision = precision;
+	if (trim) spec.trim = true;
+	return spec.toString();
 }

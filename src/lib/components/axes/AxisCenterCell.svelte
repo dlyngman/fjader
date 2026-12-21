@@ -55,7 +55,7 @@
 		const s = c.yScaleState;
 		if (!s) return String;
 		if (s.scaleType === 'band') return (s as BandScaleState).tickFormat();
-		return (s as ContinuousScaleState).tickFormat(undefined, tickFormat);
+		return (s as ContinuousScaleState).tickFormat(ticksNumber, tickFormat);
 	});
 </script>
 

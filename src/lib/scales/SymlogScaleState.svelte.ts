@@ -5,7 +5,7 @@
 import { scaleSymlog, scaleLog } from 'd3-scale';
 import type { ScaleSymLog } from 'd3-scale';
 import { format } from 'd3-format';
-import { pointFormat } from './point-format';
+import { distinctSpecifier, pointFormat } from './point-format';
 import { LinearScaleState, DEFAULT_PAN_LIMIT, DEFAULT_ZOOM_LIMIT } from './LinearScaleState.svelte';
 import type { LinearScaleOptions, GpuScaleState } from './LinearScaleState.svelte';
 import type { GPUCoordinator } from '$lib/gpu/GPUCoordinator.svelte';
@@ -186,19 +186,25 @@ export class SymlogScaleState extends LinearScaleState {
 	 * labelled as its magnitudes are, `−1k`, not as raw numbers. With a
 	 * specifier, which ticks show is still the magnitude's call, but the label
 	 * is the specifier's of the value itself, so its sign is the value's
-	 * (`+1,000`, `−1,000`, `+0`).
+	 * (`+1,000`, `−1,000`, `+0`), more precise where two would read alike.
 	 */
 	protected override buildTickFormat(
 		count: number = 10,
 		specifier?: string
 	): (value: number) => string {
 		const [min, max] = this.domainForReactivity;
+		// Labels are thinned as for the default count at least: fewer ticks asked
+		// for (an axis asks for 5) are not thinned twice.
+		const thin = Math.max(count, this.defaultTickCount);
 		const { hasPos, hasNeg, posDomain, negDomain } = this.#logDomain(min, max);
 		const lo = Math.min(hasPos ? posDomain[0] : Infinity, hasNeg ? negDomain[0] : Infinity);
 		const hi = Math.max(hasPos ? posDomain[1] : -Infinity, hasNeg ? negDomain[1] : -Infinity);
 		const magnitude =
-			lo < hi ? (scaleLog().domain([lo, hi]).tickFormat(count) as (v: number) => string) : String;
-		const exact = specifier ? pointFormat(specifier) : null;
+			lo < hi ? (scaleLog().domain([lo, hi]).tickFormat(thin) as (v: number) => string) : String;
+		const shown = (value: number) => value === 0 || magnitude(Math.abs(value)) !== '';
+		const exact = specifier
+			? pointFormat(distinctSpecifier(specifier, this.ticksFor(min, max, count).filter(shown)))
+			: null;
 
 		return (value: number) => {
 			if (value === 0) return exact ? exact(0) : '0';

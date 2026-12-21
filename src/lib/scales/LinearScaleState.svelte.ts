@@ -7,7 +7,7 @@ import { scaleLinear } from 'd3-scale';
 import type { ScaleLinear, ScaleContinuousNumeric } from 'd3-scale';
 import { extent as d3Extent, tickStep } from 'd3-array';
 import { DT, Spring, SpringPair, SPRING_PRESETS } from '$lib/animation';
-import { finerFormat } from './point-format';
+import { finerFormat, tickSpecifier } from './point-format';
 import { ContinuousDomain, applyPins, fitHolds } from './ContinuousDomain';
 import type { GPUCoordinator } from '$lib/gpu/GPUCoordinator.svelte';
 import { untrack } from 'svelte';
@@ -1312,11 +1312,19 @@ export class LinearScaleState {
 	/**
 	 * The scale type's tick format for `count` ticks, with a d3 specifier
 	 * where one is set. Linear: D3's scale.tickFormat(count, specifier), which
-	 * adapts precision to the tick step.
+	 * adapts precision to the tick step; one the specifier sets is the least
+	 * used (tickSpecifier), so ticks zoomed in on do not repeat.
 	 */
 	protected buildTickFormat(count: number = 5, specifier?: string): (value: number) => string {
 		this.#sharedScale.domain([this.#renderMin, this.#renderMax]);
-		return this.#sharedScale.tickFormat(count, specifier) as (value: number) => string;
+		const spec =
+			specifier &&
+			tickSpecifier(
+				specifier,
+				tickStep(this.#renderMin, this.#renderMax, count),
+				Math.max(Math.abs(this.#renderMin), Math.abs(this.#renderMax))
+			);
+		return this.#sharedScale.tickFormat(count, spec) as (value: number) => string;
 	}
 
 	/** A custom format function as this scale hands it a value: as it is here (a time axis gives a Date). */
