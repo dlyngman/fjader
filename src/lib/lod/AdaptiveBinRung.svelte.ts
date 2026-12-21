@@ -80,6 +80,8 @@ export interface AdaptiveBinRungConfig {
 	 * multiplier), in words: `1 h bins`, `bins of 2.5`. For the readout.
 	 */
 	binLabel?: (axis: 'x' | 'y', lo: number, hi: number) => string | null;
+	/** Those bins' step alone, in the same words: `1 h`, `2.5`. For the palette. */
+	stepLabel?: (axis: 'x' | 'y', lo: number, hi: number) => string | null;
 }
 
 /** What the rung reads of a continuous scale's domain. */
@@ -105,6 +107,7 @@ export class AdaptiveBinRung {
 	#triggerReBin: (axis: string, domain: number[]) => void;
 	#held: (() => 'finest' | 'coarsest' | null) | null;
 	#binLabel: ((axis: 'x' | 'y', lo: number, hi: number) => string | null) | null;
+	#stepLabel: AdaptiveBinRungConfig['stepLabel'] | null;
 	#onViewport:
 		| ((axis: 'x' | 'y', target: [number, number], drawn: [number, number]) => void)
 		| null;
@@ -157,6 +160,14 @@ export class AdaptiveBinRung {
 		return Math.abs(Number(upper[0]) - Number(lower[0]));
 	}
 
+	/** The bins' step as the readout writes it, else the first bin's width. */
+	#stepText(): string {
+		const axis = this.#binAxes[0];
+		const view = this.#view[axis];
+		const label = this.#readView(axis) ? this.#stepLabel?.(axis, view[0], view[1]) : null;
+		return label ?? this.binStep.toPrecision(3);
+	}
+
 	/** About how many bins the view holds. For the palette. */
 	get numVisibleBins(): number {
 		const step = this.binStep;
@@ -201,7 +212,7 @@ export class AdaptiveBinRung {
 				const rows: ParamReadout[] = [
 					{ label: 'bins', value: String(Math.round(this.numVisibleBins)) },
 					{ label: 'bin width', value: `${this.binWidthPx.toFixed(1)} px` },
-					{ label: 'step', value: this.binStep.toPrecision(3) }
+					{ label: 'step', value: this.#stepText() }
 				];
 				const held = this.#held?.() ?? null;
 				if (held) {
@@ -242,6 +253,7 @@ export class AdaptiveBinRung {
 		this.#triggerReBin = config.triggerReBin;
 		this.#held = config.held ?? null;
 		this.#binLabel = config.binLabel ?? null;
+		this.#stepLabel = config.stepLabel ?? null;
 		this.#onViewport = config.onViewport ?? null;
 		this.#rebinCovers = config.rebinCovers ?? null;
 		this.#prevMultiplier = chartContext.binStepMultiplier ?? 1.0;

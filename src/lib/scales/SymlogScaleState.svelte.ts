@@ -109,8 +109,14 @@ export class SymlogScaleState extends LinearScaleState {
 	 * Unlike tickFormat(), always returns a readable string — D3 log
 	 * tickFormat returns '' for non-significant values.
 	 */
-	protected override formatPointValue(value: number, specifier?: string): string {
-		return specifier ? pointFormat(specifier)(value) : SymlogScaleState.#pointFormat(value);
+	protected override formatPointValue(
+		value: number,
+		specifier?: string,
+		resolution?: number
+	): string {
+		return specifier
+			? pointFormat(specifier, resolution)(value)
+			: SymlogScaleState.#pointFormat(value);
 	}
 
 	override getBaseScale(axis: string, size: number): ScaleSymLog<number, number> {

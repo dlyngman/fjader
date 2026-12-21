@@ -1,4 +1,4 @@
-import { format } from 'd3-format';
+import { format, formatSpecifier, precisionFixed } from 'd3-format';
 
 /**
  * A d3 number specifier compiled once and kept: a tooltip or a margin label
@@ -7,8 +7,124 @@ import { format } from 'd3-format';
  */
 const compiled = new Map<string, (value: number) => string>();
 
-export function pointFormat(specifier: string): (value: number) => string {
+/** What a specifier with a fixed number of decimals says of them, and its formatters by decimals. */
+interface FixedFormat {
+	/** The decimals its author asked for; null: the axis's ticks decide. */
+	precision: number | null;
+	/** How many fewer decimals than the value it writes: a `%` moves the point two places. */
+	shift: number;
+	byDecimals: ((value: number) => string)[];
+}
+
+/** By specifier; null for one whose decimals are not fixed (`s`, `e`, `g`, …). */
+const fixedFormats = new Map<string, FixedFormat | null>();
+
+function fixedFormat(specifier: string): FixedFormat | null {
+	let fixed = fixedFormats.get(specifier);
+	if (fixed === undefined) {
+		const spec = formatSpecifier(specifier);
+		const { type } = spec;
+		fixed =
+			type === 'f' || type === '%' || type === 'd'
+				? {
+						precision: type === 'd' ? 0 : (spec.precision ?? null),
+						shift: type === '%' ? 2 : 0,
+						byDecimals: []
+					}
+				: null;
+		fixedFormats.set(specifier, fixed);
+	}
+	return fixed;
+}
+
+/**
+ * The formatter of a fixed-type specifier (`f`, `%`, `d`) for a value known to
+ * about `resolution`: at least the decimals that takes, the rest of the
+ * specifier kept. `$,.0f` writes 3.5 as `$3.5` at 0.5 and as `$3.50` at 0.01.
+ * Never fewer decimals than the specifier asks for or, where it leaves them
+ * open, than `tickStep` takes. Null for another type, or without a resolution.
+ * Compiled once per specifier and number of decimals: a hover makes no formatter.
+ */
+export function finerFormat(
+	specifier: string,
+	resolution: number = 0,
+	tickStep: number = 0
+): ((value: number) => string) | null {
+	if (!(resolution > 0) || !Number.isFinite(resolution)) return null;
+	const fixed = fixedFormat(specifier);
+	if (!fixed) return null;
+	const { shift } = fixed;
+	const own = fixed.precision ?? (tickStep > 0 ? precisionFixed(tickStep) - shift : 0);
+	const decimals = Math.min(20, Math.max(0, own, precisionFixed(resolution) - shift));
+	let fn = fixed.byDecimals[decimals];
+	if (!fn) {
+		const spec = formatSpecifier(specifier);
+		// A `d` rounds to a whole number whatever its precision.
+		if (spec.type === 'd' && decimals > 0) spec.type = 'f';
+		spec.precision = decimals;
+		fixed.byDecimals[decimals] = fn = format(spec);
+	}
+	return fn;
+}
+
+/** The formatter of a d3 specifier, finer where a `resolution` takes it (finerFormat). */
+export function pointFormat(specifier: string, resolution?: number): (value: number) => string {
+	const finer = finerFormat(specifier, resolution);
+	if (finer) return finer;
 	let fn = compiled.get(specifier);
 	if (!fn) compiled.set(specifier, (fn = format(specifier)));
 	return fn;
+}
+
+/**
+ * The resolution that writes a step exactly, for `pointFormat`: 0.1 for 2.5,
+ * 0.01 for 1.25 and for 0.25, 1 for 10. A step's size alone says too little:
+ * 2.5 is over 1 and still has a decimal. A rounding off is read as the step
+ * meant (1.1999999999999997 as 1.2), and a step with no short form (a range
+ * cut in 30) to three digits.
+ */
+export function stepResolution(step: number): number {
+	const size = Math.abs(step);
+	if (!(size > 0) || !Number.isFinite(size)) return 0;
+	const exact = decimalsAt(size, 6);
+	// Significant digits: the decimals, and those before the point.
+	const digits = exact + Math.floor(Math.log10(size)) + 1;
+	const decimals = exact > 0 && digits > 4 ? decimalsAt(size, 3) : exact;
+	return Number(`1e-${decimals}`);
+}
+
+/** How many decimals `value` has, rounded to `digits` significant ones. */
+function decimalsAt(value: number, digits: number): number {
+	const [mantissa, exponent] = Number(value.toPrecision(digits)).toExponential().split('e');
+	const fraction = mantissa.length > 1 ? mantissa.length - 2 : 0;
+	return Math.max(0, fraction - Number(exponent));
+}
+
+/**
+ * The width of a bin from its edges, without the edges' rounding: they reach
+ * the client as 32-bit floats, so a bin of 0.1 near 1000 is 0.0999756 wide.
+ * The shortest number within that rounding.
+ */
+export function binWidth(low: number, high: number): number {
+	const width = Math.abs(high - low);
+	const rounding = Math.max(Math.abs(low), Math.abs(high)) * 2 ** -23;
+	for (let digits = 1; digits <= 6; digits++) {
+		const short = Number(width.toPrecision(digits));
+		if (Math.abs(short - width) <= rounding) return short;
+	}
+	return width;
+}
+
+/**
+ * The resolution `value` itself takes, no finer than `resolution` (a power of
+ * ten): 1 for an edge at 3 beside one at 3.5, which is written `3`, not `3.0`.
+ */
+export function ownResolution(value: number, resolution: number): number {
+	let own = resolution;
+	while (own > 0 && own < 1) {
+		const coarser = Number((own * 10).toPrecision(1));
+		if (Math.abs(value - Math.round(value / coarser) * coarser) >= resolution / 2) break;
+		own = coarser;
+	}
+	return own;
 }

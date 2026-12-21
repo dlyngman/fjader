@@ -109,8 +109,14 @@ export class LogScaleState extends LinearScaleState {
 	 * Unlike tickFormat(), always returns a readable string — D3 log
 	 * tickFormat returns '' for non-significant values (non-powers-of-10).
 	 */
-	protected override formatPointValue(value: number, specifier?: string): string {
-		return specifier ? pointFormat(specifier)(value) : LogScaleState.#pointFormat(value);
+	protected override formatPointValue(
+		value: number,
+		specifier?: string,
+		resolution?: number
+	): string {
+		return specifier
+			? pointFormat(specifier, resolution)(value)
+			: LogScaleState.#pointFormat(value);
 	}
 
 	/** D3's log tick format: the in-between ticks thinned to '', the specifier on the rest. */

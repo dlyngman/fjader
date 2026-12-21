@@ -142,7 +142,7 @@ import type {
 	ParamDescriptor
 } from '$lib/lod/param-types';
 import { maxResidentRows } from './raw-row-path';
-import { binIntervalText } from '$lib/components/charts/readout-format';
+import { binIntervalText, binStepText } from '$lib/components/charts/readout-format';
 import { buildChannelFieldMap, resolveSortChannel } from '../utils';
 import { buildExpressionLabel, isLabeledTipEntry } from '../utils/channel-field-map';
 import {
@@ -1360,23 +1360,8 @@ export class MarkLifecycleV2 {
 				levelOf: (axis, lo, hi) => this.#bins.viewLevel(axis, lo, hi),
 				binsDiffer: (axis, lo, hi) => this.#bins.binsDifferAt(axis, lo, hi),
 				getData: () => this.data,
-				// The bins as planned now, at the multiplier just set: not the last
-				// result's, which a wheel tick has not re-queried yet.
-				binLabel: (axis, lo, hi) => {
-					const planned = this.#bins.padding({ axis, domain: [lo, hi] });
-					const bins = planned?.[`${axis}1`] ?? planned?.[axis] ?? planned?.[`${axis}2`];
-					if (!bins) return null;
-					const state = axis === 'x' ? chartContext.xScaleState : chartContext.yScaleState;
-					const formatValue =
-						state && 'formatValue' in state
-							? (v: number) =>
-									(state as ContinuousScaleState).formatValue(
-										v,
-										chartContext.axisFormat?.(axis) ?? null
-									)
-							: String;
-					return binIntervalText(bins, formatValue);
-				},
+				binLabel: (axis, lo, hi) => this.#plannedBinsText(binIntervalText, axis, lo, hi),
+				stepLabel: (axis, lo, hi) => this.#plannedBinsText(binStepText, axis, lo, hi),
 				onViewport: (axis, target, drawn) => this.#bins.onViewport(axis, target, drawn),
 				rebinCovers: (axis, target, drawn) => this.#bins.rebinCovers(axis, target, drawn),
 				triggerReBin: (axis, domain) => this.#bins.rebinTo(axis, domain)
@@ -3364,6 +3349,29 @@ export class MarkLifecycleV2 {
 			this.#config.markType,
 			resolved?.x ?? declared?.x?.type,
 			resolved?.y ?? declared?.y?.type
+		);
+	}
+
+	/**
+	 * The bins on `axis` as planned now for the view `lo..hi`, at the multiplier
+	 * just set, in words: not the last result's, which a wheel tick has not
+	 * re-queried yet. In the chart axis's format.
+	 */
+	#plannedBinsText(
+		words: typeof binIntervalText,
+		axis: 'x' | 'y',
+		lo: number,
+		hi: number
+	): string | null {
+		const planned = this.#bins.padding({ axis, domain: [lo, hi] });
+		const bins = planned?.[`${axis}1`] ?? planned?.[axis] ?? planned?.[`${axis}2`];
+		if (!bins) return null;
+		const state = this.#scaleOf(axis);
+		const format = this.#chartContext.axisFormat?.(axis) ?? null;
+		return words(bins, (v, resolution) =>
+			state && 'formatValue' in state
+				? (state as ContinuousScaleState).formatValue(v, format, resolution)
+				: String(v)
 		);
 	}
 

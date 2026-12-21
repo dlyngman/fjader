@@ -3,6 +3,7 @@
  * detail's bins. Short, and at most three significant digits.
  */
 import { format } from 'd3-format';
+import { binWidth, ownResolution, stepResolution } from '$lib/scales/point-format';
 import type { BinPadding, ContinuousScaleState, ScaleStateInstance } from '$lib/types';
 
 const sig = format('.3~r');
@@ -35,12 +36,14 @@ export function formatDuration(seconds: number): string {
  * A brush's width on its axis, `a` to `b` in the scale's units: a duration on
  * a time axis (its offsets are `unit` seconds each), a ratio on a log axis
  * (a difference means nothing there), else `Δ` and the axis's own format of
- * the difference. Null where a width has no words: a band axis.
+ * the difference, to a pixel of the axis's `size` in pixels. Null where a
+ * width has no words: a band axis.
  */
 export function brushWidthText(
 	scaleState: ScaleStateInstance | null | undefined,
 	a: number,
-	b: number
+	b: number,
+	size: number
 ): string | null {
 	if (!scaleState || !Number.isFinite(a) || !Number.isFinite(b)) return null;
 	const lo = Math.min(a, b);
@@ -52,8 +55,10 @@ export function brushWidthText(
 			return lo > 0 ? `× ${sig(hi / lo)}` : null;
 		case 'band':
 			return null;
-		default:
-			return `Δ ${(scaleState as ContinuousScaleState).formatValue(hi - lo)}`;
+		default: {
+			const state = scaleState as ContinuousScaleState;
+			return `Δ ${state.formatValue(hi - lo, null, state.pixelResolution(size))}`;
+		}
 	}
 }
 
@@ -70,30 +75,44 @@ const INTERVAL_UNITS: Record<string, [string, number]> = {
 	year: ['y', 1]
 };
 
-/**
- * A step in the axis's format where that can say it, else to three digits.
- * An axis formats its ticks, and a step is often finer than they are: an
- * axis of whole numbers writes a step of 2.5 as 3 and one of 1.25 as 1. The
- * format says it when a step a tenth larger or smaller reads differently.
- */
-function stepText(step: number, formatValue: (value: number) => string): string {
-	const text = formatValue(step);
-	if (!(step > 0) || !Number.isFinite(step)) return text;
-	return text === formatValue(step * 1.1) || text === formatValue(step * 0.9) ? sig(step) : text;
-}
+/** A number in the axis's format, at least as finely as `resolution` (formatValue). */
+type FormatAt = (value: number, resolution?: number) => string;
 
 /**
- * A level of detail's bins: their declared interval, `1 h bins`, or for
- * numeric bins their step in the axis's format, `bins of 2.5`. Null for an
- * interval it does not read.
+ * A level of detail's step: a time bin's declared interval, `1 h`, or a
+ * numeric step in the axis's format with the decimals it has, `2.5`. Null for
+ * an interval it does not read.
  */
-export function binIntervalText(
-	bins: BinPadding,
-	formatValue: (value: number) => string
-): string | null {
-	if (bins.kind === 'number') return `bins of ${stepText(bins.alpha, formatValue)}`;
+export function binStepText(bins: BinPadding, formatValue: FormatAt): string | null {
+	if (bins.kind === 'number') return formatValue(bins.alpha, stepResolution(bins.alpha));
 	const m = /INTERVAL\s+(\d+(?:\.\d+)?)\s+(\w+?)s?\b/i.exec(bins.interval);
 	const unit = m ? INTERVAL_UNITS[m[2].toLowerCase()] : undefined;
 	if (!m || !unit) return null;
-	return `${sig(Number(m[1]) * unit[1])} ${unit[0]} bins`;
+	return `${sig(Number(m[1]) * unit[1])} ${unit[0]}`;
+}
+
+/** A level of detail's bins, by their step (binStepText): `1 h bins`, `bins of 2.5`. */
+export function binIntervalText(bins: BinPadding, formatValue: FormatAt): string | null {
+	const step = binStepText(bins, formatValue);
+	if (step === null) return null;
+	return bins.kind === 'number' ? `bins of ${step}` : `${step} bins`;
+}
+
+/**
+ * A bin's range, its edges as finely as its width takes: `3–3.5`. With a
+ * negative edge `to` for the dash, which would read as another minus: `−3 to −2`.
+ * An edge already in words (a time axis's) is written as it is.
+ */
+export function binRangeText(
+	low: unknown,
+	high: unknown,
+	formatValue: (value: unknown, resolution?: number) => string
+): string {
+	if (typeof low !== 'number' || typeof high !== 'number') {
+		return `${formatValue(low)}\u2013${formatValue(high)}`;
+	}
+	const resolution = stepResolution(binWidth(low, high));
+	const between = low < 0 || high < 0 ? ' to ' : '\u2013';
+	const edge = (v: number) => formatValue(v, ownResolution(v, resolution));
+	return `${edge(low)}${between}${edge(high)}`;
 }
