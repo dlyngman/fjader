@@ -192,7 +192,7 @@ interface ViewEntry {
  *    domain, `scale(2021)` returns a position and `scale('2021')` returns
  *    **undefined** — verified. Every axis tick, TextMark label and tooltip
  *    position goes through that lookup.
- *  - `Toggle` puts a decoded category straight into `str(v)` from
+ *  - `Toggle` puts a decoded category straight into `literal(v)` from
  *    mosaic-sql, which emits `2021` for a number and `'2021'` for a string. A
  *    stringified value would compare VARCHAR against an INTEGER column.
  *

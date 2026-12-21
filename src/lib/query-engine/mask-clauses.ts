@@ -214,7 +214,6 @@ export function maskIntervals(
 	return out;
 }
 
-/** A column of the table, quoted for SQL. */
 
 /**
  * An interval as SQL that passes exactly the rows the GPU's mask does: the
