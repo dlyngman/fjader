@@ -6,7 +6,7 @@
  */
 import { column as sqlColumn, isColumnParam, isColumnRef, isNode } from '@uwdata/mosaic-sql';
 import type { TooltipBox } from '$lib/interactors/TooltipManager.svelte';
-import { buildColumnRef, intervalPredicate } from '$lib/interactors/brush-utils';
+import { buildColumnRef, intervalPredicate } from '$lib/sql/predicates';
 
 export interface TableLookup {
 	/** The base table: never the identity view, whose join a hover's scan would pay for. */

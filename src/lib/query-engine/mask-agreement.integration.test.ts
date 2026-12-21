@@ -33,7 +33,7 @@ import {
 	pointOf,
 	realLiteral
 } from './mask-clauses';
-import { buildColumnRef, intervalPredicate } from '$lib/interactors/brush-utils';
+import { buildColumnRef, intervalPredicate } from '$lib/sql/predicates';
 
 let db: duckdb.Database;
 const all = (sql: string) =>
