@@ -26,11 +26,7 @@ import { count, sql } from '@uwdata/mosaic-sql';
 import { bin } from '$lib/sql/bin';
 import { dense } from '$lib/transforms';
 import { TransformCompiler } from '$lib/transforms/TransformCompiler';
-import {
-	assembleQuery,
-	buildQueryParts,
-	castNumeric
-} from '$lib/components/marks/lifecycle/query-builder';
+import { assembleQuery, buildQueryParts, castNumeric } from '$lib/query-engine/query-builder';
 import type { BinPadding, BinWindow, MarkConfig } from '$lib/types';
 
 // As the page's table: ten years from 2015, the origin its first second.

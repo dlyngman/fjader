@@ -18,7 +18,7 @@ import {
 	ENTITY_CHANNEL,
 	groupedByEntity,
 	keysBesideEntity
-} from '$lib/components/marks/lifecycle/query-builder';
+} from './query-builder';
 import { bin } from '$lib/sql/bin';
 
 type Row = Record<string, unknown>;

@@ -25,7 +25,7 @@ import type { FilterGroup } from '$lib/query-engine/FilterGroup.svelte';
 import { singleValueColumn } from '$lib/query-engine/mask-clauses';
 import type { QueryEngine } from '$lib/query-engine/QueryEngine';
 import type { TableEntities } from '$lib/query-engine/table-columns';
-import { ENTITY_CHANNEL } from './query-builder';
+import { ENTITY_CHANNEL } from '$lib/query-engine/query-builder';
 
 /**
  * The most entities drawn so: the most rows a morph has been measured to

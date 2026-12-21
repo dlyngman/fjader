@@ -11,7 +11,7 @@ import duckdb from 'duckdb';
 import { count, sql } from '@uwdata/mosaic-sql';
 import { bin } from '$lib/sql/bin';
 import { TransformCompiler } from '$lib/transforms/TransformCompiler';
-import { assembleMarkSQL, buildQueryParts } from './query-builder';
+import { assembleMarkSQL, buildQueryParts } from '$lib/query-engine/query-builder';
 import type { BinPadding, BinWindow, MarkConfig } from '$lib/types';
 
 interface DB {

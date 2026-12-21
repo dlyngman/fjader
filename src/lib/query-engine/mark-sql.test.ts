@@ -4,7 +4,7 @@ import { QueryEngine, type DuckDBConnection } from './QueryEngine';
 import { FilterGroup } from './FilterGroup.svelte';
 import type { MarkHandle } from './MarkHandle.svelte';
 import { TransformCompiler } from '$lib/transforms/TransformCompiler';
-import { assembleMarkSQL, buildQueryParts } from '$lib/components/marks/lifecycle/query-builder';
+import { assembleMarkSQL, buildQueryParts } from './query-builder';
 
 /**
  * A mark's LOGICAL query, for what describes the rows it holds (its tooltip

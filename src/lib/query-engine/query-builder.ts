@@ -43,7 +43,6 @@ import {
 import { WINDOW_TIME_PREFIX, isWindowTimeColumn } from '$lib/sql/window-time';
 import type { BinPadding, BinWindow } from '$lib/types';
 import { binWindowSourceFilter } from '$lib/transforms';
-import { SERIES_CHANNEL } from './channel-roles';
 import { dimMatch, ident } from '$lib/sql/text';
 
 // ---------------------------------------------------------------------------
@@ -177,6 +176,17 @@ export interface IdJoin {
 
 /** The hidden channel that holds a row's entity, as its slot (`by`). */
 export const ENTITY_CHANNEL = '__by';
+
+/**
+ * The channel a series' ids travel on when the series is the colour channel
+ * and the colour is continuous (a numeric `stroke`): the colour channel keeps
+ * its raw values for the ramp, and this one carries the same field's dim ids,
+ * 0..N-1, which grouping by series reads (decimation, path transitions, the
+ * series count). No select holds it: the colour channel's field is its source.
+ * Defined here, beside ENTITY_CHANNEL, so the query engine reads it without
+ * importing from the marks (channel-roles.ts re-exports it).
+ */
+export const SERIES_CHANNEL = '__series';
 
 /**
  * `select` with the entity as one more group key (`by`), for every query of a

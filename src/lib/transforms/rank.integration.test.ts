@@ -27,7 +27,7 @@ import {
 	fitExtent,
 	withFitExtent
 } from './index';
-import { buildQueryParts, assembleQuery } from '$lib/components/marks/lifecycle/query-builder';
+import { buildQueryParts, assembleQuery } from '$lib/query-engine/query-builder';
 import type { MarkConfig, NormalizedSortConfig, SqlTransform } from '$lib/types';
 
 interface DB {

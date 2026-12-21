@@ -4,7 +4,7 @@ import { QueryEngine, type DuckDBConnection } from './QueryEngine';
 import { FilterGroup } from './FilterGroup.svelte';
 import { MarkHandle } from './MarkHandle.svelte';
 import { TransformCompiler } from '$lib/transforms/TransformCompiler';
-import { buildQueryParts } from '$lib/components/marks/lifecycle/query-builder';
+import { buildQueryParts } from './query-builder';
 
 /**
  * The off-screen gate: an inactive mark that already has its first result is

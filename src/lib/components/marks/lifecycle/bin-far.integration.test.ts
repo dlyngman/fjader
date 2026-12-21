@@ -14,7 +14,7 @@ import type { ExprNode } from '@uwdata/mosaic-sql';
 import { bin, binEdgeAlias } from '$lib/sql/bin';
 import { dense, having, normalize, stackY } from '$lib/transforms';
 import { TransformCompiler } from '$lib/transforms/TransformCompiler';
-import { assembleQuery, buildQueryParts, castNumeric } from './query-builder';
+import { assembleQuery, buildQueryParts, castNumeric } from '$lib/query-engine/query-builder';
 import { binLayout } from './bin-layout';
 import { copyFromQuery } from './tooltip-copy';
 import type { BinPadding, BinWindow, MarkConfig, Transform } from '$lib/types';

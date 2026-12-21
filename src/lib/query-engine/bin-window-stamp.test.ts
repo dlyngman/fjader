@@ -4,7 +4,7 @@ import { QueryEngine, type DuckDBConnection } from './QueryEngine';
 import { FilterGroup } from './FilterGroup.svelte';
 import type { MarkHandle } from './MarkHandle.svelte';
 import { TransformCompiler } from '$lib/transforms/TransformCompiler';
-import { buildQueryParts } from '$lib/components/marks/lifecycle/query-builder';
+import { buildQueryParts } from './query-builder';
 
 /**
  * A result carries the bin window its query was SENT with (`resultWindow`),

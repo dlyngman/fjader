@@ -10,7 +10,7 @@ import { isColumnParam, isColumnRef } from '@uwdata/mosaic-sql';
 import type { ExprNode } from '@uwdata/mosaic-sql';
 import type { DataAccessor } from '$lib/data/DataAccessor';
 import { withoutOtherMembers } from '$lib/transforms';
-import { isPositionalChannel, measureChannels } from './query-builder';
+import { isPositionalChannel, measureChannels } from '$lib/query-engine/query-builder';
 import { ident, str } from '$lib/sql/text';
 import { binEdgeAlias } from '$lib/sql/bin';
 

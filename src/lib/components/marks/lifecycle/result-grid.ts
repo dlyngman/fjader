@@ -13,7 +13,7 @@
 import type { DataAccessor } from '$lib/data/DataAccessor';
 import type { BinWindow } from '$lib/types';
 import { binLayout, type BinLayout } from './bin-layout';
-import type { QueryParts } from './query-builder';
+import type { QueryParts } from '$lib/query-engine/query-builder';
 
 /** The bins of a dense result on its binned axis. */
 export interface GridBins {

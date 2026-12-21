@@ -16,7 +16,7 @@ import {
 	assembleQuery,
 	assembleMarkSQL,
 	splitWindowSelect
-} from '$lib/components/marks/lifecycle/query-builder';
+} from './query-builder';
 
 // ---------------------------------------------------------------------------
 // DuckDB helper — promise wrapper around callback API

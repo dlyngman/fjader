@@ -21,11 +21,7 @@ import {
 	OTHER_VALUES_COLUMN,
 	withoutOtherMembers
 } from './index';
-import {
-	buildQueryParts,
-	assembleQuery,
-	type QueryParts
-} from '$lib/components/marks/lifecycle/query-builder';
+import { buildQueryParts, assembleQuery, type QueryParts } from '$lib/query-engine/query-builder';
 import { ColumnDataAccessor, type DataAccessor } from '$lib/data/DataAccessor';
 import { extractIdsRankedFromData } from '$lib/components/marks/lifecycle/domain-computation';
 import type { MarkConfig, SqlTransform } from '$lib/types';

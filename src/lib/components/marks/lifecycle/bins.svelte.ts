@@ -44,7 +44,7 @@ import {
 	windowCoversRange,
 	windowPaddedBins
 } from './bin-window';
-import type { QueryParts } from './query-builder';
+import type { QueryParts } from '$lib/query-engine/query-builder';
 import { binRowsMoved, binSpecKey, heldCoversView, isRebin } from './rebin';
 import type { ResultGrid } from './result-grid';
 import type { RowLayout } from './row-layout';

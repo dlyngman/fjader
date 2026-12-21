@@ -23,11 +23,7 @@ import {
 	OTHER_IDS_COLUMN,
 	OTHER_VALUES_COLUMN
 } from './index';
-import {
-	buildQueryParts,
-	assembleMarkSQL,
-	castReal
-} from '$lib/components/marks/lifecycle/query-builder';
+import { buildQueryParts, assembleMarkSQL, castReal } from '$lib/query-engine/query-builder';
 import type { MarkConfig, NormalizedSortConfig, SqlTransform } from '$lib/types';
 
 interface DB {

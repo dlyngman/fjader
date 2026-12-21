@@ -9,14 +9,10 @@
 /** The channel the chart's facet travels on: no select holds it, the chart's `fx` is its source. */
 export const FACET_CHANNEL = '__facet';
 
-/**
- * The channel a series' ids travel on when the series is the colour channel
- * and the colour is continuous (a numeric `stroke`): the colour channel keeps
- * its raw values for the ramp, and this one carries the same field's dim ids,
- * 0..N-1, which grouping by series reads (decimation, path transitions, the
- * series count). No select holds it: the colour channel's field is its source.
- */
-export const SERIES_CHANNEL = '__series';
+// The channel a continuous colour's series ids travel on: defined beside the
+// query's other channel names (query-builder.ts), re-exported here for the marks.
+import { SERIES_CHANNEL } from '$lib/query-engine/query-builder';
+export { SERIES_CHANNEL };
 
 export interface ChannelRoles {
 	/** The colour channel: `fill` unless the mark says otherwise (a line's `stroke`). */

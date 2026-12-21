@@ -21,7 +21,7 @@
 import { tableFromIPC, type Table } from '@uwdata/flechette';
 import { ident } from '$lib/sql/text';
 export type { BrushActivation } from './sufficient-statistics';
-import { assembleMarkSQL, type QueryParts } from '$lib/components/marks/lifecycle/query-builder';
+import { assembleMarkSQL, type QueryParts } from './query-builder';
 import { Preagg, type BuildEvent } from './preagg/Preagg';
 import { fnvHash, type ActivationSource } from './preagg/plan';
 export type { ActiveDim, ActivationSource } from './preagg/plan';

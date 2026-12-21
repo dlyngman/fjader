@@ -14,11 +14,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import duckdb from 'duckdb';
 import { Query, column, sum, count, eq, literal, type ExprNode } from '@uwdata/mosaic-sql';
 import { normalize, stackY, TransformCompiler } from './index';
-import {
-	buildQueryParts,
-	assembleQuery,
-	castReal
-} from '$lib/components/marks/lifecycle/query-builder';
+import { buildQueryParts, assembleQuery, castReal } from '$lib/query-engine/query-builder';
 import { ColumnDataAccessor, type DataAccessor } from '$lib/data/DataAccessor';
 import type { MarkConfig } from '$lib/types';
 

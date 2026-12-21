@@ -12,7 +12,7 @@ import { column, count } from '@uwdata/mosaic-sql';
 import { QueryEngine, type DuckDBConnection } from './QueryEngine';
 import { FilterGroup } from './FilterGroup.svelte';
 import { TransformCompiler } from '$lib/transforms/TransformCompiler';
-import { buildQueryParts } from '$lib/components/marks/lifecycle/query-builder';
+import { buildQueryParts } from './query-builder';
 
 const CHART_A = { name: 'A' };
 const CHART_B = { name: 'B' };

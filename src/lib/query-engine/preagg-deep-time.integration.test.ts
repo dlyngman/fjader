@@ -15,11 +15,7 @@ import type { MarkHandle } from './MarkHandle.svelte';
 import { TransformCompiler } from '$lib/transforms/TransformCompiler';
 import { bin } from '$lib/sql/bin';
 import { buildColumnRef, intervalPredicate } from '$lib/sql/predicates';
-import {
-	assembleMarkSQL,
-	buildQueryParts,
-	type QueryParts
-} from '$lib/components/marks/lifecycle/query-builder';
+import { assembleMarkSQL, buildQueryParts, type QueryParts } from './query-builder';
 import type { BinPadding, BinWindow, MarkConfig } from '$lib/types';
 import { dense } from '$lib/transforms';
 

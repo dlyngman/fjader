@@ -16,7 +16,12 @@ import duckdb from 'duckdb';
 import { avg, column, count, sql, type ExprNode } from '@uwdata/mosaic-sql';
 import { stackY, withDenseCategories, TransformCompiler } from '$lib/transforms';
 import { bin } from '$lib/sql/bin';
-import { buildQueryParts, assembleQuery, castReal, pathGapChannels } from './query-builder';
+import {
+	buildQueryParts,
+	assembleQuery,
+	castReal,
+	pathGapChannels
+} from '$lib/query-engine/query-builder';
 import { rowLayoutOf, type RowLayout } from './row-layout';
 import type { BinPadding, MarkConfig, Transform } from '$lib/types';
 

@@ -171,7 +171,7 @@ import {
 	type IdJoin,
 	type NullDrop,
 	type QueryParts
-} from './query-builder';
+} from '$lib/query-engine/query-builder';
 import { viewXPredicate } from './view-count';
 import {
 	setScalesReady,
