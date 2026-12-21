@@ -2101,12 +2101,12 @@ export class GPUCoordinator {
 				label: `${pipelineKey}-pipeline`,
 				layout: pipelineLayout,
 				vertex: {
-					module: shaderModule!,
+					module: shaderModule,
 					entryPoint: 'vertexMain',
 					buffers: vertexBufferLayout || []
 				},
 				fragment: {
-					module: shaderModule!,
+					module: shaderModule,
 					entryPoint: 'fragmentMain',
 					targets: [
 						{
@@ -2138,7 +2138,7 @@ export class GPUCoordinator {
 	#shaderModule(key: string, code: () => string): GPUShaderModule {
 		let module = this.#shaderModules.get(key);
 		if (!module) {
-			module = this.#device!.createShaderModule({ code: code() });
+			module = this.#device!.createShaderModule({ label: key, code: code() });
 			this.#shaderModules.set(key, module);
 		}
 		return module;
