@@ -13,20 +13,10 @@ import type { RendererDefinition } from './ScaleTemplateSystem';
 import { AsyncCache } from './shared-resources';
 import type { ScaleRegistry } from '$lib/scales/ScaleRegistry.svelte';
 import type { FilterGroupRegistry } from '$lib/query-engine/FilterGroupRegistry.svelte';
-import type { FieldActivity } from '$lib/query-engine/FieldActivity.svelte';
 import { isCategoricalScale } from '$lib/scales/scale-categories';
-import { MAX_SIZE_SLOTS } from './SizeScaleShaderLib';
-import { RESOLVE_IMMEDIATE_SIZE, RESOLVE_WORKGROUP, resolvePipelineFor } from './ResolveShader';
-import {
-	IDENTITY_SLOT_CAPACITY,
-	IDENTITY_SLOT_EMPTY,
-	createIdentitySlotState,
-	packIdentitySlots,
-	type IdentitySlotScale,
-	type SlotSource,
-	type IdentitySlotState
-} from './identity-slot-packing';
+import { IDENTITY_SLOT_EMPTY, type SlotSource } from './identity-slot-packing';
 import { frameUniformIsStale, FRAME_UNIFORM_BYTES } from './frame-uniform-sync';
+import { ScaleResources } from './scale-resources';
 import { bindLayerData } from './bind-layer-data';
 import { PanImages, type ChartImage, type ImageFace, type PanImagesHost } from './pan-images';
 import type { DataBox, Margins } from './pan-image';
@@ -36,11 +26,6 @@ import type { MorphWork } from './MorphedChannels';
 import { drawsThisFrame } from './morph-gate';
 import { StagedWork } from './staged-work';
 import { htmlInCanvasSupported, HTML_IN_CANVAS_MISSING_MESSAGE } from './text/TextAtlas.svelte';
-import {
-	COLOR_CONFIG_BYTES,
-	COLOR_CONFIG_SLOT_BASE_OFFSET,
-	MAX_COLOR_SLOTS
-} from './ColorScaleShaderLib';
 import { trackScalesById } from './tracked-scales';
 import { TableColumns } from './TableColumns.svelte';
 import { TableMasks } from './TableMasks.svelte';
@@ -75,9 +60,6 @@ const PIPELINE_WAIT_MS = 1000;
 
 /** The null and Other colour without a theme to read (fjader's grey), as the shader takes it. */
 const DEFAULT_MISSING_RGBA = [0.5, 0.5, 0.5, 1] as const;
-
-/** Number of color stops per ramp slot. Shared with ColorScaleState for bakeGradient(). */
-export const COLOR_RAMP_RESOLUTION = 256;
 
 // =============================================================================
 // TYPE INTERFACES
@@ -464,20 +446,6 @@ interface GPUCoordinatorConfig {
 	msaaSampleCount?: number;
 }
 
-/**
- * A scale that carries its slot-table base in its own uploaded config, rather
- * than in the p4 the coordinator refills every frame.
- *
- * It is told its base and decides what to do with it — including whether the
- * base moved at all, which is why nothing here caches what was last handed out.
- */
-interface SlotBaseConsumer {
-	setSlotBase(base: number): void;
-}
-
-/** No fields to pack, for a coordinator without filter groups. */
-const NO_FIELDS: readonly FieldActivity[] = [];
-
 /** What the coordinator needs from a facet scale: which id sits at a cell. */
 export interface FacetScaleRef {
 	idAtSlot(slot: number): number | null;
@@ -666,50 +634,18 @@ export class GPUCoordinator {
 	#scaleBlocks = new Map<string, Set<ScaleBlockEntry>>(); // chartId -> its marks' scale blocks
 
 	// =========================================================================
-	// SHARED SCALE RESOURCES (@group(2))
+	// SHARED SCALE RESOURCES (@group(2), scale-resources.ts)
 	// =========================================================================
 	/**
-	 * What every chart and mark shares: colour configs, ramps and palettes,
-	 * size configs, and the resolved band slot table. Each buffer is created
-	 * once and written on change, so one bind group serves every pass.
+	 * What every chart and mark shares at group 2: colour configs, ramps and
+	 * palettes, size configs, and the identity slot table with its resolve.
+	 * A write of any is a write of what every layer reads: a pan image goes
+	 * stale (#sharedVersion, counted by why).
 	 */
-	#scaleResourcesLayout: GPUBindGroupLayout | null = null;
-	#scaleResourcesBindGroup: GPUBindGroup | null = null;
-	/**
-	 * Band identity id -> display slot, shared by every band scale at
-	 * a per-scale base carried in that scale's p4. This is the `from` half.
-	 *
-	 * The block layout is owned by identity-slot-packing.ts, which writes it;
-	 * see that file rather than a restatement here.
-	 */
-	#identitySlotBuffer: GPUBuffer | null = null;
-	/**
-	 * The `to` half. Same size, same per-scale bases, written from the same pack.
-	 * The resolve pass mixes the two with each scale's t as an immediate, so a
-	 * reorder in flight uploads nothing per frame.
-	 */
-	#identitySlotBufferTo: GPUBuffer | null = null;
-	/**
-	 * CPU mirror plus the per-scale bases and versions. Allocation lives in
-	 * identity-slot-packing.ts; this class owns only the GPU buffer and the upload.
-	 */
-	#identitySlots: IdentitySlotState | null = null;
-	/** Reused per frame so the hot path allocates nothing. */
-	#identitySlotScales: IdentitySlotScale[] = [];
-	#identitySlotEntryPool: IdentitySlotScale[] = [];
-	/** Index-aligned with #identitySlotScales. Reused; null where not applicable. */
-	#slotBaseConsumers: (SlotBaseConsumer | null)[] = [];
-	/** Reused for the four-byte config patch. */
-	#slotBasePatch = new Uint32Array(1);
-
-	/** What the render stages read: `mix(from, to, t)`, written by compute. */
-	#identitySlotResolved: GPUBuffer | null = null;
-	#slotResolveBindGroup: GPUBindGroup | null = null;
-	/** Built once; encoded on every frame a t or table moves. */
-	#slotResolvePassDescriptor: GPUComputePassDescriptor = { label: 'slot-resolve' };
-	/** `count`, `t`, `offset` for each block's dispatch, pushed as immediates. */
-	#slotResolveImmediates = new ArrayBuffer(RESOLVE_IMMEDIATE_SIZE);
-	#slotResolveImmediatesView = new DataView(this.#slotResolveImmediates);
+	readonly #scaleResources = new ScaleResources((what) => {
+		this.#sharedVersion++;
+		this.#images.count(what);
+	});
 
 	#scaleIdToInstance = new Map<string, ScaleInstance>(); // scaleId -> scale instance
 	/** The same scales as a flat array, for loops that run every frame. */
@@ -718,34 +654,6 @@ export class GPUCoordinator {
 	#timeScales: (ScaleInstance & TimeOriginScale)[] = [];
 
 	#frameId = 0;
-
-	// =========================================================================
-	// COLOR BUFFER DECLARATIONS
-	// =========================================================================
-	// Color scale buffers (group 2, bindings 1-3)
-	#colorConfigBuffer: GPUBuffer | null = null; // 64 configs × 48 bytes = 3KB
-	/**
-	 * The colour configs as written, and as the last submitted frame drew them
-	 * (copied at submit when one was written since): a renderer's crossfade
-	 * freezes the config its outgoing rows were drawn with
-	 * (snapshotColorConfig), which a result's domain may already have
-	 * replaced in the buffer by then.
-	 */
-	#colorWritten = new Uint8Array(MAX_COLOR_SLOTS * COLOR_CONFIG_BYTES);
-	#colorDrawn = new Uint8Array(MAX_COLOR_SLOTS * COLOR_CONFIG_BYTES);
-	#colorWrittenSinceSubmit = false;
-	#colorRampBuffer: GPUBuffer | null = null; // 64 ramps × 256 colors × 16 bytes = 256KB
-	#colorPaletteBuffer: GPUBuffer | null = null; // 64 palettes × 32 colors × 16 bytes = 32KB
-
-	// Size scale buffer (group 2, binding 4). UNIFORM, not storage — see
-	// SIZE_SCALE_BINDINGS for why, and for what it buys.
-	#sizeConfigBuffer: GPUBuffer | null = null; // MAX_SIZE_SLOTS × 16 bytes = 1KB
-	#maxSizeSlots = MAX_SIZE_SLOTS;
-
-	// Constants
-	#maxColorSlots = MAX_COLOR_SLOTS;
-	#rampColorsPerSlot = COLOR_RAMP_RESOLUTION;
-	#paletteColorsPerSlot = 32;
 
 	// =========================================================================
 	// LAYOUT CACHES
@@ -780,7 +688,7 @@ export class GPUCoordinator {
 	 * object per chart per frame for nothing — under a banner promising zero
 	 * allocation. It also carried the GPUTexture, which nothing ever read.
 	 *
-	 * Deliberately NOT the `#identitySlotEntryPool` idiom, which exists one
+	 * Deliberately NOT the identity-slot entry pool idiom (ScaleResources), which exists one
 	 * function away for a list that is FILTERED — entries there have no
 	 * index to align with, so a pooled object is the cheapest thing available.
 	 * Here there is an index, so the right number of objects is none.
@@ -881,7 +789,7 @@ export class GPUCoordinator {
 				this.#device = null;
 				return;
 			}
-			await this.#initializeScaleBindGroupLayouts();
+			this.#scaleResources.init(this.#device!);
 
 			this.#initialized = true;
 			this.#handleScaleTopologyChange();
@@ -957,335 +865,6 @@ export class GPUCoordinator {
 	// =========================================================================
 
 	/**
-	 * Binding 0 was the global scale table; a chart's scales now arrive as
-	 * immediates, M4's and parallel coordinates' through their own. The rest
-	 * keep their numbers, so no shader that reads them changed.
-	 */
-	async #initializeScaleBindGroupLayouts(): Promise<void> {
-		this.#scaleResourcesLayout = this.#device!.createBindGroupLayout({
-			label: 'scale-resources-layout',
-			entries: [
-				{
-					// Binding 1: Color scale configs.
-					//
-					// Uniform, and visible to the VERTEX stage as well: selection
-					// dimming reads a colour scale's slotBase per vertex. As storage
-					// it would count against the default 8 storage buffers of every
-					// stage that sees it, the placement kernels' included, which
-					// sit at 7-8; as a uniform it counts against the separate
-					// uniform limit. Same move as binding 4.
-					// COMPUTE too: the appearance kernels dim by ordinal colour.
-					binding: 1,
-					visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT | GPUShaderStage.COMPUTE,
-					buffer: { type: 'uniform' }
-				},
-				{
-					// Binding 2: Color ramps (fragment only)
-					binding: 2,
-					visibility: GPUShaderStage.FRAGMENT, // ← Changed
-					buffer: { type: 'read-only-storage' }
-				},
-				{
-					// Binding 3: Ordinal palettes (fragment only)
-					binding: 3,
-					visibility: GPUShaderStage.FRAGMENT, // ← Changed
-					buffer: { type: 'read-only-storage' }
-				},
-				{
-					// Binding 4: Size scale configs (vertex only).
-					//
-					// Uniform rather than storage. 1 KB of 16-byte configs written on
-					// a domain change, which is what uniform buffers are for — and it
-					// returns a slot to the vertex stage's storage budget, which sits
-					// at the default 8 and has to fit a `from` and a `to` per animated
-					// value channel.
-					//
-					// COMPUTE too: a placement kernel sizes a dot by its size scale.
-					binding: 4,
-					visibility: GPUShaderStage.VERTEX | GPUShaderStage.COMPUTE,
-					buffer: { type: 'uniform' }
-				},
-				{
-					// Binding 5: the RESOLVED slot table — identity id -> where that
-					// id is right now. A compute pass writes it once per frame from
-					// `from`, `to` and each block's `t`; the render stages read this one
-					// buffer and do no interpolation.
-					//
-					// Storage, where it used to be two uniforms. It costs each stage
-					// that sees it one of the default 8 storage buffers (a Rects
-					// draw's vertex stage holds 2, this and its record; its placement
-					// kernels 7-8) — and in exchange
-					// the vec4 packing, the 64 KB uniform binding cap and the
-					// 16384-float global ceiling all go away with the address space.
-					//
-					// `from` and `to` are not here at all any more. They are bound to
-					// the compute pipeline, which has its own budget.
-					//
-					// FRAGMENT as well as VERTEX: band axes resolve a slot in the
-					// vertex stage, and ordinal colour resolves its palette rank in
-					// the fragment stage. Both read their selection activity, the
-					// second half of each block, in the vertex stage.
-					// COMPUTE too: placement resolves band slots and reads activity.
-					binding: 5,
-					visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT | GPUShaderStage.COMPUTE,
-					buffer: { type: 'read-only-storage' }
-				}
-			]
-		});
-
-		// Create color scale buffers (must happen before bind group creation)
-		this.#createColorScaleBuffers();
-		this.#createIdentitySlotBuffer();
-
-		this.#scaleResourcesBindGroup = this.#device!.createBindGroup({
-			label: 'scale-resources',
-			layout: this.#scaleResourcesLayout,
-			entries: [
-				{ binding: 1, resource: { buffer: this.#colorConfigBuffer! } },
-				{ binding: 2, resource: { buffer: this.#colorRampBuffer! } },
-				{ binding: 3, resource: { buffer: this.#colorPaletteBuffer! } },
-				{ binding: 4, resource: { buffer: this.#sizeConfigBuffer! } },
-				// The resolved slot table, written by the compute pass.
-				{ binding: 5, resource: { buffer: this.#identitySlotResolved! } }
-			]
-		});
-	}
-
-	#createColorScaleBuffers(): void {
-		const device = this.#device!;
-
-		// ColorConfig buffer: 64 slots × 48 bytes each. A uniform, so the vertex
-		// stage can read it without a storage binding — see COLOR_SCALE_BINDINGS.
-		this.#colorConfigBuffer = device.createBuffer({
-			label: 'ColorConfig uniform',
-			size: this.#maxColorSlots * COLOR_CONFIG_BYTES,
-			usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
-		});
-
-		// Color ramp buffer: 64 slots × 256 colors × 4 floats × 4 bytes
-		this.#colorRampBuffer = device.createBuffer({
-			label: 'ColorRamp SSBO',
-			size: this.#maxColorSlots * this.#rampColorsPerSlot * 4 * 4,
-			usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST
-		});
-
-		// Ordinal palette buffer: 64 slots × 32 colors × 4 floats × 4 bytes
-		this.#colorPaletteBuffer = device.createBuffer({
-			label: 'OrdinalPalette SSBO',
-			size: this.#maxColorSlots * this.#paletteColorsPerSlot * 4 * 4,
-			usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST
-		});
-
-		// Size config buffer: MAX_SIZE_SLOTS slots × 16 bytes each. The size is
-		// not just an allocation any more — a uniform array is declared at a fixed
-		// length, so the bound buffer must be at least that big or pipeline
-		// creation fails. Both come from the same constant.
-		this.#sizeConfigBuffer = device.createBuffer({
-			label: 'SizeConfig uniform',
-			size: this.#maxSizeSlots * 16,
-			usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST
-		});
-	}
-
-	/**
-	 * Buffers for the slot table and its per-frame resolve.
-	 *
-	 * `from` and `to` are compute-stage inputs; `resolved` is what the render
-	 * stages bind. The pipeline is the shared resolve kernel's, the same one a
-	 * mark's morphing channels use.
-	 *
-	 * Nothing ever dispatches over the permanent empty block, so `resolved`
-	 * relies on WebGPU zero-initialising a new buffer for that block's count of
-	 * 0 — which the spec guarantees, and which is exactly what a parked scale
-	 * must read.
-	 */
-	#createIdentitySlotBuffer(): void {
-		if (this.#identitySlotBuffer) return;
-		const device = this.#device!;
-		const bytes = IDENTITY_SLOT_CAPACITY * 4;
-		this.#identitySlots = createIdentitySlotState(IDENTITY_SLOT_CAPACITY);
-
-		const storage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST;
-		this.#identitySlotBuffer = device.createBuffer({
-			label: 'identity-slot-table-from',
-			size: bytes,
-			usage: storage
-		});
-		this.#identitySlotBufferTo = device.createBuffer({
-			label: 'identity-slot-table-to',
-			size: bytes,
-			usage: storage
-		});
-		this.#identitySlotResolved = device.createBuffer({
-			label: 'identity-slot-table-resolved',
-			size: bytes,
-			usage: GPUBufferUsage.STORAGE
-		});
-		this.#slotResolveBindGroup = device.createBindGroup({
-			label: 'slot-resolve-bind-group',
-			layout: resolvePipelineFor(device).layout,
-			entries: [
-				{ binding: 0, resource: { buffer: this.#identitySlotBuffer } },
-				{ binding: 1, resource: { buffer: this.#identitySlotBufferTo } },
-				{ binding: 2, resource: { buffer: this.#identitySlotResolved } }
-			]
-		});
-	}
-
-	/**
-	 * Encode the resolve: one dispatch per block the pack listed, each with its
-	 * own `count`, `t` and `offset`.
-	 *
-	 * A block is listed when its table was rewritten or its `t` moved. Settling
-	 * is one of those — t lands on 1 and the table is repacked — so the final
-	 * position is resolved without a special case, and a frame where nothing
-	 * moved (a pan, a hover, another mark's own animation) dispatches nothing.
-	 *
-	 * Reads the pack from this same frame: #updateIdentitySlots runs first in
-	 * #coordinatedRender, and the list is overwritten by the next pack.
-	 */
-	#encodeSlotResolve(encoder: GPUCommandEncoder): void {
-		const state = this.#identitySlots;
-		if (!state) return;
-		const { resolves, resolveCount } = state.result;
-		if (resolveCount === 0) return;
-		// Slots resolved on the GPU this frame (a selection's fade, a band's
-		// travel) change what layers read with no upload: a pan image goes stale.
-		this.#sharedVersion++;
-		this.#images.count('stale:resolve');
-
-		const immediates = this.#slotResolveImmediatesView;
-		const pass = encoder.beginComputePass(this.#slotResolvePassDescriptor);
-		pass.setPipeline(resolvePipelineFor(this.#device!).pipeline);
-		pass.setBindGroup(0, this.#slotResolveBindGroup!);
-		for (let i = 0; i < resolveCount; i++) {
-			const block = resolves[i];
-			immediates.setUint32(0, block.length, true);
-			immediates.setFloat32(4, block.t, true);
-			immediates.setUint32(8, block.base, true);
-			pass.setImmediates(0, this.#slotResolveImmediates);
-			pass.dispatchWorkgroups(Math.ceil(block.length / RESOLVE_WORKGROUP));
-		}
-		pass.end();
-	}
-
-	/**
-	 * Pack every band scale's slot table into the shared buffer and assign
-	 * each one an offset, which #writeScaleParam then writes into its p4.
-	 *
-	 * Uploads only the range that moved: slot tables change on reorder, not per
-	 * frame, so a static chart costs no writeBuffer here, and neither does an
-	 * animating one — its `t` goes to the resolve as an immediate. Offsets are
-	 * recomputed every call because a scale appearing or disappearing shifts
-	 * the ones after it — cheap, since it is a running sum over a handful of
-	 * scales.
-	 */
-	#updateIdentitySlots(): void {
-		const state = this.#identitySlots;
-		if (!state) return;
-
-		// Collect this frame's band scales into the reused array. The
-		// packing itself is pure — see identity-slot-packing.ts, which is where the
-		// allocator, the capacity fallback and the eviction sweep are tested.
-		// Entries are pooled and overwritten in place: this runs every frame, and
-		// an object per scale per frame is garbage for nothing.
-		const scales = this.#identitySlotScales;
-		const pool = this.#identitySlotEntryPool;
-		scales.length = 0;
-		const consumers = this.#slotBaseConsumers;
-		consumers.length = 0;
-		for (let i = 0; i < this.#scales.length; i++) {
-			const scale = this.#scales[i] as unknown as {
-				id: string;
-				slots?: SlotSource;
-				identityKey?: string | null;
-			};
-			// Any scale that offers slots wants them packed. It used to gate on
-			// band|point, which was the same set at the time; ordinal colour offers
-			// them now, and gating on the type would have meant listing every kind
-			// here as each migrates.
-			const slots = scale.slots;
-			if (!slots) continue;
-			const entry = (pool[scales.length] ??= { id: '', slots, field: null });
-			entry.id = scale.id;
-			entry.slots = slots;
-			// The field whose activity block this scale's header points at. Every
-			// field a scale draws has one, so a selection moves nothing; the
-			// registry creates its FieldActivity once (a Map lookup after that).
-			const field = scale.identityKey ?? null;
-			entry.field = field;
-			if (field) this.#filterGroups?.field(field);
-			scales.push(entry);
-			// Index-aligned with `scales`, so the base can be handed back after
-			// packing without searching for the instance again.
-			consumers.push(
-				(scale as unknown as SlotBaseConsumer).setSlotBase
-					? (scale as unknown as SlotBaseConsumer)
-					: null
-			);
-		}
-
-		// Every field follows its live identity here, where nothing is reactive:
-		// a reload snaps its fades, a grown dim extends them. Two comparisons a
-		// field when nothing moved.
-		const registry = this.#filterGroups;
-		const fields = registry?.fields ?? NO_FIELDS;
-		for (let i = 0; i < fields.length; i++) fields[i].reconcile();
-
-		const { uploadStart, uploadEnd } = packIdentitySlots(
-			scales,
-			state,
-			fields,
-			registry?.groupCount ?? 0
-		);
-
-		// Hand back the base to any scale that reads it from its own config rather
-		// than from p4. A band scale's base is refilled into p4 every frame; an
-		// ordinal colour scale's lives in a config uploaded only when the scale
-		// changes, so it patches the four bytes itself. Without that a colour
-		// scale keeps a base that belonged to it before a neighbour resized, and
-		// reads another scale's ranks.
-		//
-		// Told unconditionally, because whether the base actually moved is the
-		// scale's own state to compare — it holds the last one it was given, and
-		// an instance that has never received one cannot match. Deduplicating
-		// here instead meant a cache of another object's field, on an object
-		// owned by neither.
-		//
-		// Walks the parallel array captured during collection rather than
-		// searching #scales per entry: this runs every frame.
-		for (let i = 0; i < consumers.length; i++) {
-			const scale = consumers[i];
-			if (!scale) continue;
-			const base = state.offsets.get(scales[i].id);
-			if (base === undefined) continue;
-			scale.setSlotBase(base);
-		}
-
-		if (uploadEnd === 0) return;
-
-		const queue = this.#device!.queue;
-		const bytes = uploadStart * 4;
-		const size = uploadEnd - uploadStart;
-		this.#sharedVersion++;
-		this.#images.count('stale:slots');
-		queue.writeBuffer(
-			this.#identitySlotBuffer!,
-			bytes,
-			state.buffer as Float32Array<ArrayBuffer>,
-			uploadStart,
-			size
-		);
-		queue.writeBuffer(
-			this.#identitySlotBufferTo!,
-			bytes,
-			state.bufferTo as Float32Array<ArrayBuffer>,
-			uploadStart,
-			size
-		);
-	}
-
-	/**
 	 * Rewrite the frame uniform of any chart whose facet cell now shows a
 	 * different id.
 	 *
@@ -1316,7 +895,7 @@ export class GPUCoordinator {
 			view[off + 1] = config.paddingInner;
 			view[off + 2] = config.paddingOuter;
 			// p4: this scale's base offset into the shared band slot table.
-			view[off + 3] = this.#identitySlots?.offsets.get(scale.id) ?? IDENTITY_SLOT_EMPTY;
+			view[off + 3] = this.#scaleResources.slotBase(scale.id) ?? IDENTITY_SLOT_EMPTY;
 		} else {
 			// CONTINUOUS SCALE: Write domain state (linear, time, log, symlog)
 			const s = scale.gpuState!;
@@ -1867,7 +1446,7 @@ export class GPUCoordinator {
 		}
 
 		// PHASE 2: CPU WORK (Scale buffer updates)
-		this.#updateIdentitySlots();
+		this.#scaleResources.updateIdentitySlots(this.#scales, this.#filterGroups);
 		this.#refreshStaleFrameUniforms();
 		for (let i = 0; i < numCharts; i++) {
 			const blocks = this.#scaleBlocks.get(chartsNeedingRender[i].chartId);
@@ -1897,7 +1476,7 @@ export class GPUCoordinator {
 		// PHASE 3a: PRE-RENDER COMPUTE
 		// The slot resolve goes first: registered compute work may read a band
 		// scale, and everything in the render passes below reads `resolved`.
-		this.#encodeSlotResolve(commandEncoder);
+		this.#scaleResources.encodeResolve(commandEncoder);
 
 		// Work tied to a chart runs only when that chart is in this frame's draw
 		// list, which stamped it with this frame's id. Its output buffers keep the
@@ -2004,10 +1583,7 @@ export class GPUCoordinator {
 		this.#submitArray[0] = commandEncoder.finish();
 		this.#device!.queue.submit(this.#submitArray as [GPUCommandBuffer]);
 		// The colour configs this frame drew with: a crossfade freezes from these.
-		if (this.#colorWrittenSinceSubmit) {
-			this.#colorDrawn.set(this.#colorWritten);
-			this.#colorWrittenSinceSubmit = false;
-		}
+		this.#scaleResources.afterSubmit();
 		// What was retired may go: the commands that could read it are submitted.
 		if (this.#retiredBuffers.length > 0) this.#destroyRetired();
 		// Between frames: what follows a GPU origin (the guides' values, the
@@ -2090,7 +1666,7 @@ export class GPUCoordinator {
 			);
 			const pipelineLayout = this.#device!.createPipelineLayout({
 				label: `${pipelineKey}-pipeline-layout`,
-				bindGroupLayouts: [frameLayout, dataLayout, this.#scaleResourcesLayout!],
+				bindGroupLayouts: [frameLayout, dataLayout, this.#scaleResources.layout!],
 				// The same for every render pipeline, so it adds no cache
 				// permutations — and it has to be: a draw needs every declared
 				// byte set, and the pass sets exactly this many.
@@ -2174,7 +1750,11 @@ export class GPUCoordinator {
 			const module = this.#device!.createShaderModule({ label: resourceKey, code: shaderCode });
 			const layout = this.#device!.createPipelineLayout({
 				label: `${resourceKey}-layout`,
-				bindGroupLayouts: [this.#getOrCreateFrameLayout(), dataLayout, this.#scaleResourcesLayout!],
+				bindGroupLayouts: [
+					this.#getOrCreateFrameLayout(),
+					dataLayout,
+					this.#scaleResources.layout!
+				],
 				immediateSize: CHART_SCALE_IMMEDIATE_SIZE
 			});
 			return this.#device!.createComputePipelineAsync({
@@ -2254,32 +1834,9 @@ export class GPUCoordinator {
 	// COLOR SCALE API
 	// =========================================================================
 
-	/**
-	 * Write a ColorConfig struct to the config buffer.
-	 *
-	 * @param {number} slot - Config slot index (0-63)
-	 * @param {ArrayBuffer} configData - 48-byte config struct from ColorScaleState
-	 */
+	/** Write a ColorConfig struct (48 bytes, from ColorScaleState) to config `slot` (ScaleResources). */
 	writeColorConfig(slot: number, configData: ArrayBufferLike): void {
-		if (!this.#colorConfigBuffer) {
-			console.warn('[GPUCoordinator] Color config buffer not initialized');
-			return;
-		}
-
-		if (slot < 0 || slot >= this.#maxColorSlots) {
-			console.warn(`[GPUCoordinator] Invalid color config slot: ${slot}`);
-			return;
-		}
-
-		const byteOffset = slot * COLOR_CONFIG_BYTES;
-		this.#sharedVersion++;
-		this.#images.count('stale:config');
-		this.#device!.queue.writeBuffer(this.#colorConfigBuffer, byteOffset, configData);
-		this.#colorWritten.set(
-			new Uint8Array(configData, 0, Math.min(configData.byteLength, COLOR_CONFIG_BYTES)),
-			byteOffset
-		);
-		this.#colorWrittenSinceSubmit = true;
+		this.#scaleResources.writeColorConfig(slot, configData);
 	}
 
 	/**
@@ -2291,12 +1848,10 @@ export class GPUCoordinator {
 	 * releaseColorSnapshot.
 	 */
 	snapshotColorConfig(slot: number): number | null {
-		if (!this.#colorConfigBuffer || slot < 0 || slot >= this.#maxColorSlots) return null;
+		if (!this.#scaleResources.canCopyColorConfig(slot)) return null;
 		const copy = this.#scaleRegistry?.tryAllocateColorSlot() ?? null;
 		if (copy === null) return null;
-		const from = slot * COLOR_CONFIG_BYTES;
-		const bytes = this.#colorDrawn.slice(from, from + COLOR_CONFIG_BYTES);
-		this.writeColorConfig(copy, bytes.buffer);
+		this.#scaleResources.copyDrawnColorConfig(slot, copy);
 		return copy;
 	}
 
@@ -2305,105 +1860,24 @@ export class GPUCoordinator {
 		this.#scaleRegistry?.releaseColorSlot(slot);
 	}
 
-	/**
-	 * Patch one colour config's `slotBase` — the four bytes that move when the
-	 * packer shifts this scale's block in the shared slot table.
-	 *
-	 * Separate from `writeColorConfig` because the rest of the struct is written
-	 * when the SCALE changes, while the base moves whenever a NEIGHBOURING scale
-	 * resizes. The scale calls this itself; the coordinator owns the buffer, not
-	 * the decision.
-	 */
+	/** Patch one colour config's `slotBase` (ScaleResources.writeColorConfigSlotBase). */
 	writeColorConfigSlotBase(slot: number, base: number): void {
-		if (!this.#colorConfigBuffer) return;
-		if (slot < 0 || slot >= this.#maxColorSlots) {
-			console.warn(`[GPUCoordinator] Invalid color config slot: ${slot}`);
-			return;
-		}
-		this.#slotBasePatch[0] = base;
-		this.#sharedVersion++;
-		this.#images.count('stale:config');
-		this.#device!.queue.writeBuffer(
-			this.#colorConfigBuffer,
-			slot * COLOR_CONFIG_BYTES + COLOR_CONFIG_SLOT_BASE_OFFSET,
-			this.#slotBasePatch
-		);
-		this.#colorWritten.set(
-			new Uint8Array(this.#slotBasePatch.buffer, this.#slotBasePatch.byteOffset, 4),
-			slot * COLOR_CONFIG_BYTES + COLOR_CONFIG_SLOT_BASE_OFFSET
-		);
-		this.#colorWrittenSinceSubmit = true;
+		this.#scaleResources.writeColorConfigSlotBase(slot, base);
 	}
 
-	/**
-	 * Write a 256-color gradient ramp to the ramp buffer.
-	 *
-	 * @param {number} slot - Ramp slot index (0-63)
-	 * @param {Float32Array} rampData - 1024 floats (256 colors × RGBA)
-	 */
+	/** Write a 256-colour gradient ramp to ramp `slot` (ScaleResources). */
 	writeColorRamp(slot: number, rampData: Float32Array<ArrayBuffer>): void {
-		if (!this.#colorRampBuffer) {
-			console.warn('[GPUCoordinator] Color ramp buffer not initialized');
-			return;
-		}
-
-		if (slot < 0 || slot >= this.#maxColorSlots) {
-			console.warn(`[GPUCoordinator] Invalid color ramp slot: ${slot}`);
-			return;
-		}
-
-		// Each slot = 256 colors × 4 floats × 4 bytes = 4096 bytes
-		const byteOffset = slot * this.#rampColorsPerSlot * 4 * 4;
-		this.#sharedVersion++;
-		this.#images.count('stale:config');
-		this.#device!.queue.writeBuffer(this.#colorRampBuffer, byteOffset, rampData);
+		this.#scaleResources.writeColorRamp(slot, rampData);
 	}
 
-	/**
-	 * Write a 32-color ordinal palette to the palette buffer.
-	 *
-	 * @param {number} slot - Palette slot index (0-63)
-	 * @param {Float32Array} paletteData - 128 floats (32 colors × RGBA)
-	 */
+	/** Write a 32-colour ordinal palette to palette `slot` (ScaleResources). */
 	writeColorPalette(slot: number, paletteData: Float32Array<ArrayBuffer>): void {
-		if (!this.#colorPaletteBuffer) {
-			console.warn('[GPUCoordinator] Color palette buffer not initialized');
-			return;
-		}
-
-		if (slot < 0 || slot >= this.#maxColorSlots) {
-			console.warn(`[GPUCoordinator] Invalid color palette slot: ${slot}`);
-			return;
-		}
-
-		// Each slot = 32 colors × 4 floats × 4 bytes = 512 bytes
-		const byteOffset = slot * this.#paletteColorsPerSlot * 4 * 4;
-		this.#sharedVersion++;
-		this.#images.count('stale:config');
-		this.#device!.queue.writeBuffer(this.#colorPaletteBuffer, byteOffset, paletteData);
+		this.#scaleResources.writeColorPalette(slot, paletteData);
 	}
 
-	/**
-	 * Write a SizeConfig struct to the size config buffer.
-	 *
-	 * @param {number} slot - Config slot index (0-63)
-	 * @param {ArrayBuffer} configData - 16-byte config struct from SizeScaleState
-	 */
+	/** Write a SizeConfig struct (16 bytes, from SizeScaleState) to size `slot` (ScaleResources). */
 	writeSizeConfig(slot: number, configData: ArrayBufferLike): void {
-		if (!this.#sizeConfigBuffer) {
-			console.warn('[GPUCoordinator] Size config buffer not initialized');
-			return;
-		}
-
-		if (slot < 0 || slot >= this.#maxSizeSlots) {
-			console.warn(`[GPUCoordinator] Invalid size config slot: ${slot}`);
-			return;
-		}
-
-		const byteOffset = slot * 16;
-		this.#sharedVersion++;
-		this.#images.count('stale:config');
-		this.#device!.queue.writeBuffer(this.#sizeConfigBuffer, byteOffset, configData);
+		this.#scaleResources.writeSizeConfig(slot, configData);
 	}
 
 	// =========================================================================
@@ -3041,7 +2515,7 @@ export class GPUCoordinator {
 		//
 		// Resolved here rather than captured at registration, because registerChart
 		// runs once at mount and a reorder moves which id sits at this cell long
-		// after. Note this method is event-driven, NOT per frame — #updateIdentitySlots
+		// after. Note this method is event-driven, NOT per frame — ScaleResources.updateIdentitySlots
 		// is what notices a facet permutation moving and calls it.
 		const facetSlot = chartConfig.facetIndex ?? 0;
 		u32[10] = (chartConfig.facetScale?.idAtSlot(facetSlot) ?? facetSlot) >>> 0;
@@ -3269,7 +2743,7 @@ export class GPUCoordinator {
 				// frame's updateRenderState, so from a frame callback, what was drawn.
 				domain: scale.gpuState ? [scale.gpuState.domainMin, scale.gpuState.domainMax] : null,
 				categoryCount: scale.getConfig?.().categoryCount,
-				slotBase: this.#identitySlots?.offsets.get(scale.id),
+				slotBase: this.#scaleResources.slotBase(scale.id),
 				slots: scale.slots ? Array.from(scale.slots.to).join(', ') : null
 			};
 		});
@@ -3316,7 +2790,7 @@ export class GPUCoordinator {
 		// another origin than its scales', #immediatesFor).
 		let ownPushed = false;
 		passEncoder.setBindGroup(0, chartConfig.perFrameBindGroup);
-		passEncoder.setBindGroup(2, this.#scaleResourcesBindGroup!);
+		passEncoder.setBindGroup(2, this.#scaleResources.bindGroup!);
 
 		const plan = chartConfig.renderPlan;
 		let currentPipeline: GPURenderPipeline | null = null;
@@ -3350,7 +2824,7 @@ export class GPUCoordinator {
 				currentPipeline = null;
 				currentPerDataBindGroup = null;
 				passEncoder.setBindGroup(0, chartConfig.perFrameBindGroup);
-				passEncoder.setBindGroup(2, this.#scaleResourcesBindGroup!);
+				passEncoder.setBindGroup(2, this.#scaleResources.bindGroup!);
 				continue;
 			}
 
@@ -3620,7 +3094,7 @@ export class GPUCoordinator {
 			frameId: () => this.#frameId,
 			shared: () => this.#sharedVersion + this.tableColumns.writes + this.tableMasks.writes,
 			atRest: () => this.panImageAtRest,
-			scaleResourcesBindGroup: () => this.#scaleResourcesBindGroup,
+			scaleResourcesBindGroup: () => this.#scaleResources.bindGroup,
 			chart: (chartId) => this.#registeredCharts.get(chartId),
 			scale: (scaleId) => this.#scaleIdToInstance.get(scaleId),
 			wake: () => this.#wake(),
@@ -3923,18 +3397,6 @@ fn fragmentMain(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32
 		return this.#readyPromise;
 	}
 
-	get colorConfigBuffer(): GPUBuffer | null {
-		return this.#colorConfigBuffer;
-	}
-
-	get colorRampBuffer(): GPUBuffer | null {
-		return this.#colorRampBuffer;
-	}
-
-	get colorPaletteBuffer(): GPUBuffer | null {
-		return this.#colorPaletteBuffer;
-	}
-
 	/**
 	 * Keep a mark's scale block filled on frames its chart draws. Register
 	 * again with new ids, after removing the old one, when the list changes.
@@ -4235,33 +3697,12 @@ fn fragmentMain(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32
 	rebindPlacement(pass: GPUComputePassEncoder): void {
 		if (!this.#placementFrameGroup) return;
 		pass.setBindGroup(0, this.#placementFrameGroup);
-		pass.setBindGroup(2, this.#scaleResourcesBindGroup!);
+		pass.setBindGroup(2, this.#scaleResources.bindGroup!);
 	}
 
 	// =========================================================================
 	// CLEANUP
 	// =========================================================================
-
-	#destroyColorScaleBuffers(): void {
-		this.#colorConfigBuffer?.destroy();
-		this.#colorRampBuffer?.destroy();
-		this.#colorPaletteBuffer?.destroy();
-		this.#sizeConfigBuffer?.destroy();
-		// The slot tables and their resolve inputs and output.
-		this.#identitySlotBuffer?.destroy();
-		this.#identitySlotBufferTo?.destroy();
-		this.#identitySlotResolved?.destroy();
-
-		this.#colorConfigBuffer = null;
-		this.#colorRampBuffer = null;
-		this.#colorPaletteBuffer = null;
-		this.#sizeConfigBuffer = null;
-		this.#identitySlotBuffer = null;
-		this.#identitySlotBufferTo = null;
-		this.#identitySlotResolved = null;
-		this.#slotResolveBindGroup = null;
-		this.#identitySlots = null;
-	}
 
 	destroy(): void {
 		this.#destroyed = true;
@@ -4313,10 +3754,7 @@ fn fragmentMain(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32
 		this.#animatedSourcesArray.length = 0;
 		this.#hoveredCharts.clear();
 
-		this.#scaleResourcesLayout = null;
-		this.#scaleResourcesBindGroup = null;
-
-		this.#destroyColorScaleBuffers();
+		this.#scaleResources.destroy();
 
 		// Cleanup charts
 		for (const [, chartConfig] of this.#registeredCharts) {

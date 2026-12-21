@@ -28,7 +28,8 @@ import { interpolateViridis } from 'd3-scale-chromatic';
 import type { DimValue, FieldIdentity } from '$lib/query-engine/categorical-identity';
 import type { ColorDomainValue, ColorScaleType, ColorTransformType } from '$lib/types';
 import type { ScaleRegistry } from './ScaleRegistry.svelte';
-import { COLOR_RAMP_RESOLUTION, type GPUCoordinator } from '$lib/gpu/GPUCoordinator.svelte';
+import type { GPUCoordinator } from '$lib/gpu/GPUCoordinator.svelte';
+import { COLOR_RAMP_RESOLUTION } from '$lib/gpu/ColorScaleShaderLib';
 import {
 	COLOR_CONFIG_BYTES,
 	COLOR_CONFIG_SLOT_BASE_OFFSET,
