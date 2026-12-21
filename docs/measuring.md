@@ -394,6 +394,12 @@ uv run scripts/measure/trace.py main=Trace-a.json.gz branch=Trace-b.json.gz --wi
 
 # and the JavaScript functions carrying the time in that phase, by self and by total time
 uv run scripts/measure/trace.py main=Trace-a.json.gz branch=Trace-b.json.gz --window pan --match 'lod/|lifecycle'
+
+# what changed between two traces, what a function spends its time calling, and who calls a
+# dependency's hot function
+uv run scripts/measure/trace.py main=Trace-a.json.gz branch=Trace-b.json.gz --window brush --diff
+uv run scripts/measure/trace.py main=Trace-a.json.gz --window brush --children 'preaggQuerySQL|^assembleQuery'
+uv run scripts/measure/trace.py main=Trace-a.json.gz --window brush --callers '^toString'
 ```
 
 `--functions` (or `--match PATTERN`, which implies it) reads the trace's CPU profile and prints
@@ -401,6 +407,31 @@ each function's milliseconds and its share of the window's sampled time that was
 production build's function names are minified, so to find WHICH function costs, record both
 traces on the dev server, where names and files survive, and compare shares, not milliseconds.
 The production A/B says how much; the dev trace says where.
+
+A production build with its names kept says both: `npx vite build --minify false`, then the
+preview as usual. No HMR and no dev-mode checks, so a function's share there is the share a user's
+build has; its milliseconds are still a trace's, not a log's. That is the build to check a
+dev-server finding on before acting on it (a brush read's SQL: 15 % on the dev server, 18 % there).
+
+Three options read the call tree. Each names a function without its line, `name (dir/file)`, so
+that one which moved within its file is the same function in both traces; the line stays where a
+file has several functions of that name in a trace (anonymous ones). A function whose file moved or
+was renamed still reads as one gone and one new: look for its name in both lists.
+
+- `--diff` (two traces): the largest increases and decreases from the first trace to the second,
+  by self and by total time, in place of the largest functions. Where to start when a phase got
+  slower and nothing says why.
+- `--children PATTERN`: for each function matching the regex, its total time by what it called
+  directly, and `(self)`. Follow the largest row down to find what inside a hot function costs.
+  A callee counts once per sample, so no row exceeds the total; under a function that calls
+  itself (a tree's `toString`) the rows can add up to more than it.
+- `--callers PATTERN`: for each matching function, its self time by the nearest caller in
+  fjader's own code: who is behind a hot function of mosaic-sql or of Svelte's runtime. Own code
+  is a URL matching `--own` (default `/src/`, as the dev server serves it). A production build
+  has one bundle and no such URLs, and the script says so rather than guess: record on the dev
+  server for this one.
+
+`--names` gives the plain `--functions` tables the names without lines too.
 
 `--gc` prints garbage collection as interruptions: per phase, GC time split into Blink's C++ heap
 (`CppGC.*`: DOM nodes and WebGPU wrapper objects) and V8's, the tasks with GC in them, how many of
