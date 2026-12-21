@@ -143,6 +143,15 @@ export interface SqlTransform {
 	 * longer top out at 100).
 	 */
 	realOutputs?(aliases: string[], config?: MarkConfig): string[];
+	/**
+	 * For a transform whose SQL follows something read when the query is
+	 * assembled (a getter's count, a sort): that state as a string, equal
+	 * while `apply` would write the same SQL for the same query and config. A
+	 * query kept between assemblies (a preagg read's template) is remade when
+	 * it changes. Cheap: asked on every brush move. Without it, a transform
+	 * whose `spec` is a getter is asked for its spec instead.
+	 */
+	paramKey?(config?: MarkConfig): string;
 	describe?(): string;
 }
 

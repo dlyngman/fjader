@@ -187,6 +187,8 @@ export interface PreaggState {
 	activeMeta: ActiveMeta[];
 	/** Window channels needing CTE wrapping in the preagg query. */
 	windowChannels: Record<string, import('@uwdata/mosaic-sql').WindowNode> | null;
+	/** The table's read, kept between brush moves (preaggQuerySQL). */
+	templates?: ReadTemplates;
 }
 
 /**
@@ -570,10 +572,275 @@ export function bakedClausesHold(
 }
 
 /**
+ * The active source's clause over a preagg table's active columns, walked
+ * once per read: each bin dim's bounds, and the value dims' predicate. One
+ * object, written by `walkActive` and read before the next walk: a drag frame
+ * walks every mark, and nothing here allocates for a brush.
+ */
+const active = {
+	/** `lo, hi` per bin dim, in the order of the table's bin dims. */
+	bounds: [] as number[],
+	bins: 0,
+	/** The value dims' predicate (a toggle's tuples), or null. */
+	value: null as ExprNode | null
+};
+
+/**
+ * Walk the active source's clause into `active`. False when the table cannot
+ * express it (a brush end past its window, a toggled value with no id): the
+ * read goes to the base table.
+ */
+function walkActive(
+	route: MarkRoute,
+	selection: CrossfilterSelection,
+	preagg: PreaggState,
+	identity: PreaggIdentity
+): boolean {
+	active.bins = 0;
+	active.value = null;
+	// None when the source has no clause (an empty toggle: every category) or
+	// does not filter this mark.
+	const activeSourceId = preagg.basis.activeSourceId;
+	const clause = selection.get(activeSourceId);
+	if (!clause || !selection.applies(activeSourceId, clause, route)) return true;
+
+	const { activeMeta } = preagg;
+	let binCount = 0;
+	for (const meta of activeMeta) if (meta.kind === 'bin') binCount++;
+	let valueExprs: ExprNode[] | null = null;
+	let valueMeta: Array<{ field: string; byId: boolean }> | null = null;
+	for (const meta of activeMeta) {
+		if (meta.kind === 'value') {
+			(valueExprs ??= []).push(column(meta.column));
+			(valueMeta ??= []).push(meta);
+			continue;
+		}
+		// Interval1D: value = [lo, hi]; Interval2D: [[xLo, xHi], [yLo, yHi]]
+		const bin = active.bins;
+		const range = (binCount === 1 ? clause.value : (clause.value as unknown[])[bin]) as [
+			number,
+			number
+		];
+		const binLo = Math.floor((range[0] - meta.d0) * meta.scaleFactor);
+		const binHi = Math.floor((range[1] - meta.d0) * meta.scaleFactor);
+		// A brush end past the table's window falls in an edge bin, which
+		// holds everything beyond it: not answerable here, so the base table.
+		if (!(binLo >= 0 && binHi < meta.bins)) return false;
+		active.bounds[2 * bin] = binLo;
+		active.bounds[2 * bin + 1] = binHi;
+		active.bins = bin + 1;
+	}
+	if (valueExprs && valueMeta) {
+		// A toggle's clause holds tuples in its field order. Id columns
+		// filter by id (the NULL category has one); a value with no id (not in
+		// the dim yet) cannot be expressed, so this query goes to the base
+		// table instead.
+		const tuples: unknown[][] = [];
+		for (const tuple of clause.value as unknown[][]) {
+			const mapped: unknown[] = [];
+			for (let i = 0; i < valueMeta.length; i++) {
+				const { field, byId } = valueMeta[i];
+				const v = byId ? identity.identity(field).ids.get(tuple[i] as DimValue) : tuple[i];
+				if (v === undefined) return false;
+				mapped.push(v);
+			}
+			tuples.push(mapped);
+		}
+		// One field by id, and many of them (a click on a large Other): a
+		// constant-size bitmap rather than a long IN list, which DuckDB spends
+		// most of its time parsing. Measured on a preagg table: 1 ms against
+		// 20 ms for IN of 9 000 ids.
+		const only = valueMeta.length === 1 ? valueMeta[0] : null;
+		active.value =
+			only?.byId && tuples.length > BITMAP_MIN_IDS
+				? idBitmapPredicate(
+						valueExprs[0],
+						tuples.map((t) => t[0] as number),
+						identity.identity(only.field).values.length
+					)
+				: togglePredicate(valueExprs, tuples);
+	}
+	return true;
+}
+
+/**
+ * How many filters the walked clause is on the read: one per bin dim and one
+ * for the value dims, or one in all on a table holding its padding (they go
+ * inside its `pad OR …`).
+ */
+function activeFilterCount(preagg: PreaggState): number {
+	const filters = active.bins + (active.value ? 1 : 0);
+	return preagg.creation.pad && filters > 0 ? 1 : filters;
+}
+
+/** The walked clause as the read's filters, as nodes. */
+function activeFilters(preagg: PreaggState): ExprNode[] {
+	const filters: ExprNode[] = [];
+	let bin = 0;
+	for (const meta of preagg.activeMeta) {
+		// No clause in force: no bounds were walked.
+		if (meta.kind !== 'bin' || bin >= active.bins) continue;
+		filters.push(
+			isBetween(column(meta.alias), [
+				literal(active.bounds[2 * bin]),
+				literal(active.bounds[2 * bin + 1])
+			]) as ExprNode
+		);
+		bin++;
+	}
+	if (active.value) filters.push(active.value);
+	// A table holding its padding: those rows pass whatever the brush says, and
+	// the read's GROUP BY folds them into the real rows of the same group.
+	if (preagg.creation.pad && filters.length > 0) {
+		return [sqlTag`(${column(PAD_COLUMN)} OR ${and(filters)})` as ExprNode];
+	}
+	return filters;
+}
+
+/**
+ * A read of a preagg table with its filters' places left open: the SQL
+ * between them, and which filter goes in each place (a transform may repeat
+ * the query it is handed).
+ */
+interface ReadTemplate {
+	pieces: string[];
+	slots: number[];
+}
+
+/**
+ * A table's read templates, by how many filters the read has (none, a brush or
+ * a toggle, a 2D brush's two), with what they were made from. Between two
+ * brush moves only the filters' values change, so the read is assembled and
+ * written out once and each move writes its bounds into it: assembling it
+ * (the transforms' SQL most of all) was 18 % of a brush's main-thread time on
+ * a 30-chart dashboard.
+ */
+export interface ReadTemplates {
+	parts: QueryParts;
+	/** By reference: the handle replaces its params on every change. */
+	params: QueryParams;
+	compiler: QueryDescriptor['transformCompiler'];
+	/** The mark config is written in place, so what the transforms read of it
+	 *  when a query is assembled is kept beside it. */
+	config: object | undefined;
+	identity: object | undefined;
+	seriesOrder: readonly number[] | null;
+	valueAxis: string | undefined;
+	paramKey: string;
+	/** `null`: a read whose filters' places could not be found; assembled each time. */
+	bySlots: Array<ReadTemplate | null | undefined>;
+	/** `("alias" BETWEEN ` per bin dim, and `("__pad" OR `. */
+	binPrefix: string[];
+	padPrefix: string;
+}
+
+/** A filter's place in a template: text no query holds, inert as a node. */
+const SLOT = /"__fjader_preagg_slot_(\d+)__"/g;
+const slotNodes: ExprNode[] = [];
+function slotNode(i: number): ExprNode {
+	return (slotNodes[i] ??= sqlTag([
+		`"__fjader_preagg_slot_${i}__"`
+	] as unknown as TemplateStringsArray) as ExprNode);
+}
+
+/** The filters of the read being written, as SQL (preaggQuerySQL). */
+const slotSQL: string[] = [];
+
+/** A number as mosaic-sql writes a literal. */
+const numberSQL = (v: number): string => (Number.isFinite(v) ? `${v}` : 'NULL');
+
+function sameIds(a: readonly number[] | null, b: readonly number[] | null): boolean {
+	if (a === b) return true;
+	if (!a || !b || a.length !== b.length) return false;
+	for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+	return true;
+}
+
+/**
+ * The table's templates, emptied when anything a read is assembled from has
+ * changed other than its filters' values: the parts, the params (limit, bin
+ * window; a sort, a count or a pinned order replaces them too), the transforms
+ * and what they read when applied.
+ */
+function templatesFor(
+	preagg: PreaggState,
+	descriptor: QueryDescriptor,
+	params: QueryParams
+): ReadTemplates {
+	const { parts, transformCompiler: compiler } = descriptor;
+	const config = compiler.markConfig;
+	const identity = config?.identity;
+	// A getter on a mark's config, giving a new array each time: by content.
+	const seriesOrder = config?.seriesOrder ?? null;
+	const valueAxis = config?.valueAxis;
+	const paramKey = compiler.paramKey();
+	const t = preagg.templates;
+	if (
+		t &&
+		t.parts === parts &&
+		t.params === params &&
+		t.compiler === compiler &&
+		t.config === config &&
+		t.identity === identity &&
+		t.valueAxis === valueAxis &&
+		t.paramKey === paramKey &&
+		sameIds(t.seriesOrder, seriesOrder)
+	) {
+		return t;
+	}
+	const binPrefix: string[] = [];
+	for (const meta of preagg.activeMeta) {
+		if (meta.kind === 'bin') binPrefix.push(`(${column(meta.alias)} BETWEEN `);
+	}
+	return (preagg.templates = {
+		parts,
+		params,
+		compiler,
+		config,
+		identity,
+		seriesOrder: seriesOrder ? [...seriesOrder] : null,
+		valueAxis,
+		paramKey,
+		bySlots: [],
+		binPrefix,
+		padPrefix: `(${column(PAD_COLUMN)} OR `
+	});
+}
+
+/** Assemble the read with a place per filter, and cut it at the places. */
+function makeTemplate(
+	descriptor: QueryDescriptor,
+	preagg: PreaggState,
+	params: QueryParams,
+	count: number
+): ReadTemplate | null {
+	const places: ExprNode[] = [];
+	for (let i = 0; i < count; i++) places.push(slotNode(i));
+	const sql = assemblePreaggSQL(descriptor, preagg, params, places);
+	const pieces: string[] = [];
+	const slots: number[] = [];
+	const found = new Set<number>();
+	let at = 0;
+	for (const match of sql.matchAll(SLOT)) {
+		pieces.push(sql.slice(at, match.index));
+		slots.push(Number(match[1]));
+		found.add(Number(match[1]));
+		at = match.index + match[0].length;
+	}
+	pieces.push(sql.slice(at));
+	// Every filter has a place, or this is no template of the read.
+	return found.size === count ? { pieces, slots } : null;
+}
+
+/**
  * The query a mark runs on a preagg table, or null when the table cannot
  * answer it (a brush end past its window, a toggled value with no id).
- * Builds modified QueryParts from the stored outputSelect + bin filters,
- * then delegates to assembleQuery().
+ *
+ * Runs for every mark on every brush move, and only the filters' values
+ * differ between two moves: the read is assembled once into a template
+ * (ReadTemplates) and each move writes its filters into it, a bin dim's
+ * bounds as text. The same SQL, byte for byte, as assembling it with the
+ * filters as nodes (preaggQuerySQLDirect): the query cache keys on it.
  */
 export function preaggQuerySQL(
 	route: MarkRoute,
@@ -583,77 +850,72 @@ export function preaggQuerySQL(
 	params: QueryParams,
 	identity: PreaggIdentity
 ): string | null {
-	const { activeMeta, outputSelect, windowChannels } = preagg;
-
-	const { parts, transformCompiler } = descriptor;
-
-	// --- The active source's clause as a filter on the active columns. None
-	// when it has no clause (an empty toggle: every category) or does not
-	// filter this mark.
-	const filters: ExprNode[] = [];
-	const activeSourceId = preagg.basis.activeSourceId;
-	const clause = selection.get(activeSourceId);
-	if (clause && selection.applies(activeSourceId, clause, route)) {
-		// A drag frame runs this per mark: nothing below allocates for a brush
-		// beyond its filter, so the value arrays are created only when needed.
-		let binCount = 0;
-		for (const meta of activeMeta) if (meta.kind === 'bin') binCount++;
-		let bin = 0;
-		let valueExprs: ExprNode[] | null = null;
-		let valueMeta: Array<{ field: string; byId: boolean }> | null = null;
-		for (const meta of activeMeta) {
-			if (meta.kind === 'value') {
-				(valueExprs ??= []).push(column(meta.column));
-				(valueMeta ??= []).push(meta);
-				continue;
-			}
-			// Interval1D: value = [lo, hi]; Interval2D: [[xLo, xHi], [yLo, yHi]]
-			const range = (binCount === 1 ? clause.value : (clause.value as unknown[])[bin]) as [
-				number,
-				number
-			];
-			bin++;
-			const binLo = Math.floor((range[0] - meta.d0) * meta.scaleFactor);
-			const binHi = Math.floor((range[1] - meta.d0) * meta.scaleFactor);
-			// A brush end past the table's window falls in an edge bin, which
-			// holds everything beyond it: not answerable here, so the base table.
-			if (!(binLo >= 0 && binHi < meta.bins)) return null;
-			filters.push(isBetween(column(meta.alias), [literal(binLo), literal(binHi)]) as ExprNode);
-		}
-		if (valueExprs && valueMeta) {
-			// A toggle's clause holds tuples in its field order. Id columns
-			// filter by id (the NULL category has one); a value with no id (not in
-			// the dim yet) cannot be expressed, so this query goes to the base
-			// table instead.
-			const tuples: unknown[][] = [];
-			for (const tuple of clause.value as unknown[][]) {
-				const mapped: unknown[] = [];
-				for (let i = 0; i < valueMeta.length; i++) {
-					const { field, byId } = valueMeta[i];
-					const v = byId ? identity.identity(field).ids.get(tuple[i] as DimValue) : tuple[i];
-					if (v === undefined) return null;
-					mapped.push(v);
-				}
-				tuples.push(mapped);
-			}
-			// One field by id, and many of them (a click on a large Other): a
-			// constant-size bitmap rather than a long IN list, which DuckDB spends
-			// most of its time parsing. Measured on a preagg table: 1 ms against
-			// 20 ms for IN of 9 000 ids.
-			const only = valueMeta.length === 1 ? valueMeta[0] : null;
-			if (only?.byId && tuples.length > BITMAP_MIN_IDS) {
-				filters.push(
-					idBitmapPredicate(
-						valueExprs[0],
-						tuples.map((t) => t[0] as number),
-						identity.identity(only.field).values.length
-					)
-				);
-			} else {
-				filters.push(togglePredicate(valueExprs, tuples));
-			}
-		}
+	if (!walkActive(route, selection, preagg, identity)) return null;
+	const templates = templatesFor(preagg, descriptor, params);
+	const count = activeFilterCount(preagg);
+	let template = templates.bySlots[count];
+	if (template === undefined) {
+		template = templates.bySlots[count] = makeTemplate(descriptor, preagg, params, count);
 	}
+	if (template === null) {
+		return assemblePreaggSQL(descriptor, preagg, params, activeFilters(preagg));
+	}
+
+	// The filters as SQL, as activeFilters gives them as nodes.
+	let n = 0;
+	for (let bin = 0; bin < active.bins; bin++) {
+		slotSQL[n++] =
+			templates.binPrefix[bin] +
+			numberSQL(active.bounds[2 * bin]) +
+			' AND ' +
+			numberSQL(active.bounds[2 * bin + 1]) +
+			')';
+	}
+	if (active.value) slotSQL[n++] = String(active.value);
+	if (preagg.creation.pad && n > 0) {
+		// and(): one clause as it is, several in parentheses.
+		let all = slotSQL[0];
+		if (n > 1) {
+			for (let i = 1; i < n; i++) all += ' AND ' + slotSQL[i];
+			all = '(' + all + ')';
+		}
+		slotSQL[0] = templates.padPrefix + all + ')';
+	}
+
+	const { pieces, slots } = template;
+	let sql = pieces[0];
+	for (let i = 0; i < slots.length; i++) sql += slotSQL[slots[i]] + pieces[i + 1];
+	return sql;
+}
+
+/**
+ * The same read assembled whole, its filters as nodes: what the templated
+ * read must equal. For the tests that compare them.
+ */
+export function preaggQuerySQLDirect(
+	route: MarkRoute,
+	descriptor: QueryDescriptor,
+	selection: CrossfilterSelection,
+	preagg: PreaggState,
+	params: QueryParams,
+	identity: PreaggIdentity
+): string | null {
+	if (!walkActive(route, selection, preagg, identity)) return null;
+	return assemblePreaggSQL(descriptor, preagg, params, activeFilters(preagg));
+}
+
+/**
+ * A read of a preagg table with these filters: modified QueryParts from the
+ * stored outputSelect, then assembleQuery().
+ */
+function assemblePreaggSQL(
+	descriptor: QueryDescriptor,
+	preagg: PreaggState,
+	params: QueryParams,
+	filters: ExprNode[]
+): string {
+	const { outputSelect, windowChannels } = preagg;
+	const { parts, transformCompiler } = descriptor;
 
 	// --- Build selectDef: CAST recombined aggregates; dimensions are already
 	// CAST in the preagg table; windowed channels are CAST by the outer CTE.
@@ -686,16 +948,6 @@ export function preaggQuerySQL(
 		} else {
 			castSelect[ch] = castReal(expr);
 		}
-	}
-
-	// A table holding its padding: those rows pass whatever the brush says, and
-	// the read's GROUP BY folds them into the real rows of the same group.
-	if (preagg.creation.pad && filters.length > 0) {
-		filters.splice(
-			0,
-			filters.length,
-			sqlTag`(${column(PAD_COLUMN)} OR ${and(filters)})` as ExprNode
-		);
 	}
 
 	const preaggParts: QueryParts = {

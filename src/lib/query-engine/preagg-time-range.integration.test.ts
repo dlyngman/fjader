@@ -31,6 +31,13 @@ import { WINDOW_TIME_PREFIX } from '$lib/sql/window-time';
 import type { BinPadding, MarkConfig } from '$lib/types';
 import { dense } from '$lib/transforms';
 import { assembleMarkSQL, buildQueryParts, type QueryParts } from './query-builder';
+import { expectReadParity } from './preagg/read-parity.test.helper';
+
+// Every preagg read is assembled both ways and compared (read-parity.test.helper).
+vi.mock('./preagg/plan', async (original) =>
+	(await import('./preagg/read-parity.test.helper')).checked(await original())
+);
+afterEach(() => expectReadParity());
 
 // ev: one row an hour over 30 days, days 10..14 left out, in two series; `bx`
 // counts the hours, for a brush on another chart to filter by.

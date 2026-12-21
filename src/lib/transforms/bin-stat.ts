@@ -74,6 +74,7 @@ export function binStat(
 			},
 			...(given ? { axis: given } : {})
 		},
+		paramKey: () => (readCommon() ? '' : 'per-series'),
 		// The value channels it divides, in DOUBLE.
 		realOutputs(aliases: string[], config?: MarkConfig) {
 			const valueAxis = given ?? (valueAxisOf(config) === 'x' ? 'x' : 'y');

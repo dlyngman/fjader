@@ -127,6 +127,11 @@ function topNSQL(count: number | (() => number), options: TopNOptions): SqlTrans
 				...(options.includeOthers ? { includeOthers: true } : {})
 			};
 		},
+		// The count as apply reads it, an override included.
+		paramKey(config?: MarkConfig) {
+			const baseN = current();
+			return String(config?.getParam ? config.getParam('topN.n', baseN) : baseN);
+		},
 		apply(query: SelectQuery, config?: MarkConfig) {
 			// Read once per query: every use below must agree on it.
 			// ChartConfig param override ('topN.n') takes precedence while base matches.

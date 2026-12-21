@@ -18,6 +18,13 @@ import { buildColumnRef, intervalPredicate } from '$lib/sql/predicates';
 import { assembleMarkSQL, buildQueryParts, type QueryParts } from './query-builder';
 import type { BinPadding, BinWindow, MarkConfig } from '$lib/types';
 import { dense } from '$lib/transforms';
+import { expectReadParity } from './preagg/read-parity.test.helper';
+
+// Every preagg read is assembled both ways and compared (read-parity.test.helper).
+vi.mock('./preagg/plan', async (original) =>
+	(await import('./preagg/read-parity.test.helper')).checked(await original())
+);
+afterEach(() => expectReadParity());
 
 const T0 = Date.UTC(2024, 0, 1) / 1000;
 const MIN_MS = Date.UTC(2034, 0, 1);

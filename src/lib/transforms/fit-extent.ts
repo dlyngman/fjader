@@ -64,6 +64,9 @@ export function fitExtent(channels: () => readonly string[] | null): SqlTransfor
 				) as ExprNode
 			});
 		},
+		paramKey() {
+			return channels()?.join('\n') ?? '';
+		},
 		describe() {
 			const c = channels();
 			return c ? `Fit extent of ${c.join(', ')}` : 'Fit extent (none)';
