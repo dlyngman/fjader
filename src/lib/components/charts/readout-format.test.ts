@@ -66,6 +66,23 @@ describe('binIntervalText', () => {
 		expect(binIntervalText(bins, (v) => v.toFixed(2))).toBe('bins of 2.50');
 	});
 
+	it('numeric bins: to three digits where the axis format rounds the step away', () => {
+		const number = (alpha: number) => ({ kind: 'number', alpha }) as BinPadding;
+		const whole = (v: number) => v.toFixed(0);
+		// An axis of whole numbers, and a step of 10 halved again and again.
+		expect([10, 5, 2.5, 1.25, 0.625].map((s) => binIntervalText(number(s), whole))).toEqual([
+			'bins of 10',
+			'bins of 5',
+			'bins of 2.5',
+			'bins of 1.25',
+			'bins of 0.625'
+		]);
+		// A format that says the step keeps its own words.
+		expect(binIntervalText(number(0.05), (v) => `${v * 100} %`)).toBe('bins of 5 %');
+		// The step as the query has it, a rounding off (numericBins).
+		expect(binIntervalText(number(1.1999999999999997), whole)).toBe('bins of 1.2');
+	});
+
 	it('null for an interval it does not read', () => {
 		expect(binIntervalText(time('INTERVAL 1 fortnight'), String)).toBeNull();
 	});

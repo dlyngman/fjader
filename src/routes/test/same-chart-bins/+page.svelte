@@ -3,7 +3,8 @@
 	 * Same-chart bin() inheritance (config/same-chart.ts): a bare bin()
 	 * takes the grid an author wrote on a sibling's, in one chart, over one table
 	 * and field (panels 1-3); a histogram with no stat adopts a sibling kde()'s
-	 * density (panels 4-5). Each panel says what to see.
+	 * density (panels 4-5); a fixed step under Shift+scroll (panel 6). Each
+	 * panel says what to see.
 	 */
 	import { count } from '@uwdata/mosaic-sql';
 	import { onMount } from 'svelte';
@@ -158,6 +159,28 @@
 					stroke="band"
 					transforms={density}
 				/>
+			</ChartContainer>
+		</div>
+
+		<h3>6. A histogram with step: 7 under Shift+scroll, and a bare count line</h3>
+		<p class="expect">
+			Shift+scroll over the plot. The bars stay at 7 for about eleven notches either way, then go to
+			the nice steps: 5, 2, 1, 0.5 finer; 10, 20, 50 coarser (the readout names each). No wave: a
+			change is one rebin, the bars cut at the new edges where the grids do not nest (7 to 5, 5 to
+			2), split or merged whole where they do. The line changes with the bars. Back at the start,
+			the bars are 7 wide again.
+		</p>
+		<div class="panel">
+			<ChartContainer xLabel="delay #6" yLabel="flights #6">
+				<Frame /><AxisLeft /><AxisBottom />
+				<RectYMark
+					table="scb"
+					x={bin('delay', { step: 7 })}
+					y={count()}
+					opacity={0.35}
+					inset={0.5}
+				/>
+				<LineMark table="scb" x={bin('delay')} y={count()} />
 			</ChartContainer>
 		</div>
 	</div>

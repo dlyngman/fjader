@@ -213,6 +213,95 @@ export function rebinLevel(viewWidth: number, extentWidth: number): number {
 	return (levels >= 0 ? Math.round(levels) : Math.ceil(levels - 1e-9)) + 0;
 }
 
+/**
+ * Within this of 1, in decades either way, the step multiplier keeps a mark's
+ * own `step` or `interval` (about eleven Shift+scroll notches): half the
+ * distance between two nice steps, which are three a decade.
+ */
+const STEP_DWELL_DECADES = 1 / 6;
+
+/**
+ * The least ratio between a mark's own step and the first nice step it gives
+ * way to. Two grids closer than this (4 and 5, 8 days and a week) share an
+ * edge only now and then, and a rebin between them cuts every bar at another
+ * place: seams that drift across the chart in a wave. Such a step is kept
+ * until the next nice one is nearest (4 to 2, or to 10).
+ */
+const STEP_MIN_RATIO = 1.3;
+
+/**
+ * The nice step (1, 2 or 5 times a power of ten: what auto-bins choose,
+ * mosaic-sql's binStep) nearest `target`, by ratio.
+ */
+function nearestNiceStep(target: number): number {
+	const e = Math.floor(Math.log10(target));
+	let best = target;
+	let off = Infinity;
+	for (const mantissa of [1, 2, 5, 10]) {
+		// A negative power divides: 5 / 10^4 is the double nearest 0.0005.
+		const nice = e < 0 ? mantissa / 10 ** -e : mantissa * 10 ** e;
+		const distance = Math.abs(Math.log(nice / target));
+		if (distance < off) {
+			off = distance;
+			best = nice;
+		}
+	}
+	return best;
+}
+
+/**
+ * Whether the step multiplier moves a mark's own step of `width` to the nice
+ * step of width `nice`: on the side asked for (finer for a multiplier above
+ * 1), and far enough from it (STEP_MIN_RATIO).
+ */
+function givesWay(width: number, nice: number, multiplier: number): boolean {
+	if (!(nice > 0) || !Number.isFinite(nice)) return false;
+	return (multiplier > 1 ? width / nice : nice / width) >= STEP_MIN_RATIO;
+}
+
+/**
+ * A mark's own numeric `step` under the chart's step multiplier
+ * (Shift+scroll): the step itself near 1 (STEP_DWELL_DECADES), then the nice
+ * step nearest `step / multiplier`, the ones auto-bins choose. So 10 goes to
+ * 5, 2, 1, 0.5 and to 20, 50, 100; 7 to 5 and to 10.
+ *
+ * Not the step divided by the multiplier: that is another grid on every wheel
+ * notch (10, 9.66, 9.34, …), no two of which share their edges, so each rebin
+ * cut every bar at a different place and the cuts drifted across the chart in
+ * a wave. Nice steps are a few, far apart, and mostly nest (2 and 5 do not:
+ * the rebin cuts the held bars at the new edges, as it does for bins that
+ * follow the view).
+ */
+export function ladderStep(step: number, multiplier: number): number {
+	if (!(multiplier > 0) || !Number.isFinite(multiplier) || !(step > 0)) return step;
+	if (Math.abs(Math.log10(multiplier)) < STEP_DWELL_DECADES) return step;
+	const nice = nearestNiceStep(step / multiplier);
+	return givesWay(step, nice, multiplier) ? nice : step;
+}
+
+/**
+ * The same for a mark's own time `interval`: itself near 1, then the interval
+ * auto-bins would choose for bins of `width / multiplier` (mosaic-sql's
+ * timeInterval: its table of seconds to a year, the nearest by ratio, and nice
+ * counts of years or milliseconds past its ends). So 6 hours go to 3 hours,
+ * 1 hour, 30 minutes, and to 12 hours, 1 day, 7 days.
+ */
+export function ladderInterval(
+	unit: string,
+	step: number,
+	multiplier: number
+): { unit: string; step: number } {
+	const own = { unit, step };
+	const width = UNIT_MS[unit] * step;
+	if (!(multiplier > 0) || !Number.isFinite(multiplier) || !(width > 0)) return own;
+	if (Math.abs(Math.log10(multiplier)) < STEP_DWELL_DECADES) return own;
+	// One step across the target width: timeInterval's own nice step past its
+	// table (binStep) needs a count of at least one to end.
+	const nice = timeInterval(0, width / multiplier, 1);
+	const niceWidth = (UNIT_MS[nice.unit] ?? NaN) * nice.step;
+	return givesWay(width, niceWidth, multiplier) ? nice : own;
+}
+
 /** A JS number as a DOUBLE literal: a bare 0.1 would be read as a DECIMAL. */
 function sqlDouble(n: number): string {
 	return `CAST(${JSON.stringify(n)} AS DOUBLE)`;
@@ -515,11 +604,15 @@ export class AutoBinNode implements ChannelRecipe {
 			if (binOptions.steps) {
 				binOptions.steps = Math.max(1, Math.round(binOptions.steps * binStepMultiplier));
 			}
-			if (binOptions.step) {
-				// A time interval counts whole units: `INTERVAL 6.78 day` is not SQL.
-				binOptions.step = binOptions.interval
-					? Math.max(1, Math.round(binOptions.step / binStepMultiplier))
-					: binOptions.step / binStepMultiplier;
+			if (binOptions.interval) {
+				const { unit, step } = ladderInterval(
+					binOptions.interval,
+					binOptions.step ?? 1,
+					binStepMultiplier
+				);
+				binOptions = { ...binOptions, interval: unit as BinOptions['interval'], step };
+			} else if (binOptions.step) {
+				binOptions.step = ladderStep(binOptions.step, binStepMultiplier);
 			}
 		}
 

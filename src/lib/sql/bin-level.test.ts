@@ -4,7 +4,8 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import { bin, rebinLevel, REBIN_RATIO } from './bin';
+import { bin, ladderInterval, ladderStep, rebinLevel, REBIN_RATIO } from './bin';
+import { BIN_MULTIPLIER_MAX, BIN_MULTIPLIER_MIN } from '$lib/lod/bin-multiplier';
 
 const INFO = { v: { min: 0, max: 1000 } };
 const T0 = Date.UTC(2024, 0, 1) / 1000;
@@ -244,5 +245,127 @@ describe('the steps across the view that view-following bins are resolved for', 
 	it('are null for bins that keep their step', () => {
 		expect(bin('v', { step: 5 }).viewSteps()).toBeNull();
 		expect(bin('t', { interval: 'day' }).viewSteps()).toBeNull();
+	});
+});
+
+describe('a fixed step under the step multiplier', () => {
+	/** The multipliers Shift+scroll passes through, a notch at a time (ChartScales.adjustBinMultiplier). */
+	function notches(delta: number): number[] {
+		const out = [1];
+		for (;;) {
+			const m = out[out.length - 1];
+			const next = Math.max(BIN_MULTIPLIER_MIN, Math.min(BIN_MULTIPLIER_MAX, m + m * delta));
+			if (Math.abs(next - m) <= 0.001) return out;
+			out.push(next);
+		}
+	}
+	/** The steps a walk passes through, each once, in the order met. */
+	function stepsOf(step: number, delta: number): number[] {
+		const info = { v: { min: -63, max: 987 } };
+		const seen: number[] = [];
+		for (const multiplier of notches(delta)) {
+			const { alpha } = bin('v', { step }).padding(info, 'linear', null, multiplier) as {
+				alpha: number;
+			};
+			// The width is the bins' span over their count (numericBins): the step
+			// to a rounding.
+			const width = Number(alpha.toPrecision(12));
+			if (seen[seen.length - 1] !== width) seen.push(width);
+		}
+		return seen;
+	}
+
+	it.each([
+		[10, [10, 5, 2, 1, 0.5], [10, 20, 50, 100]],
+		// Not a nice step: kept near 1, then the nice ones.
+		[7, [7, 5, 2, 1, 0.5], [7, 10, 20, 50]],
+		[0.3, [0.3, 0.2, 0.1, 0.05, 0.02], [0.3, 0.5, 1, 2]],
+		// 5 is too near 4 to rebin to (a wave): 4 waits for 10.
+		[4, [4, 2, 1, 0.5, 0.2], [4, 10, 20, 50]]
+	])('step %d goes through the nice steps, finer and coarser', (step, finer, coarser) => {
+		expect(stepsOf(step, 0.035)).toEqual(finer);
+		expect(stepsOf(step, -0.035)).toEqual(coarser);
+	});
+
+	it.each([10, 7, 0.3, 4, 9, 15, 4.8, 123])(
+		'step %d: no notch moves to a grid close to the one before',
+		(step) => {
+			for (const delta of [0.035, -0.035]) {
+				const walk = stepsOf(step, delta);
+				expect(walk[0]).toBe(step);
+				for (let i = 1; i < walk.length; i++) {
+					// Finer or coarser as asked, and never a near-equal grid: the wave
+					// was 10 to 9.66.
+					const ratio = delta > 0 ? walk[i - 1] / walk[i] : walk[i] / walk[i - 1];
+					expect(ratio, `${walk[i - 1]} to ${walk[i]}`).toBeGreaterThanOrEqual(1.3);
+				}
+			}
+		}
+	);
+
+	it('keeps the step given near a multiplier of 1: about eleven notches either way', () => {
+		expect(ladderStep(10, 1)).toBe(10);
+		expect(ladderStep(10, 1.46)).toBe(10);
+		expect(ladderStep(10, 1.47)).toBe(5);
+		expect(ladderStep(10, 0.69)).toBe(10);
+		expect(ladderStep(10, 0.68)).toBe(20);
+		expect(ladderStep(10, NaN)).toBe(10);
+		expect(notches(0.035).findIndex((m) => ladderStep(10, m) !== 10)).toBe(12);
+		expect(notches(-0.035).findIndex((m) => ladderStep(10, m) !== 10)).toBe(11);
+	});
+
+	it('keeps a step no nice one is far enough from, on the side asked for', () => {
+		// Finer than 4.8 was asked for: 5 is nearest and coarser.
+		expect(ladderStep(4.8, 1.5)).toBe(4.8);
+		expect(ladderStep(4.8, 2)).toBe(2);
+		// 8 to 10 would be the wave again.
+		expect(ladderStep(8, 0.68)).toBe(8);
+		expect(ladderStep(8, 0.5)).toBe(20);
+	});
+
+	it('a small nice step is the double its digits name', () => {
+		expect(ladderStep(0.001, 2)).toBe(0.0005);
+		expect(ladderStep(0.0002, 0.5)).toBe(0.0005);
+	});
+
+	it('a time interval goes through the intervals auto-bins choose, across units', () => {
+		const at = (unit: string, step: number, multiplier: number) => {
+			const to = ladderInterval(unit, step, multiplier);
+			return `${to.step} ${to.unit}`;
+		};
+		expect(at('hour', 6, 1.4)).toBe('6 hour');
+		expect(at('hour', 6, 2)).toBe('3 hour');
+		expect(at('hour', 6, 4)).toBe('1 hour');
+		expect(at('hour', 6, 10)).toBe('30 minute');
+		expect(at('hour', 6, 20)).toBe('15 minute');
+		expect(at('hour', 6, 0.5)).toBe('12 hour');
+		expect(at('hour', 6, 0.25)).toBe('1 day');
+		// A week has nothing nice within a factor of it but a day and a month.
+		expect(at('day', 7, 2)).toBe('7 day');
+		expect(at('day', 7, 5)).toBe('1 day');
+		expect(at('day', 7, 0.3)).toBe('1 month');
+		// Not a week for eight days: too near.
+		expect(at('day', 8, 0.68)).toBe('8 day');
+		// Past the table's ends: a nice count of years, and no second written as 1000 ms.
+		expect(at('year', 1, 0.5)).toBe('2 year');
+		expect(at('year', 1, 0.1)).toBe('10 year');
+		expect(at('second', 1, 1.5)).toBe('1 second');
+		expect(at('second', 1, 2)).toBe('500 millisecond');
+
+		const hours = (multiplier: number) =>
+			(
+				bin('t', { interval: 'hour', step: 6 }).padding(
+					TIME_INFO,
+					'time',
+					null,
+					multiplier,
+					T0
+				) as {
+					interval: string;
+				}
+			).interval;
+		expect(hours(1.3)).toBe(hours(1));
+		expect(hours(2)).toBe('INTERVAL 3 hour');
+		expect(hours(10)).toBe('INTERVAL 30 minute');
 	});
 });
