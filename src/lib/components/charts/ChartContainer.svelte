@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { createChartContext } from './chart-context';
 	import { ScaleGeneration } from '$lib/scales/ScaleGeneration.svelte';
 	import { ChartVisibility } from './ChartVisibility.svelte';
 	import { ChartHover } from './ChartHover.svelte';
@@ -587,194 +588,82 @@
 	// --- Marks-only context for hidden container (faceted mode) ---
 	// In non-faceted mode, ChartCell overrides this with a full context.
 	// In faceted mode, marks in the hidden container use this minimal context.
-	const marksContext: ChartContext = {
-		get width() {
-			return layout.width;
+	const marksContext = createChartContext(
+		{
+			layout,
+			scales: () => scales,
+			chartReadout,
+			chartVisibility,
+			chartHover,
+			scaleGeneration,
+			declarationRegistry,
+			chartConfig,
+			gpuCoordinator,
+			registerScaleType,
+			unregisterScaleType,
+			placeExtent,
+			placeColumnExtent,
+			unregisterMark,
+			suspendMark,
+			resumeMark,
+			setParallelColumns
 		},
-		get height() {
-			return layout.height;
-		},
-		get innerWidth() {
-			return layout.innerWidth;
-		},
-		get innerHeight() {
-			return layout.innerHeight;
-		},
-		get margin() {
-			return layout.margin;
-		},
-		get chartId() {
-			return layout.chartId;
-		},
-		get clipPathId() {
-			return layout.clipPathId;
-		},
-		get clipPathUrl() {
-			return layout.clipPathUrl;
-		},
-		get isReady() {
-			return layout.isReady;
-		},
-		get innerTransform() {
-			return layout.innerTransform;
-		},
-		get dimensions() {
-			return layout.dimensions;
-		},
+		{
+			get xScale() {
+				return scales?.xScale;
+			},
+			get yScale() {
+				return scales?.yScale;
+			},
 
-		updateWidth: (w) => layout.updateWidth(w),
-		updateHeight: (h) => layout.updateHeight(h),
-		updateMargin: (m) => layout.updateMargin(m),
-		toInnerCoordinates: (p) => layout.toInnerCoordinates(p),
-		toScreenCoordinates: (p) => layout.toScreenCoordinates(p),
-		isWithinInnerBounds: (p) => layout.isWithinInnerBounds(p),
-		getActiveAxes: (p) => layout.getActiveAxes(p),
-		reset: () => layout.reset(),
-		getDebugInfo: () => layout.getDebugInfo(),
+			get currentXDataPoint() {
+				return scales?.currentXDataPoint;
+			},
+			get currentYDataPoint() {
+				return scales?.currentYDataPoint;
+			},
+			get currentXScreenPoint() {
+				return scales?.currentXScreenPoint;
+			},
+			get currentYScreenPoint() {
+				return scales?.currentYScreenPoint;
+			},
+			get pointerInCell() {
+				return chartHover.hovered;
+			},
 
-		get xScale() {
-			return scales?.xScale;
-		},
-		get yScale() {
-			return scales?.yScale;
-		},
+			get xBandwidth() {
+				return scales?.xBandwidth;
+			},
+			get yBandwidth() {
+				return scales?.yBandwidth;
+			},
 
-		get xLabel() {
-			return scales?.xLabel;
-		},
-		get yLabel() {
-			return scales?.yLabel;
-		},
-		get xTitle() {
-			return scales?.xTitle ?? null;
-		},
-		get yTitle() {
-			return scales?.yTitle ?? null;
-		},
-		get xColumnName() {
-			return scales?.xColumnName ?? null;
-		},
-		get yColumnName() {
-			return scales?.yColumnName ?? null;
-		},
+			get binStepMultiplier() {
+				return (
+					scales?.binStepMultiplier ??
+					clampBinMultiplier(chartConfig.chartProps?.binStepMultiplier ?? 1.0)
+				);
+			},
+			get tooltipManager() {
+				return null;
+			},
 
-		get readout() {
-			return chartReadout;
-		},
-		get currentXDataPoint() {
-			return scales?.currentXDataPoint;
-		},
-		get currentYDataPoint() {
-			return scales?.currentYDataPoint;
-		},
-		get currentXScreenPoint() {
-			return scales?.currentXScreenPoint;
-		},
-		get currentYScreenPoint() {
-			return scales?.currentYScreenPoint;
-		},
-		get pointerInCell() {
-			return chartHover.hovered;
-		},
+			fx,
+			fxDomain,
+			get isFaceted() {
+				return isFaceted;
+			},
+			get facetChartIds() {
+				return facetChartIds;
+			},
+			get facetBandScale() {
+				return facetBandScale;
+			},
 
-		get xScaleState() {
-			return scales?.xScaleState;
-		},
-		get scaleGeneration() {
-			return scaleGeneration.value;
-		},
-		axisWithoutMarks: (axis) => scales?.axisWithoutMarks(axis) ?? false,
-		get visible() {
-			return chartVisibility.visible;
-		},
-		shownElsewhere: (scale) => chartVisibility.shownElsewhere(scale),
-		get hovered() {
-			return chartHover.hovered;
-		},
-		get gesturing() {
-			return chartHover.gesturing;
-		},
-		get yScaleState() {
-			return scales?.yScaleState;
-		},
-		get scaleTypes() {
-			return scales?.scaleTypes;
-		},
-		get scalesReady() {
-			return scales?.scalesReady;
-		},
-		get active() {
-			return scales?.active;
-		},
-
-		get xBandwidth() {
-			return scales?.xBandwidth;
-		},
-		get yBandwidth() {
-			return scales?.yBandwidth;
-		},
-
-		registerScaleType,
-		unregisterScaleType,
-		placeExtent,
-		placeColumnExtent,
-		unregisterMark,
-		suspendMark,
-		resumeMark,
-
-		// Not queued, unlike registerScaleType: a facet pass-through mark that sets
-		// columns before the scales exist loses them (no page facets parallel coordinates).
-		setParallelColumns,
-		reorderParallelAxis: (from, to) => scales?.reorderParallelAxis(from, to),
-		get parallelReorderState() {
-			return { dataIdx: scales?.reorderDataIdx ?? null, currentX: scales?.reorderCurrentX ?? null };
-		},
-		get animatedAxisXPositions() {
-			return scales?.animatedAxisXPositions ?? [];
-		},
-		axisFormat: (axis) => declarationRegistry.axisFormat(axis),
-
-		get parallelScales() {
-			return scales?.parallelScales ?? null;
-		},
-
-		get binStepMultiplier() {
-			return (
-				scales?.binStepMultiplier ??
-				clampBinMultiplier(chartConfig.chartProps?.binStepMultiplier ?? 1.0)
-			);
-		},
-		adjustBinMultiplier: (delta: number) => scales?.adjustBinMultiplier(delta) ?? false,
-		setBinStepMultiplier: (value: number) => scales?.setBinStepMultiplier(value),
-
-		get tooltipManager() {
-			return null;
-		},
-
-		fx,
-		fxDomain,
-		get isFaceted() {
-			return isFaceted;
-		},
-		get facetChartIds() {
-			return facetChartIds;
-		},
-		get facetBandScale() {
-			return facetBandScale;
-		},
-
-		config: chartConfig,
-		gpuCoordinator,
-
-		onChartClick: null,
-		onInteractorPointerDown: null,
-		onInteractorPointerMove: null,
-		onInteractorPointerUp: null,
-		onInteractorDragEnd: null,
-		// Presses belong to the chart cells, whose context the brushes get.
-		reroutePress: () => {},
-		activators: new Set()
-	};
+			reroutePress: () => {}
+		}
+	);
 
 	setContext('chart', marksContext);
 	// The legends declared in the chart, by where it places them.
