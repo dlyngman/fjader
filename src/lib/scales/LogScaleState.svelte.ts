@@ -5,7 +5,8 @@
 import { scaleLog } from 'd3-scale';
 import type { ScaleLogarithmic } from 'd3-scale';
 import { format } from 'd3-format';
-import { distinctSpecifier, pointFormat } from './point-format';
+import { untrack } from 'svelte';
+import { DistinctSpecifiers, pointFormat } from './point-format';
 import { LinearScaleState, DEFAULT_PAN_LIMIT, DEFAULT_ZOOM_LIMIT } from './LinearScaleState.svelte';
 import type { LinearScaleOptions, GpuScaleState } from './LinearScaleState.svelte';
 import type { GPUCoordinator } from '$lib/gpu/GPUCoordinator.svelte';
@@ -27,6 +28,11 @@ export class LogScaleState extends LinearScaleState {
 
 	#logScale: ScaleLogarithmic<number, number> = scaleLog();
 	static #pointFormat = format('.4~s');
+	#view = () => this.domain.current;
+	#distinct = new DistinctSpecifiers((min, max, count) => {
+		const labels = this.#d3Labels(min, max, count);
+		return this.ticksFor(min, max, count).filter((tick) => labels(tick) !== '');
+	});
 
 	constructor(
 		name: string,
@@ -114,9 +120,12 @@ export class LogScaleState extends LinearScaleState {
 		specifier?: string,
 		resolution?: number
 	): string {
-		return specifier
-			? pointFormat(specifier, resolution)(value)
-			: LogScaleState.#pointFormat(value);
+		if (!specifier) return LogScaleState.#pointFormat(value);
+		// Untracked: a readout is written again when its value is, not on every
+		// frame of a zoom.
+		const view = untrack(this.#view);
+		const distinct = this.#distinct.of(specifier, view[0], view[1], this.defaultTickCount);
+		return pointFormat(distinct, resolution)(value);
 	}
 
 	/**
@@ -128,14 +137,19 @@ export class LogScaleState extends LinearScaleState {
 		specifier?: string
 	): (value: number) => string {
 		const [min, max] = this.domainForReactivity;
-		const scale = scaleLog().domain([Math.max(min, LOG_MIN_CLAMP), Math.max(max, LOG_MIN_CLAMP)]);
-		const labels = scale.tickFormat(count, specifier) as (value: number) => string;
-		if (!specifier) return labels;
-		const shown = this.ticksFor(min, max, count).filter((tick) => labels(tick) !== '');
-		const distinct = distinctSpecifier(specifier, shown);
-		return distinct === specifier
-			? labels
-			: (scale.tickFormat(count, distinct) as (value: number) => string);
+		const distinct = specifier && this.#distinct.of(specifier, min, max, count);
+		return this.#d3Labels(min, max, count, distinct);
+	}
+
+	#d3Labels(
+		min: number,
+		max: number,
+		count: number,
+		specifier?: string
+	): (value: number) => string {
+		return scaleLog()
+			.domain([Math.max(min, LOG_MIN_CLAMP), Math.max(max, LOG_MIN_CLAMP)])
+			.tickFormat(count, specifier) as (value: number) => string;
 	}
 
 	// ===========================================================================

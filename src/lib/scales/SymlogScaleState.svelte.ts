@@ -5,7 +5,8 @@
 import { scaleSymlog, scaleLog } from 'd3-scale';
 import type { ScaleSymLog } from 'd3-scale';
 import { format } from 'd3-format';
-import { distinctSpecifier, pointFormat } from './point-format';
+import { untrack } from 'svelte';
+import { DistinctSpecifiers, pointFormat } from './point-format';
 import { LinearScaleState, DEFAULT_PAN_LIMIT, DEFAULT_ZOOM_LIMIT } from './LinearScaleState.svelte';
 import type { LinearScaleOptions, GpuScaleState } from './LinearScaleState.svelte';
 import type { GPUCoordinator } from '$lib/gpu/GPUCoordinator.svelte';
@@ -30,6 +31,13 @@ export class SymlogScaleState extends LinearScaleState {
 	#constant: number;
 	#symlogScale: ScaleSymLog<number, number>;
 	static #pointFormat = format('.4~s');
+	#view = () => this.domain.current;
+	#distinct = new DistinctSpecifiers((min, max, count) => {
+		const labels = this.#magnitudes(min, max, count);
+		return this.ticksFor(min, max, count).filter(
+			(tick) => tick === 0 || labels(Math.abs(tick)) !== ''
+		);
+	});
 
 	constructor(
 		name: string,
@@ -114,9 +122,12 @@ export class SymlogScaleState extends LinearScaleState {
 		specifier?: string,
 		resolution?: number
 	): string {
-		return specifier
-			? pointFormat(specifier, resolution)(value)
-			: SymlogScaleState.#pointFormat(value);
+		if (!specifier) return SymlogScaleState.#pointFormat(value);
+		// Untracked: a readout is written again when its value is, not on every
+		// frame of a zoom.
+		const view = untrack(this.#view);
+		const distinct = this.#distinct.of(specifier, view[0], view[1], this.defaultTickCount);
+		return pointFormat(distinct, resolution)(value);
 	}
 
 	override getBaseScale(axis: string, size: number): ScaleSymLog<number, number> {
@@ -193,18 +204,8 @@ export class SymlogScaleState extends LinearScaleState {
 		specifier?: string
 	): (value: number) => string {
 		const [min, max] = this.domainForReactivity;
-		// Labels are thinned as for the default count at least: fewer ticks asked
-		// for (an axis asks for 5) are not thinned twice.
-		const thin = Math.max(count, this.defaultTickCount);
-		const { hasPos, hasNeg, posDomain, negDomain } = this.#logDomain(min, max);
-		const lo = Math.min(hasPos ? posDomain[0] : Infinity, hasNeg ? negDomain[0] : Infinity);
-		const hi = Math.max(hasPos ? posDomain[1] : -Infinity, hasNeg ? negDomain[1] : -Infinity);
-		const magnitude =
-			lo < hi ? (scaleLog().domain([lo, hi]).tickFormat(thin) as (v: number) => string) : String;
-		const shown = (value: number) => value === 0 || magnitude(Math.abs(value)) !== '';
-		const exact = specifier
-			? pointFormat(distinctSpecifier(specifier, this.ticksFor(min, max, count).filter(shown)))
-			: null;
+		const magnitude = this.#magnitudes(min, max, count);
+		const exact = specifier ? pointFormat(this.#distinct.of(specifier, min, max, count)) : null;
 
 		return (value: number) => {
 			if (value === 0) return exact ? exact(0) : '0';
@@ -213,6 +214,19 @@ export class SymlogScaleState extends LinearScaleState {
 			if (exact) return exact(value);
 			return value < 0 ? '\u2212' + label : label;
 		};
+	}
+
+	/** D3 log's labels of the magnitudes in view, the in-between ones thinned to ''. */
+	#magnitudes(min: number, max: number, count: number): (magnitude: number) => string {
+		// Thinned as for the default count at least: fewer ticks asked for (an
+		// axis asks for 5) are not thinned twice.
+		const thin = Math.max(count, this.defaultTickCount);
+		const { hasPos, hasNeg, posDomain, negDomain } = this.#logDomain(min, max);
+		const lo = Math.min(hasPos ? posDomain[0] : Infinity, hasNeg ? negDomain[0] : Infinity);
+		const hi = Math.max(hasPos ? posDomain[1] : -Infinity, hasNeg ? negDomain[1] : -Infinity);
+		return lo < hi
+			? (scaleLog().domain([lo, hi]).tickFormat(thin) as (v: number) => string)
+			: String;
 	}
 
 	// ===========================================================================
