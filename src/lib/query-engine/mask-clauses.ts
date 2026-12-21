@@ -214,7 +214,6 @@ export function maskIntervals(
 	return out;
 }
 
-
 /**
  * An interval as SQL that passes exactly the rows the GPU's mask does: the
  * column as the GPU holds it (REAL), against the interval's f32 bounds as
