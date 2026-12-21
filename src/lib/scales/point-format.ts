@@ -1,4 +1,10 @@
-import { format, formatSpecifier, precisionFixed } from 'd3-format';
+import {
+	format,
+	formatSpecifier,
+	precisionFixed,
+	precisionPrefix,
+	precisionRound
+} from 'd3-format';
 
 /**
  * A d3 number specifier compiled once and kept: a tooltip or a margin label
@@ -41,8 +47,8 @@ function fixedFormat(specifier: string): FixedFormat | null {
  * The formatter of a fixed-type specifier (`f`, `%`, `d`) for a value known to
  * about `resolution`: at least the decimals that takes, the rest of the
  * specifier kept. `$,.0f` writes 3.5 as `$3.5` at 0.5 and as `$3.50` at 0.01.
- * Never fewer decimals than the specifier asks for or, where it leaves them
- * open, than `tickStep` takes. Null for another type, or without a resolution.
+ * Never fewer decimals than the specifier asks for or than ticks `tickStep`
+ * apart take, as the axis writes them (tickSpecifier). Null for another type, or without a resolution.
  * Compiled once per specifier and number of decimals: a hover makes no formatter.
  */
 export function finerFormat(
@@ -54,7 +60,8 @@ export function finerFormat(
 	const fixed = fixedFormat(specifier);
 	if (!fixed) return null;
 	const { shift } = fixed;
-	const own = fixed.precision ?? (tickStep > 0 ? precisionFixed(tickStep) - shift : 0);
+	const ticks = tickStep > 0 ? precisionFixed(tickStep) - shift : 0;
+	const own = Math.max(fixed.precision ?? 0, ticks);
 	const decimals = Math.min(20, Math.max(0, own, precisionFixed(resolution) - shift));
 	let fn = fixed.byDecimals[decimals];
 	if (!fn) {
@@ -127,4 +134,97 @@ export function ownResolution(value: number, resolution: number): number {
 		own = coarser;
 	}
 	return own;
+}
+
+/**
+ * An axis's specifier for ticks `step` apart, the largest `max` in size: with
+ * more precision than its author gave where the ticks take it, so that zoomed
+ * in no two read alike (`$,.0f` at 3, 3.5 and 4). The author's precision is
+ * the least it has; d3 picks one only where the specifier leaves it open.
+ */
+export function tickSpecifier(specifier: string, step: number, max: number): string {
+	if (!(step > 0) || !Number.isFinite(step)) return specifier;
+	const spec = formatSpecifier(specifier);
+	const own = spec.type === 'd' ? 0 : spec.precision;
+	if (own == null) return specifier;
+	const takes = precisionFor(spec.type, step, max);
+	if (takes <= own) return specifier;
+	// A `d` rounds to a whole number whatever its precision.
+	if (spec.type === 'd') spec.type = 'f';
+	spec.precision = takes;
+	return spec.toString();
+}
+
+/** The precision d3 gives a specifier of `type` for ticks `step` apart (d3-scale's tickFormat). */
+function precisionFor(type: string, step: number, max: number): number {
+	switch (type) {
+		case 'f':
+		case 'd':
+			return precisionFixed(step);
+		case '%':
+			return precisionFixed(step) - 2;
+		case 's':
+			return precisionPrefix(step, max);
+		case 'e':
+			return precisionRound(step, max) - 1;
+		case '':
+		case 'g':
+		case 'p':
+		case 'r':
+			return precisionRound(step, max);
+		default:
+			return 0;
+	}
+}
+
+/**
+ * tickSpecifier for ticks of no one step (a log axis's): the least precision
+ * at which no two of `ticks` read alike, and none but 0 reads as 0. Trimmed
+ * where it is more than the author's, as d3 trims a log axis's: `$0.5` beside
+ * `$100`, not `$100.0`.
+ */
+export function distinctSpecifier(specifier: string, ticks: readonly number[]): string {
+	const spec = formatSpecifier(specifier);
+	const own = spec.type === 'd' ? 0 : spec.precision;
+	if (own == null) return specifier;
+	const values = [...new Set([0, ...ticks])];
+	const distinct = (candidate: string) =>
+		new Set(values.map(pointFormat(candidate))).size === values.length;
+	if (distinct(specifier)) return specifier;
+	// A `d` rounds to a whole number whatever its precision.
+	if (spec.type === 'd') spec.type = 'f';
+	spec.trim = true;
+	for (let precision = own + 1; precision <= MOST_PRECISION; precision++) {
+		spec.precision = precision;
+		const candidate = spec.toString();
+		if (distinct(candidate)) return candidate;
+	}
+	// No precision tells them apart (a type that has none): the author's own.
+	return specifier;
+}
+const MOST_PRECISION = 12;
+
+/**
+ * A scale's distinctSpecifier by specifier, worked out again only when the
+ * view or the tick count changes: a hover asks for it on every move.
+ */
+export class DistinctSpecifiers {
+	#shownTicks: (min: number, max: number, count: number) => number[];
+	#kept = new Map<string, { min: number; max: number; count: number; distinct: string }>();
+
+	/** `shownTicks`: the ticks labelled in a view, without the thinned ones. */
+	constructor(shownTicks: (min: number, max: number, count: number) => number[]) {
+		this.#shownTicks = shownTicks;
+	}
+
+	of(specifier: string, min: number, max: number, count: number): string {
+		let kept = this.#kept.get(specifier);
+		if (kept && kept.min === min && kept.max === max && kept.count === count) return kept.distinct;
+		if (!kept) this.#kept.set(specifier, (kept = { min, max, count, distinct: specifier }));
+		kept.min = min;
+		kept.max = max;
+		kept.count = count;
+		kept.distinct = distinctSpecifier(specifier, this.#shownTicks(min, max, count));
+		return kept.distinct;
+	}
 }

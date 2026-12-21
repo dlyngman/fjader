@@ -16,6 +16,10 @@
 	 *   6. time, "%b %Y"
 	 *   7. linear, no format of its own, on chart 1's scale: reads like chart 1
 	 *      (the format the charts on a scale agree on)
+	 *   8. linear, ".2s", on a column of its own
+	 *
+	 * Zoomed in, no two tick labels read alike (1, 2, 4, 7, 8): a specifier's
+	 * precision is the least the ticks are written with.
 	 */
 	import { initFjader } from '$lib';
 	import { onMount } from 'svelte';
@@ -58,7 +62,8 @@
 		{ title: '4. symlog, both signs, "+,.0f"', x: 'mixed', type: 'symlog', format: '+,.0f' },
 		{ title: '5. symlog, all negative, no format', x: 'neg', type: 'symlog', format: null },
 		{ title: '6. time, "%b %Y"', x: 'day', type: null, format: '%b %Y' },
-		{ title: '7. linear, no format, same scale as 1', x: 'i', type: null, format: null }
+		{ title: '7. linear, no format, same scale as 1', x: 'i', type: null, format: null },
+		{ title: '8. linear, ".2s"', x: 'pos', type: 'linear', format: '.2s' }
 	];
 </script>
 
@@ -66,7 +71,8 @@
 	<h2>Tick formats</h2>
 	<p>
 		Hover a dot in each chart: the x margin label and the tooltip's x should match the axis's tick
-		labels' format.
+		labels' format. Zoom in: no two tick labels read alike, and zoomed back out they are as they
+		were.
 	</p>
 	{#if failed}
 		<p>Failed: {failed}</p>

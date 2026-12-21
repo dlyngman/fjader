@@ -204,8 +204,9 @@
 
 		<h3>8. The same with tickFormat '$,.0f'</h3>
 		<p class="expect">
-			Ticks stay whole ($5); the tooltip ($3–$3.5), the crosshair label ($3.2), the brush's width
-			and the step gain decimals and keep the $.
+			Ticks are whole ($5) until zoomed in to steps under 1 ($3.0, $3.5, $4.0); the tooltip
+			($3–$3.5), the crosshair label ($3.2), the brush's width and the step gain decimals and keep
+			the $.
 		</p>
 		<div class="panel">
 			<ChartContainer xScale={false} xLabel="as dollars" yLabel="flights #8">
