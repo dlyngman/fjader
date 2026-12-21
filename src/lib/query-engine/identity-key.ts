@@ -16,11 +16,7 @@
 
 import { channelExprKind } from '$lib/sql/expression-utils';
 import type { IdentityField } from './categorical-identity';
-
-/** Double any embedded quote so a name is safe inside "..." . */
-function quote(identifier: string): string {
-	return `"${identifier.replaceAll('"', '""')}"`;
-}
+import { ident } from '$lib/sql/text';
 
 /**
  * The identity key and value SQL for a channel, or null when it cannot be dimmed.
@@ -43,7 +39,7 @@ function quote(identifier: string): string {
  */
 export function identityKeyFor(field: unknown): IdentityField | null {
 	if (field == null) return null;
-	if (typeof field === 'string') return field ? { key: field, sql: quote(field) } : null;
+	if (typeof field === 'string') return field ? { key: field, sql: ident(field) } : null;
 
 	// Only a value of each row can be an identity: not a bin(), an aggregate
 	// or a window, in whatever form (channelExprKind: a recipe such as bin()

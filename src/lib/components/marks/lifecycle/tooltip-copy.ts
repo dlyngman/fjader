@@ -10,7 +10,8 @@ import { isColumnParam, isColumnRef } from '@uwdata/mosaic-sql';
 import type { ExprNode } from '@uwdata/mosaic-sql';
 import type { DataAccessor } from '$lib/data/DataAccessor';
 import { withoutOtherMembers } from '$lib/transforms';
-import { ident, isPositionalChannel, measureChannels } from './query-builder';
+import { isPositionalChannel, measureChannels } from './query-builder';
+import { ident, str } from '$lib/sql/text';
 import { binEdgeAlias } from '$lib/sql/bin';
 
 /** The name of a mark's tooltip table. */
@@ -178,7 +179,7 @@ export function copyFromRows(
 			const v = columnArrays[col]?.[i];
 			if (v == null || (typeof v === 'number' && isNaN(v))) return 'NULL';
 			if (typeof v === 'number') return (v + originOf(col)).toString();
-			return `'${String(v).replace(/'/g, "''")}'`;
+			return str(String(v));
 		});
 		valueRows.push(`(${vals.join(', ')})`);
 	}

@@ -53,6 +53,7 @@
  */
 
 import { IDENTITY_SLOT_CAPACITY } from '$lib/gpu/identity-slot-packing';
+import { dimMatch, ident, str } from '$lib/sql/text';
 
 /**
  * A synthetic id handed out by `acquireSynthetic`: what to release it with.
@@ -124,7 +125,7 @@ export interface IdentityField {
 
 /** A bare string means a plain column. */
 function asField(field: string | IdentityField): IdentityField {
-	return typeof field === 'string' ? { key: field, sql: quote(field) } : field;
+	return typeof field === 'string' ? { key: field, sql: ident(field) } : field;
 }
 
 interface DimEntry {
@@ -292,16 +293,6 @@ export class FieldIdentity {
 	get present(): boolean {
 		return this.values.length > 0;
 	}
-}
-
-/** Single-quote a string so it is safe as a SQL literal. */
-function literal(value: string): string {
-	return `'${value.replaceAll("'", "''")}'`;
-}
-
-/** Double any embedded quote so a name is safe inside "..." . */
-function quote(identifier: string): string {
-	return `"${identifier.replaceAll('"', '""')}"`;
 }
 
 /** FNV-1a, base36. Same algorithm QueryEngine uses for preagg table names. */
@@ -667,7 +658,7 @@ export class CategoricalIdentity {
 		if (!dim) {
 			dim = {
 				name: this.dimTable(field),
-				sql: this.#sqlFor.get(field) ?? quote(field),
+				sql: this.#sqlFor.get(field) ?? ident(field),
 				tables: new Set(),
 				refusal: null,
 				chain: Promise.resolve(),
@@ -772,7 +763,7 @@ export class CategoricalIdentity {
 		const reused = free?.pop();
 		if (reused !== undefined) return { field, id: reused, label, generation };
 
-		const dimName = quote(dim.name);
+		const dimName = ident(dim.name);
 		// value NULL, label carrying the text. The label cannot go in `value`:
 		// that column has the source column's type, so 'Other' against a year or
 		// a rating is `Conversion Error: Could not convert string 'Other' to
@@ -788,7 +779,7 @@ export class CategoricalIdentity {
 		// one label, and labels are kept out of the value -> id map.
 		const rows = await this.#exec.queryRows(
 			`INSERT INTO ${dimName} (value, label, id) ` +
-				`SELECT NULL, ${literal(label)}, ` +
+				`SELECT NULL, ${str(label)}, ` +
 				`(SELECT COALESCE(MAX(id), -1) + 1 FROM ${dimName})::INT ` +
 				`RETURNING id`
 		);
@@ -818,8 +809,8 @@ export class CategoricalIdentity {
 		// Queued behind other dim work that outlived a reset.
 		if (this.#generation !== generation) return;
 
-		const dimName = quote(dim.name);
-		const src = quote(table);
+		const dimName = ident(dim.name);
+		const src = ident(table);
 		// The value expression: a quoted column, or a fixed SQL expression. Both
 		// are evaluated with only the source table in scope.
 		const expr = dim.sql;
@@ -833,7 +824,7 @@ export class CategoricalIdentity {
 		// needs, and this table's present ids with them.
 		const first = dim.tables.size === 0;
 		const presentName = `${dim.name}_t_${identityToken(table)}`;
-		const present = quote(presentName);
+		const present = ident(presentName);
 		// `label` is NULL for every real value and carries the text for a
 		// synthetic one (see reserveSynthetic). It exists because `value` takes the
 		// SOURCE column's type: on a band axis over a year or a rating there is no
@@ -853,7 +844,7 @@ export class CategoricalIdentity {
 					// every query against the view. Synthetic rows hold value NULL, and
 					// SQL treats NULLs as distinct under a unique index, so any number of
 					// them coexist (verified against DuckDB).
-					`CREATE UNIQUE INDEX IF NOT EXISTS ${quote(`${dim.name}_value_uq`)} ON ${dimName}(value)`,
+					`CREATE UNIQUE INDEX IF NOT EXISTS ${ident(`${dim.name}_value_uq`)} ON ${dimName}(value)`,
 					// The table that built the dim holds every real row of it (`chain`
 					// serializes a dim's work, so only one table takes this branch): its
 					// present ids are the real rows, no scan (the NULL row has no label
@@ -876,7 +867,7 @@ export class CategoricalIdentity {
 					// joined as the view joins.
 					`CREATE OR REPLACE TABLE ${present} AS ` +
 						`SELECT DISTINCT d.id FROM (SELECT DISTINCT ${expr} AS v FROM ${src}) s ` +
-						`JOIN ${dimName} d ON s.v IS NOT DISTINCT FROM d.value AND d.label IS NULL`,
+						`JOIN ${dimName} d ON ${dimMatch('s.v', 'd')}`,
 					`SELECT id, value, label, id IN (SELECT id FROM ${present}) AS present ` +
 						`FROM ${dimName} ORDER BY id`
 				];
@@ -1040,7 +1031,7 @@ export class CategoricalIdentity {
 	 */
 	async #refreshValues(field: string): Promise<void> {
 		const rows = await this.#exec.queryRows(
-			`SELECT id, value, label FROM ${quote(this.dimTable(field))} ORDER BY id`
+			`SELECT id, value, label FROM ${ident(this.dimTable(field))} ORDER BY id`
 		);
 		this.#applyValues(field, rows);
 	}
@@ -1070,7 +1061,7 @@ export class CategoricalIdentity {
 
 	/** Create view `name` over `table`, with an id column for every field in `all`. */
 	async #createView(name: string, table: string, all: string[]): Promise<void> {
-		const src = quote(table);
+		const src = ident(table);
 		const joins: string[] = [];
 		const columns: string[] = [];
 		const keyExprs: string[] = [];
@@ -1079,18 +1070,15 @@ export class CategoricalIdentity {
 		all.forEach((field, i) => {
 			const alias = `d${i}`;
 			const keyCol = `__dplot_key_${i}`;
-			const dimName = quote(this.#dims.get(field)!.name);
-			keyExprs.push(`(${this.#dims.get(field)!.sql}) AS ${quote(keyCol)}`);
-			keyCols.push(quote(keyCol));
-			columns.push(`COALESCE(${alias}.id, -1) AS ${quote(this.idColumn(field))}`);
+			const dimName = ident(this.#dims.get(field)!.name);
+			keyExprs.push(`(${this.#dims.get(field)!.sql}) AS ${ident(keyCol)}`);
+			keyCols.push(ident(keyCol));
+			columns.push(`COALESCE(${alias}.id, -1) AS ${ident(this.idColumn(field))}`);
 			// IS NOT DISTINCT FROM, so a NULL source value joins the NULL row; the
 			// label test keeps synthetic rows (also value NULL) out. Measured free:
 			// it keeps the hash join. An `= OR (both NULL)` form falls back to a
 			// nested loop, 73 s on 2 M rows x 10 000 categories — never write it.
-			joins.push(
-				`LEFT JOIN ${dimName} ${alias} ON t.${quote(keyCol)} IS NOT DISTINCT FROM ${alias}.value ` +
-					`AND ${alias}.label IS NULL`
-			);
+			joins.push(`LEFT JOIN ${dimName} ${alias} ON ${dimMatch(`t.${ident(keyCol)}`, alias)}`);
 		});
 
 		// The value expression is computed in an inner SELECT, where only the
@@ -1102,7 +1090,7 @@ export class CategoricalIdentity {
 		// worse, to the dim's column. EXCLUDE drops the helpers again, so the
 		// view's shape is still `SELECT *` plus one id column per field.
 		await this.#exec.exec(
-			`CREATE OR REPLACE VIEW ${quote(name)} AS ` +
+			`CREATE OR REPLACE VIEW ${ident(name)} AS ` +
 				`SELECT t.* EXCLUDE (${keyCols.join(', ')}), ${columns.join(', ')} ` +
 				`FROM (SELECT *, ${keyExprs.join(', ')} FROM ${src}) t ${joins.join(' ')}`
 		);
@@ -1145,10 +1133,10 @@ export class CategoricalIdentity {
 		this.#freeSynthetic.clear();
 
 		for (const view of views) {
-			await this.#exec.exec(`DROP VIEW IF EXISTS ${quote(view)}`);
+			await this.#exec.exec(`DROP VIEW IF EXISTS ${ident(view)}`);
 		}
 		for (const dim of dims) {
-			await this.#exec.exec(`DROP TABLE IF EXISTS ${quote(dim)}`);
+			await this.#exec.exec(`DROP TABLE IF EXISTS ${ident(dim)}`);
 		}
 	}
 }

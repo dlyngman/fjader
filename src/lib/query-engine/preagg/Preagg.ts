@@ -38,6 +38,7 @@ import {
 	type PreaggState
 } from './plan';
 import { BuildQueue, type QueuedBuild } from './BuildQueue';
+import { ident } from '$lib/sql/text';
 
 /**
  * How many preagg tables no mark uses are kept. Every settle after a filter or
@@ -593,11 +594,10 @@ export class Preagg {
 	/** Read a base table's row count once, for the size guard. */
 	#countRows(table: string): void {
 		if (this.#rowCounts.has(table)) return;
-		const escaped = table.replace(/"/g, '""');
 		this.#rowCounts.set(
 			table,
 			this.#host
-				.query(`SELECT count(*)::DOUBLE AS n FROM "${escaped}"`, { cache: false })
+				.query(`SELECT count(*)::DOUBLE AS n FROM ${ident(table)}`, { cache: false })
 				.then((result) => {
 					const n = Number((result.get(0) as { n?: unknown } | null)?.n);
 					if (Number.isFinite(n)) this.#rowCounts.set(table, n);

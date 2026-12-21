@@ -32,6 +32,7 @@ import {
 } from '$lib/sql/bin';
 import { isWindowTimeColumn, windowTimeChannel } from '$lib/sql/window-time';
 import { valueAxisOf } from './value-axis';
+import { ident } from '$lib/sql/text';
 
 // =============================================================================
 // SQL TRANSFORMS (Query Modifiers)
@@ -792,10 +793,10 @@ function padIds(id: ChannelIdentity | undefined, dim: string): string {
 	// A mark that drops NULL pads no row for it: its rows were filtered out.
 	const notNull = id?.dropNullId != null ? ` AND "id" <> ${id.dropNullId}` : '';
 	const real = id?.present
-		? `SELECT "id" FROM ${quoteTable(id.present)} WHERE TRUE${notNull}`
-		: `SELECT "id" FROM ${quoteTable(dim)} WHERE "label" IS NULL${notNull}`;
+		? `SELECT "id" FROM ${ident(id.present)} WHERE TRUE${notNull}`
+		: `SELECT "id" FROM ${ident(dim)} WHERE "label" IS NULL${notNull}`;
 	if (id?.otherId == null) return `(${real})`;
-	return `(${real} UNION ALL SELECT "id" FROM ${quoteTable(dim)} WHERE "id" = ${id.otherId})`;
+	return `(${real} UNION ALL SELECT "id" FROM ${ident(dim)} WHERE "id" = ${id.otherId})`;
 }
 
 /**
@@ -1503,11 +1504,6 @@ export function withFitExtent(
 	const jsAt = transforms.findIndex((t) => t.stage === 'js');
 	if (jsAt === -1) return [...transforms, f];
 	return [...transforms.slice(0, jsAt), f, ...transforms.slice(jsAt)];
-}
-
-/** A bare table name, quoted. The dim name comes from the engine, not a user. */
-function quoteTable(name: string): string {
-	return `"${name.replace(/"/g, '""')}"`;
 }
 
 /** Engine-built SQL text as a fragment. Never user input. */

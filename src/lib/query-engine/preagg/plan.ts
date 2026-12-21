@@ -54,6 +54,7 @@ import type {
 	MarkRoute
 } from '../CrossfilterSelection.svelte';
 import type { QueryDescriptor } from '../QueryEngine';
+import { dimMatch, ident } from '$lib/sql/text';
 
 /** What planning needs from the categorical identity. */
 export type PreaggIdentity = Pick<
@@ -751,14 +752,13 @@ export function preaggSelectSQL(creation: PreaggCreation, filters: FilterExpr[])
 	if (!pad) return realRowsSQL(creation, filters, true);
 	// By name: the padding rows name only what they set, and the brush and
 	// value columns they leave out come back NULL. Ordered once, outside.
-	const quote = (name: string) => `"${name.replaceAll('"', '""')}"`;
 	const padRows =
-		`SELECT ${pad.dims.map((col) => `p.${quote(col)}`).join(', ')}` +
-		pad.partials.map((col) => `, 0 AS ${quote(col)}`).join('') +
-		`, true AS ${quote(PAD_COLUMN)} FROM (${pad.rows}) AS p`;
+		`SELECT ${pad.dims.map((col) => `p.${ident(col)}`).join(', ')}` +
+		pad.partials.map((col) => `, 0 AS ${ident(col)}`).join('') +
+		`, true AS ${ident(PAD_COLUMN)} FROM (${pad.rows}) AS p`;
 	const order = creation.orderby.length ? ` ORDER BY ${creation.orderby.join(', ')}` : '';
 	return (
-		`SELECT * FROM (SELECT *, false AS ${quote(PAD_COLUMN)} FROM (${realRowsSQL(creation, filters, false)}) AS r` +
+		`SELECT * FROM (SELECT *, false AS ${ident(PAD_COLUMN)} FROM (${realRowsSQL(creation, filters, false)}) AS r` +
 		` UNION ALL BY NAME ${padRows})${order}`
 	);
 }
@@ -775,12 +775,11 @@ function realRowsSQL(creation: PreaggCreation, filters: FilterExpr[], ordered: b
 	// Map fields grouped by value to their ids on the grouped result: a join
 	// over the table's groups, not over every source row. The filters stay in
 	// the inner query, where the source's columns are in scope.
-	const quote = (name: string) => `"${name.replaceAll('"', '""')}"`;
-	const raws = creation.joins.map((j) => quote(j.raw)).join(', ');
+	const raws = creation.joins.map((j) => ident(j.raw)).join(', ');
 	const ids = creation.joins
 		.map((j, k) => {
 			const id = `COALESCE(d${k}.id, -1)`;
-			return `${j.real ? `CAST(${id} AS REAL)` : id} AS ${quote(j.alias)}`;
+			return `${j.real ? `CAST(${id} AS REAL)` : id} AS ${ident(j.alias)}`;
 		})
 		.join(', ');
 	// As the identity view joins: IS NOT DISTINCT FROM, so the NULL category
@@ -790,8 +789,8 @@ function realRowsSQL(creation: PreaggCreation, filters: FilterExpr[], ordered: b
 	const joins = creation.joins
 		.map(
 			(j, k) =>
-				`${j.below === undefined ? 'LEFT JOIN' : 'JOIN'} ${quote(j.dim)} AS d${k} ` +
-				`ON p.${quote(j.raw)} IS NOT DISTINCT FROM d${k}.value AND d${k}.label IS NULL` +
+				`${j.below === undefined ? 'LEFT JOIN' : 'JOIN'} ${ident(j.dim)} AS d${k} ` +
+				`ON ${dimMatch(`p.${ident(j.raw)}`, `d${k}`)}` +
 				(j.below === undefined ? '' : ` AND d${k}.id < ${Math.floor(j.below)}`)
 		)
 		.join(' ');
