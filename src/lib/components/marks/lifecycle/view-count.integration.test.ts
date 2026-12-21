@@ -15,7 +15,7 @@ import {
 	buildQueryParts,
 	rawRowsInViewSource,
 	type QueryParts
-} from './query-builder';
+} from '$lib/query-engine/query-builder';
 import { viewXPredicate } from './view-count';
 
 const T0 = Date.UTC(2024, 0, 1) / 1000;

@@ -30,11 +30,7 @@ import { TransformCompiler } from '$lib/transforms/TransformCompiler';
 import { WINDOW_TIME_PREFIX } from '$lib/sql/window-time';
 import type { BinPadding, MarkConfig } from '$lib/types';
 import { dense } from '$lib/transforms';
-import {
-	assembleMarkSQL,
-	buildQueryParts,
-	type QueryParts
-} from '$lib/components/marks/lifecycle/query-builder';
+import { assembleMarkSQL, buildQueryParts, type QueryParts } from './query-builder';
 
 // ev: one row an hour over 30 days, days 10..14 left out, in two series; `bx`
 // counts the hours, for a brush on another chart to filter by.

@@ -21,7 +21,7 @@ import {
 	sql,
 	sum
 } from '@uwdata/mosaic-sql';
-import { assembleMarkSQL, buildQueryParts } from '$lib/components/marks/lifecycle/query-builder';
+import { assembleMarkSQL, buildQueryParts } from '$lib/query-engine/query-builder';
 import { TransformCompiler } from '$lib/transforms/TransformCompiler';
 import { SmoothRung } from './SmoothRung.svelte';
 

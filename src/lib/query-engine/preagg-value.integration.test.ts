@@ -24,11 +24,7 @@ import { kdeSpillSelect } from '$lib/components/marks/lifecycle/kde-spill';
 import { bin } from '$lib/sql/bin';
 import type { BinPadding, MarkConfig, Transform } from '$lib/types';
 import { rowLayoutOf } from '$lib/components/marks/lifecycle/row-layout';
-import {
-	buildQueryParts,
-	castReal,
-	type NullDrop
-} from '$lib/components/marks/lifecycle/query-builder';
+import { buildQueryParts, castReal, type NullDrop } from './query-builder';
 
 // ---------------------------------------------------------------------------
 // Fixture

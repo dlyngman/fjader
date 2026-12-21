@@ -21,7 +21,7 @@
 		resolveTip
 	} from './utils';
 	import { buildReactiveConfig } from './utils/reactive-config';
-	import { ENTITY_CHANNEL } from './lifecycle/query-builder';
+	import { ENTITY_CHANNEL } from '$lib/query-engine/query-builder';
 	import { resultColumns, type EntityInput, type EntityResult } from '../rendering/entity-morph';
 	import type { FieldRef, ColorProp, BaseMarkProps, ContinuousScaleTypeProps } from '$lib/types';
 

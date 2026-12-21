@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { DataAccessor } from '$lib/data/DataAccessor';
-import type { QueryParts } from './query-builder';
+import type { QueryParts } from '$lib/query-engine/query-builder';
 import { ResultGrid, type Alignment } from './result-grid';
 
 /** Rows as a mark's result holds them. */

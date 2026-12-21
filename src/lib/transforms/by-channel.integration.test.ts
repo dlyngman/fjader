@@ -17,7 +17,7 @@ import {
 	assembleQuery,
 	castReal,
 	pathGapChannels
-} from '$lib/components/marks/lifecycle/query-builder';
+} from '$lib/query-engine/query-builder';
 import { copyFromQuery } from '$lib/components/marks/lifecycle/tooltip-copy';
 import { tableLookupSql } from '$lib/components/marks/lifecycle/tooltip-source';
 import type { BinPadding, MarkConfig, Transform } from '$lib/types';

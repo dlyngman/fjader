@@ -8,7 +8,7 @@
 
 import type { Table } from '@uwdata/flechette';
 import type { BinWindow, NormalizedSortConfig } from '$lib/types';
-import type { QueryParts } from '$lib/components/marks/lifecycle/query-builder';
+import type { QueryParts } from './query-builder';
 
 export interface QueryParams {
 	/**

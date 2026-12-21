@@ -16,7 +16,7 @@ import {
 	assembleQuery,
 	castReal,
 	pathGapChannels
-} from '$lib/components/marks/lifecycle/query-builder';
+} from '$lib/query-engine/query-builder';
 import { rowLayoutOf } from '$lib/components/marks/lifecycle/row-layout';
 import { ColumnDataAccessor } from '$lib/data/DataAccessor';
 import type { BinPadding, MarkConfig } from '$lib/types';

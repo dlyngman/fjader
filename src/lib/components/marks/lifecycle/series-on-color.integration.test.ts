@@ -12,7 +12,7 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import duckdb from 'duckdb';
 import { avg, cast, column, isNode, isColumnRef, isColumnParam } from '@uwdata/mosaic-sql';
-import { assembleMarkSQL, buildQueryParts, type IdJoin } from './query-builder';
+import { assembleMarkSQL, buildQueryParts, type IdJoin } from '$lib/query-engine/query-builder';
 import { TransformCompiler } from '$lib/transforms/TransformCompiler';
 import { CategoricalIdentity } from '$lib/query-engine/categorical-identity';
 import { SERIES_CHANNEL, categoricalChannels, channelRoles, channelSource } from './channel-roles';

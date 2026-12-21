@@ -14,8 +14,13 @@ import type { ExprNode } from '@uwdata/mosaic-sql';
 import { bin, isBinEdgeColumn } from '$lib/sql/bin';
 import { dense, filter, having, normalize, rank, stackY, topN } from '$lib/transforms';
 import { TransformCompiler } from '$lib/transforms/TransformCompiler';
-import { assembleQuery, buildQueryParts, castNumeric, sharedBinKeys } from './query-builder';
-import type { QueryParts } from './query-builder';
+import {
+	assembleQuery,
+	buildQueryParts,
+	castNumeric,
+	sharedBinKeys
+} from '$lib/query-engine/query-builder';
+import type { QueryParts } from '$lib/query-engine/query-builder';
 import type { BinPadding, BinWindow, MarkConfig, Transform } from '$lib/types';
 
 interface DB {

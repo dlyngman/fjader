@@ -21,11 +21,7 @@ import { FilterGroup } from './FilterGroup.svelte';
 import type { MarkHandle } from './MarkHandle.svelte';
 import { TransformCompiler } from '$lib/transforms/TransformCompiler';
 import { buildColumnRef, intervalPredicate } from '$lib/sql/predicates';
-import {
-	assembleMarkSQL,
-	buildQueryParts,
-	type QueryParts
-} from '$lib/components/marks/lifecycle/query-builder';
+import { assembleMarkSQL, buildQueryParts, type QueryParts } from './query-builder';
 
 const T0 = Date.UTC(2024, 0, 1) / 1000;
 const SECONDS = 120;

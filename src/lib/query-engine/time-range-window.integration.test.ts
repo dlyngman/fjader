@@ -28,11 +28,7 @@ import { dense } from '$lib/transforms';
 import { TransformCompiler } from '$lib/transforms/TransformCompiler';
 import { WINDOW_TIME_PREFIX } from '$lib/sql/window-time';
 import type { BinPadding, MarkConfig } from '$lib/types';
-import {
-	assembleMarkSQL,
-	buildQueryParts,
-	type QueryParts
-} from '$lib/components/marks/lifecycle/query-builder';
+import { assembleMarkSQL, buildQueryParts, type QueryParts } from './query-builder';
 
 interface DB {
 	run(sql: string): Promise<void>;

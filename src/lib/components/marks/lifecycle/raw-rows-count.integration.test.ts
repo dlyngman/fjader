@@ -10,8 +10,12 @@ import duckdb from 'duckdb';
 import { column, count, eq, gt, literal, sql } from '@uwdata/mosaic-sql';
 import { TransformCompiler } from '$lib/transforms/TransformCompiler';
 import { withDenseCategories } from '$lib/transforms';
-import { assembleMarkSQL, buildQueryParts, rawRowsInViewSource } from './query-builder';
-import type { MarkSQLOptions } from './query-builder';
+import {
+	assembleMarkSQL,
+	buildQueryParts,
+	rawRowsInViewSource
+} from '$lib/query-engine/query-builder';
+import type { MarkSQLOptions } from '$lib/query-engine/query-builder';
 import type { ColumnSchema } from '$lib/query-engine/QueryEngine';
 import type { MarkConfig } from '$lib/types';
 

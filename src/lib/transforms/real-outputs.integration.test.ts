@@ -14,7 +14,7 @@ import {
 	assembleQuery,
 	buildQueryParts,
 	castNumeric
-} from '$lib/components/marks/lifecycle/query-builder';
+} from '$lib/query-engine/query-builder';
 import { TransformCompiler } from './TransformCompiler';
 import {
 	binStat,

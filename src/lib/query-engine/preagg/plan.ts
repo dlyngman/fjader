@@ -44,7 +44,7 @@ import {
 	BIN_KEY_PREFIX,
 	type BinKey,
 	type QueryParts
-} from '$lib/components/marks/lifecycle/query-builder';
+} from '$lib/query-engine/query-builder';
 import type { MarkHandle, QueryParams } from '../MarkHandle.svelte';
 import type { CategoricalIdentity, DimValue } from '../categorical-identity';
 import type {

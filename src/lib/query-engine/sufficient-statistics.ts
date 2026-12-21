@@ -47,7 +47,7 @@ import {
 	windowColumnChannels,
 	type BinKey,
 	type ExactOrder
-} from '$lib/components/marks/lifecycle/query-builder';
+} from './query-builder';
 import type { BinPadding } from '$lib/types';
 
 // ---------------------------------------------------------------------------

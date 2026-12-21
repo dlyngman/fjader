@@ -23,7 +23,7 @@
 	import { channelExprKind } from '$lib/sql/expression-utils';
 	import { column as sqlColumn } from '@uwdata/mosaic-sql';
 	import { resultColumns, type EntityInput, type EntityResult } from '../rendering/entity-morph';
-	import { ENTITY_CHANNEL } from './lifecycle/query-builder';
+	import { ENTITY_CHANNEL } from '$lib/query-engine/query-builder';
 	import type { TextAtlas, TextStyle } from '$lib/gpu/text/TextAtlas.svelte';
 	import type {
 		FieldRef,

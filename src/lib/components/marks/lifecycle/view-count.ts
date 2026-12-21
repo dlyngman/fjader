@@ -23,7 +23,7 @@
 import { column, type ExprNode } from '@uwdata/mosaic-sql';
 import { buildColumnRef, intervalPredicate } from '$lib/sql/predicates';
 import { channelExprKind } from '$lib/sql/expression-utils';
-import type { QueryParts } from './query-builder';
+import type { QueryParts } from '$lib/query-engine/query-builder';
 
 export function viewXPredicate(
 	parts: QueryParts,

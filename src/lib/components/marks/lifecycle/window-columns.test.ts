@@ -1,7 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { column, count, frameRows, preceding, currentRow, sql, sum } from '@uwdata/mosaic-sql';
 import { bin } from '$lib/sql/bin';
-import { binColumnsOf, splitWindowSelect, windowColumnChannels } from './query-builder';
+import {
+	binColumnsOf,
+	splitWindowSelect,
+	windowColumnChannels
+} from '$lib/query-engine/query-builder';
 import { rewriteForPreagg } from '$lib/query-engine/sufficient-statistics';
 
 /**
