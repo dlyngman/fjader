@@ -16,6 +16,13 @@ import type { MarkHandle } from './MarkHandle.svelte';
 import { TransformCompiler } from '$lib/transforms/TransformCompiler';
 import { filter } from '$lib/transforms';
 import { buildQueryParts } from './query-builder';
+import { expectReadParity } from './preagg/read-parity.test.helper';
+
+// Every preagg read is assembled both ways and compared (read-parity.test.helper).
+vi.mock('./preagg/plan', async (original) =>
+	(await import('./preagg/read-parity.test.helper')).checked(await original())
+);
+afterEach(() => expectReadParity());
 
 // ---------------------------------------------------------------------------
 // Fixture

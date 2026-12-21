@@ -112,6 +112,10 @@ export function rank(sort: NormalizedSortConfig | (() => NormalizedSortConfig)):
 				[RANK_COLUMN]: ranked as ExprNode
 			});
 		},
+		paramKey() {
+			const s = current();
+			return s ? `${s.axis}\n${s.channel}\n${s.direction}` : '';
+		},
 		describe() {
 			const s = current();
 			return s ? `Sort ${s.axis} by ${s.channel} ${s.direction}` : 'Sort (none)';

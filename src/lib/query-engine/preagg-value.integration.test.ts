@@ -7,7 +7,7 @@
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import duckdb from 'duckdb';
-import { add, avg, column, count, div, gt, isBetween, sql, sum } from '@uwdata/mosaic-sql';
+import { add, and, avg, column, count, div, gt, isBetween, sql, sum } from '@uwdata/mosaic-sql';
 import type { ExprNode } from '@uwdata/mosaic-sql';
 import {
 	QueryEngine,
@@ -19,12 +19,19 @@ import type { BuildEvent } from './preagg/Preagg';
 import { FilterGroup } from './FilterGroup.svelte';
 import type { MarkHandle } from './MarkHandle.svelte';
 import { TransformCompiler } from '$lib/transforms/TransformCompiler';
-import { dense, filter, having, topN } from '$lib/transforms';
+import { dense, filter, having, rank, stackY, topN } from '$lib/transforms';
 import { kdeSpillSelect } from '$lib/components/marks/lifecycle/kde-spill';
 import { bin } from '$lib/sql/bin';
 import type { BinPadding, MarkConfig, Transform } from '$lib/types';
 import { rowLayoutOf } from '$lib/components/marks/lifecycle/row-layout';
 import { buildQueryParts, castReal, type NullDrop } from './query-builder';
+import { expectReadParity, readsCompared } from './preagg/read-parity.test.helper';
+
+// Every preagg read is assembled both ways and compared (read-parity.test.helper).
+vi.mock('./preagg/plan', async (original) =>
+	(await import('./preagg/read-parity.test.helper')).checked(await original())
+);
+afterEach(() => expectReadParity());
 
 // ---------------------------------------------------------------------------
 // Fixture
@@ -2092,5 +2099,218 @@ describe('kde()’s linear binning through a preagg table', () => {
 		// g = 1 is x in [250, 500): its spills are there, not zero.
 		const spills = rowsOf(viaPreagg).map((r) => Number(r[3]) + Number(r[4]));
 		expect(spills.some((v) => v > 0)).toBe(true);
+	});
+});
+
+describe('a preagg read kept between brush moves', () => {
+	// Every read in this file is assembled both ways and compared (the mock at
+	// the top): these are the reads no other test makes, and the state a kept
+	// read must follow. On `big` (100,000 rows: x = 0..999, g = x // 250), where
+	// a table of pixel bins stays under the size guard.
+	const X = {
+		kind: 'bin' as const,
+		columnRef: column('x'),
+		domain: [0, 1000] as [number, number],
+		pixelExtent: 100
+	};
+	const G = {
+		kind: 'bin' as const,
+		columnRef: column('g'),
+		domain: [0, 4] as [number, number],
+		pixelExtent: 4
+	};
+	const SOURCE = 'brush-A';
+	const CHART = { name: 'A' };
+	type Range = [number, number];
+
+	/** The brush in `group`, activated on `dims`, and the same brush in a group that reads the base table. */
+	async function brushes(dims: Array<typeof X>) {
+		const reference = new FilterGroup();
+		reference.setEngine(engine);
+		const viaPreagg = group.register(SOURCE, { chart: CHART });
+		const viaBase = reference.register(SOURCE, { chart: CHART });
+		const activate = () => engine.activate(group, { sourceId: SOURCE, categoricalKey: null, dims });
+		const write = (source: typeof viaPreagg, x: Range, g?: Range) =>
+			g
+				? source.update(and(isBetween(column('x'), x), isBetween(column('g'), g)), [x, g])
+				: source.update(isBetween(column('x'), x), x);
+		return { reference, viaPreagg, viaBase, activate, write };
+	}
+
+	const ordered = (handle: MarkHandle) =>
+		(handle.arrowTable as unknown as Record<string, unknown>[]).map((r) =>
+			Object.values(r).map(Number)
+		);
+
+	it('a 2D brush writes each range into its own place, beside a dropped NULL group or not', async () => {
+		const view = await engine.ensureColumns('big', { categorical: ['cat'] });
+		const b = await brushes([X, G]);
+		const select = () => ({ x: idChannel('cat'), n: count() });
+		const own = { table: view, baseTable: 'big' };
+		const drops = { ...own, nullDrops: [{ channel: 'x', nullId: null }] };
+		const plain = await mark('plain', select(), own);
+		const dropped = await mark('dropped', select(), drops);
+		const plainRef = await mark('plain-ref', select(), { ...own, into: b.reference });
+		const droppedRef = await mark('dropped-ref', select(), { ...drops, into: b.reference });
+		await b.activate();
+
+		for (const [x, g] of [
+			[
+				[100, 599],
+				[1, 2]
+			],
+			[
+				[200, 699],
+				[0, 1]
+			],
+			[
+				[0, 999],
+				[0, 3]
+			]
+		] as Array<[Range, Range]>) {
+			const from = nonDDL().length;
+			await settle([plain, dropped], () => b.write(b.viaPreagg, x, g));
+			const reads = lastQueriesSince(from);
+			expect(reads).toHaveLength(2);
+			for (const read of reads) {
+				expect(read).toContain('__dplot_preagg_');
+				expect(read).toMatch(/BETWEEN \d+ AND \d+\) AND \(.* BETWEEN \d+ AND \d+/);
+			}
+			expect(reads.filter((read) => read.includes('IS NOT NULL'))).toHaveLength(1);
+			await settle([plainRef, droppedRef], () => b.write(b.viaBase, x, g));
+			expect(rowsOf(plain)).toEqual(rowsOf(plainRef));
+			expect(rowsOf(dropped)).toEqual(rowsOf(droppedRef));
+		}
+		expect(readsCompared()).toBeGreaterThanOrEqual(6);
+	});
+
+	describe('a table holding its padding takes a brush inside its pad test', () => {
+		const stats = { x: { min: 0, max: 999 } };
+		const lower = bin('x', { steps: 20 });
+		const upper = lower.withOffset(1);
+		const select = () => ({
+			x1: castReal(lower.resolve(stats, 'linear')),
+			x2: castReal(upper.resolve(stats, 'linear')),
+			y: count()
+		});
+		const own = {
+			baseTable: 'big',
+			bins: { x1: lower.padding(stats, 'linear')!, x2: upper.padding(stats, 'linear')! },
+			transforms: {
+				transforms: [dense()],
+				config: { markType: 'recty', table: 'big' } as MarkConfig
+			}
+		};
+
+		it.each([
+			['1D', [X], undefined],
+			['2D', [X, G], [0, 1] as Range]
+		])('%s', async (_name, dims, g) => {
+			const b = await brushes(dims);
+			const hist = await mark('hist', select(), own);
+			const ref = await mark('hist-ref', select(), { ...own, into: b.reference });
+			await b.activate();
+			for (const x of [
+				[100, 599],
+				[250, 499]
+			] as Range[]) {
+				await settle([hist], () => b.write(b.viaPreagg, x, g));
+				const read = nonDDL().at(-1)!;
+				expectStoredPadding(read);
+				// Two ranges are one filter there, in and()'s parentheses.
+				if (g) expect(read).toMatch(/"__pad" OR \(\(.*\) AND \(.*\)\)\)/);
+				await settle([ref], () => b.write(b.viaBase, x, g));
+				expect(ordered(hist)).toEqual(ordered(ref));
+				expect(ordered(hist)).toHaveLength(20);
+			}
+			expect(readsCompared()).toBeGreaterThanOrEqual(2);
+		});
+	});
+
+	it('a drag assembles the read once, and again only for what changed', async () => {
+		const view = await engine.ensureColumns('big', { categorical: ['cat'] });
+		const b = await brushes([X]);
+		let n = 2;
+		let sort: { axis: 'x'; channel: string; direction: 'asc' | 'desc' } | null = null;
+		let order = [0, 1];
+		const config = {
+			markType: 'bar',
+			table: view,
+			x: 'x',
+			y: 'y',
+			fill: 'x',
+			groupKeys: ['x'],
+			identity: { x: { dim: engine.dimTableFor('cat'), size: 2, positional: true } },
+			// As a mark's config gives it: a getter, a new array on every read.
+			get seriesOrder() {
+				return [...order];
+			}
+		} as MarkConfig;
+		const bars = await mark(
+			'bars',
+			{ x: idChannel('cat'), y: count() },
+			{
+				table: view,
+				baseTable: 'big',
+				transforms: {
+					transforms: [topN(() => n), stackY(), rank(() => sort)],
+					config
+				}
+			}
+		);
+		await b.activate();
+		const assembled = vi.spyOn(TransformCompiler.prototype, 'applyToQuery');
+		/** Drag away and then to `lo`: that read, and the assemblies both took. */
+		const drags = async (lo = 100): Promise<{ read: string; assemblies: number }> => {
+			const before = assembled.mock.calls.length;
+			await settle([bars], () => b.write(b.viaPreagg, [lo + 100, lo + 599]));
+			await settle([bars], () => b.write(b.viaPreagg, [lo, lo + 499]));
+			const read = nonDDL().at(-1)!;
+			expect(read).toContain('__dplot_preagg_');
+			// 10 px a bin, behind the window's margin of a view.
+			expect(read).toContain(`BETWEEN ${100 + lo / 10} AND ${149 + lo / 10}`);
+			// The comparison assembles each read once more, whole: two of these.
+			return { read, assemblies: assembled.mock.calls.length - before - 2 };
+		};
+
+		const first = await drags();
+		expect(first.assemblies).toBe(1);
+		const second = await drags();
+		expect(second).toEqual({ read: first.read, assemblies: 0 });
+
+		// What a transform reads when applied, changed with no word to the engine.
+		n = 1;
+		const counted = await drags();
+		expect(counted.assemblies).toBe(1);
+		expect(counted.read).not.toBe(second.read);
+
+		sort = { axis: 'x', channel: 'y', direction: 'desc' };
+		const sorted = await drags();
+		expect(sorted.assemblies).toBe(1);
+		expect(sorted.read).not.toBe(counted.read);
+
+		order = [1, 0];
+		const reordered = await drags();
+		expect(reordered.assemblies).toBe(1);
+		expect(reordered.read).not.toBe(sorted.read);
+
+		config.identity = { ...config.identity! };
+		expect((await drags()).assemblies).toBe(1);
+
+		// The params: a limit re-queries by itself, and the kept read follows.
+		await settle([bars], () => bars.updateParams({ limit: 1 }));
+		expect(nonDDL().at(-1)).toContain('LIMIT 1');
+		// To ranges not read yet: a read the cache holds reaches no connection.
+		const limited = await drags(110);
+		expect(limited.assemblies).toBe(0);
+		expect(limited.read).toContain('LIMIT 1');
+
+		// A cleared brush is another template, and the drag's is still there.
+		const before = assembled.mock.calls.length;
+		await settle([bars], () => b.viaPreagg.clear());
+		expect(nonDDL().at(-1)).not.toContain('BETWEEN');
+		expect(assembled.mock.calls.length - before).toBe(2);
+		expect((await drags(120)).assemblies).toBe(0);
+		assembled.mockRestore();
 	});
 });

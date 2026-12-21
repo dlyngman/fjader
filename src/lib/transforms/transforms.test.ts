@@ -11,7 +11,8 @@ import {
 	stackX,
 	normalize,
 	withImplicitStack,
-	dense
+	dense,
+	fitExtent
 } from './index';
 import { TransformCompiler } from './TransformCompiler';
 import type { MarkConfig } from '$lib/types';
@@ -671,6 +672,63 @@ describe('topN with a getter count', () => {
 		const compiler = new TransformCompiler([topN(() => (reads++, 4))], config);
 		void compiler.specs;
 		expect(reads).toBe(1);
+	});
+});
+
+describe('TransformCompiler.paramKey', () => {
+	it("is '' with no transform that reads anything when applied", () => {
+		expect(new TransformCompiler([dense(), stackY(), topN(3)]).paramKey()).not.toBe('');
+		expect(new TransformCompiler([dense(), stackY()]).paramKey()).toBe('');
+		expect(new TransformCompiler().paramKey()).toBe('');
+	});
+
+	it('follows a getter count, an override of it, a sort and the fitted channels', () => {
+		let n = 3;
+		let override: number | null = null;
+		let sort: { axis: 'x'; channel: string; direction: 'asc' | 'desc' } | null = null;
+		let fitted: string[] | null = null;
+		const config = {
+			markType: 'bar',
+			table: 't',
+			getParam: <T extends number | string>(_id: string, base: T): T => (override ?? base) as T
+		} as MarkConfig;
+		const compiler = new TransformCompiler(
+			[topN(() => n), rank(() => sort), fitExtent(() => fitted)],
+			config
+		);
+		const keys = [compiler.paramKey()];
+		const changed = () => {
+			const key = compiler.paramKey();
+			expect(compiler.paramKey()).toBe(key);
+			expect(keys).not.toContain(key);
+			keys.push(key);
+		};
+		n = 5;
+		changed();
+		override = 7;
+		changed();
+		sort = { axis: 'x', channel: 'y', direction: 'desc' };
+		changed();
+		sort = { axis: 'x', channel: 'y', direction: 'asc' };
+		changed();
+		fitted = ['y'];
+		changed();
+	});
+
+	it('asks a transform without one for its spec, where that is a getter', () => {
+		let value = 1;
+		const custom = {
+			stage: 'sql' as const,
+			type: 'custom',
+			get spec() {
+				return { transform: 'custom', value };
+			},
+			apply: (query: SelectQuery) => query
+		};
+		const compiler = new TransformCompiler([custom]);
+		const before = compiler.paramKey();
+		value = 2;
+		expect(compiler.paramKey()).not.toBe(before);
 	});
 });
 

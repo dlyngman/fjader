@@ -27,6 +27,8 @@ export class TransformCompiler {
 	 * question: asked on every brush move for every mark.
 	 */
 	readonly hasRealOutputs: boolean;
+	/** The SQL transforms whose SQL follows state read at assembly (paramKey). */
+	readonly #dynamic: SqlTransform[];
 	/** The facts last merged over the mark config, and the result (#configFor). */
 	#mergedFacts: Partial<MarkConfig> | undefined;
 	#mergedFrom: MarkConfig | undefined;
@@ -40,6 +42,9 @@ export class TransformCompiler {
 		this.sqlTransforms = transforms.filter((t): t is SqlTransform => t.stage === 'sql');
 		this.jsTransforms = transforms.filter((t): t is JsTransform => t.stage === 'js');
 		this.hasRealOutputs = this.sqlTransforms.some((t) => !!t.realOutputs);
+		this.#dynamic = this.sqlTransforms.filter(
+			(t) => !!t.paramKey || !!Object.getOwnPropertyDescriptor(t, 'spec')?.get
+		);
 
 		// Validate ordering (SQL must come before JS)
 		this.#validateStaging();
@@ -177,6 +182,23 @@ export class TransformCompiler {
 	 */
 	get specs(): (Record<string, unknown> | undefined)[] {
 		return this.sqlTransforms.map((transform) => transform.spec);
+	}
+
+	/**
+	 * What the SQL transforms read when a query is assembled, beyond the query
+	 * and the mark config: equal while `applyToQuery` would write the same SQL
+	 * (SqlTransform.paramKey). '' for a mark with no such transform. Asked on
+	 * every brush move by what keeps a query between moves (a preagg read's
+	 * template), so that a getter's change remakes it whoever made the change.
+	 */
+	paramKey(): string {
+		const dynamic = this.#dynamic;
+		if (dynamic.length === 0) return '';
+		let key = '';
+		for (const t of dynamic) {
+			key += (t.paramKey ? t.paramKey(this.markConfig) : JSON.stringify(t.spec)) + '\n\n';
+		}
+		return key;
 	}
 
 	/**
