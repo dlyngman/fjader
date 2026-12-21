@@ -789,7 +789,6 @@ export class BaseGPURenderer {
 		this.#otherPending.add(sampleCount);
 		try {
 			const result = await this.#gpuCoordinator.acquirePipeline(
-				this.#rendererId,
 				this.#markType,
 				scaleTypes,
 				config.markShaderCode,
@@ -798,19 +797,10 @@ export class BaseGPURenderer {
 				config.rendererDefinition,
 				sampleCount
 			);
-			if (this.#isDestroyed) {
-				this.#gpuCoordinator.releaseRenderer(this.#rendererId);
-				return;
-			}
-			// Compiled again for other scale types meanwhile: this one is theirs
-			// to release (by its types), and the plan asks again for the new.
-			if (this.#builtScaleTypes !== scaleTypes) {
-				const now = this.#builtScaleTypes;
-				if (!now || now.x !== scaleTypes.x || now.y !== scaleTypes.y) {
-					this.#gpuCoordinator.releaseRendererTypes(this.#rendererId, scaleTypes);
-				}
-				return;
-			}
+			if (this.#isDestroyed) return;
+			// Compiled again for other scale types meanwhile: the plan asks again
+			// for the new.
+			if (this.#builtScaleTypes !== scaleTypes) return;
 			this.#otherPipelines.set(sampleCount, result.pipeline);
 			for (const chartId of this.#chartsToRedraw()) this.#gpuCoordinator.rebuildRenderPlan(chartId);
 		} catch (error) {
@@ -836,10 +826,7 @@ export class BaseGPURenderer {
 		if (this.#isDestroyed) return;
 		const currentGen = ++this.#initGeneration;
 
-		if (this.#resourcesCreated) {
-			this.#gpuCoordinator.releaseRenderer(this.#rendererId);
-			this.#resourcesCreated = false;
-		}
+		this.#resourcesCreated = false;
 
 		try {
 			const { dataBindingConfig, markShaderCode, vertexBufferLayout, rendererDefinition } = config;
@@ -853,7 +840,6 @@ export class BaseGPURenderer {
 			const scaleTypes = this.#scaleTypes();
 			this.#compilingScaleTypes = scaleTypes;
 			const result = await this.#gpuCoordinator.acquirePipeline(
-				this.#rendererId,
 				this.#markType,
 				scaleTypes,
 				markShaderCode,
@@ -863,16 +849,12 @@ export class BaseGPURenderer {
 				this.#sampleCount
 			);
 
-			if (this.#isDestroyed || this.#initGeneration !== currentGen) {
-				this.#releaseSuperseded(scaleTypes);
-				return;
-			}
+			if (this.#isDestroyed || this.#initGeneration !== currentGen) return;
 
 			const kernels: KernelState[] = [];
 			if (config.placement) {
 				for (const kernel of config.placement.kernels) {
 					const compiled = await this.#gpuCoordinator.acquireComputePipeline(
-						this.#rendererId,
 						`${this.#markType}-place-${kernel.name}`,
 						scaleTypes,
 						kernel.code,
@@ -887,15 +869,11 @@ export class BaseGPURenderer {
 						bound: kernel.bindings.map(() => null)
 					});
 				}
-				if (this.#isDestroyed || this.#initGeneration !== currentGen) {
-					this.#releaseSuperseded(scaleTypes);
-					return;
-				}
+				if (this.#isDestroyed || this.#initGeneration !== currentGen) return;
 			}
 			const computeKernels = new Map<string, CompiledKernel>();
 			for (const kernel of config.kernels ?? []) {
 				const compiled = await this.#gpuCoordinator.acquireComputePipeline(
-					this.#rendererId,
 					`${this.#markType}-${kernel.name}`,
 					scaleTypes,
 					kernel.code,
@@ -907,10 +885,7 @@ export class BaseGPURenderer {
 					pipeline: compiled.pipeline,
 					layout: compiled.dataLayout
 				});
-				if (this.#isDestroyed || this.#initGeneration !== currentGen) {
-					this.#releaseSuperseded(scaleTypes);
-					return;
-				}
+				if (this.#isDestroyed || this.#initGeneration !== currentGen) return;
 			}
 
 			this.#pipeline = result.pipeline;
@@ -945,24 +920,6 @@ export class BaseGPURenderer {
 				throw error;
 			}
 		}
-	}
-
-	/**
-	 * A compile that a newer one superseded (or that finished after destroy)
-	 * releases what it acquired itself: its pipeline and kernels, keyed by the
-	 * types it read. Not everything under this renderer's id, which would also
-	 * drop the newer compile's resources when it finished first (a cached
-	 * pipeline does) — unless the newer one reads the same types, in which case
-	 * the resources are the same entries and stay.
-	 */
-	#releaseSuperseded(scaleTypes: { x: string; y: string }): void {
-		if (this.#isDestroyed) {
-			this.#gpuCoordinator.releaseRenderer(this.#rendererId);
-			return;
-		}
-		const newest = this.#compilingScaleTypes;
-		if (newest && newest.x === scaleTypes.x && newest.y === scaleTypes.y) return;
-		this.#gpuCoordinator.releaseRendererTypes(this.#rendererId, scaleTypes);
 	}
 
 	/**
@@ -3269,7 +3226,6 @@ export class BaseGPURenderer {
 		for (const { control } of this.#facetLayerControls) control.remove();
 		this.#facetLayerControls = [];
 		this.#facetChartIds = [];
-		if (this.#gpuCoordinator) this.#gpuCoordinator.releaseRenderer(this.#rendererId);
 
 		this.#pipeline = null;
 		this.#perDataBindGroup = null;

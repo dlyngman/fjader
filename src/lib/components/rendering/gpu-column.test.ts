@@ -42,7 +42,6 @@ async function setup() {
 	let staged: { flush(): void } | null = null;
 	const coordinator = {
 		acquirePipeline: async () => ({ pipeline: {}, dataLayout: {} }),
-		releaseRenderer: () => {},
 		rebuildRenderPlan: () => {},
 		registerLayer: () => ({ remove: () => {} }),
 		invalidateChart: () => {},

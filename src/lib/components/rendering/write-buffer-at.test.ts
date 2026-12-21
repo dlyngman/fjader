@@ -41,7 +41,6 @@ async function setup() {
 	};
 	const coordinator = {
 		acquirePipeline: async () => ({ pipeline: {}, dataLayout: {} }),
-		releaseRenderer: () => {},
 		rebuildRenderPlan: () => {},
 		registerLayer: () => ({ remove: () => {} }),
 		invalidateChart: () => {},

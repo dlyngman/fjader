@@ -50,7 +50,6 @@ async function setup(options: { markId?: string } = {}) {
 	let staged: { flush(): void } | null = null;
 	const coordinator = {
 		acquirePipeline: async () => ({ pipeline: {}, dataLayout: {} }),
-		releaseRenderer: () => {},
 		rebuildRenderPlan: () => {},
 		registerLayer: () => ({ remove: () => {} }),
 		invalidateChart: () => {},
