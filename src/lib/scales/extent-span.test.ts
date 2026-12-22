@@ -54,3 +54,10 @@ for (const [name, make] of SCALES) {
 		});
 	});
 }
+
+it('is known when the first extent is the placeholder a scale starts with', () => {
+	const s = new LinearScaleState('x');
+	expect(s.extentSpan).toBe(0);
+	s.addMark([0, 100], 'mark-1', { instant: true });
+	expect(s.extentSpan).toBe(100);
+});

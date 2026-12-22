@@ -1575,7 +1575,11 @@ export class LinearScaleState {
 
 		// Skip if extent hasn't changed (e.g. a shared scale losing a mark
 		// whose extent was identical to the remaining marks)
-		if (next[0] === this.#extent[0] && next[1] === this.#extent[1]) return;
+		if (next[0] === this.#extent[0] && next[1] === this.#extent[1]) {
+			// A first one that is the placeholder's own ([0, 100]) has set no limits yet.
+			if (first) this.resetDomainLimits();
+			return;
+		}
 		if (hold && !first && this.scaleType === 'linear' && fitHolds(next, this.#extent)) return;
 
 		this.#extent[0] = next[0];
@@ -1624,17 +1628,15 @@ export class LinearScaleState {
 		return [out[0], out[1]];
 	}
 
-	/** Bumped as the extent, its pins or its limits change, not by a zoom or a pan. */
-	#extentVersion = $state(0);
+	#extentSpan = $state(0);
 
 	/**
 	 * How wide `effectiveExtent` is in the scale's space: the whole of which a
-	 * view's `domainMax - domainMin` in the GPU params is a part. Reactive.
+	 * view's `domainMax - domainMin` in the GPU params is a part. Reactive, to
+	 * the extent and its pins, not to a zoom or a pan. 0 before the first extent.
 	 */
 	get extentSpan(): number {
-		this.#extentVersion;
-		const [lo, hi] = this.#effectiveInto(this.#resolveScratch);
-		return toSpace(this.space, hi) - toSpace(this.space, lo);
+		return this.#extentSpan;
 	}
 
 	/** `effectiveExtent` into `out`, without allocating. */
@@ -1719,7 +1721,9 @@ export class LinearScaleState {
 	resetDomainLimits(): void {
 		const resolved = this.#effectiveInto(this.#resolved);
 		this.setDomainLimits(resolved[0], resolved[1]);
-		this.#extentVersion++;
+		// The value, not a version: a zoom limit is set inside an effect, which a
+		// `++` would subscribe to what it writes, and run again for ever.
+		this.#extentSpan = toSpace(this.space, resolved[1]) - toSpace(this.space, resolved[0]);
 	}
 
 	/** The pan and zoom limits around [min, max]. Log and symlog widen them in their own space. */
