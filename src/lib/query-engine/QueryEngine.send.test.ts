@@ -403,6 +403,70 @@ describe('QueryEngine source lanes', () => {
 		expect(log.every((l) => l.startsWith('lane'))).toBe(true);
 	});
 
+	/** A main connection that serves its reads one at a time, `ms` each, on a fake clock. */
+	function queuedConnection(ms: number) {
+		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+		onTestFinished(() => void vi.useRealTimers());
+		vi.advanceTimersByTime(1000);
+		const made = laneConnection(() => 30);
+		const read = made.conn.queryIPC!;
+		let queue: Promise<unknown> = Promise.resolve();
+		const wait = () => {
+			const turn = queue.then(() => new Promise<void>((r) => setTimeout(r, ms)));
+			queue = turn;
+			return turn;
+		};
+		made.conn.queryIPC = async (sql) => {
+			await wait();
+			return read(sql);
+		};
+		made.conn.exec = async () => {
+			await wait();
+		};
+		return made;
+	}
+	/** `n` reads of `source` asked for at once, as `n` marks do under a brush, and their answers. */
+	async function burst(engine: QueryEngine, source: string, n: number, name: string) {
+		const reads = Promise.all(
+			Array.from({ length: n }, (_, i) =>
+				engine.query(`SELECT ${name}${i}`, { source, data: true })
+			)
+		);
+		await vi.advanceTimersByTimeAsync(5000);
+		await reads;
+	}
+
+	it('keeps a fast source on the main connection when its reads queue behind one another', async () => {
+		const { conn, log } = queuedConnection(9);
+		const engine = new QueryEngine(conn);
+		engine.sourceCost('flights', 'fast');
+		// The last of ten waits 81 ms for its 9.
+		for (const name of ['a', 'b', 'c']) await burst(engine, 'flights', 10, name);
+		expect(log.filter((l) => !l.startsWith('main'))).toEqual([]);
+		expect(log).toHaveLength(30);
+	});
+
+	it('does not count the wait behind a statement that is no read either', async () => {
+		const { conn, log } = queuedConnection(40);
+		const engine = new QueryEngine(conn);
+		engine.sourceCost('flights', 'fast');
+		for (const name of ['a', 'b', 'c']) {
+			const other = engine.exec('CREATE TABLE x (a INT)');
+			await burst(engine, 'flights', 1, name);
+			await other;
+		}
+		expect(log).toEqual(['main SELECT a0', 'main SELECT b0', 'main SELECT c0']);
+	});
+
+	it('still moves a source to its lane once its own reads are slow, queued or not', async () => {
+		const { conn, log } = queuedConnection(60);
+		const engine = new QueryEngine(conn);
+		engine.sourceCost('flights', 'fast');
+		await burst(engine, 'flights', 3, 'a');
+		await burst(engine, 'flights', 1, 'b');
+		expect(log.at(-1)).toMatch(/^lane\d SELECT b0$/);
+	});
+
 	it('does not let a setup read (no data flag) mark a source fast', async () => {
 		const { conn, log } = laneConnection(() => 0);
 		const engine = new QueryEngine(conn);
