@@ -156,7 +156,8 @@ export class DomainResolver {
 		this.#extents.set(identifier, {
 			categories: this.hasIdentity
 				? this.#toIds(categories, encoded)
-				: [...new Set(categories.filter((c) => c != null))],
+				: // NULL stays: it is a category, whose id is looked up once there is a dim.
+					[...new Set(categories.filter((c) => c !== undefined))],
 			role
 		});
 	}
