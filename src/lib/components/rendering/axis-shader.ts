@@ -10,12 +10,12 @@ const PERIOD_GAP = 8;
 const PERIOD_FADE = 8;
 
 /**
- * A period's label, in a time axis's second row. It stands at the period's
- * start; one that began before the plot stands at the plot's left edge, until
- * the period's end pushes it out, cut off at that edge. From the two ends, so a
- * pan writes nothing. One wider than its period, or that would stand past the
- * plot's right edge, fades out: asked of the period's whole width, so a narrow
- * one is not taken for one being pushed.
+ * A period's label, in a time axis's second row, centred under the tick at the
+ * period's start as that tick's own label is. One that began before the plot is
+ * centred on the plot's left edge, as on a tick there, until the next label
+ * pushes it out; it is cut off where it stood. From the two ends, so a pan
+ * writes nothing. One with no room before the next label fades out: asked of
+ * the period's whole width, so a narrow one is not taken for one being pushed.
  */
 const PERIOD = `
       if (i > 2u * n) {
@@ -27,14 +27,19 @@ const PERIOD = `
           period.xy * (frameUniforms.rangeMax.x - frameUniforms.rangeMin.x);
         let ends = select(
           vec2<f32>(scaleX(period.x), scaleX(period.y)), fractions, axisConstants.plotSpace != 0u);
-        if (ends.y <= 0.0 || ends.x >= plotW) { return nothing(); }
-        let size = textAtlasEntries.rects[u32(period.z)].zw;
-        let taken = size.x + ${PERIOD_GAP.toFixed(1)} * dpr;
-        let left = select(min(0.0, ends.y - taken), ends.x, ends.x >= 0.0);
-        let room = min(ends.y - ends.x - taken, plotW - left - size.x);
+        if (ends.y <= 0.0 || ends.x > plotW + 0.5) { return nothing(); }
+        let width = textAtlasEntries.rects[u32(period.z)].z;
+        // The next label's width: the last period, past the view, has its own.
+        let next = ticks[n + min(j + 1u, axisConstants.periodCount - 1u)];
+        let nextWidth = textAtlasEntries.rects[u32(max(next.z, 0.0))].z;
+        // From this label's middle to the next one's, at the least.
+        let apart = (width + nextWidth) * 0.5 + ${PERIOD_GAP.toFixed(1)} * dpr;
+        let middle = select(min(0.0, ends.y - apart), ends.x, ends.x >= 0.0);
+        let room = ends.y - ends.x - apart;
         let fade = clamp(room / (${PERIOD_FADE.toFixed(1)} * dpr) + 1.0, 0.0, 1.0);
         let top = plotH + (axisConstants.labelGap + ${LABEL_ROW_HEIGHT.toFixed(1)}) * dpr;
-        return cutTextQuad(period.z, vec2<f32>(left, top), corner, period.w * fade);
+        return cutTextQuad(
+          period.z, vec2<f32>(middle - width * 0.5, top), corner, period.w * fade, -width * 0.5);
       }`;
 
 /**
@@ -123,11 +128,11 @@ export function axisShader(axis: 'x' | 'y'): string {
       return out;
     }
 
-    /** textQuad, cut off at the plot's left edge. */
-    fn cutTextQuad(slot: f32, origin: vec2<f32>, corner: vec2<f32>, alpha: f32) -> VertexOutput {
+    /** textQuad, cut off left of \`edge\` (plot px). */
+    fn cutTextQuad(slot: f32, origin: vec2<f32>, corner: vec2<f32>, alpha: f32, edge: f32) -> VertexOutput {
       let size = textAtlasEntries.rects[u32(slot)].zw;
       if (size.x <= 0.0) { return nothing(); }
-      let cut = clamp(round(plotToCell(vec2<f32>(0.0)).x) - round(plotToCell(origin).x), 0.0, size.x);
+      let cut = clamp(round(plotToCell(vec2<f32>(edge, 0.0)).x) - round(plotToCell(origin).x), 0.0, size.x);
       return textQuad(slot, origin, vec2<f32>(max(corner.x, cut / size.x), corner.y), alpha, false);
     }
 
