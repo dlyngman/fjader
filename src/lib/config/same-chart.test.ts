@@ -1,10 +1,10 @@
 import { describe, it, expect, vi } from 'vitest';
 import { count } from '@uwdata/mosaic-sql';
 import { bin, isBinExpression } from '$lib/sql/bin';
-import { kde } from '$lib/transforms/kde';
+import { combinesSeries, kde, kdeCommon } from '$lib/transforms/kde';
 import { ChartConfig } from './ChartConfig.svelte';
 import { avg, sum } from '@uwdata/mosaic-sql';
-import { binStat } from '$lib/transforms';
+import { binStat, stackY } from '$lib/transforms';
 import { kdeAxisTitle } from '$lib/components/marks/lifecycle/distribution-axis';
 import {
 	distributionKeyOf,
@@ -15,6 +15,7 @@ import {
 	binClaimsOf,
 	gridOptions,
 	inheritSelectBins,
+	kdeCommonParam,
 	resolveBinInheritance,
 	takesPartInBins
 } from './same-chart';
@@ -274,21 +275,42 @@ describe('a histogram adopting a sibling kde()’s stat', () => {
 		expect(config.statAdoptionFor('other', histogram, undefined)).toBe('');
 	});
 
-	it('ChartConfig: the palette’s kde.common is the one adopted', () => {
-		const config = new ChartConfig();
-		config.registerMark('line-k', 'line', {
-			table: () => 'f',
-			x: () => bin('delay', { steps: 150 }),
-			y: () => count(),
-			transforms: () => [kde()]
-		});
-		const histogram = { x1: bin('delay'), y2: count() };
-		// Not given: the histogram's own bars say, stacked or each from zero.
-		expect(config.adoptedCommonFor('f', histogram)).toBe(true);
-		expect(config.adoptedCommonFor('f', histogram, false)).toBe(false);
-		config.setParam('line-k', 'kde.common', 'per series', 'common');
-		expect(config.adoptedCommonFor('f', histogram)).toBe(false);
-	});
+	it.each([
+		// The curve's transforms and its own default, the reader's pick, then
+		// the total of a stacked histogram beside it, and of an unstacked one.
+		['overlaid', undefined, false, null, true, false],
+		['overlaid', undefined, false, true, true, true],
+		['overlaid', undefined, false, false, true, false],
+		['stacked', undefined, true, null, true, false],
+		['stacked', undefined, true, true, true, false],
+		['stacked', undefined, true, false, false, false],
+		// Authored: both histograms follow the curve, and the pick over it.
+		['overlaid', true, true, null, true, true],
+		['overlaid', true, true, false, false, false],
+		['overlaid', false, false, null, false, false],
+		['overlaid', false, false, true, true, true]
+	])(
+		'ChartConfig: a histogram beside %s curves, common %s (default %s), picked %s',
+		(layout, common, base, pick, stacked, unstacked) => {
+			const config = new ChartConfig();
+			const curve = kde({ common });
+			const transforms = layout === 'stacked' ? [curve, stackY()] : [curve];
+			// The base MarkLifecycleV2 gives the palette for this mark.
+			expect(kdeCommon(curve, combinesSeries(transforms))).toBe(base);
+			config.registerMark('line-k', 'line', {
+				table: () => 'f',
+				x: () => bin('delay', { steps: 150 }),
+				y: () => count(),
+				transforms: () => transforms
+			});
+			if (pick !== null) {
+				config.setParam('line-k', 'kde.common', kdeCommonParam(pick), kdeCommonParam(base));
+			}
+			const histogram = { x1: bin('delay'), y2: count() };
+			expect(config.adoptedCommonFor('f', histogram, true)).toBe(stacked);
+			expect(config.adoptedCommonFor('f', histogram, false)).toBe(unstacked);
+		}
+	);
 
 	it('binStat with a getter common: its spec and its common follow it', () => {
 		let common = true;

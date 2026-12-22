@@ -9,6 +9,7 @@ import type { ChartConfig, MarkEntry } from '$lib/config/ChartConfig.svelte';
 import { clampBinMultiplier } from '$lib/lod/bin-multiplier';
 import { lodParamBases } from '$lib/lod/recipe-params';
 import { isRollingAvgExpression, type SmoothMode } from '$lib/sql/rolling-avg';
+import { areaOptsOut } from '$lib/transforms/implicit-stack';
 import type { Transform } from '$lib/types';
 import { fieldRefToSpec, rollingAvgToSpec, tipToSpec } from './ExpressionParser';
 import {
@@ -182,7 +183,7 @@ export function entryToMarkSpec(entry: MarkEntry, config: ChartConfig): MarkSpec
 			entry.transforms,
 			config,
 			entry.id,
-			entry.stack === true || combinesSeries(entry.transforms)
+			stacksByProp(entry) || combinesSeries(entry.transforms)
 		);
 		if (transformSpecs.length > 0) spec.transforms = transformSpecs;
 	}
@@ -210,6 +211,15 @@ export function entryToMarkSpec(entry: MarkEntry, config: ChartConfig): MarkSpec
 	if (entry.tooltip === false) spec.tooltip = false;
 
 	return spec as unknown as MarkSpec;
+}
+
+/** Whether the mark's `stack` prop stacks its series: `true`, on a mark that can (as area-mark decides). */
+function stacksByProp(entry: MarkEntry): boolean {
+	if (entry.stack !== true) return false;
+	const { fill, by } = entry;
+	if (entry.markType === 'areay') return !areaOptsOut({ lo: entry.y1, hi: entry.y2, fill, by });
+	if (entry.markType === 'areax') return !areaOptsOut({ lo: entry.x1, hi: entry.x2, fill, by });
+	return true;
 }
 
 function serializeTransforms(

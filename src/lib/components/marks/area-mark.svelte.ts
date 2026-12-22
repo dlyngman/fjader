@@ -22,6 +22,7 @@ import {
 } from './utils';
 import { buildReactiveConfig } from './utils/reactive-config';
 import { withImplicitStack } from '$lib/transforms';
+import { areaOptsOut } from '$lib/transforms/implicit-stack';
 import type { CurveType, FieldRef } from '$lib/types';
 
 /** An area's channels, named for what they are rather than for an axis. */
@@ -65,7 +66,7 @@ export function areaMark(host: MarkHost, area: AreaChannels): void {
 	const effectiveTransforms = $derived(
 		withImplicitStack(
 			entry.transforms ?? [],
-			hasExplicitBounds || !hasSeriesGrouping,
+			areaOptsOut({ lo: area.lo(), hi: area.hi(), fill: entry.fill, by: entry.by }),
 			V,
 			entry.stack
 		)

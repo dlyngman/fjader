@@ -735,7 +735,10 @@ export class ChartConfig {
 	 * effective one (the palette's `kde.common`, else the authored), true where
 	 * they disagree. Where the author gave none, the histogram's own geometry
 	 * says: `stacked` bars share a total, so they add up to area 1 whatever the
-	 * curves beside them do. Read by its binStat when the query is assembled.
+	 * curves beside them do. The override is then asked for against that, not
+	 * the kde()'s own default: of two values, one stored against the other
+	 * default is the histogram's already. Read by its binStat when the query is
+	 * assembled.
 	 */
 	adoptedCommonFor(
 		table: string | null | undefined,

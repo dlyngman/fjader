@@ -44,6 +44,19 @@ export function withImplicitStack(
 	return [...transforms, implicitStack];
 }
 
+/**
+ * Whether an area never stacks by itself, whatever its `stack`: it has explicit
+ * edges, or no series. One rule for the mark and for export.
+ */
+export function areaOptsOut(area: {
+	lo: unknown;
+	hi: unknown;
+	fill: unknown;
+	by: unknown;
+}): boolean {
+	return area.lo !== undefined || area.hi !== undefined || (area.fill == null && area.by == null);
+}
+
 /** The transforms with a SQL stack that follows a JS transform run in JS; the same array when there is none. */
 function stackAfterJs(transforms: Transform[]): Transform[] {
 	const jsAt = transforms.findIndex((t) => t.stage === 'js');
