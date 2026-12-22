@@ -35,9 +35,10 @@
  *   decode alone, the fetch phase barely holds the worker, and on a lane it
  *   would come back in ~1000 chunks (+~40 ms a frame). Large results stay on
  *   the main connection unless execution alone is long.
- * - On the main connection the measure is send-to-bytes time, taken on the
- *   main thread, so a busy frame inflates it: a fast source turns slow only
- *   after TWO consecutive slow reads.
+ * - On the main connection the measure is the time to its bytes, from when it
+ *   was sent or the statement before it settled, whichever is later: not its
+ *   wait behind others. Taken on the main thread, so a busy frame inflates it:
+ *   a fast source turns slow only after TWO consecutive slow reads.
  *
  * ORDER when a source changes lane. Its next read may go to the main
  * connection while an earlier one is still queued on its lane. Mark data
@@ -148,7 +149,7 @@ export class SourceRouting {
 		else r.cost = 'slow';
 	}
 
-	/** A data read finished on the main connection, `ms` from send to its bytes. */
+	/** A data read finished on the main connection, `ms` its own time to its bytes, no wait behind others. */
 	noteMainRead(source: string, ms: number, rows: number): void {
 		const r = this.#of(source);
 		const slow = rows > LARGE_ROWS ? ms > LARGE_EXEC_MS : ms > SLOW_MAIN_MS;

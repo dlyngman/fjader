@@ -803,7 +803,10 @@ export class QueryEngine {
 					}
 				}
 			}
-			if (!lane) this.#mainIdle();
+			if (!lane) {
+				this.#mainSettledAt = performance.now();
+				this.#mainIdle();
+			}
 			// The last interaction statement settling frees the connection for a build.
 			if (interaction && --this.#interactionInFlight === 0) this.#preagg.pump();
 		}
@@ -829,7 +832,11 @@ export class QueryEngine {
 				if (!conn.queryIPC) return conn.query(sql);
 				const t0 = performance.now();
 				const bytes = await conn.queryIPC(sql);
-				const ms = performance.now() - t0;
+				// Its own time: the connection serves in order, so it began when the
+				// statement before it ended. With the wait counted, ten quick reads
+				// sent together made a fast source look slow, and its lane, starved
+				// by the busy main connection, held its charts for up to 0.7 s.
+				const ms = performance.now() - Math.max(t0, this.#mainSettledAt);
 				const table = tableFromIPC(bytes);
 				if (this.#notesCost(place)) this.#routing.noteMainRead(place.source!, ms, table.numRows);
 				return table;
@@ -915,6 +922,8 @@ export class QueryEngine {
 	#mainInFlight = 0;
 	/** When the main connection last went idle. */
 	#mainIdleAt = 0;
+	/** When a statement on the main connection last settled: the next one's start, if it was waiting. */
+	#mainSettledAt = 0;
 	#sliceShareMs: number;
 	#unbatch: boolean;
 	/** When any lane last took a slice from the share. */
