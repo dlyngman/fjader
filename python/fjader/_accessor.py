@@ -33,6 +33,16 @@ class FjaderAccessor:
                 )
         return show(factory(data=self._df, **kwargs))
 
+    def _rule(self, factory: Any, position: str, **kwargs: Any) -> Any:
+        """A rule at a number is one line, not one for each row: it takes no data."""
+        across = "y" if position == "x" else "x"
+        extent = (across, f"{across}1", f"{across}2")
+        at = kwargs.get(position)
+        if isinstance(at, (int, float)) and all(kwargs.get(name) is None for name in extent):
+            if "data" not in kwargs and "table" not in kwargs:
+                return show(factory(**kwargs))
+        return self._call(factory, **kwargs)
+
     def dot(self, **kwargs: Any) -> Any:
         """Scatter/dot mark. See ``fj.dot()`` for parameters."""
         return self._call(_marks.dot, **kwargs)
@@ -68,6 +78,22 @@ class FjaderAccessor:
     def rect_y(self, **kwargs: Any) -> Any:
         """Vertical rect mark. See ``fj.rect_y()`` for parameters."""
         return self._call(_marks.rect_y, **kwargs)
+
+    def rule_x(self, **kwargs: Any) -> Any:
+        """Vertical rules, or one at a number (``x=0``). See ``fj.rule_x()`` for parameters."""
+        return self._rule(_marks.rule_x, "x", **kwargs)
+
+    def rule_y(self, **kwargs: Any) -> Any:
+        """Horizontal rules, or one at a number (``y=0``). See ``fj.rule_y()`` for parameters."""
+        return self._rule(_marks.rule_y, "y", **kwargs)
+
+    def tick_x(self, **kwargs: Any) -> Any:
+        """Vertical ticks across a category's band. See ``fj.tick_x()`` for parameters."""
+        return self._call(_marks.tick_x, **kwargs)
+
+    def tick_y(self, **kwargs: Any) -> Any:
+        """Horizontal ticks across a category's band. See ``fj.tick_y()`` for parameters."""
+        return self._call(_marks.tick_y, **kwargs)
 
     def text(self, **kwargs: Any) -> Any:
         """Text mark. See ``fj.text()`` for parameters."""

@@ -1,8 +1,24 @@
 """Tests for the .fj DataFrame accessor."""
 
+import inspect
+
 import pytest
 
 import fjader as fj
+from fjader import marks
+from fjader._accessor import FjaderAccessor
+
+#: Every mark function the library has, from the library.
+MARKS = sorted(
+    name for name, value in vars(marks).items()
+    if inspect.isfunction(value) and value.__module__ == marks.__name__ and name[0] != "_"
+)
+
+
+def test_every_mark_is_on_the_accessor():
+    """Needs no DataFrame library, so it runs everywhere."""
+    assert "tick_y" in MARKS
+    assert [name for name in MARKS if not hasattr(FjaderAccessor, name)] == []
 
 
 class TestAccessorPolars:
@@ -26,8 +42,7 @@ class TestAccessorPolars:
     def test_all_mark_types(self, df):
         from fjader._widget import FjaderWidget
 
-        for method in ("dot", "bar_x", "bar_y", "line", "area_y", "area_x",
-                        "rect", "rect_x", "rect_y", "text"):
+        for method in MARKS:
             kwargs = {"x": "a", "y": "b"}
             if method == "text":
                 kwargs["text"] = "c"
@@ -41,6 +56,22 @@ class TestAccessorPolars:
     def test_rejects_table_kwarg(self, df):
         with pytest.raises(TypeError, match="Cannot pass 'table'"):
             df.fj.dot(table="foo", x="a", y="b")
+
+    def test_box_plot_with_a_reference_line(self, df):
+        w = (
+            df.fj.rule_x(x="c", y1=fj.min_("a"), y2=fj.max_("a"))
+            * df.fj.bar_y(x="c", y1=fj.quantile("a", 0.25), y2=fj.quantile("a", 0.75))
+            * df.fj.tick_y(x="c", y=fj.median("a"))
+            * df.fj.rule_y(y=2)
+        )
+        whiskers, box, tick, line = w._source.to_dict()["plot"]["marks"]
+        assert whiskers["table"] == box["table"] == tick["table"]
+        # One line at 2, not one for each row of the DataFrame.
+        assert line == {"mark": "ruleY", "y": 2}
+
+    def test_a_rule_rejects_data_too(self, df):
+        with pytest.raises(TypeError, match="Cannot pass 'data'"):
+            df.fj.rule_y(data=df, y=0)
 
     def test_composition_overlay(self, df):
         from fjader._widget import FjaderWidget
