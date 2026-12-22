@@ -4,8 +4,22 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import { add, avg, column, count, max, median, min, mul, sql, sum } from '@uwdata/mosaic-sql';
+import {
+	add,
+	AggregateNode,
+	avg,
+	column,
+	count,
+	literal,
+	max,
+	median,
+	min,
+	mul,
+	sql,
+	sum
+} from '@uwdata/mosaic-sql';
 import { bin, isBinExpression } from '$lib/sql/bin';
+import { quantile } from '$lib/sql/quantile';
 import { channelExprKind } from '$lib/sql/expression-utils';
 import type { ChartConfig, MarkEntry } from '$lib/config/ChartConfig.svelte';
 import { kde, normalize } from '$lib/transforms';
@@ -26,6 +40,9 @@ describe('a channel through export and back', () => {
 		['min', min('v')],
 		['max', max('v')],
 		['median', median('v')],
+		['a quantile', quantile('v', 0.25)],
+		['a quantile of a column with a comma', quantile('v, w', 0.9)],
+		['a quantile of an expression', quantile(mul(column('a'), column('b')), 0.5)],
 		['an aggregate of an expression', sum(mul(column('a'), column('b')))],
 		['count DISTINCT', count('u').distinct()],
 		['an aggregate with a FILTER', sum('v').where(sql`"k" > 3`)],
@@ -42,8 +59,20 @@ describe('a channel through export and back', () => {
 	it('a plain aggregate keeps its shorthand, and anything more is written as SQL', () => {
 		expect(fieldRefToSpec(sum('v'))).toBe('sum(v)');
 		expect(fieldRefToSpec(count())).toBe('count()');
+		expect(fieldRefToSpec(quantile('v', 0.25))).toBe('quantile(v, 0.25)');
+		expect(fieldRefToSpec(quantile('rate (%)', 0.25))).toEqual({
+			aggregate: 'quantile',
+			field: 'rate (%)',
+			p: 0.25
+		});
 		expect(fieldRefToSpec(count('u').distinct())).toEqual({ sql: 'count(DISTINCT "u")' });
 		expect(fieldRefToSpec(sum('rate (%)'))).toEqual({ aggregate: 'sum', field: 'rate (%)' });
+	});
+
+	it('a quantile_cont that quantile() would not write goes as SQL', () => {
+		const descending = new AggregateNode('quantile_cont', [column('v'), literal(-0.25)]);
+		expect(fieldRefToSpec(descending)).toEqual({ sql: String(descending) });
+		expect(String(roundTrip(descending))).toBe(String(descending));
 	});
 
 	it('an aggregate written as SQL is still read as an aggregate', () => {

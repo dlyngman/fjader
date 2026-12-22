@@ -52,6 +52,32 @@ fails after an upgrade, the density's denominator is what to read first. The bro
 separate check yet: `/test/distribution-axis` panels 13–16 draw densities, and a bar of a density
 histogram whose area is not 1 shows as a y axis out of scale with the same chart's `kde()`.
 
+## Quantiles (`quantile()`, `median()`)
+
+`quantile(field, p)` (`sql/quantile.ts`) writes `quantile_cont`. DuckDB's own `quantile` is another
+name for `quantile_disc`, which answers with a value of the column: 2 for the middle of 1, 2, 3 and
+10, where `median` and `quantile_cont` say 2.5. A box's quartiles and its median must follow one rule.
+
+Assumed: `quantile_cont(v, 0.5)` equals `median(v)`; NULLs are left out; a group with no value is
+NULL, not 0. Check: `src/lib/sql/quantile.integration.test.ts` (node engine).
+
+Neither can be answered from a preagg table (`sufficient-statistics.ts`), so a brush reads the base
+table on every move. What that costs in the browser: `/test/quantile-brush`, Run session, Save log.
+
+DuckDB-WASM v1.3.2, 2026-12-22, 200k rows into 8 groups, one statement at a time, p50 of 19:
+
+| Statement                        | ms   |
+| -------------------------------- | ---- |
+| three `quantile_cont`            | 14.1 |
+| one `quantile_cont`, a list of 3 | 9.9  |
+| three `approx_quantile`          | 36.7 |
+| `min`, `avg`, `max`              | 6.1  |
+
+Under a brush, a mark's read of its quantiles took 7.7 ms (p50) with one box chart, 8.9 with four.
+
+Decision: exact quantiles, with no approximate step while brushing; the approximate ones are the
+slower. Look again if `approx_quantile` becomes much the faster, or a read passes 16 ms.
+
 ## A share of a band (`normalize()`, `stack({ offset: 'expand' })`)
 
 Both divide a row by its band's total, in SQL, as `CASE WHEN <the row has a value> THEN CASE WHEN

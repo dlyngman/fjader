@@ -1,4 +1,5 @@
-"""FieldSpec helpers: count(), sum(), avg(), min_(), max_(), median(), bin(), window().
+"""FieldSpec helpers: count(), sum(), avg(), min_(), max_(), median(), quantile(), bin(),
+window().
 
 Users can pass these as channel values on marks, or use string shorthand.
 """
@@ -8,7 +9,7 @@ from __future__ import annotations
 import math
 import re
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Union
+from typing import TYPE_CHECKING, Any, Literal, Union
 
 if TYPE_CHECKING:
     from ._types import AggregateType
@@ -18,13 +19,17 @@ if TYPE_CHECKING:
 class AggregateField:
     """Structured aggregate field spec."""
 
-    aggregate: AggregateType
+    aggregate: AggregateType | Literal["quantile"]
     field: str | None = None
+    p: float | None = None
+    """Which quantile, 0 to 1: for ``quantile`` only."""
 
-    def to_dict(self) -> dict[str, str]:
-        result: dict[str, str] = {"aggregate": self.aggregate}
+    def to_dict(self) -> dict[str, str | float]:
+        result: dict[str, str | float] = {"aggregate": self.aggregate}
         if self.field is not None:
             result["field"] = self.field
+        if self.p is not None:
+            result["p"] = self.p
         return result
 
 
@@ -266,6 +271,16 @@ def max_(field: str) -> AggregateField:
 
 def median(field: str) -> AggregateField:
     return AggregateField(aggregate="median", field=field)
+
+
+def quantile(field: str, p: float) -> AggregateField:
+    """The ``p`` quantile, 0 (the smallest value) to 1 (the largest).
+
+    Interpolated between values: ``quantile(field, 0.5)`` is ``median(field)``.
+    """
+    if isinstance(p, bool) or not isinstance(p, (int, float)) or not 0 <= p <= 1:
+        raise ValueError(f"quantile() takes a p from 0 to 1, as 0.25; got {p!r}")
+    return AggregateField(aggregate="quantile", field=field, p=p)
 
 
 

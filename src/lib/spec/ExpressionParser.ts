@@ -24,6 +24,7 @@ import {
 	currentRow
 } from '@uwdata/mosaic-sql';
 import { bin, isBinExpression, type AutoBinNode } from '$lib/sql/bin';
+import { quantile, QUANTILE_FN } from '$lib/sql/quantile';
 import { isRollingAvgExpression, type RollingAvgNode, type SmoothMode } from '$lib/sql/rolling-avg';
 import type { FieldRef } from '$lib/types';
 import type {
@@ -39,6 +40,9 @@ import type {
 
 const AGG_PATTERN = /^(count|sum|avg|min|max|median)\(([^)]*)\)$/;
 
+/** `"quantile(field, 0.25)"`: the field up to the last comma. */
+const QUANTILE_PATTERN = /^quantile\(([^()]*),\s*([^(),]*)\)$/;
+
 const AGG_FUNCTIONS = { count, sum, avg, min, max, median } as const;
 
 /** Resolved field: a column name, expression node, or auto-bin node. */
@@ -48,7 +52,7 @@ export type ResolvedField = FieldRef | AutoBinNode;
  * Resolve a FieldSpec from a JSON spec into a value that Fjader marks accept.
  *
  * - Plain string without parens → column name (pass through)
- * - `"count()"` / `"sum(field)"` → Mosaic aggregate expression node
+ * - `"count()"` / `"sum(field)"` / `"quantile(field, 0.25)"` → aggregate expression node
  * - `{ aggregate: "count" }` → same, object form
  * - `{ bin: "field", steps: 30 }` → AutoBinNode from $lib/sql/bin
  */
@@ -62,12 +66,16 @@ export function resolveFieldSpec(spec: FieldSpec): ResolvedField {
 			const argStr = match[2].trim();
 			return resolveAggregate(fnName, argStr || undefined);
 		}
+		const q = spec.match(QUANTILE_PATTERN);
+		if (q) return resolveQuantile(q[1].trim(), q[2].trim() === '' ? undefined : Number(q[2]));
 		// Plain column name
 		return spec;
 	}
 
 	if (isAggregateFieldSpec(spec)) {
-		return resolveAggregate(spec.aggregate, spec.field);
+		return spec.aggregate === 'quantile'
+			? resolveQuantile(spec.field, spec.p)
+			: resolveAggregate(spec.aggregate, spec.field);
 	}
 
 	if (isBinFieldSpec(spec)) {
@@ -99,6 +107,11 @@ function resolveAggregate(fnName: keyof typeof AGG_FUNCTIONS, fieldName?: string
 		throw new Error(`Aggregate "${fnName}" requires a field argument`);
 	}
 	return fn(column(fieldName));
+}
+
+function resolveQuantile(fieldName: string | undefined, p: number | undefined): ResolvedField {
+	if (!fieldName) throw new Error('Aggregate "quantile" requires a field argument');
+	return quantile(fieldName, p as number);
 }
 
 function isAggregateFieldSpec(spec: FieldSpec): spec is AggregateFieldSpec {
@@ -328,9 +341,16 @@ function plainAggregate(value: unknown): AggregateFieldSpec | null {
 	};
 	if (node.type !== 'AGGREGATE' || !node.name) return null;
 	const aggregate = node.name.toLowerCase() as AggregateFieldSpec['aggregate'];
-	if (!AGG_NAMES.has(aggregate)) return null;
-	if (node.isDistinct || node.filter || (node.order?.length ?? 0) > 0) return null;
 	const args = node.args ?? [];
+	if (node.isDistinct || node.filter || (node.order?.length ?? 0) > 0) return null;
+	if (node.name.toLowerCase() === QUANTILE_FN) {
+		const field = plainColumn(args[0]);
+		const p = (args[1] as { value?: unknown } | undefined)?.value;
+		// What quantile() makes, and no other: DuckDB takes a negative p too, which import refuses.
+		const ours = args.length === 2 && typeof p === 'number' && p >= 0 && p <= 1;
+		return field != null && ours ? { aggregate: 'quantile', field, p } : null;
+	}
+	if (!AGG_NAMES.has(aggregate)) return null;
 	if (args.length === 0) return aggregate === 'count' ? { aggregate } : null;
 	if (args.length !== 1) return null;
 	const field = plainColumn(args[0]);
@@ -384,7 +404,10 @@ export function fieldRefToSpec(value: unknown): FieldSpec | null {
 		// The shorthand, where the importer's pattern reads the name back whole.
 		if (typeof spec === 'object' && 'aggregate' in spec) {
 			const field = spec.field ?? '';
-			if (SHORTHAND_FIELD.test(field)) return `${spec.aggregate}(${field})`;
+			if (SHORTHAND_FIELD.test(field)) {
+				const p = spec.p === undefined ? '' : `, ${spec.p}`;
+				return `${spec.aggregate}(${field}${p})`;
+			}
 		}
 		return spec;
 	}
