@@ -1208,10 +1208,29 @@ export class GPUCoordinator {
 		for (let i = 0; i < len; i++) {
 			this.#animatedSourcesArray[i].step();
 		}
-		for (let i = 0; i < this.#physicsCallbacks.length; i++) {
-			this.#physicsCallbacks[i]();
+		const callbacks = this.#physicsCallbacks;
+		for (let i = 0; i < callbacks.length; i++) {
+			const fn = callbacks[i];
+			try {
+				fn();
+			} catch (error) {
+				this.#dropCallback(callbacks, fn, error);
+			}
+			// Removed, by itself or by the throw: the next one is at `i` now.
+			if (callbacks[i] !== fn) i--;
 		}
 	};
+
+	/**
+	 * A callback that threw is reported and not called again: thrown on every
+	 * frame, it would otherwise fill the console, and the frame is every
+	 * chart's. What it drove stands still until its owner registers anew.
+	 */
+	#dropCallback<T>(callbacks: T[], fn: T, error: unknown): void {
+		const i = callbacks.indexOf(fn);
+		if (i !== -1) callbacks.splice(i, 1);
+		console.error('[fjader] A per-frame callback threw and will not be called again:', error);
+	}
 
 	/**
 	 * Render frame - called once per RAF with extrapolation time.
@@ -1219,6 +1238,16 @@ export class GPUCoordinator {
 	 */
 
 	#renderFrame = (extrapolationDt: number): void => {
+		const frameId = this.#frameId;
+		try {
+			this.#drawFrame(extrapolationDt);
+		} catch (error) {
+			this.#abandonFrame(frameId);
+			throw error;
+		}
+	};
+
+	#drawFrame(extrapolationDt: number): void {
 		// GPU back-pressure: skip render if too many frames are queued
 		if (this.#framesInFlight >= this.#maxFramesInFlight) {
 			return;
@@ -1338,11 +1367,33 @@ export class GPUCoordinator {
 
 		// 6. Per-frame callbacks (tooltip scheduling, etc.)
 		this.#isAnimating = this.#animatedSources.size > 0;
-		const cbLen = this.#frameCallbacks.length;
-		for (let i = 0; i < cbLen; i++) {
-			this.#frameCallbacks[i](this.#isAnimating);
+		const callbacks = this.#frameCallbacks;
+		for (let i = 0; i < callbacks.length; i++) {
+			const fn = callbacks[i];
+			try {
+				fn(this.#isAnimating);
+			} catch (error) {
+				this.#dropCallback(callbacks, fn, error);
+			}
+			if (callbacks[i] !== fn) i--;
 		}
-	};
+	}
+
+	/**
+	 * A frame that threw before it was submitted: its charts are marked drawn in
+	 * it, and with the frame id where it was they would never be gathered again.
+	 * The id moves on, and they are dirty, for the next frame to draw.
+	 */
+	#abandonFrame(frameId: number): void {
+		if (this.#frameId === frameId) this.#frameId++;
+		const charts = this.#chartsToRenderArray;
+		for (let i = 0; i < charts.length; i++) {
+			const chart = charts[i];
+			if (chart._isDirty || !this.#registeredCharts.has(chart.chartId)) continue;
+			chart._isDirty = true;
+			this.#dirtyChartsArray.push(chart);
+		}
+	}
 
 	/**
 	 * Whether a chart waits for a layer's pipeline: one compiled for other
@@ -2247,11 +2298,13 @@ export class GPUCoordinator {
 
 	invalidateChart(chartId: string): void {
 		const chart = this.#registeredCharts.get(chartId);
-		if (chart && !chart._isDirty) {
+		if (!chart) return;
+		if (!chart._isDirty) {
 			chart._isDirty = true;
 			this.#dirtyChartsArray.push(chart);
-			this.#wake();
 		}
+		// Dirty already, too: the loop may have stopped on failed frames.
+		this.#wake();
 	}
 
 	/**

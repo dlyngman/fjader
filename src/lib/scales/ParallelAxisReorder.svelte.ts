@@ -185,6 +185,8 @@ export class ParallelAxisReorder {
 	};
 
 	endReorder = (): void => {
+		// No drag: the columns changed under it (resetSprings).
+		if (this.#reorderFrom == null) return;
 		const releasedIdx = this.reorderDataIdx;
 		this.reorderDataIdx = null;
 		this.reorderCurrentX = null;
@@ -219,9 +221,20 @@ export class ParallelAxisReorder {
 		this.#reorderLastSlot = null;
 	};
 
-	/** Reset springs when axis count changes (columns added/removed). */
+	/**
+	 * The columns changed: the axes' springs, a drag under way and its order are
+	 * the old columns'. With no positions, every reader spaces the axes evenly;
+	 * the old ones would stay where they were mid-way.
+	 */
 	resetSprings(): void {
 		this.#axisSprings = [];
+		this.#axisAnimating = false;
+		this.animatedAxisXPositions = [];
+		this.#reorderFrom = null;
+		this.reorderCurrentX = null;
+		this.reorderDataIdx = null;
+		this.#reorderOriginalOrder = [];
+		this.#reorderLastSlot = null;
 	}
 
 	destroy(): void {
