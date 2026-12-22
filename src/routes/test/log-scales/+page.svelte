@@ -37,6 +37,17 @@
 				FROM points
 			`);
 
+			// Uniform along a log axis, and enough rows for a brush's preagg table
+			// (its size guard wants four rows a group).
+			await queryEngine.exec(`
+				CREATE TABLE log_many AS
+				SELECT
+					POWER(10, i * 5.0 / 200000) AS size,
+					random() AS noise,
+					CASE i % 3 WHEN 0 THEN 'A' WHEN 1 THEN 'B' ELSE 'C' END AS category
+				FROM range(200000) r(i)
+			`);
+
 			isLoaded = true;
 		} catch (error) {
 			console.error('Initialization error:', error);

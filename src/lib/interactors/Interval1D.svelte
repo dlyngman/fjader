@@ -90,6 +90,7 @@
 					// Where the spring is heading, so a table built while it is still
 					// moving fits the view it settles on.
 					domain: scaleState.domain.target,
+					space: scaleState.space,
 					pixelExtent: extent,
 					// For the size guard: how many bins the data spans at this zoom.
 					extent: scaleState.effectiveExtent
@@ -105,6 +106,7 @@
 			out[1] = domain[1];
 			out[2] = pixelExtent();
 		},
+		spaceOf: () => (scaleState instanceof LinearScaleState ? scaleState.space : undefined),
 		augment: (value) => ({
 			kind: 'range',
 			column: typeof resolvedField === 'string' ? resolvedField : (resolvedField?.toString() ?? ''),

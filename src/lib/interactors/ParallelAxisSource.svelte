@@ -78,6 +78,7 @@
 					kind: 'bin',
 					columnRef,
 					domain: state.domain.target,
+					space: state.space,
 					pixelExtent: pixels.height,
 					// For the size guard: how many bins the data spans at this zoom.
 					extent: state.effectiveExtent
@@ -94,6 +95,7 @@
 			out[1] = domain[1];
 			out[2] = pixels.height;
 		},
+		spaceOf: () => scaleState()?.space,
 		augment: (value) => ({
 			kind: 'range',
 			column,

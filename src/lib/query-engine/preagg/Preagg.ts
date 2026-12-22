@@ -16,7 +16,6 @@
  */
 
 import type { Table } from '@uwdata/flechette';
-import { binsFineEnough } from '../sufficient-statistics';
 import type { QueryDescriptor } from '../QueryEngine';
 import type { MarkHandle } from '../MarkHandle.svelte';
 import type { FilterGroup } from '../FilterGroup.svelte';
@@ -29,6 +28,7 @@ import {
 	markKeys,
 	estimateGroups,
 	activeDimsKeyOf,
+	binFineEnough,
 	binFitsView,
 	fnvHash,
 	type ActiveDim,
@@ -39,6 +39,7 @@ import {
 } from './plan';
 import { BuildQueue, type QueuedBuild } from './BuildQueue';
 import { ident } from '$lib/sql/text';
+import { sameSpace, spaceKey } from '$lib/scales/scale-space';
 
 /**
  * How many preagg tables no mark uses are kept. Every settle after a filter or
@@ -312,7 +313,8 @@ export class Preagg {
 					activeSourceId,
 					dimsKey,
 					bakedClauses,
-					view: source.view ?? null
+					view: source.view ?? null,
+					spaceOf: source.spaceOf ?? null
 				},
 				creation: plan.creation,
 				mismatch: null,
@@ -555,7 +557,9 @@ export class Preagg {
 					},
 					view: { v0: out[i], v1: out[i + 1], pixelExtent: out[i + 2] },
 					fits: binFitsView(meta, out[i], out[i + 1], out[i + 2]),
-					fineEnough: binsFineEnough(meta.scaleFactor, out[i + 1] - out[i], out[i + 2])
+					fineEnough: binFineEnough(meta, out[i], out[i + 1], out[i + 2]),
+					space: spaceKey(meta.space),
+					spaceNow: spaceKey(build.basis.spaceOf?.(bin - 1) ?? meta.space)
 				});
 			}
 			return { dims };
@@ -630,6 +634,7 @@ export class Preagg {
 		for (const [sourceId, state] of own.tables) {
 			if (
 				state.basis.parts === reg.descriptor.parts &&
+				this.#inSpacesNow(state) &&
 				this.#binsFineEnough(state) &&
 				bakedClausesHold(reg.descriptor.route ?? NO_ROUTE, selection, state)
 			) {
@@ -667,7 +672,24 @@ export class Preagg {
 			const d1 = out[bin * 3 + 1];
 			const extent = out[bin * 3 + 2];
 			bin++;
-			if (!binsFineEnough(meta.scaleFactor, d1 - d0, extent)) return false;
+			if (!binFineEnough(meta, d0, d1, extent)) return false;
+		}
+		return true;
+	}
+
+	/**
+	 * Whether a table's bins are in the space its source's axes have now. A
+	 * scale's type changed (linear to log) with no hover since leaves the old
+	 * type's table, whose bins are not the new axis's pixels.
+	 */
+	#inSpacesNow(state: PreaggState): boolean {
+		const { spaceOf } = state.basis;
+		if (!spaceOf) return true;
+		let bin = 0;
+		for (const meta of state.activeMeta) {
+			if (meta.kind !== 'bin') continue;
+			const now = spaceOf(bin++);
+			if (now && !sameSpace(meta.space, now)) return false;
 		}
 		return true;
 	}
@@ -677,6 +699,7 @@ export class Preagg {
 	 * source's view callback. An unknown view keeps it.
 	 */
 	#binsFitCurrentView(state: PreaggState): boolean {
+		if (!this.#inSpacesNow(state)) return false;
 		const { view } = state.basis;
 		if (!view) return true;
 		const out = this.#viewScratch;

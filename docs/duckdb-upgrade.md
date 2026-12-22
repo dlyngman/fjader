@@ -309,12 +309,40 @@ that precision, on purpose: a version that made `epoch()` exact would still pass
 ## A brush's pixel bins (`buildBinExpr`, `src/lib/query-engine/sufficient-statistics.ts`)
 
 A preagg table bins a brush's axis at pixel width across a window around the view, with one edge
-bin below it and one above. The bin is compared as a DOUBLE and cast to INTEGER only in the
-`ELSE` branch: far from a deep view a row is billions of bins away.
+bin below it and one above. The bins are uniform in the scale's space (`src/lib/scales/scale-space.ts`):
+of the value, of its `LN` on a log axis, of `SIGN(v) * LN(1 + ABS(v / c))` on a symlog one. The value
+itself is compared with the window's ends, in data values, and only a row inside is converted and cast
+to INTEGER: far from a deep view a row is billions of bins away.
 
-| Assumption                                                                                                          | Check                                                                                                                                                                            | If it fails                                                                                             |
-| ------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
-| A `CASE` branch is evaluated only for the rows that reach it: the `ELSE`'s cast never sees a row the `WHEN`s caught | node: `preagg-validity.integration.test.ts`, "bins rows far outside a deep view"; browser: `/test/time-precision`, a brush at the last minute, no `preagg failed` in the console | at a deep view every preagg build fails with an INT32 conversion error, and brushes read the base table |
+`node scripts/measure/bin_expr.mjs native`, then `wasm`: the costs below, and every fact in the table
+but the first.
+
+| Assumption                                                                                                                                                                                              | Check                                                                                                                                                                                         | If it fails                                                                                                               |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| A `CASE` branch is evaluated only for the rows that reach it: the `ELSE`'s cast never sees a row the `WHEN`s caught                                                                                     | node: `preagg-validity.integration.test.ts`, "bins rows far outside a deep view"; browser: `/test/time-precision`, a brush at the last minute, no `preagg failed` in the console              | at a deep view every preagg build fails with an INT32 conversion error, and brushes read the base table                   |
+| `LN` of 0 or less raises an error, for the whole query, and the `CASE` above keeps such rows from it                                                                                                    | node: `preagg-scale-space.integration.test.ts` (zeros, negatives, NULL, NaN and infinities on log and symlog axes); browser: chart 9 of `/test/log-scales`, no `preagg failed` in the console | an engine that gives NULL or -inf instead is no harm; one that evaluates the branch early fails every build on a log axis |
+| NaN sorts above every number: `NaN >= x` is true                                                                                                                                                        | node: the same file                                                                                                                                                                           | a NaN reaches the cast to INTEGER, and the build fails                                                                    |
+| A number written bare is a DECIMAL, and cast to DOUBLE it is off in the last bits for about 1 in 20 (1,073 of 20,000 native, 1,098 WASM); a quoted one, `CAST('0.1' AS DOUBLE)`, is exact (`doubleSql`) | the script                                                                                                                                                                                    | bare literals could be written again; quoted ones stay right                                                              |
+| `LN` and JavaScript's `Math.log` agree but for the last bits (about 1 value in 130): the rows' bins come from one, the brush's from the other                                                           | the script: of about 27,000 values on bin edges, 3 fell one bin over on native, none on WASM                                                                                                  | rows on the very edge of a brush are counted a pixel off. Many more than that: work out the brush's bins in SQL too       |
+
+Measured 2026-12-22, a table grouped by the bin, one thread, median of 7. Every form gave the same bins.
+
+| Form                                                      | Axis   | Native 1.4.4, 5M rows | WASM 1.3.2 (in node), 1M rows |
+| --------------------------------------------------------- | ------ | --------------------- | ----------------------------- |
+| the bin compared (`FLOOR(…)` written three times), before | linear | 102 ms                | 35 ms                         |
+|                                                           | log    | 189 ms                | 74 ms                         |
+|                                                           | symlog | 121 ms                | 50 ms                         |
+| `FLOOR(…)` once, in `GREATEST(-1, LEAST(bins, …))`        | linear | 136 ms                | 110 ms                        |
+|                                                           | log    | 154 ms                | 118 ms                        |
+|                                                           | symlog | 150 ms                | 120 ms                        |
+| **the value compared with the window's ends**             | linear | 80 ms                 | 26 ms                         |
+|                                                           | log    | 110 ms                | 40 ms                         |
+|                                                           | symlog | 97 ms                 | 41 ms                         |
+
+Decided: the value is compared. It is the fastest on both engines and needs no case of its own for NULL
+or for what `LN` refuses. Worth another look if `GREATEST`/`LEAST` comes out ahead in the browser's
+engine, where it is the slowest today though it is not on native for a log axis: a timing from one
+engine does not transfer.
 
 ## Recorded earlier, not checked again when this page was written
 
