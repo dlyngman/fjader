@@ -1,6 +1,8 @@
 <script>
+	import { count } from '@uwdata/mosaic-sql';
 	import {
 		ChartContainer,
+		BarMarkY,
 		Grid,
 		Crosshair,
 		DotsMark,
@@ -196,6 +198,39 @@
 				/>
 
 				<Crosshair />
+			</ChartContainer>
+		</div>
+
+		<!-- 9. A brush on a log axis, read by an aggregated mark -->
+		<div class="chart-wrapper">
+			<h3>Brush on a log axis, counted (200k rows, uniform along the axis)</h3>
+			<p>
+				Drag to brush about a decade, then slide the brush along the axis: the bars below hold
+				still, at a fifth of the rows. Change the axis's type in the palette (right click) and brush
+				again.
+			</p>
+			<ChartContainer xLabel="size_9" yLabel="noise_9">
+				<AxisBottom />
+				<AxisLeft />
+				<Grid />
+				<DotsMark
+					table="log_many"
+					x="size"
+					y="noise"
+					r={1}
+					opacity={0.2}
+					preferredXScaleType="log"
+				/>
+				<IntervalX selection="log-scales-9" />
+			</ChartContainer>
+		</div>
+		<div class="chart-wrapper">
+			<h3>Rows in the brush above</h3>
+			<ChartContainer yLabel="count_9">
+				<AxisBottom />
+				<AxisLeft />
+				<Grid />
+				<BarMarkY table="log_many" x="category" y={count()} selection="log-scales-9" />
 			</ChartContainer>
 		</div>
 	</div>

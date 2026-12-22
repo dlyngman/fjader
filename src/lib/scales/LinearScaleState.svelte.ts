@@ -19,6 +19,7 @@ import { untrack } from 'svelte';
  */
 export type ValueFormat = string | ((value: unknown) => string);
 import { countScaleRead, READ_LINEAR } from './debug/scale-reads.svelte';
+import { LINEAR_SPACE, type ScaleSpace } from './scale-space';
 
 /** How far past the data a user may pan, in data widths (`xPanLimit` unset). */
 export const DEFAULT_PAN_LIMIT = 10;
@@ -274,6 +275,11 @@ export class LinearScaleState {
 	// --- Discriminant for union narrowing ---
 	get scaleType(): 'linear' | 'time' | 'log' | 'symlog' {
 		return 'linear';
+	}
+
+	/** The space this scale is linear in (scale-space.ts). One object, so reading it allocates nothing. */
+	get space(): ScaleSpace {
+		return LINEAR_SPACE;
 	}
 
 	/** Whether this scale supports interactive pan and zoom. */

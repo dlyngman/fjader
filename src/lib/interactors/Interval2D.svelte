@@ -87,6 +87,7 @@
 					kind: 'bin',
 					columnRef: xColumnRef,
 					domain: x.domain.target,
+					space: x.space,
 					pixelExtent: pixels.width,
 					extent: x.effectiveExtent
 				},
@@ -94,6 +95,7 @@
 					kind: 'bin',
 					columnRef: yColumnRef,
 					domain: y.domain.target,
+					space: y.space,
 					pixelExtent: pixels.height,
 					extent: y.effectiveExtent
 				}
@@ -114,6 +116,7 @@
 			out[4] = yDomain[1];
 			out[5] = pixels.height;
 		},
+		spaceOf: (bin) => linear(bin === 0 ? chart.xScaleState : chart.yScaleState)?.space,
 		augment: (value) => ({
 			kind: 'range',
 			label: `${typeof resolvedXField === 'string' ? resolvedXField : resolvedXField?.toString()} × ${typeof resolvedYField === 'string' ? resolvedYField : resolvedYField?.toString()}`,

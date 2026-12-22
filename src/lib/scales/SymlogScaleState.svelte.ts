@@ -10,6 +10,7 @@ import { PerView, distinctSpecifier, pointFormat } from './point-format';
 import { LinearScaleState, DEFAULT_PAN_LIMIT, DEFAULT_ZOOM_LIMIT } from './LinearScaleState.svelte';
 import type { LinearScaleOptions, GpuScaleState } from './LinearScaleState.svelte';
 import type { GPUCoordinator } from '$lib/gpu/GPUCoordinator.svelte';
+import type { ScaleSpace } from './scale-space';
 
 export interface SymlogScaleOptions extends LinearScaleOptions {
 	constant?: number;
@@ -28,7 +29,12 @@ export class SymlogScaleState extends LinearScaleState {
 		return 'symlog' as const;
 	}
 
+	override get space(): ScaleSpace {
+		return this.#space;
+	}
+
 	#constant: number;
+	#space: ScaleSpace;
 	#symlogScale: ScaleSymLog<number, number>;
 	static #pointFormat = format('.4~s');
 	#view = () => this.domain.current;
@@ -50,6 +56,7 @@ export class SymlogScaleState extends LinearScaleState {
 	) {
 		super(name, extent, type ?? 'symlog', zoomLimits, options, gpuCoordinator);
 		this.#constant = options.constant ?? 1;
+		this.#space = { kind: 'symlog', constant: this.#constant };
 		this.#symlogScale = scaleSymlog().constant(this.#constant);
 		this._reinitScale();
 	}

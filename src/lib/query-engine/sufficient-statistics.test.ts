@@ -160,7 +160,8 @@ describe('buildBinExpr', () => {
 		const sql = expr.toString();
 		expect(sql).toMatch(/FLOOR/i);
 		expect(sql).toMatch(/INTEGER/i);
-		expect(sql).toMatch(/CASE WHEN .* < 0 THEN -1 WHEN .* >= 2400 THEN 2400 ELSE/);
+		// The window in data values: [-100, 200).
+		expect(sql).toMatch(/CASE WHEN .* < .*'-100'.* THEN -1 WHEN .* >= .*'200'.* THEN 2400 ELSE/);
 		expect(d0).toBe(-100); // one viewport below the domain
 		expect(scaleFactor).toBe(8); // 800 / 100
 		expect(bins).toBe(2400); // three viewports of 800 px

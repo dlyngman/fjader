@@ -55,6 +55,7 @@ import type {
 } from '../CrossfilterSelection.svelte';
 import type { QueryDescriptor } from '../QueryEngine';
 import { dimMatch, ident } from '$lib/sql/text';
+import { LINEAR_SPACE, spaceKey, toSpace, type ScaleSpace } from '$lib/scales/scale-space';
 
 /** What planning needs from the categorical identity. */
 export type PreaggIdentity = Pick<
@@ -87,6 +88,12 @@ export interface ActivationSource {
 	 * allocate.
 	 */
 	view?: (out: Float64Array) => void;
+	/**
+	 * The space of a bin dim's axis now, by the dim's place among the bin dims:
+	 * a scale's type can change with no new hover. Read on every query, so it
+	 * must not allocate. Absent, or undefined: as when the table was built.
+	 */
+	spaceOf?: (bin: number) => ScaleSpace | undefined;
 }
 
 /** What a preagg table was built from. It serves brush queries only while this still holds. */
@@ -103,6 +110,8 @@ export interface PreaggBasis {
 	bakedClauses: Clause[];
 	/** The source's current view, for the bin resolution check (bin dims only). */
 	view: ((out: Float64Array) => void) | null;
+	/** The spaces of the source's axes now (ActivationSource.spaceOf). */
+	spaceOf: ((bin: number) => ScaleSpace | undefined) | null;
 }
 
 /** The filter-independent parts of a preagg table's SELECT. */
@@ -148,12 +157,19 @@ export const PAD_COLUMN = '__pad';
 
 /**
  * How each active dim appears in a preagg table. A `bin` dim is a pixel-bin
- * index over a window (`buildBinExpr`): bins 0 .. bins - 1 from d0, with -1
+ * index over a window (`buildBinExpr`, in `space`): bins 0 .. bins - 1 from d0, with -1
  * and `bins` for everything outside it. A `value` dim is a column holding the
  * field's ids (`byId`) or its raw values, in the source's field order.
  */
 export type ActiveMeta =
-	| { kind: 'bin'; alias: string; d0: number; scaleFactor: number; bins: number }
+	| {
+			kind: 'bin';
+			alias: string;
+			space: ScaleSpace;
+			d0: number;
+			scaleFactor: number;
+			bins: number;
+	  }
 	| { kind: 'value'; field: string; column: string; byId: boolean };
 
 /**
@@ -249,20 +265,23 @@ export function planPreagg(
 	dims.forEach((dim, i) => {
 		const alias = `__active${i}`;
 		if (dim.kind === 'bin') {
-			const { expr, d0, scaleFactor, bins } = buildBinExpr(
+			const { expr, space, d0, scaleFactor, bins } = buildBinExpr(
 				dim.columnRef,
 				dim.domain,
-				dim.pixelExtent
+				dim.pixelExtent,
+				dim.space
 			);
 			preaggCols[alias] = expr;
 			activeGroupBy.push(column(alias));
 			binOrder.push(column(alias));
-			activeMeta.push({ kind: 'bin', alias, d0, scaleFactor, bins });
+			activeMeta.push({ kind: 'bin', alias, space, d0, scaleFactor, bins });
 			// The window's bins plus the two edge bins, or fewer when the data
 			// spans less than the window at this resolution.
-			const dataBins = dim.extent
-				? Math.ceil((dim.extent[1] - dim.extent[0]) * scaleFactor) + 1
+			const dataSpan = dim.extent
+				? toSpace(space, dim.extent[1]) - toSpace(space, dim.extent[0])
 				: Infinity;
+			// Not a number for an extent the space has no place for (0 on a log axis).
+			const dataBins = Number.isFinite(dataSpan) ? Math.ceil(dataSpan * scaleFactor) + 1 : Infinity;
 			const binned = collectColumns(dim.columnRef);
 			activeKeys.push({
 				column: binned.length === 1 ? binned[0].column : null,
@@ -621,10 +640,12 @@ function walkActive(
 			number,
 			number
 		];
-		const binLo = Math.floor((range[0] - meta.d0) * meta.scaleFactor);
-		const binHi = Math.floor((range[1] - meta.d0) * meta.scaleFactor);
+		const binLo = Math.floor((toSpace(meta.space, range[0]) - meta.d0) * meta.scaleFactor);
+		const binHi = Math.floor((toSpace(meta.space, range[1]) - meta.d0) * meta.scaleFactor);
 		// A brush end past the table's window falls in an edge bin, which
 		// holds everything beyond it: not answerable here, so the base table.
+		// So is one with no place in the space (0 or less on a log axis: -Infinity
+		// or NaN, which this lets through no more than a number out of range).
 		if (!(binLo >= 0 && binHi < meta.bins)) return false;
 		active.bounds[2 * bin] = binLo;
 		active.bounds[2 * bin + 1] = binHi;
@@ -1052,12 +1073,29 @@ function realRowsSQL(creation: PreaggCreation, filters: FilterExpr[], ordered: b
 }
 
 /**
- * What the active dims' columns are: bin column, or value field. A bin dim's
- * domain and pixel extent are left out: a table built at another view still
- * answers it while it fits that view (binFitsView).
+ * What the active dims' columns are: bin column and the space it is binned in,
+ * or value field. A bin dim's domain and pixel extent are left out: a table
+ * built at another view still answers it while it fits that view (binFitsView).
  */
 export function activeDimsKeyOf(dims: ActiveDim[]): string {
-	return dims.map((d) => (d.kind === 'bin' ? `bin|${d.columnRef}` : `value|${d.field}`)).join(';');
+	return dims
+		.map((d) =>
+			d.kind === 'bin'
+				? `bin|${spaceKey(d.space ?? LINEAR_SPACE)}|${d.columnRef}`
+				: `value|${d.field}`
+		)
+		.join(';');
+}
+
+/** Whether one bin dim's bins are as fine as the pixels of a view of [v0, v1] (binsFineEnough). */
+export function binFineEnough(
+	meta: Extract<ActiveMeta, { kind: 'bin' }>,
+	v0: number,
+	v1: number,
+	pixelExtent: number
+): boolean {
+	const span = toSpace(meta.space, v1) - toSpace(meta.space, v0);
+	return binsFineEnough(meta.scaleFactor, span, pixelExtent);
 }
 
 /**
@@ -1075,11 +1113,12 @@ export function binFitsView(
 	v1: number,
 	pixelExtent: number
 ): boolean {
-	if (!binsFineEnough(meta.scaleFactor, v1 - v0, pixelExtent)) return false;
+	if (!binFineEnough(meta, v0, v1, pixelExtent)) return false;
 	// The window is the built view plus BIN_WINDOW_MARGIN views each side.
 	const width = meta.bins / meta.scaleFactor;
 	const inset = ((width / (1 + 2 * BIN_WINDOW_MARGIN)) * BIN_WINDOW_MARGIN) / 2;
-	return !(v0 < meta.d0 + inset || v1 > meta.d0 + width - inset);
+	const { space, d0 } = meta;
+	return !(toSpace(space, v0) < d0 + inset || toSpace(space, v1) > d0 + width - inset);
 }
 
 /** A field as SQL: the text its identity records, or the column of that name. */

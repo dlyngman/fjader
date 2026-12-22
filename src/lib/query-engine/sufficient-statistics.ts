@@ -49,6 +49,14 @@ import {
 	type ExactOrder
 } from './query-builder';
 import type { BinPadding } from '$lib/types';
+import {
+	LINEAR_SPACE,
+	doubleSql,
+	fromSpace,
+	toSpace,
+	toSpaceSql,
+	type ScaleSpace
+} from '$lib/scales/scale-space';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -57,8 +65,10 @@ import type { BinPadding } from '$lib/types';
 export interface BrushActivation {
 	/** Column expression the brush filters on (may include epoch transform). */
 	columnRef: ExprNode;
-	/** Scale domain for computing bin width. */
+	/** The scale's domain, in data values, for computing bin width. */
 	domain: [number, number];
+	/** The space the axis is linear in, where a pixel is a pixel wide; absent: linear. */
+	space?: ScaleSpace;
 	/** Chart dimension in pixels for bin resolution. */
 	pixelExtent: number;
 }
@@ -76,6 +86,8 @@ export interface PreaggAnalysis {
 
 export interface BinExprResult {
 	expr: ExprNode;
+	/** The space `d0` and `scaleFactor` are in. */
+	space: ScaleSpace;
 	/** Start of the binned window: bin i covers [d0 + i / scaleFactor, d0 + (i + 1) / scaleFactor). */
 	d0: number;
 	scaleFactor: number;
@@ -261,38 +273,58 @@ export function rewriteForPreagg(
  * exactly by bin index; the edge bins are never selected, so a brush reaching
  * past the window reads the base table instead.
  *
- * Produces, with fine = FLOOR((columnRef - d0) * scaleFactor), a DOUBLE:
- * CASE WHEN fine < 0 THEN -1 WHEN fine >= bins THEN bins ELSE CAST(fine AS INTEGER) END
- * (a NULL value stays NULL).
+ * The bins are uniform in the scale's `space`, as its pixels are, and so are
+ * `d0` and `scaleFactor`. Produces, with the window [lo, hi) in data values:
+ *
+ * CASE WHEN v < lo THEN -1 WHEN v >= hi THEN bins
+ * ELSE CAST(FLOOR((toSpace(v) - d0) * scaleFactor) AS INTEGER) END
+ *
+ * Only a row in the window is converted and cast. So the logarithm is taken
+ * once a row at most, and never of 0 or less, which DuckDB refuses: on a log
+ * axis `lo` is positive. NULL stays NULL; NaN sorts above every number, so it
+ * is in the upper edge bin. Costs measured, and the forms this was chosen
+ * over: docs/duckdb-upgrade.md.
  */
 export function buildBinExpr(
 	columnRef: ExprNode,
 	domain: [number, number],
-	pixelExtent: number
+	pixelExtent: number,
+	space: ScaleSpace = LINEAR_SPACE
 ): BinExprResult {
-	const span = domain[1] - domain[0];
+	const start = toSpace(space, domain[0]);
+	const span = toSpace(space, domain[1]) - start;
 	const scaleFactor = pixelExtent / span;
-	const d0 = domain[0] - BIN_WINDOW_MARGIN * span;
+	const d0 = start - BIN_WINDOW_MARGIN * span;
 	const bins = Math.ceil(pixelExtent * (1 + 2 * BIN_WINDOW_MARGIN));
+
+	// The window's ends in data values, finite and on a log axis positive: a
+	// window wider than a DOUBLE's range would end at Infinity, or at 0, which
+	// would let a row's 0 through to the logarithm.
+	const least = space.kind === 'log' ? MIN_NORMAL : -Number.MAX_VALUE;
+	const lo = Math.max(least, fromSpace(space, d0));
+	const hi = Math.min(Number.MAX_VALUE, fromSpace(space, d0 + bins / scaleFactor));
 
 	// In DOUBLE, as the query-time bin filter computes it in JS. A number literal
 	// such as 1.4107142857142858 is a DECIMAL to DuckDB, and an integer column
 	// minus a whole d0 stays an integer: their product overflowed DECIMAL(18).
-	const value = cast(columnRef, 'DOUBLE');
-	// Compared as a DOUBLE, and cast only inside the window: a row far from a
-	// deep view (years from a minute wide one) is billions of bins away, past
-	// what an INTEGER holds, and the cast would fail the whole query.
-	const fine = floor(mul(sub(value, literal(d0)), literal(scaleFactor))) as ExprNode;
-	const idx = cast(fine, 'INTEGER') as ExprNode;
+	const value = cast(columnRef, 'DOUBLE') as ExprNode;
+	// Cast only inside the window: a row far from a deep view (years from a
+	// minute wide one) is billions of bins away, past what an INTEGER holds, and
+	// the cast would fail the whole query.
+	const at = sub(toSpaceSql(space, value), doubleSql(d0));
+	const idx = cast(floor(mul(at, doubleSql(scaleFactor))), 'INTEGER') as ExprNode;
 	const expr =
-		sql`CASE WHEN ${fine} < 0 THEN -1 WHEN ${fine} >= ${bins} THEN ${bins} ELSE ${idx} END` as ExprNode;
+		sql`CASE WHEN ${value} < ${doubleSql(lo)} THEN -1 WHEN ${value} >= ${doubleSql(hi)} THEN ${bins} ELSE ${idx} END` as ExprNode;
 
-	return { expr, d0, scaleFactor, bins };
+	return { expr, space, d0, scaleFactor, bins };
 }
+
+/** The smallest DOUBLE with full precision. */
+const MIN_NORMAL = 2.2250738585072014e-308;
 
 /**
  * Whether bins at `scaleFactor` are at least as fine as the pixels of a view
- * of `span` over `pixelExtent`. An unknown view (no span or extent) passes.
+ * of `span` (in the bins' space) over `pixelExtent`. An unknown view (no span or extent) passes.
  * One rule for the query-time check and for keeping a table on activation.
  */
 export function binsFineEnough(scaleFactor: number, span: number, pixelExtent: number): boolean {

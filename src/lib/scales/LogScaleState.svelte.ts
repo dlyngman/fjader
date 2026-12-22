@@ -10,6 +10,7 @@ import { PerView, distinctSpecifier, pointFormat } from './point-format';
 import { LinearScaleState, DEFAULT_PAN_LIMIT, DEFAULT_ZOOM_LIMIT } from './LinearScaleState.svelte';
 import type { LinearScaleOptions, GpuScaleState } from './LinearScaleState.svelte';
 import type { GPUCoordinator } from '$lib/gpu/GPUCoordinator.svelte';
+import { LOG_SPACE, type ScaleSpace } from './scale-space';
 
 const LOG_MIN_CLAMP = 1e-10;
 
@@ -24,6 +25,10 @@ const LOG_MIN_CLAMP = 1e-10;
 export class LogScaleState extends LinearScaleState {
 	override get scaleType(): 'log' {
 		return 'log' as const;
+	}
+
+	override get space(): ScaleSpace {
+		return LOG_SPACE;
 	}
 
 	#logScale: ScaleLogarithmic<number, number> = scaleLog();

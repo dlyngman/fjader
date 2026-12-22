@@ -21,7 +21,7 @@ import type {
 	FilterSchema,
 	SourceRegistration
 } from './CrossfilterSelection.svelte';
-import type { ActiveDim, QueryEngine } from './QueryEngine';
+import type { ActivationSource, ActiveDim, QueryEngine } from './QueryEngine';
 import { togglePredicate } from './toggle-predicate';
 import { identityKeyFor } from './identity-key';
 import { FieldActivity } from './FieldActivity.svelte';
@@ -60,6 +60,8 @@ export interface SourceOpts extends SourceRegistration {
 	 * while its bins are as fine as the pixels.
 	 */
 	view?: (out: Float64Array) => void;
+	/** The space of each bin dim's axis now (ActivationSource.spaceOf); absent: linear and fixed. */
+	spaceOf?: ActivationSource['spaceOf'];
 	/**
 	 * Schema metadata for UI filter pills, derived from the clause value. Run
 	 * once per write and stored on the clause.
@@ -310,13 +312,15 @@ export class FilterGroup {
 
 		let dims: ActiveDim[] = [];
 		let view: SourceOpts['view'];
+		let spaceOf: SourceOpts['spaceOf'];
 		let categoricalKey: string | null = null;
 		for (const opts of registrations) {
 			if (opts.activeDims && dims.length === 0) dims = opts.activeDims();
 			view ??= opts.view;
+			spaceOf ??= opts.spaceOf;
 			categoricalKey ??= opts.categorical?.key ?? null;
 		}
-		this.#engine.activate(this, { sourceId, categoricalKey, dims, view });
+		this.#engine.activate(this, { sourceId, categoricalKey, dims, view, spaceOf });
 	}
 
 	// -----------------------------------------------------------------
