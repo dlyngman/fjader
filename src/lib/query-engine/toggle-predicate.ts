@@ -8,15 +8,45 @@ import {
 	type ExprNode
 } from '@uwdata/mosaic-sql';
 
+/** The types whose values the browser reads as a number that is not one in SQL. */
+const TEMPORAL = /^(DATE|TIME|TIMESTAMP(_S|_MS|_NS)?|TIMESTAMP WITH TIME ZONE)$/;
+
+/**
+ * A category's value, as read from its dim, back in SQL. `type` is the dim
+ * column's (FieldIdentity.type), null where it is not known.
+ *
+ * A date or a timestamp reaches JS as milliseconds since 1970, a time as
+ * microseconds since midnight, and DuckDB compares neither with a number. The
+ * column stays bare, so the filter still prunes by its statistics. Exact to the
+ * microsecond, which is as fine as the number is for a TIMESTAMP_NS.
+ */
+export function categoryLiteral(value: unknown, type: string | null): ExprNode {
+	const at = value instanceof Date ? value.getTime() : value;
+	if (typeof at !== 'number' || type === null || !TEMPORAL.test(type)) return literal(value);
+	const instant = `make_timestamp(${Math.round(type === 'TIME' ? at : at * 1000)}::BIGINT)`;
+	// A cast to TIMESTAMPTZ reads the session's zone, unless the text names one.
+	const text =
+		type === 'TIMESTAMP WITH TIME ZONE'
+			? `(${instant}::VARCHAR || '+00')::${type}`
+			: `${instant}::${type}`;
+	return sqlTag([text] as unknown as TemplateStringsArray) as ExprNode;
+}
+
 /**
  * A toggle's clause over its selected tuples: `IN` for one field, an `OR` of
  * `IS NOT DISTINCT FROM` tuples for several, so a NULL member matches NULL.
  *
  * The caller maps each field to an expression: its identity SQL against the
  * base table, or a preagg table's `__activeN` column. One builder serves both,
- * so a predicate is never rewritten after the fact.
+ * so a predicate is never rewritten after the fact. `types` are the fields'
+ * types where the tuples hold their values (categoryLiteral), null for ids.
  */
-export function togglePredicate(exprs: ExprNode[], tuples: unknown[][]): ExprNode {
+export function togglePredicate(
+	exprs: ExprNode[],
+	tuples: unknown[][],
+	types: (string | null)[] = []
+): ExprNode {
+	const literalOf = (v: unknown, i: number) => categoryLiteral(v, types[i] ?? null);
 	if (exprs.length === 1) {
 		// NULL is a category, but `IN (…, NULL)` never matches it: NULL = NULL is
 		// not true. It goes beside the list as IS NULL instead.
@@ -27,14 +57,16 @@ export function togglePredicate(exprs: ExprNode[], tuples: unknown[][]): ExprNod
 			real.length > 0
 				? isIn(
 						exprs[0],
-						real.map((v) => literal(v))
+						real.map((v) => literalOf(v, 0))
 					)
 				: null;
 		const isNull = hasNull ? isNotDistinct(exprs[0], literal(null)) : null;
 		if (inList && isNull) return or([inList, isNull]);
 		return inList ?? isNull ?? isIn(exprs[0], []);
 	}
-	const clauses = tuples.map((t) => sqlAnd(t.map((v, i) => isNotDistinct(exprs[i], literal(v)))));
+	const clauses = tuples.map((t) =>
+		sqlAnd(t.map((v, i) => isNotDistinct(exprs[i], literalOf(v, i))))
+	);
 	return clauses.length === 1 ? clauses[0] : or(clauses);
 }
 

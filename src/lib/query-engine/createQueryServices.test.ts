@@ -10,6 +10,7 @@ function mockEngine() {
 		onClauseChange: vi.fn(),
 		forgetSource: vi.fn(),
 		identitySqlFor: () => null,
+		peekIdentity: () => null,
 		onSourceMade: () => () => {},
 		onIdentityReset: () => () => {}
 	};

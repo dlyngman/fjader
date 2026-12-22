@@ -14,7 +14,8 @@ function mockEngine(sqlFor: Record<string, string> = {}) {
 		onFilterChange: vi.fn(),
 		onClauseChange: vi.fn(),
 		forgetSource: vi.fn(),
-		identitySqlFor: (field: string) => sqlFor[field] ?? null
+		identitySqlFor: (field: string) => sqlFor[field] ?? null,
+		peekIdentity: () => null
 	};
 	return {
 		engine: engine as unknown as QueryEngine,
