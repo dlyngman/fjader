@@ -1,5 +1,7 @@
-import { describe, it, expect, vi } from 'vitest';
+import { afterEach, describe, it, expect, vi } from 'vitest';
+import { BandScaleState } from './BandScaleState.svelte';
 import { categoryFormatter } from './category-format';
+import { FieldIdentity } from '$lib/query-engine/categorical-identity';
 import { formatDate, formatInstant, formatTimeOfDay } from './format-date';
 
 const DAY = Date.UTC(2024, 2, 1);
@@ -47,15 +49,45 @@ describe('a category of a date or a time', () => {
 });
 
 describe('a category of any other type', () => {
-	it('reads as itself, whatever the format', () => {
-		const format = vi.fn(() => 'formatted');
+	const warned = () => vi.spyOn(console, 'warn').mockImplementation(() => {});
+	afterEach(() => vi.restoreAllMocks());
+
+	it('reads as itself with no format, a year without a comma', () => {
 		for (const type of ['VARCHAR', 'INTEGER', 'INTERVAL', null]) {
-			for (const f of [null, '%Y', format]) {
-				expect(categoryFormatter(type, f)(2021)).toBe('2021');
-				expect(categoryFormatter(type, f)('a')).toBe('a');
-				expect(categoryFormatter(type, f)(null)).toBe('(null)');
-			}
+			expect(categoryFormatter(type)(2021)).toBe('2021');
+			expect(categoryFormatter(type)('a')).toBe('a');
+			expect(categoryFormatter(type)(true)).toBe('true');
+			expect(categoryFormatter(type)(null)).toBe('(null)');
 		}
+	});
+
+	it('is written by a d3 specifier when it is a number, and text is left alone', () => {
+		expect(categoryFormatter('DOUBLE', '.1f')(2.25)).toBe('2.3');
+		expect(categoryFormatter('BIGINT', ',d')(2021n)).toBe('2,021');
+		expect(categoryFormatter('VARCHAR', '.1f')('2.25')).toBe('2.25');
+		expect(categoryFormatter('BOOLEAN', '.1f')(true)).toBe('true');
+	});
+
+	it('is handed to a function as it is, but NULL is not', () => {
+		const format = vi.fn((v: unknown) => `<${v}>`);
+		expect(categoryFormatter('VARCHAR', format)('a')).toBe('<a>');
+		expect(categoryFormatter('INTEGER', format)(2021)).toBe('<2021>');
+		expect(categoryFormatter('VARCHAR', format)(null)).toBe('(null)');
+		expect(format).toHaveBeenCalledTimes(2);
+	});
+
+	it('reads as itself under a format for dates, which says so once', () => {
+		const warn = warned();
+		for (const format of ['%b %d', (d: unknown) => (d as Date).toISOString()]) {
+			const write = categoryFormatter('INTEGER', format);
+			expect([2020, 2021].map(write)).toEqual(['2020', '2021']);
+		}
+		expect(warn).toHaveBeenCalledTimes(2);
+	});
+
+	it('is not formatted while its type is not known', () => {
+		const format = vi.fn(() => 'formatted');
+		for (const f of ['.1f', format]) expect(categoryFormatter(null, f)(DAY)).toBe(String(DAY));
 		expect(format).not.toHaveBeenCalled();
 	});
 });
@@ -75,8 +107,23 @@ describe('the formatter', () => {
 			categoryFormatter('DATE', '%Y'),
 			categoryFormatter('DATE', a),
 			categoryFormatter('DATE', b),
-			categoryFormatter('TIME', a)
+			categoryFormatter('TIME', a),
+			categoryFormatter('INTEGER', a),
+			categoryFormatter('INTEGER', '%b')
 		];
 		expect(new Set(all).size).toBe(all.length);
+	});
+});
+
+describe('an Other bucket on a band axis', () => {
+	it('keeps its label, told by its id from a category of that name', () => {
+		const identity = new FieldIdentity(['Other', 'a', 'Other', null], 'f');
+		identity.reset(['Other', 'a', 'Other', null], [2]);
+		identity.type = 'VARCHAR';
+		const s = new BandScaleState('f', [], { sourceField: 'f' });
+		s.setIdentity(identity);
+		const format = (v: unknown) => `<${v}>`;
+		const written = identity.values.map((v, id) => s.formatCategory(id, v, format));
+		expect(written).toEqual(['<Other>', '<a>', 'Other', '(null)']);
 	});
 });

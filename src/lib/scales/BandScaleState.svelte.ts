@@ -536,6 +536,19 @@ export class BandScaleState {
 	}
 
 	/**
+	 * Whether an id is an Other bucket's (topN) and no category's. By id: its
+	 * label is no value, and a category can have the same.
+	 */
+	isBucket(id: number): boolean {
+		return this.hasIdentity && this.#resolver.identity!.synthetic.has(id);
+	}
+
+	/** One category for a reader, by its id too: a bucket's label is never formatted. */
+	formatCategory(id: number, value: unknown, format: ValueFormat | null = null): string {
+		return this.isBucket(id) ? String(value) : this.categoryFormat(format)(value);
+	}
+
+	/**
 	 * The type of its categories in SQL (FieldIdentity.type), null before identity.
 	 * State of its own: an identity is not reactive, and a facet's headings are
 	 * written from categories that come by a shorter way than it does.

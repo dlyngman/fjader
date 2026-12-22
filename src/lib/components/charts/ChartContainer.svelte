@@ -92,10 +92,11 @@
 		 */
 		fxDomain?: DimValue[] | null;
 		/**
-		 * How the cells' headings write an `fx` that is a date or a time: a d3 time
-		 * specifier (`'%b %d'`), or a function given a Date. Default: in full. This
-		 * chart's own, where the scale is shared. Headings of any other type read as
-		 * the value itself. An axis's `tickFormat` is for its own field, not this one.
+		 * How the cells' headings write their `fx`, as an axis's `tickFormat` does its
+		 * categories: a d3 specifier, of time for a date (`'%b %d'`) or of numbers
+		 * (`'.1f'`), or a function given the value, a date as a Date. Default: a date
+		 * in full, anything else as it is. This chart's own, where the scale is
+		 * shared. An axis's `tickFormat` is for its own field, not this one.
 		 */
 		fxTickFormat?: ValueFormat | null;
 		columns?: number | null;

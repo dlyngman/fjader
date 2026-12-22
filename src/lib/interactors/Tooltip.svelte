@@ -15,6 +15,7 @@
 	import { format as d3format } from 'd3-format';
 	import { categoryLabel } from '$lib/query-engine/categorical-identity';
 	import { categoryFormatter } from '$lib/scales/category-format';
+	import type { BandScaleState } from '$lib/scales/BandScaleState.svelte';
 	import type { ChartContext, ContinuousScaleState } from '$lib/types';
 	import { otherTooltipRows } from './other-tooltip';
 	import TooltipSurface from './TooltipSurface.svelte';
@@ -153,14 +154,18 @@
 
 	function formatValue(key: string, value: unknown) {
 		if (formatters[key]) return formatters[key](value);
-		// A date or a time, a number here: as its axis writes it, where that is a
-		// band axis of such categories; else in full.
-		const type = fieldTypes[key];
-		if (type) {
-			const axis = getChannel(key) as 'x' | 'y' | null;
-			const onBand = axis !== null && chart[`${axis}ScaleState`]?.scaleType === 'band';
-			return categoryFormatter(type, onBand ? (chart.axisFormat?.(axis) ?? null) : null)(value);
+		// A band axis's category: as the axis writes it, a number included (a year
+		// is 2021 under its bar, and here).
+		const axis = getChannel(key) as 'x' | 'y' | null;
+		const state = axis && chart[`${axis}ScaleState`];
+		if (axis && state?.scaleType === 'band' && key === (channelFields?.[axis] || axis)) {
+			const id = point?.[axis === 'x' ? '__bandIdX' : '__bandIdY'] as number;
+			const format = chart.axisFormat?.(axis) ?? null;
+			return (state as BandScaleState).formatCategory(id, value, format);
 		}
+		// A date or a time, a number here: in full.
+		const type = fieldTypes[key];
+		if (type) return categoryFormatter(type)(value);
 		if (typeof value === 'number') {
 			const channel = getChannel(key);
 			// Not with the axis's format where the axis is in other units than the
