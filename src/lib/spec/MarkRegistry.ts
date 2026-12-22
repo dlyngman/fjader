@@ -132,6 +132,11 @@ export function resolveMarkEntry(markSpec: MarkSpec): {
 		props.stroke = resolveFieldSpec(props.stroke as FieldSpec);
 	}
 
+	// `group` is a field, or `true` for the colour's.
+	if (props.group != null && typeof props.group !== 'boolean') {
+		props.group = resolveFieldSpec(props.group as FieldSpec);
+	}
+
 	// Resolve transforms
 	if (props.transforms && Array.isArray(props.transforms)) {
 		props.transforms = parseTransforms(props.transforms);

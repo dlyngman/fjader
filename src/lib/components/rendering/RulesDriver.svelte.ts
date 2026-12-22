@@ -7,6 +7,7 @@ import { DEFAULT_FILL_COLOR } from '$lib/scales/color-utils';
 import type { ChartContext, WebGPUCanvasContext } from '$lib/types';
 import { activityReads, markActivityWGSL } from './activity-reads';
 import { landingTracker } from './path-fold';
+import { SUB_BAND_WGSL, type SubBands } from '$lib/gpu/sub-band';
 
 /**
  * Rules: a line a row across the plot, at a position on one axis (`axis`),
@@ -43,10 +44,11 @@ const UNIFORM_OFFSETS = {
 	LAYER_ALPHA: 32,
 	OPACITY: 36,
 	ALPHA_STRIDE: 40,
-	EXTENT_SPAN: 44
+	EXTENT_SPAN: 44,
+	SUB_BAND_COUNT: 48
 };
 
-/** The rules' per-mark constants, as the shader reads them. 48 bytes. */
+/** The rules' per-mark constants, as the shader reads them. 64 bytes. */
 const MARK_CONSTANTS_WGSL = `
     struct MarkConstants {
       colorMode: u32,
@@ -58,6 +60,7 @@ const MARK_CONSTANTS_WGSL = `
       opacity: f32,             // The mark's opacity, eased (RendererHost's opacity)
       alphaStride: u32,         // 0: one alpha for every rule; 1: one a row
       extentSpan: f32,          // How much of the extent is drawn, about its middle (1: all)
+      subBandCount: f32,        // How many sub-bands a band is split into (a grouped rule)
     };`;
 
 /** What a rules driver draws from: the mark's state, each read through its getter. */
@@ -108,6 +111,16 @@ export interface RulesInputs {
 	landsFor?: number;
 	/** The part of the extent drawn, about its middle: a tick's share of its band. Default 1. */
 	extentSpan?: number;
+	/**
+	 * Whether the rows are drawn in sub-bands of their band. Read once, when the
+	 * driver is made: it picks the pipeline, which takes a slot a row as a vertex
+	 * attribute, no storage buffer being left to spare.
+	 */
+	grouped?: boolean;
+	/** Whether the extent is the band itself (a tick), not a range on the value axis. Read once. */
+	extentIsBand?: boolean;
+	/** Each row's sub-band, when grouped. */
+	subBands?: SubBands | null;
 }
 
 /** What a driver is handed in place of a component's context. */
@@ -159,11 +172,13 @@ export function rulesDriver(
 	const dataVersion = $derived(inputs.dataVersion ?? 0);
 	const landsFor = $derived(inputs.landsFor ?? 0);
 	const extentSpan = $derived(inputs.extentSpan ?? 1);
+	const subBands = $derived(inputs.subBands ?? null);
 	const lands = landingTracker();
 	// Read once: the renderer and its pipeline are made with them.
 	const markId = inputs.markId ?? '';
 	const zIndex = inputs.zIndex ?? 0;
 	const hasExtent = inputs.hasExtent ?? !!inputs.extent0;
+	const grouped = inputs.grouped ?? false;
 
 	const faceted = !!chartContext.fx;
 	// The rule's own axis (P) and the other (Q): x and y for a vertical rule.
@@ -171,7 +186,9 @@ export function rulesDriver(
 	const Q = axis === 'x' ? 'y' : 'x';
 	const PU = P.toUpperCase();
 	const QU = Q.toUpperCase();
-	const effectiveMarkType = `rule${PU}${hasExtent ? '-extent' : ''}${faceted ? '-faceted' : ''}`;
+	const effectiveMarkType = `rule${PU}${hasExtent ? '-extent' : ''}${grouped ? '-grouped' : ''}${faceted ? '-faceted' : ''}`;
+	/** The vertex slot a grouped rule's sub-bands are on: after the facet's. */
+	const subBandSlot = faceted ? FACET_VERTEX_SLOT + 1 : FACET_VERTEX_SLOT;
 
 	// --- Renderer definition (compile-time) ---
 	const positionDef = { concept: 'position', channels: [P] };
@@ -225,8 +242,26 @@ export function rulesDriver(
 	/** The selection activities this shader reads; routing reads the same table. */
 	const ACTIVITY_READS = activityReads(`rule${P}`, hasExtent);
 
+	// A grouped rule's part of the band: a whisker stands at its middle, a tick
+	// spans it. Which axis is the band is the rule's shape: a tick's extent is
+	// its band (extentIsBand), a whisker stands on one.
+	const subBandWGSL = !grouped
+		? ''
+		: inputs.extentIsBand
+			? `let sub = subBandEdges(scaled${QU}0, scaled${QU}1, subBand, markConstants.subBandCount);
+      let from${QU} = sub.x;
+      let to${QU} = sub.y;
+      let at${PU} = scaled${PU};`
+			: `let halfBand = getBandwidth${PU}() * 0.5;
+      let sub = subBandEdges(scaled${PU} - halfBand, scaled${PU} + halfBand, subBand, markConstants.subBandCount);
+      let at${PU} = (sub.x + sub.y) * 0.5;
+      ${hasExtent ? `let from${QU} = scaled${QU}0;\n      let to${QU} = scaled${QU}1;` : ''}`;
+	const wholeWGSL = `let at${PU} = scaled${PU};
+      ${hasExtent ? `let from${QU} = scaled${QU}0;\n      let to${QU} = scaled${QU}1;` : ''}`;
+
 	const rulesShaderCode = `
     ${MARK_CONSTANTS_WGSL}
+    ${grouped ? SUB_BAND_WGSL : ''}
     @group(1) @binding(6) var<uniform> markConstants: MarkConstants;
 
     struct VertexOutput {
@@ -246,6 +281,7 @@ export function rulesDriver(
       @location(0) lineVertex: vec2<f32>,
       @builtin(instance_index) instanceIdx: u32,
       ${faceted ? '@location(1) facetIdx: f32,' : ''}
+      ${grouped ? '@location(2) subBand: f32,' : ''}
     ) -> VertexOutput {
       ${faceted ? FACET_DISCARD_WGSL : ''}
       let ${P} = ${P}Values[instanceIdx];
@@ -259,17 +295,19 @@ export function rulesDriver(
 
       ${hasExtent ? `// ${QU} axis scaling — extent concept\n      {{${QU}_AXIS_LOGIC}}` : ''}
 
+      ${grouped ? subBandWGSL : wholeWGSL}
+
       // The rule as a thin quad, across its axis
       let halfWidth = markConstants.strokeWidth * 0.5 * frameUniforms.devicePixelRatio;
 
       // ${PU}: position + pixel-space width expansion
       let offset${PU} = (lineVertex.${P} - 0.5) * 2.0 * halfWidth;
-      let screen${PU} = scaled${PU} + offset${PU};
+      let screen${PU} = at${PU} + offset${PU};
 
       // ${QU}: extent or full frame span
       ${
 				hasExtent
-					? `let screen${QU} = mix(scaled${QU}0, scaled${QU}1, 0.5 + (lineVertex.${Q} - 0.5) * markConstants.extentSpan);`
+					? `let screen${QU} = mix(from${QU}, to${QU}, 0.5 + (lineVertex.${Q} - 0.5) * markConstants.extentSpan);`
 					: `let screen${QU} = mix(0.0, frameUniforms.resolution.${Q}, lineVertex.${Q});`
 			}
 
@@ -322,6 +360,15 @@ export function rulesDriver(
 						attributes: [{ shaderLocation: 1, offset: 0, format: 'float32' as GPUVertexFormat }]
 					}
 				]
+			: []),
+		...(grouped
+			? [
+					{
+						arrayStride: 4,
+						stepMode: 'instance' as GPUVertexStepMode,
+						attributes: [{ shaderLocation: 2, offset: 0, format: 'float32' as GPUVertexFormat }]
+					}
+				]
 			: [])
 	];
 
@@ -361,6 +408,7 @@ export function rulesDriver(
 		// Whole or not made: a colour by value whose column has not arrived would
 		// draw from a buffer never written.
 		if (colorMode === 1 && !colorValueData) return;
+		if (grouped && !subBands) return;
 
 		const own: RendererCommit['columns'][number][] = [[BINDINGS.POSITION, position]];
 		const across: RendererCommit['columns'][number][] = [];
@@ -411,6 +459,11 @@ export function rulesDriver(
 		// element 0 either way.)
 		view.setUint32(UNIFORM_OFFSETS.ALPHA_STRIDE, alphaData?.length === 1 ? 0 : 1, LE);
 		view.setFloat32(UNIFORM_OFFSETS.EXTENT_SPAN, extentSpan, LE);
+		view.setFloat32(UNIFORM_OFFSETS.SUB_BAND_COUNT, subBands?.count ?? 0, LE);
+
+		const vertex: [number, Float32Array][] = [];
+		if (facetData) vertex.push([FACET_VERTEX_SLOT, facetData]);
+		if (grouped && subBands) vertex.push([subBandSlot, subBands.slots]);
 
 		renderer.commit({
 			binning: null,
@@ -419,7 +472,7 @@ export function rulesDriver(
 			// What each axis's positions were made less (MarkLifecycleV2.gpuOrigins).
 			originX,
 			originY,
-			vertex: facetData ? [[FACET_VERTEX_SLOT, facetData]] : undefined,
+			vertex: vertex.length > 0 ? vertex : undefined,
 			uniforms: [[BINDINGS.CONSTANTS, new Uint8Array(buffer)]],
 			count: position.length
 		});
@@ -437,6 +490,12 @@ export function rulesDriver(
 			const facetBuffer = r.getVertexBuffer(FACET_VERTEX_SLOT);
 			if (!facetBuffer) return;
 			passEncoder.setVertexBuffer(1, facetBuffer);
+		}
+		if (grouped) {
+			// As the facet's: declared, so never drawn without.
+			const slots = r.getVertexBuffer(subBandSlot);
+			if (!slots) return;
+			passEncoder.setVertexBuffer(subBandSlot, slots);
 		}
 		passEncoder.draw(6, r.instanceCount);
 	}

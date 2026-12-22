@@ -14,7 +14,9 @@ import {
 	resolveChannelData,
 	computeInstanceCount,
 	buildTooltipConfig,
+	GROUP_CHANNEL,
 	MarkColor,
+	MarkGroup,
 	normalizeSortConfig,
 	resolveTip,
 	inferMarkScaleType
@@ -22,6 +24,7 @@ import {
 import { barValueAxis } from './utils/extent-axes';
 import { buildReactiveConfig } from './utils/reactive-config';
 import { resolveFitDomain } from './utils/fit-domain';
+import { groupedConfig } from './utils/MarkGroup.svelte';
 import { withImplicitStack } from '$lib/transforms';
 import type { FieldRef } from '$lib/types';
 
@@ -81,8 +84,14 @@ export function barMark(host: MarkHost, bar: BarChannels): void {
 	// changed type or error may rebuild the lifecycle.
 	const valueType = $derived(valueAxis.type);
 	const valueError = $derived(valueAxis.error);
-	const effectiveTransforms = $derived(
-		withImplicitStack(entry.transforms ?? [], hasExplicitBounds, V, entry.stack)
+	const effectiveTransforms = $derived.by(() =>
+		// Bars side by side by their colour have nothing left to stack.
+		withImplicitStack(
+			entry.transforms ?? [],
+			hasExplicitBounds || grouping.splitsSeries,
+			V,
+			entry.stack
+		)
 	);
 	const hasStackTransform = $derived(effectiveTransforms.some((t) => t.type === 'stack'));
 	/** The start: the author's, or the 0 an unstacked length is drawn from. */
@@ -103,6 +112,21 @@ export function barMark(host: MarkHost, bar: BarChannels): void {
 
 	const setup = $derived(host.lifecycle);
 
+	// Side by side in their band (`group`).
+	const grouping = new MarkGroup({
+		markId,
+		group: () => entry.group,
+		axis: B,
+		band: bar.band,
+		color: markColor,
+		colorProp: 'fill',
+		name: bar.name,
+		setup: () => setup,
+		scaleRegistry,
+		chartContext,
+		isHidden: () => !presence.mounted
+	});
+
 	const bandScaleConfig = $derived.by(() => {
 		const config: Record<string, unknown> = {};
 		if (entry.padding != null) config.padding = entry.padding;
@@ -120,7 +144,8 @@ export function barMark(host: MarkHost, bar: BarChannels): void {
 	const channelSelect = $derived(
 		buildSelectFromChannels({
 			...ends,
-			...(markColor.selectField && { fill: markColor.selectField })
+			...(markColor.selectField && { fill: markColor.selectField }),
+			...(grouping.ownField && { [GROUP_CHANNEL]: grouping.ownField })
 		})
 	);
 	const resolvedTip = $derived(resolveTip(entry.tip, channelSelect));
@@ -169,12 +194,14 @@ export function barMark(host: MarkHost, bar: BarChannels): void {
 			V === 'y' ? { y1: constantLo, y2: bar.hi() } : { x1: constantLo, x2: bar.hi() }
 		),
 		// Ensures SQL ORDER BY series, dimension for consistent stacking
-		...(markColor.selectField && {
-			_orderConfig: {
-				seriesChannel: 'fill',
-				dimensionChannel: B
-			}
-		}),
+		...(markColor.selectField &&
+			!grouping.ownField && {
+				_orderConfig: {
+					seriesChannel: 'fill',
+					dimensionChannel: B
+				}
+			}),
+		...groupedConfig(grouping, B),
 		// A bar of an aggregate drawn from 0 has 0 on its axis
 		zeroBaseline: zeroBaselineFrom(V, bar.lo(), hi)
 	});
@@ -190,12 +217,14 @@ export function barMark(host: MarkHost, bar: BarChannels): void {
 			void config;
 			void scaleGeneration;
 			void valueError;
+			void grouping.refusal;
 		},
 		create: () => {
 			// A date length: said once per config, nothing drawn. A type not known
 			// yet (explicit ends while the schema loads): wait for it.
-			reportPropProblem(chartContext, markId, valueError);
-			if (valueError) return null;
+			const problem = valueError ?? grouping.refusal;
+			reportPropProblem(chartContext, markId, problem);
+			if (problem) return null;
 			return entry.table && valueType && queryEngine
 				? host.createLifecycle(config, reactiveConfig)
 				: null;
@@ -269,6 +298,7 @@ export function barMark(host: MarkHost, bar: BarChannels): void {
 			offScaleAxes: setup!.offScaleAxes,
 			colorColumn: 'fill',
 			bandAxes: { [B]: true },
+			wholeBand: grouping.active,
 			markColor,
 			displayFields: resolvedTip.displayFields,
 			displayLabels: resolvedTip.displayLabels,
@@ -363,6 +393,9 @@ export function barMark(host: MarkHost, bar: BarChannels): void {
 		get bandAxis() {
 			return setup?.alignedBand ?? null;
 		},
+		get subBands() {
+			return grouping.subBands;
+		},
 		get grow() {
 			return hasExplicitBounds ? null : V;
 		},
@@ -388,6 +421,7 @@ export function barMark(host: MarkHost, bar: BarChannels): void {
 			presence.mounted &&
 			(setup?.gpuReady || !entry.table) &&
 			markColor.ready &&
+			grouping.ready &&
 			bandData &&
 			loData &&
 			hiData

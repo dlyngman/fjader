@@ -40,6 +40,7 @@ class RuleXMark(_RuleMark):
     y1: FieldSpec | float | None = None
     y2: FieldSpec | float | None = None
     stroke: ColorChannel | None = None
+    group: bool | FieldSpec | None = None
     stroke_width: float | None = None
     opacity: float | None = None
 
@@ -54,6 +55,7 @@ class RuleYMark(_RuleMark):
     x1: FieldSpec | float | None = None
     x2: FieldSpec | float | None = None
     stroke: ColorChannel | None = None
+    group: bool | FieldSpec | None = None
     stroke_width: float | None = None
     opacity: float | None = None
 
@@ -66,6 +68,7 @@ class TickXMark(Mark):
     y: FieldSpec | None = None
     width: float | None = None
     stroke: ColorChannel | None = None
+    group: bool | FieldSpec | None = None
     stroke_width: float | None = None
     opacity: float | None = None
 
@@ -78,5 +81,6 @@ class TickYMark(Mark):
     y: FieldSpec | None = None
     width: float | None = None
     stroke: ColorChannel | None = None
+    group: bool | FieldSpec | None = None
     stroke_width: float | None = None
     opacity: float | None = None

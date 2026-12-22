@@ -9,6 +9,7 @@ import { DEFAULT_FILL_COLOR } from '$lib/scales/color-utils';
 import type { ChartContext, WebGPUCanvasContext } from '$lib/types';
 import type { SplitProp } from '../marks/lifecycle/other-rows.svelte';
 import type { RebinSource } from '$lib/gpu/bin-remap';
+import { SUB_BAND_WGSL, type SubBands } from '$lib/gpu/sub-band';
 import { activityReads, markActivityWGSL, otherRowActivityWGSL } from './activity-reads';
 import {
 	BOX_RECORD_STRIDE,
@@ -99,6 +100,12 @@ export interface RectsInputs {
 	 * rects with bounds of their own (a Gantt bar has no 0 to grow from).
 	 */
 	grow?: 'x' | 'y' | null;
+	/**
+	 * The sub-band of its band each row is drawn in (a grouped bar). Read from
+	 * the band axis's second channel, which holds the category id again and is
+	 * not read on a band axis: no buffer of its own.
+	 */
+	subBands?: SubBands | null;
 	/** The mark's label host, which this renderer fills in while ready. Read once. */
 	labelHost?: LabelRendererHolder | null;
 	/** Called once the latest commit is on the GPU and at rest (for crossfade handoffs). */
@@ -185,12 +192,15 @@ export function rectsDriver(context: RectsContext, inputs: RectsInputs): RectsDr
 		ENTRANCE_AXIS: 48,
 		SEAM_FADE: 52,
 		LAYER_ALPHA: 56,
-		OPACITY: 60
+		OPACITY: 60,
+		SUB_BAND_AXIS: 64,
+		SUB_BAND_COUNT: 68
 	};
 
 	const { chartContext, webGPUContext, gpuCoordinator } = context;
 	// The inputs by the names the props had, each tracking its getter.
 	const bandIds = $derived(inputs.bandIds ?? null);
+	const subBands = $derived(inputs.subBands ?? null);
 	const originX = $derived(inputs.origins?.x ?? 0);
 	const originY = $derived(inputs.origins?.y ?? 0);
 	const x0Data = $derived(inputs.x0Data);
@@ -291,6 +301,8 @@ export function rectsDriver(context: RectsContext, inputs: RectsInputs): RectsDr
       seamFade: f32,            // Share of the inset on sibling seams (rebins)
       layerAlpha: f32,          // Animated presence/handoff alpha (BaseGPURenderer.fadeLayerTo)
       opacity: f32,             // The mark's opacity, eased (BaseGPURenderer.easeOpacityTo)
+      subBandAxis: u32,         // 0: whole bands, 1: split along x, 2: along y
+      subBandCount: f32,        // How many sub-bands a band is split into
     };
     @group(1) @binding(6) var<uniform> markConstants: MarkConstants;
 
@@ -402,6 +414,7 @@ export function rectsDriver(context: RectsContext, inputs: RectsInputs): RectsDr
 	const geometryKernelCode = `
     ${MARK_CONSTANTS_WGSL}
     ${RECORD_WGSL}
+    ${SUB_BAND_WGSL}
     @group(1) @binding(${BINDINGS.X0}) var<storage, read> x0Values: array<f32>;
     @group(1) @binding(${BINDINGS.X1}) var<storage, read> x1Values: array<f32>;
     @group(1) @binding(${BINDINGS.Y0}) var<storage, read> y0Values: array<f32>;
@@ -420,8 +433,19 @@ export function rectsDriver(context: RectsContext, inputs: RectsInputs): RectsDr
 
       // The chart's entrance: both edges pulled toward 0 on the measure axis,
       // so a stack grows as one block rather than its segments floating up.
-      let p0 = entrancePosition(vec2<f32>(scaledX0, scaledY0), markConstants.entranceAxis);
-      let p1 = entrancePosition(vec2<f32>(scaledX1, scaledY1), markConstants.entranceAxis);
+      var p0 = entrancePosition(vec2<f32>(scaledX0, scaledY0), markConstants.entranceAxis);
+      var p1 = entrancePosition(vec2<f32>(scaledX1, scaledY1), markConstants.entranceAxis);
+
+      // A grouped bar's own part of its band. Its second band channel is the slot.
+      if (markConstants.subBandAxis == 1u) {
+        let edges = subBandEdges(p0.x, p1.x, x1, markConstants.subBandCount);
+        p0.x = edges.x;
+        p1.x = edges.y;
+      } else if (markConstants.subBandAxis == 2u) {
+        let edges = subBandEdges(p0.y, p1.y, y1, markConstants.subBandCount);
+        p0.y = edges.x;
+        p1.y = edges.y;
+      }
 
       // Inset, shrinking the rect inward on all sides; a rebin's seams adjust it.
       let ix = markConstants.inset * sign(p1.x - p0.x);
@@ -639,6 +663,9 @@ export function rectsDriver(context: RectsContext, inputs: RectsInputs): RectsDr
 		if (!x0Data || !x1Data || !y0Data || !y1Data) return;
 		if (colorMode === 1 && !colorValueData) return;
 
+		// On the band axis the second channel is the row's sub-band, when it has one.
+		const x1OrSlot = subBands?.axis === 'x' ? subBands.slots : x1Data;
+		const y1OrSlot = subBands?.axis === 'y' ? subBands.slots : y1Data;
 		const columns: RendererCommit['columns'][number][] = [];
 		let morphed: RendererCommit['morphed'] = null;
 		if (bandAxis) {
@@ -665,14 +692,14 @@ export function rectsDriver(context: RectsContext, inputs: RectsInputs): RectsDr
 							scaled: SCALED_X
 						};
 			// The band's own channels: a category id, never interpolated.
-			if (bandAxis === 'x') columns.push([BINDINGS.X0, x0Data], [BINDINGS.X1, x1Data]);
-			else columns.push([BINDINGS.Y0, y0Data], [BINDINGS.Y1, y1Data]);
+			if (bandAxis === 'x') columns.push([BINDINGS.X0, x0Data], [BINDINGS.X1, x1OrSlot]);
+			else columns.push([BINDINGS.Y0, y0Data], [BINDINGS.Y1, y1OrSlot]);
 		} else {
 			columns.push(
 				[BINDINGS.X0, x0Data],
-				[BINDINGS.X1, x1Data],
+				[BINDINGS.X1, x1OrSlot],
 				[BINDINGS.Y0, y0Data],
-				[BINDINGS.Y1, y1Data]
+				[BINDINGS.Y1, y1OrSlot]
 			);
 		}
 		// Without a band axis the share is a column as it is. A mark that had
@@ -714,6 +741,13 @@ export function rectsDriver(context: RectsContext, inputs: RectsInputs): RectsDr
 		view.setFloat32(UNIFORM_OFFSETS.LAYER_ALPHA, 1, LE);
 		// The renderer's to keep (easeOpacityTo): written back over this.
 		view.setFloat32(UNIFORM_OFFSETS.OPACITY, 1, LE);
+		const subAxis = subBands?.axis;
+		view.setUint32(
+			UNIFORM_OFFSETS.SUB_BAND_AXIS,
+			subAxis === 'x' ? 1 : subAxis === 'y' ? 2 : 0,
+			LE
+		);
+		view.setFloat32(UNIFORM_OFFSETS.SUB_BAND_COUNT, subBands?.count ?? 0, LE);
 
 		// The bin edges are the band axis's static pair: a cut writes the pieces'
 		// own. Seams only where the pipeline reads them, on the axis it was built for.

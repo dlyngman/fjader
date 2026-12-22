@@ -219,4 +219,25 @@ describe('rules and ticks through export and back', () => {
 		remove();
 		expect(kinds()).toEqual(['line', 'line', 'ruleX']);
 	});
+
+	it('a group: true for the colour’s field, a field, or left out', () => {
+		const exportedGroup = (group: unknown) => {
+			const config = new ChartConfig();
+			config.registerMark('b', 'bary', {
+				table: () => 't',
+				x: () => 'island',
+				y: () => count(),
+				fill: () => 'species',
+				group: () => group
+			});
+			const [bar] = exported(config);
+			return [(bar as { group?: unknown }).group, resolveMarkEntry(bar).props.group];
+		};
+		expect(exportedGroup(true)).toEqual([true, true]);
+		expect(exportedGroup('year')).toEqual(['year', 'year']);
+		expect(exportedGroup(false)).toEqual([undefined, undefined]);
+		const [spec, back] = exportedGroup(sql`year("date")`);
+		expect(spec).toEqual({ sql: 'year("date")' });
+		expect(String(back)).toBe('year("date")');
+	});
 });

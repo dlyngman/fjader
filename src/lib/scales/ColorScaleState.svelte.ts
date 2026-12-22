@@ -712,6 +712,23 @@ export class ColorScaleState {
 		return this.isOrdinal && (this.#identity?.present ?? false);
 	}
 
+	/**
+	 * Its categories' dim ids in legend order: the pinned ones, then the rest of
+	 * the domain. Null before it has an identity. Reactive: the domain and the
+	 * identity arrive apart, and either may grow.
+	 */
+	get categoryIds(): readonly number[] | null {
+		void this.#ranksRevision;
+		const identity = this.#identity;
+		if (!this.isOrdinal || !identity?.present || this.domain.length === 0) return null;
+		const ids = new Set<number>();
+		for (const value of [...(this.#pinned ?? []), ...this.domain]) {
+			const id = ColorScaleState.#idOf(identity, value);
+			if (id !== undefined) ids.add(id);
+		}
+		return [...ids];
+	}
+
 	/** The value -> position map, rebuilt only when the domain array changes. */
 	#categoryPositions(): Map<string | number, number> {
 		if (this.#categoryMap && this.#categoryMapFor === this.domain) return this.#categoryMap;

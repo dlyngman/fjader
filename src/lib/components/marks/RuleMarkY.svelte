@@ -10,6 +10,12 @@
 		x1?: FieldRef | number;
 		x2?: FieldRef | number;
 		stroke?: ColorProp;
+		/**
+		 * Each in its group's part of the band, as grouped bars: `group` by the
+		 * field of `stroke`, or `group="species"` where the stroke is one colour.
+		 * For rules at a category, as whiskers.
+		 */
+		group?: boolean | FieldRef;
 		strokeWidth?: number;
 		opacity?: number;
 	}
@@ -25,6 +31,7 @@
 		x1: x1Prop = undefined,
 		x2: x2Prop = undefined,
 		stroke = null,
+		group = false,
 		scheme = undefined,
 		strokeWidth = 1,
 		opacity = 1,
@@ -54,6 +61,7 @@
 		{
 			table: () => table,
 			stroke: () => stroke,
+			group: () => group,
 			scheme: () => scheme,
 			strokeWidth: () => strokeWidth,
 			opacity: () => opacity,
