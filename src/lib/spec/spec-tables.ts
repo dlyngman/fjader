@@ -52,9 +52,9 @@ export async function loadTables(
 	});
 	// Every name before any is taken, and no await until all are: a call that
 	// fails here has changed nothing, and one made meanwhile sees the names.
-	for (const { name, key, from } of wanted) {
+	for (const { name, key } of wanted) {
 		const held = tables.get(name);
-		if (held && held.key !== key && inUse(held)) throw nameTaken(name, held.from, from);
+		if (held && held.key !== key && inUse(held)) throw nameTaken(name, held.from);
 	}
 
 	const use: Use = { user, shown: user.isConnected };
@@ -139,12 +139,10 @@ function inUse(table: LoadedTable): boolean {
 	return table.uses.size > 0;
 }
 
-function nameTaken(name: string, held: string, wanted: string): Error {
+function nameTaken(name: string, held: string): Error {
 	return new Error(
-		`The table "${name}" already holds other data: a chart on this page reads it (${held}), ` +
-			`and this one names ${wanted}. Charts share one database, where a name is one table. ` +
-			`Give this data another name in \`data\` and in the marks' \`table\`, or, to replace the ` +
-			`data, destroy() the other chart first.`
+		`Table "${name}" already holds other data (${held}). Use another name for this data, ` +
+			`or destroy the chart that reads it first.`
 	);
 }
 

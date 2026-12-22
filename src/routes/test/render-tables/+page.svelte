@@ -33,8 +33,9 @@
 				}
 			});
 			said[side] = `drawn from the ${which} data`;
-		} catch (error) {
-			said[side] = `Error: ${error.message}`;
+		} catch {
+			// Said in the chart's place, by render().
+			said[side] = 'refused';
 		}
 	}
 
@@ -49,8 +50,8 @@
 	<h2>render() calls naming one table, "sales"</h2>
 	<ol>
 		<li>Left: first data. Right: first data. Both show 1, 2, 3.</li>
-		<li>Right: second data. An error, and the left chart is as it was.</li>
-		<li>Left: destroy. Right: second data. It shows 3, 2, 1.</li>
+		<li>Right: second data. The error, in the chart's place; the left chart is as it was.</li>
+		<li>Left: destroy. Right: second data. The error goes, and it shows 3, 2, 1.</li>
 	</ol>
 	<div class="row">
 		{#each ['left', 'right'] as side (side)}

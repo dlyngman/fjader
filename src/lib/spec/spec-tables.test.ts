@@ -45,7 +45,7 @@ describe('two charts naming one table', () => {
 		expect(await one.value()).toBe(1);
 	});
 
-	it('with other data are an error, which names both and says what to do', async () => {
+	it('with other data are an error, which says what the name holds and what to do', async () => {
 		await loadTables(one.engine, { t: inline(1) }, page());
 		const second = loadTables(
 			one.engine,
@@ -54,7 +54,7 @@ describe('two charts naming one table', () => {
 			'https://x.test'
 		);
 		await expect(second).rejects.toThrow(
-			/"t" already holds other data.*1 inline rows.*csv from https:\/\/x\.test\/b\.csv.*another name.*destroy\(\)/
+			/^Table "t" already holds other data \(1 inline rows\)\. Use another name.*destroy the chart/
 		);
 		// Nothing of the refused chart was loaded, and the first one's data stays.
 		expect(one.creates()).toBe(1);

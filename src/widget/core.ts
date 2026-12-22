@@ -7,6 +7,7 @@
 
 import { render as fjaderRender } from '$lib/spec';
 import { getOrCreateQueryEngine } from '$lib/spec/LazyQueryEngine';
+import { clearRenderProblem, showRenderProblem } from '$lib/spec/render-problem';
 import { isLoaded, loadArrowIPCTable } from './loadArrowIPC';
 
 export interface ManifestEntry {
@@ -53,16 +54,10 @@ export async function renderFromData(
 	return fjaderRender(el, spec, { queryEngine });
 }
 
-/** Display a styled error message inline in the target element. */
+/** Say in the element why its chart is not drawn, as render() does for what fails there. */
 export function showError(el: HTMLElement, err: unknown): void {
+	clearRenderProblem(el);
 	el.innerHTML = '';
-	const msg = err instanceof Error ? err.message : String(err);
-	const div = document.createElement('div');
-	div.style.cssText =
-		'padding:12px;color:#dc2626;font:13px/1.5 monospace;' +
-		'white-space:pre-wrap;border:1px solid #fca5a5;' +
-		'border-radius:4px;background:#fef2f2;';
-	div.textContent = `[fjader] ${msg}`;
-	el.appendChild(div);
+	showRenderProblem(el, err);
 	console.error('[fjader] render failed:', err);
 }
