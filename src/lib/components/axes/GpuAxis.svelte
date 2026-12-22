@@ -80,7 +80,9 @@
 		// as a Date. Passed, not set on the scale, which charts may share. For as
 		// many ticks as are drawn: their step gives the decimals.
 		const s = scale;
-		if (s && 'tickFormatFor' in s)
+		// Not on a placeholder (axisWithoutMarks), which is a number axis whatever
+		// the one to come is: a date format throws there.
+		if (s && !withoutMarks && 'tickFormatFor' in s)
 			return (s as ContinuousScaleState).tickFormatFor(spec.ticksNumber, spec.tickFormat) as (
 				value: unknown
 			) => string;
@@ -410,7 +412,12 @@
 		// No scale yet, or not entered: no ticks. Cleared, not left: ticks of the
 		// scale before (a band axis switched to a numeric one) would otherwise be
 		// drawn through the new one.
-		if (!s || !c.scaleTypes || (!isBand && (!hasEntered(s) || !('tickFrame' in s)))) {
+		if (
+			!s ||
+			withoutMarks ||
+			!c.scaleTypes ||
+			(!isBand && (!hasEntered(s) || !('tickFrame' in s)))
+		) {
 			lastFrame = null;
 			untrack(() => {
 				sweep();

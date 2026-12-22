@@ -270,7 +270,10 @@ export class ChartScales {
 			}
 		}
 		const scale = inst instanceof LinearScaleState ? inst : null;
-		untrack(() => scale?.claim(`${this.chartId}:${axis}`, asked));
+		// Dates are for the scale to come, not for the placeholder before it.
+		const placeholder = inst !== null && inst === (axis === 'x' ? this.#unusedX : this.#unusedY);
+		const claim = placeholder && !this.#pinsNumbers(axis) ? { ...asked, pinned: null } : asked;
+		untrack(() => scale?.claim(`${this.chartId}:${axis}`, claim));
 		this.#claimedOn[axis] = scale;
 	}
 
@@ -599,7 +602,10 @@ export class ChartScales {
 			if (asked(axis) || instance) continue;
 			if (axis === 'y' && this.#parallelColumnsByMark.size > 0) continue;
 			const other = asked(axis === 'x' ? 'y' : 'x');
-			const pinned = (axis === 'x' ? this.config.xDomain : this.config.yDomain) != null;
+			// A pinned axis waits for a data mark that has not asked yet, whose type
+			// is not known while its table's schema loads: a time axis drawn as
+			// numbers until then would be written in its date format, which throws.
+			const pinned = !gate && this.#pinsNumbers(axis);
 			if (!other && !pinned && !noDataMarks) continue;
 			const scale = untrack(() => {
 				const made = this.#acquire(unusedAxisKey(this.chartId, axis), this.chartId);
@@ -621,8 +627,15 @@ export class ChartScales {
 		if (filled) this.#markScalesEntered();
 	}
 
+	/** Whether the axis's domain prop fixes an end with a number: what a placeholder can show, unlike a date. */
+	#pinsNumbers(axis: 'x' | 'y'): boolean {
+		const domain = axis === 'x' ? this.config.xDomain : this.config.yDomain;
+		const ends = (domain ?? []).filter((end) => end != null);
+		return ends.length > 0 && ends.every((end) => typeof end === 'number');
+	}
+
 	/**
-	 * Whether `axis` is drawn by no mark and has no domain prop: its scale is
+	 * Whether `axis` is drawn by no mark and has no domain prop in numbers: its scale is
 	 * a placeholder (fillUnusedAxes), and the axis, its ticks and its grid are
 	 * not drawn.
 	 */
@@ -631,7 +644,7 @@ export class ChartScales {
 		if (!unused || unused !== (axis === 'x' ? this.#xScaleInstance : this.#yScaleInstance)) {
 			return false;
 		}
-		return (axis === 'x' ? this.config.xDomain : this.config.yDomain) == null;
+		return !this.#pinsNumbers(axis);
 	}
 
 	scaleConfigurations = $derived.by(() => {
