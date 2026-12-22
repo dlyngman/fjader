@@ -28,6 +28,26 @@
 			fillOpacity: 0.4
 		},
 		{
+			label: 'AreaMarkY + autoDots, log x',
+			mark: 'area',
+			table: 'log_timeseries',
+			xType: 'log',
+			lod: false,
+			autoDots: true,
+			dotRadius: 0,
+			fillOpacity: 0.4
+		},
+		{
+			label: 'LineMark + LOD dots, log x',
+			mark: 'line',
+			table: 'log_timeseries',
+			xType: 'log',
+			lod: true,
+			autoDots: false,
+			dotRadius: 0,
+			strokeWidth: 1.5
+		},
+		{
 			label: 'LineMark + dotRadius=3 (always visible)',
 			mark: 'line',
 			lod: false,
@@ -45,7 +65,7 @@
 		}
 	];
 
-	let selected = $state([0, 4]);
+	let selected = $state([0, 6]);
 </script>
 
 <div class="container">
@@ -67,7 +87,8 @@
 						<Grid />
 						{#if config.mark === 'area'}
 							<AreaMarkY
-								table="dense_timeseries"
+								table={config.table ?? 'dense_timeseries'}
+								preferredXScaleType={config.xType}
 								x="x"
 								y="y"
 								fill="series"
@@ -77,7 +98,8 @@
 							/>
 						{:else}
 							<LineMark
-								table="dense_timeseries"
+								table={config.table ?? 'dense_timeseries'}
+								preferredXScaleType={config.xType}
 								x="x"
 								y="y"
 								stroke="series"

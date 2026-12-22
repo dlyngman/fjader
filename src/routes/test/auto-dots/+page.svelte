@@ -33,6 +33,16 @@
 				CROSS JOIN series s
 			`);
 
+			// One series of 2,000 points, evenly spaced along a log axis.
+			await queryEngine.exec(`
+				CREATE TABLE log_timeseries AS
+				SELECT
+					'Series A' AS series,
+					POWER(10, i * 6.0 / 1999) AS x,
+					2 + sin(i * 0.05) AS y
+				FROM range(2000) r(i)
+			`);
+
 			isLoaded = true;
 		} catch (error) {
 			console.error('Initialization error:', error);
