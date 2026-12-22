@@ -350,7 +350,7 @@ export interface AnimatedSource {
 	updateRenderState: (dt: number) => void;
 	isAtRest: () => boolean;
 	_markAtRest: () => void;
-	/** Applied before the physics step, for sources that consume queued input. */
+	/** Once a frame, before its physics steps, for sources that consume queued input. */
 	_applyInput?: () => void;
 	/**
 	 * For a source restarted inside the frame, after the loop stepped it: take
@@ -748,6 +748,7 @@ export class GPUCoordinator {
 
 		// Create animation loop with callbacks
 		this.#animationLoop = new AnimationLoop({
+			onFrameStart: this.#applyInput,
 			onPhysicsStep: this.#physicsStep,
 			onRender: this.#renderFrame,
 			onIdleCheck: this.#idleCheck
@@ -1202,6 +1203,17 @@ export class GPUCoordinator {
 	#stepsThisFrame = 0;
 	#extrapolationDt = 0;
 
+	/**
+	 * Accumulated input (zoom), before the frame's steps, so they move toward it:
+	 * applied after them it was drawn a frame late. Not in the step itself: a
+	 * frame shorter than one step takes none.
+	 */
+	#applyInput = (): void => {
+		for (let i = 0; i < this.#animatedSourcesArray.length; i++) {
+			this.#animatedSourcesArray[i]._applyInput?.();
+		}
+	};
+
 	#physicsStep = (): void => {
 		this.#stepsThisFrame++;
 		const len = this.#animatedSourcesArray.length;
@@ -1256,19 +1268,14 @@ export class GPUCoordinator {
 			return;
 		}
 
-		// 1. Apply any accumulated input (zoom, etc.)
-		for (let i = 0; i < this.#animatedSourcesArray.length; i++) {
-			this.#animatedSourcesArray[i]._applyInput?.();
-		}
-
-		// 2. Update render state with extrapolation for ALL scales first
+		// 1. Update render state with extrapolation for ALL scales first
 		this.#extrapolationDt = extrapolationDt;
 		const len = this.#animatedSourcesArray.length;
 		for (let i = 0; i < len; i++) {
 			this.#animatedSourcesArray[i].updateRenderState(extrapolationDt);
 		}
 
-		// 3. Gather charts to render BEFORE removing rested scales
+		// 2. Gather charts to render BEFORE removing rested scales
 		const chartArray = this.#chartsToRenderArray;
 		const currentRenderId = this.#frameId;
 
@@ -1324,7 +1331,7 @@ export class GPUCoordinator {
 		// so dirty again (and the loop stays awake meanwhile).
 		this.#redirty(this.#waitingChartsArray);
 
-		// 4. Remove scales that are at rest (backwards for safe removal)
+		// 3. Remove scales that are at rest (backwards for safe removal)
 		for (let i = this.#animatedSourcesArray.length - 1; i >= 0; i--) {
 			const scale = this.#animatedSourcesArray[i];
 
@@ -1342,7 +1349,7 @@ export class GPUCoordinator {
 			}
 		}
 
-		// 5. Render if needed
+		// 4. Render if needed
 		// A pan image drawn ahead of a pan runs in frames of its own, with no
 		// chart drawn (#encodePrep).
 		if (chartArray.length > 0 || this.#images.prepping) {
@@ -1352,7 +1359,7 @@ export class GPUCoordinator {
 		// (above) leaves them for the next one, as it leaves the clocks.
 		this.#stepsThisFrame = 0;
 
-		// 5b. Process deferred renderer releases (after render so new frame is submitted)
+		// 4b. Process deferred renderer releases (after render so new frame is submitted)
 		if (this.#pendingReleases.length > 0) {
 			for (let i = 0; i < this.#pendingReleases.length; i++) {
 				this.#pendingReleases[i].destroy();
@@ -1360,7 +1367,7 @@ export class GPUCoordinator {
 			this.#pendingReleases.length = 0;
 		}
 
-		// 6. Per-frame callbacks (tooltip scheduling, etc.)
+		// 5. Per-frame callbacks (tooltip scheduling, etc.)
 		this.#isAnimating = this.#animatedSources.size > 0;
 		const callbacks = this.#frameCallbacks;
 		for (let i = 0; i < callbacks.length; i++) {
