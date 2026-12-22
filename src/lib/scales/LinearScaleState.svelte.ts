@@ -251,6 +251,9 @@ interface DomainAccessor {
 	set(newValue: [number, number], options?: { instant?: boolean }): void;
 }
 
+/** The most a frame's wheel input zooms by, either way, as the log of the factor. */
+const MAX_LOG_ZOOM = 700;
+
 // =============================================================================
 // LINEAR SCALE STATE CLASS
 // =============================================================================
@@ -728,7 +731,9 @@ export class LinearScaleState {
 	_applyInput(): void {
 		// Process accumulated zoom
 		if (this.#zoomAccumulator.hasUpdates) {
-			const scaleFactor = Math.exp(this.#zoomAccumulator.logScale);
+			// Within what exp() and its inverse can hold: past it the domain is NaN.
+			const logScale = this.#zoomAccumulator.logScale;
+			const scaleFactor = Math.exp(Math.max(-MAX_LOG_ZOOM, Math.min(MAX_LOG_ZOOM, logScale)));
 			this.#applyZoomToTarget(this.#zoomAccumulator.center, scaleFactor);
 
 			// Reset accumulator
@@ -905,15 +910,17 @@ export class LinearScaleState {
 
 	/**
 	 * Accumulate zoom input (for coalesced wheel events). Returns whether it
-	 * took the zoom: not on an axis with zoom disabled, nor a factor that is not
-	 * finite and positive, whose log would make the domain NaN. A zoom at the scale's
-	 * limit is clamped when the accumulator is applied, a frame later, so it
-	 * is taken here.
+	 * took the zoom: not on an axis with zoom disabled, nor for a factor that
+	 * is not finite and positive or a centre that is not finite, which would make
+	 * the domain NaN. A zoom at the scale's limit is clamped when the
+	 * accumulator is applied, a frame later, so it is taken here.
 	 * @param visualCenter - Cursor position as a visual fraction [0,1] (0=left/bottom, 1=right/top)
 	 */
 	accumulateZoom(visualCenter: number, scaleFactor: number): boolean {
 		if (this.disableZoom) return false; // Ignore zoom for auto-scaling axes
 		if (!(scaleFactor > 0 && Number.isFinite(scaleFactor))) return false;
+		// 0 / 0 from the edge of a plot collapsed to no size.
+		if (!Number.isFinite(visualCenter)) return false;
 		this.#userDriven = true;
 		this.#endCrossfade(); // direct manipulation re-ticks live
 

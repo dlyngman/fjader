@@ -19,8 +19,8 @@ const SCALES = [
 ] as const;
 
 /** On screen, with a mark's extent to reset to. */
-function onScreen<T extends LinearScaleState>(scale: T): T {
-	scale.addMark(EXTENT, 'mark-1', { instant: true });
+function onScreen<T extends LinearScaleState>(scale: T, extent = EXTENT): T {
+	scale.addMark(extent, 'mark-1', { instant: true });
 	scale.entered = true;
 	scale.resetZoom(true);
 	return scale;
@@ -61,6 +61,31 @@ for (const [name, make] of SCALES) {
 			frames(s, 5);
 			expect(s.domain.target).toEqual([lo, hi]);
 			expectFinite(s);
+		});
+
+		it('takes no centre that is not finite', () => {
+			const s = onScreen(make());
+			const [lo, hi] = s.domain.target;
+			expect(s.accumulateZoom(0 / 0, 0.8)).toBe(false);
+			frames(s, 5);
+			expect(s.domain.target).toEqual([lo, hi]);
+		});
+
+		it('keeps the domain finite however much one frame adds up to', () => {
+			for (const extent of [EXTENT, [1, 1e15]] as [number, number][]) {
+				for (const centre of [0, 0.3, 1]) {
+					for (const deltaY of [400, -400]) {
+						const s = onScreen(make(), extent);
+						for (let i = 0; i < 1000; i++) s.accumulateZoom(centre, wheelZoomFactor(deltaY));
+						frames(s, 1);
+						expectFinite(s);
+					}
+				}
+				const s = onScreen(make(), extent);
+				s.accumulateZoom(0.3, 1e-310);
+				frames(s, 1);
+				expectFinite(s);
+			}
 		});
 
 		it('is reset from a domain that is not finite', () => {
