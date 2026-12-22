@@ -22,8 +22,8 @@ export interface AxisSpec {
 	readonly rows?: 1 | 2;
 	/** Bottom: where along the axis the title sits. */
 	readonly titleAnchor: 'start' | 'center' | 'end';
-	/** Left: px from the axis, or `'auto'` (clear of the widest label). */
-	readonly titleOffset: number | 'auto';
+	/** Left: px from the axis, or `'auto'` (clear of the widest label); unset, defaultTitleOffset. */
+	readonly titleOffset?: number | 'auto';
 	/** Left: beside the labels, rotated, or above the plot. */
 	readonly titlePlacement: 'side' | 'top';
 }

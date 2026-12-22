@@ -24,8 +24,9 @@
 		 */
 		title?: boolean;
 		/**
-		 * How far left of the axis the title sits, in px (default 32), or `'auto'`:
-		 * clear of the widest tick label, as far as the chart's left margin allows.
+		 * How far left of the axis the title sits, in px (default 32, and past the
+		 * group names where `rows` has them), or `'auto'`: clear of the widest tick
+		 * label, as far as the chart's left margin allows.
 		 */
 		titleOffset?: number | 'auto';
 		/**
@@ -35,14 +36,23 @@
 		 * the space above the plot (the chart's top margin).
 		 */
 		titlePlacement?: 'side' | 'top';
+		/**
+		 * Columns of tick labels. Over marks grouped side by side (`group`), the
+		 * axis names the groups in a column of their own, between it and the bands'
+		 * labels, where no mark is coloured by them; the left margin grows for it,
+		 * unless it was given. `1` keeps the bands' labels alone, as a facet grid
+		 * does by default; `2` names the groups whatever the colours.
+		 */
+		rows?: 1 | 2;
 	}
 
 	let {
 		ticksNumber = 5,
 		tickFormat = null,
 		title = true,
-		titleOffset = 32,
-		titlePlacement = 'side'
+		titleOffset = undefined,
+		titlePlacement = 'side',
+		rows = undefined
 	}: Props = $props();
 	// A pure declaration: it reads no chart context here. What the axis does
 	// per cell, including handing a custom tickFormat to the scale (for
@@ -58,6 +68,9 @@
 		},
 		get title() {
 			return title;
+		},
+		get rows() {
+			return rows;
 		},
 		titleAnchor: 'center',
 		get titleOffset() {

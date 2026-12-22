@@ -22,6 +22,7 @@
 	 *    place, the median in one colour (group="sex").
 	 * 10. Chart 9 from a spec.
 	 * 11. Chart 8 sorted, at any width: the axis's row of group labels.
+	 * 12. Lying down: the names in a column beside the left axis.
 	 *
 	 * Record, brush chart 4 by hand, Stop, Save log: box-morph.json, with every
 	 * frame, statement and transition between, to tell a dropped frame from
@@ -112,6 +113,18 @@
 	let rowsWidth = $state(860);
 	let rows = $state(undefined);
 	let bySex = $state(false);
+
+	/** Chart 12: its height, its axis's rows and title, and whether it is faceted. */
+	let columnHeight = $state(260);
+	let columnRows = $state(undefined);
+	let columnTitle = $state('default');
+	let columnFacets = $state(false);
+	const COLUMN_TITLES = {
+		default: {},
+		'at 32': { titleOffset: 32 },
+		auto: { titleOffset: 'auto' },
+		top: { titlePlacement: 'top' }
+	};
 
 	const CUTS = { x: ['Fair', 'Good', 'Very Good', 'Premium', 'Ideal'] };
 	/** The part of the band the median spans, in chart 4. */
@@ -462,6 +475,59 @@
 				<Toggle selection="flipper" field="island" />
 			</ChartContainer>
 		</div>
+		<div class="panel short">
+			<ChartContainer xLabel="flipper length (mm)" yLabel="penguins">
+				<Frame /><AxisLeft ticksNumber={3} /><AxisBottom />
+				<RectYMark
+					table="shapes_penguins"
+					x={bin('flipper_length', { steps: 60 })}
+					y={count()}
+					selection="flipper"
+				/>
+				<IntervalX selection="flipper" />
+			</ChartContainer>
+		</div>
+
+		<h3>12. The groups' names beside a left axis</h3>
+		<p>
+			Chart 11 lying down. Reload: the plot's border stands where it will stay before any bar is
+			drawn. Brush below: names and islands move with their bars. Lower the panel: the names go as a
+			whole, the islands move up to the axis, and neither the plot nor the title moves. Faceted, the
+			names are there with 2 rows only.
+		</p>
+		<label>
+			height <input type="range" min="110" max="400" bind:value={columnHeight} />
+			{columnHeight} px
+		</label>
+		{#each [['auto', undefined], ['1', 1], ['2', 2]] as [name, value] (name)}
+			<label><input type="radio" {value} bind:group={columnRows} /> rows {name}</label>
+		{/each}
+		{#each Object.keys(COLUMN_TITLES) as name (name)}
+			<label><input type="radio" value={name} bind:group={columnTitle} /> title {name}</label>
+		{/each}
+		<label><input type="checkbox" bind:checked={columnFacets} /> faceted by species</label>
+		{#key columnFacets}
+			<div class="panel" style:height="{columnHeight}px">
+				<ChartContainer
+					xLabel="penguins"
+					yLabel="island"
+					fx={columnFacets ? 'species' : null}
+					columns={columnFacets ? 3 : null}
+				>
+					<Frame /><AxisLeft rows={columnRows} {...COLUMN_TITLES[columnTitle]} /><AxisBottom />
+					<BarMarkX
+						table="shapes_penguins"
+						y="island"
+						x={count()}
+						fill="species"
+						group="sex"
+						sort={{ y: 'x', order: 'desc' }}
+						selection="flipper"
+					/>
+					<Legend color="species" selection="flipper" />
+				</ChartContainer>
+			</div>
+		{/key}
 		<div class="panel short">
 			<ChartContainer xLabel="flipper length (mm)" yLabel="penguins">
 				<Frame /><AxisLeft ticksNumber={3} /><AxisBottom />

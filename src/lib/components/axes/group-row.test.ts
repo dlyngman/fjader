@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { fitLabels, groupToName, type BandGroup } from './group-row';
+import { fitLabels, groupToName as named, nameRoom, type BandGroup } from './group-row';
 
 const group = (key: string | null, over: Partial<BandGroup> = {}): BandGroup => ({
 	axis: 'x',
@@ -8,6 +8,12 @@ const group = (key: string | null, over: Partial<BandGroup> = {}): BandGroup => 
 	scale: null,
 	...over
 });
+const groupToName = (
+	c: Parameters<typeof named>[0],
+	axis: 'x' | 'y',
+	rows: 1 | 2 | undefined,
+	faceted = false
+) => named(c, axis, rows, faceted);
 type Entry = { hidden?: boolean; fill?: unknown; stroke?: unknown };
 const chart = (groups: BandGroup[], entries: Entry[] = []) => ({
 	groups,
@@ -55,6 +61,14 @@ describe('the group an axis names', () => {
 		expect(warn).toHaveBeenCalledTimes(1);
 	});
 
+	it('is asked for on the left of a facet grid, and not under it', () => {
+		const left = chart([group('sex', { axis: 'y' })]);
+		expect(groupToName(left, 'y', undefined, true)).toBeNull();
+		expect(groupToName(left, 'y', 2, true)?.key).toBe('sex');
+		expect(groupToName(left, 'y', undefined, false)?.key).toBe('sex');
+		expect(groupToName(chart([group('sex')]), 'x', undefined, true)?.key).toBe('sex');
+	});
+
 	it('leaves out marks that are not drawn', () => {
 		const c = chart([group('sex'), group('island', { drawn: false })]);
 		expect(groupToName(c, 'x', undefined)?.key).toBe('sex');
@@ -62,9 +76,10 @@ describe('the group an axis names', () => {
 	});
 });
 
-describe('the labels of the inner row', () => {
+describe('the group names under a bottom axis', () => {
 	/** 6 px a character; a label has its step less 4 px. */
-	const fit = (labels: string[], step: number) => fitLabels(labels, step, (t) => t.length * 6);
+	const fit = (labels: string[], step: number) =>
+		fitLabels(labels, nameRoom('x', step), (t) => t.length * 6);
 
 	it('are whole where they fit', () => {
 		expect(fit(['Female', 'Male'], 40)).toEqual(['Female', 'Male']);
@@ -80,5 +95,25 @@ describe('the labels of the inner row', () => {
 
 	it('are none where two would read alike', () => {
 		expect(fit(['Group A', 'Group B'], 40)).toBeNull();
+	});
+});
+
+describe('the group names beside a left axis', () => {
+	/** 6 px a character, in a column of 40 px. */
+	const fit = (labels: string[], step: number) =>
+		fitLabels(labels, nameRoom('y', step), (t) => t.length * 6);
+
+	it('have the whole column each, however far apart they are', () => {
+		expect(fit(['Female'], 12)).toEqual(['Female']);
+		expect(fit(['Chinstrap', 'Gentoo'], 90)).toEqual(['Chins…', 'Gentoo']);
+	});
+
+	it('have the same room at every height that holds a line', () => {
+		expect(nameRoom('y', 12)).toBe(nameRoom('y', 90));
+	});
+
+	it('are none where they would overlap, or read alike', () => {
+		expect(fit(['Female', 'Male'], 11)).toBeNull();
+		expect(fit(['Group A', 'Group B'], 90)).toBeNull();
 	});
 });

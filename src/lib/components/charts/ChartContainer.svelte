@@ -23,7 +23,7 @@
 	import { problemView, type ProblemView } from './problem-view';
 	import ProblemBox from './ProblemBox.svelte';
 	import { FACET_LABEL_HEIGHT, hasTopYTitle } from './facet-margin';
-	import { groupToName, LABEL_ROW_HEIGHT } from '../axes/group-row';
+	import { GROUP_COLUMN_WIDTH, groupToName, LABEL_ROW_HEIGHT } from '../axes/group-row';
 	import ChartCell from './ChartCell.svelte';
 	import {
 		DECLARATION_CHART,
@@ -549,7 +549,20 @@
 		if (marginOverride.bottom !== undefined || !scales?.xTitle) return 0;
 		const bottom = declarationRegistry.axes.find((a) => a.side === 'bottom');
 		if (!bottom?.title) return 0;
-		return groupToName(chartConfig, 'x', bottom.rows) ? LABEL_ROW_HEIGHT : 0;
+		return groupToName(chartConfig, 'x', bottom.rows, !!fx) ? LABEL_ROW_HEIGHT : 0;
+	});
+
+	/**
+	 * Room a cell adds left of its plot for the column naming them beside a left
+	 * axis, title or none: a width of its own, from the marks' props. The names'
+	 * widths come with the data, and the plot's border is drawn before it, so a
+	 * margin that waited for them would be seen to move.
+	 */
+	const groupColumnRoom = $derived.by(() => {
+		if (marginOverride.left !== undefined) return 0;
+		const left = declarationRegistry.axes.find((a) => a.side === 'left');
+		if (!left) return 0;
+		return groupToName(chartConfig, 'y', left.rows, !!fx) ? GROUP_COLUMN_WIDTH : 0;
 	});
 	// What the chart says of its problems, or null: none. The marks are read
 	// only when there is one.
@@ -796,7 +809,7 @@
 		<div
 			class="legend-container legend-top"
 			class:legend-top-reserved={topLegends.some((l) => l.inferred)}
-			style:padding-left="{cellMargin.left}px"
+			style:padding-left="{cellMargin.left + groupColumnRoom}px"
 			style:padding-right="{cellMargin.right}px"
 		>
 			{#each topLegends as declared (declared)}
@@ -848,6 +861,7 @@
 						facetLabel={facetBandScale?.categoryFormat(fxTickFormat)(cat) ?? ''}
 						extraTop={facetTitleRoom}
 						extraBottom={groupRowRoom}
+						extraLeft={groupColumnRoom}
 						margin={{ top: 20, right: 10, bottom: 35, left: 55 }}
 						{scales}
 						{registerScaleType}
@@ -889,6 +903,7 @@
 			cellChartId={layout.chartId}
 			margin={cellMargin}
 			extraBottom={groupRowRoom}
+			extraLeft={groupColumnRoom}
 			{clipPadding}
 			{scales}
 			{registerScaleType}

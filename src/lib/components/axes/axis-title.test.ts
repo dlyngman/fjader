@@ -1,5 +1,11 @@
 import { describe, it, expect } from 'vitest';
-import { clearTitleOffset, sameTicks, textWidth, DEFAULT_TITLE_OFFSET } from './axis-title';
+import {
+	clearTitleOffset,
+	defaultTitleOffset,
+	sameTicks,
+	textWidth,
+	DEFAULT_TITLE_OFFSET
+} from './axis-title';
 
 describe('clearTitleOffset', () => {
 	it('keeps the default for short labels', () => {
@@ -39,5 +45,14 @@ describe('sameTicks', () => {
 	it('takes band ticks of the same key as the same, whatever else moved', () => {
 		expect(sameTicks([{ key: 1, pos: 3 }], [{ key: 1, pos: 4 }])).toBe(true);
 		expect(sameTicks([{ key: 1 }], [{ key: 2 }])).toBe(false);
+	});
+});
+
+describe('defaultTitleOffset', () => {
+	it('moves past a column of group names, within the margin', () => {
+		expect(defaultTitleOffset(0, 20)).toBe(DEFAULT_TITLE_OFFSET);
+		expect(defaultTitleOffset(48, 123)).toBe(DEFAULT_TITLE_OFFSET + 48);
+		expect(defaultTitleOffset(48, 75)).toBe(65);
+		expect(defaultTitleOffset(48, 20)).toBe(DEFAULT_TITLE_OFFSET);
 	});
 });

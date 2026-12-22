@@ -4,8 +4,15 @@
 	import { guideOrigin } from '$lib/scales/time-origin';
 	import AxisRenderer from '../rendering/AxisRenderer.svelte';
 	import { dimsBySelection } from '$lib/components/rendering/activity-reads';
-	import { clearTitleOffset, textWidth } from './axis-title';
-	import { fitLabels, groupToName, LABEL_ROW_HEIGHT } from './group-row';
+	import { clearTitleOffset, defaultTitleOffset, textWidth } from './axis-title';
+	import {
+		fitLabels,
+		GROUP_COLUMN_GAP,
+		GROUP_COLUMN_WIDTH,
+		groupToName,
+		LABEL_ROW_HEIGHT,
+		nameRoom
+	} from './group-row';
 	import { subBandEdges } from '$lib/gpu/sub-band';
 	import type { AxisSpec, AxisTitle } from './axis-spec';
 	import type { TextAtlas, TextStyle } from '$lib/gpu/text/TextAtlas.svelte';
@@ -135,46 +142,74 @@
 
 	// --- The row naming the sub-bands of a grouped mark's bands ---
 
-	/** What the inner row says: the group's categories by id, and their labels. */
-	interface InnerRow {
+	/** The groups to name: the group's categories by id, and their names. */
+	interface GroupNames {
 		/** The group's identity key, for its selection's dimming. */
 		key: string;
 		ids: readonly number[];
-		/** Null where they do not fit: the row is not drawn. Empty until they are known. */
+		/** Empty until they are known. */
+		names: readonly string[];
+	}
+
+	/** What the inner row says, as it fits; null texts where it does not, and is not drawn. */
+	interface InnerRow {
+		key: string;
+		ids: readonly number[];
 		texts: readonly string[] | null;
 	}
 
-	/**
-	 * A band's width as laid out, in whole px: a transition moves it by the frame,
-	 * and the row is worked out again only when it changes.
-	 */
-	const bandWidth = $derived(
-		axis === 'x' && band && scale
-			? Math.floor((scale as BandScaleState).bandwidth(c.innerWidth))
-			: 0
-	);
-
-	/**
-	 * The groups to name, or null for an axis of one row. Bottom axis only.
-	 * Whether they fit is said for the whole row, from the band's width as laid
-	 * out, so no label stands without its neighbours.
-	 */
-	const innerRow: InnerRow | null = $derived.by(() => {
-		if (axis !== 'x' || !band) return null;
-		const group = groupToName(c.config, axis, spec.rows);
+	/** The groups to name, or null for an axis of one row (on the left, column). Of no size. */
+	const groupNames: GroupNames | null = $derived.by(() => {
+		if (!band) return null;
+		const group = groupToName(c.config, axis, spec.rows, c.isFaceted);
 		if (!group) return null;
 		const key = group.key!;
-		const names = group.scale;
-		const ids = names?.categoryIds;
-		const identity = names?.identity;
-		if (!ids?.length || !identity || !bandWidth) return { key, ids: [], texts: [] };
-		const format = names!.categoryFormat();
-		const labels = ids.map((id) => {
+		const scaleOf = group.scale;
+		const ids = scaleOf?.categoryIds;
+		const identity = scaleOf?.identity;
+		if (!ids?.length || !identity) return { key, ids: [], names: [] };
+		const format = scaleOf!.categoryFormat();
+		const names = ids.map((id) => {
 			const value = identity.values[id];
 			return identity.synthetic.has(id) ? String(value) : format(value);
 		});
-		const step = subBandEdges(0, bandWidth, 1, ids.length)[0];
-		return { key, ids, texts: fitLabels(labels, step, textWidth) };
+		return { key, ids, names };
+	});
+
+	/**
+	 * What each name has room for (nameRoom), or null before the bands are laid
+	 * out. From the band's width in whole px: a transition moves it by the frame.
+	 */
+	const roomForName: number | null = $derived.by(() => {
+		const count = groupNames?.ids.length ?? 0;
+		if (count === 0 || !scale) return null;
+		const size = axis === 'x' ? c.innerWidth : c.innerHeight;
+		const bandWidth = Math.floor((scale as BandScaleState).bandwidth(size));
+		return bandWidth > 0 ? nameRoom(axis, subBandEdges(0, bandWidth, 1, count)[0]) : null;
+	});
+
+	/**
+	 * Worked out again only when the names or their room change: beside a left
+	 * axis not on a resize, until the names start or stop fitting. Said for the
+	 * whole row, so no name stands without its neighbours.
+	 */
+	const innerRow: InnerRow | null = $derived.by(() => {
+		if (!groupNames) return null;
+		const { key, ids, names } = groupNames;
+		if (roomForName === null) return { key, ids: [], texts: [] };
+		return { key, ids, texts: fitLabels(names, roomForName, textWidth) };
+	});
+	/**
+	 * How far the axis's own labels move out for it. By the room kept for it while
+	 * it is on its way, and not at all where it does not fit. Beside a left axis
+	 * by the widest name, which leaves no hole after short ones.
+	 */
+	const innerShift: number = $derived.by(() => {
+		const inner = innerRow;
+		if (!inner?.texts) return 0;
+		if (axis === 'x') return LABEL_ROW_HEIGHT;
+		if (inner.texts.length === 0) return GROUP_COLUMN_WIDTH;
+		return Math.ceil(Math.max(...inner.texts.map(textWidth))) + GROUP_COLUMN_GAP;
 	});
 	/** Each of its categories' opacity under the selections, reused. */
 	const innerOpacity: number[] = [];
@@ -363,6 +398,7 @@
 			// with no change to the ticks.
 			const format = b.categoryFormat(spec.tickFormat);
 			const inner = innerRow;
+			const shift = innerShift;
 			const names = inner?.texts ?? [];
 			for (let k = 0; k < names.length; k++) {
 				innerOpacity[k] = filterGroups?.opacityOfId(inner!.key, gs, inner!.ids[k]) ?? 1;
@@ -410,9 +446,7 @@
 				sweep();
 				commitTicks(total, false, null);
 				subBandCount = names.length;
-				// Past the row while it is on its way too, so the labels do not move
-				// when it lands; where it does not fit, back in its place.
-				outerShift = inner?.texts ? LABEL_ROW_HEIGHT : 0;
+				outerShift = shift;
 				committedScale = s;
 			});
 			return;
@@ -515,11 +549,15 @@
 			const mode = spec.titleAnchor === 'start' ? 1 : spec.titleAnchor === 'end' ? 2 : 0;
 			// Below both rows, whether or not the inner one fits now: a resize does
 			// not move it.
-			return { slot, mode, offset: innerRow ? 20 + LABEL_ROW_HEIGHT : 20 };
+			return { slot, mode, offset: groupNames ? 20 + LABEL_ROW_HEIGHT : 20 };
 		}
 		if (spec.titlePlacement === 'top') return { slot, mode: 4, offset: 10 };
+		// Past the column's whole room, as below: a resize does not move it.
+		const column = groupNames ? GROUP_COLUMN_WIDTH : 0;
 		const offset =
-			spec.titleOffset === 'auto' ? clearTitleOffset(widest, c.margin.left) : spec.titleOffset;
+			spec.titleOffset === 'auto'
+				? clearTitleOffset(column + widest, c.margin.left)
+				: (spec.titleOffset ?? defaultTitleOffset(column, c.margin.left));
 		return { slot, mode: 3, offset };
 	});
 

@@ -64,6 +64,8 @@
 		extraTop?: number;
 		/** Px added to the bottom margin, for a second row of labels under the x axis (ChartContainer). */
 		extraBottom?: number;
+		/** Px added to the left margin, for a second column of labels beside the y axis (ChartContainer). */
+		extraLeft?: number;
 		margin?: Margin;
 		height?: number;
 		clipPadding?: number;
@@ -109,6 +111,7 @@
 		facetLabel = null,
 		extraTop = 0,
 		extraBottom = 0,
+		extraLeft = 0,
 		margin = { top: 30, right: 50, bottom: 35, left: 75 },
 		height = 250,
 		clipPadding = 0,
@@ -170,7 +173,7 @@
 			top: (cp?.marginTop ?? margin.top) + extraTop,
 			right: cp?.marginRight ?? margin.right,
 			bottom: (cp?.marginBottom ?? margin.bottom) + extraBottom,
-			left: cp?.marginLeft ?? margin.left
+			left: (cp?.marginLeft ?? margin.left) + extraLeft
 		});
 	});
 

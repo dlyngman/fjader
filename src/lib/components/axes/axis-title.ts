@@ -55,6 +55,18 @@ export function clearTitleOffset(widest: number, marginLeft: number): number {
 }
 
 /**
+ * The title's offset where none is asked for: the default, past the column of
+ * group names where the axis keeps one (`column` px), within the margin.
+ */
+export function defaultTitleOffset(column: number, marginLeft: number): number {
+	if (column === 0) return DEFAULT_TITLE_OFFSET;
+	return Math.max(
+		DEFAULT_TITLE_OFFSET,
+		Math.min(DEFAULT_TITLE_OFFSET + column, marginLeft - TITLE_BODY)
+	);
+}
+
+/**
  * Whether two tick lists are the same ticks: equal values, or band ticks of the
  * same key. A loop with no allocation, to skip re-measuring labels when a pan
  * moved the ticks but did not change them.
