@@ -5,6 +5,8 @@ const MAX_DELTA = 0.1;
 const MAX_FAILED_FRAMES = 3;
 
 interface AnimationLoopConfig {
+	/** Once a frame, before its physics steps, and in a frame too short to have any. */
+	onFrameStart?: (() => void) | null;
 	onPhysicsStep: () => void;
 	onRender: (accumulator: number) => void;
 	onIdleCheck?: (() => boolean) | null;
@@ -16,6 +18,7 @@ export class AnimationLoop {
 	#rafId: number | null = null;
 	#isRunning = false;
 
+	#onFrameStart: (() => void) | null;
 	#onPhysicsStep: () => void;
 	#onRender: (accumulator: number) => void;
 	#onIdleCheck: (() => boolean) | null;
@@ -25,7 +28,12 @@ export class AnimationLoop {
 
 	#boundFrame: (time: number) => void;
 
-	constructor({ onPhysicsStep, onRender, onIdleCheck = null }: AnimationLoopConfig) {
+	constructor({
+		onFrameStart = null,
+		onPhysicsStep,
+		onRender,
+		onIdleCheck = null
+	}: AnimationLoopConfig) {
 		if (typeof onPhysicsStep !== 'function') {
 			throw new Error('AnimationLoop requires onPhysicsStep callback');
 		}
@@ -33,6 +41,7 @@ export class AnimationLoop {
 			throw new Error('AnimationLoop requires onRender callback');
 		}
 
+		this.#onFrameStart = onFrameStart;
 		this.#onPhysicsStep = onPhysicsStep;
 		this.#onRender = onRender;
 		this.#onIdleCheck = onIdleCheck;
@@ -114,6 +123,8 @@ export class AnimationLoop {
 
 		this.#lastDelta = delta;
 		this.#accumulator += delta;
+
+		this.#onFrameStart?.();
 
 		while (this.#accumulator >= DT) {
 			this.#onPhysicsStep();

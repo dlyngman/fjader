@@ -798,6 +798,8 @@ export class LinearScaleState {
 	 */
 	isAtRest(): boolean {
 		if (this.#tween || this.#crossfading) return false;
+		// Zoom that came after this frame's input was applied: the next applies it.
+		if (this.#zoomAccumulator.hasUpdates) return false;
 		const pair = this.#springPair;
 		const span = Math.abs(pair.targetB - pair.targetA) || 1;
 		return pair.isAtRest(span * REST_POSITION, span * REST_VELOCITY);
@@ -913,7 +915,7 @@ export class LinearScaleState {
 	 * took the zoom: not on an axis with zoom disabled, nor for a factor that
 	 * is not finite and positive or a centre that is not finite, which would make
 	 * the domain NaN. A zoom at the scale's limit is clamped when the
-	 * accumulator is applied, a frame later, so it is taken here.
+	 * accumulator is applied, as the next frame starts, so it is taken here.
 	 * @param visualCenter - Cursor position as a visual fraction [0,1] (0=left/bottom, 1=right/top)
 	 */
 	accumulateZoom(visualCenter: number, scaleFactor: number): boolean {
