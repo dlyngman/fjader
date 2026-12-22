@@ -7,7 +7,7 @@ import { untrack } from 'svelte';
 import { LinearScaleState, extentSource, extentSources } from './LinearScaleState.svelte';
 import type { ExtentOptions, LinearScaleOptions } from './LinearScaleState.svelte';
 import type { GPUCoordinator } from '$lib/gpu/GPUCoordinator.svelte';
-import { formatDate } from './format-date';
+import { formatDate, utcFormatter } from './format-date';
 import { PerView } from './point-format';
 import { originFar, originFor } from './time-origin';
 import type { GpuScaleState, ValueFormat } from './LinearScaleState.svelte';
@@ -371,7 +371,7 @@ export class TimeScaleState extends LinearScaleState {
 		if (!this.#t0) return (v: number) => String(v);
 		const [renderMin, renderMax] = this.domainForReactivity;
 		if (specifier && this.#tellsTicks.of(specifier, renderMin, renderMax, count)) {
-			const fmt = this.#timeFormat(specifier);
+			const fmt = utcFormatter(specifier);
 			return (offset: number) => {
 				const date = this.offsetToDate(offset);
 				return date ? fmt(date) : String(offset);
@@ -408,7 +408,7 @@ export class TimeScaleState extends LinearScaleState {
 		// frame of a zoom.
 		const view = untrack(this.#view);
 		return this.#tellsTicks.of(specifier, view[0], view[1], null)
-			? this.#timeFormat(specifier)(date)
+			? utcFormatter(specifier)(date)
 			: formatDate(date);
 	}
 	#view = () => this.domain.current;
@@ -419,7 +419,7 @@ export class TimeScaleState extends LinearScaleState {
 	 * ticks, whether it tells the view's ends apart.
 	 */
 	#tellsTicks = new PerView((specifier, min, max, count) => {
-		const fmt = this.#timeFormat(specifier);
+		const fmt = utcFormatter(specifier);
 		const ticks = this.ticksFor(min, max, count);
 		const labels = (ticks.length < 2 ? [min, max] : ticks).map((v) => fmt(this.offsetToDate(v)!));
 		return new Set(labels).size === labels.length;
@@ -444,17 +444,6 @@ export class TimeScaleState extends LinearScaleState {
 		return adapted;
 	}
 	#adapted = new WeakMap<(value: unknown) => string, (offset: number) => string>();
-
-	/** A d3 time specifier compiled once (through d3-scale: no d3-time-format of our own), in UTC. */
-	#timeFormat(specifier: string): (date: Date) => string {
-		let fmt = this.#timeFormats.get(specifier);
-		if (!fmt) {
-			fmt = scaleUtc().tickFormat(0, specifier) as (date: Date) => string;
-			this.#timeFormats.set(specifier, fmt);
-		}
-		return fmt;
-	}
-	#timeFormats = new Map<string, (date: Date) => string>();
 
 	// ===========================================================================
 	// PRIVATE

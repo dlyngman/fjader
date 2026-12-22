@@ -14,7 +14,7 @@
 	import { getContext } from 'svelte';
 	import { format as d3format } from 'd3-format';
 	import { categoryLabel } from '$lib/query-engine/categorical-identity';
-	import { formatDate } from '$lib/scales/format-date';
+	import { categoryFormatter } from '$lib/scales/category-format';
 	import type { ChartContext, ContinuousScaleState } from '$lib/types';
 	import { otherTooltipRows } from './other-tooltip';
 	import TooltipSurface from './TooltipSurface.svelte';
@@ -41,7 +41,7 @@
 	let channelFields = $derived(tm?.currentChannelFields ?? null);
 	let displayFields = $derived(tm?.currentDisplayFields ?? null);
 	let displayLabels = $derived(tm?.currentDisplayLabels ?? null);
-	let dateFields = $derived(tm?.currentDateFields ?? []);
+	let fieldTypes = $derived(tm?.currentFieldTypes ?? {});
 	let px = $derived(tm?.pointerClientX ?? 0);
 	let py = $derived(tm?.pointerClientY ?? 0);
 
@@ -153,9 +153,15 @@
 
 	function formatValue(key: string, value: unknown) {
 		if (formatters[key]) return formatters[key](value);
+		// A date or a time, a number here: as its axis writes it, where that is a
+		// band axis of such categories; else in full.
+		const type = fieldTypes[key];
+		if (type) {
+			const axis = getChannel(key) as 'x' | 'y' | null;
+			const onBand = axis !== null && chart[`${axis}ScaleState`]?.scaleType === 'band';
+			return categoryFormatter(type, onBand ? (chart.axisFormat?.(axis) ?? null) : null)(value);
+		}
 		if (typeof value === 'number') {
-			// A date or timestamp column, read as epoch milliseconds.
-			if (dateFields.includes(key)) return formatDate(new Date(value));
 			const channel = getChannel(key);
 			// Not with the axis's format where the axis is in other units than the
 			// value: an expanded stack's axis is shares, its value a count. Its

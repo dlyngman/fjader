@@ -7,7 +7,6 @@
 	import type { ChartContext } from '$lib/types';
 	import type { BandScaleState } from '$lib/scales/BandScaleState.svelte';
 	import type { DimValue } from '$lib/query-engine/categorical-identity';
-	import { categoryLabel } from '$lib/query-engine/categorical-identity';
 	import TooltipSurface from '$lib/interactors/TooltipSurface.svelte';
 
 	interface Props {
@@ -203,9 +202,11 @@
 		placeFull();
 	}
 
+	const labelOf = (value: DimValue) => scaleState.categoryFormat()(value);
+
 	function enterItem(event: PointerEvent, value: DimValue) {
 		const label = (event.currentTarget as HTMLElement).querySelector('.legend-label');
-		showFull(label, String(categoryLabel(value)));
+		showFull(label, labelOf(value));
 	}
 </script>
 
@@ -249,7 +250,7 @@
 						style:height="{swatchSize}px"
 						style:border-radius="{swatchRadius}px"
 					></span>
-					<span class="legend-label">{categoryLabel(value)}</span>
+					<span class="legend-label">{labelOf(value)}</span>
 				</button>
 			{:else}
 				<span
@@ -265,7 +266,7 @@
 						style:height="{swatchSize}px"
 						style:border-radius="{swatchRadius}px"
 					></span>
-					<span class="legend-label">{categoryLabel(value)}</span>
+					<span class="legend-label">{labelOf(value)}</span>
 				</span>
 			{/if}
 		{/each}

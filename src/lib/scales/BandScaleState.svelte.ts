@@ -4,6 +4,8 @@ import { ReducedSetsCheck } from './reduced-sets-check';
 import { scaleBand } from 'd3-scale';
 import type { ScaleBand } from 'd3-scale';
 import type { DimValue, FieldIdentity, SyntheticId } from '$lib/query-engine/categorical-identity';
+import { categoryFormatter } from './category-format';
+import type { ValueFormat } from './LinearScaleState.svelte';
 import type { ClockLoop } from '$lib/animation';
 import { SlotTransition, type BandSlots } from './SlotTransition';
 import { DomainResolver } from './DomainResolver';
@@ -319,6 +321,7 @@ export class BandScaleState {
 	 */
 	setIdentity(identity: FieldIdentity): void {
 		this.#warnIfDestroyed('setIdentity');
+		this.#categoryType = identity.type;
 		if (!this.#resolver.setIdentity(identity)) return;
 		this.updateDomainFromExtents();
 		this._version++;
@@ -521,6 +524,26 @@ export class BandScaleState {
 	categoryAt(channelValue: number): DimValue | undefined {
 		return this.#resolver.categoryAt(channelValue, this.effectiveDomain);
 	}
+
+	/**
+	 * What writes this scale's categories for a reader, in an axis's `format`
+	 * where one is given (categoryFormatter). Passed, not set here: charts may
+	 * share the scale and format it each their own way. Reactive to the type it
+	 * goes by, which can land after the categories themselves.
+	 */
+	categoryFormat(format: ValueFormat | null = null): (value: unknown) => string {
+		return categoryFormatter(this.categoryType, format);
+	}
+
+	/**
+	 * The type of its categories in SQL (FieldIdentity.type), null before identity.
+	 * State of its own: an identity is not reactive, and a facet's headings are
+	 * written from categories that come by a shorter way than it does.
+	 */
+	get categoryType(): string | null {
+		return this.#categoryType;
+	}
+	#categoryType: string | null = $state(null);
 
 	/**
 	 * The inverse of `categoryAt`: the channel value a source value is carried

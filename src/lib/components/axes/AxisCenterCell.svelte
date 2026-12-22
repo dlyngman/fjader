@@ -81,6 +81,7 @@
 				base={axisX}
 				dir={tickDir}
 				{textAnchor}
+				format={tickFormat}
 			/>
 		{/if}
 	</g>

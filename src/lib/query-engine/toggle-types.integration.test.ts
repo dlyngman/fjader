@@ -12,6 +12,7 @@ import { FilterGroup } from './FilterGroup.svelte';
 import type { MarkHandle } from './MarkHandle.svelte';
 import { TransformCompiler } from '$lib/transforms/TransformCompiler';
 import { buildQueryParts } from './query-builder';
+import { BandScaleState } from '$lib/scales/BandScaleState.svelte';
 import { openWasm } from './wasm-connection.test.helper';
 
 /** An expression over i = 0..11 with several categories, by its type. */
@@ -85,6 +86,31 @@ async function settle(mark: MarkHandle, action: () => void): Promise<number> {
 	for (const row of mark.arrowTable!.toArray() as { n: number }[]) n += Number(row.n);
 	return n;
 }
+
+describe('a category’s label', () => {
+	const labels = async (type: string) => {
+		const { f } = await setup(TYPES[type]);
+		const band = new BandScaleState(f, [], { sourceField: f });
+		band.setIdentity(engine.identityFor(f));
+		return engine.categoryValues(f).map(band.categoryFormat());
+	};
+
+	it('of a date or a time reads as one, apart from every other, and NULL as (null)', async () => {
+		for (const type of Object.keys(TYPES).filter((t) => /^(DATE|TIME)/.test(t))) {
+			const written = await labels(type);
+			expect(new Set(written).size, type).toBe(4);
+			expect(written.pop(), type).toBe('(null)');
+			for (const label of written) {
+				expect(label, type).toMatch(type === 'TIME' ? /8:30:00\.5/ : /\b(2024|1912)\b/);
+			}
+		}
+	});
+
+	it('of any other type is the value', async () => {
+		expect(await labels('VARCHAR')).toEqual(['c0', 'c1', 'c2', '(null)']);
+		expect(await labels('INTEGER')).toEqual(['0', '1', '2', '(null)']);
+	});
+});
 
 describe('a click on a category', () => {
 	for (const [type, expr] of Object.entries(TYPES)) {
