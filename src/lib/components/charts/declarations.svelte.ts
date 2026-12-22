@@ -26,6 +26,7 @@ import type { AxisSpec, ParallelAxesSpec, TickFormat } from '../axes/axis-spec';
 import type { ChartContext, ScaleStateInstance } from '$lib/types';
 import type { ChartConfig } from '$lib/config';
 import type { ColorUse } from '$lib/scales/ScaleRegistry.svelte';
+import type { BrushWindow } from '$lib/scales/BrushWindow.svelte';
 
 /** A plot border around the inner plot area (`<Frame/>`). */
 export interface FrameSpec {
@@ -112,11 +113,15 @@ export interface DeclarationChart {
 	/** A parallel coordinates chart's axes (shared scales), or null. */
 	readonly parallelScales: ChartContext['parallelScales'];
 	/**
-	 * A brush on `axis`, writing filter group `selection`, writes to the
-	 * chart's scale: announces it to the charts following it
-	 * (ChartScales.registerBrushTarget). Returns the release.
+	 * A brush on `axis`, writing filter group `selection`: announces it, with
+	 * its window, to the charts following it (ChartScales.registerBrushTarget).
+	 * Returns the release.
 	 */
-	registerBrushTarget(axis: 'x' | 'y', selection?: string): (() => void) | undefined;
+	registerBrushTarget(
+		axis: 'x' | 'y',
+		window: BrushWindow,
+		selection?: string
+	): (() => void) | undefined;
 	/** The color scales the chart's marks color by, one entry per scale (reactive). */
 	readonly colorScales: readonly ColorUse[];
 }

@@ -508,14 +508,6 @@ export class LinearScaleState {
 	zoomLimits = { max: DEFAULT_PAN_LIMIT, min: DEFAULT_ZOOM_LIMIT }; // max = pan multiplier, min = zoom divisor
 	disableZoom: boolean = false; // When true, user zoom/pan is ignored (for auto-scaling axes)
 
-	// --- Selection Extent (set by IntervalX brush, consumed by useXSelection) ---
-	// Pre-allocated buffer to avoid per-update GC pressure during continuous brush drag.
-	// #selectionActive gates whether the extent is valid (replaces null vs non-null).
-	#selectionBuffer = new Float64Array(2);
-	#selectionActive: boolean = $state(false);
-	#selectionVersion: number = $state(0); // bumped on value change to trigger effects
-	#selectionSource: 'brush' | 'external' | null = $state(null);
-
 	// --- External Domain (suppresses data-driven resetZoom while active) ---
 	#externalDomainActive = false;
 
@@ -665,54 +657,9 @@ export class LinearScaleState {
 		};
 	}
 
-	// ===========================================================================
-	// SELECTION EXTENT (for overview+detail linked domains)
-	// ===========================================================================
-
-	/**
-	 * Current selection extent (set by brush interactor).
-	 * Returns the pre-allocated buffer (read-only by convention) or null.
-	 * Callers must not mutate the returned array.
-	 */
-	get selectionExtent(): Float64Array | null {
-		this.#selectionVersion; // register reactive dependency
-		return this.#selectionActive ? this.#selectionBuffer : null;
-	}
-
 	/** Whether the last domain change was from direct user zoom/pan (vs data-driven or external). */
 	get userDriven(): boolean {
 		return this.#userDriven;
-	}
-
-	/** Whether the last selection change came from 'brush' or 'external' (detail pan/zoom). */
-	get selectionSource(): 'brush' | 'external' | null {
-		return this.#selectionSource;
-	}
-
-	/** Set the selection extent (called by IntervalX or detail chart pan/zoom). */
-	setSelectionExtent(min: number, max: number, source: 'brush' | 'external' = 'brush'): void {
-		// Skip if values unchanged — avoids spurious reactivity and downstream effect re-runs
-		if (
-			this.#selectionActive &&
-			this.#selectionBuffer[0] === min &&
-			this.#selectionBuffer[1] === max &&
-			this.#selectionSource === source
-		) {
-			return;
-		}
-		this.#selectionBuffer[0] = min;
-		this.#selectionBuffer[1] = max;
-		this.#selectionActive = true;
-		this.#selectionSource = source;
-		this.#selectionVersion++;
-	}
-
-	/** Clear the selection extent (called when brush is cleared). */
-	clearSelectionExtent(): void {
-		if (!this.#selectionActive) return; // already clear
-		this.#selectionActive = false;
-		this.#selectionSource = null;
-		this.#selectionVersion++;
 	}
 
 	// ===========================================================================
@@ -738,6 +685,14 @@ export class LinearScaleState {
 		this.#userDriven = false;
 		this.#setStiffness(SCALE_SPRING_PRESETS.externalDomain);
 		this.domain.set([min, max]);
+	}
+
+	/**
+	 * The domain is held from outside from now on, where it is: a zoom of this
+	 * scale became what holds it (a brush it follows), and goes when that does.
+	 */
+	holdDomain(): void {
+		this.#externalDomainActive = true;
 	}
 
 	/** Clear external domain and animate back to data extent. */
@@ -2097,7 +2052,7 @@ export class LinearScaleState {
 	 * Every value this scale holds in data units, moved by `d`: what a time
 	 * scale does when its origin t0 moves, so the same offsets keep naming the
 	 * same instants. The drawn and target domains (velocities kept), a running
-	 * tween, a drag's start, the extent and its limits, and the selection.
+	 * tween, a drag's start, the extent and its limits.
 	 * For a scale whose spring space is its data units (linear, time). The
 	 * caller writes the GPU params again (`refreshGpuState`).
 	 */
@@ -2124,11 +2079,6 @@ export class LinearScaleState {
 		this.#resolved[1] += d;
 		this.domainLimits.min += d;
 		this.domainLimits.max += d;
-		if (this.#selectionActive) {
-			this.#selectionBuffer[0] += d;
-			this.#selectionBuffer[1] += d;
-			this.#selectionVersion++;
-		}
 		this._targetVersion++;
 	}
 

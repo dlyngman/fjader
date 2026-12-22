@@ -159,8 +159,11 @@
 		 * on the same table and column, of the same scale type. A string names
 		 * the brush instead, by its filter group (`<IntervalX selection="b2">`),
 		 * on any table or column: a chart following one brush can then carry the
-		 * next (a cascade), which `true` never follows. Interval2D and
-		 * ParallelBrushes only filter: they can't be followed. Fixed at mount.
+		 * next (a cascade), which `true` never follows. Of several such brushes,
+		 * the one moved last that is still drawn: cleared, the chart goes to the
+		 * next, and with none drawn to its data. A pan or zoom here moves the
+		 * brush it follows. Interval2D and ParallelBrushes only filter: they
+		 * can't be followed. Fixed at mount.
 		 */
 		useXSelection?: boolean | string;
 		/** As `useXSelection`, for y: follows an IntervalY brush. Fixed at mount. */
@@ -706,7 +709,8 @@
 		get parallelScales() {
 			return scales?.parallelScales ?? null;
 		},
-		registerBrushTarget: (axis, selection) => scales?.registerBrushTarget(axis, selection),
+		registerBrushTarget: (axis, window, selection) =>
+			scales?.registerBrushTarget(axis, window, selection),
 		get colorScales() {
 			return scaleRegistry.colorScalesOf(layout.chartId);
 		}

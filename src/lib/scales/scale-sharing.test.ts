@@ -9,7 +9,8 @@ import { column, count, dateMonthDay, sql, sum } from '@uwdata/mosaic-sql';
 import { bin } from '$lib/sql/bin';
 import { ChartScales, resolveAxisTitle, resolveScaleTypes } from './ChartScales.svelte';
 import { ScaleRegistry } from './ScaleRegistry.svelte';
-import { TimeScaleState, originShift } from './TimeScaleState.svelte';
+import { BrushWindow } from './BrushWindow.svelte';
+import { TimeScaleState } from './TimeScaleState.svelte';
 import type { LinearScaleState } from './LinearScaleState.svelte';
 import { SCALE_PRIORITIES, resolveScaleConfiguration } from './ScalePriorities';
 
@@ -326,75 +327,38 @@ describe('time axes share as numeric ones do', () => {
 	it('a following chart in the same group takes the overview on another date column', () => {
 		const overview = chart({ xScale: 'period' });
 		const written = onTime(overview, 'from_date');
-		const release = overview.registerBrushTarget('x');
+		const release = overview.registerBrushTarget('x', new BrushWindow());
 		const follower = chart({ xScale: 'period', useXSelection: true });
 		const own = onTime(follower, 'to_date');
 		expect(own).not.toBe(written);
-		expect(follower.selectionSourceScale('x')).toBe(written);
+		expect(follower.selectionSource('x')?.scale).toBe(written);
 		release?.();
 	});
 
 	it('a label does not link a follower to another date column', () => {
 		const overview = chart({ xLabel: 'unlinked span' });
 		onTime(overview, 'unlinked_from');
-		const release = overview.registerBrushTarget('x');
+		const release = overview.registerBrushTarget('x', new BrushWindow());
 		const follower = chart({ xLabel: 'unlinked span', useXSelection: true });
 		onTime(follower, 'unlinked_to');
-		expect(follower.selectionSourceScale('x')).toBeNull();
+		expect(follower.selectionSource('x')).toBeNull();
 		release?.();
 	});
 
 	it('of several brushed overviews, a follower takes the one on its own column', () => {
 		const from = chart({ xScale: false });
 		onTime(from, 'from_date');
-		const releaseFrom = from.registerBrushTarget('x');
+		const releaseFrom = from.registerBrushTarget('x', new BrushWindow());
 		const to = chart({ xScale: false });
 		const own = onTime(to, 'to_date');
-		const releaseTo = to.registerBrushTarget('x');
+		const releaseTo = to.registerBrushTarget('x', new BrushWindow());
 
 		const follower = chart({ xScale: false, useXSelection: true });
 		onTime(follower, 'to_date');
 		// from_date's brush registered first; the follower links by its column.
-		expect(follower.selectionSourceScale('x')).toBe(own);
+		expect(follower.selectionSource('x')?.scale).toBe(own);
 		releaseFrom?.();
 		releaseTo?.();
-	});
-});
-
-describe('a window copied between two time scales', () => {
-	// What the link effects do with it (they are $effects, which do not run in
-	// this server-side test environment): each time scale counts its offsets
-	// from its own origin, so a window is shifted by the gap between them.
-	const day = (d: string) => new Date(`${d}T00:00:00Z`);
-	function timeScale(earliest: string, latest: string) {
-		const scale = new TimeScaleState('t', [0, 1], 'time', [1e-6, 1e6], {}, null);
-		scale.addDatetimeExtent([day(earliest), day(latest)], 'm', { instant: true });
-		return scale;
-	}
-
-	it('lands on the same dates, not shifted by the gap between origins', () => {
-		const overview = timeScale('2024-01-01', '2024-06-01'); // on from_date
-		const follower = timeScale('2024-02-01', '2024-07-01'); // on to_date
-		const brush = [
-			overview.dateToOffset(day('2024-03-01'))!,
-			overview.dateToOffset(day('2024-03-10'))!
-		];
-
-		const shift = originShift(overview, follower)!;
-		const window = brush.map((offset) => follower.offsetToDate(offset + shift)?.toISOString());
-		expect(window).toEqual(['2024-03-01T00:00:00.000Z', '2024-03-10T00:00:00.000Z']);
-		// And back: the follower's zoom moves the brush to the same dates.
-		const back = originShift(follower, overview)!;
-		expect(overview.offsetToDate(follower.dateToOffset(day('2024-03-10'))! + back)).toEqual(
-			day('2024-03-10')
-		);
-	});
-
-	it('no shift between numeric scales, and none known before an origin', () => {
-		const empty = new TimeScaleState('t', [0, 1], 'time', [1e-6, 1e6], {}, null);
-		expect(originShift(timeScale('2024-01-01', '2024-02-01'), empty)).toBeNull();
-		const linear = onX(chart(), 'shift_linear') as LinearScaleState;
-		expect(originShift(linear, linear)).toBe(0);
 	});
 });
 
@@ -420,7 +384,7 @@ describe('the scale a following chart takes its domain from', () => {
 	) {
 		const source = chart(overview);
 		const written = onX(source, column());
-		const release = source.registerBrushTarget('x');
+		const release = source.registerBrushTarget('x', new BrushWindow());
 		const follower = chart({ ...detail, useXSelection: true });
 		const own = onX(follower, column());
 		return { written, release, follower, own };
@@ -434,7 +398,7 @@ describe('the scale a following chart takes its domain from', () => {
 		['an unlabelled aggregate', {}, {}, () => count()]
 	] as const)('%s: the scale the brush writes', (_name, overview, detail, column) => {
 		const { written, release, follower, own } = link(overview, detail, column);
-		expect(follower.selectionSourceScale('x')).toBe(written);
+		expect(follower.selectionSource('x')?.scale).toBe(written);
 		expect(own).not.toBe(written);
 		release?.();
 	});
@@ -442,29 +406,29 @@ describe('the scale a following chart takes its domain from', () => {
 	it('prefers the brushed overview to an unbrushed chart sharing the column', () => {
 		onX(chart(), 'link_e');
 		const { written, follower, release } = link({ xScale: false }, {}, () => 'link_e');
-		expect(follower.selectionSourceScale('x')).toBe(written);
+		expect(follower.selectionSource('x')?.scale).toBe(written);
 		release?.();
 	});
 
 	it('stops following a chart-local overview once its brush is gone', () => {
 		const { follower, release } = link({ xScale: false }, {}, () => 'link_f');
 		release?.();
-		expect(follower.selectionSourceScale('x')).toBeNull();
+		expect(follower.selectionSource('x')).toBeNull();
 	});
 
 	it('a following chart’s own brush is no source for a follower by column', () => {
 		const overview = chart();
 		const written = onX(overview, 'link_g');
-		const releaseOverview = overview.registerBrushTarget('x');
+		const releaseOverview = overview.registerBrushTarget('x', new BrushWindow());
 		// Registered first, so a lookup that did not leave it out would take it.
 		const range = chart({ useXSelection: true });
 		onX(range, 'link_g');
-		const releaseRange = range.registerBrushTarget('x');
+		const releaseRange = range.registerBrushTarget('x', new BrushWindow());
 		releaseOverview?.();
 		const follower = chart({ useXSelection: true });
 		onX(follower, 'link_g');
 		// The overview's brush gone, the column's shared scale; never the range's.
-		expect(follower.selectionSourceScale('x')).toBe(written);
+		expect(follower.selectionSource('x')?.scale).toBe(written);
 		releaseRange?.();
 	});
 });
@@ -473,51 +437,51 @@ describe('a cascade: following a brush by its filter group', () => {
 	it('overview → range → detail, on one table and column', () => {
 		const overview = chart();
 		const written = onX(overview, 'cascade_a');
-		const releaseB1 = overview.registerBrushTarget('x', 'b1');
+		const releaseB1 = overview.registerBrushTarget('x', new BrushWindow(), 'b1');
 		const range = chart({ useXSelection: 'b1' });
 		const rangeScale = onX(range, 'cascade_a');
-		const releaseB2 = range.registerBrushTarget('x', 'b2');
+		const releaseB2 = range.registerBrushTarget('x', new BrushWindow(), 'b2');
 		const detail = chart({ useXSelection: 'b2' });
 		const detailScale = onX(detail, 'cascade_a');
 
-		expect(range.selectionSourceScale('x')).toBe(written);
-		expect(detail.selectionSourceScale('x')).toBe(rangeScale);
+		expect(range.selectionSource('x')?.scale).toBe(written);
+		expect(detail.selectionSource('x')?.scale).toBe(rangeScale);
 		expect(new Set([written, rangeScale, detailScale]).size).toBe(3);
 		// A follower by column still takes the overview, not the range.
 		const plain = chart({ useXSelection: true });
 		onX(plain, 'cascade_a');
-		expect(plain.selectionSourceScale('x')).toBe(written);
+		expect(plain.selectionSource('x')?.scale).toBe(written);
 
 		releaseB2?.();
-		expect(detail.selectionSourceScale('x')).toBeNull();
+		expect(detail.selectionSource('x')).toBeNull();
 		releaseB1?.();
 	});
 
 	it('across tables and columns, which a follower by column cannot cross', () => {
 		const overview = chart();
 		const written = onTable(overview, 'cascade_from', 'cascade_t1');
-		const release = overview.registerBrushTarget('x', 'b3');
+		const release = overview.registerBrushTarget('x', new BrushWindow(), 'b3');
 		const follower = chart({ useXSelection: 'b3' });
 		onTable(follower, 'cascade_to', 'cascade_t2');
-		expect(follower.selectionSourceScale('x')).toBe(written);
+		expect(follower.selectionSource('x')?.scale).toBe(written);
 		release?.();
 	});
 
 	it('not its own brush, and not a brush of another filter group or scale type', () => {
 		const range = chart({ useXSelection: 'b4' });
 		onX(range, 'cascade_b');
-		const releaseOwn = range.registerBrushTarget('x', 'b4');
-		expect(range.selectionSourceScale('x')).toBeNull();
+		const releaseOwn = range.registerBrushTarget('x', new BrushWindow(), 'b4');
+		expect(range.selectionSource('x')).toBeNull();
 
 		const other = chart();
 		onX(other, 'cascade_b');
-		const releaseOther = other.registerBrushTarget('x', 'b5');
-		expect(range.selectionSourceScale('x')).toBeNull();
+		const releaseOther = other.registerBrushTarget('x', new BrushWindow(), 'b5');
+		expect(range.selectionSource('x')).toBeNull();
 
 		const time = chart({ xScale: false });
 		time.registerScaleType('x', 'time', SCALE_PRIORITIES.MANDATE, 'cascade-t', {}, 'cascade_ts');
-		const releaseTime = time.registerBrushTarget('x', 'b4');
-		expect(range.selectionSourceScale('x')).toBeNull();
+		const releaseTime = time.registerBrushTarget('x', new BrushWindow(), 'b4');
+		expect(range.selectionSource('x')).toBeNull();
 
 		releaseOwn?.();
 		releaseOther?.();
