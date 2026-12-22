@@ -144,7 +144,9 @@ export function sqlNumber(n: number): string {
  * (MarkConfig.series: an area's `by` beside a constant fill), else its fill.
  */
 export function stackSeriesOf(config: MarkConfig | undefined): MarkConfig['fill'] | null {
-	return config?.series ?? config?.fill ?? null;
+	// A series that splits the band is not what is stacked in it.
+	const series = config?.series === config?.group ? null : config?.series;
+	return series ?? config?.fill ?? null;
 }
 
 /** Engine-built SQL text as a fragment. Never user input. */

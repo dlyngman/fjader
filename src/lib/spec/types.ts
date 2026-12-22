@@ -310,6 +310,8 @@ export interface BarXMarkSpec extends BaseMarkSpec {
 	x2?: FieldSpec;
 	y: FieldSpec;
 	fill?: ColorChannelSpec | null;
+	/** Side by side in the band, by the fill's field (`true`) or another; see BarMarkY. */
+	group?: boolean | FieldSpec;
 	/** Whether rows at one place stack (default); `false` draws each from zero. */
 	stack?: boolean;
 	opacity?: number;
@@ -333,6 +335,8 @@ export interface BarYMarkSpec extends BaseMarkSpec {
 	y1?: FieldSpec;
 	y2?: FieldSpec;
 	fill?: ColorChannelSpec | null;
+	/** Side by side in the band, by the fill's field (`true`) or another; see BarMarkY. */
+	group?: boolean | FieldSpec;
 	/** Whether rows at one place stack (default); `false` draws each from zero. */
 	stack?: boolean;
 	opacity?: number;
@@ -473,6 +477,8 @@ interface LineStyleSpec {
 	stroke?: ColorChannelSpec | null;
 	strokeWidth?: number;
 	opacity?: number;
+	/** Each in its group's part of the band, by the stroke's field (`true`) or another. */
+	group?: boolean | FieldSpec;
 }
 
 /** Vertical rules: one at a number (`x: 0`, no table), or one a row, over `y1` to `y2` if given. */

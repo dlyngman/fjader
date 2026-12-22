@@ -246,6 +246,8 @@ export interface MarkLifecycleV2Config {
 	 * A bar's or a rect's series only orders its rows, and has none.
 	 */
 	seriesScale?: boolean;
+	/** The channel the mark's bands are split by, when it is one of its own (MarkGroup). */
+	groupChannel?: string | null;
 	/**
 	 * A mark that joins its rows into a path: the row layouts its renderer can
 	 * address (row-layout.ts). A result laid out any other way is refused, with
@@ -1190,6 +1192,7 @@ export class MarkLifecycleV2 {
 			...this.#padding(config),
 			rankedSeries: this.#rankedSeries(config),
 			series: config._orderConfig?.seriesChannel ?? null,
+			group: config.groupChannel ?? null,
 			seriesCombined: combinesSeries(config.transforms ?? []),
 			...(this.#kdeSpill && { binSpill: this.#kdeSpill.channels }),
 			path: !!config._rowLayouts,

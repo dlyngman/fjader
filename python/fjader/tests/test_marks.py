@@ -103,6 +103,16 @@ class TestStack:
         assert mark(table="t", x="a", y="b", stack=True).to_mark_dict()["stack"] is True
 
 
+class TestGroup:
+    @pytest.mark.parametrize(
+        "mark", [fj.bar_x, fj.bar_y, fj.rule_x, fj.rule_y, fj.tick_x, fj.tick_y]
+    )
+    def test_group(self, mark):
+        assert "group" not in mark(table="t", x="a", y="b").to_mark_dict()
+        assert mark(table="t", x="a", y="b", group=True).to_mark_dict()["group"] is True
+        assert mark(table="t", x="a", y="b", group="year").to_mark_dict()["group"] == "year"
+
+
 class TestRulesAndTicks:
     def test_rule_at_a_number_needs_no_data(self):
         assert fj.rule_y(y=0).to_mark_dict() == {"mark": "ruleY", "y": 0}

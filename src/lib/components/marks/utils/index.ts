@@ -12,6 +12,7 @@ export { buildChannelFieldMap, resolveTip } from './channel-field-map';
 export { MarkColor } from './MarkColor.svelte';
 export { MarkSize } from './MarkSize.svelte';
 export { MarkSeries } from './MarkSeries.svelte';
+export { MarkGroup, GROUP_CHANNEL } from './MarkGroup.svelte';
 export { inferMarkScaleType } from './inferMarkScaleType';
 
 export function generateMarkId(prefix: string): string {

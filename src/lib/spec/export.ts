@@ -45,6 +45,7 @@ const SKIP_PROPS = new Set([
 	'tip',
 	'tooltip',
 	'sort',
+	'group',
 	// Field channels — converted via fieldRefToSpec
 	...FIELD_CHANNELS
 ]);
@@ -133,6 +134,14 @@ export function entryToMarkSpec(entry: MarkEntry, config: ChartConfig): MarkSpec
 		} else if (typeof entry.stroke === 'string') {
 			spec.stroke = entry.stroke;
 		}
+	}
+
+	// group: a field, or true for the colour's; false is the default.
+	const { group } = entry;
+	if (group === true) spec.group = true;
+	else if (group) {
+		const converted = fieldRefToSpec(group);
+		if (converted != null) spec.group = converted;
 	}
 
 	// All remaining enumerable props — passthrough if JSON-serializable

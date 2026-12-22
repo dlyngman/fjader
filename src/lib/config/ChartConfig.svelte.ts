@@ -109,6 +109,8 @@ export interface MarkEntry {
 	 * TextMark), or one line or area path each, by a column or an expression.
 	 */
 	by?: FieldRef | null;
+	/** Side by side in the band: by the colour's field (`true`), or a field (MarkGroup). */
+	group?: boolean | FieldRef | null;
 	/** Whether series stack: unset, the mark decides (withImplicitStack). */
 	stack?: boolean;
 	opacity?: number;

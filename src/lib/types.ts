@@ -285,6 +285,11 @@ export interface MarkConfig {
 	 * has no `fill` to stack by. Absent: the `fill`.
 	 */
 	series?: string | null;
+	/**
+	 * The channel a mark's bands are split by, when it is not its series (a
+	 * bar's `group` beside another `fill`): a stack is each sub-band's own.
+	 */
+	group?: string | null;
 	/** The mark's transforms stack or normalize its series: a kde()'s densities then share a total. */
 	seriesCombined?: boolean;
 	/**

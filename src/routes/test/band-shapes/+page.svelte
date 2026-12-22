@@ -15,6 +15,13 @@
 	 * 5. The same box plot from a spec, as Python writes it.
 	 * 6. Penguins' mass by species, lying down: the axis does not start at 0.
 	 *
+	 * 7. Penguins by island, a bar a species side by side, under a brush: an
+	 *    emptied species leaves its place open, and the others stay put.
+	 * 8. The same by sex, the species stacked within each.
+	 * 9. A box plot a sex for each species: box, whiskers and median in one
+	 *    place, the median in one colour (group="sex").
+	 * 10. Chart 9 from a spec.
+	 *
 	 * Record, brush chart 4 by hand, Stop, Save log: box-morph.json, with every
 	 * frame, statement and transition between, to tell a dropped frame from
 	 * marks that land apart.
@@ -37,7 +44,8 @@
 		RuleMarkX,
 		RuleMarkY,
 		TickMarkX,
-		TickMarkY
+		TickMarkY,
+		Toggle
 	} from '$lib/components';
 
 	import { attachQueryLog } from '$lib/query-engine/debug/query-log';
@@ -103,6 +111,24 @@
 	/** The part of the band the median spans, in chart 4. */
 	let tickWidth = $state(1);
 	const MEDIAN = 'light-dark(#111, #fff)';
+	/** Chart 7: side by side, or stacked again. */
+	let grouped = $state(true);
+	const groupedBoxSpec = {
+		xLabel: 'species',
+		yLabel: 'body mass (g)',
+		height: 260,
+		marks: [
+			{ mark: 'ruleX', x: 'species', y1: 'min(body_mass)', y2: 'max(body_mass)', stroke: 'sex' },
+			{
+				mark: 'barY',
+				x: 'species',
+				y1: 'quantile(body_mass, 0.25)',
+				y2: 'quantile(body_mass, 0.75)',
+				fill: 'sex'
+			},
+			{ mark: 'tickY', x: 'species', y: 'median(body_mass)', stroke: MEDIAN, group: 'sex' }
+		].map((m) => ({ group: true, ...m, table: 'shapes_penguins', selection: 'flipper' }))
+	};
 	const boxSpec = {
 		xLabel: 'cut',
 		yLabel: 'price ($)',
@@ -301,6 +327,103 @@
 				<TickMarkX table="shapes_penguins" y="species" x={median('body_mass')} stroke={MEDIAN} />
 			</ChartContainer>
 		</div>
+
+		<h3>7. Penguins by island, side by side by species</h3>
+		<p>
+			Every island has three places, in the legend's order: Dream has no Gentoo and leaves that
+			place empty. Brush flipper lengths below: bars grow and shrink where they stand, and none
+			moves sideways. Hovering shows no tooltip; clicking a bar selects its island, a legend entry
+			its species. Untick: stacked.
+		</p>
+		<label><input type="checkbox" bind:checked={grouped} /> grouped</label>
+		<div class="panel">
+			<ChartContainer xLabel="island" yLabel="penguins">
+				<Frame /><AxisLeft /><AxisBottom />
+				<BarMarkY
+					table="shapes_penguins"
+					x="island"
+					y={count()}
+					fill="species"
+					group={grouped}
+					selection="flipper"
+				/>
+				<Toggle selection="flipper" field="island" />
+				<Legend color="species" selection="flipper" />
+			</ChartContainer>
+		</div>
+		<div class="panel short">
+			<ChartContainer xLabel="flipper length (mm)" yLabel="penguins">
+				<Frame /><AxisLeft ticksNumber={3} /><AxisBottom />
+				<RectYMark
+					table="shapes_penguins"
+					x={bin('flipper_length', { steps: 60 })}
+					y={count()}
+					selection="flipper"
+				/>
+				<IntervalX selection="flipper" />
+			</ChartContainer>
+		</div>
+
+		<h3>8. By sex, the species stacked within</h3>
+		<p>
+			Three bars an island, female, male and not known, each a stack of species from 0. The same
+			brush.
+		</p>
+		<div class="panel">
+			<ChartContainer xLabel="island" yLabel="penguins">
+				<Frame /><AxisLeft /><AxisBottom />
+				<BarMarkY
+					table="shapes_penguins"
+					x="island"
+					y={count()}
+					fill="species"
+					group="sex"
+					selection="flipper"
+				/>
+				<Legend color="species" selection="flipper" />
+			</ChartContainer>
+		</div>
+
+		<h3>9. Mass by species and sex</h3>
+		<p>
+			A box for each sex, its whiskers at its middle and its median across it, edge to edge. Under
+			the brush they move as one.
+		</p>
+		<div class="panel">
+			<ChartContainer xLabel="species" yLabel="body mass (g)">
+				<Frame /><AxisLeft /><AxisBottom />
+				<RuleMarkX
+					table="shapes_penguins"
+					x="species"
+					y1={min('body_mass')}
+					y2={max('body_mass')}
+					stroke="sex"
+					group
+					selection="flipper"
+				/>
+				<BarMarkY
+					table="shapes_penguins"
+					x="species"
+					y1={quantile('body_mass', 0.25)}
+					y2={quantile('body_mass', 0.75)}
+					fill="sex"
+					group
+					selection="flipper"
+				/>
+				<TickMarkY
+					table="shapes_penguins"
+					x="species"
+					y={median('body_mass')}
+					stroke={MEDIAN}
+					group="sex"
+					selection="flipper"
+				/>
+				<Legend color="sex" selection="flipper" />
+			</ChartContainer>
+		</div>
+
+		<h3>10. The same from a spec</h3>
+		<PlotFromSpec spec={groupedBoxSpec} />
 	</div>
 {/if}
 

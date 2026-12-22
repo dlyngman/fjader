@@ -105,7 +105,9 @@ export class MarkSeries {
 		if (s == null) return null;
 		if (isNode(s)) return s;
 		if (typeof s === 'string') {
-			if (this.#channel !== 'by' && isColorConstant(s)) return null;
+			// A `by` or a `group` is always a field, never a CSS colour by its name.
+			const isField = this.#channel === 'by' || this.#channel === 'group';
+			if (!isField && isColorConstant(s)) return null;
 			return s;
 		}
 		if (typeof s === 'object' && 'field' in s) {
@@ -189,7 +191,7 @@ export class MarkSeries {
 	 * and reads its values as before.
 	 */
 	#idsOnColor: boolean = $derived.by(() => {
-		if (this.#channel === 'by' || !this.#field) return false;
+		if (this.#channel === 'by' || this.#channel === 'group' || !this.#field) return false;
 		const color = this.#colorScale();
 		return !!color && !color.isOrdinal && identityKeyFor(this.#field) !== null;
 	});

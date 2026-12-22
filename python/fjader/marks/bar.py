@@ -18,6 +18,7 @@ class BarXMark(Mark):
     x2: FieldSpec | None = None
     y: FieldSpec | None = None
     fill: ColorChannel | None = None
+    group: bool | FieldSpec | None = None
     stack: bool | None = None
     opacity: float | None = None
     padding: float | None = None
@@ -41,6 +42,7 @@ class BarYMark(Mark):
     y1: FieldSpec | None = None
     y2: FieldSpec | None = None
     fill: ColorChannel | None = None
+    group: bool | FieldSpec | None = None
     stack: bool | None = None
     opacity: float | None = None
     padding: float | None = None

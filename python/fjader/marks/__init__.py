@@ -129,6 +129,7 @@ def bar_x(
     x2: FieldSpec | None = None,
     y: FieldSpec | None = None,
     fill: ColorChannel | None = None,
+    group: bool | FieldSpec | None = None,
     stack: bool | None = None,
     opacity: float | None = None,
     padding: float | None = None,
@@ -161,6 +162,8 @@ def bar_x(
         x2: Bar end position (for ranged bars).
         y: Category axis — column name.
         fill: Fill color — column name for color scale; ``fj.colors()`` for explicit colours.
+        group: Bars side by side in their band instead of stacked: ``True`` by the field of
+            ``fill``, or a column, ``fill`` then stacked within each.
         stack: Whether rows at one place stack (default ``True``). ``False`` draws each from
             zero, over the ones before it.
         opacity: Constant opacity (0–1).
@@ -213,7 +216,7 @@ def bar_x(
             ``False`` keeps the axis at its first result's domain.
     """
     return BarXMark(
-        data=data, table=table, x=x, x1=x1, x2=x2, y=y, fill=fill, stack=stack, opacity=opacity,
+        data=data, table=table, x=x, x1=x1, x2=x2, y=y, fill=fill, group=group, stack=stack, opacity=opacity,
         padding=padding, padding_inner=padding_inner, padding_outer=padding_outer,
         inset=inset, dx=dx, dy=dy, contribute_domain=contribute_domain,
         selection=selection, selection_response=selection_response, nulls=nulls, holds_entrance=holds_entrance, scheme=scheme, limit=limit,
@@ -233,6 +236,7 @@ def bar_y(
     y1: FieldSpec | None = None,
     y2: FieldSpec | None = None,
     fill: ColorChannel | None = None,
+    group: bool | FieldSpec | None = None,
     stack: bool | None = None,
     opacity: float | None = None,
     padding: float | None = None,
@@ -265,6 +269,8 @@ def bar_y(
         y1: Bar start position (for ranged/stacked bars).
         y2: Bar end position (for ranged/stacked bars).
         fill: Fill color — column name for color scale; ``fj.colors()`` for explicit colours.
+        group: Bars side by side in their band instead of stacked: ``True`` by the field of
+            ``fill``, or a column, ``fill`` then stacked within each.
         stack: Whether rows at one place stack (default ``True``). ``False`` draws each from
             zero, over the ones before it.
         opacity: Constant opacity (0–1).
@@ -317,7 +323,7 @@ def bar_y(
             ``False`` keeps the axis at its first result's domain.
     """
     return BarYMark(
-        data=data, table=table, x=x, y=y, y1=y1, y2=y2, fill=fill, stack=stack, opacity=opacity,
+        data=data, table=table, x=x, y=y, y1=y1, y2=y2, fill=fill, group=group, stack=stack, opacity=opacity,
         padding=padding, padding_inner=padding_inner, padding_outer=padding_outer,
         inset=inset, dx=dx, dy=dy, contribute_domain=contribute_domain,
         selection=selection, selection_response=selection_response, nulls=nulls, holds_entrance=holds_entrance, scheme=scheme, limit=limit,
@@ -932,6 +938,7 @@ def rule_x(
     y1: FieldSpec | float | None = None,
     y2: FieldSpec | float | None = None,
     stroke: ColorChannel | None = None,
+    group: bool | FieldSpec | None = None,
     stroke_width: float | None = None,
     opacity: float | None = None,
     selection: str | None = None,
@@ -963,6 +970,8 @@ def rule_x(
         y2: Where it ends. Without ``y``, ``y1`` and ``y2`` it crosses the plot.
         stroke: Line color — column name for color scale, a CSS color, or ``fj.colors()`` for
             explicit colours.
+        group: Each in its group's part of the band, as grouped bars: ``True`` by the field of
+            ``stroke``, or a column where the stroke is one color.
         stroke_width: Line width in pixels (default 1).
         opacity: Line opacity (0–1).
         selection: Selection parameter name for linked interactors.
@@ -980,7 +989,7 @@ def rule_x(
     """
     return RuleXMark(
         data=data, table=table, x=x, y=y, y1=y1, y2=y2,
-        stroke=stroke, stroke_width=stroke_width, opacity=opacity,
+        stroke=stroke, group=group, stroke_width=stroke_width, opacity=opacity,
         selection=selection, selection_response=selection_response, nulls=nulls,
         holds_entrance=holds_entrance, scheme=scheme, limit=limit, transforms=transforms,
         sort=sort, domain=domain, tooltip=tooltip, tip=tip, fit_domain=fit_domain,
@@ -996,6 +1005,7 @@ def rule_y(
     x1: FieldSpec | float | None = None,
     x2: FieldSpec | float | None = None,
     stroke: ColorChannel | None = None,
+    group: bool | FieldSpec | None = None,
     stroke_width: float | None = None,
     opacity: float | None = None,
     selection: str | None = None,
@@ -1027,6 +1037,8 @@ def rule_y(
         x2: Where it ends. Without ``x``, ``x1`` and ``x2`` it crosses the plot.
         stroke: Line color — column name for color scale, a CSS color, or ``fj.colors()`` for
             explicit colours.
+        group: Each in its group's part of the band, as grouped bars: ``True`` by the field of
+            ``stroke``, or a column where the stroke is one color.
         stroke_width: Line width in pixels (default 1).
         opacity: Line opacity (0–1).
         selection: Selection parameter name for linked interactors.
@@ -1044,7 +1056,7 @@ def rule_y(
     """
     return RuleYMark(
         data=data, table=table, y=y, x=x, x1=x1, x2=x2,
-        stroke=stroke, stroke_width=stroke_width, opacity=opacity,
+        stroke=stroke, group=group, stroke_width=stroke_width, opacity=opacity,
         selection=selection, selection_response=selection_response, nulls=nulls,
         holds_entrance=holds_entrance, scheme=scheme, limit=limit, transforms=transforms,
         sort=sort, domain=domain, tooltip=tooltip, tip=tip, fit_domain=fit_domain,
@@ -1059,6 +1071,7 @@ def tick_x(
     y: FieldSpec | None = None,
     width: float | None = None,
     stroke: ColorChannel | None = None,
+    group: bool | FieldSpec | None = None,
     stroke_width: float | None = None,
     opacity: float | None = None,
     selection: str | None = None,
@@ -1087,6 +1100,8 @@ def tick_x(
         width: The part of the band it spans, 0 to 1 (default 1, a bar's whole width).
         stroke: Line color — column name for color scale, a CSS color, or ``fj.colors()`` for
             explicit colours.
+        group: Each in its group's part of the band, as grouped bars: ``True`` by the field of
+            ``stroke``, or a column where the stroke is one color.
         stroke_width: Line width in pixels (default 2).
         opacity: Line opacity (0–1).
         selection: Selection parameter name for linked interactors.
@@ -1104,7 +1119,7 @@ def tick_x(
     """
     return TickXMark(
         data=data, table=table, x=x, y=y, width=width,
-        stroke=stroke, stroke_width=stroke_width, opacity=opacity,
+        stroke=stroke, group=group, stroke_width=stroke_width, opacity=opacity,
         selection=selection, selection_response=selection_response, nulls=nulls,
         holds_entrance=holds_entrance, scheme=scheme, limit=limit, transforms=transforms,
         sort=sort, domain=domain, tooltip=tooltip, tip=tip, fit_domain=fit_domain,
@@ -1119,6 +1134,7 @@ def tick_y(
     y: FieldSpec | None = None,
     width: float | None = None,
     stroke: ColorChannel | None = None,
+    group: bool | FieldSpec | None = None,
     stroke_width: float | None = None,
     opacity: float | None = None,
     selection: str | None = None,
@@ -1147,6 +1163,8 @@ def tick_y(
         width: The part of the band it spans, 0 to 1 (default 1, a bar's whole width).
         stroke: Line color — column name for color scale, a CSS color, or ``fj.colors()`` for
             explicit colours.
+        group: Each in its group's part of the band, as grouped bars: ``True`` by the field of
+            ``stroke``, or a column where the stroke is one color.
         stroke_width: Line width in pixels (default 2).
         opacity: Line opacity (0–1).
         selection: Selection parameter name for linked interactors.
@@ -1164,7 +1182,7 @@ def tick_y(
     """
     return TickYMark(
         data=data, table=table, x=x, y=y, width=width,
-        stroke=stroke, stroke_width=stroke_width, opacity=opacity,
+        stroke=stroke, group=group, stroke_width=stroke_width, opacity=opacity,
         selection=selection, selection_response=selection_response, nulls=nulls,
         holds_entrance=holds_entrance, scheme=scheme, limit=limit, transforms=transforms,
         sort=sort, domain=domain, tooltip=tooltip, tip=tip, fit_domain=fit_domain,

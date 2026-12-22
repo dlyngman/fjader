@@ -1,3 +1,4 @@
+import { groupedConfig } from './utils/MarkGroup.svelte';
 import { MarkHost } from './lifecycle/mark-host.svelte';
 import type { MarkEntry } from '$lib/config/ChartConfig.svelte';
 import { rulesDriver, type RulesInputs } from '../rendering/RulesDriver.svelte';
@@ -7,11 +8,14 @@ import {
 	buildSelectFromChannels,
 	buildTooltipConfig,
 	computeInstanceCount,
+	GROUP_CHANNEL,
 	inferMarkScaleType,
 	MarkColor,
+	MarkGroup,
 	resolveChannelData,
 	resolveTip
 } from './utils';
+import { reportPropProblem } from './utils/prop-problem';
 import { buildReactiveConfig } from './utils/reactive-config';
 import { SCALE_PRIORITIES } from '$lib/scales/ScalePriorities';
 import type { FieldRef } from '$lib/types';
@@ -23,6 +27,8 @@ const ONE = new Float32Array([1]);
 export interface TickChannels {
 	/** The axis the ticks are placed along: 'y' for TickMarkY (horizontal), 'x' for TickMarkX. */
 	axis: 'x' | 'y';
+	/** The component's name, for what the mark says about its props. */
+	name: 'TickMarkY' | 'TickMarkX';
 	/** Where each tick is: its value. */
 	value: () => FieldRef;
 	/** The category column, on the band axis it spans. */
@@ -69,10 +75,26 @@ export function tickMark(host: MarkHost<MarkEntry>, tick: TickChannels): void {
 
 	const setup = $derived(host.lifecycle);
 
+	// Each in its group's part of the band, as the bars it stands on (`group`).
+	const grouping = new MarkGroup({
+		markId,
+		group: () => entry.group,
+		axis: B,
+		band: tick.band,
+		color: markColor,
+		colorProp: 'stroke',
+		name: tick.name,
+		setup: () => setup,
+		scaleRegistry,
+		chartContext,
+		isHidden: () => !presence.mounted
+	});
+
 	const channelSelect = $derived(
 		buildSelectFromChannels({
 			...byAxis(tick.band(), tick.value()),
-			...(markColor.selectField && { stroke: markColor.selectField })
+			...(markColor.selectField && { stroke: markColor.selectField }),
+			...(grouping.ownField && { [GROUP_CHANNEL]: grouping.ownField })
 		})
 	);
 	const resolvedTip = $derived(resolveTip(entry.tip, channelSelect));
@@ -98,7 +120,8 @@ export function tickMark(host: MarkHost<MarkEntry>, tick: TickChannels): void {
 		select: { ...channelSelect, ...resolvedTip.extraSelect },
 		// The renderer reads the band as the rule's extent: routing must agree.
 		ruleExtent: true,
-		colorChannel: 'stroke'
+		colorChannel: 'stroke',
+		...groupedConfig(grouping, B)
 	});
 
 	const reactiveConfig = buildReactiveConfig(entry, { resolveFitDomain: () => resolvedFit });
@@ -110,9 +133,15 @@ export function tickMark(host: MarkHost<MarkEntry>, tick: TickChannels): void {
 		track: () => {
 			void config;
 			void scaleGeneration;
+			void grouping.refusal;
 		},
-		create: () =>
-			entry.table && valueType && queryEngine ? host.createLifecycle(config, reactiveConfig) : null
+		create: () => {
+			reportPropProblem(chartContext, markId, grouping.refusal);
+			if (grouping.refusal) return null;
+			return entry.table && valueType && queryEngine
+				? host.createLifecycle(config, reactiveConfig)
+				: null;
+		}
 	});
 
 	const instanceCount = $derived(computeInstanceCount(setup?.data, tick.value(), tick.band()));
@@ -153,6 +182,7 @@ export function tickMark(host: MarkHost<MarkEntry>, tick: TickChannels): void {
 			offScaleAxes: setup!.offScaleAxes,
 			colorColumn: 'stroke',
 			bandAxes: { [B]: true },
+			wholeBand: grouping.active,
 			markColor,
 			proximityAxis: entry.tooltipProximity,
 			displayFields: resolvedTip.displayFields,
@@ -164,6 +194,13 @@ export function tickMark(host: MarkHost<MarkEntry>, tick: TickChannels): void {
 	const rulesInputs: RulesInputs = {
 		markId,
 		hasExtent: true,
+		extentIsBand: true,
+		get grouped() {
+			return grouping.active;
+		},
+		get subBands() {
+			return grouping.subBands;
+		},
 		get position() {
 			return valueData!;
 		},
@@ -219,11 +256,20 @@ export function tickMark(host: MarkHost<MarkEntry>, tick: TickChannels): void {
 
 	/** Whether there is something to draw, as a boolean of its own (see bar-mark). */
 	const canDraw = $derived(
-		!!(presence.mounted && setup?.gpuReady && markColor.ready && valueData && bandData)
+		!!(
+			presence.mounted &&
+			setup?.gpuReady &&
+			markColor.ready &&
+			grouping.ready &&
+			valueData &&
+			bandData
+		)
 	);
 
 	host.mountDriver({
 		canDraw: () => canDraw,
+		// Compiled into the shader.
+		key: () => grouping.active,
 		make: (env) => rulesDriver(env, rulesInputs, V)
 	});
 }

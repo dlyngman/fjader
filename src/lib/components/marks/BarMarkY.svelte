@@ -18,6 +18,12 @@
 		y2?: FieldRef;
 		fill?: FieldRef | null;
 		/**
+		 * Bars side by side in their band instead of stacked: `group` by the field
+		 * of `fill`, or `group="year"` by another, the fill then stacked within
+		 * each. Every category keeps its place whatever the filter.
+		 */
+		group?: boolean | FieldRef;
+		/**
 		 * Whether rows at one place stack (the default). `false`: each is drawn
 		 * from zero, over the ones before it. A stack written in `transforms`
 		 * always runs.
@@ -41,6 +47,7 @@
 		y1: y1Prop,
 		y2: y2Prop,
 		fill = null,
+		group = false,
 		stack = undefined,
 		scheme,
 		opacity = 1,
@@ -73,6 +80,7 @@
 			y1: () => y1Prop,
 			y2: () => y2Prop,
 			fill: () => fill,
+			group: () => group,
 			stack: () => stack,
 			scheme: () => scheme,
 			opacity: () => opacity,

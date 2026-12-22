@@ -16,6 +16,11 @@
 		/** The part of the band a tick spans, 0 to 1 (the default: a bar's whole width). */
 		width?: number;
 		stroke?: ColorProp;
+		/**
+		 * Each in its group's part of the band, as grouped bars: `group` by the
+		 * field of `stroke`, or `group="species"` where the stroke is one colour.
+		 */
+		group?: boolean | FieldRef;
 		strokeWidth?: number;
 		opacity?: number;
 	}
@@ -30,6 +35,7 @@
 		y,
 		width = 1,
 		stroke = null,
+		group = false,
 		scheme = undefined,
 		strokeWidth = 2,
 		opacity = 1,
@@ -54,6 +60,7 @@
 			y: () => y,
 			width: () => width,
 			stroke: () => stroke,
+			group: () => group,
 			scheme: () => scheme,
 			strokeWidth: () => strokeWidth,
 			opacity: () => opacity,
@@ -77,6 +84,7 @@
 		axis: 'x',
 		value: () => host.entry.x as FieldRef,
 		band: () => host.entry.y as FieldRef,
-		width: () => host.entry.width ?? 1
+		width: () => host.entry.width ?? 1,
+		name: 'TickMarkX'
 	});
 </script>

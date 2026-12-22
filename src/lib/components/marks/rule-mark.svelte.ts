@@ -18,10 +18,15 @@ import {
 	resolveChannelData,
 	computeInstanceCount,
 	buildTooltipConfig,
+	GROUP_CHANNEL,
 	MarkColor,
+	MarkGroup,
 	resolveTip
 } from './utils';
+import { groupedConfig } from './utils/MarkGroup.svelte';
+import { reportPropProblem } from './utils/prop-problem';
 import { buildReactiveConfig } from './utils/reactive-config';
+import type { GroupProp } from './utils/sub-band-slots';
 import type { MarkSpec } from '$lib/spec/types';
 import type { ColorProp, FieldRef } from '$lib/types';
 
@@ -48,6 +53,7 @@ export interface RuleProps {
 	stroke: () => ColorProp;
 	scheme: () => string | undefined;
 	strokeWidth: () => number;
+	group: () => GroupProp;
 	opacity: () => number;
 	transforms: () => unknown;
 	selection: () => unknown;
@@ -133,6 +139,7 @@ export function ruleMark(rule: RuleChannels, props: RuleProps): RuleView {
 					stroke: props.stroke,
 					scheme: props.scheme,
 					strokeWidth: props.strokeWidth,
+					group: props.group,
 					opacity: props.opacity,
 					transforms: props.transforms,
 					selection: props.selection,
@@ -221,12 +228,28 @@ export function ruleMark(rule: RuleChannels, props: RuleProps): RuleView {
 
 	const setup = $derived(host.lifecycle);
 
+	// Whiskers each in its group's part of the band, as the box they belong to.
+	const grouping = new MarkGroup({
+		markId,
+		group: () => (entry && hasExtent ? (entry.group as GroupProp) : null),
+		axis: P,
+		band: rule.position,
+		color: markColor,
+		colorProp: 'stroke',
+		name: P === 'y' ? 'RuleMarkY' : 'RuleMarkX',
+		setup: () => setup,
+		scaleRegistry,
+		chartContext,
+		isHidden: () => !presence.mounted
+	});
+
 	const channelSelect = $derived.by(() => {
 		if (!entry) return {};
 		return buildSelectFromChannels({
 			[P]: channel(P),
 			...(hasExtent && { [X1]: channel(X1), [X2]: channel(X2) }),
-			...(markColor.selectField && { stroke: markColor.selectField })
+			...(markColor.selectField && { stroke: markColor.selectField }),
+			...(grouping.ownField && { [GROUP_CHANNEL]: grouping.ownField })
 		});
 	});
 
@@ -275,7 +298,8 @@ export function ruleMark(rule: RuleChannels, props: RuleProps): RuleView {
 			// exact at any zoom, and the commit says it. Not on a band axis: the
 			// rules then travel between results, and a morph across two origins
 			// would mix them.
-			exactTime: positionType !== 'band'
+			exactTime: positionType !== 'band',
+			...groupedConfig(grouping, P)
 		};
 	});
 
@@ -286,14 +310,28 @@ export function ruleMark(rule: RuleChannels, props: RuleProps): RuleView {
 	// Rebuild only when a scale is replaced, not on its first resolution.
 	const scaleGeneration = $derived(chartContext.scaleGeneration);
 
+	/** Why the rule cannot be grouped as asked: it needs a band to split. */
+	const refusal = $derived(
+		grouping.refusal ??
+			(grouping.active && positionType !== null && positionType !== 'band'
+				? `${P === 'y' ? 'RuleMarkY' : 'RuleMarkX'}: group splits a category's band, and ${P} is no category.`
+				: null)
+	);
+
 	// --- SETUP LIFECYCLE ---
 	host.mountLifecycle({
 		track: () => {
 			void config;
 			void scaleGeneration;
+			void refusal;
 		},
-		create: () =>
-			config && entry?.table && queryEngine ? host.createLifecycle(config, reactiveConfig) : null
+		create: () => {
+			if (entry) reportPropProblem(chartContext, markId, refusal);
+			if (refusal) return null;
+			return config && entry?.table && queryEngine
+				? host.createLifecycle(config, reactiveConfig)
+				: null;
+		}
 	});
 
 	const instanceCount = $derived(computeInstanceCount(setup?.data, rule.position()));
@@ -370,6 +408,7 @@ export function ruleMark(rule: RuleChannels, props: RuleProps): RuleView {
 			offScaleAxes: setup!.offScaleAxes,
 			colorColumn: 'stroke',
 			bandAxes: { [P]: true },
+			wholeBand: grouping.active,
 			markColor,
 			displayFields: resolvedTip.displayFields,
 			displayLabels: resolvedTip.displayLabels
@@ -427,6 +466,12 @@ export function ruleMark(rule: RuleChannels, props: RuleProps): RuleView {
 		get bandAxis() {
 			return positionScaleType === 'band' && setup?.alignedBand === P ? P : null;
 		},
+		get grouped() {
+			return grouping.active;
+		},
+		get subBands() {
+			return grouping.subBands;
+		},
 		get dataVersion() {
 			return setup?.dataVersion || 0;
 		},
@@ -446,12 +491,15 @@ export function ruleMark(rule: RuleChannels, props: RuleProps): RuleView {
 			!(isConstant && constantPositions) &&
 			setup?.gpuReady &&
 			markColor.ready &&
+			grouping.ready &&
 			positionData
 		)
 	);
 
 	host.mountDriver({
 		canDraw: () => canDraw,
+		// Compiled into the shader.
+		key: () => grouping.active,
 		make: (env) => rulesDriver(env, rulesInputs, P)
 	});
 

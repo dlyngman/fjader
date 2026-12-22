@@ -201,9 +201,11 @@ export function stackSQL(
 			// in different bins would be stacked on one another though they are
 			// drawn apart.
 			const instant = exactBandSql(band, aliases);
-			const partition = aliases.includes('__facet')
-				? sqlTag`${instant}, ${column('__facet')}`
-				: instant;
+			const cell = aliases.includes('__facet') ? sqlTag`${instant}, ${column('__facet')}` : instant;
+			// And a sub-band its own: bars grouped by year stack their species
+			// within each year.
+			const group = config?.group;
+			const partition = group && aliases.includes(group) ? sqlTag`${cell}, ${column(group)}` : cell;
 
 			// Cumulative sum through the current row, excluding NaN rows from the
 			// running total (they don't poison later segments). Without a series
@@ -352,7 +354,9 @@ function computeStack(
 	// What `expand` leaves in a band that totals 0, as the SQL stack does.
 	const empty = emptyBandValue(config);
 
-	if (layout?.kind === 'grid' && layout.facets * layout.bins * layout.series === n) {
+	// Not with sub-bands: the grid's series would be the stacked ones times those.
+	const subBandCol = config?.group ? data.getColumn(config.group) : null;
+	if (!subBandCol && layout?.kind === 'grid' && layout.facets * layout.bins * layout.series === n) {
 		const { facets: F, bins: B, series: S } = layout;
 		// The lanes in stacking order: by index (the series' ids, as the rows
 		// are), or by the pinned order's rank, then id. The same in every bin.
@@ -416,9 +420,10 @@ function computeStack(
 
 	// Keyed by facet and group: a faceted chart's cells each stack on their own.
 	const facetCol = data.getColumn(FACET_CHANNEL);
-	const keyOf = facetCol
+	const cellOf = facetCol
 		? (i: number) => `${facetCol[i]}|${groupCol[i]}`
 		: (i: number) => groupCol[i];
+	const keyOf = subBandCol ? (i: number) => `${subBandCol[i]}|${cellOf(i)}` : cellOf;
 	const cumulatives = new Map<unknown, number>();
 
 	for (let k = 0; k < n; k++) {

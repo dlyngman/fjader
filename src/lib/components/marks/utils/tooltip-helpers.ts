@@ -25,6 +25,8 @@ interface TooltipConfigParams {
 	offScaleAxes?: { x: boolean; y: boolean };
 	columns?: Record<string, unknown>;
 	bandAxes?: { x?: boolean; y?: boolean };
+	/** The mark is grouped: a lookup knows the band under the pointer, not the sub-band. */
+	wholeBand?: boolean;
 	colorColumn?: string;
 	markColor: MarkColorInfo;
 	/**
@@ -68,6 +70,7 @@ interface TooltipConfig {
 	displayFields?: string[] | null;
 	displayLabels?: Record<string, string> | null;
 	otherStats?: (point: Record<string, unknown>) => OtherRowStats | null;
+	wholeBand?: boolean;
 	enabled: boolean;
 }
 
@@ -79,6 +82,7 @@ export function buildTooltipConfig({
 	offScaleAxes,
 	columns,
 	bandAxes,
+	wholeBand,
 	colorColumn,
 	markColor,
 	seriesColumn,
@@ -100,6 +104,7 @@ export function buildTooltipConfig({
 			y: chartContext.scaleTypes?.y
 		},
 		...(columns && { columns }),
+		...(wholeBand && { wholeBand }),
 		channelFields,
 		...(offScaleAxes && { offScaleAxes }),
 		...(colorColumn && channelFields[colorColumn] && { colorColumn }),
