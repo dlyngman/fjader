@@ -76,6 +76,7 @@ export function initFjader(init?: FjaderInit) {
 export * from './components';
 export * from './transforms';
 export * from './sql/bin';
+export { quantile } from './sql/quantile';
 export * from './types';
 
 // Selection state: the registry initFjader() returns, for code outside it (is anything

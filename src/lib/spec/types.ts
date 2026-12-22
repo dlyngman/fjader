@@ -181,8 +181,10 @@ export interface ColorFieldSpec {
 export type ColorChannelSpec = FieldSpec | ColorFieldSpec;
 
 export interface AggregateFieldSpec {
-	aggregate: 'count' | 'sum' | 'avg' | 'min' | 'max' | 'median';
+	aggregate: 'count' | 'sum' | 'avg' | 'min' | 'max' | 'median' | 'quantile';
 	field?: string;
+	/** Which quantile, 0 to 1 (0.5 the median): for `quantile`, which needs it, and no other. */
+	p?: number;
 }
 
 /** Labeled tip field: an expression or a column name, with a custom display label. */

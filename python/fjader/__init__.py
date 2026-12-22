@@ -47,7 +47,7 @@ from .transforms import (
 )
 
 # Field spec helpers
-from .fields import count, sum, avg, min_, max_, median, bin, window, sql_expr, colors
+from .fields import count, sum, avg, min_, max_, median, quantile, bin, window, sql_expr, colors
 
 # Data helpers
 from .data import sql
@@ -88,7 +88,7 @@ __all__ = [
     "filter", "having", "limit", "orderby",
     "topN", "stack_y", "stack_x", "normalize", "kde",
     # Fields
-    "count", "sum", "avg", "min_", "max_", "median", "bin", "window", "sql_expr", "colors",
+    "count", "sum", "avg", "min_", "max_", "median", "quantile", "bin", "window", "sql_expr", "colors",
     # Data
     "sql",
     # Display

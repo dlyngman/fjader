@@ -27,6 +27,17 @@ class TestAggregateFields:
     def test_median(self):
         assert fj.median("age").to_dict() == {"aggregate": "median", "field": "age"}
 
+    def test_quantile(self):
+        assert fj.quantile("age", 0.25).to_dict() == {
+            "aggregate": "quantile", "field": "age", "p": 0.25,
+        }
+        assert fj.quantile("age", 0).to_dict()["p"] == 0
+
+    @pytest.mark.parametrize("p", [-0.1, 1.5, 25, "0.5", True, float("nan")])
+    def test_quantile_out_of_range(self, p):
+        with pytest.raises(ValueError, match="0 to 1"):
+            fj.quantile("age", p)
+
 
 class TestBinField:
     def test_bin_no_steps(self):
