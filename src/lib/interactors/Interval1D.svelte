@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { getContext, onDestroy, untrack } from 'svelte';
 	import { declareOverlay, getDeclarationChart } from '$lib/components/charts/declarations.svelte';
+	import { BrushWindow } from '$lib/scales/BrushWindow.svelte';
 	import { LinearScaleState } from '$lib/scales/LinearScaleState.svelte';
 	import type { FieldRef } from '$lib/types';
 	import type { FilterGroupRegistry } from '$lib/query-engine/FilterGroupRegistry.svelte';
@@ -58,17 +59,19 @@
 	/** False once destroyed: a cell unmounting later (mid-drag) must not write. */
 	let live = true;
 
+	/** The range this brush is over, for the charts that follow it: its own, whatever shares the scale. */
+	const window = new BrushWindow();
+
 	const drag = new IntervalDrag1D({
 		range(min, max) {
 			if (!live) return false;
-			// The extent drives linked charts' domains even with no column to filter
-			// (setSelectionExtent skips an unchanged one).
-			if (scaleState instanceof LinearScaleState) scaleState.setSelectionExtent(min, max, 'brush');
+			// The window drives following charts' domains even with no column to filter.
+			if (scaleState instanceof LinearScaleState) window.set(scaleState, min, max, 'brush');
 			return write(min, max);
 		},
 		clear() {
 			if (!live) return;
-			if (scaleState instanceof LinearScaleState) scaleState.clearSelectionExtent();
+			window.clear();
 			handle.clear();
 		}
 	});
@@ -135,11 +138,11 @@
 		return true;
 	}
 
-	// The scale this brush writes, for the charts following it (useXSelection,
-	// `true` or this brush's filter group by name): again when the chart's
-	// scale, label or column changes. The group is fixed at mount, as above.
+	// Announced to the charts following it (useXSelection, `true` or this
+	// brush's filter group by name): again when the chart's scale or column
+	// changes. The group is fixed at mount, as above.
 	const brushGroup = untrack(() => selection);
-	$effect(() => chart.registerBrushTarget(isX ? 'x' : 'y', brushGroup));
+	$effect(() => chart.registerBrushTarget(isX ? 'x' : 'y', window, brushGroup));
 
 	// Clear the brush when the shared scale's domain no longer holds it. The
 	// domain is read only while a brush is drawn: with none, this tracks the
@@ -150,20 +153,21 @@
 		);
 	});
 
-	// A linked chart's pan or zoom (selectionSource 'external'): follow it and
-	// write the clause, or clear when it clears. Tracks only the extent and its
-	// source; the rest runs untracked: writing the clause reads state it then
+	// A following chart's pan or zoom ('external'): follow it and write the
+	// clause, or clear when it clears. Tracks only the window (and the scale's
+	// origin on a time axis); the rest runs untracked: writing the clause reads state it then
 	// writes (the selection, the scales' active values), which made this re-run
 	// itself without end while a detail chart was panned.
 	$effect(() => {
 		if (!(scaleState instanceof LinearScaleState)) return;
-		const extent = scaleState.selectionExtent;
-		const from = scaleState.selectionSource;
+		const { drawn, source } = window;
+		const range = window.rangeOn(scaleState);
 		untrack(() => {
-			if (extent && from === 'external') {
-				drag.setExternal(extent[0], extent[1]);
-				write(extent[0], extent[1]);
-			} else if (!extent && drag.brush.active) {
+			if (range && source === 'external') {
+				const [min, max] = range;
+				drag.setExternal(min, max);
+				write(min, max);
+			} else if (!drawn && drag.brush.active) {
 				drag.clear();
 			}
 		});

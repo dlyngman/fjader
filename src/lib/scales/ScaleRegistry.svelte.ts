@@ -14,6 +14,7 @@ import type { ColorDomainValue, ColorScaleType } from '$lib/types';
 import { ThemeColors } from './ThemeColors.svelte';
 import { THEME_SCHEME, type FjaderTheme } from './theme';
 import { canonicalKey } from './scale-key';
+import { BrushWindow } from './BrushWindow.svelte';
 
 export type AnyScaleState =
 	| LinearScaleState
@@ -45,13 +46,21 @@ export interface ColorUse {
 	readonly expression: boolean;
 }
 
-/**
- * A scale a brush writes to: its link key (null when its axis has no column),
- * the column the brushing chart draws there, the brush's filter group (null:
- * the default one), and whether the brushing chart itself follows a brush.
- */
-export interface BrushTarget {
+/** What a following chart (`useXSelection`) takes its domain from. */
+export interface BrushSource {
+	/** The range, the brush's own. */
+	readonly window: BrushWindow;
+	/** The scale of the axis it is on. */
 	readonly scale: LinearScaleState;
+}
+
+/**
+ * A brush: its window, the scale of its axis, that axis's link key (null when
+ * it has no column), the column the brushing chart draws there, the brush's
+ * filter group (null: the default one), and whether the brushing chart itself
+ * follows a brush.
+ */
+export interface BrushTarget extends BrushSource {
 	readonly linkKey: string | null;
 	readonly column: string | null;
 	readonly selection: string | null;
@@ -83,12 +92,16 @@ export class ScaleRegistry {
 		{ expression: boolean; charts: Map<string, Set<() => boolean>> }
 	>();
 	/**
-	 * The scales brushes write their extent to, each under its axis's link key
-	 * (table and column) and its filter group: what a `useXSelection` chart
-	 * follows.
+	 * The page's brushes, each under its axis's link key (table and column) and
+	 * its filter group: what a `useXSelection` chart follows.
 	 */
 	#brushTargets = new Set<BrushTarget>();
-	/** Bumped when `#brushTargets` changes: what `brushTargetsOf` tracks. */
+	/**
+	 * A window for a scale with no brush on it, by scale: charts following it
+	 * all the same keep each other's pan and zoom through it.
+	 */
+	#unbrushed = new WeakMap<LinearScaleState, BrushSource>();
+	/** Bumped when `#brushTargets` changes: what the lookups below track. */
 	#brushTargetsVersion = $state(0);
 
 	/** Bumped when `#colorCharts` changes: what `colorScalesOf` tracks. */
@@ -648,7 +661,7 @@ export class ScaleRegistry {
 		return out;
 	}
 
-	/** A brush writes to `target.scale` (BrushTarget). Returns its release. */
+	/** A brush is on the page (BrushTarget). Returns its release. */
 	addBrushTarget(target: BrushTarget): () => void {
 		untrack(() => {
 			this.#brushTargets.add(target);
@@ -662,36 +675,42 @@ export class ScaleRegistry {
 	}
 
 	/**
-	 * What brushes write to under `linkKey`, oldest brush first, leaving out
-	 * brushes in charts that follow one themselves: those are followed by name
-	 * only (brushTargetNamed). Reactive.
+	 * The brushes on `scale`, or the axes under `linkKey`: oldest first, of the
+	 * scale type `type`. By link key, brushes in charts that follow one
+	 * themselves are left out: those are followed by name only. Reactive.
 	 */
-	brushTargetsOf(linkKey: string): BrushTarget[] {
-		void this.#brushTargetsVersion;
-		const out: BrushTarget[] = [];
-		for (const target of this.#brushTargets) {
-			if (target.linkKey === linkKey && !target.follows) out.push(target);
-		}
-		return out;
+	brushesOn(scale: LinearScaleState): BrushTarget[] {
+		return this.#brushes((target) => target.scale === scale);
+	}
+
+	brushesUnder(linkKey: string, type: string): BrushTarget[] {
+		return this.#brushes(
+			(target) => target.linkKey === linkKey && !target.follows && target.scale.type === type
+		);
 	}
 
 	/**
-	 * The oldest brush writing filter group `selection` to a scale of `type`
-	 * other than `except`: what `useXSelection="<selection>"` follows, wherever
-	 * that brush is (a cascade: a chart following one brush may carry the
-	 * next). Reactive.
+	 * The brushes writing filter group `selection`, on scales of `type` other
+	 * than `except`: what `useXSelection="<selection>"` follows, wherever they
+	 * are (a cascade: a chart following one brush may carry the next). Reactive.
 	 */
-	brushTargetNamed(
-		selection: string,
-		type: string,
-		except: LinearScaleState | null
-	): BrushTarget | null {
+	brushesNamed(selection: string, type: string, except: LinearScaleState | null): BrushTarget[] {
+		return this.#brushes(
+			(target) =>
+				target.selection === selection && target.scale !== except && target.scale.type === type
+		);
+	}
+
+	#brushes(wanted: (target: BrushTarget) => boolean): BrushTarget[] {
 		void this.#brushTargetsVersion;
-		for (const target of this.#brushTargets) {
-			if (target.selection !== selection || target.scale === except) continue;
-			if (target.scale.type === type) return target;
-		}
-		return null;
+		return [...this.#brushTargets].filter(wanted);
+	}
+
+	/** What a chart follows of a scale no brush is on: the same for each that does. */
+	unbrushedSource(scale: LinearScaleState): BrushSource {
+		let source = this.#unbrushed.get(scale);
+		if (!source) this.#unbrushed.set(scale, (source = { scale, window: new BrushWindow() }));
+		return source;
 	}
 
 	/**

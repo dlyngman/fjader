@@ -7,6 +7,7 @@
  */
 import { describe, it, expect } from 'vitest';
 import { TimeScaleState } from './TimeScaleState.svelte';
+import { BrushWindow } from './BrushWindow.svelte';
 import { ChartScales, linkSelectionBackward, linkSelectionForward } from './ChartScales.svelte';
 import { ScaleRegistry } from './ScaleRegistry.svelte';
 import { SCALE_PRIORITIES } from './ScalePriorities';
@@ -83,13 +84,14 @@ describe('the query origin keyed to the target', () => {
 	it('moves once on a jump a brush drives (the detail held from outside)', () => {
 		const overview = tenYears();
 		const detail = tenYears();
-		overview.setSelectionExtent(YEAR, YEAR + HOUR);
-		linkSelectionForward(overview, detail);
+		const brush = new BrushWindow();
+		brush.set(overview, YEAR, YEAR + HOUR, 'brush');
+		linkSelectionForward(brush, detail);
 		settle([detail]);
 		const moves = new OriginMoves(detail);
 
-		overview.setSelectionExtent(9 * YEAR, 9 * YEAR + HOUR);
-		linkSelectionForward(overview, detail);
+		brush.set(overview, 9 * YEAR, 9 * YEAR + HOUR, 'brush');
+		linkSelectionForward(brush, detail);
 		settle([detail], [moves]);
 		expect(Array.from(detail.domain.current)).toEqual([9 * YEAR, 9 * YEAR + HOUR]);
 		expect(moves.count).toBe(1);
@@ -242,11 +244,13 @@ describe('a t0 move', () => {
 	it('leaves an overview and its linked detail on the same instants, the link not set again', () => {
 		const overview = tenYears();
 		const detail = tenYears();
-		overview.setSelectionExtent(9 * YEAR, 9 * YEAR + HOUR);
-		linkSelectionForward(overview, detail);
+		const window = new BrushWindow();
+		window.set(overview, 9 * YEAR, 9 * YEAR + HOUR, 'brush');
+		linkSelectionForward(window, detail);
 		settle([detail]);
-		linkSelectionBackward(detail, overview);
-		const brush = overview.offsetToDate(overview.selectionExtent![0])!.getTime();
+		linkSelectionBackward(detail, window);
+		const brushed = () => overview.offsetToDate(window.rangeOn(overview)![0])!.getTime();
+		const brush = brushed();
 		const view = detail.offsetToDate(detail.domain.target[0])!.getTime();
 		const moves = new OriginMoves(detail);
 
@@ -261,13 +265,13 @@ describe('a t0 move', () => {
 			instant: true
 		});
 		// What effects A and B find when they rerun on it.
-		linkSelectionForward(overview, detail);
-		linkSelectionBackward(detail, overview);
+		linkSelectionForward(window, detail);
+		linkSelectionBackward(detail, window);
 		settle([detail], [moves]);
 
 		expect(sets).toBe(0);
 		expect(moves.count).toBe(0);
-		expect(overview.offsetToDate(overview.selectionExtent![0])!.getTime()).toBe(brush);
+		expect(brushed()).toBe(brush);
 		expect(detail.offsetToDate(detail.domain.target[0])!.getTime()).toBe(view);
 	});
 });

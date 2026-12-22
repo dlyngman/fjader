@@ -24,7 +24,8 @@ import type {
 import { isBinExpression } from '$lib/sql/bin';
 import { isNode, isAggregateExpression, isColumnRef, isColumnParam } from '@uwdata/mosaic-sql';
 import { isContinuousScale } from '$lib/scales/scale-categories';
-import { originShift } from './TimeScaleState.svelte';
+import { followed, type BrushWindow } from './BrushWindow.svelte';
+import type { BrushSource } from './ScaleRegistry.svelte';
 import {
 	scaleKeyFor,
 	groupScaleName,
@@ -242,7 +243,7 @@ export class ChartScales {
 			}
 		});
 
-		// Effect: Drive rendering scale domain from source scale's selectionExtent
+		// Effect: Drive rendering scale domain from the brush the chart follows
 		// (forward direction: brush on overview → detail domain)
 		this.#setupSelectionLink('x');
 		this.#setupSelectionLink('y');
@@ -287,9 +288,9 @@ export class ChartScales {
 	}
 
 	/**
-	 * Set up bidirectional selection-linking for one axis.
-	 * - Effect A (forward): source.selectionExtent → render.setExternalDomain()
-	 * - Effect B (backward): render.domain.target → source.setSelectionExtent('external')
+	 * Link one axis to the brush it follows, both ways.
+	 * - Effect A (forward): the brush's window → render.setExternalDomain()
+	 * - Effect B (backward): render.domain.target → the window
 	 *
 	 * Critical: each effect must only track its *input* signal reactively.
 	 * The comparison value (used for loop-prevention guards) is read inside
@@ -299,24 +300,13 @@ export class ChartScales {
 	#setupSelectionLink(axis: 'x' | 'y'): void {
 		const useSelection = axis === 'x' ? this.config.useXSelection : this.config.useYSelection;
 		if (!useSelection) return;
+		const source = () => (axis === 'x' ? this.#xSource : this.#ySource)?.window ?? null;
+		const render = () => (axis === 'x' ? this.#xScaleInstance : this.#yScaleInstance);
 
-		// Effect A (forward): source.selectionExtent → render scale domain
-		// Tracks: sourceScale.selectionExtent (the input signal)
-		// Untracks: renderInst.domain.target (comparison-only, not a trigger)
-		$effect(() => {
-			const renderInst = axis === 'x' ? this.#xScaleInstance : this.#yScaleInstance;
-			const sourceScale = axis === 'x' ? this.#xSource : this.#ySource;
-			linkSelectionForward(sourceScale, renderInst);
-		});
-
-		// Effect B (backward): render scale domain.target → source.selectionExtent
-		// Tracks: renderInst.domain.target (the input signal)
-		// Untracks: sourceScale.selectionExtent (comparison-only, not a trigger)
-		$effect(() => {
-			const renderInst = axis === 'x' ? this.#xScaleInstance : this.#yScaleInstance;
-			const sourceScale = axis === 'x' ? this.#xSource : this.#ySource;
-			linkSelectionBackward(renderInst, sourceScale);
-		});
+		// Forward first: where the brush followed changes (another one moved, this
+		// one cleared), the axis goes to it before its own view is written back.
+		$effect(() => linkSelectionForward(source(), render()));
+		$effect(() => linkSelectionBackward(render(), source()));
 	}
 
 	get xLabel(): string | null | undefined {
@@ -405,8 +395,8 @@ export class ChartScales {
 	// the source changes, not whenever a brush registers somewhere on the page:
 	// the backward one writes, and clears the source's selection at full extent.
 	// Fields, which are lazy: nothing resolves before the marks register.
-	#xSource = $derived.by(() => this.selectionSourceScale('x'));
-	#ySource = $derived.by(() => this.selectionSourceScale('y'));
+	#xSource = $derived.by(() => this.selectionSource('x'));
+	#ySource = $derived.by(() => this.selectionSource('y'));
 
 	/**
 	 * The group this axis is named into, if it can be. Not on band: two
@@ -434,7 +424,7 @@ export class ChartScales {
 	 * whatever either chart's `xScale` says and aggregates included, the same
 	 * name a shared axis has. Linking follows what an axis shows; a label is
 	 * only what it is called. Across columns or tables, a named group links
-	 * (selectionSourceScale looks there first).
+	 * (selectionSource looks there first).
 	 */
 	#linkKey(_axis: 'x' | 'y', config: ResolvedScaleConfiguration): string | null {
 		return config.columnName ? columnScaleName(config.table ?? null, config.columnName) : null;
@@ -442,21 +432,23 @@ export class ChartScales {
 
 	/**
 	 * A brush on `axis`, writing filter group `selection` (undefined: the
-	 * default one), writes its extent to this chart's scale: announce it to the
-	 * charts that follow it. Returns the release. A chart that itself follows a
-	 * brush is followed only by name (`useXSelection="<selection>"`, a
-	 * cascade), never by table and column, so a `true` follower keeps finding
-	 * the overview.
+	 * default one), with its window: announce it to the charts that follow it.
+	 * Returns the release. A chart that itself follows a brush is followed only
+	 * by name (`useXSelection="<selection>"`, a cascade), never by table and
+	 * column, so a `true` follower keeps finding the overview.
 	 */
-	registerBrushTarget(axis: 'x' | 'y', selection?: string): (() => void) | undefined {
+	registerBrushTarget(
+		axis: 'x' | 'y',
+		window: BrushWindow,
+		selection?: string
+	): (() => void) | undefined {
 		const scale = axis === 'x' ? this.#xScaleInstance : this.#yScaleInstance;
 		const config = this.scaleConfigurations?.[axis];
 		if (!(scale instanceof LinearScaleState) || !config) return;
-		const linkKey = this.#linkKey(axis, config);
-		if (!linkKey && !selection) return;
 		return this.#scaleRegistry.addBrushTarget({
+			window,
 			scale,
-			linkKey,
+			linkKey: this.#linkKey(axis, config),
 			column: config.columnName ?? null,
 			selection: selection ?? null,
 			follows: !!(axis === 'x' ? this.config.useXSelection : this.config.useYSelection)
@@ -464,47 +456,46 @@ export class ChartScales {
 	}
 
 	/**
-	 * The scale a following chart (`useXSelection`) takes its domain from.
-	 * Named (`useXSelection="b2"`): the scale of the oldest brush writing that
-	 * filter group, whatever its table, column or group, its own chart's
-	 * included only if it is not this one. Else (`true`):
-	 * 1. its named group's scale, if another chart holds one;
-	 * 2. a scale a brush writes to under the same link key (preferring the
-	 *    shared one when several do), which also finds an overview that keeps
-	 *    its axis to itself;
-	 * 3. the scale shared under the link key, brushed or not.
+	 * The brush a following chart (`useXSelection`) takes its domain from, of
+	 * several the last one moved that is still drawn (`followed`).
+	 * Named (`useXSelection="b2"`): of the brushes writing that filter group,
+	 * whatever their table, column or group, on another axis than its own.
+	 * Else (`true`):
+	 * 1. of those on its named group's scale, if another chart holds one;
+	 * 2. of those under the same link key, which also finds an overview that
+	 *    keeps its axis to itself;
+	 * 3. with none, that scale itself, unbrushed (unbrushedSource), so charts
+	 *    following it move together.
 	 * A source has the follower's type.
 	 */
-	selectionSourceScale(axis: 'x' | 'y'): LinearScaleState | null {
+	selectionSource(axis: 'x' | 'y'): BrushSource | null {
 		const config = this.scaleConfigurations?.[axis];
 		if (!config) return null;
 		const follows = axis === 'x' ? this.config.useXSelection : this.config.useYSelection;
+		const registry = this.#scaleRegistry;
 		if (typeof follows === 'string' && follows) {
 			const own = axis === 'x' ? this.#xScaleInstance : this.#yScaleInstance;
 			const except = own instanceof LinearScaleState ? own : null;
-			return this.#scaleRegistry.brushTargetNamed(follows, config.type, except)?.scale ?? null;
+			return followed(registry.brushesNamed(follows, config.type, except));
 		}
 		// Shared scales only (a group's or a column's): an own axis is named by
 		// its chart, so a lookup here cannot return a follower's scale.
 		const sourceConfig = this.#scaleConfig(config);
 		const byKey = (name: string) => {
-			const scale = this.#scaleRegistry.findScale(name, config.type, sourceConfig);
+			const scale = registry.findScale(name, config.type, sourceConfig);
 			return scale instanceof LinearScaleState ? scale : null;
 		};
 
 		const group = this.#groupName(axis, config);
 		const grouped = group ? byKey(groupScaleName(group)) : null;
-		if (grouped) return grouped;
+		if (grouped) return followed(registry.brushesOn(grouped)) ?? registry.unbrushedSource(grouped);
 
 		const linkKey = this.#linkKey(axis, config);
 		if (!linkKey) return null;
+		const brushed = followed(registry.brushesUnder(linkKey, config.type));
+		if (brushed) return brushed;
 		const shared = byKey(linkKey);
-		const brushed = this.#scaleRegistry
-			.brushTargetsOf(linkKey)
-			.filter((target) => target.scale.type === config.type)
-			.map((target) => target.scale);
-		if (shared && brushed.includes(shared)) return shared;
-		return brushed[0] ?? shared;
+		return shared && registry.unbrushedSource(shared);
 	}
 
 	/** The scale a key names, counted as used by `holderId` (a chart or a facet cell). */
@@ -1271,65 +1262,55 @@ export function resolveAxisTitle(
 }
 
 /**
- * The forward link, an effect's body (ChartScales: Effect A): a source scale's
- * selection (an overview's brush) becomes the render scale's held domain, in
- * the render scale's offsets. Tracks the selection and both time origins.
+ * The forward link, an effect's body: the window of the brush followed becomes
+ * the render scale's held domain, in its own offsets. With no brush drawn, or
+ * none left to follow, the scale goes back to its data. Tracks the window, and
+ * the scale's origin on a time axis: one that moves later re-places it.
  */
 export function linkSelectionForward(
-	sourceScale: LinearScaleState | null,
+	window: BrushWindow | null,
 	renderInst: ScaleStateInstance | null
 ): void {
-	if (!renderInst || !(renderInst instanceof LinearScaleState)) return;
-	if (!sourceScale || sourceScale === renderInst) return;
-
-	const extent = sourceScale.selectionExtent; // reactive trigger
-	if (extent) {
-		// Into this scale's offsets (time scales count from their own origin).
-		// Tracked: an origin that moves later re-places the window.
-		const shift = originShift(sourceScale, renderInst);
-		if (shift === null) return;
-		const lo = extent[0] + shift;
-		const hi = extent[1] + shift;
-		const [targetMin, targetMax] = untrack(() => renderInst.domain.target);
-		if (!sameOffset(lo, targetMin) || !sameOffset(hi, targetMax)) {
-			untrack(() => renderInst.setExternalDomain(lo, hi));
-		}
-	} else {
+	if (!(renderInst instanceof LinearScaleState)) return;
+	if (!window?.drawn) {
 		untrack(() => renderInst.clearExternalDomain());
+		return;
+	}
+	const range = window.rangeOn(renderInst); // reactive trigger
+	if (!range) return;
+	const lo = range[0];
+	const hi = range[1];
+	const [targetMin, targetMax] = untrack(() => renderInst.domain.target);
+	if (!sameOffset(lo, targetMin) || !sameOffset(hi, targetMax)) {
+		untrack(() => renderInst.setExternalDomain(lo, hi));
 	}
 }
 
 /**
- * The backward link, an effect's body (ChartScales: Effect B): the render
- * scale's target (a detail chart's pan or zoom) becomes the source's selection,
- * in the source's offsets, or clears it at the full extent. Tracks the target.
+ * The backward link, an effect's body: the render scale's target (a detail
+ * chart's pan or zoom) becomes the window of the brush it follows, or clears
+ * it at the full extent. Tracks the target.
  */
 export function linkSelectionBackward(
 	renderInst: ScaleStateInstance | null,
-	sourceScale: LinearScaleState | null
+	window: BrushWindow | null
 ): void {
-	if (!renderInst || !(renderInst instanceof LinearScaleState)) return;
-	if (!sourceScale || sourceScale === renderInst) return;
+	if (!(renderInst instanceof LinearScaleState) || !window) return;
 
 	const [targetMin, targetMax] = renderInst.domain.target; // reactive trigger
 
-	// If detail is at full data extent, clear the selection (removes brush)
-	const [extMin, extMax] = untrack(() => renderInst.effectiveExtent);
-	if (targetMin === extMin && targetMax === extMax) {
-		untrack(() => sourceScale.clearSelectionExtent());
-		return;
-	}
-
-	// Propagate detail domain to source selection (creates or updates brush),
-	// in the source's offsets.
-	const shift = originShift(renderInst, sourceScale);
-	if (shift === null) return;
-	const lo = targetMin + shift;
-	const hi = targetMax + shift;
-	const current = untrack(() => sourceScale.selectionExtent);
-	if (!current || !sameOffset(current[0], lo) || !sameOffset(current[1], hi)) {
-		untrack(() => sourceScale.setSelectionExtent(lo, hi, 'external'));
-	}
+	untrack(() => {
+		// If detail is at full data extent, clear the selection (removes brush)
+		const [extMin, extMax] = renderInst.effectiveExtent;
+		if (targetMin === extMin && targetMax === extMax) {
+			window.clear();
+			return;
+		}
+		const current = window.rangeOn(renderInst);
+		if (!current || !sameOffset(current[0], targetMin) || !sameOffset(current[1], targetMax)) {
+			window.set(renderInst, targetMin, targetMax, 'external');
+		}
+	});
 }
 
 /**

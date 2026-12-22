@@ -585,7 +585,7 @@
 					leave();
 				}
 				await settle('range');
-				mark('jump', 'brush 2 cleared', { cleared: !scaleOf('range')?.selectionExtent });
+				mark('jump', 'brush 2 cleared', { cleared: !brushBody('range') });
 				await settle('dots');
 				await sleep(1000);
 				await brush('range', MONTH + 10 * HOUR, MONTH + 14 * HOUR);
