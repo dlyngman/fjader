@@ -1248,6 +1248,9 @@ export class GPUCoordinator {
 	};
 
 	#drawFrame(extrapolationDt: number): void {
+		// The last frame's: a throw before this one gathers must not redraw them.
+		this.#chartsToRenderArray.length = 0;
+
 		// GPU back-pressure: skip render if too many frames are queued
 		if (this.#framesInFlight >= this.#maxFramesInFlight) {
 			return;
@@ -1267,7 +1270,6 @@ export class GPUCoordinator {
 
 		// 3. Gather charts to render BEFORE removing rested scales
 		const chartArray = this.#chartsToRenderArray;
-		chartArray.length = 0;
 		const currentRenderId = this.#frameId;
 
 		// Add charts affected by animated scales
@@ -1303,7 +1305,6 @@ export class GPUCoordinator {
 			const chart = this.#dirtyChartsArray[i];
 
 			if (!chart._isDirty) continue; // Removed or already processed
-			chart._isDirty = false;
 
 			if (chart._lastRenderFrame !== currentRenderId) {
 				if (chart.visible && chart.contextConfigured) {
@@ -1315,19 +1316,13 @@ export class GPUCoordinator {
 					}
 				}
 			}
+			// Last: a chart that threw above is still dirty (#abandonFrame).
+			chart._isDirty = false;
 		}
 		this.#dirtyChartsArray.length = 0;
 		// Left out while a layer rebuilds: drawn in the first frame they can be,
 		// so dirty again (and the loop stays awake meanwhile).
-		const waiting = this.#waitingChartsArray;
-		for (let i = 0; i < waiting.length; i++) {
-			const chart = waiting[i];
-			if (!chart._isDirty) {
-				chart._isDirty = true;
-				this.#dirtyChartsArray.push(chart);
-			}
-		}
-		waiting.length = 0;
+		this.#redirty(this.#waitingChartsArray);
 
 		// 4. Remove scales that are at rest (backwards for safe removal)
 		for (let i = this.#animatedSourcesArray.length - 1; i >= 0; i--) {
@@ -1382,17 +1377,33 @@ export class GPUCoordinator {
 	/**
 	 * A frame that threw before it was submitted: its charts are marked drawn in
 	 * it, and with the frame id where it was they would never be gathered again.
-	 * The id moves on, and they are dirty, for the next frame to draw.
+	 * The id moves on, and the charts it had gathered or left waiting are dirty,
+	 * for the next frame to draw. Thrown after the submit, they are drawn.
 	 */
 	#abandonFrame(frameId: number): void {
-		if (this.#frameId === frameId) this.#frameId++;
-		const charts = this.#chartsToRenderArray;
+		if (this.#frameId !== frameId) return;
+		this.#frameId++;
+		// Thrown while gathering, the list still holds what it had been through:
+		// out, or those charts would be in it twice.
+		const dirty = this.#dirtyChartsArray;
+		let kept = 0;
+		for (let i = 0; i < dirty.length; i++) {
+			if (dirty[i]._isDirty) dirty[kept++] = dirty[i];
+		}
+		dirty.length = kept;
+		this.#redirty(this.#chartsToRenderArray);
+		this.#redirty(this.#waitingChartsArray);
+	}
+
+	/** Mark charts for the next frame, and empty the list they came in. */
+	#redirty(charts: ChartConfig[]): void {
 		for (let i = 0; i < charts.length; i++) {
 			const chart = charts[i];
 			if (chart._isDirty || !this.#registeredCharts.has(chart.chartId)) continue;
 			chart._isDirty = true;
 			this.#dirtyChartsArray.push(chart);
 		}
+		charts.length = 0;
 	}
 
 	/**

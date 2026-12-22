@@ -79,7 +79,22 @@ describe('a callback that throws', () => {
 		});
 	}
 
-	it('may remove itself, or another, while they run', () => {
+	it('may remove one before it while they run, and the next still runs', () => {
+		const gpu = new GPUCoordinator();
+		const calls: string[] = [];
+		const first = () => void calls.push('first');
+		gpu.addFrameCallback(first);
+		gpu.addFrameCallback(() => {
+			calls.push('second');
+			gpu.removeFrameCallback(first);
+		});
+		gpu.addFrameCallback(() => void calls.push('third'));
+		gpu.addAnimatedSource(source());
+		expect(frames(2)).toBe(0);
+		expect(calls).toEqual(['first', 'second', 'third', 'second', 'third']);
+	});
+
+	it('may remove itself while they run', () => {
 		const gpu = new GPUCoordinator();
 		let last = 0;
 		const self = () => gpu.removeFrameCallback(self);
@@ -160,5 +175,45 @@ describe('a frame that throws', () => {
 		chart.invalidate();
 		frames(1);
 		expect(asked).toBe(stopped + 1);
+	});
+
+	it('while its charts are gathered, has every one of them drawn in the next', () => {
+		const gpu = new GPUCoordinator();
+		const drawn: string[] = [];
+		const add = (id: string, scaleTypesStale?: () => boolean) => {
+			const canvas = {
+				getContext: () => ({
+					getCurrentTexture: () => (drawn.push(id), { createView: () => ({}) })
+				})
+			} as unknown as HTMLCanvasElement;
+			const chart = gpu.registerChart(id, canvas, {
+				plotRect: { x: 0, y: 0, width: 100, height: 100 }
+			} as never);
+			expect(() => chart.setContextReady()).toThrow('createBuffer');
+			if (scaleTypesStale) {
+				gpu.registerLayer(id, {
+					renderer: {
+						get scaleTypesStale() {
+							return scaleTypesStale();
+						},
+						pipeline: {}
+					}
+				} as never);
+			}
+			chart.invalidate();
+		};
+		let failing = true;
+		add('gathered');
+		add('waiting', () => failing);
+		add('throws', () => {
+			if (failing) throw new Error('plan');
+			return false;
+		});
+		add('after');
+		expect(frames(1)).toBe(1);
+		expect(drawn).toEqual([]);
+		failing = false;
+		frames(1);
+		expect(drawn.sort()).toEqual(['after', 'gathered', 'throws', 'waiting']);
 	});
 });
