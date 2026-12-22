@@ -72,7 +72,11 @@
 		{#if spec.frame !== false}
 			<Frame />
 		{/if}
-		<AxisLeft titlePlacement={spec.yTitlePlacement} titleOffset={spec.yTitleOffset} />
+		<AxisLeft
+			titlePlacement={spec.yTitlePlacement}
+			titleOffset={spec.yTitleOffset}
+			rows={spec.yRows}
+		/>
 		<AxisBottom titleAnchor={spec.xTitleAnchor} rows={spec.xRows} />
 		<MarginLabel />
 		<Grid />

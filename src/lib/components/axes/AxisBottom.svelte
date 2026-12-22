@@ -65,7 +65,6 @@
 		get rows() {
 			return rows;
 		},
-		titleOffset: 32,
 		titlePlacement: 'side'
 	};
 	declareInChart('axis', spec);

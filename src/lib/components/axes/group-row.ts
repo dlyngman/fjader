@@ -3,14 +3,26 @@ import { identityKeyFor } from '$lib/query-engine/identity-key';
 import { isColorConstant } from '$lib/scales/color-utils';
 
 /**
- * The inner row of a band axis's labels: which of a band's sub-bands is which,
+ * The inner row of a band axis's labels (on a left axis, its column): which of a band's sub-bands is which,
  * where its marks are grouped (MarkGroup) and nothing else says.
  */
 
 /** Between one row of labels and the next, in CSS px. */
 export const LABEL_ROW_HEIGHT = 12;
 
-/** The least between two labels of the inner row, in CSS px. */
+/**
+ * The most a group's name takes beside a left axis, in CSS px: a width of its
+ * own, since the names are not known when the plot is laid out.
+ */
+export const GROUP_NAME_WIDTH = 40;
+
+/** Between the names beside a left axis and the bands' labels, in CSS px. */
+export const GROUP_COLUMN_GAP = 8;
+
+/** The room a left axis keeps for the names, whether or not they fit. */
+export const GROUP_COLUMN_WIDTH = GROUP_NAME_WIDTH + GROUP_COLUMN_GAP;
+
+/** The least between two labels side by side in the inner row, in CSS px. */
 const LABEL_CLEARANCE = 4;
 
 /** A shortened label keeps at least this many characters: fewer name nothing. */
@@ -21,6 +33,8 @@ export interface BandGroup {
 	readonly axis: 'x' | 'y';
 	/** The grouping field's identity key; null while the mark is not grouped. */
 	readonly key: string | null;
+	/** The field itself, for its name. */
+	readonly field: unknown;
 	/** Whether the mark is on the chart and can draw its groups. */
 	readonly drawn: boolean;
 	/** The scale its categories, and their order, are read from. */
@@ -48,7 +62,8 @@ function colorKey(channel: unknown): string | null {
  *
  * By default only a group no visible mark of the chart is coloured by: the
  * colours, and their legend, name the others. A median in one colour over boxes
- * coloured by the field adds no row. `rows` 2 names it anyway, 1 never.
+ * coloured by the field adds no row. `rows` 2 names it anyway, 1 never, which is
+ * a left axis's default in a facet grid: every cell would give up the width.
  *
  * Known from the marks' props, before any data: the chart's margin is laid out
  * by it.
@@ -56,9 +71,10 @@ function colorKey(channel: unknown): string | null {
 export function groupToName(
 	chart: GroupedChart,
 	axis: 'x' | 'y',
-	rows: 1 | 2 | undefined
+	rows: 1 | 2 | undefined,
+	faceted: boolean
 ): BandGroup | null {
-	if (rows === 1) return null;
+	if (rows === 1 || (rows === undefined && axis === 'y' && faceted)) return null;
 	let group: BandGroup | null = null;
 	for (const g of chart.groups) {
 		if (g.axis !== axis || !g.drawn || g.key === null) continue;
@@ -83,16 +99,42 @@ export function groupToName(
 }
 
 /**
- * The labels as they fit `step` px each, or null where they do not: the row is
+ * An axis's title where it names groups: its own, then the group's column, as
+ * the labels read from the axis's own inwards (`island, sex`). Only the title a
+ * chart gives itself: a label its author wrote (`labelled`) is left as written,
+ * and an axis with no title gets none. `column` null is a group by an
+ * expression, which has no name to show.
+ */
+export function titleWithGroup(
+	title: string | null,
+	labelled: boolean,
+	column: string | null | undefined
+): string | null {
+	return title && column && !labelled ? `${title}, ${column}` : title;
+}
+
+/**
+ * The room each name has, in CSS px, where sub-bands are `step` px apart; -1
+ * for none. Under a bottom axis they stand side by side and share the step.
+ * Beside a left one they stand over each other, each with the whole column, and
+ * need a line's height: one number until the step crosses it, so what is made
+ * of it is not made again on every px of a resize.
+ */
+export function nameRoom(axis: 'x' | 'y', step: number): number {
+	if (axis === 'x') return Math.max(-1, step - LABEL_CLEARANCE);
+	return step < LABEL_ROW_HEIGHT ? -1 : GROUP_NAME_WIDTH;
+}
+
+/**
+ * The labels as they fit `room` px each, or null where they do not: the row is
  * shown whole or not at all. Those too long are shortened, unless one would
  * keep too little to be read or two would read alike.
  */
 export function fitLabels(
 	labels: readonly string[],
-	step: number,
+	room: number,
 	width: (text: string) => number
 ): string[] | null {
-	const room = step - LABEL_CLEARANCE;
 	const fitted: string[] = [];
 	let shortened = false;
 	for (const label of labels) {

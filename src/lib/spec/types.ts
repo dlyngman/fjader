@@ -85,6 +85,8 @@ export interface PlotSpec {
 	xTitleAnchor?: 'start' | 'center' | 'end';
 	/** Rows of x tick labels: 1 leaves a grouped mark's groups unnamed, 2 always names them (AxisBottom.rows). */
 	xRows?: 1 | 2;
+	/** Columns of y tick labels: 1 leaves the groups unnamed, 2 always names them (AxisLeft.rows). */
+	yRows?: 1 | 2;
 	/** Draw the border around the plot area (default true). */
 	frame?: boolean;
 	/** Which charts share the axis: a name (numeric and time axes), or false for this chart's own (ChartContainer.xScale). */

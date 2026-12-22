@@ -108,6 +108,9 @@ export class MarkGroup implements BandGroup {
 		this.#carried ? this.#options.color.scaleState : this.#series.scaleState
 	);
 
+	/** The grouping field, or null. */
+	field: string | object | null = $derived.by(() => this.#plan.field);
+
 	/** The grouping field's identity key; null for a mark not grouped. */
 	key: string | null = $derived.by(() => identityKeyFor(this.#plan.field)?.key ?? null);
 
