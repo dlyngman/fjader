@@ -10,9 +10,9 @@
 	import type { SvelteMap } from 'svelte/reactivity';
 	import BrushOverlay from './BrushOverlay.svelte';
 	import type { ParallelAxis } from './ParallelAxisSource.svelte';
-	import { brushHandleAt, WHEEL_SENSITIVITY } from './brush-utils';
+	import { brushHandleAt } from './brush-utils';
 	import { brushCell } from './brush-cell.svelte';
-	import { shiftWheelDelta } from './wheel';
+	import { wheelBrushFactor } from './wheel';
 	import type { CellPixels, DragScale } from './interval-drag.svelte';
 	import type { LinearScaleState } from '$lib/scales/LinearScaleState.svelte';
 	import type { ChartContext, Point } from '$lib/types';
@@ -217,7 +217,7 @@
 		event.preventDefault();
 		event.stopPropagation();
 		const s = getAxisScale(col);
-		if (s) axes.get(col)?.drag.zoom(1 + shiftWheelDelta(event) * WHEEL_SENSITIVITY, s);
+		if (s) axes.get(col)?.drag.zoom(wheelBrushFactor(event), s);
 	}
 
 	// Brush screen extents, one per active brush, at its axis's x-position —

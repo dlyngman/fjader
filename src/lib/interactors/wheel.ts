@@ -15,6 +15,21 @@ export function shiftWheelDelta(event: Pick<WheelEvent, 'deltaX' | 'deltaY'>): n
 	return Math.abs(event.deltaX) > Math.abs(event.deltaY) ? event.deltaX : event.deltaY;
 }
 
+/** A brush's growth per pixel of Shift+wheel, in the exponent: a notch of 100 is about 1.11. */
+const BRUSH_PER_PIXEL = 0.001;
+/** The most one event scales a brush by, in pixels of wheel: a factor of e, either way. */
+const MAX_BRUSH_DELTA = 1000;
+
+/**
+ * The factor a Shift+wheel event scales a brush by: above 1 grows it, for a
+ * positive step (shiftWheelDelta). Exponential, as wheelZoomFactor is: never
+ * zero or negative, which would collapse the brush or swap its ends.
+ */
+export function wheelBrushFactor(event: Pick<WheelEvent, 'deltaX' | 'deltaY'>): number {
+	const delta = Math.max(-MAX_BRUSH_DELTA, Math.min(MAX_BRUSH_DELTA, shiftWheelDelta(event)));
+	return Math.exp(delta * BRUSH_PER_PIXEL);
+}
+
 /**
  * What a wheel event on a chart is part of:
  *

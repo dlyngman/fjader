@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { shiftWheelDelta, wheelPartOf, wheelZoomFactor } from './wheel';
+import { scaleBrushExtent1D } from './brush-utils';
+import { shiftWheelDelta, wheelPartOf, wheelBrushFactor, wheelZoomFactor } from './wheel';
 
 /** Deltas as Chrome on macOS sent them, from a mouse wheel and a trackpad. */
 describe('shiftWheelDelta', () => {
@@ -40,6 +41,25 @@ describe('wheelZoomFactor', () => {
 	it('is capped at a factor of e for one event', () => {
 		expect(wheelZoomFactor(1e9)).toBeCloseTo(1 / Math.E, 12);
 		expect(wheelZoomFactor(-1e9)).toBeCloseTo(Math.E, 12);
+	});
+});
+
+describe('wheelBrushFactor', () => {
+	it('grows a brush for a positive step, of either delta, and undoes it with the step back', () => {
+		expect(wheelBrushFactor({ deltaX: 0, deltaY: 100 })).toBeCloseTo(1.105, 3);
+		expect(wheelBrushFactor({ deltaX: 100, deltaY: 0 })).toBeCloseTo(1.105, 3);
+		expect(
+			wheelBrushFactor({ deltaX: 0, deltaY: 100 }) * wheelBrushFactor({ deltaX: 0, deltaY: -100 })
+		).toBeCloseTo(1, 12);
+	});
+
+	it('keeps a brush’s ends in order, and apart, for a step of any size', () => {
+		for (const deltaY of [-999, -1000, -1001, -5000, -1e9, 1e9]) {
+			const factor = wheelBrushFactor({ deltaX: 0, deltaY });
+			const [min, max] = scaleBrushExtent1D(10, 20, factor);
+			expect(max - min).toBeGreaterThanOrEqual(10 / Math.E - 1e-9);
+			expect(max - min).toBeLessThanOrEqual(10 * Math.E + 1e-9);
+		}
 	});
 });
 
