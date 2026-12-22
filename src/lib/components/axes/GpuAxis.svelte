@@ -322,7 +322,10 @@
 				backTexts.length = 0;
 				for (let i = 0; i < list.length; i++) {
 					out[i * 4 + 1] *= b.tickOpacity(list[i].key);
-					const text = labelOf(list[i].value, format);
+					const { key: id, value } = list[i];
+					// Not through the kept labels, which are by value: a category
+					// can have the bucket's name.
+					const text = b.isBucket(id) ? String(value) : labelOf(value, format);
 					measure(text, s);
 					out[i * 4 + 2] = slotOf(text);
 					backTexts.push(text);

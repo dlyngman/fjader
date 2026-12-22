@@ -45,7 +45,7 @@
 		/** How far the label sits from `base`, measured the same way. */
 		labelGap?: number;
 		textAnchor?: 'start' | 'middle' | 'end';
-		/** The axis's format, for categories that are dates (categoryFormatter). */
+		/** The axis's format (categoryFormatter). */
 		format?: ValueFormat | null;
 	}
 
@@ -114,12 +114,12 @@
 		{#if axis === 'x'}
 			<line x1={pos} x2={pos} y1={base} y2={tickEnd} />
 			<text text-anchor={textAnchor} x={pos} y={labelAt}>
-				{scale.categoryFormat(format)(tick.value)}
+				{scale.formatCategory(tick.key, tick.value, format)}
 			</text>
 		{:else}
 			<line x1={base} x2={tickEnd} y1={pos} y2={pos} />
 			<text text-anchor={textAnchor} dominant-baseline="middle" x={labelAt} y={pos}>
-				{scale.categoryFormat(format)(tick.value)}
+				{scale.formatCategory(tick.key, tick.value, format)}
 			</text>
 		{/if}
 	</g>

@@ -1,6 +1,6 @@
 <script>
 	/**
-	 * Categories that are dates and times.
+	 * Categories that are dates and times; numbers and text with a format at the end.
 	 *
 	 * Clicks: a bar's label filters the chart beside it. The value goes back into
 	 * SQL as what it was; as the number it is in the browser, DuckDB refused it.
@@ -10,7 +10,7 @@
 	 * a count of its own (100, 200, … 500), and there is one day unknown (NULL).
 	 */
 	import { count } from '@uwdata/mosaic-sql';
-	import { initFjader } from '$lib';
+	import { initFjader, topN } from '$lib';
 	import { onMount } from 'svelte';
 	import {
 		ChartContainer,
@@ -25,6 +25,20 @@
 	const { queryEngine } = initFjader();
 	let ready = $state(false);
 	let format = $state(null);
+	/** Numbers and text: the field, its axis's format, and what its labels read. */
+	const PLAIN = [
+		{ x: 'year', format: null, says: 'no format: 2020 … 2024, in the tooltip too (not 2,020)' },
+		{ x: 'year', format: (v) => `FY${v % 100}`, says: 'a function: FY20 … FY24' },
+		{ x: 'share', format: '.1%', says: '.1%: 0.0%, 12.5% … 50.0%' },
+		{ x: 'year', format: '%b %d', says: 'a format for dates: 2020 … 2024, one console warning' },
+		{
+			x: 'region',
+			format: (v) => v.toUpperCase(),
+			top: true,
+			says: 'a function on text, top 2: NORTH, SOUTH, and Other as it is'
+		},
+		{ x: 'region', format: (v) => v.toUpperCase(), says: 'and all of it: (null) as it is' }
+	];
 	const weekday = (date) => date.toLocaleDateString('en', { weekday: 'long', timeZone: 'UTC' });
 
 	onMount(async () => {
@@ -38,6 +52,14 @@
 			FROM range(5) a(d), range(500) b(i)
 			WHERE i < (d + 1) * 100
 			UNION ALL SELECT NULL, NULL, NULL, 'A' FROM range(60)
+		`);
+		await queryEngine.exec(`
+			CREATE TABLE plain AS
+			SELECT
+				2020 + i % 5 AS year,
+				(i % 5) / 8 AS share,
+				['north', 'north', 'north', 'south', 'south', 'east', 'west', NULL][1 + i % 8] AS region
+			FROM range(800) r(i)
 		`);
 		ready = true;
 	});
@@ -92,6 +114,27 @@
 				<BarMarkY table="days" x="kind" y={count()} />
 			</ChartContainer>
 		</div>
+		<h3>Numbers and text</h3>
+		<div class="grid">
+			{#each PLAIN as { x, format, top, says }, i (i)}
+				<div class="chart">
+					<p>{x}, {says}</p>
+					<ChartContainer yLabel="plain_{i}">
+						<Frame />
+						<AxisLeft />
+						<AxisBottom tickFormat={format} />
+						<MarginLabel bands />
+						<BarMarkY
+							table="plain"
+							{x}
+							y={count()}
+							sort={top ? { x: 'y', order: 'desc' } : undefined}
+							transforms={top ? [topN(2, { includeOthers: true })] : []}
+						/>
+					</ChartContainer>
+				</div>
+			{/each}
+		</div>
 	{:else}
 		<p>Making the table…</p>
 	{/if}
@@ -105,6 +148,11 @@
 		display: flex;
 		gap: 24px;
 		margin-bottom: 48px;
+	}
+	.grid {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 48px 24px;
 	}
 	.chart {
 		width: 420px;
