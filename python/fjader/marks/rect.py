@@ -43,6 +43,7 @@ class RectXMark(Mark):
     y1: FieldSpec | None = None
     y2: FieldSpec | None = None
     fill: ColorChannel | None = None
+    stack: bool | None = None
     opacity: float | None = None
     inset: float | None = None
     dx: float | None = None
@@ -63,6 +64,7 @@ class RectYMark(Mark):
     y1: FieldSpec | None = None
     y2: FieldSpec | None = None
     fill: ColorChannel | None = None
+    stack: bool | None = None
     opacity: float | None = None
     inset: float | None = None
     dx: float | None = None

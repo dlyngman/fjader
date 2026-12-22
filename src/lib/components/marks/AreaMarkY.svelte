@@ -15,6 +15,12 @@
 		y1?: number | FieldRef;
 		y2?: FieldRef;
 		fill?: FieldRef | null;
+		/**
+		 * Whether series stack. Default: they do, except after a `kde()`, whose
+		 * curves overlay from zero. `false`: overlay them; `true`: stack them
+		 * after a `kde()` too. A stack written in `transforms` always runs.
+		 */
+		stack?: boolean;
 		fillOpacity?: number;
 		stroke?: string | null;
 		dotRadius?: number;
@@ -33,6 +39,7 @@
 		y1: y1Prop,
 		y2: y2Prop,
 		fill = null,
+		stack = undefined,
 		by = null,
 		order = undefined,
 		scheme,
@@ -68,6 +75,7 @@
 			y1: () => y1Prop,
 			y2: () => y2Prop,
 			fill: () => fill,
+			stack: () => stack,
 			by: () => by,
 			order: () => order,
 			scheme: () => scheme,

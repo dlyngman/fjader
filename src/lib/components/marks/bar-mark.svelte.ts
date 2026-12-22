@@ -82,8 +82,11 @@ export function barMark(host: MarkHost, bar: BarChannels): void {
 	const valueType = $derived(valueAxis.type);
 	const valueError = $derived(valueAxis.error);
 	const effectiveTransforms = $derived(
-		withImplicitStack(entry.transforms ?? [], hasExplicitBounds, V)
+		withImplicitStack(entry.transforms ?? [], hasExplicitBounds, V, entry.stack)
 	);
+	const hasStackTransform = $derived(effectiveTransforms.some((t) => t.type === 'stack'));
+	/** The start: the author's, or the 0 an unstacked length is drawn from. */
+	const constantLo = $derived(bar.lo() ?? (hasExplicitBounds || hasStackTransform ? undefined : 0));
 
 	// 1. Color Logic — reads from entry
 	const markColor = new MarkColor(
@@ -159,10 +162,11 @@ export function barMark(host: MarkHost, bar: BarChannels): void {
 		table: entry.table,
 		transforms: effectiveTransforms,
 		select: { ...channelSelect, ...resolvedTip.extraSelect, ...labelSelect },
-		// A constant end the author gave (not the default 0 of a length): the
-		// value axis reaches it, and JS transforms read it as a column.
+		// A constant end the author gave, or the 0 of an unstacked length (a
+		// stack brings its own): the value axis reaches it, and JS transforms
+		// read it as a column.
 		constants: buildConstantsFromChannels(
-			V === 'y' ? { y1: bar.lo(), y2: bar.hi() } : { x1: bar.lo(), x2: bar.hi() }
+			V === 'y' ? { y1: constantLo, y2: bar.hi() } : { x1: constantLo, x2: bar.hi() }
 		),
 		// Ensures SQL ORDER BY series, dimension for consistent stacking
 		...(markColor.selectField && {
@@ -199,8 +203,6 @@ export function barMark(host: MarkHost, bar: BarChannels): void {
 	});
 
 	const instanceCount = $derived(computeInstanceCount(setup?.data, hi, bar.band()));
-
-	const hasStackTransform = $derived(effectiveTransforms.some((t) => t.type === 'stack'));
 
 	// --- DATA RESOLUTION ---
 

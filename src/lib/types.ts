@@ -284,6 +284,8 @@ export interface MarkConfig {
 	 * has no `fill` to stack by. Absent: the `fill`.
 	 */
 	series?: string | null;
+	/** The mark's transforms stack or normalize its series: a kde()'s densities then share a total. */
+	seriesCombined?: boolean;
 	/**
 	 * How the result the JS transforms are handed is laid out (row-layout.ts),
 	 * worked out from it before they run: a `grid` when `dense()` padded it,

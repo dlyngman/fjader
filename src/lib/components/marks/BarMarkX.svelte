@@ -17,6 +17,12 @@
 		x2?: FieldRef;
 		y: FieldRef;
 		fill?: FieldRef | null;
+		/**
+		 * Whether rows at one place stack (the default). `false`: each is drawn
+		 * from zero, over the ones before it. A stack written in `transforms`
+		 * always runs.
+		 */
+		stack?: boolean;
 		opacity?: number;
 		/** What attaches to the bars: `<Labels>`. */
 		children?: Snippet;
@@ -35,6 +41,7 @@
 		x2: x2Prop,
 		y,
 		fill = null,
+		stack = undefined,
 		scheme,
 		opacity = 1,
 		limit,
@@ -66,6 +73,7 @@
 			x2: () => x2Prop,
 			y: () => y,
 			fill: () => fill,
+			stack: () => stack,
 			scheme: () => scheme,
 			opacity: () => opacity,
 			transforms: () => transforms,

@@ -60,7 +60,7 @@ import {
 // NaN back onto the row whose own value is NaN.
 // JS path (engine: 'js'): unchanged typed-array implementation, fallback.
 
-type StackOffset = null | 'expand' | 'center';
+export type StackOffset = null | 'expand' | 'center';
 
 interface StackYOptions {
 	offset?: StackOffset;

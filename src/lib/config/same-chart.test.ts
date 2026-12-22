@@ -283,7 +283,9 @@ describe('a histogram adopting a sibling kde()’s stat', () => {
 			transforms: () => [kde()]
 		});
 		const histogram = { x1: bin('delay'), y2: count() };
+		// Not given: the histogram's own bars say, stacked or each from zero.
 		expect(config.adoptedCommonFor('f', histogram)).toBe(true);
+		expect(config.adoptedCommonFor('f', histogram, false)).toBe(false);
 		config.setParam('line-k', 'kde.common', 'per series', 'common');
 		expect(config.adoptedCommonFor('f', histogram)).toBe(false);
 	});

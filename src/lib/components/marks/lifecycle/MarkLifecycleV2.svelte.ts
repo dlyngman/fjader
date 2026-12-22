@@ -132,7 +132,7 @@ import {
 	createTopNParam,
 	recipeOrder
 } from '$lib/lod/recipe-params';
-import { isKdeTransform } from '$lib/transforms/kde';
+import { combinesSeries, isKdeTransform, kdeCommon } from '$lib/transforms/kde';
 import { kdeSpillOf, kdeSpillSelect, type KdeSpill } from './kde-spill';
 import { kdeAxisTitle, rebinChangesUnit, withDistributionAxis } from './distribution-axis';
 import type {
@@ -1186,6 +1186,7 @@ export class MarkLifecycleV2 {
 			...this.#pathPadding(config),
 			rankedSeries: this.#rankedSeries(config),
 			series: config._orderConfig?.seriesChannel ?? null,
+			seriesCombined: combinesSeries(config.transforms ?? []),
 			...(this.#kdeSpill && { binSpill: this.#kdeSpill.channels }),
 			path: !!config._rowLayouts,
 			getParam: <T extends number | string>(paramId: string, base: T): T =>
@@ -1412,7 +1413,9 @@ export class MarkLifecycleV2 {
 			? createKdeParams({
 					getBaseAdjust: () => kdeTransform.kde.adjust(),
 					getBaseCommon:
-						kdeTransform.kde.stat === 'density' ? () => kdeTransform.kde.common() : null,
+						kdeTransform.kde.stat === 'density'
+							? () => kdeCommon(kdeTransform, this.#transformConfig.seriesCombined ?? false)
+							: null,
 					// What a Shift+scroll step changes lands at once (rowsLandFor).
 					onScrub: () => {
 						this.#scrubPending = true;

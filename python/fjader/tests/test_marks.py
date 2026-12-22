@@ -93,6 +93,16 @@ class TestBarMarks:
         ]
 
 
+class TestStack:
+    @pytest.mark.parametrize(
+        "mark", [fj.area_y, fj.area_x, fj.bar_y, fj.bar_x, fj.rect_y, fj.rect_x]
+    )
+    def test_stack(self, mark):
+        assert "stack" not in mark(table="t", x="a", y="b").to_mark_dict()
+        assert mark(table="t", x="a", y="b", stack=False).to_mark_dict()["stack"] is False
+        assert mark(table="t", x="a", y="b", stack=True).to_mark_dict()["stack"] is True
+
+
 class TestLineMark:
     def test_basic(self):
         m = fj.line(table="t", x="date", y="value", stroke="category")

@@ -68,8 +68,10 @@ def kde(
             units. Default: Silverman's rule, per series.
         stat: ``"density"`` (default, area 1), ``"rate"`` (per unit of the
             axis) or ``"count"`` (per bin, for a curve on a histogram's axis).
-        common: For a density: one total for a facet's series (default, so
-            stacked series add up to 1), or ``False``, each series area 1.
+        common: For a density: ``True``, one total for a facet's series, so
+            they add up to 1; ``False``, each series area 1. Default: ``True``
+            where a stack or a normalize follows, ``False`` where the series
+            overlay.
         boundary: ``"reflect"`` (default) or ``"zero"`` past the grid's ends.
         adjust: A factor on the bandwidth (default 1); the chart's command
             palette and Shift+scroll scrub it.

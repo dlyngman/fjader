@@ -12,7 +12,8 @@ import {
 	normalize,
 	withImplicitStack,
 	dense,
-	fitExtent
+	fitExtent,
+	kde
 } from './index';
 import { TransformCompiler } from './TransformCompiler';
 import type { MarkConfig } from '$lib/types';
@@ -229,6 +230,40 @@ describe('Transforms', () => {
 			// Must not throw — this is the regression: the auto-injected stack
 			// used to always default to SQL, appended after a JS transform.
 			expect(() => new TransformCompiler(result)).not.toThrow();
+		});
+
+		it('overlays after a kde(), unless told to stack', () => {
+			const curves = [kde()];
+			expect(withImplicitStack(curves, false, 'y')).toBe(curves);
+			expect(withImplicitStack(curves, false, 'x')).toBe(curves);
+			const stacked = withImplicitStack(curves, false, 'x', true);
+			expect(stacked.map((t) => `${t.type}:${t.stage}`)).toEqual(['kde:js', 'stack:js']);
+			expect(stacked[1].spec).toMatchObject({ transform: 'stackX' });
+		});
+
+		it('stack: false adds none, and leaves a written one', () => {
+			expect(withImplicitStack([], false, 'y', false)).toEqual([]);
+			const written = [stackY()];
+			expect(withImplicitStack(written, false, 'y', false)).toBe(written);
+		});
+
+		it('stack: true does not stack explicit bounds or a single series', () => {
+			expect(withImplicitStack([kde()], true, 'y', true)).toHaveLength(1);
+		});
+
+		it('runs a written stack after a kde() in JS, its axis and offset kept', () => {
+			for (const [stack, transform] of [
+				[stackY, 'stackY'],
+				[stackX, 'stackX']
+			] as const) {
+				const result = withImplicitStack([kde(), stack({ offset: 'center' })], false, 'y');
+				expect(result[1]).toMatchObject({
+					stage: 'js',
+					type: 'stack',
+					spec: { transform, engine: 'js', offset: 'center' }
+				});
+				expect(() => new TransformCompiler(result)).not.toThrow();
+			}
 		});
 	});
 
