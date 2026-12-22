@@ -5,6 +5,7 @@ import { scaleBand } from 'd3-scale';
 import type { ScaleBand } from 'd3-scale';
 import type { DimValue, FieldIdentity, SyntheticId } from '$lib/query-engine/categorical-identity';
 import { categoryFormatter } from './category-format';
+import { HoverPoint } from './HoverPoint.svelte';
 import type { ValueFormat } from './LinearScaleState.svelte';
 import type { ClockLoop } from '$lib/animation';
 import { SlotTransition, type BandSlots } from './SlotTransition';
@@ -111,7 +112,11 @@ export class BandScaleState {
 	// =========================================================================
 	// POINTER STATE
 	// =========================================================================
-	currentDataPoint: number | null = $state(null); // Band index under cursor (integer), or null
+	/** The slot under the pointer (an integer), in any chart sharing the scale. */
+	readonly hover = new HoverPoint();
+	get currentDataPoint(): number | null {
+		return this.hover.value;
+	}
 
 	// =========================================================================
 	// DOMAIN STATE

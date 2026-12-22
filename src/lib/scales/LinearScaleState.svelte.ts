@@ -20,6 +20,8 @@ import { untrack } from 'svelte';
 export type ValueFormat = string | ((value: unknown) => string);
 import { countScaleRead, READ_LINEAR } from './debug/scale-reads.svelte';
 import { LINEAR_SPACE, toSpace, type ScaleSpace } from './scale-space';
+import { Claims, tighter, wider, type PinnedRange } from './claims';
+import { HoverPoint } from './HoverPoint.svelte';
 
 /** How far past the data a user may pan, in data widths (`xPanLimit` unset). */
 export const DEFAULT_PAN_LIMIT = 10;
@@ -92,6 +94,14 @@ export interface LinearScaleOptions {
 	/** Who to ask which charts use this scale. Set by ScaleRegistry. */
 	registry?: { chartsUsing(scale: unknown): string[] } | null;
 	disableZoom?: boolean;
+}
+
+/** What a chart's axis asks of its scale (LinearScaleState.claim). */
+export interface AxisClaim {
+	zoomLimit?: number;
+	panLimit?: number;
+	disableZoom?: boolean;
+	pinned?: PinnedRange | null;
 }
 
 interface PanContext {
@@ -298,7 +308,11 @@ export class LinearScaleState {
 	// --- Svelte Reactive State ---
 	name: string = $state('');
 	ready: boolean = $state(false);
-	currentDataPoint: number | null = $state(null);
+	/** Where the pointer is on this axis, in any chart sharing it. */
+	readonly hover = new HoverPoint();
+	get currentDataPoint(): number | null {
+		return this.hover.value;
+	}
 
 	/** Reactivity trigger, bumped when render state changes (every animated frame). Read through the accessor, which the measuring counter sees (debug/scale-reads). */
 	#version = $state(0);
@@ -596,6 +610,8 @@ export class LinearScaleState {
 		// Store zoom limits
 		this.zoomLimits.max = zoomLimits[0];
 		this.zoomLimits.min = zoomLimits[1];
+
+		this.#ownLimits = { zoom: zoomLimits[1], pan: zoomLimits[0], disabled: this.disableZoom };
 
 		// Create domain accessor object
 		this.domain = this.#createDomainAccessor();
@@ -1756,6 +1772,39 @@ export class LinearScaleState {
 		if (this.#domain.size > 0) {
 			this.resetDomainLimits();
 		}
+	}
+
+	// --- What each chart sharing the scale asks of it ---
+
+	/** The scale's own, where no chart asks for anything. */
+	#ownLimits: { zoom: number; pan: number; disabled: boolean };
+	#zoomClaims = new Claims<number>();
+	#panClaims = new Claims<number>();
+	#disableClaims = new Claims<true>();
+	#pinClaims = new Claims<PinnedRange>();
+
+	/**
+	 * What one chart's axis asks of the scale: how far it zooms and pans, whether
+	 * at all, and the ends it pins. Null: nothing, withdrawing what it asked.
+	 * `owner`: the chart and its axis, since both of a chart's can be this scale.
+	 *
+	 * Charts that share it get one answer: the tightest limit, no zoom or pan if
+	 * any wants none, and the widest pinned range, so each can show what it asks.
+	 */
+	claim(owner: string, asked: AxisClaim | null): void {
+		this.#zoomClaims.set(owner, asked?.zoomLimit);
+		this.#panClaims.set(owner, asked?.panLimit);
+		this.#disableClaims.set(owner, asked?.disableZoom || null);
+		const pins = asked?.pinned;
+		this.#pinClaims.set(owner, pins && (pins[0] != null || pins[1] != null) ? pins : null);
+
+		const own = this.#ownLimits;
+		const zoom = this.#zoomClaims.combine(tighter) ?? own.zoom;
+		const pan = this.#panClaims.combine(tighter) ?? own.pan;
+		if (zoom !== this.zoomLimits.min) this.setZoomLimit(zoom);
+		if (pan !== this.zoomLimits.max) this.setPanLimit(pan);
+		this.disableZoom = own.disabled || this.#disableClaims.any;
+		this.setPinnedDomain(this.#pinClaims.combine(wider));
 	}
 
 	/**
