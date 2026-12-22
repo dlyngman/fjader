@@ -818,11 +818,14 @@ export class QueryEngine {
 		sql: string,
 		place: StatementPlacement,
 		kind: StatementRecord['kind'] = 'query',
-		signal?: AbortSignal
+		signal?: AbortSignal,
+		/** Called as it is sent on the main connection, where no abort stops it. */
+		onMain?: () => void
 	): Promise<Table> {
 		let sliced = false;
 		const read = this.#send(kind, sql, place, {
 			run: async (conn) => {
+				onMain?.();
 				if (!conn.queryIPC) return conn.query(sql);
 				const t0 = performance.now();
 				const bytes = await conn.queryIPC(sql);
@@ -853,7 +856,7 @@ export class QueryEngine {
 			const source = place.source;
 			if (!sliced || !source || !isMissingRelation(e)) throw e;
 			this.#localSources.add(source);
-			return this.#queryRaw(sql, place, kind, signal);
+			return this.#queryRaw(sql, place, kind, signal, onMain);
 		});
 	}
 
@@ -1202,6 +1205,11 @@ export class QueryEngine {
 	 * it, and the sender finds its own signal aborted when the result arrives.
 	 * A caller that joins cannot leave again (it is handed the promise, with no
 	 * signal of its own), so a joined run always completes.
+	 *
+	 * A run that is stopped leaves the cache at once, not when its promise
+	 * rejects: a caller asking in between would join it, and get the abort as its
+	 * own answer. One already sent on the main connection cannot be stopped and
+	 * will have a result, so it stays, to be joined rather than sent twice.
 	 */
 	#runShared(
 		key: string,
@@ -1211,21 +1219,31 @@ export class QueryEngine {
 	): Promise<Table> {
 		const stop = new AbortController();
 		const run = { promise: null as unknown as Promise<Table>, joined: false };
+		let onMain = false;
+		const forget = () => {
+			if (this.#sharedRuns.get(key) === run) this.#sharedRuns.delete(key);
+		};
 		const onAbort = () => {
-			if (!run.joined) stop.abort();
+			if (run.joined) return;
+			stop.abort();
+			if (onMain) return;
+			forget();
+			this.#dropRun(key, run.promise);
 		};
 		if (signal?.aborted) stop.abort();
 		else signal?.addEventListener('abort', onAbort, { once: true });
-		run.promise = this.#queryRaw(sql, place, 'query', stop.signal).finally(() => {
-			signal?.removeEventListener('abort', onAbort);
-			if (this.#sharedRuns.get(key) === run) this.#sharedRuns.delete(key);
-		});
+		run.promise = this.#queryRaw(sql, place, 'query', stop.signal, () => (onMain = true)).finally(
+			() => {
+				signal?.removeEventListener('abort', onAbort);
+				forget();
+			}
+		);
 		this.#sharedRuns.set(key, run);
 		this.#queryCache.set(key, run.promise);
 		return run.promise;
 	}
 
-	/** Take a failed run's promise out of the cache, unless a later run replaced it. */
+	/** Take a failed or stopped run's promise out of the cache, unless a later run replaced it. */
 	#dropRun(key: string, promise: Promise<Table>): void {
 		if (this.#queryCache.get(key) === promise) this.#queryCache.delete(key);
 	}
