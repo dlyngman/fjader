@@ -31,7 +31,9 @@
 		/**
 		 * Four floats per tick: position, opacity, label slot (−1 none), and the
 		 * sub-band of its band it names, −1 for a tick of the axis, or −2 for a
-		 * label alone in a second row, under the tick at its position.
+		 * label alone in a second row, under the tick at its position. One held off
+		 * its tick while the axis moves (period-hold.ts) is followed by where: its
+		 * anchor, its cap, whether its period begins at the tick, and −3.
 		 */
 		ticks: Float32Array;
 		count: number;
@@ -49,6 +51,8 @@
 		subBandCount?: number;
 		/** CSS pixels the axis's own labels move out, past the row naming the sub-bands. */
 		outerShift?: number;
+		/** How far held labels have gone from where they were held to their ticks, 0 to 1. */
+		glide?: number;
 		color: [number, number, number, number];
 		/** CSS pixels. */
 		tickLength?: number;
@@ -76,6 +80,7 @@
 		title,
 		subBandCount = 0,
 		outerShift = 0,
+		glide = 0,
 		color,
 		tickLength = 5,
 		labelGap = 8,
@@ -175,6 +180,7 @@
 		view.setFloat32(44, lineWidth, LE);
 		view.setFloat32(52, subBandCount, LE);
 		view.setFloat32(56, outerShift, LE);
+		view.setFloat32(60, glide, LE);
 		// The renderer writes its eased value back over this (fadeLayerTo).
 		view.setFloat32(48, 1, LE);
 		if (count > 0) {

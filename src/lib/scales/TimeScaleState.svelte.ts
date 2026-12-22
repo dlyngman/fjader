@@ -17,8 +17,11 @@ import type { GpuScaleState, ValueFormat } from './LinearScaleState.svelte';
 export interface TickRows {
 	/** The first row: a tick's own label. */
 	format: (offset: number) => string;
-	/** The second: each period, and the index of the first tick in it. */
-	periods: { tick: number; text: string }[];
+	/**
+	 * The second: each period, the index of the first tick in it, and whether it
+	 * begins there (a tick before would be in another).
+	 */
+	periods: { tick: number; text: string; begins: boolean }[];
 }
 
 /**
@@ -423,7 +426,9 @@ export class TimeScaleState extends LinearScaleState {
 			let last: string | null = null;
 			for (let tick = 0; tick < values.length; tick++) {
 				const text = write(values[tick]);
-				if (text !== last) periods.push({ tick, text });
+				if (text !== last) {
+					periods.push({ tick, text, begins: write(values[tick] - step) !== text });
+				}
 				last = text;
 			}
 		}

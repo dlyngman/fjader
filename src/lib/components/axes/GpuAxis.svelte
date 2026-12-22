@@ -18,6 +18,9 @@
 	} from './group-row';
 	import { columnTitle } from '$lib/scales/ChartScales.svelte';
 	import { subBandEdges } from '$lib/gpu/sub-band';
+	import { PeriodHold, type PeriodLabel } from './period-hold';
+	import { EasedValue } from '$lib/animation/EasedValue';
+	import { getGPUContext } from '$lib/gpu';
 	import type { AxisSpec, AxisTitle } from './axis-spec';
 	import type { TextAtlas, TextStyle } from '$lib/gpu/text/TextAtlas.svelte';
 	import type { BandScaleState } from '$lib/scales/BandScaleState.svelte';
@@ -88,6 +91,9 @@
 			) => string;
 		return String;
 	});
+
+	/** A held period's glide to its tick once the axis rests: critically damped, there in about 150 ms. */
+	const GLIDE = { stiffness: 1700, precision: 0.01 };
 
 	/** Whether this is a time axis written in two rows (date-rows.ts). Bottom axis only. */
 	const dateRows: boolean = $derived.by(() => {
@@ -266,6 +272,9 @@
 		return back;
 	}
 
+	/** Whether entry i says where the held label before it stands, and is none itself (AxisRenderer). */
+	const isHeldPart = (t: Float32Array, i: number) => t[i * 4 + 3] < -2.5;
+
 	/** Swap in `back` (its first n ticks) when it differs from what is drawn. */
 	function commitTicks(n: number, plot: boolean, origin: number | null): void {
 		let same =
@@ -361,6 +370,11 @@
 					);
 		for (let i = 0; i < n; i++) {
 			out[i * 4] = place(ticks[i * 4]);
+			if (isHeldPart(ticks, i)) {
+				// Where a held label stands: no label of its own.
+				for (let k = 1; k < 4; k++) out[i * 4 + k] = ticks[i * 4 + k];
+				continue;
+			}
 			out[i * 4 + 1] = ticks[i * 4 + 1];
 			const text = texts[i];
 			const slot = text !== undefined ? atlas.acquire(text, STYLE) : -1;
@@ -387,6 +401,58 @@
 	let lastOrigin = 0;
 	let lastFormat: unknown = null;
 	let lastDateRows = false;
+
+	// --- A time axis's periods while it moves (period-hold.ts) ---
+
+	const hold = new PeriodHold();
+	/** How far held labels have glided to their ticks. */
+	let glide = $state(0);
+	const glider = new EasedValue(0, {
+		loop: getGPUContext(),
+		stiffness: GLIDE.stiffness,
+		precision: GLIDE.precision,
+		charts: () => [c.chartId],
+		write: (value) => (glide = value)
+	});
+	onDestroy(() => glider.stop());
+	/** Bumped when labels are let go: the ticks are written again without them. */
+	let released = $state(0);
+	let lastReleased = 0;
+	const moving = $derived(dateRows && scale instanceof TimeScaleState && scale.moving);
+
+	/** A value's place on the plot as drawn now, a fraction of it. */
+	function placeOnPlot(value: number): number {
+		const [min, max] = (scale as TimeScaleState).domain.current;
+		return (value - min) / (max - min);
+	}
+
+	// The axis starts to move: labels gliding go on from where they are. It rests:
+	// those away from their ticks glide to them, and are let go. Before the ticks
+	// are written, which then hold the labels, or do not.
+	let wasMoving = false;
+	let holding = $state(false);
+	$effect(() => {
+		const now = moving;
+		untrack(() => {
+			if (now === wasMoving) return;
+			wasMoving = now;
+			if (now) {
+				if (hold.active) {
+					const [min, max] = (scale as TimeScaleState).domain.current;
+					hold.interrupt(glide, placeOnPlot, (at) => min + at * (max - min));
+				}
+				glider.set(0);
+				holding = true;
+				released++;
+			} else if (dateRows && hold.away(placeOnPlot)) glider.easeTo(1, letGo);
+			else letGo();
+		});
+	});
+	function letGo(): void {
+		hold.clear();
+		holding = false;
+		released++;
+	}
 
 	$effect(() => {
 		const s = scale;
@@ -483,6 +549,7 @@
 		const crossfading = cs.crossfading;
 		const format = formatter;
 		const inRows = dateRows;
+		const again = released;
 		// What a tick's value is sent less: on a time scale an origin of the
 		// axis's own near the view as drawn (guideOrigin, which keeps it within 64
 		// widths), chosen as the ticks are written; else 0. Read untracked: the
@@ -501,6 +568,7 @@
 			frame === lastFrame &&
 			format === lastFormat &&
 			inRows === lastDateRows &&
+			again === lastReleased &&
 			origin === lastOrigin
 		) {
 			return;
@@ -508,6 +576,7 @@
 		lastFrame = frame;
 		lastFormat = format;
 		lastDateRows = inRows;
+		lastReleased = again;
 		lastOrigin = origin;
 		untrack(() => {
 			// The rows are the ticks' at rest: an outgoing one of a crossfade is in none.
@@ -522,7 +591,19 @@
 					: null;
 			const write = rows ? (rows.format as (value: unknown) => string) : format;
 			const periods = rows?.periods ?? [];
-			const out = ensureBack(frame.length + periods.length);
+			// Held while the axis moves; not in a crossfade, whose ticks stand still.
+			const held = holding && !crossfading;
+			if (held) {
+				// Another column's labels are not this one's to go on from.
+				if (committedScale !== s) hold.clear();
+				hold.update(
+					periods.map(
+						({ tick, text, begins }): PeriodLabel => ({ text, begins, first: drawn[tick].value })
+					),
+					placeOnPlot
+				);
+			}
+			const out = ensureBack(frame.length + periods.length * 2);
 			backTexts.length = 0;
 			for (let i = 0; i < frame.length; i++) {
 				const t = frame[i];
@@ -543,6 +624,14 @@
 				out[at * 4 + 1] = t.alpha;
 				out[at * 4 + 2] = slotOf(text);
 				out[at * 4 + 3] = -2;
+				at++;
+				const by = held ? hold.get(text) : undefined;
+				if (!by) continue;
+				backTexts.push('');
+				out[at * 4] = by.anchor - origin;
+				out[at * 4 + 1] = by.cap;
+				out[at * 4 + 2] = by.begins ? 1 : 0;
+				out[at * 4 + 3] = -3;
 				at++;
 			}
 			sweep();
@@ -574,6 +663,7 @@
 		untrack(() => {
 			if (slot >= 0 && !atlas.isRasterized(slot)) return;
 			for (let i = 0; i < n; i++) {
+				if (isHeldPart(t, i)) continue;
 				const label = t[i * 4 + 2];
 				if (label >= 0 && !atlas.isRasterized(label)) return;
 			}
@@ -662,6 +752,7 @@
 			title={layer.frozen ? layer.frozen.title : title}
 			subBandCount={layer.frozen ? 0 : subBandCount}
 			outerShift={layer.frozen ? 0 : outerShift}
+			glide={layer.frozen ? 0 : glide}
 			color={colorWatch.rgba}
 			fadeFrom={layer.incoming ? 0 : 1}
 			fadeTo={layer.frozen ? 0 : !layer.incoming || shownId === layer.id ? 1 : 0}
