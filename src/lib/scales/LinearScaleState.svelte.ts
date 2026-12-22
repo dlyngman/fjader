@@ -905,13 +905,15 @@ export class LinearScaleState {
 
 	/**
 	 * Accumulate zoom input (for coalesced wheel events). Returns whether it
-	 * took the zoom: not on an axis with zoom disabled. A zoom at the scale's
+	 * took the zoom: not on an axis with zoom disabled, nor a factor that is not
+	 * finite and positive, whose log would make the domain NaN. A zoom at the scale's
 	 * limit is clamped when the accumulator is applied, a frame later, so it
 	 * is taken here.
 	 * @param visualCenter - Cursor position as a visual fraction [0,1] (0=left/bottom, 1=right/top)
 	 */
 	accumulateZoom(visualCenter: number, scaleFactor: number): boolean {
 		if (this.disableZoom) return false; // Ignore zoom for auto-scaling axes
+		if (!(scaleFactor > 0 && Number.isFinite(scaleFactor))) return false;
 		this.#userDriven = true;
 		this.#endCrossfade(); // direct manipulation re-ticks live
 
@@ -954,6 +956,9 @@ export class LinearScaleState {
 				instant = true;
 			}
 		}
+
+		// A spring cannot leave a domain that is not finite: NaN stays NaN.
+		if (!Number.isFinite(this.#renderMin) || !Number.isFinite(this.#renderMax)) instant = true;
 
 		if (transitionsObserved()) {
 			// A unit change inside `discrete()` tweens (#setInstant): it travels.

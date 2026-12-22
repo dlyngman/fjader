@@ -40,3 +40,20 @@ export function wheelPartOf(
 	if (shift) return 'detail';
 	return lastDetailAt > 0 && now - lastDetailAt <= settleMs ? 'tail' : 'view';
 }
+
+/** Zoom per pixel of wheel, in the exponent: a mouse notch of 100 is a factor of about 1.28. */
+const ZOOM_PER_PIXEL = 0.0025;
+/** The most one event zooms by, in pixels of wheel: a factor of e, either way. */
+const MAX_ZOOM_DELTA = 400;
+
+/**
+ * The factor a wheel event zooms by: above 1 zooms in (wheel up, `deltaY` < 0).
+ *
+ * Exponential, so it is positive for any delta, a step back undoes a step
+ * forward, and events the browser merged zoom as they would have one by one,
+ * up to MAX_ZOOM_DELTA.
+ */
+export function wheelZoomFactor(deltaY: number): number {
+	const delta = Math.max(-MAX_ZOOM_DELTA, Math.min(MAX_ZOOM_DELTA, deltaY));
+	return Math.exp(-delta * ZOOM_PER_PIXEL);
+}

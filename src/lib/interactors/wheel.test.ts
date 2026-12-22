@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { shiftWheelDelta, wheelPartOf } from './wheel';
+import { shiftWheelDelta, wheelPartOf, wheelZoomFactor } from './wheel';
 
 /** Deltas as Chrome on macOS sent them, from a mouse wheel and a trackpad. */
 describe('shiftWheelDelta', () => {
@@ -19,6 +19,27 @@ describe('shiftWheelDelta', () => {
 
 	it('is 0 for a gesture of no delta', () => {
 		expect(shiftWheelDelta({ deltaX: 0, deltaY: 0 })).toBe(0);
+	});
+});
+
+describe('wheelZoomFactor', () => {
+	it('zooms in for a wheel up, out for a wheel down, and not at 0', () => {
+		expect(wheelZoomFactor(-100)).toBeCloseTo(1.284, 3);
+		expect(wheelZoomFactor(100)).toBeCloseTo(0.779, 3);
+		expect(wheelZoomFactor(0)).toBe(1);
+	});
+
+	it('undoes a step with the step back', () => {
+		expect(wheelZoomFactor(120) * wheelZoomFactor(-120)).toBeCloseTo(1, 12);
+	});
+
+	it('zooms by a merged event as by the events it was merged from', () => {
+		expect(wheelZoomFactor(300)).toBeCloseTo(wheelZoomFactor(100) ** 3, 12);
+	});
+
+	it('is capped at a factor of e for one event', () => {
+		expect(wheelZoomFactor(1e9)).toBeCloseTo(1 / Math.E, 12);
+		expect(wheelZoomFactor(-1e9)).toBeCloseTo(Math.E, 12);
 	});
 });
 
