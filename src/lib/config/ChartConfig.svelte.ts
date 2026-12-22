@@ -32,7 +32,7 @@ import { SvelteMap } from 'svelte/reactivity';
 import { EntranceGate } from '$lib/animation/EntranceGate';
 import { EntityClocks } from '$lib/animation/EntityClock';
 import { CrossfadeHandoff } from '$lib/lod/MarkHandoff.svelte';
-import { createOverridable, type Overridable } from './overridable.svelte';
+import { createOverridable, type Overridable, type Override } from './overridable.svelte';
 import type { SelectionResponse } from '$lib/components/rendering/activity-reads';
 import type {
 	FieldRef,
@@ -57,6 +57,8 @@ export interface DynamicLayer {
 	readonly overId?: string;
 	/** That mark's opacity before it was dimmed, given back when the layer goes (`removeLayer`). */
 	readonly overOpacity?: number;
+	/** The opacity prop `overOpacity` was read over: changed since, the app's own stays. */
+	readonly overOpacityBase?: number;
 }
 
 /**
@@ -166,16 +168,58 @@ export interface ChartProps {
 
 // ---- Snapshot type for undo/redo ----
 
-interface ChartPropsSnapshot {
-	values: Map<string, unknown>;
+/**
+ * What was set over the props of one mark, or of the chart, by channel. A
+ * channel not in it followed its prop. Never the props' own values: those are
+ * the app's, and undo must not write them back over what the app says now.
+ */
+type OverrideSnapshot = Map<string, Override>;
+
+/** By mark: every mark registered at the time, with an empty map when nothing was overridden. */
+type ChannelSnapshot = Map<string, OverrideSnapshot>;
+
+const sameOverride = (a: Override | undefined, b: Override | undefined): boolean =>
+	a === b || (!!a && !!b && Object.is(a.value, b.value) && Object.is(a.base, b.base));
+
+function overridesOf(channels: Map<string, Overridable<unknown>>): OverrideSnapshot {
+	const overrides: OverrideSnapshot = new Map();
+	for (const [key, ch] of channels) {
+		const override = ch.override;
+		if (override) overrides.set(key, override);
+	}
+	return overrides;
 }
 
-type ChannelSnapshot = Map<string, Map<string, unknown>>;
+/** Restore every channel, those with no override in `overrides` to their props. */
+function restoreOverrides(
+	channels: Map<string, Overridable<unknown>>,
+	overrides: OverrideSnapshot
+): void {
+	for (const [key, ch] of channels) ch.restore(overrides.get(key));
+}
+
+/**
+ * Take back what changed between `before` and `after`, on the channels that
+ * still hold what they held after: one changed since, by the reader or by
+ * the app, stays.
+ */
+function invertOverrides(
+	channels: Map<string, Overridable<unknown>>,
+	before: OverrideSnapshot,
+	after: OverrideSnapshot
+): void {
+	for (const [key, ch] of channels) {
+		const was = before.get(key);
+		const became = after.get(key);
+		if (sameOverride(was, became)) continue;
+		if (sameOverride(ch.override, became)) ch.restore(was);
+	}
+}
 
 interface UndoEntry {
 	description?: string;
 	snapshot: ChannelSnapshot;
-	chartSnapshot?: ChartPropsSnapshot;
+	chartSnapshot?: OverrideSnapshot;
 	dynamicLayers: readonly DynamicLayer[];
 }
 
@@ -439,10 +483,10 @@ export class ChartConfig {
 	#stalled = new Set<string>();
 	#nextDynamicId = 0;
 	/** Restored channel overrides awaiting a dynamic layer's remount after undo/redo. */
-	#pendingRestores = new Map<string, Map<string, unknown>>();
+	#pendingRestores = new Map<string, OverrideSnapshot>();
 
-	/** Preview stack — records previous values for cancel. */
-	#previewStack: Array<{ id: string; key: string; prev: unknown }> = [];
+	/** Preview stack — records what each channel held for cancel (undefined: its prop). */
+	#previewStack: Array<{ id: string; key: string; prev: Override | undefined }> = [];
 
 	/** Chart-level overridable props (margins, etc.). */
 	#chartChannels = new Map<string, Overridable<unknown>>();
@@ -471,26 +515,7 @@ export class ChartConfig {
 			this.#orders.set(id, this.#nextOrder++);
 		}
 
-		const pending = this.#pendingRestores.get(id);
-		const initiallyHidden = pending?.has('hidden')
-			? pending.get('hidden') === true
-			: untrack(() => propGetters.hidden?.()) === true;
-
 		const isDerived = this.isDerivedLayer(id) || untrack(() => propGetters.derived?.()) === true;
-
-		// A data mark holds the chart's entrance from the moment it mounts, which
-		// is now: its lifecycle is built later, in an effect that waits for the
-		// chart's scales, and until something holds the gate the chart looks
-		// like one with no data marks and enters on its first drawable layer.
-		// Derived layers (e.g. smoothing overlays) never block chart entrance.
-		if (
-			untrack(() => propGetters.table?.()) &&
-			untrack(() => propGetters.holdsEntrance?.()) !== false &&
-			!initiallyHidden &&
-			!isDerived
-		) {
-			this.entrance.hold(id);
-		}
 
 		const channels = new Map<string, Overridable<unknown>>();
 		const entry = { id, markType } as MarkEntry;
@@ -516,15 +541,29 @@ export class ChartConfig {
 			});
 		}
 
-		this.#channels.set(id, channels);
-		this.#entries.set(id, entry);
-
+		const pending = this.#pendingRestores.get(id);
 		if (pending) {
 			this.#pendingRestores.delete(id);
-			for (const [key, value] of pending) {
-				if (channels.has(key)) (entry as Record<string, unknown>)[key] = value;
-			}
+			untrack(() => restoreOverrides(channels, pending));
 		}
+		const initiallyHidden = untrack(() => entry.hidden) === true;
+
+		// A data mark holds the chart's entrance from the moment it mounts, which
+		// is now: its lifecycle is built later, in an effect that waits for the
+		// chart's scales, and until something holds the gate the chart looks
+		// like one with no data marks and enters on its first drawable layer.
+		// Derived layers (e.g. smoothing overlays) never block chart entrance.
+		if (
+			untrack(() => propGetters.table?.()) &&
+			untrack(() => propGetters.holdsEntrance?.()) !== false &&
+			!initiallyHidden &&
+			!isDerived
+		) {
+			this.entrance.hold(id);
+		}
+
+		this.#channels.set(id, channels);
+		this.#entries.set(id, entry);
 
 		return entry;
 	}
@@ -1092,7 +1131,9 @@ export class ChartConfig {
 			dynamicLayers: this.#dynamicLayers
 		};
 		const layer: DynamicLayer =
-			overOpacity !== undefined ? { id, spec, overId, overOpacity } : { id, spec, overId };
+			typeof base === 'number'
+				? { id, spec, overId, overOpacity, overOpacityBase: base }
+				: { id, spec, overId };
 		this.#setDynamicLayers(this.#dynamicLayers, [...this.#dynamicLayers, layer]);
 		const after: UndoEntry = { snapshot: this.#takeSnapshot(), dynamicLayers: this.#dynamicLayers };
 		// What was just laid is what one tunes next.
@@ -1202,8 +1243,8 @@ export class ChartConfig {
 
 	/**
 	 * Take away the layer `markId` laid over another (`layerMark`): it fades
-	 * out, and the mark under it gets back the opacity it had. False when it
-	 * is no such layer.
+	 * out, and the mark under it gets back the opacity it had, or its prop's
+	 * where the app has changed that since. False when it is no such layer.
 	 */
 	removeLayer(markId: string, options?: { checkpoint?: string }): boolean {
 		const layer = this.#dynamicLayers.find((l) => l.id === markId);
@@ -1212,7 +1253,11 @@ export class ChartConfig {
 		this.removeMark(markId);
 		const base = this.#entries.get(layer.overId)?.opacity;
 		if (typeof base === 'number') {
-			this.setParam(layer.overId, 'opacity', layer.overOpacity ?? base, base);
+			if (layer.overOpacity !== undefined && layer.overOpacityBase === base) {
+				this.setParam(layer.overId, 'opacity', layer.overOpacity, base);
+			} else {
+				this.clearParam(layer.overId, 'opacity');
+			}
 		}
 		return true;
 	}
@@ -1467,21 +1512,14 @@ export class ChartConfig {
 	/** Preview a property change. Renders immediately; cancelPreview reverts.
 	 *  Use id='__chart__' for chart-level props. */
 	beginPreview(id: string, key: string, value: unknown): void {
-		if (id === '__chart__') {
-			if (!this.#chartChannels.has(key) || !this.#chartProps) return;
-			this.#previewStack.push({
-				id,
-				key,
-				prev: (this.#chartProps as Record<string, unknown>)[key]
-			});
-			(this.#chartProps as Record<string, unknown>)[key] = value;
-			return;
-		}
-		if (!this.#channels.get(id)?.has(key)) return;
-		const entry = this.#entries.get(id);
-		if (!entry) return;
-		this.#previewStack.push({ id, key, prev: (entry as Record<string, unknown>)[key] });
-		(entry as Record<string, unknown>)[key] = value;
+		const ch = this.#channel(id, key);
+		if (!ch) return;
+		this.#previewStack.push({ id, key, prev: ch.override });
+		ch.current = value;
+	}
+
+	#channel(id: string, key: string): Overridable<unknown> | undefined {
+		return (id === '__chart__' ? this.#chartChannels : this.#channels.get(id))?.get(key);
 	}
 
 	/** Accept the previewed changes. */
@@ -1493,12 +1531,7 @@ export class ChartConfig {
 	cancelPreview(): void {
 		for (let i = this.#previewStack.length - 1; i >= 0; i--) {
 			const { id, key, prev } = this.#previewStack[i];
-			if (id === '__chart__') {
-				if (this.#chartProps) (this.#chartProps as Record<string, unknown>)[key] = prev;
-			} else {
-				const entry = this.#entries.get(id);
-				if (entry) (entry as Record<string, unknown>)[key] = prev;
-			}
+			this.#channel(id, key)?.restore(prev);
 		}
 		this.#previewStack = [];
 	}
@@ -1608,21 +1641,13 @@ export class ChartConfig {
 		const nextDynamicIds = new Set(target.dynamicLayers.map((l) => l.id));
 		const nextWanted = new Set<string>();
 		for (const id of nextDynamicIds) {
-			const snapVals = target.snapshot.get(id);
-			const hidden = snapVals?.has('hidden')
-				? Boolean(snapVals.get('hidden'))
-				: Boolean(this.#entries.get(id)?.hidden);
-			if (!hidden) nextWanted.add(id);
+			if (!this.#hiddenIn(target.snapshot, id)) nextWanted.add(id);
 		}
 		for (const [id, entry] of this.#entries) {
 			if (entry.derived || nextDynamicIds.has(id)) continue;
 			// A dynamic layer that is not in target.dynamicLayers is leaving.
 			if (prevDynamic.some((l) => l.id === id) || this.isDynamicLayerExiting(id)) continue;
-			const snapVals = target.snapshot.get(id);
-			const hidden = snapVals?.has('hidden')
-				? Boolean(snapVals.get('hidden'))
-				: Boolean(entry.hidden);
-			if (!hidden) nextWanted.add(id);
+			if (!this.#hiddenIn(target.snapshot, id)) nextWanted.add(id);
 		}
 
 		const outgoingIds = [...prevWanted].filter((id) => !nextWanted.has(id));
@@ -1659,7 +1684,7 @@ export class ChartConfig {
 
 		this.#setDynamicLayers(prevDynamic, target.dynamicLayers);
 		this.#restoreSnapshot(target.snapshot);
-		if (target.chartSnapshot) this.#restoreChartSnapshot(target.chartSnapshot);
+		if (target.chartSnapshot) restoreOverrides(this.#chartChannels, target.chartSnapshot);
 		this.#dropUnwantedStalled();
 
 		if (shouldWait && incomingId) {
@@ -1714,41 +1739,20 @@ export class ChartConfig {
 			this.#setDynamicLayers(current, next);
 		}
 
-		for (const [id, beforeValues] of before.snapshot) {
-			// A layer the step removed that has unmounted since: what it held comes
-			// back with it when it remounts.
-			if (!after.snapshot.has(id) && !this.#entries.has(id) && next.some((l) => l.id === id)) {
-				this.#pendingRestores.set(id, new Map(beforeValues));
-			}
-		}
-		for (const [id, afterValues] of after.snapshot) {
-			const beforeValues = before.snapshot.get(id);
-			if (!beforeValues) continue;
-			const entry = this.#entries.get(id) as Record<string, unknown> | undefined;
-			for (const [key, afterValue] of afterValues) {
-				if (!beforeValues.has(key)) continue;
-				const beforeValue = beforeValues.get(key);
-				if (beforeValue === afterValue) continue;
-				if (entry) {
-					if (entry[key] === afterValue) entry[key] = beforeValue;
-				} else if (next.some((l) => l.id === id)) {
-					// A layer back in intent but not yet remounted: restored on registration.
-					const pending = this.#pendingRestores.get(id) ?? new Map<string, unknown>();
-					pending.set(key, beforeValue);
-					this.#pendingRestores.set(id, pending);
-				}
+		for (const [id, was] of before.snapshot) {
+			const channels = this.#channels.get(id);
+			const became = after.snapshot.get(id);
+			if (channels) {
+				if (became) invertOverrides(channels, was, became);
+			} else if (next.some((l) => l.id === id)) {
+				// A layer back in intent but not yet remounted: what it held comes
+				// back with it, on registration.
+				this.#pendingRestores.set(id, was);
 			}
 		}
 
-		const chartProps = this.#chartProps as Record<string, unknown> | null;
-		if (chartProps && before.chartSnapshot && after.chartSnapshot) {
-			for (const [key, afterValue] of after.chartSnapshot.values) {
-				if (!before.chartSnapshot.values.has(key)) continue;
-				const beforeValue = before.chartSnapshot.values.get(key);
-				if (beforeValue !== afterValue && chartProps[key] === afterValue) {
-					chartProps[key] = beforeValue;
-				}
-			}
+		if (before.chartSnapshot && after.chartSnapshot) {
+			invertOverrides(this.#chartChannels, before.chartSnapshot, after.chartSnapshot);
 		}
 	}
 
@@ -1762,13 +1766,7 @@ export class ChartConfig {
 
 	#takeSnapshot(): ChannelSnapshot {
 		const snapshot: ChannelSnapshot = new Map();
-		for (const [id, channels] of this.#channels) {
-			const values = new Map<string, unknown>();
-			for (const [key, ch] of channels) {
-				values.set(key, ch.current);
-			}
-			snapshot.set(id, values);
-		}
+		for (const [id, channels] of this.#channels) snapshot.set(id, overridesOf(channels));
 		return snapshot;
 	}
 
@@ -1777,32 +1775,24 @@ export class ChartConfig {
 		for (const id of this.#pendingRestores.keys()) {
 			if (!liveDynamicIds.has(id)) this.#pendingRestores.delete(id);
 		}
-		for (const [id, values] of snapshot) {
-			const entry = this.#entries.get(id);
-			if (!entry) {
-				if (liveDynamicIds.has(id)) this.#pendingRestores.set(id, new Map(values));
-				continue;
-			}
-			for (const [key, value] of values) {
-				(entry as Record<string, unknown>)[key] = value;
-			}
+		for (const [id, overrides] of snapshot) {
+			const channels = this.#channels.get(id);
+			if (channels) restoreOverrides(channels, overrides);
+			else if (liveDynamicIds.has(id)) this.#pendingRestores.set(id, overrides);
 		}
 	}
 
-	#takeChartSnapshot(): ChartPropsSnapshot | undefined {
-		if (!this.#chartChannels.size) return undefined;
-		const values = new Map<string, unknown>();
-		for (const [key, ch] of this.#chartChannels) {
-			values.set(key, ch.current);
-		}
-		return { values };
+	/** Whether mark `id` is hidden once `snapshot` is restored; one not in it stays as it is. */
+	#hiddenIn(snapshot: ChannelSnapshot, id: string): boolean {
+		const overrides = snapshot.get(id);
+		const channel = this.#channels.get(id)?.get('hidden');
+		// Not mounted, a layer to come back: a spec cannot say hidden, only an override.
+		if (!channel) return Boolean(overrides?.get('hidden')?.value);
+		return Boolean(overrides ? channel.valueOf(overrides.get('hidden')) : channel.current);
 	}
 
-	#restoreChartSnapshot(snapshot: ChartPropsSnapshot): void {
-		if (!this.#chartProps) return;
-		for (const [key, value] of snapshot.values) {
-			(this.#chartProps as Record<string, unknown>)[key] = value;
-		}
+	#takeChartSnapshot(): OverrideSnapshot | undefined {
+		return this.#chartChannels.size ? overridesOf(this.#chartChannels) : undefined;
 	}
 
 	// ---- Read access ----
