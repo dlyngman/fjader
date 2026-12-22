@@ -239,9 +239,15 @@ export class SymlogScaleState extends LinearScaleState {
 		const sMax = this.#symlog(max);
 		const sRange = sMax - sMin;
 
-		// Pan boundaries in symlog space
-		this.domainLimits.min = this.#symexp(sMin - this.zoomLimits.max * sRange);
-		this.domainLimits.max = this.#symexp(sMax + this.zoomLimits.max * sRange);
+		// Pan boundaries in symlog space, finite: a DOUBLE holds some 709 of its units.
+		this.domainLimits.min = Math.max(
+			-Number.MAX_VALUE,
+			this.#symexp(sMin - this.zoomLimits.max * sRange)
+		);
+		this.domainLimits.max = Math.min(
+			Number.MAX_VALUE,
+			this.#symexp(sMax + this.zoomLimits.max * sRange)
+		);
 		// minWidth unused — zoom depth enforced in visual space by base class
 		this.domainLimits.minWidth = 0;
 	}

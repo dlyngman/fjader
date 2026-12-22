@@ -179,9 +179,17 @@ export class LogScaleState extends LinearScaleState {
 		const logMax = Math.log(Math.max(max, LOG_MIN_CLAMP));
 		const logRange = logMax - logMin;
 
-		// Pan boundaries in log space (multiplicative expansion)
-		this.domainLimits.min = Math.exp(logMin - this.zoomLimits.max * logRange);
-		this.domainLimits.max = Math.exp(logMax + this.zoomLimits.max * logRange);
+		// Pan boundaries in log space (multiplicative expansion), no further than
+		// the scale can show: past LOG_MIN_CLAMP toSpringSpace holds one end of a
+		// view while the other still moves, and past a DOUBLE's range is Infinity.
+		this.domainLimits.min = Math.max(
+			LOG_MIN_CLAMP,
+			Math.exp(logMin - this.zoomLimits.max * logRange)
+		);
+		this.domainLimits.max = Math.min(
+			Number.MAX_VALUE,
+			Math.exp(logMax + this.zoomLimits.max * logRange)
+		);
 		// minWidth unused — zoom depth enforced in visual space by base class
 		this.domainLimits.minWidth = 0;
 	}
