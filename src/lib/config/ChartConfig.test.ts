@@ -204,6 +204,34 @@ describe('ChartConfig', () => {
 			expect(entry.fill).toBe('species');
 		});
 
+		it('undo takes back every channel changed since the checkpoint, and keeps an earlier edit', () => {
+			const { config, entry } = createTestConfig();
+			config.setMarkProp('dot-test', 'fill', 'island');
+			config.checkpoint();
+			config.setMarkProp('dot-test', 'fill', 'sex');
+			config.setMarkProp('dot-test', 'opacity', 0.9);
+
+			config.undo();
+			expect([entry.fill, entry.opacity]).toEqual(['island', 0.5]);
+			config.redo();
+			expect([entry.fill, entry.opacity]).toEqual(['sex', 0.9]);
+		});
+
+		it('undo takes back a chart prop, and cancelling a preview goes back to an earlier edit', () => {
+			const { config, entry } = createTestConfig();
+			const chart = config.registerChart({ marginLeft: () => 40 });
+			config.checkpoint();
+			config.setChartProp('marginLeft', 90);
+			config.undo();
+			expect(chart.marginLeft).toBe(40);
+
+			config.setMarkProp('dot-test', 'fill', 'island');
+			config.beginPreview('dot-test', 'fill', 'sex');
+			config.beginPreview('__chart__', 'marginLeft', 60);
+			config.cancelPreview();
+			expect([entry.fill, chart.marginLeft]).toEqual(['island', 40]);
+		});
+
 		it('undo returns false when stack is empty', () => {
 			const { config } = createTestConfig();
 			expect(config.undo()).toBe(false);
@@ -1040,6 +1068,16 @@ describe('deferred dynamic layer removal and crossfade handoffs', () => {
 		expect(config.canUndo).toBe(false);
 	});
 
+	it('removing the layer leaves an opacity the app has changed since, and no dim behind it', () => {
+		const { config, heatEntry, dotsId } = layeredHeatmap();
+		config.notifyRest(dotsId);
+		const before = heatEntry.opacity as number;
+		heatEntry.opacity = 0.8;
+		config.removeLayer(dotsId);
+		expect(config.getParam('rect-1', 'opacity', 0.8)).toBe(0.8);
+		expect(config.getParam('rect-1', 'opacity', before)).toBe(before);
+	});
+
 	it('removing the layer gives the rects back the opacity they had, one undo step', () => {
 		const { config, dotsId } = layeredHeatmap();
 		config.notifyRest(dotsId);
@@ -1439,6 +1477,29 @@ describe('dynamic layers and non-destructive hidden', () => {
 
 		expect(config.undo()).toBe(true);
 		expect(exportSpec(config).marks).toHaveLength(2);
+	});
+
+	it('a layer comes back with its override only over the prop it was set over, and hidden if it was', () => {
+		for (const [stroke, want] of [
+			['species', 'island'],
+			['sex', 'sex']
+		]) {
+			const config = new ChartConfig();
+			const spec = { mark: 'line', table: 'penguins', x: 'bill_length', y: 'bill_depth' } as const;
+			const id = config.addMark(spec);
+			const getters = { table: () => 'penguins', hidden: () => false };
+			config.registerMark(id, 'line', { ...getters, stroke: () => 'species' });
+			config.setMarkProp(id, 'stroke', 'island');
+			config.setMarkHidden(id, true);
+			config.checkpoint('remove');
+			config.removeMark(id);
+			config.unregisterMark(id);
+			config.undo();
+
+			const back = config.registerMark(id, 'line', { ...getters, stroke: () => stroke });
+			expect([back.stroke, back.hidden]).toEqual([want, true]);
+			expect(config.entrance.canEnter).toBe(true);
+		}
 	});
 
 	it('initially hidden marks do not hold the chart entrance gate', () => {
