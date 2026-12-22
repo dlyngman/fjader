@@ -255,6 +255,10 @@ export type MarkSpec =
 	| RectMarkSpec
 	| RectXMarkSpec
 	| RectYMarkSpec
+	| RuleXMarkSpec
+	| RuleYMarkSpec
+	| TickXMarkSpec
+	| TickYMarkSpec
 	| TextMarkSpec;
 
 interface BaseMarkSpec {
@@ -462,6 +466,51 @@ export interface RectYMarkSpec extends BaseMarkSpec {
 	stat?: 'count' | 'density' | 'rate';
 	/** A density's total: the facet's (default) or each series' own. */
 	common?: boolean;
+}
+
+/** What rules and ticks share. `stroke`: a column or explicit colours, or a CSS colour. */
+interface LineStyleSpec {
+	stroke?: ColorChannelSpec | null;
+	strokeWidth?: number;
+	opacity?: number;
+}
+
+/** Vertical rules: one at a number (`x: 0`, no table), or one a row, over `y1` to `y2` if given. */
+export interface RuleXMarkSpec extends Omit<BaseMarkSpec, 'table'>, LineStyleSpec {
+	mark: 'ruleX';
+	table?: string;
+	x: FieldSpec | number;
+	y?: FieldSpec;
+	y1?: FieldSpec | number;
+	y2?: FieldSpec | number;
+}
+
+/** Horizontal rules: one at a number (`y: 0`, no table), or one a row, over `x1` to `x2` if given. */
+export interface RuleYMarkSpec extends Omit<BaseMarkSpec, 'table'>, LineStyleSpec {
+	mark: 'ruleY';
+	table?: string;
+	y: FieldSpec | number;
+	x?: FieldSpec;
+	x1?: FieldSpec | number;
+	x2?: FieldSpec | number;
+}
+
+/** Vertical ticks at `x`, each across the band of its `y` category. */
+export interface TickXMarkSpec extends BaseMarkSpec, LineStyleSpec {
+	mark: 'tickX';
+	x: FieldSpec;
+	y: FieldSpec;
+	/** The part of the band a tick spans, 0 to 1 (default 1). */
+	width?: number;
+}
+
+/** Horizontal ticks at `y`, each across the band of its `x` category. */
+export interface TickYMarkSpec extends BaseMarkSpec, LineStyleSpec {
+	mark: 'tickY';
+	x: FieldSpec;
+	y: FieldSpec;
+	/** The part of the band a tick spans, 0 to 1 (default 1). */
+	width?: number;
 }
 
 export interface TextMarkSpec extends BaseMarkSpec, ContinuousScaleTypeSpec {

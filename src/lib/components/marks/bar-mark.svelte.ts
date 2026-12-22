@@ -6,7 +6,7 @@ import { LabelRendererHolder } from '../labels/LabelRendererHolder.svelte';
 import { BOX_RECORD_WGSL } from '$lib/gpu/placement';
 import type { MarkHost } from './lifecycle/mark-host.svelte';
 import { rectsDriver, type RectsInputs } from '../rendering/RectsDriver.svelte';
-import { zeroBaselineFor } from './utils/zero-baseline';
+import { zeroBaselineFrom } from './utils/zero-baseline';
 import { SCALE_PRIORITIES } from '$lib/scales/ScalePriorities';
 import {
 	buildSelectFromChannels,
@@ -175,8 +175,8 @@ export function barMark(host: MarkHost, bar: BarChannels): void {
 				dimensionChannel: B
 			}
 		}),
-		// Bar charts with aggregates should start at zero baseline
-		zeroBaseline: zeroBaselineFor(V, hi)
+		// A bar of an aggregate drawn from 0 has 0 on its axis
+		zeroBaseline: zeroBaselineFrom(V, bar.lo(), hi)
 	});
 
 	const reactiveConfig = buildReactiveConfig(entry, { resolveFitDomain: () => resolvedFit });

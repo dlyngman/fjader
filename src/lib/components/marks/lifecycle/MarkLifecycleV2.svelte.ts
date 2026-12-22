@@ -163,6 +163,7 @@ import {
 	rawRowsInViewSource,
 	binColumnsOf,
 	pathGapChannels,
+	rowGapChannels,
 	tipExtrasStatement,
 	castReal,
 	ENTITY_CHANNEL,
@@ -767,18 +768,21 @@ export class MarkLifecycleV2 {
 	});
 
 	/**
-	 * What a padded row holds on a mark that draws rows as points along a path
-	 * (MarkConfig.gaps, absentSeriesGap): a gap for a positional measure with no
-	 * value over no rows, and nothing for the absent series when it is empty. Nothing for a
-	 * mark whose rows span their bins (it shrinks them to zero), or under a SQL
-	 * stack, which sums the rows of a bin: there a padded row stays 0.
+	 * What a padded row holds (MarkConfig.gaps, absentSeriesGap): a gap for a
+	 * positional measure with no value over no rows (a median, not a count), and
+	 * on a path nothing for the absent series when it is empty. A bar's length
+	 * from 0 stays 0, and shrinks (rowGapChannels); so does every measure under
+	 * a SQL stack, which sums the rows of a bin.
 	 */
-	#pathPadding(config: MarkLifecycleV2Config): Pick<MarkConfig, 'gaps' | 'absentSeriesGap'> {
-		if (!config._rowLayouts) return {};
+	#padding(config: MarkLifecycleV2Config): Pick<MarkConfig, 'gaps' | 'absentSeriesGap'> {
 		const stacked = (config.transforms ?? []).some(
 			(transform) => transform.type === 'stack' && transform.stage === 'sql'
 		);
 		if (stacked) return {};
+		if (!config._rowLayouts) {
+			const gaps = rowGapChannels(config.select);
+			return gaps.length > 0 ? { gaps } : {};
+		}
 		return { gaps: pathGapChannels(config.select), absentSeriesGap: true };
 	}
 
@@ -1183,7 +1187,7 @@ export class MarkLifecycleV2 {
 			x: this.#getFieldName('x'),
 			y: this.#getFieldName('y'),
 			fill: this.#getFieldName('fill'),
-			...this.#pathPadding(config),
+			...this.#padding(config),
 			rankedSeries: this.#rankedSeries(config),
 			series: config._orderConfig?.seriesChannel ?? null,
 			seriesCombined: combinesSeries(config.transforms ?? []),

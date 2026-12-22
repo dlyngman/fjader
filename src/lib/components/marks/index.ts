@@ -10,4 +10,6 @@ export { default as RectYMark } from './RectYMark.svelte';
 export { default as TextMark } from './TextMark.svelte';
 export { default as RuleMarkX } from './RuleMarkX.svelte';
 export { default as RuleMarkY } from './RuleMarkY.svelte';
+export { default as TickMarkX } from './TickMarkX.svelte';
+export { default as TickMarkY } from './TickMarkY.svelte';
 export { default as ParallelCoordinatesMark } from './ParallelCoordinatesMark.svelte';

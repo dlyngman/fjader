@@ -21,12 +21,13 @@ import {
 import { bin, isBinExpression } from '$lib/sql/bin';
 import { quantile } from '$lib/sql/quantile';
 import { channelExprKind } from '$lib/sql/expression-utils';
-import type { ChartConfig, MarkEntry } from '$lib/config/ChartConfig.svelte';
+import { ChartConfig, type MarkEntry } from '$lib/config/ChartConfig.svelte';
 import { kde, normalize } from '$lib/transforms';
 import { fieldRefToSpec, resolveFieldSpec, resolveTipSpec, tipToSpec } from './ExpressionParser';
-import { entryToMarkSpec } from './export';
+import { entryToMarkSpec, exportSpec } from './export';
+import { resolveMarkEntry } from './MarkRegistry';
 import { parseTransforms } from './TransformParser';
-import type { TransformSpec } from './types';
+import type { MarkSpec, TransformSpec } from './types';
 
 /** A channel's value through export and back, by way of JSON as the clipboard is. */
 const roundTrip = (value: unknown) =>
@@ -159,5 +160,63 @@ describe('stack through export', () => {
 
 	it('leaves no stack in the transforms that the mark did not have', () => {
 		expect(exported(true).transforms).toEqual([{ transform: 'kde' }]);
+	});
+});
+
+describe('rules and ticks through export and back', () => {
+	/** A chart's marks exported, by way of JSON as the clipboard is. */
+	const exported = (config: ChartConfig) =>
+		JSON.parse(JSON.stringify(exportSpec(config))).marks as MarkSpec[];
+
+	it('a box plot’s whiskers and median, each channel the same SQL', () => {
+		const config = new ChartConfig();
+		config.registerMark('w', 'rulex', {
+			table: () => 't',
+			x: () => 'cut',
+			y1: () => min('price'),
+			y2: () => max('price'),
+			stroke: () => 'cut',
+			strokeWidth: () => 2
+		});
+		config.registerMark('m', 'ticky', {
+			table: () => 't',
+			x: () => 'cut',
+			y: () => median('price'),
+			width: () => 0.5,
+			stroke: () => '#333'
+		});
+		const [whiskers, tick] = exported(config);
+		expect(whiskers).toEqual({
+			mark: 'ruleX',
+			table: 't',
+			x: 'cut',
+			y1: 'min(price)',
+			y2: 'max(price)',
+			stroke: 'cut',
+			strokeWidth: 2
+		});
+		expect(tick).toMatchObject({ mark: 'tickY', y: 'median(price)', width: 0.5, stroke: '#333' });
+		expect(String(resolveMarkEntry(whiskers).props.y1)).toBe(String(min('price')));
+		expect(String(resolveMarkEntry(tick).props.y)).toBe(String(median('price')));
+	});
+
+	it('a rule at a number, which has no entry: where it stood, and gone with its mark', () => {
+		const config = new ChartConfig();
+		const line = { table: () => 't', x: () => 'a', y: () => 'b' };
+		config.registerMark('one', 'line', line);
+		let y: number | null = 0;
+		const remove = config.registerStaticMark(() =>
+			y === null ? null : ({ mark: 'ruleY', y, strokeWidth: 1 } as MarkSpec)
+		);
+		config.registerMark('two', 'line', line);
+		config.registerStaticMark(() => ({ mark: 'ruleX', x: 5 }) as MarkSpec);
+		const kinds = () => exported(config).map((m) => m.mark);
+		expect(kinds()).toEqual(['line', 'ruleY', 'line', 'ruleX']);
+		expect(resolveMarkEntry(exported(config)[1]).props).toEqual({ y: 0, strokeWidth: 1 });
+		y = null;
+		expect(kinds()).toEqual(['line', 'line', 'ruleX']);
+		y = 0;
+		remove();
+		expect(kinds()).toEqual(['line', 'line', 'ruleX']);
 	});
 });

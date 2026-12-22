@@ -13,7 +13,11 @@ import AreaMarkX from '$lib/components/marks/AreaMarkX.svelte';
 import RectMark from '$lib/components/marks/RectMark.svelte';
 import RectXMark from '$lib/components/marks/RectXMark.svelte';
 import RectYMark from '$lib/components/marks/RectYMark.svelte';
+import RuleMarkX from '$lib/components/marks/RuleMarkX.svelte';
+import RuleMarkY from '$lib/components/marks/RuleMarkY.svelte';
 import TextMark from '$lib/components/marks/TextMark.svelte';
+import TickMarkX from '$lib/components/marks/TickMarkX.svelte';
+import TickMarkY from '$lib/components/marks/TickMarkY.svelte';
 import { resolveFieldSpec, resolveTipSpec } from './ExpressionParser';
 import { parseTransforms } from './TransformParser';
 import type { MarkSpec, FieldSpec, ColorFieldSpec, TipFieldSpec } from './types';
@@ -30,6 +34,10 @@ export const MARK_REGISTRY: Record<string, Component<any>> = {
 	rect: RectMark,
 	rectX: RectXMark,
 	rectY: RectYMark,
+	ruleX: RuleMarkX,
+	ruleY: RuleMarkY,
+	tickX: TickMarkX,
+	tickY: TickMarkY,
 	text: TextMark
 };
 
@@ -47,8 +55,8 @@ export const FIELD_CHANNELS = new Set([
 	'text'
 ]);
 
-/** Mark types where `stroke` is a data-driven FieldSpec (not a CSS constant). */
-export const STROKE_AS_FIELD_MARKS = new Set(['line']);
+/** Marks where `stroke` is a data-driven FieldSpec (not a CSS constant), by spec type. */
+export const STROKE_AS_FIELD_MARKS = new Set(['line', 'ruleX', 'ruleY', 'tickX', 'tickY']);
 
 /** Internal mark type → spec mark type. Used by both resolveMarkEntry and exportSpec. */
 export const SPEC_MARK_TYPES: Record<string, string> = {
@@ -61,6 +69,10 @@ export const SPEC_MARK_TYPES: Record<string, string> = {
 	areax: 'areaX',
 	recty: 'rectY',
 	rectx: 'rectX',
+	rulex: 'ruleX',
+	ruley: 'ruleY',
+	tickx: 'tickX',
+	ticky: 'tickY',
 	text: 'text'
 };
 
@@ -111,7 +123,7 @@ export function resolveMarkEntry(markSpec: MarkSpec): {
 		}
 	}
 
-	// stroke is data-driven (FieldSpec) on lines, but a CSS constant on areas
+	// stroke is data-driven (FieldSpec) on lines, rules and ticks, but a CSS constant on areas
 	if (
 		STROKE_AS_FIELD_MARKS.has(markSpec.mark) &&
 		props.stroke != null &&

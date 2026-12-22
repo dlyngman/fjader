@@ -58,11 +58,20 @@ const DEFAULT_MARGIN = { top: 30, right: 50, bottom: 35, left: 75 };
  */
 export function exportSpec(config: ChartConfig): PlotSpec {
 	const marks: MarkSpec[] = [];
+	// The marks with no entry (a rule at 0), each where it stands among the rest.
+	let from = 0;
+	const addStatics = (before: string | null) => {
+		const { specs, upTo } = config.staticMarksBefore(before, from);
+		marks.push(...specs);
+		from = upTo;
+	};
 	for (const entry of config.entries.values()) {
+		addStatics(entry.id);
 		if (entry.derived || entry.hidden || config.isDynamicLayerExiting(entry.id)) continue;
 		const markSpec = entryToMarkSpec(entry, config);
 		if (markSpec) marks.push(markSpec);
 	}
+	addStatics(null);
 
 	const spec: PlotSpec = { marks };
 
@@ -113,12 +122,12 @@ export function entryToMarkSpec(entry: MarkEntry, config: ChartConfig): MarkSpec
 		if (converted != null) spec[ch] = converted;
 	}
 
-	// stroke: data-driven on lines, CSS constant on areas
+	// stroke: data-driven on lines, rules and ticks, CSS constant on areas
 	if (entry.stroke != null) {
 		const stroke: unknown = entry.stroke;
-		if (STROKE_AS_FIELD_MARKS.has(entry.markType) && isColorFieldSpec(stroke)) {
+		if (STROKE_AS_FIELD_MARKS.has(specMarkType) && isColorFieldSpec(stroke)) {
 			spec.stroke = { ...stroke };
-		} else if (STROKE_AS_FIELD_MARKS.has(entry.markType)) {
+		} else if (STROKE_AS_FIELD_MARKS.has(specMarkType)) {
 			const converted = fieldRefToSpec(entry.stroke);
 			if (converted != null) spec.stroke = converted;
 		} else if (typeof entry.stroke === 'string') {

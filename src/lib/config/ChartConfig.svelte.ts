@@ -130,6 +130,8 @@ export interface MarkEntry {
 	lod?: LODConfig | boolean;
 	curve?: CurveType;
 	strokeWidth?: number;
+	/** The part of its band a tick spans. */
+	width?: number;
 	dotRadius?: number;
 	autoDots?: boolean;
 	padding?: number;
@@ -495,6 +497,35 @@ export class ChartConfig {
 	/** Undo/redo stacks. */
 	#undoStack: UndoEntry[] = [];
 	#redoStack: UndoEntry[] = [];
+
+	/** Marks with no entry, for export (registerStaticMark), by the order they mounted in. */
+	#staticMarks = new Map<number, () => MarkSpec | null>();
+
+	/**
+	 * A mark drawn from constants (a rule at 0): it has no table, so no entry,
+	 * and `spec` is all the chart knows of it. Null while it is hidden. Returns
+	 * what takes it off the chart.
+	 */
+	registerStaticMark(spec: () => MarkSpec | null): () => void {
+		const order = this.#nextOrder++;
+		this.#staticMarks.set(order, spec);
+		return () => void this.#staticMarks.delete(order);
+	}
+
+	/**
+	 * The specs of the marks with no entry that mounted after `from` and before
+	 * the entry `id` (or, with no id, all the rest), in order.
+	 */
+	staticMarksBefore(id: string | null, from: number): { specs: MarkSpec[]; upTo: number } {
+		const upTo = id === null ? Infinity : (this.#orders.get(id) ?? from);
+		const specs: MarkSpec[] = [];
+		for (const [order, read] of this.#staticMarks) {
+			if (order < from || order >= upTo) continue;
+			const spec = read();
+			if (spec) specs.push(spec);
+		}
+		return { specs, upTo: Math.max(from, upTo) };
+	}
 
 	/**
 	 * Register a mark with prop getters for each configurable property.

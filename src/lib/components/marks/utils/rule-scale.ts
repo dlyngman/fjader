@@ -8,19 +8,24 @@
  * column type implies) theirs stands, instead of the two conflicting. Its
  * extent axis is linear at ACCEPT.
  *
+ * Over a category column it stands on the band axis, at each band's middle: a
+ * box plot's whiskers.
+ *
  * A constant rule (no table) registers nothing and does not come here.
  */
 import { SCALE_PRIORITIES } from '$lib/scales/ScalePriorities';
 import type { FieldRef } from '$lib/types';
 import { inferMarkScaleType } from './inferMarkScaleType';
 
-/** The scale types a rule draws on, either axis. */
+/** The scale types a rule's extent draws on. */
 export const RULE_SCALE_TYPES = ['linear', 'time', 'log', 'symlog'];
+
+/** The scale types a rule stands on: those, or a band axis. */
+export const RULE_POSITION_TYPES = [...RULE_SCALE_TYPES, 'band'];
 
 /**
  * The type a rule asks its position axis for: its column's, where a rule can
- * draw on that (a category column gives a band, which it cannot: linear, as
- * before). Null while the table's schema loads.
+ * stand on that, else linear. Null while the table's schema loads.
  */
 export function rulePositionType(
 	field: FieldRef | number | null | undefined,
@@ -28,7 +33,7 @@ export function rulePositionType(
 ): string | null {
 	const type = inferMarkScaleType(field, table, null);
 	if (type == null) return null;
-	return RULE_SCALE_TYPES.includes(type) ? type : 'linear';
+	return RULE_POSITION_TYPES.includes(type) ? type : 'linear';
 }
 
 /**

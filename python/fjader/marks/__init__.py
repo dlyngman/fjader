@@ -13,6 +13,7 @@ from .bar import BarXMark, BarYMark
 from .dot import DotMark
 from .line import LineMark
 from .rect import RectMark, RectXMark, RectYMark
+from .rule import RuleXMark, RuleYMark, TickXMark, TickYMark
 from .text import TextMark
 
 if TYPE_CHECKING:
@@ -919,6 +920,254 @@ def rect_y(
         tooltip_proximity=tooltip_proximity, tip=tip,
         fit_domain=fit_domain,
         stat=stat, common=common,
+    )
+
+
+def rule_x(
+    *,
+    data: Any = None,
+    table: str | None = None,
+    x: FieldSpec | float | None = None,
+    y: FieldSpec | None = None,
+    y1: FieldSpec | float | None = None,
+    y2: FieldSpec | float | None = None,
+    stroke: ColorChannel | None = None,
+    stroke_width: float | None = None,
+    opacity: float | None = None,
+    selection: str | None = None,
+    selection_response: Literal["auto", "filter", "ignore"] | None = None,
+    nulls: Literal["keep", "drop"] | None = None,
+    holds_entrance: bool | None = None,
+    scheme: ColorScheme | str | None = None,
+    limit: int | None = None,
+    transforms: list[TransformSpec] | None = None,
+    sort: SortConfig | None = None,
+    domain: DomainConfig | None = None,
+    tooltip: bool | dict[str, bool] | None = None,
+    tip: list[TipEntry] | Literal[False] | None = None,
+    fit_domain: FitDomain | None = None,
+) -> RuleXMark:
+    """Vertical rules: one at a number, or one for each row.
+
+    ``fj.rule_x(x=0)`` is a reference line across the plot and needs no data.
+    With data, each row is a rule, over ``y1`` to ``y2`` if given; over a
+    category it stands at the middle of its band, as a box plot's whiskers:
+    ``fj.rule_x(data=df, x="cut", y1=fj.min_("price"), y2=fj.max_("price"))``.
+
+    Args:
+        data: DataFrame. Leave out for a rule at a number.
+        table: Table name in DuckDB, instead of ``data``.
+        x: Where the rule stands — a number, a column or an aggregate.
+        y: Shorthand for a rule from 0 to this value.
+        y1: Where the rule starts on the other axis.
+        y2: Where it ends. Without ``y``, ``y1`` and ``y2`` it crosses the plot.
+        stroke: Line color — column name for color scale, a CSS color, or ``fj.colors()`` for
+            explicit colours.
+        stroke_width: Line width in pixels (default 1).
+        opacity: Line opacity (0–1).
+        selection: Selection parameter name for linked interactors.
+        selection_response: "filter", "auto" (default) or "ignore"; see ``fj.bar_y``.
+        nulls: "drop" leaves out rows whose category is NULL; "keep" (default) draws them.
+        holds_entrance: Whether the chart's entrance waits for this mark's first data.
+        scheme: Color scheme name, or one of the theme's ``schemes``.
+        limit: Maximum number of rows.
+        transforms: List of transforms.
+        sort: Sort configuration.
+        domain: Explicit category order for band scales.
+        tooltip: Enable tooltip on hover.
+        tip: Tooltip fields; see ``fj.bar_y``.
+        fit_domain: Fit an axis to what is in view; see ``fj.bar_y``.
+    """
+    return RuleXMark(
+        data=data, table=table, x=x, y=y, y1=y1, y2=y2,
+        stroke=stroke, stroke_width=stroke_width, opacity=opacity,
+        selection=selection, selection_response=selection_response, nulls=nulls,
+        holds_entrance=holds_entrance, scheme=scheme, limit=limit, transforms=transforms,
+        sort=sort, domain=domain, tooltip=tooltip, tip=tip, fit_domain=fit_domain,
+    )
+
+
+def rule_y(
+    *,
+    data: Any = None,
+    table: str | None = None,
+    y: FieldSpec | float | None = None,
+    x: FieldSpec | None = None,
+    x1: FieldSpec | float | None = None,
+    x2: FieldSpec | float | None = None,
+    stroke: ColorChannel | None = None,
+    stroke_width: float | None = None,
+    opacity: float | None = None,
+    selection: str | None = None,
+    selection_response: Literal["auto", "filter", "ignore"] | None = None,
+    nulls: Literal["keep", "drop"] | None = None,
+    holds_entrance: bool | None = None,
+    scheme: ColorScheme | str | None = None,
+    limit: int | None = None,
+    transforms: list[TransformSpec] | None = None,
+    sort: SortConfig | None = None,
+    domain: DomainConfig | None = None,
+    tooltip: bool | dict[str, bool] | None = None,
+    tip: list[TipEntry] | Literal[False] | None = None,
+    fit_domain: FitDomain | None = None,
+) -> RuleYMark:
+    """Horizontal rules: one at a number, or one for each row.
+
+    ``fj.rule_y(y=0)`` is a reference line across the plot and needs no data.
+    With data, each row is a rule, over ``x1`` to ``x2`` if given; over a
+    category it stands at the middle of its band, as a box plot's whiskers:
+    ``fj.rule_y(data=df, y="cut", x1=fj.min_("price"), x2=fj.max_("price"))``.
+
+    Args:
+        data: DataFrame. Leave out for a rule at a number.
+        table: Table name in DuckDB, instead of ``data``.
+        y: Where the rule stands — a number, a column or an aggregate.
+        x: Shorthand for a rule from 0 to this value.
+        x1: Where the rule starts on the other axis.
+        x2: Where it ends. Without ``x``, ``x1`` and ``x2`` it crosses the plot.
+        stroke: Line color — column name for color scale, a CSS color, or ``fj.colors()`` for
+            explicit colours.
+        stroke_width: Line width in pixels (default 1).
+        opacity: Line opacity (0–1).
+        selection: Selection parameter name for linked interactors.
+        selection_response: "filter", "auto" (default) or "ignore"; see ``fj.bar_y``.
+        nulls: "drop" leaves out rows whose category is NULL; "keep" (default) draws them.
+        holds_entrance: Whether the chart's entrance waits for this mark's first data.
+        scheme: Color scheme name, or one of the theme's ``schemes``.
+        limit: Maximum number of rows.
+        transforms: List of transforms.
+        sort: Sort configuration.
+        domain: Explicit category order for band scales.
+        tooltip: Enable tooltip on hover.
+        tip: Tooltip fields; see ``fj.bar_y``.
+        fit_domain: Fit an axis to what is in view; see ``fj.bar_y``.
+    """
+    return RuleYMark(
+        data=data, table=table, y=y, x=x, x1=x1, x2=x2,
+        stroke=stroke, stroke_width=stroke_width, opacity=opacity,
+        selection=selection, selection_response=selection_response, nulls=nulls,
+        holds_entrance=holds_entrance, scheme=scheme, limit=limit, transforms=transforms,
+        sort=sort, domain=domain, tooltip=tooltip, tip=tip, fit_domain=fit_domain,
+    )
+
+
+def tick_x(
+    *,
+    data: Any = None,
+    table: str | None = None,
+    x: FieldSpec | None = None,
+    y: FieldSpec | None = None,
+    width: float | None = None,
+    stroke: ColorChannel | None = None,
+    stroke_width: float | None = None,
+    opacity: float | None = None,
+    selection: str | None = None,
+    selection_response: Literal["auto", "filter", "ignore"] | None = None,
+    nulls: Literal["keep", "drop"] | None = None,
+    holds_entrance: bool | None = None,
+    scheme: ColorScheme | str | None = None,
+    limit: int | None = None,
+    transforms: list[TransformSpec] | None = None,
+    sort: SortConfig | None = None,
+    domain: DomainConfig | None = None,
+    tooltip: bool | dict[str, bool] | None = None,
+    tip: list[TipEntry] | Literal[False] | None = None,
+    fit_domain: FitDomain | None = None,
+) -> TickXMark:
+    """Vertical ticks at ``x``, each across the band of its ``y`` category.
+
+    The median on a box plot: ``fj.tick_x(data=df, y="cut", x=fj.median("price"))``.
+    For a line across the whole plot, see ``fj.rule_x``.
+
+    Args:
+        data: DataFrame.
+        table: Table name in DuckDB, instead of ``data``.
+        y: The category whose band the tick spans.
+        x: Where the tick is — column name or aggregate.
+        width: The part of the band it spans, 0 to 1 (default 1, a bar's whole width).
+        stroke: Line color — column name for color scale, a CSS color, or ``fj.colors()`` for
+            explicit colours.
+        stroke_width: Line width in pixels (default 2).
+        opacity: Line opacity (0–1).
+        selection: Selection parameter name for linked interactors.
+        selection_response: "filter", "auto" (default) or "ignore"; see ``fj.bar_y``.
+        nulls: "drop" leaves out rows whose category is NULL; "keep" (default) draws them.
+        holds_entrance: Whether the chart's entrance waits for this mark's first data.
+        scheme: Color scheme name, or one of the theme's ``schemes``.
+        limit: Maximum number of rows.
+        transforms: List of transforms.
+        sort: Sort configuration.
+        domain: Explicit category order for band scales.
+        tooltip: Enable tooltip on hover.
+        tip: Tooltip fields; see ``fj.bar_y``.
+        fit_domain: Fit an axis to what is in view; see ``fj.bar_y``.
+    """
+    return TickXMark(
+        data=data, table=table, x=x, y=y, width=width,
+        stroke=stroke, stroke_width=stroke_width, opacity=opacity,
+        selection=selection, selection_response=selection_response, nulls=nulls,
+        holds_entrance=holds_entrance, scheme=scheme, limit=limit, transforms=transforms,
+        sort=sort, domain=domain, tooltip=tooltip, tip=tip, fit_domain=fit_domain,
+    )
+
+
+def tick_y(
+    *,
+    data: Any = None,
+    table: str | None = None,
+    x: FieldSpec | None = None,
+    y: FieldSpec | None = None,
+    width: float | None = None,
+    stroke: ColorChannel | None = None,
+    stroke_width: float | None = None,
+    opacity: float | None = None,
+    selection: str | None = None,
+    selection_response: Literal["auto", "filter", "ignore"] | None = None,
+    nulls: Literal["keep", "drop"] | None = None,
+    holds_entrance: bool | None = None,
+    scheme: ColorScheme | str | None = None,
+    limit: int | None = None,
+    transforms: list[TransformSpec] | None = None,
+    sort: SortConfig | None = None,
+    domain: DomainConfig | None = None,
+    tooltip: bool | dict[str, bool] | None = None,
+    tip: list[TipEntry] | Literal[False] | None = None,
+    fit_domain: FitDomain | None = None,
+) -> TickYMark:
+    """Horizontal ticks at ``y``, each across the band of its ``x`` category.
+
+    The median on a box plot: ``fj.tick_y(data=df, x="cut", y=fj.median("price"))``.
+    For a line across the whole plot, see ``fj.rule_y``.
+
+    Args:
+        data: DataFrame.
+        table: Table name in DuckDB, instead of ``data``.
+        x: The category whose band the tick spans.
+        y: Where the tick is — column name or aggregate.
+        width: The part of the band it spans, 0 to 1 (default 1, a bar's whole width).
+        stroke: Line color — column name for color scale, a CSS color, or ``fj.colors()`` for
+            explicit colours.
+        stroke_width: Line width in pixels (default 2).
+        opacity: Line opacity (0–1).
+        selection: Selection parameter name for linked interactors.
+        selection_response: "filter", "auto" (default) or "ignore"; see ``fj.bar_y``.
+        nulls: "drop" leaves out rows whose category is NULL; "keep" (default) draws them.
+        holds_entrance: Whether the chart's entrance waits for this mark's first data.
+        scheme: Color scheme name, or one of the theme's ``schemes``.
+        limit: Maximum number of rows.
+        transforms: List of transforms.
+        sort: Sort configuration.
+        domain: Explicit category order for band scales.
+        tooltip: Enable tooltip on hover.
+        tip: Tooltip fields; see ``fj.bar_y``.
+        fit_domain: Fit an axis to what is in view; see ``fj.bar_y``.
+    """
+    return TickYMark(
+        data=data, table=table, x=x, y=y, width=width,
+        stroke=stroke, stroke_width=stroke_width, opacity=opacity,
+        selection=selection, selection_response=selection_response, nulls=nulls,
+        holds_entrance=holds_entrance, scheme=scheme, limit=limit, transforms=transforms,
+        sort=sort, domain=domain, tooltip=tooltip, tip=tip, fit_domain=fit_domain,
     )
 
 
