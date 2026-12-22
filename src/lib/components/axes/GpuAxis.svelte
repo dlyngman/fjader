@@ -304,9 +304,9 @@
 			// the ticks, and a morph's frame moves them (one dependency, read once;
 			// the per-tick opacities below are read untracked).
 			void b.morphFrame;
-			// The axis's format tracked; the scale's formatter for it asked for as
-			// the labels are written, since the categories' type is not reactive.
-			const tickFormat = spec.tickFormat;
+			// Tracked: the axis's format, and the categories' type, can both change
+			// with no change to the ticks.
+			const format = b.categoryFormat(spec.tickFormat);
 			const out = ensureBack(list.length);
 			for (let i = 0; i < list.length; i++) {
 				const tick = list[i];
@@ -320,7 +320,6 @@
 			}
 			untrack(() => {
 				backTexts.length = 0;
-				const format = b.categoryFormat(tickFormat);
 				for (let i = 0; i < list.length; i++) {
 					out[i * 4 + 1] *= b.tickOpacity(list[i].key);
 					const text = labelOf(list[i].value, format);

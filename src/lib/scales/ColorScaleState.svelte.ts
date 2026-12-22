@@ -676,6 +676,7 @@ export class ColorScaleState {
 		const hadIdentity = this.hasIdentity;
 		const previous = this.#identity;
 		this.#identity = identity;
+		this.#categoryType = identity.type;
 		if (previous && previous !== identity && !previous.present) {
 			this.#paletteRank.clear();
 			this.#nextRank = 0;
@@ -700,10 +701,11 @@ export class ColorScaleState {
 		return categoryFormatter(this.categoryType);
 	}
 
-	/** The type of its categories in SQL (FieldIdentity.type), null before identity. */
+	/** The type of its categories in SQL, reactive (BandScaleState.categoryType). */
 	get categoryType(): string | null {
-		return this.#identity?.type ?? null;
+		return this.#categoryType;
 	}
+	#categoryType: string | null = $state(null);
 
 	/** True once this scale's channel carries dim ids rather than palette indices. */
 	get hasIdentity(): boolean {
