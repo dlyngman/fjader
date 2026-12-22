@@ -119,6 +119,19 @@ describe('the link between a brush and a chart following it', () => {
 		expect([...detail.domain.target]).toEqual([0, 100]);
 	});
 
+	it('a brush drawn by a zoom of the detail holds it as one drawn by hand', () => {
+		const detail = axis();
+		const w = new BrushWindow();
+		detail.domain.set([30, 40]);
+		linkSelectionBackward(detail, w);
+		expect(range(w, detail)).toEqual([30, 40]);
+		// The forward link finds the detail there already.
+		linkSelectionForward(w, detail);
+		w.clear();
+		linkSelectionForward(w, detail);
+		expect([...detail.domain.target]).toEqual([0, 100]);
+	});
+
 	it('a detail back at its full extent clears the brush', () => {
 		const detail = axis();
 		const w = new BrushWindow();

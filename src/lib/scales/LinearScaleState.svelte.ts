@@ -687,6 +687,14 @@ export class LinearScaleState {
 		this.domain.set([min, max]);
 	}
 
+	/**
+	 * The domain is held from outside from now on, where it is: a zoom of this
+	 * scale became what holds it (a brush it follows), and goes when that does.
+	 */
+	holdDomain(): void {
+		this.#externalDomainActive = true;
+	}
+
 	/** Clear external domain and animate back to data extent. */
 	clearExternalDomain(): void {
 		if (!this.#externalDomainActive) return; // Already inactive, no-op

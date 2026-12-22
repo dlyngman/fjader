@@ -306,7 +306,9 @@ export class ChartScales {
 		// Forward first: where the brush followed changes (another one moved, this
 		// one cleared), the axis goes to it before its own view is written back.
 		$effect(() => linkSelectionForward(source(), render()));
-		$effect(() => linkSelectionBackward(render(), source()));
+		// Written back only as the view moves: a brush that comes, or that takes
+		// over from one that went, has not been drawn by anyone.
+		$effect(() => linkSelectionBackward(render(), untrack(source)));
 	}
 
 	get xLabel(): string | null | undefined {
@@ -1288,16 +1290,20 @@ export function linkSelectionForward(
 
 /**
  * The backward link, an effect's body: the render scale's target (a detail
- * chart's pan or zoom) becomes the window of the brush it follows, or clears
- * it at the full extent. Tracks the target.
+ * chart's pan or zoom) becomes the window of the brush it follows, which then
+ * holds the scale as one drawn by hand does, or clears it at the full extent.
+ * Tracks the target.
  */
 export function linkSelectionBackward(
 	renderInst: ScaleStateInstance | null,
 	window: BrushWindow | null
 ): void {
-	if (!(renderInst instanceof LinearScaleState) || !window) return;
+	if (!(renderInst instanceof LinearScaleState)) return;
 
-	const [targetMin, targetMax] = renderInst.domain.target; // reactive trigger
+	// The reactive trigger, read with no brush to follow as well: one that comes
+	// later is written by the next move, which must still run this.
+	const [targetMin, targetMax] = renderInst.domain.target;
+	if (!window) return;
 
 	untrack(() => {
 		// If detail is at full data extent, clear the selection (removes brush)
@@ -1309,6 +1315,8 @@ export function linkSelectionBackward(
 		const current = window.rangeOn(renderInst);
 		if (!current || !sameOffset(current[0], targetMin) || !sameOffset(current[1], targetMax)) {
 			window.set(renderInst, targetMin, targetMax, 'external');
+			// By the brush drawn there now: cleared, it lets this view go too.
+			renderInst.holdDomain();
 		}
 	});
 }
