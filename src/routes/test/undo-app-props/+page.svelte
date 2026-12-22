@@ -59,7 +59,7 @@
 	<h2>Undo beside an app's own controls</h2>
 	<ol>
 		<li>
-			<b>The bug:</b> Shift+scroll over the chart, set the app's column to <i>body_mass</i>, then
+			<b>The column:</b> Shift+scroll over the chart, set the app's column to <i>body_mass</i>, then
 			Cmd+Z over the chart. The bins go back and the column stays <i>body_mass</i>. Shift+Cmd+Z: the
 			bins again, the column still <i>body_mass</i>.
 		</li>
