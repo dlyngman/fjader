@@ -91,9 +91,12 @@ export function rendererForMark(markType: string): ActivityRenderer | null {
 		case 'rectx':
 		case 'recty':
 			return 'rects';
+		// A tick is a rule whose extent is its band.
 		case 'rulex':
+		case 'tickx':
 			return 'rulex';
 		case 'ruley':
+		case 'ticky':
 			return 'ruley';
 		case 'line':
 			return 'lines';

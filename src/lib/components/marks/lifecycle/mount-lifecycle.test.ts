@@ -306,11 +306,13 @@ describe('all mark components wire their lifecycle, _markId, hidden, and hide-ga
 		// A rule's module makes its MarkHost too (with no entry for a rule of constants).
 		if (source.includes('ruleMark('))
 			return source + readFileSync(marksDir + 'rule-mark.svelte.ts', 'utf8');
+		if (source.includes('tickMark(host'))
+			return source + readFileSync(marksDir + 'tick-mark.svelte.ts', 'utf8');
 		return source;
 	};
 
-	it('covers all 13 mark components', () => {
-		expect(marks.length).toBe(13);
+	it('covers all 15 mark components', () => {
+		expect(marks.length).toBe(15);
 	});
 
 	it.each(marks)(

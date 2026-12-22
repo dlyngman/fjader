@@ -23,6 +23,7 @@ import {
 	gapChannels,
 	measureChannels,
 	pathGapChannels,
+	rowGapChannels,
 	castReal
 } from './query-builder';
 
@@ -482,6 +483,17 @@ describe('gapChannels: measures with no value over no rows', () => {
 		// An area's two edges are both positional.
 		const area = { x: sqlColumn('hour'), y: avg(sqlColumn('fare')), y2: avg(sqlColumn('fare')) };
 		expect(pathGapChannels(area)).toEqual(['y', 'y2']);
+	});
+
+	it('on a mark of single rows, the far end of a length from 0 is no gap', () => {
+		const mean = avg(sqlColumn('fare'));
+		expect(rowGapChannels({ x: 'carrier', y: mean })).toEqual(['y']);
+		expect(rowGapChannels({ x: 'carrier', y2: mean })).toEqual([]);
+		expect(rowGapChannels({ x: 'carrier', y1: median(sqlColumn('fare')), y2: mean })).toEqual([
+			'y1',
+			'y2'
+		]);
+		expect(rowGapChannels({ x: 'carrier', y1: count(), y2: mean })).toEqual(['y2']);
 	});
 
 	// A smoothed overlay is a window over the mark's aggregate. The window is not

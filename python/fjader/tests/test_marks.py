@@ -103,6 +103,48 @@ class TestStack:
         assert mark(table="t", x="a", y="b", stack=True).to_mark_dict()["stack"] is True
 
 
+class TestRulesAndTicks:
+    def test_rule_at_a_number_needs_no_data(self):
+        assert fj.rule_y(y=0).to_mark_dict() == {"mark": "ruleY", "y": 0}
+        assert fj.rule_x(x=1.5, stroke="red", stroke_width=2).to_mark_dict() == {
+            "mark": "ruleX", "x": 1.5, "stroke": "red", "strokeWidth": 2,
+        }
+
+    @pytest.mark.parametrize("position", ["price", None, True])
+    def test_rule_without_data_refuses_anything_else(self, position):
+        with pytest.raises(ValueError, match="takes a number"):
+            fj.rule_x(x=position)
+
+    def test_box_plot(self):
+        box = (
+            fj.rule_x(table="t", x="cut", y1=fj.min_("price"), y2=fj.max_("price"))
+            * fj.bar_y(
+                table="t", x="cut",
+                y1=fj.quantile("price", 0.25), y2=fj.quantile("price", 0.75),
+            )
+            * fj.tick_y(table="t", x="cut", y=fj.median("price"), width=0.5)
+        )
+        whiskers, _, tick = box.to_dict()["plot"]["marks"]
+        assert whiskers == {
+            "mark": "ruleX", "table": "t", "x": "cut",
+            "y1": {"aggregate": "min", "field": "price"},
+            "y2": {"aggregate": "max", "field": "price"},
+        }
+        assert tick == {
+            "mark": "tickY", "table": "t", "x": "cut",
+            "y": {"aggregate": "median", "field": "price"}, "width": 0.5,
+        }
+
+    def test_rule_at_a_number_beside_a_mark_with_data(self):
+        marks = (fj.line(table="t", x="a", y="b") * fj.rule_y(y=0)).to_dict()["plot"]["marks"]
+        assert [m["mark"] for m in marks] == ["line", "ruleY"]
+        assert "table" not in marks[1]
+
+    def test_tick_x(self):
+        d = fj.tick_x(table="t", y="cut", x="price").to_mark_dict()
+        assert d == {"mark": "tickX", "table": "t", "x": "price", "y": "cut"}
+
+
 class TestLineMark:
     def test_basic(self):
         m = fj.line(table="t", x="date", y="value", stroke="category")

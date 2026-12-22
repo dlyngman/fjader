@@ -9,10 +9,20 @@
 	 *
 	 * 3. Flipper length by species, density curves: overlaid, each of area 1 (or
 	 *    one total for the three), or stacked.
+	 * 4. Diamond prices by cut, a box plot of three marks (whiskers, box,
+	 *    median), brushed by carat: all three move together, and a cut the brush
+	 *    empties leaves nothing behind.
+	 * 5. The same box plot from a spec, as Python writes it.
+	 * 6. Penguins' mass by species, lying down: the axis does not start at 0.
+	 *
+	 * Record, brush chart 4 by hand, Stop, Save log: box-morph.json, with every
+	 * frame, statement and transition between, to tell a dropped frame from
+	 * marks that land apart.
 	 */
-	import { count } from '@uwdata/mosaic-sql';
-	import { onMount } from 'svelte';
-	import { bin, initFjader, kde, stackY } from '$lib';
+	import { count, max, median, min } from '@uwdata/mosaic-sql';
+	import { onDestroy, onMount } from 'svelte';
+	import { bin, initFjader, kde, quantile, stackY } from '$lib';
+	import PlotFromSpec from '$lib/spec/PlotFromSpec.svelte';
 	import {
 		AreaMarkY,
 		AxisBottom,
@@ -20,10 +30,62 @@
 		BarMarkY,
 		ChartContainer,
 		Frame,
-		Legend
+		Legend,
+		BarMarkX,
+		IntervalX,
+		RectYMark,
+		RuleMarkX,
+		RuleMarkY,
+		TickMarkX,
+		TickMarkY
 	} from '$lib/components';
 
-	const { queryEngine } = initFjader();
+	import { attachQueryLog } from '$lib/query-engine/debug/query-log';
+	import { FrameProbe } from '../dashboard-30/frame-probe';
+
+	const { queryEngine, gpuCoordinator } = initFjader();
+
+	/** What a recording holds; nothing listens until Record. */
+	let recording = $state(false);
+	let recorded = $state(false);
+	let probe = null;
+	let log = null;
+	let transitions = [];
+	let stopTransitions = null;
+	async function record() {
+		await gpuCoordinator.ready;
+		release();
+		transitions = [];
+		log = attachQueryLog(queryEngine);
+		stopTransitions = gpuCoordinator.observeTransitions((t) => transitions.push(t));
+		probe = new FrameProbe({ mutationRoot: null, device: gpuCoordinator.device });
+		probe.setPhase('brush');
+		probe.start();
+		recording = true;
+		recorded = false;
+	}
+	function stop() {
+		probe.stop();
+		stopTransitions();
+		log.detach();
+		recording = false;
+		recorded = true;
+	}
+	const save = () =>
+		log.download('box-morph.json', {
+			userAgent: navigator.userAgent,
+			transitions,
+			summary: probe.summarize('brush'),
+			probe: probe.toJSON()
+		});
+	/** Take down the last recording's probe: it patches the GPU device while it lives. */
+	function release() {
+		stopTransitions?.();
+		log?.detach();
+		probe?.destroy();
+		probe = null;
+	}
+	onDestroy(release);
 
 	let isLoaded = $state(false);
 	let loadError = $state(null);
@@ -37,13 +99,46 @@
 	};
 	let curves = $state('overlaid');
 
+	const CUTS = { x: ['Fair', 'Good', 'Very Good', 'Premium', 'Ideal'] };
+	/** The part of the band the median spans, in chart 4. */
+	let tickWidth = $state(1);
+	const MEDIAN = 'light-dark(#111, #fff)';
+	const boxSpec = {
+		xLabel: 'cut',
+		yLabel: 'price ($)',
+		height: 300,
+		marks: [
+			{ mark: 'ruleX', table: 'shapes_diamonds', x: 'cut', y1: 'min(price)', y2: 'max(price)' },
+			{
+				mark: 'barY',
+				table: 'shapes_diamonds',
+				x: 'cut',
+				y1: 'quantile(price, 0.25)',
+				y2: 'quantile(price, 0.75)',
+				domain: CUTS
+			},
+			{
+				mark: 'tickY',
+				table: 'shapes_diamonds',
+				x: 'cut',
+				y: 'median(price)',
+				stroke: MEDIAN
+			},
+			{ mark: 'ruleY', y: 10000, stroke: '#d62728' }
+		].map((m) => (m.table ? { ...m, selection: 'carat' } : m))
+	};
+
 	onMount(async () => {
 		try {
 			const url = `${location.origin}/data/penguins.parquet`;
+			const diamonds = `${location.origin}/data/diamonds.csv`;
 			await queryEngine.exec(`
 				CREATE TABLE shapes_penguins AS SELECT * FROM read_parquet('${url}');
 				CREATE TABLE shapes_values AS
 				SELECT * FROM (VALUES ('a', 80), ('b', 90), ('c', 100)) AS t(name, value)
+			`);
+			await queryEngine.exec(`
+				CREATE TABLE shapes_diamonds AS SELECT cut, carat, price FROM read_csv('${diamonds}')
 			`);
 			isLoaded = true;
 		} catch (error) {
@@ -118,6 +213,94 @@
 				<Legend color="species" />
 			</ChartContainer>
 		</div>
+
+		<h3>4. Diamond prices by cut</h3>
+		<p>
+			Brush a narrow range of carat at the bottom and slide it to the right: boxes, whiskers and
+			medians climb together, from hundreds of dollars to over ten thousand. Past 3 carats cuts run
+			out: a cut with no diamonds left shows nothing, no line at 0. The median spans the whole box;
+			the slider narrows it.
+		</p>
+		<label
+			>median width <input type="range" min="0.1" max="1" step="0.1" bind:value={tickWidth} />
+			{tickWidth}</label
+		>
+		<p>
+			<button onclick={recording ? stop : record}>{recording ? 'Stop' : 'Record'}</button>
+			<button disabled={!recorded} onclick={save}>Save log</button>
+			{#if recording}recording: brush below, then Stop{/if}
+		</p>
+		<div class="panel tall">
+			<ChartContainer xLabel="cut" yLabel="price ($)">
+				<Frame />
+				<AxisLeft />
+				<AxisBottom />
+				<RuleMarkX
+					table="shapes_diamonds"
+					x="cut"
+					y1={min('price')}
+					y2={max('price')}
+					selection="carat"
+				/>
+				<BarMarkY
+					table="shapes_diamonds"
+					x="cut"
+					y1={quantile('price', 0.25)}
+					y2={quantile('price', 0.75)}
+					domain={CUTS}
+					selection="carat"
+				/>
+				<TickMarkY
+					table="shapes_diamonds"
+					x="cut"
+					y={median('price')}
+					width={tickWidth}
+					stroke={MEDIAN}
+					selection="carat"
+				/>
+			</ChartContainer>
+		</div>
+		<div class="panel short">
+			<ChartContainer xLabel="carat" yLabel="diamonds">
+				<Frame />
+				<AxisLeft ticksNumber={3} />
+				<AxisBottom />
+				<RectYMark
+					table="shapes_diamonds"
+					x={bin('carat', { steps: 100 })}
+					y={count()}
+					selection="carat"
+				/>
+				<IntervalX selection="carat" />
+			</ChartContainer>
+		</div>
+
+		<h3>5. The same from a spec</h3>
+		<p>As chart 4, following the same brush, with a red reference line at $10,000.</p>
+		<PlotFromSpec spec={boxSpec} />
+
+		<h3>6. Penguins' mass by species</h3>
+		<p>Lying down. The axis starts near 2,700 g, the lightest penguin, not at 0.</p>
+		<div class="panel">
+			<ChartContainer xLabel="body mass (g)" yLabel="species">
+				<Frame />
+				<AxisLeft />
+				<AxisBottom />
+				<RuleMarkY
+					table="shapes_penguins"
+					y="species"
+					x1={min('body_mass')}
+					x2={max('body_mass')}
+				/>
+				<BarMarkX
+					table="shapes_penguins"
+					y="species"
+					x1={quantile('body_mass', 0.25)}
+					x2={quantile('body_mass', 0.75)}
+				/>
+				<TickMarkX table="shapes_penguins" y="species" x={median('body_mass')} stroke={MEDIAN} />
+			</ChartContainer>
+		</div>
 	</div>
 {/if}
 
@@ -129,5 +312,11 @@
 	}
 	.panel {
 		height: 260px;
+	}
+	.panel.tall {
+		height: 300px;
+	}
+	.panel.short {
+		height: 160px;
 	}
 </style>

@@ -7,7 +7,7 @@ import type { MarkHost } from './lifecycle/mark-host.svelte';
 import { areasDriver, AREA_BINDINGS, type AreasInputs } from '../rendering/AreasDriver.svelte';
 import { linesDriver, type LinesInputs } from '../rendering/LinesDriver.svelte';
 import { parseColorToRGBA } from '$lib/scales/color-utils';
-import { zeroBaselineFor } from './utils/zero-baseline';
+import { zeroBaselineFor, zeroBaselineFrom } from './utils/zero-baseline';
 import { SCALE_PRIORITIES } from '$lib/scales/ScalePriorities';
 import {
 	buildSelectFromChannels,
@@ -211,7 +211,7 @@ export function areaMark(host: MarkHost, area: AreaChannels): void {
 		// Its series scale (MarkSeries) reads the series ids: setup waits for it.
 		seriesScale: true,
 		// Area charts with aggregates should include zero in the domain
-		zeroBaseline: zeroBaselineFor(V, hi),
+		zeroBaseline: zeroBaselineFrom(V, area.lo(), hi),
 		// A constant floor the author gave (not the default 0), or the 0 overlaid
 		// series start from: the value axis reaches it (MarkLifecycleV2's constant ends).
 		constants: buildConstantsFromChannels({ [V1]: area.lo() ?? overlaidFrom })

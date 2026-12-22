@@ -1117,6 +1117,17 @@ export function pathGapChannels(select: Record<string, unknown>): string[] {
 	return gapChannels(select).filter(isPositionalChannel);
 }
 
+/**
+ * The gap channels of a mark that draws each row on its own (a dot, a tick, a
+ * whisker, a box): a mean, a median or an extreme of no rows is nowhere, not
+ * at 0. Not the far end of a length from 0, whose other end is no channel: a
+ * bar of a mean over no rows shrinks to nothing, as a bar of a count does.
+ */
+export function rowGapChannels(select: Record<string, unknown>): string[] {
+	const OTHER_END: Record<string, string> = { x1: 'x2', x2: 'x1', y1: 'y2', y2: 'y1' };
+	return pathGapChannels(select).filter((c) => !(c in OTHER_END) || OTHER_END[c] in select);
+}
+
 /** The channels of `select` that are aggregates: its measures, in select order. */
 export function measureChannels(select: Record<string, unknown>): string[] {
 	const measures: string[] = [];

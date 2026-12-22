@@ -40,7 +40,7 @@ export interface CopyFromQuery {
 	schema: { get(column: string): { jsType?: string } | undefined } | null;
 	/** `tooltip: { sortTable: true }`. */
 	sorted: boolean;
-	/** The mark's padded rows hold gaps (MarkConfig.gaps): a path of points. */
+	/** The mark's padded rows hold gaps (MarkConfig.gaps). */
 	gaps: boolean;
 	/**
 	 * What the query counted each axis's time channels from, in the scale's
@@ -126,7 +126,7 @@ export function copyFromQuery(copy: CopyFromQuery): string {
 	// the rest are scalars (the rank, id columns), cheap to keep, and the
 	// lists are the only ones whose size grows with the field.
 	const withoutMembers = withoutOtherMembers(copy.query);
-	// A path's gaps are rows with a NaN positional measure (a mean with no
+	// Gaps are rows with a NaN positional measure (a mean with no
 	// data, the absent series when it is empty): nothing is drawn there,
 	// so nothing is there to hover. Left in, a lookup by x alone would find
 	// one and show NaN. Only the positional measures: they decide whether

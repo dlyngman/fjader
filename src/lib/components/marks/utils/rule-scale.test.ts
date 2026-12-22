@@ -37,6 +37,12 @@ const ruleX = (type: string): ScaleRequirement => ({
 });
 
 describe('a data-driven rule on another mark’s axis', () => {
+	it('a category rule on a bar chart’s axis: its bands', () => {
+		const bar = { ...line('band'), priority: SCALE_PRIORITIES.MANDATE };
+		expect(resolveScaleConfiguration([bar, ruleX('band')])?.type).toBe('band');
+		expect(resolveScaleConfiguration([ruleX('band')])?.type).toBe('band');
+	});
+
 	it('a date rule on a time axis: time', () => {
 		expect(resolveScaleConfiguration([line('time'), ruleX('time')])?.type).toBe('time');
 	});

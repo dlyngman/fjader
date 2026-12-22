@@ -1,9 +1,9 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { avg, column, count, sum } from '@uwdata/mosaic-sql';
+import { avg, column, count, sum, min } from '@uwdata/mosaic-sql';
 import { bin } from '$lib/sql/bin';
-import { zeroBaselineFor } from './zero-baseline';
+import { zeroBaselineFor, zeroBaselineFrom } from './zero-baseline';
 
 describe('zeroBaselineFor', () => {
 	it('an aggregate is read from 0, on its own axis', () => {
@@ -27,5 +27,13 @@ describe('marks', () => {
 	// calls mosaic's AggregateNode, and nothing in a build is called that.
 	it.each(marks)('%s tests no class by its name', (file) => {
 		expect(readFileSync(dir + file, 'utf8')).not.toMatch(/constructor\??\.name/);
+	});
+});
+
+describe('zeroBaselineFrom', () => {
+	it('0 for a length from 0, and none for a mark that gives its own start', () => {
+		expect(zeroBaselineFrom('y', undefined, sum('v'))).toEqual({ y: true });
+		expect(zeroBaselineFrom('y', min('v'), sum('v'))).toBeNull();
+		expect(zeroBaselineFrom('y', 50, sum('v'))).toBeNull();
 	});
 });

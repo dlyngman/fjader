@@ -6,6 +6,7 @@ import type { RendererCommit } from './BaseGPURenderer.svelte';
 import { DEFAULT_FILL_COLOR } from '$lib/scales/color-utils';
 import type { ChartContext, WebGPUCanvasContext } from '$lib/types';
 import { activityReads, markActivityWGSL } from './activity-reads';
+import { landingTracker } from './path-fold';
 
 /**
  * Rules: a line a row across the plot, at a position on one axis (`axis`),
@@ -25,6 +26,10 @@ const BINDINGS = {
 	CONSTANTS: 6
 };
 
+/** The bindings measured on the value axis, when they travel (a morph's `scaled`). */
+const SCALED_EXTENT = [BINDINGS.EXTENT0, BINDINGS.EXTENT1];
+const SCALED_POSITION = [BINDINGS.POSITION];
+
 // Facet uses vertex buffer slot 1 (not a storage binding)
 const FACET_VERTEX_SLOT = 1;
 
@@ -37,7 +42,8 @@ const UNIFORM_OFFSETS = {
 	CONSTANT_COLOR: 16,
 	LAYER_ALPHA: 32,
 	OPACITY: 36,
-	ALPHA_STRIDE: 40
+	ALPHA_STRIDE: 40,
+	EXTENT_SPAN: 44
 };
 
 /** The rules' per-mark constants, as the shader reads them. 48 bytes. */
@@ -51,7 +57,7 @@ const MARK_CONSTANTS_WGSL = `
       layerAlpha: f32,
       opacity: f32,             // The mark's opacity, eased (RendererHost's opacity)
       alphaStride: u32,         // 0: one alpha for every rule; 1: one a row
-      _pad4: f32,
+      extentSpan: f32,          // How much of the extent is drawn, about its middle (1: all)
     };`;
 
 /** What a rules driver draws from: the mark's state, each read through its getter. */
@@ -91,6 +97,17 @@ export interface RulesInputs {
 	 * (RendererCommit.originX, originY). Absent: 0 on both.
 	 */
 	origins?: { readonly x: number; readonly y: number };
+	/**
+	 * The band axis the rows are aligned on, a row a category whatever the
+	 * filter: the values on the other axis then travel from one result to the
+	 * next, as a bar's do, on the same clock. Null: each result lands.
+	 */
+	bandAxis?: 'x' | 'y' | null;
+	dataVersion?: number;
+	/** The data version that lands at once (MarkLifecycleV2.landsFor). */
+	landsFor?: number;
+	/** The part of the extent drawn, about its middle: a tick's share of its band. Default 1. */
+	extentSpan?: number;
 }
 
 /** What a driver is handed in place of a component's context. */
@@ -138,6 +155,11 @@ export function rulesDriver(
 	const groupIndex = $derived(inputs.groupIndex ?? 0);
 	const constantColor = $derived(inputs.constantColor ?? DEFAULT_FILL_COLOR);
 	const strokeWidth = $derived(inputs.strokeWidth ?? 1);
+	const bandAxis = $derived(inputs.bandAxis ?? null);
+	const dataVersion = $derived(inputs.dataVersion ?? 0);
+	const landsFor = $derived(inputs.landsFor ?? 0);
+	const extentSpan = $derived(inputs.extentSpan ?? 1);
+	const lands = landingTracker();
 	// Read once: the renderer and its pipeline are made with them.
 	const markId = inputs.markId ?? '';
 	const zIndex = inputs.zIndex ?? 0;
@@ -247,7 +269,7 @@ export function rulesDriver(
       // ${QU}: extent or full frame span
       ${
 				hasExtent
-					? `let screen${QU} = mix(scaled${QU}0, scaled${QU}1, lineVertex.${Q});`
+					? `let screen${QU} = mix(scaled${QU}0, scaled${QU}1, 0.5 + (lineVertex.${Q} - 0.5) * markConstants.extentSpan);`
 					: `let screen${QU} = mix(0.0, frameUniforms.resolution.${Q}, lineVertex.${Q});`
 			}
 
@@ -332,16 +354,39 @@ export function rulesDriver(
 
 	// One effect hands the renderer one data version whole. The renderer skips
 	// what it already holds (BaseGPURenderer.commit), so this runs again whole
-	// when one input changes and uploads only that. Nothing travels.
+	// when one input changes and uploads only that. On a band axis the values
+	// travel (MorphedChannels); the band's own channels, category ids, never do.
 	$effect(() => {
 		if (!renderer?.resourcesCreated || !position) return;
 		// Whole or not made: a colour by value whose column has not arrived would
 		// draw from a buffer never written.
 		if (colorMode === 1 && !colorValueData) return;
 
-		const columns: RendererCommit['columns'][number][] = [[BINDINGS.POSITION, position]];
-		if (hasExtent && extent0) columns.push([BINDINGS.EXTENT0, extent0]);
-		if (hasExtent && extent1) columns.push([BINDINGS.EXTENT1, extent1]);
+		const own: RendererCommit['columns'][number][] = [[BINDINGS.POSITION, position]];
+		const across: RendererCommit['columns'][number][] = [];
+		if (hasExtent && extent0) across.push([BINDINGS.EXTENT0, extent0]);
+		if (hasExtent && extent1) across.push([BINDINGS.EXTENT1, extent1]);
+		const columns: RendererCommit['columns'][number][] = [];
+		let morphed: RendererCommit['morphed'] = null;
+		// A whisker stands on the band and its ends travel; a tick spans the band
+		// and its position does.
+		const bandIds = bandAxis === P ? position : extent0;
+		if (bandAxis && bandIds && across.length > 0) {
+			const travels = bandAxis === P;
+			morphed = {
+				bandAxis,
+				bandIds,
+				channels: travels
+					? [
+							[BINDINGS.EXTENT0, extent0!],
+							[BINDINGS.EXTENT1, extent1!]
+						]
+					: [[BINDINGS.POSITION, position]],
+				land: lands(dataVersion, landsFor) ? 'all' : undefined,
+				scaled: travels ? SCALED_EXTENT : SCALED_POSITION
+			};
+			columns.push(...(travels ? own : across));
+		} else columns.push(...own, ...across);
 		if (colorValueData) columns.push([BINDINGS.COLOR, colorValueData]);
 		if (alphaData) columns.push([BINDINGS.ALPHA, alphaData]);
 
@@ -365,11 +410,11 @@ export function rulesDriver(
 		// A one-element array is a constant. (One row of a per-row array reads
 		// element 0 either way.)
 		view.setUint32(UNIFORM_OFFSETS.ALPHA_STRIDE, alphaData?.length === 1 ? 0 : 1, LE);
-		// padding at 44-47
+		view.setFloat32(UNIFORM_OFFSETS.EXTENT_SPAN, extentSpan, LE);
 
 		renderer.commit({
 			binning: null,
-			morphed: null,
+			morphed,
 			columns,
 			// What each axis's positions were made less (MarkLifecycleV2.gpuOrigins).
 			originX,

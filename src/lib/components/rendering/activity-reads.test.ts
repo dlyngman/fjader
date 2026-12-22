@@ -83,6 +83,11 @@ describe('activity reads', () => {
 		);
 	});
 
+	it('a tick reads as a rule with an extent, its band', () => {
+		expect(rendererForMark('ticky')).toBe('ruley');
+		expect(rendererForMark('tickx')).toBe('rulex');
+	});
+
 	it('counts a constant rule end as an extent, as the renderer does', () => {
 		// y1={0}, or the y shorthand's 0: a constant, absent from the select.
 		expect(ruleHasExtent(0, 'value')).toBe(true);

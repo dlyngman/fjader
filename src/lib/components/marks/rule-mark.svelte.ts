@@ -8,6 +8,7 @@ import {
 	ruleFitAxis,
 	rulePositionType,
 	ruleScaleRequirements,
+	RULE_POSITION_TYPES,
 	RULE_SCALE_TYPES
 } from './utils/rule-scale';
 import { isColorConstant, DEFAULT_STROKE_COLOR } from '$lib/scales/color-utils';
@@ -21,6 +22,7 @@ import {
 	resolveTip
 } from './utils';
 import { buildReactiveConfig } from './utils/reactive-config';
+import type { MarkSpec } from '$lib/spec/types';
 import type { ColorProp, FieldRef } from '$lib/types';
 
 /** One alpha for every rule, read by stride 0: the same array for every commit, never uploaded again. */
@@ -130,6 +132,7 @@ export function ruleMark(rule: RuleChannels, props: RuleProps): RuleView {
 					[X2]: () => hi,
 					stroke: props.stroke,
 					scheme: props.scheme,
+					strokeWidth: props.strokeWidth,
 					opacity: props.opacity,
 					transforms: props.transforms,
 					selection: props.selection,
@@ -148,6 +151,22 @@ export function ruleMark(rule: RuleChannels, props: RuleProps): RuleView {
 		hidden: props.hidden
 	});
 	const { entry, chartContext, queryEngine, scaleRegistry, presence, markId } = host;
+	// A rule of constants has no entry, and export would not know it was there.
+	if (!entry) {
+		host.onTeardown(
+			chartContext.config.registerStaticMark(() => {
+				const position = rule.position();
+				if (typeof position !== 'number' || props.hidden()) return null;
+				const stroke = props.stroke();
+				return {
+					mark: P === 'y' ? 'ruleY' : 'ruleX',
+					[P]: position,
+					...(typeof stroke === 'string' && { stroke }),
+					strokeWidth: props.strokeWidth()
+				} as MarkSpec;
+			})
+		);
+	}
 	/** The entry's channel, by its axis's name. */
 	const channel = (name: string) => (entry as Record<string, unknown> | null)?.[name];
 
@@ -231,7 +250,7 @@ export function ruleMark(rule: RuleChannels, props: RuleProps): RuleView {
 		return {
 			markType,
 			supportedScaleTypes: {
-				[P]: RULE_SCALE_TYPES,
+				[P]: RULE_POSITION_TYPES,
 				...(hasExtent && { [X]: RULE_SCALE_TYPES })
 			} as { x: string[]; y: string[] },
 			scaleRequirements: ruleScaleRequirements(P, positionType, hasExtent, fitAxis),
@@ -253,8 +272,10 @@ export function ruleMark(rule: RuleChannels, props: RuleProps): RuleView {
 			// Coloured by stroke: the lifecycle requests that channel's identity.
 			colorChannel: 'stroke',
 			// A time position or extent counts from an origin near the view,
-			// exact at any zoom, and the commit says it.
-			exactTime: true
+			// exact at any zoom, and the commit says it. Not on a band axis: the
+			// rules then travel between results, and a morph across two origins
+			// would mix them.
+			exactTime: positionType !== 'band'
 		};
 	});
 
@@ -279,6 +300,11 @@ export function ruleMark(rule: RuleChannels, props: RuleProps): RuleView {
 
 	// --- DATA RESOLUTION ---
 
+	/** The type of the axis the rules stand on, as the chart resolved it. */
+	const positionScaleType = $derived(
+		(P === 'x' ? setup?.actualXScaleType : setup?.actualYScaleType) || chartContext.scaleTypes?.[P]
+	);
+
 	// A time bin's exact edges less the origin (MarkLifecycleV2.edgeData);
 	// else the rows as an array.
 	const positionData = $derived.by(() => {
@@ -287,7 +313,10 @@ export function ruleMark(rule: RuleChannels, props: RuleProps): RuleView {
 				value: (channel(P) as FieldRef | number | undefined) ?? rule.position(),
 				channel: P,
 				dataAccessor: setup?.data,
-				instanceCount
+				instanceCount,
+				scaleState: P === 'x' ? chartContext.xScaleState : chartContext.yScaleState,
+				scaleType: positionScaleType,
+				markId
 			});
 		return setup ? setup.edgeData(P, array) : array();
 	});
@@ -340,6 +369,7 @@ export function ruleMark(rule: RuleChannels, props: RuleProps): RuleView {
 			channelFields: setup!.channelFieldMap,
 			offScaleAxes: setup!.offScaleAxes,
 			colorColumn: 'stroke',
+			bandAxes: { [P]: true },
 			markColor,
 			displayFields: resolvedTip.displayFields,
 			displayLabels: resolvedTip.displayLabels
@@ -392,6 +422,16 @@ export function ruleMark(rule: RuleChannels, props: RuleProps): RuleView {
 		},
 		get origins() {
 			return setup?.gpuOrigins;
+		},
+		// Only categories: a rule at its bin has the next grid's bin in its row.
+		get bandAxis() {
+			return positionScaleType === 'band' && setup?.alignedBand === P ? P : null;
+		},
+		get dataVersion() {
+			return setup?.dataVersion || 0;
+		},
+		get landsFor() {
+			return setup?.landsFor ?? 0;
 		}
 	};
 

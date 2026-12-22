@@ -4,7 +4,7 @@ import { distributionFit } from './utils/distribution-fit';
 import type { MarkHost } from './lifecycle/mark-host.svelte';
 import type { MarkParamSurface } from '$lib/lod/param-types';
 import { rectsDriver, type RectsInputs } from '../rendering/RectsDriver.svelte';
-import { zeroBaselineFor } from './utils/zero-baseline';
+import { zeroBaselineFrom } from './utils/zero-baseline';
 import { SCALE_PRIORITIES } from '$lib/scales/ScalePriorities';
 import { isBinExpression } from '$lib/sql/bin';
 import { rectExtent } from './utils/extent-axes';
@@ -191,7 +191,7 @@ export function axisRectMark(host: MarkHost, rect: AxisRectChannels): void {
 		}),
 		// Bars of an aggregate start at zero. A total over bins that follow the view
 		// is also held (distribution-axis.ts).
-		zeroBaseline: zeroBaselineFor(V, hi),
+		zeroBaseline: zeroBaselineFrom(V, rect.lo(), hi),
 		// A constant start the author gave, or the 0 of an unstacked length (a
 		// stack brings its own): the value axis reaches it (MarkLifecycleV2's
 		// constant ends).
