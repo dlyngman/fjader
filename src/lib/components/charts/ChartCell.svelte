@@ -62,6 +62,8 @@
 		facetLabel?: string | null;
 		/** Px added to the top margin, for a facet label and a y title on top (ChartContainer). */
 		extraTop?: number;
+		/** Px added to the bottom margin, for a second row of labels under the x axis (ChartContainer). */
+		extraBottom?: number;
 		margin?: Margin;
 		height?: number;
 		clipPadding?: number;
@@ -106,6 +108,7 @@
 		facetIndex = null,
 		facetLabel = null,
 		extraTop = 0,
+		extraBottom = 0,
 		margin = { top: 30, right: 50, bottom: 35, left: 75 },
 		height = 250,
 		clipPadding = 0,
@@ -166,7 +169,7 @@
 		layout.updateMargin({
 			top: (cp?.marginTop ?? margin.top) + extraTop,
 			right: cp?.marginRight ?? margin.right,
-			bottom: cp?.marginBottom ?? margin.bottom,
+			bottom: (cp?.marginBottom ?? margin.bottom) + extraBottom,
 			left: cp?.marginLeft ?? margin.left
 		});
 	});

@@ -1,6 +1,8 @@
 import { untrack } from 'svelte';
 import type { ScaleRegistry } from '$lib/scales/ScaleRegistry.svelte';
 import type { ChartContext } from '$lib/types';
+import type { BandGroup } from '$lib/components/axes/group-row';
+import { identityKeyFor } from '$lib/query-engine/identity-key';
 import type { SubBands } from '$lib/gpu/sub-band';
 import type { MarkSetupState } from './mark-types';
 import type { MarkColor } from './MarkColor.svelte';
@@ -35,13 +37,19 @@ export interface MarkGroupOptions {
  * neither moves a sub-band nor closes it. A mark that colours by the field has
  * the scale and the rows' ids; one that does not (a black median) attaches it
  * as a line does its `by` (MarkSeries), on a channel of its own.
+ *
+ * The chart holds it (ChartConfig.addGroup) for the band axis to name the
+ * sub-bands from (groupToName).
  */
-export class MarkGroup {
+export class MarkGroup implements BandGroup {
 	#options: MarkGroupOptions;
 	#series: MarkSeries;
 
+	readonly axis: 'x' | 'y';
+
 	constructor(options: MarkGroupOptions) {
 		this.#options = options;
+		this.axis = options.axis;
 		this.#series = new MarkSeries(
 			() => this.ownField,
 			GROUP_CHANNEL,
@@ -53,6 +61,7 @@ export class MarkGroup {
 		);
 		const { config } = options.chartContext;
 		const { markId } = options;
+		$effect(() => untrack(() => config?.addGroup?.(markId, this)));
 		$effect(() => {
 			const message = this.#tooMany;
 			if (message === null) return;
@@ -94,14 +103,16 @@ export class MarkGroup {
 	/** The field to select on GROUP_CHANNEL, when the rows do not carry it as their colour. */
 	ownField: string | object | null = $derived.by(() => (this.#carried ? null : this.#plan.field));
 
-	#scale = $derived.by(() =>
+	/** The scale its categories are read from. */
+	scale = $derived.by(() =>
 		this.#carried ? this.#options.color.scaleState : this.#series.scaleState
 	);
 
+	/** The grouping field's identity key; null for a mark not grouped. */
+	key: string | null = $derived.by(() => identityKeyFor(this.#plan.field)?.key ?? null);
+
 	/** The grouping categories' ids in legend order; null until the scale has them. */
-	#ids: readonly number[] | null = $derived(
-		this.active ? (this.#scale?.categoryIds ?? null) : null
-	);
+	#ids: readonly number[] | null = $derived(this.active ? (this.scale?.categoryIds ?? null) : null);
 
 	/** Why the props cannot be grouped by, or null: the mark builds nothing (reportPropProblem). */
 	refusal: string | null = $derived(this.#plan.problem);
@@ -112,6 +123,11 @@ export class MarkGroup {
 	 */
 	#tooMany: string | null = $derived.by(() =>
 		this.#ids ? subBandProblem(this.#options.name, this.#ids.length) : null
+	);
+
+	/** Whether the mark is on the chart and its groups can be drawn. */
+	drawn: boolean = $derived.by(
+		() => this.active && !this.#options.isHidden() && this.#tooMany === null
 	);
 
 	/** The last slots made: kept while they say the same. */

@@ -721,11 +721,29 @@ export class ScaleTemplateSystem {
 	}
 
 	_buildBandHelpers(scaleTypes: { x: string; y: string }): string {
-		const needsBandHelpers = scaleTypes.x === 'band' || scaleTypes.y === 'band';
+		// Each axis's bandwidth by its own type: 0 for one with no bands, so code
+		// that asks compiles for every pair of scales (the axes' labels).
+		const bandwidth = (axis: 'X' | 'Y', type: string) => {
+			const a = axis.toLowerCase();
+			if (type !== 'band') return `fn getBandwidth${axis}() -> f32 { return 0.0; }`;
+			return `fn getBandwidth${axis}() -> f32 {
+      let scale = chartScale${axis}();
+      return computeBandLayout(
+        0.0,
+        scale.p1,
+        scale.p2,
+        scale.p3,
+        frameUniforms.rangeMin.${a},
+        frameUniforms.rangeMax.${a}
+      ).y;
+    }`;
+		};
+		const bandwidths = `
+    ${bandwidth('X', scaleTypes.x)}
 
-		if (!needsBandHelpers) {
-			return '';
-		}
+    ${bandwidth('Y', scaleTypes.y)}
+  `;
+		if (scaleTypes.x !== 'band' && scaleTypes.y !== 'band') return bandwidths;
 
 		return `
     // ===== BAND SCALE HELPERS =====
@@ -765,30 +783,7 @@ export class ScaleTemplateSystem {
     // the three copies of the step expression grew a padding term the others did
     // not — the same way align came to move the d3 scale and nothing else.
     // There is one formula here now, and a test asserts it appears once.
-    fn getBandwidthX() -> f32 {
-      let scale = chartScaleX();
-      return computeBandLayout(
-        0.0,
-        scale.p1,
-        scale.p2,
-        scale.p3,
-        frameUniforms.rangeMin.x,
-        frameUniforms.rangeMax.x
-      ).y;
-    }
-
-    fn getBandwidthY() -> f32 {
-      let scale = chartScaleY();
-      return computeBandLayout(
-        0.0,
-        scale.p1,
-        scale.p2,
-        scale.p3,
-        frameUniforms.rangeMin.y,
-        frameUniforms.rangeMax.y
-      ).y;
-    }
-  `;
+${bandwidths}  `;
 	}
 
 	/**

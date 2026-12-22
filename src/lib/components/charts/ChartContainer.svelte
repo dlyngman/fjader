@@ -23,6 +23,7 @@
 	import { problemView, type ProblemView } from './problem-view';
 	import ProblemBox from './ProblemBox.svelte';
 	import { FACET_LABEL_HEIGHT, hasTopYTitle } from './facet-margin';
+	import { groupToName, LABEL_ROW_HEIGHT } from '../axes/group-row';
 	import ChartCell from './ChartCell.svelte';
 	import {
 		DECLARATION_CHART,
@@ -537,6 +538,19 @@
 	// --- ChartConfig (reactive configuration store) ---
 	const NO_FACET_PROBLEMS: readonly ChartProblem[] = [];
 	const chartConfig = new ChartConfig();
+
+	/**
+	 * Room a cell adds below its plot for the row naming a grouped mark's groups
+	 * (GpuAxis): the title moves down past it. With no title the two rows fit the
+	 * margin as it is, and a `margin.bottom` that was given is left alone. From
+	 * the marks' props, not from whether the row fits: a resize does not move it.
+	 */
+	const groupRowRoom = $derived.by(() => {
+		if (marginOverride.bottom !== undefined || !scales?.xTitle) return 0;
+		const bottom = declarationRegistry.axes.find((a) => a.side === 'bottom');
+		if (!bottom?.title) return 0;
+		return groupToName(chartConfig, 'x', bottom.rows) ? LABEL_ROW_HEIGHT : 0;
+	});
 	// What the chart says of its problems, or null: none. The marks are read
 	// only when there is one.
 	const problems = $derived.by(() => {
@@ -833,6 +847,7 @@
 						facetIndex={i}
 						facetLabel={facetBandScale?.categoryFormat(fxTickFormat)(cat) ?? ''}
 						extraTop={facetTitleRoom}
+						extraBottom={groupRowRoom}
 						margin={{ top: 20, right: 10, bottom: 35, left: 55 }}
 						{scales}
 						{registerScaleType}
@@ -873,6 +888,7 @@
 		<ChartCell
 			cellChartId={layout.chartId}
 			margin={cellMargin}
+			extraBottom={groupRowRoom}
 			{clipPadding}
 			{scales}
 			{registerScaleType}

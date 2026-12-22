@@ -18,6 +18,8 @@ export interface AxisSpec {
 	readonly ticksNumber: number;
 	readonly tickFormat: TickFormat | null;
 	readonly title: boolean;
+	/** Rows of labels: 1 never names a grouped mark's sub-bands, 2 always; unset, groupToName says. */
+	readonly rows?: 1 | 2;
 	/** Bottom: where along the axis the title sits. */
 	readonly titleAnchor: 'start' | 'center' | 'end';
 	/** Left: px from the axis, or `'auto'` (clear of the widest label). */

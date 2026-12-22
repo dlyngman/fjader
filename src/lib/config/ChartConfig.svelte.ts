@@ -33,6 +33,7 @@ import { EntranceGate } from '$lib/animation/EntranceGate';
 import { EntityClocks } from '$lib/animation/EntityClock';
 import { CrossfadeHandoff } from '$lib/lod/MarkHandoff.svelte';
 import { createOverridable, type Overridable, type Override } from './overridable.svelte';
+import type { BandGroup } from '$lib/components/axes/group-row';
 import type { SelectionResponse } from '$lib/components/rendering/activity-reads';
 import type {
 	FieldRef,
@@ -455,6 +456,8 @@ export class ChartConfig {
 
 	/** Reactive entries — SvelteMap so iteration/size reads are tracked. */
 	#entries = new SvelteMap<string, MarkEntry>();
+	/** The marks' groupings, by mark: what a band axis names its sub-bands from. */
+	#groups = new SvelteMap<string, BandGroup>();
 	/** Each mark's place in declaration order (`orderFor`). */
 	#orders = new Map<string, number>();
 	#nextOrder = 0;
@@ -614,6 +617,17 @@ export class ChartConfig {
 	orderFor(markId?: string): number {
 		const order = markId ? this.#orders.get(markId) : undefined;
 		return order ?? this.#nextOrder++;
+	}
+
+	/** Every mark's grouping, those of marks not grouped now included (groupToName). */
+	get groups(): Iterable<BandGroup> {
+		return this.#groups.values();
+	}
+
+	/** A mark's grouping, from its mount until the returned call. */
+	addGroup(markId: string, group: BandGroup): () => void {
+		this.#groups.set(markId, group);
+		return () => void this.#groups.delete(markId);
 	}
 
 	unregisterMark(id: string): void {

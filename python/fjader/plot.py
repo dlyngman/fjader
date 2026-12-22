@@ -17,7 +17,7 @@ if TYPE_CHECKING:
 
 _PLOT_FIELDS = (
     "width", "height", "margin", "x_label", "y_label",
-    "y_title_placement", "y_title_offset", "x_title_anchor", "frame",
+    "y_title_placement", "y_title_offset", "x_title_anchor", "x_rows", "frame",
     "x_scale", "y_scale", "fx",
     "columns", "legend",
     "interactors", "use_selection", "zoom_limit", "pan_limit", "disable_zoom",
@@ -42,6 +42,7 @@ class Plot:
     y_title_placement: Literal["side", "top"] | None = None
     y_title_offset: int | float | Literal["auto"] | None = None
     x_title_anchor: Literal["start", "center", "end"] | None = None
+    x_rows: Literal[1, 2] | None = None
     frame: bool | None = None
     x_scale: str | Literal[False] | None = None
     y_scale: str | Literal[False] | None = None
@@ -196,6 +197,7 @@ def plot(
     y_title_placement: Literal["side", "top"] | None = None,
     y_title_offset: int | float | Literal["auto"] | None = None,
     x_title_anchor: Literal["start", "center", "end"] | None = None,
+    x_rows: Literal[1, 2] | None = None,
     frame: bool | None = None,
     x_scale: str | Literal[False] | None = None,
     y_scale: str | Literal[False] | None = None,
@@ -230,6 +232,9 @@ def plot(
             as far as the left margin allows.
         x_title_anchor: Where along the x axis its title sits: ``"start"``,
             ``"center"`` (default) or ``"end"``.
+        x_rows: Rows of x tick labels. Marks grouped side by side (``group``)
+            get a row naming the groups where no mark is coloured by them;
+            ``1`` leaves it out, ``2`` always draws it.
         frame: Draw the border around the plot area (default ``True``).
         x_scale: Which charts share the x axis (domain, zoom and pan). By
             default axes on the same table and column share; an aggregate or
@@ -277,7 +282,7 @@ def plot(
         width=width, height=height, margin=margin,
         x_label=x_label, y_label=y_label,
         y_title_placement=y_title_placement, y_title_offset=y_title_offset,
-        x_title_anchor=x_title_anchor, frame=frame,
+        x_title_anchor=x_title_anchor, x_rows=x_rows, frame=frame,
         x_scale=x_scale, y_scale=y_scale,
         fx=fx, columns=columns,
         legend=legend, interactors=interactors,

@@ -47,6 +47,17 @@ describe('the band step expression in WGSL', () => {
 		// the slot, so each is that layout at slot 0.
 		expect(shader.match(/computeBandLayout\(/g)?.length ?? 0).toBeGreaterThanOrEqual(3);
 	});
+
+	it('leaves the bandwidth of an axis with no bands at 0', () => {
+		for (const x of ['linear', 'band']) {
+			const { shaderCode } = scaleTemplateSystem.generateShader({ x, y: 'linear' }, '', {
+				x: { concept: 'position', channels: ['x'] },
+				y: null
+			} as never);
+			expect(shaderCode).toContain('fn getBandwidthY() -> f32 { return 0.0; }');
+			expect(shaderCode.match(/fn getBandwidthX\(\)/g)).toHaveLength(1);
+		}
+	});
 });
 
 describe('the CPU twin of that expression', () => {

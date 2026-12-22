@@ -28,13 +28,21 @@
 		 * `'start'` (left) or `'end'` (right) edge.
 		 */
 		titleAnchor?: 'start' | 'center' | 'end';
+		/**
+		 * Rows of tick labels. Over marks grouped side by side (`group`), the axis
+		 * names the groups in a row of their own, above the bands', where no mark
+		 * is coloured by them. `1` keeps the bands' row alone; `2` names the groups
+		 * whatever the colours.
+		 */
+		rows?: 1 | 2;
 	}
 
 	let {
 		ticksNumber = 5,
 		tickFormat = null,
 		title = true,
-		titleAnchor = 'center'
+		titleAnchor = 'center',
+		rows = undefined
 	}: Props = $props();
 	// A pure declaration: it reads no chart context here. What the axis does
 	// per cell, including handing a custom tickFormat to the scale (for
@@ -53,6 +61,9 @@
 		},
 		get titleAnchor() {
 			return titleAnchor;
+		},
+		get rows() {
+			return rows;
 		},
 		titleOffset: 32,
 		titlePlacement: 'side'
