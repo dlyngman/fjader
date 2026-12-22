@@ -728,7 +728,7 @@ export class LinearScaleState {
 	clearExternalDomain(): void {
 		if (!this.#externalDomainActive) return; // Already inactive, no-op
 		this.#externalDomainActive = false;
-		this.resetZoom();
+		this.#showExtent();
 	}
 
 	// ===========================================================================
@@ -951,25 +951,30 @@ export class LinearScaleState {
 	#hadExtent = false;
 
 	/**
-	 * Reset zoom to show full extent.
+	 * Show the extent after it, or what sets the domain, changed. Snaps when the
+	 * domain drawn shows nothing of it: another column on the axis (bill_length
+	 * to body_mass), where animating between unrelated domains looks like random
+	 * motion. Not for a fit's change: a fit intentionally makes large jumps (a
+	 * brush moves to a region with very different values) that should still
+	 * animate smoothly.
+	 */
+	#showExtent(instant = false): void {
+		if (!instant && this.ready && !this.#fitChange) {
+			const [min, max] = this.#effectiveInto(this.#resolveScratch);
+			instant = min > this.#renderMax || max < this.#renderMin;
+		}
+		this.resetZoom(instant);
+	}
+
+	/**
+	 * Reset zoom to show full extent. Springs there from wherever the view is,
+	 * also from past the data: the user panned it there, and sees the way back.
 	 */
 	resetZoom(instant: boolean = false): void {
 		const resolved = this.#effectiveInto(this.#resolveScratch);
 		const min = resolved[0];
 		const max = resolved[1];
 		if (!isFinite(min) || !isFinite(max) || min === max) return;
-
-		// Snap when the new extent is completely disjoint from the current domain.
-		// This handles column reassignment (e.g., bill_length → body_mass) where
-		// animating between unrelated domains looks like random motion.
-		// Not for a fit's change: a fit intentionally makes large jumps (a brush
-		// moves to a region with very different values) that should still
-		// animate smoothly.
-		if (!instant && this.ready && !this.#fitChange) {
-			if (min > this.#renderMax || max < this.#renderMin) {
-				instant = true;
-			}
-		}
 
 		// A spring cannot leave a domain that is not finite: NaN stays NaN.
 		if (!Number.isFinite(this.#renderMin) || !Number.isFinite(this.#renderMax)) instant = true;
@@ -1589,7 +1594,7 @@ export class LinearScaleState {
 		if (!this.#externalDomainActive) {
 			this.#fitChange = fromFit;
 			try {
-				this.resetZoom(instant || first);
+				this.#showExtent(instant || first);
 			} finally {
 				this.#fitChange = false;
 			}
@@ -1667,7 +1672,7 @@ export class LinearScaleState {
 		this.#warnedPinned = false;
 		this.#userDriven = false;
 		this.resetDomainLimits();
-		if (!this.#externalDomainActive) this.resetZoom();
+		if (!this.#externalDomainActive) this.#showExtent();
 	}
 
 	/** Whether both ends are pinned (and valid): nothing about the data moves this axis. */
