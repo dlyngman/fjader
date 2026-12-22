@@ -3,15 +3,14 @@
 	 * A time axis in two rows: the tick, and under it the period it is in, said once.
 	 *
 	 * 1. Automatic, from years to fractions of a second: the buttons, or wheel
-	 *    and drag. A period's label is centred under the tick it begins at; one
-	 *    that began before the plot is centred on its left edge, until the next
-	 *    one pushes it out.
+	 *    and drag. A period is said under the first tick in it, and
+	 *    under the next one when that tick leaves the plot.
 	 * 2. The author's two rows, "%b\n%Y": automatic ones zoomed in to days, and
 	 *    the hover's date on one line.
 	 * 3. One row: a format with no line break, rows={1}, and a bottom margin given
 	 *    for one row; with rows={2} there, the title is cut off.
 	 * 4. No title: two rows in the margin as it is.
-	 * 5. Narrow, at any width: a period with no room fades out.
+	 * 5. Narrow, at any width: of two periods with no room for both, the later is said.
 	 * 6. The column switched to another date, and to a number: the axis fades out
 	 *    with its periods.
 	 */
@@ -85,9 +84,9 @@
 	{:else if isLoaded}
 		<h3>1. Automatic</h3>
 		<p>
-			Both rows are centred under their ticks. Pan slowly: the period at the left edge stays,
-			centred on it, and the next one pushes it out. Zoom across a level: both rows change in one
-			frame. The plot does not change height.
+			A period stands under the first tick in it. Pan slowly: when that tick leaves the plot, the
+			label is under the next one. Zoom across a level: both rows change in one frame. The plot does
+			not change height.
 		</p>
 		{#each Object.keys(SPANS) as name (name)}
 			<button class:on={span === name} onclick={() => (span = name)}>{name}</button>

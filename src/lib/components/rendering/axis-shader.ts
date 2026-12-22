@@ -5,42 +5,23 @@ import { LABEL_ROW_HEIGHT } from '../axes/group-row';
 /** What an axis layer binds: its ticks and its constants. */
 export const AXIS_BINDINGS = { TICKS: 0, CONSTANTS: 1 };
 
-/** Between a period's label and the next one, and the px over which one without room fades. */
-const PERIOD_GAP = 8;
-const PERIOD_FADE = 8;
+/** The least between two labels of the second row, in CSS px. */
+const SECOND_ROW_GAP = 8;
 
 /**
- * A period's label, in a time axis's second row, centred under the tick at the
- * period's start as that tick's own label is. One that began before the plot is
- * centred on the plot's left edge, as on a tick there, until the next label
- * pushes it out; it is cut off where it stood. From the two ends, so a pan
- * writes nothing. One with no room before the next label fades out: asked of
- * the period's whole width, so a narrow one is not taken for one being pushed.
+ * A label of the second row with no room before the next one is not drawn: the
+ * later says what begins. Asked here, since a zoom and a resize move the two
+ * with no tick written.
  */
-const PERIOD = `
-      if (i > 2u * n) {
-        let j = i - (2u * n + 1u);
-        if (j >= axisConstants.periodCount) { return nothing(); }
-        let period = ticks[n + j];
-        if (period.z < 0.0) { return nothing(); }
-        let fractions = vec2<f32>(frameUniforms.rangeMin.x) +
-          period.xy * (frameUniforms.rangeMax.x - frameUniforms.rangeMin.x);
-        let ends = select(
-          vec2<f32>(scaleX(period.x), scaleX(period.y)), fractions, axisConstants.plotSpace != 0u);
-        if (ends.y <= 0.0 || ends.x > plotW + 0.5) { return nothing(); }
-        let width = textAtlasEntries.rects[u32(period.z)].z;
-        // The next label's width: the last period, past the view, has its own.
-        let next = ticks[n + min(j + 1u, axisConstants.periodCount - 1u)];
-        let nextWidth = textAtlasEntries.rects[u32(max(next.z, 0.0))].z;
-        // From this label's middle to the next one's, at the least.
-        let apart = (width + nextWidth) * 0.5 + ${PERIOD_GAP.toFixed(1)} * dpr;
-        let middle = select(min(0.0, ends.y - apart), ends.x, ends.x >= 0.0);
-        let room = ends.y - ends.x - apart;
-        let fade = clamp(room / (${PERIOD_FADE.toFixed(1)} * dpr) + 1.0, 0.0, 1.0);
-        let top = plotH + (axisConstants.labelGap + ${LABEL_ROW_HEIGHT.toFixed(1)}) * dpr;
-        return cutTextQuad(
-          period.z, vec2<f32>(middle - width * 0.5, top), corner, period.w * fade, -width * 0.5);
-      }`;
+const SECOND_ROW = `
+        let k = i % n + 1u;
+        if (second && k < n) {
+          let next = ticks[k];
+          let nextPlot = frameUniforms.rangeMin.x + next.x * (frameUniforms.rangeMax.x - frameUniforms.rangeMin.x);
+          let nextAt = select(scaleX(next.x), nextPlot, axisConstants.plotSpace != 0u);
+          let nextWidth = textAtlasEntries.rects[u32(max(next.z, 0.0))].z;
+          if (nextAt - at < (size.x + nextWidth) * 0.5 + ${SECOND_ROW_GAP.toFixed(1)} * dpr) { return nothing(); }
+        }`;
 
 /**
  * The WGSL that draws one axis (AxisRenderer), for the scale templates to
@@ -78,12 +59,11 @@ export function axisShader(axis: 'x' | 'y'): string {
       layerAlpha: f32,     // presence/handoff fade (BaseGPURenderer.fadeLayerTo)
       subBandCount: f32,   // sub-bands a band, where ticks name them
       outerShift: f32,     // CSS pixels: the axis's own labels, past those
-      periodCount: u32,    // the time axis's second row, after the ticks
+      _pad2: f32,
     };
     @group(1) @binding(${AXIS_BINDINGS.CONSTANTS}) var<uniform> axisConstants: AxisConstants;
     // Per tick: x = position, y = opacity, z = label slot, w = the sub-band it
-    // names (-1: a tick of the axis).
-    // Then per period (periodCount): x = start, y = end, z = label slot, w = opacity.
+    // names (-1: a tick of the axis; -2: a label alone, in the second row).
     @group(1) @binding(${AXIS_BINDINGS.TICKS}) var<storage, read> ticks: array<vec4<f32>>;
 
     struct VertexOutput {
@@ -128,14 +108,6 @@ export function axisShader(axis: 'x' | 'y'): string {
       return out;
     }
 
-    /** textQuad, cut off left of \`edge\` (plot px). */
-    fn cutTextQuad(slot: f32, origin: vec2<f32>, corner: vec2<f32>, alpha: f32, edge: f32) -> VertexOutput {
-      let size = textAtlasEntries.rects[u32(slot)].zw;
-      if (size.x <= 0.0) { return nothing(); }
-      let cut = clamp(round(plotToCell(vec2<f32>(edge, 0.0)).x) - round(plotToCell(origin).x), 0.0, size.x);
-      return textQuad(slot, origin, vec2<f32>(max(corner.x, cut / size.x), corner.y), alpha, false);
-    }
-
     @vertex
     fn vertexMain(
       @location(0) corner: vec2<f32>,
@@ -163,12 +135,14 @@ export function axisShader(axis: 'x' | 'y'): string {
         let x = select(select(plotW * 0.5 - size.x * 0.5, 0.0, mode == 1u), plotW - size.x, mode == 2u);
         return textQuad(slot, vec2<f32>(x, plotH + off), corner, 1.0, false);
       }
-      ${axis === 'x' ? PERIOD : 'if (i >= 2u * n) { return nothing(); }'}
+      if (i >= 2u * n) { return nothing(); }
 
       let t = ticks[i % n];
       ${along}
       // A label of a sub-band stands at its middle, and has no tick mark.
       let inner = t.w >= 0.0;
+      let second = t.w < -1.5;
+      if (second && i < n) { return nothing(); }
       if (inner) {
         if (i < n) { return nothing(); }
         let halfBand = getBandwidth${axis.toUpperCase()}() * 0.5;
@@ -184,7 +158,9 @@ export function axisShader(axis: 'x' | 'y'): string {
         let slot = t.z;
         if (slot < 0.0) { return nothing(); }
         let size = textAtlasEntries.rects[u32(slot)].zw;
-        let gap = (axisConstants.labelGap + select(axisConstants.outerShift, 0.0, inner)) * dpr;
+        let shift = select(axisConstants.outerShift, 0.0, inner) + select(0.0, ${LABEL_ROW_HEIGHT.toFixed(1)}, second);
+        let gap = (axisConstants.labelGap + shift) * dpr;
+        ${axis === 'x' ? SECOND_ROW : ''}
         ${
 					axis === 'x'
 						? 'let origin = vec2<f32>(at - size.x * 0.5, plotH + gap);'

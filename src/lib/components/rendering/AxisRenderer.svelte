@@ -12,7 +12,7 @@
 	 * One axis, drawn on the GPU in the chart's margins (a `cell`-space layer):
 	 * its tick marks, its tick labels from the chart's text atlas, and its title.
 	 * One instanced draw: instances [0, n) are the marks, [n, 2n) the labels,
-	 * 2n the title, and those after it a time axis's periods.
+	 * 2n the title.
 	 *
 	 * A tick is placed as the grid places its line (GridLine): as a value through
 	 * the axis's own scale code, so a pan moves it with nothing written; as a
@@ -30,12 +30,11 @@
 		axis: 'x' | 'y';
 		/**
 		 * Four floats per tick: position, opacity, label slot (−1 none), and the
-		 * sub-band of its band it names, or −1 for a tick of the axis.
+		 * sub-band of its band it names, −1 for a tick of the axis, or −2 for a
+		 * label alone in a second row, under the tick at its position.
 		 */
 		ticks: Float32Array;
 		count: number;
-		/** The periods after the ticks (a time axis's second row): start, end, label slot, opacity. */
-		periodCount?: number;
 		/** Whether positions are fractions of the plot (a crossfade) rather than values. */
 		plotSpace: boolean;
 		/**
@@ -72,7 +71,6 @@
 		axis,
 		ticks,
 		count,
-		periodCount = 0,
 		plotSpace,
 		origin = null,
 		title,
@@ -177,10 +175,9 @@
 		view.setFloat32(44, lineWidth, LE);
 		view.setFloat32(52, subBandCount, LE);
 		view.setFloat32(56, outerShift, LE);
-		view.setUint32(60, periodCount, LE);
 		// The renderer writes its eased value back over this (fadeLayerTo).
 		view.setFloat32(48, 1, LE);
-		if (count + periodCount > 0) {
+		if (count > 0) {
 			tickColumn[1] = ticks;
 			// A new version each commit of ticks: their array may be the one the GPU
 			// holds, refilled.
@@ -200,8 +197,8 @@
 	function draw(pass: GPURenderPassEncoder) {
 		if (!quadBuffer) return;
 		pass.setVertexBuffer(0, quadBuffer);
-		// Every tick's mark and label, the title, and the periods.
-		pass.draw(6, 2 * count + 1 + periodCount);
+		// Every tick's mark and label, and the title.
+		pass.draw(6, 2 * count + 1);
 	}
 
 	onMount(() =>

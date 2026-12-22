@@ -8,17 +8,17 @@ import { LinearScaleState, extentSource, extentSources } from './LinearScaleStat
 import type { ExtentOptions, LinearScaleOptions } from './LinearScaleState.svelte';
 import type { GPUCoordinator } from '$lib/gpu/GPUCoordinator.svelte';
 import { formatDate, utcFormatter } from './format-date';
-import { periodStarts, rowsForStep, rowsOfSpecifier } from './date-rows';
+import { rowsForStep, rowsOfSpecifier } from './date-rows';
 import { PerView } from './point-format';
 import { originFar, originFor } from './time-origin';
 import type { GpuScaleState, ValueFormat } from './LinearScaleState.svelte';
 
-/** A time axis's ticks in two rows (TimeScaleState.tickRows), in offsets from t0. */
+/** A time axis's ticks in two rows (TimeScaleState.tickRows). */
 export interface TickRows {
 	/** The first row: a tick's own label. */
 	format: (offset: number) => string;
-	/** The second: each period, from its start to the next one's. */
-	periods: { start: number; end: number; text: string }[];
+	/** The second: each period, and the index of the first tick in it. */
+	periods: { tick: number; text: string }[];
 }
 
 /**
@@ -401,14 +401,12 @@ export class TimeScaleState extends LinearScaleState {
 
 	/**
 	 * The ticks `values` (of `count` asked for) in two rows (date-rows.ts): how
-	 * each is written, and the periods under them, those in view and one on each
-	 * side. In an author's specifier with a `\n` while that tells the ticks
-	 * apart, else in the rows their step asks for. Reads the drawn view, with no
-	 * dependency on it: the ticks change when the rows do.
+	 * each is written, and the periods they are in, each at its first tick. In
+	 * an author's specifier with a `\n` while that tells the ticks apart, else in
+	 * the rows their step asks for. Reads the drawn view, with no dependency on
+	 * it: the ticks change when the rows do.
 	 */
 	tickRows(values: readonly number[], count: number, specifier: string | null): TickRows {
-		const t0 = this.#t0?.getTime() ?? 0;
-		const unitMs = this.#unit * 1000;
 		const [min, max] = untrack(this.#view);
 		const own = specifier === null ? null : rowsOfSpecifier(specifier);
 		let step = Infinity;
@@ -418,17 +416,15 @@ export class TimeScaleState extends LinearScaleState {
 			own && this.#tellsTicks.of(specifier!, min, max, count)
 				? own
 				: // Rounded: an offset is seconds, and a day of them can be a hair short.
-					rowsForStep(Math.round(step * unitMs));
-		const starts = rows.unit ? periodStarts(t0 + min * unitMs, t0 + max * unitMs, rows.unit) : [];
+					rowsForStep(Math.round(step * this.#unit * 1000));
 		const periods: TickRows['periods'] = [];
-		if (starts.length > 0) {
-			const write = utcFormatter(rows.second);
-			for (let i = 0; i + 1 < starts.length; i++) {
-				periods.push({
-					start: (starts[i] - t0) / unitMs,
-					end: (starts[i + 1] - t0) / unitMs,
-					text: write(new Date(starts[i]))
-				});
+		if (rows.second) {
+			const write = this.#offsetFormat(rows.second);
+			let last: string | null = null;
+			for (let tick = 0; tick < values.length; tick++) {
+				const text = write(values[tick]);
+				if (text !== last) periods.push({ tick, text });
+				last = text;
 			}
 		}
 		return { format: this.#offsetFormat(rows.first), periods };

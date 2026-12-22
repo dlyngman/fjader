@@ -1,11 +1,10 @@
 import { describe, it, expect } from 'vitest';
-import { hasDateRows, periodStarts, rowsOfSpecifier } from './date-rows';
+import { hasDateRows, rowsOfSpecifier } from './date-rows';
 import { utcFormatter } from './format-date';
 import { TimeScaleState } from './TimeScaleState.svelte';
 
 const DAY = 86400;
 const HOUR = 3600;
-const iso = (starts: number[]) => starts.map((ms) => new Date(ms).toISOString().slice(0, 16));
 
 function axis(): TimeScaleState {
 	const s = new TimeScaleState('t', [0, 1], 'time', [1, 1e12], {}, null);
@@ -15,14 +14,15 @@ function axis(): TimeScaleState {
 	return s;
 }
 
-/** Both rows of the view of `span` seconds from `from`: the ticks, and the periods in view. */
+/** Both rows of the view of `span` seconds from `from`: the ticks, and the periods, each with its first tick's label. */
 function rows(s: TimeScaleState, from: string, span: number, format: string | null = null) {
 	const lo = s.dateToOffset(from)!;
 	s.domain.set([lo, lo + span], { instant: true });
 	const ticks = s.getTicks(5);
 	const { format: write, periods } = s.tickRows(ticks, 5, format);
-	const inView = periods.filter((p) => p.end > lo && p.start < lo + span);
-	return { first: ticks.map(write), second: inView.map((p) => p.text), periods, ticks, lo };
+	const first = ticks.map(write);
+	const second = periods.map((p) => p.text);
+	return { first, second, under: periods.map((p) => first[p.tick]), periods, ticks, lo };
 }
 
 describe('a time axis in two rows', () => {
@@ -33,8 +33,9 @@ describe('a time axis in two rows', () => {
 	});
 
 	it('months over years', () => {
-		const { first, second } = rows(axis(), '2023-11-15T00:00Z', 120 * DAY);
+		const { first, second, under } = rows(axis(), '2023-11-15T00:00Z', 120 * DAY);
 		expect(first).toEqual(['Dec', 'Jan', 'Feb', 'Mar']);
+		expect(under).toEqual(['Dec', 'Jan']);
 		expect(second).toEqual(['2023', '2024']);
 	});
 
@@ -42,7 +43,10 @@ describe('a time axis in two rows', () => {
 		const { first, second } = rows(axis(), '2024-02-27T12:00Z', 5 * DAY);
 		expect(first).toEqual(['28', '29', '1', '2', '3']);
 		expect(second).toEqual(['Feb 2024', 'Mar 2024']);
-		expect(rows(axis(), '2024-02-20T00:00Z', 35 * DAY).second).toEqual(['Feb 2024', 'Mar 2024']);
+		// Weeks: March under its first tick, not at March 1, where there is none.
+		const weeks = rows(axis(), '2024-02-20T00:00Z', 35 * DAY);
+		expect(weeks.second).toEqual(['Feb 2024', 'Mar 2024']);
+		expect(weeks.under).toEqual(['25', '3']);
 	});
 
 	it('times over dates, on a 24-hour clock', () => {
@@ -64,19 +68,16 @@ describe('a time axis in two rows', () => {
 		for (let span = 2; span < 40 * 365 * DAY; span *= 1.37) {
 			const { first, ticks, periods } = rows(s, '1996-11-23T21:17:03Z', span);
 			const both = ticks.map(
-				(t, i) => `${first[i]} ${periods.find((p) => t >= p.start && t < p.end)?.text ?? ''}`
+				(_, i) => `${first[i]} ${periods.findLast((p) => p.tick <= i)?.text ?? ''}`
 			);
 			expect(new Set(both).size, `${span} s: ${both}`).toBe(ticks.length);
 		}
 	});
 
-	it('has a period past each end of the view, and each to the next one’s start', () => {
+	it('says the first tick’s period whatever is in view', () => {
 		const s = axis();
 		for (let span = 60; span < 360 * DAY; span *= 1.7) {
-			const { periods, lo } = rows(s, '2011-05-09T03:00Z', span);
-			expect(periods[0].end).toBeLessThanOrEqual(lo);
-			expect(periods.at(-1)!.start).toBeGreaterThan(lo + span);
-			for (let i = 1; i < periods.length; i++) expect(periods[i].start).toBe(periods[i - 1].end);
+			expect(rows(s, '2011-05-09T03:00Z', span).periods[0].tick, `${span} s`).toBe(0);
 		}
 	});
 });
@@ -86,10 +87,6 @@ describe('an author’s two rows', () => {
 		const { first, second } = rows(axis(), '2023-11-15T00:00Z', 120 * DAY, '%B\n%Y');
 		expect(first).toEqual(['December', 'January', 'February', 'March']);
 		expect(second).toEqual(['2023', '2024']);
-		expect(rowsOfSpecifier('%b\n%Y')?.unit).toBe('year');
-		expect(rowsOfSpecifier('%d\n%B')?.unit).toBe('month');
-		expect(rowsOfSpecifier('%b\nQ%q %Y')?.unit).toBe('quarter');
-		expect(rowsOfSpecifier('%H\n%a %-d')?.unit).toBe('day');
 		expect(rowsOfSpecifier('%b %Y')).toBeNull();
 	});
 
@@ -106,40 +103,6 @@ describe('an author’s two rows', () => {
 		const s = axis();
 		const { lo } = rows(s, '2023-11-15T00:00Z', 120 * DAY, '%b\n%Y');
 		expect(s.formatValue(lo, '%b\n%Y')).toBe('Nov 2023');
-	});
-});
-
-describe('periodStarts', () => {
-	it('are the calendar’s', () => {
-		const at = (t: string) => Date.parse(t);
-		expect(iso(periodStarts(at('2024-02-10T00:00Z'), at('2024-02-20T00:00Z'), 'month'))).toEqual([
-			'2024-01-01T00:00',
-			'2024-02-01T00:00',
-			'2024-03-01T00:00',
-			'2024-04-01T00:00'
-		]);
-		expect(iso(periodStarts(at('2024-05-10T00:00Z'), at('2024-05-20T00:00Z'), 'quarter'))).toEqual([
-			'2024-01-01T00:00',
-			'2024-04-01T00:00',
-			'2024-07-01T00:00',
-			'2024-10-01T00:00'
-		]);
-	});
-
-	it('before 1970, and in the first century', () => {
-		const day = periodStarts(
-			Date.parse('1969-12-31T12:00Z'),
-			Date.parse('1969-12-31T13:00Z'),
-			'day'
-		);
-		expect(iso(day)[1]).toBe('1969-12-31T00:00');
-		const year = Date.parse('0050-06-01T00:00Z');
-		expect(iso(periodStarts(year, year, 'year'))[1]).toBe('0050-01-01T00:00');
-	});
-
-	it('are none where there are too many to label', () => {
-		expect(periodStarts(0, 1e12, 'minute')).toEqual([]);
-		expect(periodStarts(NaN, NaN, 'day')).toEqual([]);
 	});
 });
 

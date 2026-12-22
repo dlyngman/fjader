@@ -249,8 +249,6 @@
 	let ticks = $state(new Float32Array(64));
 	let back = new Float32Array(64);
 	let count = $state(0);
-	/** The periods after them: a time axis's second row. */
-	let periodCount = $state(0);
 	let plotSpace = $state(false);
 	/**
 	 * What the committed ticks' values are counted from, on a time scale (the
@@ -268,15 +266,11 @@
 		return back;
 	}
 
-	/** Swap in `back` (its first n ticks, then its periods) when it differs from what is drawn. */
-	function commitTicks(n: number, plot: boolean, origin: number | null, periods = 0): void {
+	/** Swap in `back` (its first n ticks) when it differs from what is drawn. */
+	function commitTicks(n: number, plot: boolean, origin: number | null): void {
 		let same =
-			n === count &&
-			periods === periodCount &&
-			plot === plotSpace &&
-			origin === tickOrigin &&
-			back.length === ticks.length;
-		for (let i = 0; same && i < (n + periods) * 4; i++) {
+			n === count && plot === plotSpace && origin === tickOrigin && back.length === ticks.length;
+		for (let i = 0; same && i < n * 4; i++) {
 			const a = back[i];
 			const b = ticks[i];
 			if (a !== b && !(a !== a && b !== b)) same = false;
@@ -286,7 +280,6 @@
 		ticks = back;
 		back = drawn.length >= ticks.length ? drawn : new Float32Array(ticks.length);
 		count = n;
-		periodCount = periods;
 		plotSpace = plot;
 		tickOrigin = origin;
 		const drawnTexts = texts;
@@ -316,7 +309,6 @@
 	interface FrozenAxis {
 		ticks: Float32Array;
 		count: number;
-		periodCount: number;
 		title: AxisTitle | null;
 		slots: number[];
 	}
@@ -357,7 +349,7 @@
 	 */
 	function freeze(old: ContinuousScaleState): FrozenAxis {
 		const n = count;
-		const out = new Float32Array((n + periodCount) * 4);
+		const out = new Float32Array(n * 4);
 		const slots: number[] = [];
 		const convert = 'scaleDataToScreen' in old;
 		const place = (v: number) =>
@@ -374,14 +366,6 @@
 			const slot = text !== undefined ? atlas.acquire(text, STYLE) : -1;
 			if (slot >= 0) slots.push(slot);
 			out[i * 4 + 2] = slot;
-			out[i * 4 + 3] = -1;
-		}
-		for (let i = n; i < n + periodCount; i++) {
-			out[i * 4] = place(ticks[i * 4]);
-			out[i * 4 + 1] = place(ticks[i * 4 + 1]);
-			const slot = atlas.acquire(texts[i], STYLE);
-			slots.push(slot);
-			out[i * 4 + 2] = slot;
 			out[i * 4 + 3] = ticks[i * 4 + 3];
 		}
 		// The title as it was drawn: by now the live title may be the new column's.
@@ -391,7 +375,7 @@
 			slots.push(slot);
 			frozenTitle = { ...drawnTitle, slot };
 		}
-		return { ticks: out, count: n, periodCount, title: frozenTitle, slots };
+		return { ticks: out, count: n, title: frozenTitle, slots };
 	}
 
 	/** The scale the committed ticks are of: an incoming axis waits for its own. */
@@ -526,10 +510,12 @@
 		lastDateRows = inRows;
 		lastOrigin = origin;
 		untrack(() => {
+			// The rows are the ticks' at rest: an outgoing one of a crossfade is in none.
+			const drawn = inRows ? frame.filter((t) => t.target) : [];
 			const rows =
 				inRows && cs instanceof TimeScaleState
 					? cs.tickRows(
-							frame.filter((t) => t.target).map((t) => t.value),
+							drawn.map((t) => t.value),
 							n,
 							cs.axisFormat(spec.tickFormat) as string | null
 						)
@@ -548,20 +534,19 @@
 				out[i * 4 + 2] = slotOf(text);
 				out[i * 4 + 3] = -1;
 			}
-			// The periods, placed as the ticks are: fractions of the plot while
-			// those are.
-			const [min, max] = cs.domain.current;
-			for (let k = 0; k < periods.length; k++) {
-				const { start, end, text } = periods[k];
-				const i = frame.length + k;
+			// Then the periods, each a label alone under its first tick.
+			let at = frame.length;
+			for (const { tick, text } of periods) {
+				const t = drawn[tick];
 				backTexts.push(text);
-				out[i * 4] = crossfading ? (start - min) / (max - min) : start - origin;
-				out[i * 4 + 1] = crossfading ? (end - min) / (max - min) : end - origin;
-				out[i * 4 + 2] = slotOf(text);
-				out[i * 4 + 3] = 1;
+				out[at * 4] = crossfading ? t.position : t.value - origin;
+				out[at * 4 + 1] = t.alpha;
+				out[at * 4 + 2] = slotOf(text);
+				out[at * 4 + 3] = -2;
+				at++;
 			}
 			sweep();
-			commitTicks(frame.length, crossfading, time ? origin : null, periods.length);
+			commitTicks(at, crossfading, time ? origin : null);
 			subBandCount = 0;
 			outerShift = 0;
 			committedScale = s;
@@ -582,7 +567,7 @@
 		if (!live.incoming || shownId === live.id) return;
 		if (committedScale !== scale) return;
 		void atlas.paintVersion;
-		const n = count + periodCount;
+		const n = count;
 		const t = ticks;
 		const slot = title?.slot ?? -1;
 		if (n === 0 && slot < 0) return;
@@ -672,7 +657,6 @@
 			{axis}
 			ticks={layer.frozen ? layer.frozen.ticks : ticks}
 			count={layer.frozen ? layer.frozen.count : count}
-			periodCount={layer.frozen ? layer.frozen.periodCount : periodCount}
 			plotSpace={layer.frozen ? true : plotSpace}
 			origin={layer.frozen ? null : tickOrigin}
 			title={layer.frozen ? layer.frozen.title : title}
