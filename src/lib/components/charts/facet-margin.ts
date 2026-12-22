@@ -22,9 +22,11 @@ const TOP_TITLE_HEIGHT = 26;
 
 /**
  * How far a top legend reaches into a top margin of `marginTop` px: no further
- * than a y title above the plot leaves free.
+ * than a y title above the plot leaves free, and not at all over a facet grid,
+ * whose cells have their labels at the very top.
  */
-export function legendOverlap(marginTop: number, topTitle: boolean): number {
+export function legendOverlap(marginTop: number, topTitle: boolean, faceted: boolean): number {
+	if (faceted) return 0;
 	if (!topTitle) return LEGEND_OVERLAP;
 	return Math.max(0, Math.min(LEGEND_OVERLAP, marginTop - TOP_TITLE_HEIGHT));
 }

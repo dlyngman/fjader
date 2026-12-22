@@ -29,10 +29,13 @@ describe('hasTopYTitle', () => {
 
 describe('legendOverlap', () => {
 	it('keeps a top legend off a y title above the plot', () => {
-		expect(legendOverlap(30, false)).toBe(20);
-		expect(legendOverlap(30, true)).toBe(4);
-		expect(legendOverlap(10, true)).toBe(0);
-		// A facet grid's margin, grown for the cells' labels, holds both.
-		expect(legendOverlap(52, true)).toBe(20);
+		expect(legendOverlap(30, false, false)).toBe(20);
+		expect(legendOverlap(30, true, false)).toBe(4);
+		expect(legendOverlap(10, true, false)).toBe(0);
+	});
+
+	it('keeps it off the labels of a facet grid', () => {
+		expect(legendOverlap(30, false, true)).toBe(0);
+		expect(legendOverlap(52, true, true)).toBe(0);
 	});
 });

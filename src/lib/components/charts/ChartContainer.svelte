@@ -244,9 +244,9 @@
 			: 0
 	);
 
-	/** How far a top legend reaches down over the cells: not onto a y title there. */
+	/** How far a top legend reaches down over the cells: not onto a y title or facet labels there. */
 	const topLegendOverlap = $derived(
-		legendOverlap(cellMargin.top + facetTitleRoom, hasTopYTitle(declarationRegistry.axes))
+		legendOverlap(cellMargin.top, hasTopYTitle(declarationRegistry.axes), !!fx)
 	);
 
 	// Layout — used for chartId (stable UUID) and legend positioning
