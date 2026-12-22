@@ -17,6 +17,7 @@ export class StagedWork {
 	#charts: (() => readonly string[])[] = [];
 	/** This frame's, between the two halves. */
 	#staged: MorphWork[] = [];
+	#stagedCharts: (readonly string[])[] = [];
 	#pass: GPUComputePassDescriptor;
 
 	constructor(label: string) {
@@ -41,11 +42,16 @@ export class StagedWork {
 		this.#charts.splice(at, 1);
 	}
 
-	/** The works one of whose charts draws this frame. `onWork`: the charts of one that has dispatches. */
+	/**
+	 * The works one of whose charts draws this frame. `onFault`: the charts of
+	 * one that threw, in either half; the others are encoded all the same, and
+	 * the pass is ended. `onWork`: the charts of one that has dispatches.
+	 */
 	encode(
 		encoder: GPUCommandEncoder,
 		registered: Charts,
 		frameId: number,
+		onFault: (charts: readonly string[], error: unknown) => void,
 		onWork?: (charts: readonly string[]) => void
 	): void {
 		const list = this.#list;
@@ -53,18 +59,38 @@ export class StagedWork {
 		const staged = this.#staged;
 		// Empty already, unless a frame threw between the halves.
 		staged.length = 0;
+		this.#stagedCharts.length = 0;
 		for (let i = 0; i < list.length; i++) {
 			const ids = this.#charts[i]();
 			if (!drawsThisFrame(ids, registered, frameId)) continue;
-			if (!list[i].prepare(encoder)) continue;
+			try {
+				if (!list[i].prepare(encoder)) continue;
+			} catch (error) {
+				// Drawn in no chart that is named: the frame's, as it was.
+				if (ids.length === 0) throw error;
+				onFault(ids, error);
+				continue;
+			}
 			staged.push(list[i]);
+			this.#stagedCharts.push(ids);
 			onWork?.(ids);
 		}
 		if (staged.length === 0) return;
 		const pass = encoder.beginComputePass(this.#pass);
-		for (let i = 0; i < staged.length; i++) staged[i].dispatch(pass);
-		pass.end();
+		try {
+			for (let i = 0; i < staged.length; i++) {
+				try {
+					staged[i].dispatch(pass);
+				} catch (error) {
+					if (this.#stagedCharts[i].length === 0) throw error;
+					onFault(this.#stagedCharts[i], error);
+				}
+			}
+		} finally {
+			pass.end();
+		}
 		staged.length = 0;
+		this.#stagedCharts.length = 0;
 	}
 
 	clear(): void {
@@ -72,5 +98,6 @@ export class StagedWork {
 		this.#list.length = 0;
 		this.#charts.length = 0;
 		this.#staged.length = 0;
+		this.#stagedCharts.length = 0;
 	}
 }

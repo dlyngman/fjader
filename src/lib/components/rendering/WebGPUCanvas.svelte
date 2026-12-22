@@ -199,6 +199,25 @@
 		}
 	}
 
+	/**
+	 * The chart's drawing threw, or (null) draws again: said where its other
+	 * problems are. A facet cell's as a warning above the grid, not a panel
+	 * over the cells that draw.
+	 */
+	const faultKind = `draw:${chartId}`;
+	function sayFault(message: string | null) {
+		if (message === null) c.config?.resolve(null, faultKind);
+		else {
+			const cell = facetIndex != null;
+			c.config?.report({
+				markId: null,
+				kind: faultKind,
+				severity: cell ? 'warning' : 'fatal',
+				message: `${cell ? 'a facet cell' : 'the chart'} could not be drawn: ${message}`
+			});
+		}
+	}
+
 	// Clean registration with coordinator
 	function registerWithCoordinator() {
 		if (!contextConfigured) {
@@ -213,7 +232,8 @@
 				facetScale,
 				entrance: c.config?.chartProps?.entrance as EntranceMode | undefined,
 				entranceGate: c.config?.entrance ?? null,
-				plotRect: plotRect()
+				plotRect: plotRect(),
+				onFault: sayFault
 			});
 
 			// Notify coordinator that context is ready
@@ -345,6 +365,7 @@
 			if (chartControl) {
 				chartControl.remove();
 				chartControl = null;
+				sayFault(null);
 			}
 
 			// FIXED: Unconfigure WebGPU context to release swap chain resources

@@ -281,7 +281,8 @@ export class PanImages {
 	 * starts before then shows the front, or draws one.
 	 */
 	#startPrep(chart: ChartConfig): void {
-		if (!chart.reachKnown || chart.panning || chart.imageActive || this.#prep) return;
+		if (chart.faulted || !chart.reachKnown || chart.panning || chart.imageActive || this.#prep)
+			return;
 		const layer = this.#imageLayer(chart);
 		const x = chart.xScaleId ? this.#host.scale(chart.xScaleId) : undefined;
 		const y = chart.yScaleId ? this.#host.scale(chart.yScaleId) : undefined;
@@ -1424,11 +1425,16 @@ export class PanImages {
 		const layer = chart.image!.layer;
 		const first = whole || slice === 0;
 		const pass = this.#beginImagePass(encoder, chart, face, first);
-		const bound = bindLayerData(pass, layer.renderer, null);
-		const drew =
-			bound !== null &&
-			(whole ? (layer.draw(pass), true) : (layer.drawImageSlice?.(pass, slice) ?? false));
-		pass.end();
+		let drew: boolean;
+		try {
+			this.#setUpImagePass(pass, chart, face);
+			drew =
+				bindLayerData(pass, layer.renderer, null) !== null &&
+				(whole ? (layer.draw(pass), true) : (layer.drawImageSlice?.(pass, slice) ?? false));
+		} finally {
+			// Left open by a throw, it would fail every chart's frame.
+			pass.end();
+		}
 		if (drew && first) face.content = this.#contentAsDrawn(layer);
 		return drew;
 	}
@@ -1443,14 +1449,14 @@ export class PanImages {
 		return (layer.renderer as { contentVersion?: number }).contentVersion ?? 0;
 	}
 
-	/** A pass drawing into a face, under its frame and widened scales; cleared, or onto what it holds. */
+	/** A pass drawing into a face; cleared, or onto what it holds. */
 	#beginImagePass(
 		encoder: GPUCommandEncoder,
 		chart: ChartConfig,
 		face: ImageFace,
 		clear: boolean
 	): GPURenderPassEncoder {
-		const pass = encoder.beginRenderPass({
+		return encoder.beginRenderPass({
 			label: `${chart.chartId} pan image`,
 			colorAttachments: [
 				{
@@ -1461,6 +1467,10 @@ export class PanImages {
 				}
 			]
 		});
+	}
+
+	/** The face's frame and widened scales, and its layer's pipeline. */
+	#setUpImagePass(pass: GPURenderPassEncoder, chart: ChartConfig, face: ImageFace): void {
 		pass.setViewport(0, 0, face.rect.texW, face.rect.texH, 0, 1);
 		pass.setScissorRect(0, 0, face.rect.texW, face.rect.texH);
 		pass.setImmediates(
@@ -1470,7 +1480,6 @@ export class PanImages {
 		pass.setBindGroup(0, face.frameGroup);
 		pass.setBindGroup(2, this.#host.scaleResourcesBindGroup()!);
 		pass.setPipeline(chart.image!.layer.cachedPipeline!);
-		return pass;
 	}
 
 	/** Give up the chart's image: both faces, after the frame under way. */
@@ -1611,6 +1620,11 @@ export class PanImages {
 	/** An image is being drawn ahead of a pan: the loop keeps running for it. */
 	get prepping(): boolean {
 		return this.#prep !== null;
+	}
+
+	/** The chart whose image is being drawn ahead, or null. */
+	get preppingChart(): ChartConfig | null {
+		return this.#prep?.chart ?? null;
 	}
 
 	/**

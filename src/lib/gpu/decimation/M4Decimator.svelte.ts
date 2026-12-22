@@ -696,79 +696,86 @@ export class M4Decimator {
 		const split = this.#scales.m4SplitPasses === true;
 		let pass = commandEncoder.beginComputePass(split ? SPLIT_PASSES[0] : this.#passDescriptor);
 
-		// 0: Decision + initialize bins
-		pass.setPipeline(this.#k.initBinsPipeline);
-		pass.setBindGroup(0, this.#inputBindGroups.get('initBins')!);
-		pass.setBindGroup(1, this.#controlBindGroup!);
-		pass.dispatchWorkgroups(binWorkgroups);
+		try {
+			// 0: Decision + initialize bins
+			pass.setPipeline(this.#k.initBinsPipeline);
+			pass.setBindGroup(0, this.#inputBindGroups.get('initBins')!);
+			pass.setBindGroup(1, this.#controlBindGroup!);
+			pass.dispatchWorkgroups(binWorkgroups);
 
-		if (split) pass = this.#nextPass(commandEncoder, pass, 1);
-		// 1: Count visible points + bin points (if decimating). It and the next
-		// read the x scale as immediates; each pushes its own, after its
-		// pipeline, so neither relies on what the other left.
-		pass.setPipeline(this.#k.binPointsPipeline);
-		pass.setBindGroup(0, this.#inputBindGroups.get('binPoints')!);
-		pass.setBindGroup(1, this.#controlBindGroup!);
-		pass.setImmediates(0, this.#xScale);
-		pass.dispatchWorkgroups(pointWorkgroups);
+			if (split) pass = this.#nextPass(commandEncoder, pass, 1);
+			// 1: Count visible points + bin points (if decimating). It and the next
+			// read the x scale as immediates; each pushes its own, after its
+			// pipeline, so neither relies on what the other left.
+			pass.setPipeline(this.#k.binPointsPipeline);
+			pass.setBindGroup(0, this.#inputBindGroups.get('binPoints')!);
+			pass.setBindGroup(1, this.#controlBindGroup!);
+			pass.setImmediates(0, this.#xScale);
+			pass.dispatchWorkgroups(pointWorkgroups);
 
-		if (split) pass = this.#nextPass(commandEncoder, pass, 2);
-		// Windowed (a passthrough, or auto counting the rows in view): each
-		// series' window, then their offsets, the draw's count and, in auto, the
-		// decision (both return at once otherwise).
-		pass.setPipeline(this.#k.windowPipeline);
-		pass.setBindGroup(0, this.#windowBindGroup!);
-		pass.dispatchWorkgroups(this.#numSeries);
+			if (split) pass = this.#nextPass(commandEncoder, pass, 2);
+			// Windowed (a passthrough, or auto counting the rows in view): each
+			// series' window, then their offsets, the draw's count and, in auto, the
+			// decision (both return at once otherwise).
+			pass.setPipeline(this.#k.windowPipeline);
+			pass.setBindGroup(0, this.#windowBindGroup!);
+			pass.dispatchWorkgroups(this.#numSeries);
 
-		if (split) pass = this.#nextPass(commandEncoder, pass, 3);
-		pass.setPipeline(this.#k.windowScanPipeline);
-		pass.setBindGroup(0, this.#windowScanBindGroup!);
-		pass.dispatchWorkgroups(1);
+			if (split) pass = this.#nextPass(commandEncoder, pass, 3);
+			pass.setPipeline(this.#k.windowScanPipeline);
+			pass.setBindGroup(0, this.#windowScanBindGroup!);
+			pass.dispatchWorkgroups(1);
 
-		if (split) pass = this.#nextPass(commandEncoder, pass, 4);
-		// 2: Find min/max indices (skips unless decimating: control[4])
-		pass.setPipeline(this.#k.findMinMaxPipeline);
-		pass.setBindGroup(0, this.#inputBindGroups.get('findMinMax')!);
-		pass.setBindGroup(1, this.#controlBindGroup!);
-		pass.setImmediates(0, this.#xScale);
-		pass.dispatchWorkgroups(pointWorkgroups);
+			if (split) pass = this.#nextPass(commandEncoder, pass, 4);
+			// 2: Find min/max indices (skips unless decimating: control[4])
+			pass.setPipeline(this.#k.findMinMaxPipeline);
+			pass.setBindGroup(0, this.#inputBindGroups.get('findMinMax')!);
+			pass.setBindGroup(1, this.#controlBindGroup!);
+			pass.setImmediates(0, this.#xScale);
+			pass.dispatchWorkgroups(pointWorkgroups);
 
-		if (split) pass = this.#nextPass(commandEncoder, pass, 5);
-		// 3: Plan each bin: its unique points and their count (empty unless decimating)
-		pass.setPipeline(this.#k.planPipeline);
-		pass.setBindGroup(0, this.#inputBindGroups.get('plan')!);
-		pass.setBindGroup(1, this.#controlBindGroup!);
-		pass.setImmediates(0, this.#xScale);
-		pass.dispatchWorkgroups(binWorkgroups);
+			if (split) pass = this.#nextPass(commandEncoder, pass, 5);
+			// 3: Plan each bin: its unique points and their count (empty unless decimating)
+			pass.setPipeline(this.#k.planPipeline);
+			pass.setBindGroup(0, this.#inputBindGroups.get('plan')!);
+			pass.setBindGroup(1, this.#controlBindGroup!);
+			pass.setImmediates(0, this.#xScale);
+			pass.dispatchWorkgroups(binWorkgroups);
 
-		if (split) pass = this.#nextPass(commandEncoder, pass, 6);
-		// 4: Each bin's offset in its series: a workgroup a series
-		pass.setPipeline(this.#k.scanPipeline);
-		pass.setBindGroup(0, this.#scanBindGroup!);
-		pass.dispatchWorkgroups(this.#numSeries);
+			if (split) pass = this.#nextPass(commandEncoder, pass, 6);
+			// 4: Each bin's offset in its series: a workgroup a series
+			pass.setPipeline(this.#k.scanPipeline);
+			pass.setBindGroup(0, this.#scanBindGroup!);
+			pass.dispatchWorkgroups(this.#numSeries);
 
-		if (split) pass = this.#nextPass(commandEncoder, pass, 7);
-		// 5: Emit at final places, NaN after (always runs: all NaN in passthrough)
-		pass.setPipeline(this.#k.emitPipeline);
-		pass.setBindGroup(0, this.#inputBindGroups.get('emit')!);
-		pass.setBindGroup(1, this.#outputBindGroup!);
-		pass.dispatchWorkgroups(binWorkgroups);
+			if (split) pass = this.#nextPass(commandEncoder, pass, 7);
+			// 5: Emit at final places, NaN after (always runs: all NaN in passthrough)
+			pass.setPipeline(this.#k.emitPipeline);
+			pass.setBindGroup(0, this.#inputBindGroups.get('emit')!);
+			pass.setBindGroup(1, this.#outputBindGroup!);
+			pass.dispatchWorkgroups(binWorkgroups);
 
-		if (split) pass = this.#nextPass(commandEncoder, pass, 8);
-		// 6a: Passthrough x,y copy + set indirect count (skips in decimate)
-		pass.setPipeline(this.#k.passthroughXYPipeline);
-		pass.setBindGroup(0, this.#passXYInputBindGroup!);
-		pass.setBindGroup(1, this.#passXYOutputBindGroup!);
-		pass.dispatchWorkgroups(pointWorkgroups);
+			if (split) pass = this.#nextPass(commandEncoder, pass, 8);
+			// 6a: Passthrough x,y copy + set indirect count (skips in decimate)
+			pass.setPipeline(this.#k.passthroughXYPipeline);
+			pass.setBindGroup(0, this.#passXYInputBindGroup!);
+			pass.setBindGroup(1, this.#passXYOutputBindGroup!);
+			pass.dispatchWorkgroups(pointWorkgroups);
 
-		if (split) pass = this.#nextPass(commandEncoder, pass, 9);
-		// 6b: Passthrough series,color copy (skips in decimate)
-		pass.setPipeline(this.#k.passthroughSCPipeline);
-		pass.setBindGroup(0, this.#passSCInputBindGroup!);
-		pass.setBindGroup(1, this.#passSCOutputBindGroup!);
-		pass.dispatchWorkgroups(pointWorkgroups);
-
-		pass.end();
+			if (split) pass = this.#nextPass(commandEncoder, pass, 9);
+			// 6b: Passthrough series,color copy (skips in decimate)
+			pass.setPipeline(this.#k.passthroughSCPipeline);
+			pass.setBindGroup(0, this.#passSCInputBindGroup!);
+			pass.setBindGroup(1, this.#passSCOutputBindGroup!);
+			pass.dispatchWorkgroups(pointWorkgroups);
+		} catch (error) {
+			// Its output was not written: due again, whatever x does.
+			this.#stale = true;
+			throw error;
+		} finally {
+			// Left open by a throw, it would fail every chart's frame.
+			pass.end();
+		}
 	}
 
 	/**

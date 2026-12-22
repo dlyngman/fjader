@@ -148,7 +148,7 @@ describe('a frame that throws', () => {
 		}
 	});
 
-	it('has its charts drawn again', () => {
+	it('has a chart whose canvas fails tried once more, and again when it changes', () => {
 		const gpu = new GPUCoordinator();
 		let asked = 0;
 		// No device here: the frame throws at its first use of the canvas.
@@ -168,16 +168,18 @@ describe('a frame that throws', () => {
 		chart.invalidate();
 		frames(1);
 		expect(asked).toBe(1);
-		frames(1);
-		expect(asked).toBe(2);
+		// Once more, and then not until the chart itself changes.
 		frames(20);
-		const stopped = asked;
+		expect(asked).toBe(2);
+		gpu.invalidateChart('c');
+		frames(20);
+		expect(asked).toBe(2);
 		chart.invalidate();
-		frames(1);
-		expect(asked).toBe(stopped + 1);
+		frames(20);
+		expect(asked).toBe(3);
 	});
 
-	it('while its charts are gathered, has every one of them drawn in the next', () => {
+	it('for one chart while they are gathered, draws the others, and that one in the next', () => {
 		const gpu = new GPUCoordinator();
 		const drawn: string[] = [];
 		const add = (id: string, scaleTypesStale?: () => boolean) => {
@@ -210,9 +212,11 @@ describe('a frame that throws', () => {
 			return false;
 		});
 		add('after');
+		// No device here: the frame itself fails, after its canvases are taken.
 		expect(frames(1)).toBe(1);
-		expect(drawn).toEqual([]);
+		expect(drawn).toEqual(['gathered', 'after']);
 		failing = false;
+		drawn.length = 0;
 		frames(1);
 		expect(drawn.sort()).toEqual(['after', 'gathered', 'throws', 'waiting']);
 	});

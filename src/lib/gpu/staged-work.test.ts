@@ -23,7 +23,7 @@ function setup() {
 	const staged = new StagedWork('w');
 	const frame = (onWork?: (charts: readonly string[]) => void) => {
 		log.length = 0;
-		staged.encode(encoder, registered as never, 7, onWork);
+		staged.encode(encoder, registered as never, 7, () => {}, onWork);
 		return [...log];
 	};
 	return { staged, work, frame };
