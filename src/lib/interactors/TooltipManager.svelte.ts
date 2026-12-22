@@ -3,6 +3,7 @@
 import type { OtherRowStats } from '$lib/components/marks/lifecycle/other-rows.svelte';
 import type { QueryEngine } from '$lib/query-engine/QueryEngine';
 import type { ContinuousScaleState, D3Scale, D3BandScale, ScaleStateInstance } from '$lib/types';
+import { isTemporalType } from '$lib/scales/category-format';
 import type { ValueFormat } from '$lib/scales/LinearScaleState.svelte';
 import type { TimeScaleState } from '$lib/scales/TimeScaleState.svelte';
 import type { BandScaleState } from '$lib/scales/BandScaleState.svelte';
@@ -33,19 +34,27 @@ export function pxPerUnitAt(
 }
 
 /**
- * A result's DATE and TIMESTAMP columns, which flechette reads as epoch
- * milliseconds. The values stay numbers in the rows (a toggle and the sticky
- * focus compare them by value); the tooltip formats these columns as dates.
+ * A result's date and time columns, with a type of that kind (categoryFormatter):
+ * flechette reads a DATE or a TIMESTAMP as epoch milliseconds and a TIME as
+ * microseconds. The values stay numbers in the rows (a toggle and the sticky
+ * focus compare them by value); the tooltip formats these columns.
  */
-function dateColumns(result: Table): readonly string[] {
-	let names: string[] | null = null;
+function temporalColumns(result: Table): FieldTypes {
+	let types: Record<string, string> | null = null;
 	for (const field of result.schema.fields) {
-		const id = field.type.typeId;
-		if (id === Type.Date || id === Type.Timestamp) (names ??= []).push(field.name);
+		const type = TEMPORAL_TYPES.get(field.type.typeId);
+		if (type) (types ??= {})[field.name] = type;
 	}
-	return names ?? NO_DATES;
+	return types ?? NO_TYPES;
 }
-const NO_DATES: readonly string[] = [];
+const TEMPORAL_TYPES = new Map<number, string>([
+	[Type.Date, 'DATE'],
+	[Type.Timestamp, 'TIMESTAMP'],
+	[Type.Time, 'TIME']
+]);
+/** By name, the type of each field that is a date or a time. */
+type FieldTypes = Readonly<Record<string, string>>;
+const NO_TYPES: FieldTypes = {};
 
 export interface MatchedPoint {
 	screenX: number | null;
@@ -101,6 +110,8 @@ interface TooltipMarkRegistration {
 	bandDomains?: Record<string, DimValue[]>;
 	colorDomain?: string[];
 	colorScaleState?: {
+		/** The type of its categories in SQL (ColorScaleState.categoryType). */
+		readonly categoryType?: string | null;
 		getColor: (value: unknown) => string | null;
 		/** The colour by identity id, where the scale has identity: an Other bucket's, a NULL's. */
 		getColorById?: (id: number) => string;
@@ -108,7 +119,10 @@ interface TooltipMarkRegistration {
 	};
 	/** A `by` channel separate from colour, decoded through its own scale. */
 	seriesColumn?: string;
-	seriesScaleState?: { categoryAt?(id: number): unknown } | null;
+	seriesScaleState?: {
+		categoryAt?(id: number): unknown;
+		readonly categoryType?: string | null;
+	} | null;
 	sizeScaleState?: { getRenderedRadius: (value: number) => number };
 	constantRadius?: number;
 	displayFields?: string[] | null;
@@ -136,8 +150,8 @@ interface QueryResult {
 	markId: string;
 	config: TooltipMarkRegistration;
 	rows: DataRow[];
-	/** The rows' date and timestamp columns (dateColumns). */
-	dates: readonly string[];
+	/** The rows' date and time columns (temporalColumns). */
+	types: FieldTypes;
 	/** Read from the table itself (TooltipSource): its colours are the column's values, not ids. */
 	raw: boolean;
 }
@@ -218,8 +232,8 @@ export class TooltipManager {
 	currentOffScaleAxes: { x: boolean; y: boolean } | null = $state(null);
 	currentDisplayFields: string[] | null = $state(null);
 	currentDisplayLabels: Record<string, string> | null = $state(null);
-	/** The shown point's date and timestamp fields, by the names the point uses. */
-	currentDateFields: readonly string[] = $state(NO_DATES);
+	/** The type of the shown point's fields that are dates or times, by the names the point uses. */
+	currentFieldTypes: FieldTypes = $state.raw(NO_TYPES);
 	visible: boolean = $state(false);
 	pointerClientX: number = $state(0);
 	pointerClientY: number = $state(0);
@@ -426,7 +440,7 @@ export class TooltipManager {
 						.then((result) => {
 							const rows = Array.from(result) as DataRow[];
 							return rows.length > 0
-								? { markId, config, rows, dates: dateColumns(result), raw }
+								? { markId, config, rows, types: temporalColumns(result), raw }
 								: null;
 						})
 						.catch(() => null) // Skip marks whose temp table doesn't exist yet
@@ -453,7 +467,7 @@ export class TooltipManager {
 			}
 
 			if (bestResult && this.#marks.has(bestResult.markId)) {
-				const { config, markId, rows, dates, raw } = bestResult;
+				const { config, markId, rows, types, raw } = bestResult;
 				const xScale = this.#scaleProvider.xScale;
 				const yScale = this.#scaleProvider.yScale;
 				const cols = config.columns;
@@ -491,9 +505,7 @@ export class TooltipManager {
 				this.currentOffScaleAxes = config.offScaleAxes ?? null;
 				this.currentDisplayFields = config.displayFields ?? null;
 				this.currentDisplayLabels = config.displayLabels ?? null;
-				// Named as #resolveLabels names the point's keys: a channel by its field.
-				this.currentDateFields =
-					dates.length > 0 ? dates.map((c) => config.channelFields?.[c] || c) : NO_DATES;
+				this.currentFieldTypes = this.#fieldTypes(types, config);
 				this.matchedRadius = this.#resolveRadius(rows[0], config);
 				this.visible = true;
 
@@ -849,6 +861,26 @@ export class TooltipManager {
 		return value;
 	}
 
+	/**
+	 * The date and time fields of a point, named as #resolveLabels names its
+	 * keys (a channel by its field). `columns`: the result's own. A band axis's, a
+	 * colour's and a series' categories come as ids: theirs is their scale's to say.
+	 */
+	#fieldTypes(columns: FieldTypes, config: TooltipMarkRegistration): FieldTypes {
+		const { channelFields, scaleTypes } = config;
+		const types: Record<string, string> = {};
+		const add = (channel: string, type: string | null | undefined) => {
+			if (isTemporalType(type)) types[channelFields?.[channel] || channel] = type;
+		};
+		for (const channel in columns) add(channel, columns[channel]);
+		for (const axis of ['x', 'y'] as const) {
+			if (scaleTypes[axis] === 'band') add(axis, this.#bandScale(axis)?.categoryType);
+		}
+		if (config.colorColumn) add(config.colorColumn, config.colorScaleState?.categoryType);
+		if (config.seriesColumn) add(config.seriesColumn, config.seriesScaleState?.categoryType);
+		return types;
+	}
+
 	#axisFormat(axis: 'x' | 'y'): ValueFormat | null {
 		return this.#scaleProvider.axisFormat?.(axis) ?? null;
 	}
@@ -1080,7 +1112,7 @@ export class TooltipManager {
 		this.currentOffScaleAxes = null;
 		this.currentDisplayFields = null;
 		this.currentDisplayLabels = null;
-		this.currentDateFields = NO_DATES;
+		this.currentFieldTypes = NO_TYPES;
 		this.matchedRadius = null;
 	}
 }

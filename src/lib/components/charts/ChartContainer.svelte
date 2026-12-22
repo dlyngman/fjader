@@ -31,7 +31,6 @@
 	} from './declarations.svelte';
 	import WebGPUCanvas from '../rendering/WebGPUCanvas.svelte';
 	import { CHART_TEXT_ATLAS, TextAtlas } from '$lib/gpu/text/TextAtlas.svelte';
-	import { categoryLabel } from '$lib/query-engine/categorical-identity';
 	import { clampBinMultiplier } from '$lib/lod/bin-multiplier';
 	import { createDynamicLayerResolver, MARK_REGISTRY } from '$lib/spec/MarkRegistry';
 
@@ -818,7 +817,7 @@
 					<ChartCell
 						cellChartId={facetChartIds[i]}
 						facetIndex={i}
-						facetLabel={String(categoryLabel(cat))}
+						facetLabel={facetBandScale?.categoryFormat()(cat) ?? ''}
 						extraTop={facetTitleRoom}
 						margin={{ top: 20, right: 10, bottom: 35, left: 55 }}
 						{scales}

@@ -26,6 +26,7 @@ import type { RGBA, D3ColorScale, Interpolator } from './color-utils';
 import type { SchemeSource } from './ThemeColors.svelte';
 import { interpolateViridis } from 'd3-scale-chromatic';
 import type { DimValue, FieldIdentity } from '$lib/query-engine/categorical-identity';
+import { categoryFormatter } from './category-format';
 import type { ColorDomainValue, ColorScaleType, ColorTransformType } from '$lib/types';
 import type { ScaleRegistry } from './ScaleRegistry.svelte';
 import type { GPUCoordinator } from '$lib/gpu/GPUCoordinator.svelte';
@@ -692,6 +693,16 @@ export class ColorScaleState {
 	/** The field's live id <-> value bijection, once adopted. */
 	get identity(): FieldIdentity | null {
 		return this.#identity ?? null;
+	}
+
+	/** What writes this scale's categories for a reader (BandScaleState.categoryFormat). */
+	categoryFormat(): (value: unknown) => string {
+		return categoryFormatter(this.categoryType);
+	}
+
+	/** The type of its categories in SQL (FieldIdentity.type), null before identity. */
+	get categoryType(): string | null {
+		return this.#identity?.type ?? null;
 	}
 
 	/** True once this scale's channel carries dim ids rather than palette indices. */

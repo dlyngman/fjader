@@ -28,7 +28,9 @@
 			const band = ss as BandScaleState;
 			return (v: unknown) => {
 				const id = band.idAtSlot(v as number);
-				return id === null ? '' : String(band.categoryAt(id) ?? '');
+				const category = id === null ? undefined : band.categoryAt(id);
+				if (category === undefined) return '';
+				return band.categoryFormat(c.axisFormat?.(axis) ?? null)(category);
 			};
 		}
 		// In the chart axis's format (its tickFormat), as its tick labels are, and

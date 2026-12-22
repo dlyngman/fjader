@@ -3,7 +3,6 @@
 	import { hasEntered } from '$lib/scales/entered';
 	import { guideOrigin } from '$lib/scales/time-origin';
 	import AxisRenderer from '../rendering/AxisRenderer.svelte';
-	import { categoryLabel } from '$lib/query-engine/categorical-identity';
 	import { dimsBySelection } from '$lib/components/rendering/activity-reads';
 	import { clearTitleOffset, textWidth } from './axis-title';
 	import type { AxisSpec, AxisTitle } from './axis-spec';
@@ -83,14 +82,14 @@
 	let formatted = new Map<unknown, string>();
 	let formattedWith: unknown = null;
 
-	function labelOf(value: unknown, isBand: boolean): string {
-		if (formattedWith !== formatter) {
+	function labelOf(value: unknown, format: (value: unknown) => string): string {
+		if (formattedWith !== format) {
 			formatted = new Map();
-			formattedWith = formatter;
+			formattedWith = format;
 		}
 		let s = formatted.get(value);
 		if (s === undefined) {
-			s = isBand ? String(categoryLabel(value)) : String(formatter(value));
+			s = String(format(value));
 			if (formatted.size > 4096) formatted.clear();
 			formatted.set(value, s);
 		}
@@ -305,6 +304,9 @@
 			// the ticks, and a morph's frame moves them (one dependency, read once;
 			// the per-tick opacities below are read untracked).
 			void b.morphFrame;
+			// The axis's format tracked; the scale's formatter for it asked for as
+			// the labels are written, since the categories' type is not reactive.
+			const tickFormat = spec.tickFormat;
 			const out = ensureBack(list.length);
 			for (let i = 0; i < list.length; i++) {
 				const tick = list[i];
@@ -318,9 +320,10 @@
 			}
 			untrack(() => {
 				backTexts.length = 0;
+				const format = b.categoryFormat(tickFormat);
 				for (let i = 0; i < list.length; i++) {
 					out[i * 4 + 1] *= b.tickOpacity(list[i].key);
-					const text = labelOf(list[i].value, true);
+					const text = labelOf(list[i].value, format);
 					measure(text, s);
 					out[i * 4 + 2] = slotOf(text);
 					backTexts.push(text);
@@ -359,7 +362,7 @@
 			backTexts.length = 0;
 			for (let i = 0; i < frame.length; i++) {
 				const t = frame[i];
-				const text = labelOf(t.value, false);
+				const text = labelOf(t.value, format);
 				backTexts.push(text);
 				if (t.target) measure(text, s);
 				out[i * 4] = crossfading ? t.position : t.value - origin;
