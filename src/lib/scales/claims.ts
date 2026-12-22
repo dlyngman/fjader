@@ -42,8 +42,9 @@ export function wider(a: PinnedRange, b: PinnedRange): PinnedRange {
 function outer(a: unknown, b: unknown, side: -1 | 1): unknown {
 	if (a == null || b == null) return a ?? b ?? null;
 	const [x, y] = [order(a), order(b)];
-	// Not a place on an axis: the other one, or for the scale to refuse.
-	if (Number.isNaN(x)) return b;
+	// No place on an axis (NaN, an infinity): the other one, or for the scale to refuse.
+	if (!Number.isFinite(x)) return b;
+	if (!Number.isFinite(y)) return a;
 	return (y - x) * side > 0 ? b : a;
 }
 

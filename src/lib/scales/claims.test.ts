@@ -106,6 +106,13 @@ describe('the pinned ends of a shared scale', () => {
 		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
 		expect(pinned([NaN, 50], [20, 80]).effectiveExtent).toEqual([20, 80]);
 		expect(pinned([20, 80], [NaN, 50]).effectiveExtent).toEqual([20, 80]);
+		for (const infinite of [
+			[-Infinity, 50],
+			[30, Infinity]
+		] as [number, number][]) {
+			expect(pinned(infinite, [20, 80]).effectiveExtent).toEqual([20, 80]);
+			expect(pinned([20, 80], infinite).effectiveExtent).toEqual([20, 80]);
+		}
 		warn.mockRestore();
 	});
 });

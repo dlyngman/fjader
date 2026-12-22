@@ -254,13 +254,12 @@ export class ChartScales {
 
 	/**
 	 * What this chart asks of an axis's scale, which other charts may share: its
-	 * limits and its pinned ends (`xDomain`). Withdrawn from the scale the axis
-	 * was on when it moves to another, and when the chart goes (`destroy`). A
-	 * pinned axis is the chart's own unless it is in a named group (#axisKey).
+	 * limits and its pinned ends (`xDomain`). Withdrawn by #leaveScale. A pinned
+	 * axis is the chart's own unless it is in a named group (#axisKey).
 	 */
-	#claimAxis(axis: 'x' | 'y', asked: AxisClaim | null): void {
+	#claimAxis(axis: 'x' | 'y', asked: AxisClaim): void {
 		const inst = axis === 'x' ? this.#xScaleInstance : this.#yScaleInstance;
-		if (asked?.pinned && inst && !(inst instanceof LinearScaleState)) {
+		if (asked.pinned && inst && !(inst instanceof LinearScaleState)) {
 			if (!this.#warnedPinnedBand[axis]) {
 				this.#warnedPinnedBand[axis] = true;
 				console.warn(
@@ -269,14 +268,22 @@ export class ChartScales {
 				);
 			}
 		}
-		const owner = `${this.chartId}:${axis}`;
-		const scale = asked && inst instanceof LinearScaleState ? inst : null;
-		const previous = this.#claimedOn[axis];
-		untrack(() => {
-			if (previous && previous !== scale) previous.claim(owner, null);
-			scale?.claim(owner, asked);
-		});
+		const scale = inst instanceof LinearScaleState ? inst : null;
+		untrack(() => scale?.claim(`${this.chartId}:${axis}`, asked));
 		this.#claimedOn[axis] = scale;
+	}
+
+	/**
+	 * An axis is about to move off its scale, or the chart to go: take back what
+	 * it asked of the scale, and the pointer's place if this chart put it there.
+	 */
+	#leaveScale(axis: 'x' | 'y'): void {
+		untrack(() => {
+			this.#claimedOn[axis]?.claim(`${this.chartId}:${axis}`, null);
+			this.#hoveredOn[axis]?.hover.clear(this.chartId);
+		});
+		this.#claimedOn[axis] = null;
+		this.#hoveredOn[axis] = null;
 	}
 
 	/**
@@ -539,6 +546,10 @@ export class ChartScales {
 		const oldY = this.#yScaleInstance;
 		const nextX = xConfig ? this.#acquire(this.#axisKey('x', xConfig), this.chartId) : oldX;
 		const nextY = yConfig ? this.#acquire(this.#axisKey('y', yConfig), this.chartId) : oldY;
+		// What the chart had on a scale goes before the chart does: with no other
+		// chart on it the scale is then destroyed, and must not be moved after.
+		if (oldX !== nextX) this.#leaveScale('x');
+		if (oldY !== nextY) this.#leaveScale('y');
 		if (oldX && oldX !== nextX && oldX !== nextY) {
 			this.#scaleRegistry.deregisterChart(oldX, this.chartId);
 		}
@@ -918,8 +929,6 @@ export class ChartScales {
 		const x = this.#xScaleInstance;
 		const y = this.#yScaleInstance;
 		const on = this.#hoveredOn;
-		// An axis that changed scale under the pointer leaves none on the old one.
-		if (on.x !== x || on.y !== y) this.clearCurrentDataPoints();
 		if (y?.invertScreenToData) {
 			y.hover.set(this.chartId, y.invertScreenToData(innerPoint.y, innerHeight, true));
 			on.y = y;
@@ -1185,9 +1194,8 @@ export class ChartScales {
 
 	destroy(): void {
 		// Off the scales other charts go on with, while this one still has them.
-		this.clearCurrentDataPoints();
-		this.#claimAxis('x', null);
-		this.#claimAxis('y', null);
+		this.#leaveScale('x');
+		this.#leaveScale('y');
 
 		this.#entranceGateOff?.();
 		this.#entranceGateOff = null;
