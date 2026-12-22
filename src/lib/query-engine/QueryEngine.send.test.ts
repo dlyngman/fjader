@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, onTestFinished, vi } from 'vitest';
 import { QueryEngine, markReadOptions } from './QueryEngine';
 import type { DuckDBConnection, StatementRecord } from './QueryEngine';
 
@@ -490,6 +490,11 @@ describe('QueryEngine source lanes', () => {
 	});
 
 	it('shares slices while the main connection is busy, and frees them once it is quiet', async () => {
+		// The engine's clock: a real 5 ms wait can outlast the 10 ms share on a busy machine.
+		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+		onTestFinished(() => void vi.useRealTimers());
+		// Off 0, where the engine would read as busy a moment ago.
+		vi.advanceTimersByTime(1000);
 		let hold: (() => Promise<void> | null) | undefined;
 		let release!: () => void;
 		const conn: DuckDBConnection = {
@@ -514,20 +519,20 @@ describe('QueryEngine source lanes', () => {
 		expect(hold!()).toBeNull();
 
 		const main = engine.exec('CREATE TABLE x (a INT)');
-		await new Promise((r) => setTimeout(r, 0));
+		await vi.advanceTimersByTimeAsync(0);
 		// Busy: the first ask takes the share's slice, the next waits for the next one.
 		expect(hold!()).toBeNull();
 		let granted = false;
 		hold!()!.then(() => (granted = true));
-		await new Promise((r) => setTimeout(r, 5));
+		await vi.advanceTimersByTimeAsync(9);
 		expect(granted).toBe(false);
-		await new Promise((r) => setTimeout(r, 40));
+		await vi.advanceTimersByTimeAsync(1);
 		expect(granted).toBe(true);
 
 		// Quiet again: free.
 		release();
 		await main;
-		await new Promise((r) => setTimeout(r, 5));
+		await vi.advanceTimersByTimeAsync(5);
 		expect(hold!()).toBeNull();
 		expect(hold!()).toBeNull();
 	});
