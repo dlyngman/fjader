@@ -14,7 +14,7 @@
 	import type { Margin } from '$lib/types';
 	import { WheelInteractionControl } from '$lib/interactors/wheelInteractionControl';
 	import { isContextPress } from '$lib/interactors/modifiers';
-	import { shiftWheelDelta, wheelPartOf } from '$lib/interactors/wheel';
+	import { shiftWheelDelta, wheelPartOf, wheelZoomFactor } from '$lib/interactors/wheel';
 	import { TooltipManager } from '$lib/interactors/TooltipManager.svelte';
 	import type { ChartContext, FieldRef } from '$lib/types';
 	import type { QueryEngine } from '$lib/query-engine/QueryEngine';
@@ -797,8 +797,7 @@
 		pointerBuffer.x = ptrX(event);
 		pointerBuffer.y = ptrY(event);
 		const { xInBounds, yInBounds, innerPoint } = layout.getActiveAxes(pointerBuffer);
-		const scaleFactor =
-			event.deltaY < 0 ? 1 + Math.abs(event.deltaY) * 0.0025 : 1 - Math.abs(event.deltaY) * 0.0025;
+		const scaleFactor = wheelZoomFactor(event.deltaY);
 		// Parallel axis zoom takes priority — yInBounds is sufficient (same margin logic as regular axes)
 		// A gesture only when an axis zoomed: a wheel over a band axis or a
 		// margin changes nothing, and need not hold back tooltip tables.

@@ -293,7 +293,7 @@
 		pointer(foreground().closest('.chart-cell'), 'pointerleave', r.right + 1, r.top - 1);
 	}
 
-	/** Wheel notches at `f`, one per frame. In: deltaY < 0 (×1.25 per notch). */
+	/** Wheel notches at `f`, one per frame. In: deltaY < 0 (×1.28 per notch). */
 	async function zoom(label, f, notches, deltaY, shiftKey = false) {
 		mark('gesture', label);
 		for (let i = 0; i < notches; i++) {
