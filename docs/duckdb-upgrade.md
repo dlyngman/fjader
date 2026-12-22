@@ -344,6 +344,25 @@ or for what `LN` refuses. Worth another look if `GREATEST`/`LEAST` comes out ahe
 engine, where it is the slowest today though it is not on native for a log axis: a timing from one
 engine does not transfer.
 
+## A category's value back in SQL (`categoryLiteral`, `src/lib/query-engine/toggle-predicate.ts`)
+
+A click on a category filters by its value, which has been to JS and back. In the browser a DATE or a
+TIMESTAMP is there as milliseconds since 1970 (fractions to the microsecond) and a TIME as microseconds
+since midnight, and goes back as `make_timestamp(<microseconds>::BIGINT)::<type>`, by the type the
+field's dim has. The node engine gives a `Date` instead, so `toggle-types.integration.test.ts` runs the
+browser's engine in node (`wasm-connection.test.helper.ts`). Checked 2026-12-22 on WASM 1.3.2.
+
+| Assumption                                                                                                                              | Check                                       | If it fails                                                           |
+| --------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------- | --------------------------------------------------------------------- |
+| DuckDB compares a DATE, TIMESTAMP or TIME with no number: "Unimplemented type for cast (BIGINT -> DATE)"                                | that test, without the conversion           | nothing: the conversion is still right                                |
+| A date or time read as Arrow is a number in those units                                                                                 | that test, for each type                    | a click selects no rows, or the wrong ones                            |
+| `typeof(value)` is the column's type by its name (`TIMESTAMP WITH TIME ZONE`), on a NULL row too                                        | that test, which has a NULL in every column | a renamed type is not recognised, and a click on it is an error again |
+| `make_timestamp` takes microseconds, and its cast to the other types is exact                                                           | that test, categories a microsecond apart   | a click selects a neighbour's rows, or none                           |
+| `to_timestamp(<seconds>)` is a microsecond off for about 1 value in 200 (20 of 4,000), so a TIMESTAMPTZ goes by text with `+00` instead | by hand                                     | nothing: the text is exact                                            |
+
+Not covered: a `TIME WITH TIME ZONE` loses its offset on the way to JS, so a click on one is still an
+error; categories of a `TIMESTAMP_NS` less than a microsecond apart are one number in JS.
+
 ## Recorded earlier, not checked again when this page was written
 
 - DuckDB 1.3 and 1.4 convert a many-digit DECIMAL literal to REAL inexactly (about one in twelve

@@ -679,7 +679,11 @@ function walkActive(
 						tuples.map((t) => t[0] as number),
 						identity.identity(only.field).values.length
 					)
-				: togglePredicate(valueExprs, tuples);
+				: togglePredicate(
+						valueExprs,
+						tuples,
+						valueMeta.map((m) => (m.byId ? null : identity.identity(m.field).type))
+					);
 	}
 	return true;
 }

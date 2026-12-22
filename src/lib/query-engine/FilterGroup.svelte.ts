@@ -441,7 +441,8 @@ export class FilterGroup {
 			const text = this.fieldSql(field);
 			return text ? sqlTag([text] as unknown as TemplateStringsArray) : column(field);
 		});
-		return togglePredicate(exprs, tuples);
+		const types = fields.map((field) => this.#engine?.peekIdentity(field)?.type ?? null);
+		return togglePredicate(exprs, tuples, types);
 	}
 
 	// -----------------------------------------------------------------

@@ -248,6 +248,12 @@ export class FieldIdentity {
 	 * maps `null` to it, so value lookups need no special case.
 	 */
 	nullId: number | null = null;
+	/**
+	 * The type of the values in SQL, as DuckDB names it (`DATE`), or null before
+	 * the dim is read. For a value to go back into SQL as what it was: a date is
+	 * a number here (categoryLiteral).
+	 */
+	type: string | null = null;
 
 	/**
 	 * The identity key this is the bijection for, as `identityKeyFor` derives
@@ -850,7 +856,7 @@ export class CategoricalIdentity {
 					// present ids are the real rows, no scan (the NULL row has no label
 					// and is present, as the join finds it; a synthetic row has one).
 					`CREATE OR REPLACE TABLE ${present} AS SELECT id FROM ${dimName} WHERE label IS NULL`,
-					`SELECT id, value, label FROM ${dimName} ORDER BY id`
+					`SELECT id, value, label, typeof(value) AS type FROM ${dimName} ORDER BY id`
 				]
 			: [
 					// Columns named rather than positional: a positional INSERT would
@@ -868,7 +874,7 @@ export class CategoricalIdentity {
 					`CREATE OR REPLACE TABLE ${present} AS ` +
 						`SELECT DISTINCT d.id FROM (SELECT DISTINCT ${expr} AS v FROM ${src}) s ` +
 						`JOIN ${dimName} d ON ${dimMatch('s.v', 'd')}`,
-					`SELECT id, value, label, id IN (SELECT id FROM ${present}) AS present ` +
+					`SELECT id, value, label, typeof(value) AS type, id IN (SELECT id FROM ${present}) AS present ` +
 						`FROM ${dimName} ORDER BY id`
 				];
 		const rows = await this.#batch(statements);
@@ -1031,7 +1037,7 @@ export class CategoricalIdentity {
 	 */
 	async #refreshValues(field: string): Promise<void> {
 		const rows = await this.#exec.queryRows(
-			`SELECT id, value, label FROM ${ident(this.dimTable(field))} ORDER BY id`
+			`SELECT id, value, label, typeof(value) AS type FROM ${ident(this.dimTable(field))} ORDER BY id`
 		);
 		this.#applyValues(field, rows);
 	}
@@ -1049,10 +1055,13 @@ export class CategoricalIdentity {
 		// value -> id map: a label is not a value.
 		const synthetic: number[] = [];
 		for (let i = 0; i < rows.length; i++) if (rows[i].label != null) synthetic.push(i);
-		this.identity(field).reset(
+		const identity = this.identity(field);
+		identity.reset(
 			rows.map((row) => (row.label ?? row.value) as DimValue),
 			synthetic
 		);
+		// The column's, so the same on every row, a NULL's and a bucket's too.
+		identity.type = rows.length > 0 ? String(rows[0].type) : null;
 		// After the rows are written, never before: a query keyed on the new
 		// version must see them. One keyed on the old version may also see them,
 		// which costs a re-run later, not a stale result.
