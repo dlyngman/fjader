@@ -58,6 +58,11 @@
 	 *                 so a phase's count is the difference to the next phase's.
 	 *                 Against the phase's frames it says whether a mark's JS
 	 *                 transforms run per data update or per animated frame.
+	 *   ?dates=1      the `time` column is a date, a year of them, not the hour of
+	 *                 a day: seven charts share a time axis, and chart 28 has one
+	 *                 on y. What a pan and a zoom cost with date labels.
+	 *   ?gestures=1   the pan and zoom phases alone, three rounds of them, and the
+	 *                 log saved at the end (about 25 s)
 	 *   ?fitBars=M    the bar charts' value axes (sorted and topN bars, stacked
 	 *                 bars) take fitDomain M: false (the axis keeps its first
 	 *                 result's domain), settle (refit once the data settles),
@@ -182,10 +187,15 @@
 	const TOOLTIP_COPY = params.get('tooltip') === 'copy';
 	/** ?opacity=1: an `opacity` phase, Shift+wheel over chart 26's dots, after every other. */
 	const OPACITY = params.get('opacity') === '1';
+	/** ?dates=1: `time` is a date. */
+	const DATES = params.get('dates') === '1';
+	/** ?gestures=1: the pan and zoom phases alone, GESTURE_ROUNDS times, then the log is saved. */
+	const GESTURES = params.get('gestures') === '1';
+	const GESTURE_ROUNDS = GESTURES ? 3 : 1;
 	tooltipLookup.copy = TOOLTIP_COPY;
 	const VARIANT = `${LABEL_MODE === 'none' ? 'nolabels' : LABEL_MODE === 'text' ? 'textmark' : 'attached'}-${AXES ? 'axes' : 'noaxes'}${
 		CHART_COUNT < 30 ? `-c${CHART_COUNT}` : ''
-	}${SCALE > 1 ? `-x${SCALE}` : ''}${DOTS ? '' : '-nodots'}${CULL ? '' : '-nocull'}${PRESENT ? '' : '-nopresent'}${TOOLTIP_COPY ? '-ttcopy' : ''}${OPACITY ? '-opacity' : ''}${MUTATIONS ? '-mut' : ''}${GPU_TIME ? '' : '-nogputime'}${CHURN ? `-churn${CHURN}${CHURN_KIND === 'view' ? '' : CHURN_KIND}` : ''}${STACK_JS ? '-stackjs' : ''}${RERUNS ? '-reruns' : ''}${FIT_BARS === undefined ? '' : `-fit${FIT_BARS}`}`;
+	}${SCALE > 1 ? `-x${SCALE}` : ''}${DOTS ? '' : '-nodots'}${CULL ? '' : '-nocull'}${PRESENT ? '' : '-nopresent'}${TOOLTIP_COPY ? '-ttcopy' : ''}${OPACITY ? '-opacity' : ''}${MUTATIONS ? '-mut' : ''}${GPU_TIME ? '' : '-nogputime'}${CHURN ? `-churn${CHURN}${CHURN_KIND === 'view' ? '' : CHURN_KIND}` : ''}${STACK_JS ? '-stackjs' : ''}${RERUNS ? '-reruns' : ''}${DATES ? '-dates' : ''}${GESTURES ? '-gestures' : ''}${FIT_BARS === undefined ? '' : `-fit${FIT_BARS}`}`;
 
 	/** Runs of the JS stack transform so far (?stack=js), over every chart using it. */
 	let jsApplies = 0;
@@ -610,7 +620,7 @@
 			phase('idle');
 			await sleep(2000);
 
-			if (has(1)) {
+			if (!GESTURES && has(1)) {
 				phase('toggle-wait');
 				const r = plotRect(1);
 				enter(1, r.left + r.width / 2, r.bottom + 10);
@@ -633,7 +643,7 @@
 				leave();
 			}
 
-			if (has(15)) {
+			if (!GESTURES && has(15)) {
 				phase('brush-wait');
 				const r = plotRect(15);
 				const y = r.top + r.height * 0.5;
@@ -654,15 +664,15 @@
 				leave();
 			}
 
-			phase('sort');
-			for (let i = 0; i < 3; i++) {
+			if (!GESTURES) phase('sort');
+			for (let i = 0; i < (GESTURES ? 0 : 3); i++) {
 				order = order === 'desc' ? 'asc' : 'desc';
 				mark('sort', order);
 				await tick();
 				await sleep(1200);
 			}
 
-			if (has(17)) {
+			for (let round = 0; has(17) && round < GESTURE_ROUNDS; round++) {
 				const r = plotRect(17);
 				const y = r.bottom + 10;
 				const at = (f) => r.left + r.width * f;
@@ -689,7 +699,7 @@
 			// Hovers over a raw scatter, each stop held until its lookup has run:
 			// the tooltip's query time (the log's statements by caller, window
 			// `hover`). After every other phase, so theirs compare with older logs.
-			if (DOTS && has(26)) {
+			if (!GESTURES && DOTS && has(26)) {
 				const r = plotRect(26);
 				const svg = foreground(26);
 				enter(26, r.left + r.width / 2, r.top + r.height / 2);
@@ -756,6 +766,7 @@
 			summary = probe.summarize('idle');
 			running = false;
 			done = true;
+			if (GESTURES) save();
 		}
 	}
 
@@ -807,7 +818,8 @@
 			await queryEngine.exec(`
 				CREATE TABLE dash AS
 				SELECT
-					delay, distance, "time",
+					delay, distance,
+					${DATES ? `TIMESTAMP '2023-07-01' + to_seconds(("time" * 1314000)::BIGINT) AS "time"` : '"time"'},
 					${list(CARRIERS)}[1 + floor(10 * pow(${h(1)}, 2))::INT] AS carrier,
 					${list(AIRPORTS)}[1 + floor(20 * pow(${h(2)}, 1.6))::INT] AS origin,
 					${list(AIRPORTS)}[1 + floor(20 * pow(${h(3)}, 1.6))::INT] AS dest,
@@ -817,13 +829,13 @@
 						WHEN distance < 2000 THEN 'long' ELSE 'very long' END AS dist_band,
 					CASE WHEN delay < 0 THEN 'early' WHEN delay < 15 THEN 'on time'
 						WHEN delay < 60 THEN 'late' ELSE 'very late' END AS delay_band,
-					CASE WHEN "time" < 6 THEN 'night' WHEN "time" < 12 THEN 'morning'
-						WHEN "time" < 18 THEN 'afternoon' ELSE 'evening' END AS block,
+					CASE WHEN hour < 6 THEN 'night' WHEN hour < 12 THEN 'morning'
+						WHEN hour < 18 THEN 'afternoon' ELSE 'evening' END AS block,
 					-- origin and dest are the aliases above: DuckDB resolves
 					-- select-list aliases left to right.
 					origin || '-' || dest AS route
 				FROM (
-					SELECT f.*, row_number() OVER () AS rid
+					SELECT f.*, f."time" AS hour, row_number() OVER () AS rid
 					FROM read_parquet('${url}') f, range(${SCALE}) r(rep)
 				)
 			`);
