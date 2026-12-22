@@ -346,7 +346,9 @@ function plainAggregate(value: unknown): AggregateFieldSpec | null {
 	if (node.name.toLowerCase() === QUANTILE_FN) {
 		const field = plainColumn(args[0]);
 		const p = (args[1] as { value?: unknown } | undefined)?.value;
-		return field == null || typeof p !== 'number' ? null : { aggregate: 'quantile', field, p };
+		// What quantile() makes, and no other: DuckDB takes a negative p too, which import refuses.
+		const ours = args.length === 2 && typeof p === 'number' && p >= 0 && p <= 1;
+		return field != null && ours ? { aggregate: 'quantile', field, p } : null;
 	}
 	if (!AGG_NAMES.has(aggregate)) return null;
 	if (args.length === 0) return aggregate === 'count' ? { aggregate } : null;
