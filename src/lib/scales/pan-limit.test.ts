@@ -112,6 +112,27 @@ describe('the default limit', () => {
 		expect(Math.log10(hi)).toBeCloseTo(-7, 6);
 	});
 
+	for (const [name, make, extent] of SCALES) {
+		it(`keeps every tick one the GPU can place (${name})`, () => {
+			for (const direction of [1, -1]) {
+				const s = onScreen(make(), extent);
+				for (let drag = 0; drag < 40; drag++) {
+					s.setPanContext({ screenSize: W, axis: 'x', initialScreenPos: 0 });
+					s.updatePanPosition(direction * 0.7 * W, 0);
+					s.endPan();
+					s.domain.set(s.domain.target, { instant: true });
+					const ticks = s.tickFrame(5);
+					expect(ticks.length).toBeGreaterThan(0);
+					// They are sent as f32, which ends at 3.4e38.
+					for (const tick of ticks) {
+						expect(Number.isFinite(Math.fround(tick.value))).toBe(true);
+						if (tick.value !== 0) expect(Math.fround(tick.value)).not.toBe(0);
+					}
+				}
+			}
+		});
+	}
+
 	it('is finite over an extent as wide as a symlog axis can be', () => {
 		const s = onScreen(new SymlogScaleState('x'), [-1e250, 1e250]);
 		s.setPanContext({ screenSize: W, axis: 'x', initialScreenPos: 0 });

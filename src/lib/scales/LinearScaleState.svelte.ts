@@ -22,6 +22,11 @@ import { countScaleRead, READ_LINEAR } from './debug/scale-reads.svelte';
 
 /** How far past the data a user may pan, in data widths (`xPanLimit` unset). */
 export const DEFAULT_PAN_LIMIT = 10;
+/**
+ * The largest value a log or symlog axis pans to: ticks and marks reach the GPU
+ * as f32, and past this they are all Infinity, in one place while the axis moves.
+ */
+export const MAX_SHOWN = 3.4028234663852886e38;
 /** How many times a user may zoom into the data extent (`xZoomLimit` unset). */
 export const DEFAULT_ZOOM_LIMIT = 100;
 

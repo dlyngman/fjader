@@ -7,7 +7,12 @@ import type { ScaleSymLog } from 'd3-scale';
 import { format } from 'd3-format';
 import { untrack } from 'svelte';
 import { PerView, distinctSpecifier, pointFormat } from './point-format';
-import { LinearScaleState, DEFAULT_PAN_LIMIT, DEFAULT_ZOOM_LIMIT } from './LinearScaleState.svelte';
+import {
+	LinearScaleState,
+	DEFAULT_PAN_LIMIT,
+	DEFAULT_ZOOM_LIMIT,
+	MAX_SHOWN
+} from './LinearScaleState.svelte';
 import type { LinearScaleOptions, GpuScaleState } from './LinearScaleState.svelte';
 import type { GPUCoordinator } from '$lib/gpu/GPUCoordinator.svelte';
 
@@ -239,13 +244,13 @@ export class SymlogScaleState extends LinearScaleState {
 		const sMax = this.#symlog(max);
 		const sRange = sMax - sMin;
 
-		// Pan boundaries in symlog space, finite: a DOUBLE holds some 709 of its units.
+		// Pan boundaries in symlog space, no further than the GPU has values for.
 		this.domainLimits.min = Math.max(
-			-Number.MAX_VALUE,
+			Math.min(min, -MAX_SHOWN),
 			this.#symexp(sMin - this.zoomLimits.max * sRange)
 		);
 		this.domainLimits.max = Math.min(
-			Number.MAX_VALUE,
+			Math.max(max, MAX_SHOWN),
 			this.#symexp(sMax + this.zoomLimits.max * sRange)
 		);
 		// minWidth unused — zoom depth enforced in visual space by base class

@@ -7,7 +7,12 @@ import type { ScaleLogarithmic } from 'd3-scale';
 import { format } from 'd3-format';
 import { untrack } from 'svelte';
 import { PerView, distinctSpecifier, pointFormat } from './point-format';
-import { LinearScaleState, DEFAULT_PAN_LIMIT, DEFAULT_ZOOM_LIMIT } from './LinearScaleState.svelte';
+import {
+	LinearScaleState,
+	DEFAULT_PAN_LIMIT,
+	DEFAULT_ZOOM_LIMIT,
+	MAX_SHOWN
+} from './LinearScaleState.svelte';
 import type { LinearScaleOptions, GpuScaleState } from './LinearScaleState.svelte';
 import type { GPUCoordinator } from '$lib/gpu/GPUCoordinator.svelte';
 
@@ -180,14 +185,14 @@ export class LogScaleState extends LinearScaleState {
 		const logRange = logMax - logMin;
 
 		// Pan boundaries in log space (multiplicative expansion), no further than
-		// the scale can show: past LOG_MIN_CLAMP toSpringSpace holds one end of a
-		// view while the other still moves, and past a DOUBLE's range is Infinity.
+		// the scale can show: under LOG_MIN_CLAMP toSpringSpace holds one end of a
+		// view while the other still moves, and over MAX_SHOWN the GPU has no value.
 		this.domainLimits.min = Math.max(
 			LOG_MIN_CLAMP,
 			Math.exp(logMin - this.zoomLimits.max * logRange)
 		);
 		this.domainLimits.max = Math.min(
-			Number.MAX_VALUE,
+			Math.max(max, MAX_SHOWN),
 			Math.exp(logMax + this.zoomLimits.max * logRange)
 		);
 		// minWidth unused — zoom depth enforced in visual space by base class
