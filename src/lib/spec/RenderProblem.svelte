@@ -4,11 +4,12 @@
 
 	interface Props {
 		message: string;
+		ondismiss: () => void;
 		width?: number;
 		height?: number;
 	}
 
-	const { message, width, height }: Props = $props();
+	const { message, ondismiss, width, height }: Props = $props();
 </script>
 
 <div
@@ -16,7 +17,7 @@
 	style:width={width ? `${width}px` : null}
 	style:height={height ? `${height}px` : null}
 >
-	<ProblemBox severity="fatal" lines={[message]} place="fills" />
+	<ProblemBox severity="fatal" lines={[message]} place="fills" {ondismiss} />
 </div>
 
 <style>

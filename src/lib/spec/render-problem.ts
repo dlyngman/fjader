@@ -16,7 +16,16 @@ export function showRenderProblem(target: HTMLElement, error: unknown, spec?: Fj
 	const { width, height } = spec?.plot ?? {};
 	shown.set(
 		target,
-		mount(RenderProblem, { target, props: { message: problemText(error), width, height } })
+		mount(RenderProblem, {
+			target,
+			props: {
+				message: problemText(error),
+				// The one way to be rid of it but another render(): a failed one has no handle.
+				ondismiss: () => clearRenderProblem(target),
+				width,
+				height
+			}
+		})
 	);
 }
 

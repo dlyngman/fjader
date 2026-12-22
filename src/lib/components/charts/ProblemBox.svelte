@@ -101,15 +101,12 @@
 		text-align: center;
 		flex: 1;
 		min-width: 0;
-	}
-
-	.over,
-	.grid {
 		position: relative;
 		overflow: auto;
 	}
 
 	/* Room for the button in the corner. */
+	.fills.dismissable,
 	.over.dismissable,
 	.grid.dismissable {
 		padding-right: 28px;
@@ -137,6 +134,7 @@
 		opacity: 0.7;
 	}
 
+	.fills .chart-problem-dismiss,
 	.over .chart-problem-dismiss,
 	.grid .chart-problem-dismiss {
 		position: absolute;

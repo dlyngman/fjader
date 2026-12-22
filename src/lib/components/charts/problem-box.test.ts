@@ -35,9 +35,10 @@ describe('ProblemBox', () => {
 
 	it('is what render() says a failure with, in the room its chart would have had', () => {
 		const { body } = render(RenderProblem, {
-			props: { message: 'Table <b> is taken.', width: 360, height: 240 }
+			props: { message: 'Table <b> is taken.', ondismiss: () => {}, width: 360, height: 240 }
 		});
 		expect(html(body)).toContain('chart-problem fills fatal');
+		expect(html(body)).toContain('aria-label="Dismiss"');
 		expect(html(body)).toMatch(/width: ?360px/);
 		expect(html(body)).toMatch(/height: ?240px/);
 		// Text, whatever an error quotes.

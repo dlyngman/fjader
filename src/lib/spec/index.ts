@@ -38,7 +38,7 @@ import type { FjaderSpec, RenderOptions, FjaderHandle } from './types';
  * another chart reads it, and replaces the table once that one is destroyed.
  *
  * Rejects when the spec cannot be drawn, and says why in `target` as well,
- * until the next render() there.
+ * until the next render() there or its reader dismisses it.
  */
 export async function render(
 	target: HTMLElement,

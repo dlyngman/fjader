@@ -13,13 +13,13 @@
 	};
 	let boxes = $state({ left: null, right: null });
 	let said = $state({ left: '', right: '' });
-	const handles = { left: null, right: null };
+	let handles = $state.raw({ left: null, right: null });
 
 	async function draw(side, which) {
 		destroy(side);
 		said[side] = '…';
 		try {
-			handles[side] = await render(boxes[side], {
+			const handle = await render(boxes[side], {
 				data: {
 					sales: {
 						type: 'inline',
@@ -32,6 +32,7 @@
 					marks: [{ mark: 'barY', table: 'sales', x: 'region', y: 'sum(n)' }]
 				}
 			});
+			handles = { ...handles, [side]: handle };
 			said[side] = `drawn from the ${which} data`;
 		} catch {
 			// Said in the chart's place, by render().
@@ -41,7 +42,7 @@
 
 	function destroy(side) {
 		handles[side]?.destroy();
-		handles[side] = null;
+		handles = { ...handles, [side]: null };
 		said[side] = '';
 	}
 </script>
@@ -50,7 +51,10 @@
 	<h2>render() calls naming one table, "sales"</h2>
 	<ol>
 		<li>Left: first data. Right: first data. Both show 1, 2, 3.</li>
-		<li>Right: second data. The error, in the chart's place; the left chart is as it was.</li>
+		<li>
+			Right: second data. The error, in the chart's place, until its × or another render; the left
+			chart is as it was.
+		</li>
 		<li>Left: destroy. Right: second data. The error goes, and it shows 3, 2, 1.</li>
 	</ol>
 	<div class="row">
@@ -59,7 +63,7 @@
 				<h3>{side}</h3>
 				<button onclick={() => draw(side, 'first')}>First data</button>
 				<button onclick={() => draw(side, 'second')}>Second data</button>
-				<button onclick={() => destroy(side)}>Destroy</button>
+				<button disabled={!handles[side]} onclick={() => destroy(side)}>Destroy</button>
 				<p>{said[side]}</p>
 				<div bind:this={boxes[side]}></div>
 			</div>
