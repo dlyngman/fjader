@@ -107,6 +107,8 @@ export interface MarkEntry {
 	 * TextMark), or one line or area path each, by a column or an expression.
 	 */
 	by?: FieldRef | null;
+	/** Whether series stack: unset, the mark decides (withImplicitStack). */
+	stack?: boolean;
 	opacity?: number;
 	fillOpacity?: number;
 	scheme?: ColorScheme;
@@ -731,16 +733,26 @@ export class ChartConfig {
 	/**
 	 * The `common` a histogram adopting a density takes: its sibling kde()s'
 	 * effective one (the palette's `kde.common`, else the authored), true where
-	 * they disagree. Read by its binStat when the query is assembled.
+	 * they disagree. Where the author gave none, the histogram's own geometry
+	 * says: `stacked` bars share a total, so they add up to area 1 whatever the
+	 * curves beside them do. The override is then asked for against that, not
+	 * the kde()'s own default: of two values, one stored against the other
+	 * default is the histogram's already. Read by its binStat when the query is
+	 * assembled.
 	 */
-	adoptedCommonFor(table: string | null | undefined, select: Record<string, unknown>): boolean {
+	adoptedCommonFor(
+		table: string | null | undefined,
+		select: Record<string, unknown>,
+		stacked = true
+	): boolean {
 		const key = typeof table === 'string' ? distributionKeyOf(select) : null;
 		if (!key || typeof table !== 'string') return true;
 		const offers = this.#statOffers(table, key).filter((o) => o.stat === 'density');
 		return resolveAdoptedCommon(
 			offers,
 			(o) =>
-				this.getParam(o.markId, 'kde.common', kdeCommonParam(o.common())) === kdeCommonParam(true)
+				this.getParam(o.markId, 'kde.common', kdeCommonParam(o.common() ?? stacked)) ===
+				kdeCommonParam(true)
 		);
 	}
 

@@ -128,6 +128,7 @@ def bar_x(
     x2: FieldSpec | None = None,
     y: FieldSpec | None = None,
     fill: ColorChannel | None = None,
+    stack: bool | None = None,
     opacity: float | None = None,
     padding: float | None = None,
     padding_inner: float | None = None,
@@ -159,6 +160,8 @@ def bar_x(
         x2: Bar end position (for ranged bars).
         y: Category axis — column name.
         fill: Fill color — column name for color scale; ``fj.colors()`` for explicit colours.
+        stack: Whether rows at one place stack (default ``True``). ``False`` draws each from
+            zero, over the ones before it.
         opacity: Constant opacity (0–1).
         padding: Band scale padding (0–1), shorthand for inner + outer.
         padding_inner: Space between bars within a group (0–1).
@@ -209,7 +212,7 @@ def bar_x(
             ``False`` keeps the axis at its first result's domain.
     """
     return BarXMark(
-        data=data, table=table, x=x, x1=x1, x2=x2, y=y, fill=fill, opacity=opacity,
+        data=data, table=table, x=x, x1=x1, x2=x2, y=y, fill=fill, stack=stack, opacity=opacity,
         padding=padding, padding_inner=padding_inner, padding_outer=padding_outer,
         inset=inset, dx=dx, dy=dy, contribute_domain=contribute_domain,
         selection=selection, selection_response=selection_response, nulls=nulls, holds_entrance=holds_entrance, scheme=scheme, limit=limit,
@@ -229,6 +232,7 @@ def bar_y(
     y1: FieldSpec | None = None,
     y2: FieldSpec | None = None,
     fill: ColorChannel | None = None,
+    stack: bool | None = None,
     opacity: float | None = None,
     padding: float | None = None,
     padding_inner: float | None = None,
@@ -260,6 +264,8 @@ def bar_y(
         y1: Bar start position (for ranged/stacked bars).
         y2: Bar end position (for ranged/stacked bars).
         fill: Fill color — column name for color scale; ``fj.colors()`` for explicit colours.
+        stack: Whether rows at one place stack (default ``True``). ``False`` draws each from
+            zero, over the ones before it.
         opacity: Constant opacity (0–1).
         padding: Band scale padding (0–1), shorthand for inner + outer.
         padding_inner: Space between bars within a group (0–1).
@@ -310,7 +316,7 @@ def bar_y(
             ``False`` keeps the axis at its first result's domain.
     """
     return BarYMark(
-        data=data, table=table, x=x, y=y, y1=y1, y2=y2, fill=fill, opacity=opacity,
+        data=data, table=table, x=x, y=y, y1=y1, y2=y2, fill=fill, stack=stack, opacity=opacity,
         padding=padding, padding_inner=padding_inner, padding_outer=padding_outer,
         inset=inset, dx=dx, dy=dy, contribute_domain=contribute_domain,
         selection=selection, selection_response=selection_response, nulls=nulls, holds_entrance=holds_entrance, scheme=scheme, limit=limit,
@@ -420,6 +426,7 @@ def area_y(
     y1: FieldSpec | None = None,
     y2: FieldSpec | None = None,
     fill: ColorChannel | None = None,
+    stack: bool | None = None,
     by: FieldSpec | None = None,
     fill_opacity: float | None = None,
     stroke: str | None = None,
@@ -452,6 +459,9 @@ def area_y(
         y1: Lower y boundary.
         y2: Upper y boundary.
         fill: Fill color — column name for color scale (also groups into series); ``fj.colors()`` for explicit colours.
+        stack: Whether series stack. By default they do, except after ``fj.kde()``, whose
+            curves overlay from zero. ``False`` overlays them; ``True`` stacks them after a
+            ``fj.kde()`` too.
         by: One path per value of this column or expression (overrides the implicit grouping by ``fill``).
         fill_opacity: Fill opacity (0–1).
         stroke: CSS color for area outline (e.g. ``'#333'``). Not data-driven.
@@ -494,7 +504,7 @@ def area_y(
             ``False`` keeps the axis at its first result's domain.
     """
     return AreaYMark(
-        data=data, table=table, x=x, y=y, y1=y1, y2=y2, fill=fill, by=by,
+        data=data, table=table, x=x, y=y, y1=y1, y2=y2, fill=fill, stack=stack, by=by,
         fill_opacity=fill_opacity, stroke=stroke, stroke_width=stroke_width,
         dot_radius=dot_radius, auto_dots=auto_dots, curve=curve,
         preferred_x_scale_type=preferred_x_scale_type,
@@ -516,6 +526,7 @@ def area_x(
     x1: FieldSpec | None = None,
     x2: FieldSpec | None = None,
     fill: ColorChannel | None = None,
+    stack: bool | None = None,
     by: FieldSpec | None = None,
     fill_opacity: float | None = None,
     stroke: str | None = None,
@@ -548,6 +559,9 @@ def area_x(
         x1: Left x boundary.
         x2: Right x boundary.
         fill: Fill color — column name for color scale (also groups into series); ``fj.colors()`` for explicit colours.
+        stack: Whether series stack. By default they do, except after ``fj.kde()``, whose
+            curves overlay from zero. ``False`` overlays them; ``True`` stacks them after a
+            ``fj.kde()`` too.
         by: One path per value of this column or expression (overrides the implicit grouping by ``fill``).
         fill_opacity: Fill opacity (0–1).
         stroke: CSS color for area outline (e.g. ``'#333'``). Not data-driven.
@@ -590,7 +604,7 @@ def area_x(
             ``False`` keeps the axis at its first result's domain.
     """
     return AreaXMark(
-        data=data, table=table, y=y, x=x, x1=x1, x2=x2, fill=fill, by=by,
+        data=data, table=table, y=y, x=x, x1=x1, x2=x2, fill=fill, stack=stack, by=by,
         fill_opacity=fill_opacity, stroke=stroke, stroke_width=stroke_width,
         dot_radius=dot_radius, auto_dots=auto_dots, curve=curve,
         preferred_x_scale_type=preferred_x_scale_type,
@@ -715,6 +729,7 @@ def rect_x(
     y1: FieldSpec | None = None,
     y2: FieldSpec | None = None,
     fill: ColorChannel | None = None,
+    stack: bool | None = None,
     opacity: float | None = None,
     inset: float | None = None,
     dx: float | None = None,
@@ -747,6 +762,8 @@ def rect_x(
         y1: Bottom y boundary.
         y2: Top y boundary.
         fill: Fill color — column name for color scale; ``fj.colors()`` for explicit colours.
+        stack: Whether rows at one place stack (default ``True``). ``False`` draws each from
+            zero, over the ones before it.
         opacity: Constant opacity (0–1).
         inset: Pixel inset.
         dx: Horizontal pixel offset.
@@ -792,7 +809,7 @@ def rect_x(
     """
     return RectXMark(
         data=data, table=table, x=x, x1=x1, x2=x2, y=y, y1=y1, y2=y2,
-        fill=fill, opacity=opacity, inset=inset, dx=dx, dy=dy,
+        fill=fill, stack=stack, opacity=opacity, inset=inset, dx=dx, dy=dy,
         preferred_y_scale_type=preferred_y_scale_type,
         selection=selection, selection_response=selection_response, nulls=nulls, holds_entrance=holds_entrance, scheme=scheme, limit=limit,
         transforms=transforms,
@@ -814,6 +831,7 @@ def rect_y(
     y1: FieldSpec | None = None,
     y2: FieldSpec | None = None,
     fill: ColorChannel | None = None,
+    stack: bool | None = None,
     opacity: float | None = None,
     inset: float | None = None,
     dx: float | None = None,
@@ -846,6 +864,8 @@ def rect_y(
         y1: Bottom y boundary.
         y2: Top y boundary.
         fill: Fill color — column name for color scale; ``fj.colors()`` for explicit colours.
+        stack: Whether rows at one place stack (default ``True``). ``False`` draws each from
+            zero, over the ones before it.
         opacity: Constant opacity (0–1).
         inset: Pixel inset.
         dx: Horizontal pixel offset.
@@ -891,7 +911,7 @@ def rect_y(
     """
     return RectYMark(
         data=data, table=table, x=x, x1=x1, x2=x2, y=y, y1=y1, y2=y2,
-        fill=fill, opacity=opacity, inset=inset, dx=dx, dy=dy,
+        fill=fill, stack=stack, opacity=opacity, inset=inset, dx=dx, dy=dy,
         preferred_x_scale_type=preferred_x_scale_type,
         selection=selection, selection_response=selection_response, nulls=nulls, holds_entrance=holds_entrance, scheme=scheme, limit=limit,
         transforms=transforms,

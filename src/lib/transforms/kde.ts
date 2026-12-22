@@ -17,7 +17,8 @@
  *   values as counts, in data units like the rest: it does not change with
  *   the bin width (only through the bins' centres, by a little).
  * - `stat`: `density` (the default) divides by the total and the bin width,
- *   area 1, per facet (`common`, the default) or per series; `rate` divides
+ *   area 1, per series (the default) or per facet (`common`, the default
+ *   where the series are then stacked); `rate` divides
  *   by the bin width, in the measure's units per unit of the axis; `count` is
  *   per bin, as the bins are. The first two do not change with the bin width.
  * - `boundary`: `reflect` (the default) mirrors each lane about the grid's
@@ -52,9 +53,10 @@ export interface KdeOptions {
 	/** `density` (the default), `rate` or `count`. */
 	stat?: KdeStat;
 	/**
-	 * For `density`: one total for all the series of a facet (the default),
-	 * so stacked series add up to area 1 and each one's height says its share;
-	 * or, `false`, each series its own, area 1 each, to compare shapes. A
+	 * For `density`: `true`, one total for all the series of a facet, so they
+	 * add up to area 1 and each one's height says its share; `false`, each
+	 * series its own, area 1 each, to compare shapes. Default: one total where
+	 * a stack or a normalize follows, each its own where they overlay. A
 	 * getter is read on each result, as the bandwidth's: a toggle eases the
 	 * axis instead of rebuilding the mark.
 	 */
@@ -97,10 +99,20 @@ export interface KdeTransform extends JsTransform {
 		readonly stat: KdeStat;
 		/** The authored factor (option or getter), before an override. */
 		readonly adjust: () => number;
-		/** The authored `common`, before an override. */
-		readonly common: () => boolean;
+		/** The authored `common`, before an override; null where it is left to the default (kdeCommon). */
+		readonly common: () => boolean | null;
 		readonly binning: KdeBinning;
 	};
+}
+
+/** Whether the transforms put a mark's series together (a stack, a normalize): a density's then share a total. */
+export function combinesSeries(transforms: readonly { type: string }[]): boolean {
+	return transforms.some((t) => t.type === 'stack' || t.type === 'normalize');
+}
+
+/** A kde()'s `common` before the palette's override: as authored, else whether its series are combined. */
+export function kdeCommon(t: KdeTransform, seriesCombined: boolean): boolean {
+	return t.kde.common() ?? seriesCombined;
 }
 
 export function isKdeTransform(t: { type: string }): t is KdeTransform {
@@ -395,7 +407,7 @@ export function kde(options: KdeOptions = {}): KdeTransform {
 		const a = adjustOf();
 		return typeof a === 'number' && a > 0 ? a : 1;
 	};
-	const baseCommon = () => commonOf() ?? true;
+	const baseCommon = () => commonOf() ?? null;
 	const boundary: KdeBoundary = options.boundary ?? 'reflect';
 	const binning: KdeBinning = options.binning ?? 'linear';
 	let warned = '';
@@ -500,9 +512,10 @@ export function kde(options: KdeOptions = {}): KdeTransform {
 			// bin width for a density, the bin width for a rate, nothing for a
 			// count. A density of a signed measure means nothing: said once.
 			if (stat === 'density') {
+				const base = baseCommon() ?? config.seriesCombined ?? false;
 				const common = config.getParam
-					? config.getParam('kde.common', baseCommon() ? KDE_COMMON : KDE_PER_SERIES) === KDE_COMMON
-					: baseCommon();
+					? config.getParam('kde.common', base ? KDE_COMMON : KDE_PER_SERIES) === KDE_COMMON
+					: base;
 				for (let f = 0; f < facets; f++) {
 					let facetTotal = 0;
 					for (let s = 0; s < series; s++) {

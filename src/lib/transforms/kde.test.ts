@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { kde, silverman, smoothLane, shiftLane } from './kde';
+import { combinesSeries, kde, silverman, smoothLane, shiftLane } from './kde';
 import { normalize, stackY, topN, withDenseCategories } from './index';
 import { parseTransforms } from '$lib/spec/TransformParser';
 import { ColumnDataAccessor } from '$lib/data/DataAccessor';
@@ -262,7 +262,7 @@ describe('kde(): what it writes', () => {
 
 	it('density, common: the series add up to area 1, each its share; per series: each area 1', () => {
 		const { data, config } = grid(60, 1, [normal(30, 5, 300), normal(25, 4, 100)]);
-		const shared = kde().apply(data, config).getColumn('y');
+		const shared = kde({ common: true }).apply(data, config).getColumn('y');
 		const own = kde({ common: false }).apply(data, config).getColumn('y');
 		const a = sum(laneOf(shared, 2, 0, 60));
 		const b = sum(laneOf(shared, 2, 1, 60));
@@ -270,6 +270,25 @@ describe('kde(): what it writes', () => {
 		expect(a / b).toBeCloseTo(3, 2);
 		expect(sum(laneOf(own, 2, 0, 60))).toBeCloseTo(1, 4);
 		expect(sum(laneOf(own, 2, 1, 60))).toBeCloseTo(1, 4);
+	});
+
+	it('density, common left out: each its own overlaid, one total where the series are combined', () => {
+		const { data, config } = grid(60, 1, [normal(30, 5, 300), normal(25, 4, 100)]);
+		const areas = (c: MarkConfig, t = kde()) => {
+			const y = t.apply(data, c).getColumn('y');
+			return [0, 1].map((s) => sum(laneOf(y, 2, s, 60)));
+		};
+		const combined = { ...config, seriesCombined: true };
+		expect(areas(config)[0]).toBeCloseTo(1, 4);
+		expect(areas(config)[1]).toBeCloseTo(1, 4);
+		expect(areas(combined)[0]).toBeCloseTo(0.75, 3);
+		expect(areas(combined)[1]).toBeCloseTo(0.25, 3);
+		// Authored, it wins either way.
+		expect(areas(combined, kde({ common: false }))[1]).toBeCloseTo(1, 4);
+		expect(areas(config, kde({ common: true }))[1]).toBeCloseTo(0.25, 3);
+		expect(combinesSeries([kde(), stackY()])).toBe(true);
+		expect(combinesSeries([kde(), normalize()])).toBe(true);
+		expect(combinesSeries([topN(3), kde()])).toBe(false);
 	});
 
 	it('reads a common getter on each result, as the bandwidth’s', () => {

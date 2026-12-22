@@ -4,7 +4,7 @@
 	 * after it when every chart gets a result every frame (KDE step 4b, the
 	 * baseline for the stack and normalize stride paths).
 	 *
-	 * Each chart is stacked density areas, kde() then the implicit JS stack, of
+	 * Each chart is stacked density areas, kde() then a JS stack, of
 	 * one of three measures by a category of 4 to 8 values, on one selection.
 	 * A distance histogram below carries the brush.
 	 *
@@ -17,7 +17,7 @@
 	import { count } from '@uwdata/mosaic-sql';
 	import { page } from '$app/state';
 	import { onMount, onDestroy, tick } from 'svelte';
-	import { initFjader, kde } from '$lib';
+	import { initFjader, kde, stackY } from '$lib';
 	import {
 		ChartContainer,
 		Frame,
@@ -59,7 +59,7 @@
 	const transforms = new Map(
 		charts.map((c) => {
 			const t = kde();
-			return [c.id, [{ ...t, apply: (...args) => (kdeApplies++, t.apply(...args)) }]];
+			return [c.id, [{ ...t, apply: (...args) => (kdeApplies++, t.apply(...args)) }, stackY()]];
 		})
 	);
 

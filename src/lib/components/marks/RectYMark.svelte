@@ -15,6 +15,12 @@
 		y1?: number | FieldRef;
 		y2?: FieldRef;
 		fill?: FieldRef | null;
+		/**
+		 * Whether rows at one place stack (the default). `false`: each is drawn
+		 * from zero, over the ones before it. A stack written in `transforms`
+		 * always runs.
+		 */
+		stack?: boolean;
 		opacity?: number;
 		preferredXScaleType?: ScaleType | null;
 		fitDomain?: FitDomainProp;
@@ -42,6 +48,7 @@
 		y1: y1Prop,
 		y2: y2Prop,
 		fill = null,
+		stack = undefined,
 		scheme,
 		opacity = 1,
 		limit,
@@ -76,6 +83,7 @@
 			y1: () => y1Prop,
 			y2: () => y2Prop,
 			fill: () => fill,
+			stack: () => stack,
 			scheme: () => scheme,
 			opacity: () => opacity,
 			transforms: () => transforms,

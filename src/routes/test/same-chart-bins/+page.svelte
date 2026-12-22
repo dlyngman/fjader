@@ -30,6 +30,8 @@
 	let showHistogram = $state(true);
 	let showKde = $state(true);
 	const density = [kde()];
+	/** Panel 5: its lines by band share one total, as the stacked bars do. */
+	const sharedDensity = [kde({ common: true })];
 
 	onMount(() => {
 		(async () => {
@@ -142,9 +144,9 @@
 
 		<h3>5. Stacked by distance band, kde lines by band: toggle kde.common in the palette</h3>
 		<p class="expect">
-			Over the kde lines, the command palette's kde.common: "common" (the default) and the stacked
-			bars add up to one density of area 1; "per series", each band's curve has area 1, and the
-			stacked bars follow without a rebuild (each band area 1, so the stack's area is 3).
+			Over the kde lines, the command palette's kde.common: "common" (as given) and the stacked bars
+			add up to one density of area 1; "per series", each band's curve has area 1, and the stacked
+			bars follow without a rebuild (each band area 1, so the stack's area is 3).
 		</p>
 		<div class="panel">
 			<ChartContainer xLabel="delay #5">
@@ -162,7 +164,7 @@
 					x={bin('delay', { steps: 150 })}
 					y={count()}
 					stroke="band"
-					transforms={density}
+					transforms={sharedDensity}
 				/>
 			</ChartContainer>
 		</div>

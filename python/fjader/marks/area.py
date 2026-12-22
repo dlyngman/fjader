@@ -19,6 +19,7 @@ class AreaYMark(Mark):
     y1: FieldSpec | None = None
     y2: FieldSpec | None = None
     fill: ColorChannel | None = None
+    stack: bool | None = None
     by: FieldSpec | None = None
     """One path per value of this column or expression (overrides the implicit grouping by fill)."""
     fill_opacity: float | None = None
@@ -41,6 +42,7 @@ class AreaXMark(Mark):
     x1: FieldSpec | None = None
     x2: FieldSpec | None = None
     fill: ColorChannel | None = None
+    stack: bool | None = None
     by: FieldSpec | None = None
     """One path per value of this column or expression (overrides the implicit grouping by fill)."""
     fill_opacity: float | None = None

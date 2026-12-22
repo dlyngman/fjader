@@ -22,6 +22,7 @@ import {
 } from './utils';
 import { buildReactiveConfig } from './utils/reactive-config';
 import { withImplicitStack } from '$lib/transforms';
+import { areaOptsOut } from '$lib/transforms/implicit-stack';
 import type { CurveType, FieldRef } from '$lib/types';
 
 /** An area's channels, named for what they are rather than for an axis. */
@@ -63,7 +64,22 @@ export function areaMark(host: MarkHost, area: AreaChannels): void {
 	const hi = $derived(area.hi() ?? area.value());
 	// Skip implicit stack for single-series areas: no-op that breaks zero-copy
 	const effectiveTransforms = $derived(
-		withImplicitStack(entry.transforms ?? [], hasExplicitBounds || !hasSeriesGrouping, V)
+		withImplicitStack(
+			entry.transforms ?? [],
+			areaOptsOut({ lo: area.lo(), hi: area.hi(), fill: entry.fill, by: entry.by }),
+			V,
+			entry.stack
+		)
+	);
+	const hasStackTransform = $derived(effectiveTransforms.some((t) => t.type === 'stack'));
+	/**
+	 * The 0 overlaid series start from, for a column's own values: a stack
+	 * would have brought it, and an aggregate's axis holds 0 (zeroBaselineFor).
+	 */
+	const overlaidFrom = $derived(
+		hasSeriesGrouping && !hasExplicitBounds && !hasStackTransform && !zeroBaselineFor(V, hi)
+			? 0
+			: undefined
 	);
 
 	// Map user-facing 'monotone' and 'bump' to the variant along the dimension axis
@@ -123,7 +139,6 @@ export function areaMark(host: MarkHost, area: AreaChannels): void {
 	/** The outline's colour, and the fill's activity it dims by (see area-outline.ts). */
 	const outline = $derived(outlineColor(entry.stroke, markColor));
 
-	const hasStackTransform = $derived(effectiveTransforms.some((t) => t.type === 'stack'));
 	const showBothBoundaries = $derived(typeof area.lo() === 'string' && !hasStackTransform);
 
 	// Config with _orderConfig for automatic ORDER BY (series, dimension) — reads from entry
@@ -197,9 +212,9 @@ export function areaMark(host: MarkHost, area: AreaChannels): void {
 		seriesScale: true,
 		// Area charts with aggregates should include zero in the domain
 		zeroBaseline: zeroBaselineFor(V, hi),
-		// A constant floor the author gave (not the default 0): the value axis
-		// reaches it (MarkLifecycleV2's constant ends).
-		constants: buildConstantsFromChannels({ [V1]: area.lo() })
+		// A constant floor the author gave (not the default 0), or the 0 overlaid
+		// series start from: the value axis reaches it (MarkLifecycleV2's constant ends).
+		constants: buildConstantsFromChannels({ [V1]: area.lo() ?? overlaidFrom })
 	});
 
 	const reactiveConfig = buildReactiveConfig(entry, {

@@ -133,13 +133,18 @@ export function axisRectMark(host: MarkHost, rect: AxisRectChannels): void {
 	);
 	const effectiveStat = $derived(entry.stat ?? ((adoptedStat || undefined) as BinStat | undefined));
 	const statProblem = $derived(binStatProblem(effectiveStat, channelSelect));
+	const stackedTransforms = $derived(
+		withImplicitStack(entry.transforms ?? [], hasExplicitBounds, V, entry.stack)
+	);
+	const hasStackTransform = $derived(stackedTransforms.some((t) => t.type === 'stack'));
 	const effectiveTransforms = $derived(
 		withBinStat(
-			withImplicitStack(entry.transforms ?? [], hasExplicitBounds, V),
+			stackedTransforms,
 			statProblem ? null : effectiveStat,
 			entry.common ??
 				(adoptedStat === 'density'
-					? () => chartContext.config.adoptedCommonFor(entry.table, channelSelect)
+					? () =>
+							chartContext.config.adoptedCommonFor(entry.table, channelSelect, hasStackTransform)
 					: undefined),
 			V
 		)
@@ -187,9 +192,12 @@ export function axisRectMark(host: MarkHost, rect: AxisRectChannels): void {
 		// Bars of an aggregate start at zero. A total over bins that follow the view
 		// is also held (distribution-axis.ts).
 		zeroBaseline: zeroBaselineFor(V, hi),
-		// A constant start the author gave (not the default 0): the value axis
-		// reaches it (MarkLifecycleV2's constant ends).
-		constants: buildConstantsFromChannels({ [V1]: rect.lo() })
+		// A constant start the author gave, or the 0 of an unstacked length (a
+		// stack brings its own): the value axis reaches it (MarkLifecycleV2's
+		// constant ends).
+		constants: buildConstantsFromChannels({
+			[V1]: rect.lo() ?? (hasExplicitBounds || hasStackTransform ? undefined : 0)
+		})
 	});
 
 	const reactiveConfig = buildReactiveConfig(entry, {
@@ -221,8 +229,6 @@ export function axisRectMark(host: MarkHost, rect: AxisRectChannels): void {
 	});
 
 	const instanceCount = $derived(computeInstanceCount(setup?.data, hi));
-
-	const hasStackTransform = $derived(effectiveTransforms.some((t) => t.type === 'stack'));
 
 	// --- DATA RESOLUTION ---
 

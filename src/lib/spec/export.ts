@@ -9,6 +9,7 @@ import type { ChartConfig, MarkEntry } from '$lib/config/ChartConfig.svelte';
 import { clampBinMultiplier } from '$lib/lod/bin-multiplier';
 import { lodParamBases } from '$lib/lod/recipe-params';
 import { isRollingAvgExpression, type SmoothMode } from '$lib/sql/rolling-avg';
+import { areaOptsOut } from '$lib/transforms/implicit-stack';
 import type { Transform } from '$lib/types';
 import { fieldRefToSpec, rollingAvgToSpec, tipToSpec } from './ExpressionParser';
 import {
@@ -18,7 +19,13 @@ import {
 	isColorFieldSpec
 } from './MarkRegistry';
 import type { PlotSpec, MarkSpec, TransformSpec } from './types';
-import { isKdeTransform, KDE_COMMON, KDE_PER_SERIES } from '$lib/transforms/kde';
+import {
+	combinesSeries,
+	isKdeTransform,
+	KDE_COMMON,
+	KDE_PER_SERIES,
+	kdeCommon
+} from '$lib/transforms/kde';
 import { roundAdjust } from '$lib/lod/recipe-params';
 
 /** Props handled specially (not passthrough) or internal-only (skip entirely). */
@@ -172,7 +179,12 @@ export function entryToMarkSpec(entry: MarkEntry, config: ChartConfig): MarkSpec
 
 	// Transforms — use stored spec (with topN overrides folded in), skip implicit stacks
 	if (entry.transforms && Array.isArray(entry.transforms)) {
-		const transformSpecs = serializeTransforms(entry.transforms, config, entry.id);
+		const transformSpecs = serializeTransforms(
+			entry.transforms,
+			config,
+			entry.id,
+			stacksByProp(entry) || combinesSeries(entry.transforms)
+		);
 		if (transformSpecs.length > 0) spec.transforms = transformSpecs;
 	}
 
@@ -201,10 +213,21 @@ export function entryToMarkSpec(entry: MarkEntry, config: ChartConfig): MarkSpec
 	return spec as unknown as MarkSpec;
 }
 
+/** Whether the mark's `stack` prop stacks its series: `true`, on a mark that can (as area-mark decides). */
+function stacksByProp(entry: MarkEntry): boolean {
+	if (entry.stack !== true) return false;
+	const { fill, by } = entry;
+	if (entry.markType === 'areay') return !areaOptsOut({ lo: entry.y1, hi: entry.y2, fill, by });
+	if (entry.markType === 'areax') return !areaOptsOut({ lo: entry.x1, hi: entry.x2, fill, by });
+	return true;
+}
+
 function serializeTransforms(
 	transforms: Transform[],
 	config: ChartConfig,
-	markId: string
+	markId: string,
+	/** The mark's series are stacked or normalized: what a kde()'s total defaults by. */
+	seriesCombined: boolean
 ): TransformSpec[] {
 	const result: TransformSpec[] = [];
 	for (const t of transforms) {
@@ -221,7 +244,7 @@ function serializeTransforms(
 				if (adjust !== 1) out.adjust = roundAdjust(adjust);
 				else delete out.adjust;
 				if (t.kde.stat === 'density') {
-					const base = t.kde.common() ? KDE_COMMON : KDE_PER_SERIES;
+					const base = kdeCommon(t, seriesCombined) ? KDE_COMMON : KDE_PER_SERIES;
 					const common = config.getParam(markId, 'kde.common', base);
 					if (common !== base || out.common !== undefined) out.common = common === KDE_COMMON;
 				}

@@ -7,8 +7,10 @@ import { describe, it, expect } from 'vitest';
 import { add, avg, column, count, max, median, min, mul, sql, sum } from '@uwdata/mosaic-sql';
 import { bin, isBinExpression } from '$lib/sql/bin';
 import { channelExprKind } from '$lib/sql/expression-utils';
-import { normalize } from '$lib/transforms';
+import type { ChartConfig, MarkEntry } from '$lib/config/ChartConfig.svelte';
+import { kde, normalize } from '$lib/transforms';
 import { fieldRefToSpec, resolveFieldSpec, resolveTipSpec, tipToSpec } from './ExpressionParser';
+import { entryToMarkSpec } from './export';
 import { parseTransforms } from './TransformParser';
 import type { TransformSpec } from './types';
 
@@ -101,5 +103,32 @@ describe('a transform through export and back', () => {
 		const spec = JSON.parse(JSON.stringify(normalize({ by: 'y2' }).spec)) as TransformSpec;
 		expect(spec).toEqual({ transform: 'normalize', by: 'y2' });
 		expect(parseTransforms([spec])[0].spec).toEqual({ transform: 'normalize', by: 'y2' });
+	});
+});
+
+describe('stack through export', () => {
+	const config = { getParam: (_id: string, _key: string, base: unknown) => base };
+	const exported = (stack: boolean | undefined) =>
+		entryToMarkSpec(
+			{
+				id: 'a',
+				markType: 'areay',
+				table: 't',
+				x: 'v',
+				y: 'n',
+				stack,
+				transforms: [kde()]
+			} as never as MarkEntry,
+			config as never as ChartConfig
+		) as { stack?: boolean; transforms?: TransformSpec[] };
+
+	it('is written where it was given, and not otherwise', () => {
+		expect(exported(false).stack).toBe(false);
+		expect(exported(true).stack).toBe(true);
+		expect(exported(undefined)).not.toHaveProperty('stack');
+	});
+
+	it('leaves no stack in the transforms that the mark did not have', () => {
+		expect(exported(true).transforms).toEqual([{ transform: 'kde' }]);
 	});
 });

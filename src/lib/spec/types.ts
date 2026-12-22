@@ -304,6 +304,8 @@ export interface BarXMarkSpec extends BaseMarkSpec {
 	x2?: FieldSpec;
 	y: FieldSpec;
 	fill?: ColorChannelSpec | null;
+	/** Whether rows at one place stack (default); `false` draws each from zero. */
+	stack?: boolean;
 	opacity?: number;
 	padding?: number;
 	paddingInner?: number;
@@ -325,6 +327,8 @@ export interface BarYMarkSpec extends BaseMarkSpec {
 	y1?: FieldSpec;
 	y2?: FieldSpec;
 	fill?: ColorChannelSpec | null;
+	/** Whether rows at one place stack (default); `false` draws each from zero. */
+	stack?: boolean;
 	opacity?: number;
 	padding?: number;
 	paddingInner?: number;
@@ -365,6 +369,8 @@ export interface AreaYMarkSpec extends BaseMarkSpec, ContinuousScaleTypeSpec {
 	y1?: FieldSpec;
 	y2?: FieldSpec;
 	fill?: ColorChannelSpec | null;
+	/** Whether series stack (default, except after a `kde()`); see AreaMarkY. */
+	stack?: boolean;
 	by?: FieldSpec | null;
 	fillOpacity?: number;
 	stroke?: string | null; // CSS constant
@@ -381,6 +387,8 @@ export interface AreaXMarkSpec extends BaseMarkSpec, ContinuousScaleTypeSpec {
 	x1?: FieldSpec;
 	x2?: FieldSpec;
 	fill?: ColorChannelSpec | null;
+	/** Whether series stack (default, except after a `kde()`); see AreaMarkY. */
+	stack?: boolean;
 	by?: FieldSpec | null;
 	fillOpacity?: number;
 	stroke?: string | null; // CSS constant
@@ -417,6 +425,8 @@ export interface RectXMarkSpec extends BaseMarkSpec {
 	y1?: FieldSpec | null;
 	y2?: FieldSpec | null;
 	fill?: ColorChannelSpec | null;
+	/** Whether rows at one place stack (default); `false` draws each from zero. */
+	stack?: boolean;
 	opacity?: number;
 	inset?: number;
 	dx?: number;
@@ -438,6 +448,8 @@ export interface RectYMarkSpec extends BaseMarkSpec {
 	y1?: FieldSpec;
 	y2?: FieldSpec;
 	fill?: ColorChannelSpec | null;
+	/** Whether rows at one place stack (default); `false` draws each from zero. */
+	stack?: boolean;
 	opacity?: number;
 	inset?: number;
 	dx?: number;

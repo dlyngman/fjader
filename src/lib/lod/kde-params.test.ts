@@ -161,9 +161,43 @@ describe('exportSpec folds the KDE params', () => {
 			transforms: () => [kde({ bandwidth: 3 })]
 		});
 		config.setParam('kde-1', 'kde.adjust', 1.6789, 1);
-		config.setParam('kde-1', 'kde.common', KDE_PER_SERIES, KDE_COMMON);
+		config.setParam('kde-1', 'kde.common', KDE_COMMON, KDE_PER_SERIES);
 		const transforms = (exportSpec(config).marks[0] as { transforms?: unknown[] }).transforms;
-		expect(transforms).toEqual([{ transform: 'kde', bandwidth: 3, adjust: 1.7, common: false }]);
+		expect(transforms).toEqual([{ transform: 'kde', bandwidth: 3, adjust: 1.7, common: true }]);
+	});
+
+	it('writes per series for a stacked density, whose default is one total', () => {
+		const config = new ChartConfig();
+		config.registerMark('kde-1', 'areay', {
+			table: () => 'flights',
+			x: () => 'delay',
+			y: () => 'n',
+			fill: () => 's',
+			stack: () => true,
+			transforms: () => [kde()]
+		});
+		const exported = () => (exportSpec(config).marks[0] as { transforms?: unknown[] }).transforms;
+		expect(exported()).toEqual([{ transform: 'kde' }]);
+		config.setParam('kde-1', 'kde.common', KDE_PER_SERIES, KDE_COMMON);
+		expect(exported()).toEqual([{ transform: 'kde', common: false }]);
+	});
+
+	it.each([
+		['explicit edges', { y1: () => 0, fill: () => 's' }],
+		['no series', {}]
+	])('keeps a picked total where stack: true stacks nothing: %s', (_name, props) => {
+		const config = new ChartConfig();
+		config.registerMark('kde-1', 'areay', {
+			table: () => 'flights',
+			x: () => 'delay',
+			y: () => 'n',
+			stack: () => true,
+			transforms: () => [kde()],
+			...props
+		});
+		config.setParam('kde-1', 'kde.common', KDE_COMMON, KDE_PER_SERIES);
+		const transforms = (exportSpec(config).marks[0] as { transforms?: unknown[] }).transforms;
+		expect(transforms).toEqual([{ transform: 'kde', common: true }]);
 	});
 
 	it('writes nothing for a factor of 1 and an unchanged total', () => {

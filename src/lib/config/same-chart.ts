@@ -248,8 +248,8 @@ export interface StatOffer {
 	key: string;
 	markId: string;
 	stat: 'density' | 'rate';
-	/** The authored common, before the palette's override (kde.common()). */
-	common: () => boolean;
+	/** The authored common, before the palette's override (kde.common()); null: not given. */
+	common: () => boolean | null;
 	priority: number;
 }
 

@@ -10,8 +10,9 @@
 	 *    one total for the blocks or each its own.
 	 * 2, 3 and 5 are binned finer (150 steps: delay is in whole minutes, so one
 	 * value a bin) than 1's histogram.
-	 * 3. Departure time by distance band, density areas stacked: kde() then
-	 *    the implicit JS stack, the bands adding up to area 1.
+	 * 3. Departure time by distance band, density areas: overlaid (the default
+	 *    after a kde(), each band of area 1) or stacked (a stackY() after it),
+	 *    the bands adding up to area 1.
 	 * 5. Delay as an unstacked density area: its drawn top (y2) smoothed too.
 	 * 4. Distance, with a brush that filters 1 to 3 and 5.
 	 *
@@ -23,7 +24,7 @@
 	 */
 	import { count } from '@uwdata/mosaic-sql';
 	import { onMount } from 'svelte';
-	import { initFjader, kde } from '$lib';
+	import { initFjader, kde, stackY } from '$lib';
 	import {
 		ChartContainer,
 		Frame,
@@ -50,6 +51,9 @@
 	// eases the axis and does not rebuild the marks.
 	const counts = [kde({ stat: 'count' })];
 	const density = [kde()];
+	const stackedDensity = [kde(), stackY()];
+	/** Chart 3: the bands stacked, or over one another. */
+	let stacked = $state(true);
 	const chosen = [kde({ bandwidth: () => bandwidth, common: () => common })];
 
 	onMount(() => {
@@ -159,11 +163,22 @@
 			</ChartContainer>
 		</div>
 
-		<h3>3. Departure time by distance band, stacked</h3>
+		<h3>3. Departure time by distance band, stacked or overlaid</h3>
 		<p class="expect">
 			Smooth bands stacked without gaps or crossings, adding up to area 1; the edges at 0 and 24 h
 			meet the axis instead of dipping. Shift+scroll: smoother or sharper, still adding up to 1.
+			Overlaid: each band's own curve of area 1, from 0 and see-through, the y axis fitting the
+			tallest; hover names the nearest curve.
 		</p>
+		<div class="controls">
+			<label
+				><input type="radio" name="stacked" checked={stacked} onchange={() => (stacked = true)} /> stacked</label
+			>
+			<label
+				><input type="radio" name="stacked" checked={!stacked} onchange={() => (stacked = false)} />
+				overlaid</label
+			>
+		</div>
 		<div class="panel">
 			<ChartContainer xLabel="time #3" yLabel="density (1/h) #3">
 				<Frame />
@@ -174,7 +189,7 @@
 					x={bin('time', { steps: 150 })}
 					y={count()}
 					fill="dist_band"
-					transforms={density}
+					transforms={stacked ? stackedDensity : density}
 					selection="brush"
 				/>
 			</ChartContainer>

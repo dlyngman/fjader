@@ -162,8 +162,8 @@ describe('kde() on a padded line, against DuckDB', () => {
 
 	it('density and rate are the same curves at 60 and 120 bins', async () => {
 		for (const stat of ['density', 'rate'] as const) {
-			const coarse = await run(2.5, { stat }, { width: 1, table: 'spread' });
-			const fine = await run(2.5, { stat }, { width: 0.5, table: 'spread' });
+			const coarse = await run(2.5, { stat, common: true }, { width: 1, table: 'spread' });
+			const fine = await run(2.5, { stat, common: true }, { width: 0.5, table: 'spread' });
 			if (coarse.layout.kind !== 'grid' || fine.layout.kind !== 'grid')
 				throw new Error('not a grid');
 			const S = coarse.layout.series;
