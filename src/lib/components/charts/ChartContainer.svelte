@@ -22,7 +22,7 @@
 	import type { ValueFormat } from '$lib/scales/LinearScaleState.svelte';
 	import { problemView, type ProblemView } from './problem-view';
 	import ProblemBox from './ProblemBox.svelte';
-	import { FACET_LABEL_HEIGHT, hasTopYTitle } from './facet-margin';
+	import { FACET_LABEL_HEIGHT, hasTopYTitle, legendOverlap } from './facet-margin';
 	import { GROUP_COLUMN_WIDTH, groupToName, LABEL_ROW_HEIGHT } from '../axes/group-row';
 	import ChartCell from './ChartCell.svelte';
 	import {
@@ -242,6 +242,11 @@
 		fx && marginOverride.top === undefined && hasTopYTitle(declarationRegistry.axes)
 			? FACET_LABEL_HEIGHT
 			: 0
+	);
+
+	/** How far a top legend reaches down over the cells: not onto a y title there. */
+	const topLegendOverlap = $derived(
+		legendOverlap(cellMargin.top + facetTitleRoom, hasTopYTitle(declarationRegistry.axes))
 	);
 
 	// Layout — used for chartId (stable UUID) and legend positioning
@@ -811,6 +816,7 @@
 			class:legend-top-reserved={topLegends.some((l) => l.inferred)}
 			style:padding-left="{cellMargin.left + groupColumnRoom}px"
 			style:padding-right="{cellMargin.right}px"
+			style:margin-bottom="-{topLegendOverlap}px"
 		>
 			{#each topLegends as declared (declared)}
 				{@render declared.snippet()}
@@ -980,7 +986,6 @@
 
 	.legend-top {
 		flex-shrink: 0;
-		margin-bottom: -20px;
 		position: relative;
 		z-index: 4;
 	}

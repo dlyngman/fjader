@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { hasTopYTitle } from './facet-margin';
+import { hasTopYTitle, legendOverlap } from './facet-margin';
 import type { AxisSpec } from '../axes/axis-spec';
 
 const axis = (spec: Partial<AxisSpec>): AxisSpec => ({
@@ -24,5 +24,15 @@ describe('hasTopYTitle', () => {
 		expect(hasTopYTitle([axis({ titlePlacement: 'top', title: false })])).toBe(false);
 		expect(hasTopYTitle([axis({ side: 'bottom', titlePlacement: 'top' })])).toBe(false);
 		expect(hasTopYTitle([])).toBe(false);
+	});
+});
+
+describe('legendOverlap', () => {
+	it('keeps a top legend off a y title above the plot', () => {
+		expect(legendOverlap(30, false)).toBe(20);
+		expect(legendOverlap(30, true)).toBe(4);
+		expect(legendOverlap(10, true)).toBe(0);
+		// A facet grid's margin, grown for the cells' labels, holds both.
+		expect(legendOverlap(52, true)).toBe(20);
 	});
 });
