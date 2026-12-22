@@ -38,8 +38,7 @@ const UNUSED_AXIS_SOURCE = '__unused-axis__';
 import { FacetCellScales } from './FacetCellScales';
 import {
 	LinearScaleState,
-	DEFAULT_PAN_LIMIT,
-	DEFAULT_ZOOM_LIMIT,
+	type AxisClaim,
 	type ValueFormat
 } from '$lib/scales/LinearScaleState.svelte';
 
@@ -190,23 +189,20 @@ export class ChartScales {
 				}
 			}
 
-			// Apply zoom/pan limits and disable flags (props: reactive through getters)
-			this.#applyPanZoom(
-				this.#xScaleInstance,
-				this.config.xZoomLimit,
-				this.config.xPanLimit,
-				this.config.xDisableZoom,
-				this.#appliedPanZoom.x
-			);
-			this.#applyPanZoom(
-				this.#yScaleInstance,
-				this.config.yZoomLimit,
-				this.config.yPanLimit,
-				this.config.yDisableZoom,
-				this.#appliedPanZoom.y
-			);
-			this.#applyPinned('x', this.#xScaleInstance, this.config.xDomain ?? null);
-			this.#applyPinned('y', this.#yScaleInstance, this.config.yDomain ?? null);
+			// Limits and pinned ends (props: reactive through getters)
+			const { config } = this;
+			this.#claimAxis('x', {
+				zoomLimit: config.xZoomLimit,
+				panLimit: config.xPanLimit,
+				disableZoom: config.xDisableZoom,
+				pinned: config.xDomain ?? null
+			});
+			this.#claimAxis('y', {
+				zoomLimit: config.yZoomLimit,
+				panLimit: config.yPanLimit,
+				disableZoom: config.yDisableZoom,
+				pinned: config.yDomain ?? null
+			});
 		});
 
 		// Effect: the chart's axis formats on its scales, for charts sharing a
@@ -252,62 +248,18 @@ export class ChartScales {
 		this.#setupSelectionLink('y');
 	}
 
-	/**
-	 * What this chart set on each axis scale, so it clears only that. Axis
-	 * scales are shared through the registry: a chart that names no limit must
-	 * leave another chart's alone, but one whose prop goes back to unset (or
-	 * `disableZoom` to false) undoes what it set. The scales are no longer
-	 * rebuilt when a prop changes, which is what used to hide that nothing was
-	 * ever undone.
-	 *
-	 * Two limits, by design:
-	 * - The record is per axis, not per scale instance. If a relabel moves the
-	 *   axis to another scale in the same update that this chart's prop goes
-	 *   back to unset, the reset lands on the new scale (perhaps another
-	 *   chart's) and the old one keeps this chart's value. Storing the instance
-	 *   with the record would fix that, should it ever matter.
-	 * - A shared scale holds one value: when two charts set a limit on it and
-	 *   the last to set it unsets, it goes back to the default, not to the
-	 *   other chart's value.
-	 */
-	#appliedPanZoom = {
-		x: { zoom: false, pan: false, disable: false },
-		y: { zoom: false, pan: false, disable: false }
-	};
-
-	#applyPanZoom(
-		inst: ScaleStateInstance | null,
-		zoomLimit: number | undefined,
-		panLimit: number | undefined,
-		disableZoom: boolean | undefined,
-		applied: { zoom: boolean; pan: boolean; disable: boolean }
-	): void {
-		if (!isPanZoomScale(inst)) return;
-		if (zoomLimit !== undefined) inst.setZoomLimit(zoomLimit);
-		else if (applied.zoom) inst.setZoomLimit(DEFAULT_ZOOM_LIMIT);
-		applied.zoom = zoomLimit !== undefined;
-
-		if (panLimit !== undefined) inst.setPanLimit(panLimit);
-		else if (applied.pan) inst.setPanLimit(DEFAULT_PAN_LIMIT);
-		applied.pan = panLimit !== undefined;
-
-		if (disableZoom) inst.disableZoom = true;
-		else if (applied.disable) inst.disableZoom = false;
-		applied.disable = !!disableZoom;
-	}
-
-	/** The scale each axis's pinned domain was last set on, so unsetting clears only that. */
-	#pinnedOn: { x: LinearScaleState | null; y: LinearScaleState | null } = { x: null, y: null };
+	/** The scale each axis's claims are on (LinearScaleState.claim), to withdraw them from it. */
+	#claimedOn: { x: LinearScaleState | null; y: LinearScaleState | null } = { x: null, y: null };
 	#warnedPinnedBand = { x: false, y: false };
 
 	/**
-	 * Pin an axis's domain ends (`xDomain`), or give them back to the data. On
-	 * the chart's own scale unless the axis is in a named group (#chartAxisScaleConfig),
-	 * so a label shared with another chart does not pin that chart's axis too.
+	 * What this chart asks of an axis's scale, which other charts may share: its
+	 * limits and its pinned ends (`xDomain`). Withdrawn by #leaveScale. A pinned
+	 * axis is the chart's own unless it is in a named group (#axisKey).
 	 */
-	#applyPinned(axis: 'x' | 'y', inst: ScaleStateInstance | null, domain: AxisDomain | null): void {
-		const previous = this.#pinnedOn[axis];
-		if (domain && inst && !(inst instanceof LinearScaleState)) {
+	#claimAxis(axis: 'x' | 'y', asked: AxisClaim): void {
+		const inst = axis === 'x' ? this.#xScaleInstance : this.#yScaleInstance;
+		if (asked.pinned && inst && !(inst instanceof LinearScaleState)) {
 			if (!this.#warnedPinnedBand[axis]) {
 				this.#warnedPinnedBand[axis] = true;
 				console.warn(
@@ -316,10 +268,22 @@ export class ChartScales {
 				);
 			}
 		}
-		const scale = domain && inst instanceof LinearScaleState ? inst : null;
-		if (previous && previous !== scale) untrack(() => previous.setPinnedDomain(null));
-		if (scale) untrack(() => scale.setPinnedDomain(domain));
-		this.#pinnedOn[axis] = scale;
+		const scale = inst instanceof LinearScaleState ? inst : null;
+		untrack(() => scale?.claim(`${this.chartId}:${axis}`, asked));
+		this.#claimedOn[axis] = scale;
+	}
+
+	/**
+	 * An axis is about to move off its scale, or the chart to go: take back what
+	 * it asked of the scale, and the pointer's place if this chart put it there.
+	 */
+	#leaveScale(axis: 'x' | 'y'): void {
+		untrack(() => {
+			this.#claimedOn[axis]?.claim(`${this.chartId}:${axis}`, null);
+			this.#hoveredOn[axis]?.hover.clear(this.chartId);
+		});
+		this.#claimedOn[axis] = null;
+		this.#hoveredOn[axis] = null;
 	}
 
 	/**
@@ -582,6 +546,10 @@ export class ChartScales {
 		const oldY = this.#yScaleInstance;
 		const nextX = xConfig ? this.#acquire(this.#axisKey('x', xConfig), this.chartId) : oldX;
 		const nextY = yConfig ? this.#acquire(this.#axisKey('y', yConfig), this.chartId) : oldY;
+		// What the chart had on a scale goes before the chart does: with no other
+		// chart on it the scale is then destroyed, and must not be moved after.
+		if (oldX !== nextX) this.#leaveScale('x');
+		if (oldY !== nextY) this.#leaveScale('y');
 		if (oldX && oldX !== nextX && oldX !== nextY) {
 			this.#scaleRegistry.deregisterChart(oldX, this.chartId);
 		}
@@ -943,8 +911,10 @@ export class ChartScales {
 	};
 
 	clearCurrentDataPoints = (): void => {
-		if (this.#xScaleInstance) this.#xScaleInstance.currentDataPoint = null;
-		if (this.#yScaleInstance) this.#yScaleInstance.currentDataPoint = null;
+		this.#hoveredOn.x?.hover.clear(this.chartId);
+		this.#hoveredOn.y?.hover.clear(this.chartId);
+		this.#hoveredOn.x = null;
+		this.#hoveredOn.y = null;
 	};
 
 	#isContinuous(axis: 'x' | 'y'): boolean {
@@ -956,21 +926,21 @@ export class ChartScales {
 		innerWidth: number,
 		innerHeight: number
 	): void => {
-		if (this.#yScaleInstance?.invertScreenToData) {
-			this.#yScaleInstance.currentDataPoint = this.#yScaleInstance.invertScreenToData(
-				innerPoint.y,
-				innerHeight,
-				true
-			);
+		const x = this.#xScaleInstance;
+		const y = this.#yScaleInstance;
+		const on = this.#hoveredOn;
+		if (y?.invertScreenToData) {
+			y.hover.set(this.chartId, y.invertScreenToData(innerPoint.y, innerHeight, true));
+			on.y = y;
 		}
-		if (this.#xScaleInstance?.invertScreenToData) {
-			this.#xScaleInstance.currentDataPoint = this.#xScaleInstance.invertScreenToData(
-				innerPoint.x,
-				innerWidth,
-				false
-			);
+		if (x?.invertScreenToData) {
+			x.hover.set(this.chartId, x.invertScreenToData(innerPoint.x, innerWidth, false));
+			on.x = x;
 		}
 	};
+
+	/** The scales this chart last wrote the pointer's place on. */
+	#hoveredOn: { x: ScaleStateInstance | null; y: ScaleStateInstance | null } = { x: null, y: null };
 
 	resetZoom = (resetX = true, resetY = true): void => {
 		if (resetX && this.#isContinuous('x') && this.#xScaleInstance) {
@@ -1223,6 +1193,10 @@ export class ChartScales {
 	}
 
 	destroy(): void {
+		// Off the scales other charts go on with, while this one still has them.
+		this.#leaveScale('x');
+		this.#leaveScale('y');
+
 		this.#entranceGateOff?.();
 		this.#entranceGateOff = null;
 		this.#reorder?.destroy();

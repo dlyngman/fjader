@@ -277,6 +277,8 @@
 		chartHover.pan(layout.chartId, false);
 		gpuCoordinator.setPanning(layout.chartId, false);
 		gpuCoordinator.clearPointer(layout.chartId);
+		// A cell of a grid can go under the pointer while its chart stays.
+		if (currentInnerX !== null) scales?.clearCurrentDataPoints();
 	});
 	onMount(() => () => hoverSettle.leave());
 
