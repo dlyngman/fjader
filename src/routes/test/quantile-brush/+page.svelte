@@ -4,15 +4,19 @@
 	 * plot's quartiles cannot come from a preagg table (sufficient-statistics.ts),
 	 * so every brush move reads the base table.
 	 *
-	 * Run session (about 20 s; the page scripts the pointer):
+	 * Run session (about 25 s; the page scripts the pointer):
 	 * - engine: the box's statement alone, one at a time, no chart waiting on
 	 *   it, 20 times each with another range: three quantile_cont, one with a
 	 *   list of three, three approx_quantile, and min/avg/max.
 	 * - quantile-1, quantile-4: a 3 s brush over one box chart, then four.
+	 * - quantile-4-slide: a narrow brush slid from the short flights, where most
+	 *   are, out to the longest and back: the boxes sink (long flights are early
+	 *   more often) and rise again.
 	 * - plain-4: the same four on min, avg and max, which preagg tables answer.
 	 *
 	 * Save log: quantile-brush.json (every statement, and the table shown).
 	 * Too slow is over 16 ms a quantile read, p50, in quantile-4; the aim is 8.
+	 * The longest pause is between two updates of one mark: past 100 ms it shows.
 	 */
 	import { avg, count, max, median, min } from '@uwdata/mosaic-sql';
 	import { onMount, tick } from 'svelte';
@@ -85,8 +89,35 @@
 		);
 	}
 
-	/** One brush over the distance histogram: hover, the preagg builds, a 3 s drag, clear. */
-	async function brush(name) {
+	/** A narrow brush drawn over the short flights, then held by its body to the longest and back, in 4 s. */
+	async function slide(name, svg, at, y) {
+		pointer(svg, 'pointerdown', at(0.9), y, 1);
+		pointer(svg, 'pointerup', at(0.9), y, 0);
+		await sleep(200);
+		pointer(svg, 'pointerdown', at(0.02), y, 1);
+		for (const f of [0.08, 0.14, 0.2]) {
+			await frame();
+			pointer(svg, moveType, at(f), y, 1);
+		}
+		pointer(svg, 'pointerup', at(0.2), y, 0);
+		await sleep(300);
+		const body = document.querySelector('[data-chart="brush"] [data-brush-handle="move"]');
+		if (!body) throw new Error('the brush to slide was not drawn');
+		pointer(body, 'pointerdown', at(0.11), y, 1);
+		const start = performance.now();
+		for (;;) {
+			await frame();
+			const t = Math.min(1, (performance.now() - start) / 4000);
+			pointer(svg, moveType, at(0.11 + 0.75 * (t < 0.5 ? t * 2 : 2 - t * 2)), y, 1);
+			if (t >= 1) break;
+		}
+		windows[name] = { start, end: performance.now() };
+		pointer(svg, 'pointerup', at(0.11), y, 0);
+		await sleep(500);
+	}
+
+	/** One brush over the distance histogram: hover, the preagg builds, a 3 s drag, `slides` or not, clear. */
+	async function brush(name, slides) {
 		const svg = brushSvg();
 		const r = brushPlot();
 		const y = r.top + r.height / 2;
@@ -108,6 +139,7 @@
 		windows[name] = { start, end: performance.now() };
 		pointer(svg, 'pointerup', at(0.25), y, 0);
 		await sleep(500);
+		if (slides) await slide(`${name}-slide`, svg, at, y);
 		pointer(svg, 'pointerdown', at(0.9), y, 1);
 		pointer(svg, 'pointerup', at(0.9), y, 0);
 		pointer(svg, 'pointerleave', r.right + 1, r.top - 1);
@@ -163,7 +195,7 @@
 				shown = { aggregate, charts };
 				await tick();
 				await sleep(1200);
-				await brush(`${aggregate}-${charts}`);
+				await brush(`${aggregate}-${charts}`, aggregate === 'quantile' && charts === 4);
 			}
 		} catch (error) {
 			loadError = error.message;
@@ -177,10 +209,10 @@
 
 	const at = (sorted, p) =>
 		sorted[Math.min(sorted.length - 1, Math.floor(p * sorted.length))] ?? NaN;
-	function row(name, what, work, age = []) {
+	function row(name, what, work, age = [], pause = NaN) {
 		const w = work.toSorted((a, b) => a - b);
 		const a = age.toSorted((x, y) => x - y);
-		return { name, what, n: w.length, p50: at(w, 0.5), p95: at(w, 0.95), age: at(a, 0.5) };
+		return { name, what, n: w.length, p50: at(w, 0.5), p95: at(w, 0.95), age: at(a, 0.5), pause };
 	}
 	/**
 	 * Per brush, its charts' reads: the work of each (from when it was sent, or
@@ -193,7 +225,10 @@
 		for (const [name, { start, end }] of Object.entries(windows)) {
 			const last = {};
 			/** Apart: the whiskers' min and max come from a preagg table, and would flatter the box. */
-			const kinds = { quantiles: { work: [], age: [] }, 'other reads': { work: [], age: [] } };
+			const kinds = {
+				quantiles: { work: [], age: [], landed: {}, pause: 0 },
+				'other reads': { work: [], age: [], landed: {}, pause: 0 }
+			};
 			for (const s of sorted) {
 				const from = Math.max(s.start, last[s.connection] ?? 0);
 				last[s.connection] = Math.max(last[s.connection] ?? 0, s.end);
@@ -202,9 +237,13 @@
 				const kind = kinds[/quantile_cont|median/i.test(s.sql) ? 'quantiles' : 'other reads'];
 				kind.work.push(s.end - from);
 				if (s.requested !== undefined) kind.age.push(s.end - s.requested);
+				if (s.caller) {
+					kind.pause = Math.max(kind.pause, s.end - (kind.landed[s.caller] ?? s.end));
+					kind.landed[s.caller] = s.end;
+				}
 			}
-			for (const [kind, { work, age }] of Object.entries(kinds)) {
-				if (work.length) out.push(row(name, kind, work, age));
+			for (const [kind, { work, age, pause }] of Object.entries(kinds)) {
+				if (work.length) out.push(row(name, kind, work, age, pause));
 			}
 		}
 		return out;
@@ -257,20 +296,23 @@
 				{running ? 'running…' : done ? 'done (reload to rerun)' : 'Run session'}
 			</button>
 			<button disabled={!done} onclick={save}>Save log</button>
-			{#if running}<span>about 20 s: don't move the mouse</span>{/if}
+			{#if running}<span>about 25 s: don't move the mouse</span>{/if}
 		</header>
 
 		{#if rows.length}
 			<table>
 				<thead>
-					<tr><th>phase</th><th></th><th>n</th><th>p50 ms</th><th>p95 ms</th><th>age p50 ms</th></tr
+					<tr
+						><th>phase</th><th></th><th>n</th><th>p50 ms</th><th>p95 ms</th><th>age p50 ms</th><th
+							>longest pause ms</th
+						></tr
 					>
 				</thead>
 				<tbody>
 					{#each rows as r (r.name + r.what)}
 						<tr>
 							<td>{r.name}</td><td>{r.what}</td><td>{r.n}</td>
-							<td>{fmt(r.p50)}</td><td>{fmt(r.p95)}</td><td>{fmt(r.age)}</td>
+							<td>{fmt(r.p50)}</td><td>{fmt(r.p95)}</td><td>{fmt(r.age)}</td><td>{fmt(r.pause)}</td>
 						</tr>
 					{/each}
 				</tbody>
@@ -282,7 +324,12 @@
 			<div class="charts">
 				{#each CATEGORIES.slice(0, shown.charts) as category (category)}
 					<div class="chart">
-						<ChartContainer xLabel={category} yLabel={`delay (min), ${shown.aggregate}`}>
+						<!-- The boxes' own range: the whiskers, the extremes, run past it. -->
+						<ChartContainer
+							xLabel={category}
+							yLabel={`delay (min), ${shown.aggregate}`}
+							yDomain={[-30, 50]}
+						>
 							<Frame /><AxisLeft /><AxisBottom />
 							<RuleMarkX
 								table="quantile_flights"
