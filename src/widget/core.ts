@@ -7,7 +7,7 @@
 
 import { render as fjaderRender } from '$lib/spec';
 import { getOrCreateQueryEngine } from '$lib/spec/LazyQueryEngine';
-import { clearRenderProblem, showRenderProblem } from '$lib/spec/render-problem';
+import { showRenderProblem } from '$lib/spec/render-problem';
 import { isLoaded, loadArrowIPCTable } from './loadArrowIPC';
 
 export interface ManifestEntry {
@@ -54,10 +54,8 @@ export async function renderFromData(
 	return fjaderRender(el, spec, { queryEngine });
 }
 
-/** Say in the element why its chart is not drawn, as render() does for what fails there. */
+/** Say in the element why its chart is not drawn, unless render() has: tables can fail before it. */
 export function showError(el: HTMLElement, err: unknown): void {
-	clearRenderProblem(el);
-	el.innerHTML = '';
 	showRenderProblem(el, err);
 	console.error('[fjader] render failed:', err);
 }

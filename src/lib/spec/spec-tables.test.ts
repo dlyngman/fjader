@@ -115,6 +115,24 @@ describe('new data under a name', () => {
 		expect(await one.value()).toBe(2);
 	});
 
+	it('is ready for every chart that asked for it once what was read before is dropped', async () => {
+		const old = await loadTables(one.engine, { t: inline(1), u: inline(1) }, page());
+		old();
+		let cleared = false;
+		const clear = vi.spyOn(one.engine, 'clearQueryCache').mockImplementation(async () => {
+			await new Promise((r) => setTimeout(r, 20));
+			cleared = true;
+		});
+		const next = { t: inline(2), u: inline(2) };
+		const ready = await Promise.all(
+			[0, 1].map(() => loadTables(one.engine, next, page()).then(() => cleared))
+		);
+		expect(ready).toEqual([true, true]);
+		// Once for both tables.
+		expect(clear).toHaveBeenCalledTimes(1);
+		expect([await one.value('t'), await one.value('u')]).toEqual([2, 2]);
+	});
+
 	it('drops what was read from the old rows also when the new ones fail to load', async () => {
 		const release = await loadTables(one.engine, { t: inline(1) }, page());
 		release();

@@ -59,17 +59,24 @@ export async function loadTables(
 
 	const use: Use = { user, shown: user.isConnected };
 	const taken: LoadedTable[] = [];
-	let replaced = false;
+	// What was read from rows replaced (results, columns, categories) is dropped
+	// once for the call, when all its replacements are in or have failed. Part of
+	// their loading: a chart that shares one of them must not read before it.
+	const replacements: Promise<void>[] = [];
+	let dropped: Promise<void> | null = null;
+	const dropOldReads = () =>
+		(dropped ??= Promise.allSettled(replacements).then(() => engine.clearQueryCache()));
 	for (const { name, spec, key, from } of wanted) {
 		const held = tables.get(name);
 		let table = held;
 		if (!table || table.key !== key) {
-			if (held) replaced = true;
+			const loading = load(engine, mosaic, name, spec, held?.loaded);
+			if (held) replacements.push(loading);
 			const made: LoadedTable = {
 				key,
 				from,
 				uses: new Set(),
-				loaded: load(engine, mosaic, name, spec, held?.loaded).catch((error) => {
+				loaded: (held ? loading.finally(dropOldReads) : loading).catch((error) => {
 					// Not held: the next call tries again.
 					if (tables.get(name) === made) tables.delete(name);
 					throw error;
@@ -85,9 +92,6 @@ export async function loadTables(
 	};
 
 	const loads = await Promise.allSettled(taken.map((table) => table.loaded));
-	// What was read from the rows replaced (results, columns, categories), also
-	// where their successor failed to load: they are dropped by then.
-	if (replaced) await engine.clearQueryCache();
 	const failed = loads.find((load) => load.status === 'rejected');
 	if (failed) {
 		release();

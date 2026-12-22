@@ -8,25 +8,24 @@ import { mount, unmount } from 'svelte';
 import RenderProblem from './RenderProblem.svelte';
 import type { FjaderSpec } from './types';
 
-const shown = new WeakMap<HTMLElement, ReturnType<typeof mount>>();
+const shown = new WeakMap<HTMLElement, { error: unknown; box: ReturnType<typeof mount> }>();
 
-/** Show why nothing is drawn in `target`, in place of what it said before. */
+/** Show why nothing is drawn in `target`, in place of what it said before; nothing if it says so already. */
 export function showRenderProblem(target: HTMLElement, error: unknown, spec?: FjaderSpec): void {
+	if (shown.get(target)?.error === error) return;
 	clearRenderProblem(target);
 	const { width, height } = spec?.plot ?? {};
-	shown.set(
+	const box = mount(RenderProblem, {
 		target,
-		mount(RenderProblem, {
-			target,
-			props: {
-				message: problemText(error),
-				// The one way to be rid of it but another render(): a failed one has no handle.
-				ondismiss: () => clearRenderProblem(target),
-				width,
-				height
-			}
-		})
-	);
+		props: {
+			message: problemText(error),
+			// The one way to be rid of it but another render(): a failed one has no handle.
+			ondismiss: () => clearRenderProblem(target),
+			width,
+			height
+		}
+	});
+	shown.set(target, { error, box });
 }
 
 /** Take away what showRenderProblem put in `target`, if anything. */
@@ -34,7 +33,7 @@ export function clearRenderProblem(target: HTMLElement): void {
 	const problem = shown.get(target);
 	if (!problem) return;
 	shown.delete(target);
-	void unmount(problem);
+	void unmount(problem.box);
 }
 
 /** An error's first line: DuckDB lists candidates and quotes the SQL after it. */
