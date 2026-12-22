@@ -13,7 +13,7 @@
 		/**
 		 * Each in its group's part of the band, as grouped bars: `group` by the
 		 * field of `stroke`, or `group="species"` where the stroke is one colour.
-		 * For rules over a range at a category, as whiskers.
+		 * For rules at a category, as whiskers.
 		 */
 		group?: boolean | FieldRef;
 		strokeWidth?: number;

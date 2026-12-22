@@ -231,7 +231,7 @@ export function ruleMark(rule: RuleChannels, props: RuleProps): RuleView {
 	// Whiskers each in its group's part of the band, as the box they belong to.
 	const grouping = new MarkGroup({
 		markId,
-		group: () => (entry && hasExtent ? (entry.group as GroupProp) : null),
+		group: () => (entry ? (entry.group as GroupProp) : null),
 		axis: P,
 		band: rule.position,
 		color: markColor,
