@@ -83,7 +83,7 @@ export interface PlotSpec {
 	yTitleOffset?: number | 'auto';
 	/** Where along the x axis its title sits (AxisBottom.titleAnchor). */
 	xTitleAnchor?: 'start' | 'center' | 'end';
-	/** Rows of x tick labels: 1 leaves a grouped mark's groups unnamed, 2 always names them (AxisBottom.rows). */
+	/** Rows of x tick labels: 1 leaves a grouped mark's groups unnamed and a time axis in one row, 2 always draws both (AxisBottom.rows). */
 	xRows?: 1 | 2;
 	/** Columns of y tick labels: 1 leaves the groups unnamed, 2 always names them (AxisLeft.rows). */
 	yRows?: 1 | 2;

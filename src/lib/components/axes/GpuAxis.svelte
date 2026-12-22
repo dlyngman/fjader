@@ -2,6 +2,8 @@
 	import { getContext, onDestroy, untrack } from 'svelte';
 	import { hasEntered } from '$lib/scales/entered';
 	import { guideOrigin } from '$lib/scales/time-origin';
+	import { hasDateRows } from '$lib/scales/date-rows';
+	import { TimeScaleState } from '$lib/scales/TimeScaleState.svelte';
 	import AxisRenderer from '../rendering/AxisRenderer.svelte';
 	import { dimsBySelection } from '$lib/components/rendering/activity-reads';
 	import { clearTitleOffset, defaultTitleOffset, textWidth } from './axis-title';
@@ -83,6 +85,18 @@
 				value: unknown
 			) => string;
 		return String;
+	});
+
+	/** Whether this is a time axis written in two rows (date-rows.ts). Bottom axis only. */
+	const dateRows: boolean = $derived.by(() => {
+		const s = scale;
+		if (axis !== 'x' || !(s instanceof TimeScaleState)) return false;
+		return hasDateRows({
+			rows: spec.rows,
+			format: s.axisFormat(spec.tickFormat),
+			margin: c.margin.bottom,
+			titled: spec.title && !!c.xTitle
+		});
 	});
 
 	// --- Label strings → atlas slots ---
@@ -233,6 +247,8 @@
 	let ticks = $state(new Float32Array(64));
 	let back = new Float32Array(64);
 	let count = $state(0);
+	/** The periods after them: a time axis's second row. */
+	let periodCount = $state(0);
 	let plotSpace = $state(false);
 	/**
 	 * What the committed ticks' values are counted from, on a time scale (the
@@ -250,11 +266,15 @@
 		return back;
 	}
 
-	/** Swap in `back` (its first n ticks) when it differs from what is drawn. */
-	function commitTicks(n: number, plot: boolean, origin: number | null): void {
+	/** Swap in `back` (its first n ticks, then its periods) when it differs from what is drawn. */
+	function commitTicks(n: number, plot: boolean, origin: number | null, periods = 0): void {
 		let same =
-			n === count && plot === plotSpace && origin === tickOrigin && back.length === ticks.length;
-		for (let i = 0; same && i < n * 4; i++) {
+			n === count &&
+			periods === periodCount &&
+			plot === plotSpace &&
+			origin === tickOrigin &&
+			back.length === ticks.length;
+		for (let i = 0; same && i < (n + periods) * 4; i++) {
 			const a = back[i];
 			const b = ticks[i];
 			if (a !== b && !(a !== a && b !== b)) same = false;
@@ -264,6 +284,7 @@
 		ticks = back;
 		back = drawn.length >= ticks.length ? drawn : new Float32Array(ticks.length);
 		count = n;
+		periodCount = periods;
 		plotSpace = plot;
 		tickOrigin = origin;
 		const drawnTexts = texts;
@@ -293,6 +314,7 @@
 	interface FrozenAxis {
 		ticks: Float32Array;
 		count: number;
+		periodCount: number;
 		title: AxisTitle | null;
 		slots: number[];
 	}
@@ -333,23 +355,32 @@
 	 */
 	function freeze(old: ContinuousScaleState): FrozenAxis {
 		const n = count;
-		const out = new Float32Array(n * 4);
+		const out = new Float32Array((n + periodCount) * 4);
 		const slots: number[] = [];
 		const convert = 'scaleDataToScreen' in old;
+		const place = (v: number) =>
+			plotSpace || !convert
+				? v
+				: (old as unknown as { scaleDataToScreen(v: number, r: number): number }).scaleDataToScreen(
+						v + lastOrigin,
+						1
+					);
 		for (let i = 0; i < n; i++) {
-			const v = ticks[i * 4];
-			out[i * 4] =
-				plotSpace || !convert
-					? v
-					: (
-							old as unknown as { scaleDataToScreen(v: number, r: number): number }
-						).scaleDataToScreen(v + lastOrigin, 1);
+			out[i * 4] = place(ticks[i * 4]);
 			out[i * 4 + 1] = ticks[i * 4 + 1];
 			const text = texts[i];
 			const slot = text !== undefined ? atlas.acquire(text, STYLE) : -1;
 			if (slot >= 0) slots.push(slot);
 			out[i * 4 + 2] = slot;
 			out[i * 4 + 3] = -1;
+		}
+		for (let i = n; i < n + periodCount; i++) {
+			out[i * 4] = place(ticks[i * 4]);
+			out[i * 4 + 1] = place(ticks[i * 4 + 1]);
+			const slot = atlas.acquire(texts[i], STYLE);
+			slots.push(slot);
+			out[i * 4 + 2] = slot;
+			out[i * 4 + 3] = ticks[i * 4 + 3];
 		}
 		// The title as it was drawn: by now the live title may be the new column's.
 		let frozenTitle: AxisTitle | null = null;
@@ -358,7 +389,7 @@
 			slots.push(slot);
 			frozenTitle = { ...drawnTitle, slot };
 		}
-		return { ticks: out, count: n, title: frozenTitle, slots };
+		return { ticks: out, count: n, periodCount, title: frozenTitle, slots };
 	}
 
 	/** The scale the committed ticks are of: an incoming axis waits for its own. */
@@ -369,6 +400,7 @@
 	/** The origin the committed ticks' values are less (the axis's own, guideOrigin; 0 off a time scale). */
 	let lastOrigin = 0;
 	let lastFormat: unknown = null;
+	let lastDateRows = false;
 
 	$effect(() => {
 		const s = scale;
@@ -459,6 +491,7 @@
 		const frame = cs.tickFrame(n);
 		const crossfading = cs.crossfading;
 		const format = formatter;
+		const inRows = dateRows;
 		// What a tick's value is sent less: on a time scale an origin of the
 		// axis's own near the view as drawn (guideOrigin, which keeps it within 64
 		// widths), chosen as the ticks are written; else 0. Read untracked: the
@@ -472,18 +505,35 @@
 			: 0;
 		// At rest the same frame is the same ticks (tickFrame): nothing to do on
 		// a pan frame that keeps them. A crossfade moves opacities every frame.
-		if (!crossfading && frame === lastFrame && format === lastFormat && origin === lastOrigin) {
+		if (
+			!crossfading &&
+			frame === lastFrame &&
+			format === lastFormat &&
+			inRows === lastDateRows &&
+			origin === lastOrigin
+		) {
 			return;
 		}
 		lastFrame = frame;
 		lastFormat = format;
+		lastDateRows = inRows;
 		lastOrigin = origin;
 		untrack(() => {
-			const out = ensureBack(frame.length);
+			const rows =
+				inRows && cs instanceof TimeScaleState
+					? cs.tickRows(
+							frame.filter((t) => t.target).map((t) => t.value),
+							n,
+							cs.axisFormat(spec.tickFormat) as string | null
+						)
+					: null;
+			const write = rows ? (rows.format as (value: unknown) => string) : format;
+			const periods = rows?.periods ?? [];
+			const out = ensureBack(frame.length + periods.length);
 			backTexts.length = 0;
 			for (let i = 0; i < frame.length; i++) {
 				const t = frame[i];
-				const text = labelOf(t.value, format);
+				const text = labelOf(t.value, write);
 				backTexts.push(text);
 				if (t.target) measure(text, s);
 				out[i * 4] = crossfading ? t.position : t.value - origin;
@@ -491,8 +541,20 @@
 				out[i * 4 + 2] = slotOf(text);
 				out[i * 4 + 3] = -1;
 			}
+			// The periods, placed as the ticks are: fractions of the plot while
+			// those are.
+			const [min, max] = cs.domain.current;
+			for (let k = 0; k < periods.length; k++) {
+				const { start, end, text } = periods[k];
+				const i = frame.length + k;
+				backTexts.push(text);
+				out[i * 4] = crossfading ? (start - min) / (max - min) : start - origin;
+				out[i * 4 + 1] = crossfading ? (end - min) / (max - min) : end - origin;
+				out[i * 4 + 2] = slotOf(text);
+				out[i * 4 + 3] = 1;
+			}
 			sweep();
-			commitTicks(frame.length, crossfading, time ? origin : null);
+			commitTicks(frame.length, crossfading, time ? origin : null, periods.length);
 			subBandCount = 0;
 			outerShift = 0;
 			committedScale = s;
@@ -513,7 +575,7 @@
 		if (!live.incoming || shownId === live.id) return;
 		if (committedScale !== scale) return;
 		void atlas.paintVersion;
-		const n = count;
+		const n = count + periodCount;
 		const t = ticks;
 		const slot = title?.slot ?? -1;
 		if (n === 0 && slot < 0) return;
@@ -560,7 +622,7 @@
 			const mode = spec.titleAnchor === 'start' ? 1 : spec.titleAnchor === 'end' ? 2 : 0;
 			// Below both rows, whether or not the inner one fits now: a resize does
 			// not move it.
-			return { slot, mode, offset: groupNames ? 20 + LABEL_ROW_HEIGHT : 20 };
+			return { slot, mode, offset: groupNames || dateRows ? 20 + LABEL_ROW_HEIGHT : 20 };
 		}
 		if (spec.titlePlacement === 'top') return { slot, mode: 4, offset: 10 };
 		// Past the column's whole room, as below: a resize does not move it.
@@ -603,6 +665,7 @@
 			{axis}
 			ticks={layer.frozen ? layer.frozen.ticks : ticks}
 			count={layer.frozen ? layer.frozen.count : count}
+			periodCount={layer.frozen ? layer.frozen.periodCount : periodCount}
 			plotSpace={layer.frozen ? true : plotSpace}
 			origin={layer.frozen ? null : tickOrigin}
 			title={layer.frozen ? layer.frozen.title : title}

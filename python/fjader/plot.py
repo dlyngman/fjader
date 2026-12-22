@@ -236,7 +236,8 @@ def plot(
             ``"center"`` (default) or ``"end"``.
         x_rows: Rows of x tick labels. Marks grouped side by side (``group``)
             get a row naming the groups where no mark is coloured by them;
-            ``1`` leaves it out, ``2`` always draws it.
+            ``1`` leaves it out, ``2`` always draws it. A time axis has the
+            month, year or date under its ticks; ``1`` keeps it to one row.
         y_rows: The same beside the y axis, as a column; a facet grid draws it
             only with ``2``.
         frame: Draw the border around the plot area (default ``True``).

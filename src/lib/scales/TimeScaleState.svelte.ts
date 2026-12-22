@@ -8,9 +8,18 @@ import { LinearScaleState, extentSource, extentSources } from './LinearScaleStat
 import type { ExtentOptions, LinearScaleOptions } from './LinearScaleState.svelte';
 import type { GPUCoordinator } from '$lib/gpu/GPUCoordinator.svelte';
 import { formatDate, utcFormatter } from './format-date';
+import { periodStarts, rowsForStep, rowsOfSpecifier } from './date-rows';
 import { PerView } from './point-format';
 import { originFar, originFor } from './time-origin';
 import type { GpuScaleState, ValueFormat } from './LinearScaleState.svelte';
+
+/** A time axis's ticks in two rows (TimeScaleState.tickRows), in offsets from t0. */
+export interface TickRows {
+	/** The first row: a tick's own label. */
+	format: (offset: number) => string;
+	/** The second: each period, from its start to the next one's. */
+	periods: { start: number; end: number; text: string }[];
+}
 
 /**
  * TimeScaleState extends LinearScaleState with datetime awareness.
@@ -390,6 +399,56 @@ export class TimeScaleState extends LinearScaleState {
 		};
 	}
 
+	/**
+	 * The ticks `values` (of `count` asked for) in two rows (date-rows.ts): how
+	 * each is written, and the periods under them, those in view and one on each
+	 * side. In an author's specifier with a `\n` while that tells the ticks
+	 * apart, else in the rows their step asks for. Reads the drawn view, with no
+	 * dependency on it: the ticks change when the rows do.
+	 */
+	tickRows(values: readonly number[], count: number, specifier: string | null): TickRows {
+		const t0 = this.#t0?.getTime() ?? 0;
+		const unitMs = this.#unit * 1000;
+		const [min, max] = untrack(this.#view);
+		const own = specifier === null ? null : rowsOfSpecifier(specifier);
+		let step = Infinity;
+		for (let i = 1; i < values.length; i++) step = Math.min(step, values[i] - values[i - 1]);
+		if (step === Infinity) step = (max - min) / Math.max(1, count);
+		const rows =
+			own && this.#tellsTicks.of(specifier!, min, max, count)
+				? own
+				: // Rounded: an offset is seconds, and a day of them can be a hair short.
+					rowsForStep(Math.round(step * unitMs));
+		const starts = rows.unit ? periodStarts(t0 + min * unitMs, t0 + max * unitMs, rows.unit) : [];
+		const periods: TickRows['periods'] = [];
+		if (starts.length > 0) {
+			const write = utcFormatter(rows.second);
+			for (let i = 0; i + 1 < starts.length; i++) {
+				periods.push({
+					start: (starts[i] - t0) / unitMs,
+					end: (starts[i + 1] - t0) / unitMs,
+					text: write(new Date(starts[i]))
+				});
+			}
+		}
+		return { format: this.#offsetFormat(rows.first), periods };
+	}
+
+	/** A specifier's formatter of offsets: the same function until the origin moves. */
+	#offsetFormat(specifier: string): (offset: number) => string {
+		let format = this.#offsetFormats.get(specifier);
+		if (!format) {
+			const write = utcFormatter(specifier);
+			format = (offset: number) => {
+				const date = this.offsetToDate(offset);
+				return date ? write(date) : String(offset);
+			};
+			this.#offsetFormats.set(specifier, format);
+		}
+		return format;
+	}
+	#offsetFormats = new Map<string, (offset: number) => string>();
+
 	/** An offset for tooltip display: as formatValue, in the chart axis's format where one is given. */
 	formatTooltipValue(offset: number, format: ValueFormat | null = null): string {
 		return this.formatValue(offset, format);
@@ -428,6 +487,7 @@ export class TimeScaleState extends LinearScaleState {
 	/** The origin moved: the same offsets are other dates. */
 	protected override invalidateTicks(): void {
 		this.#tellsTicks.invalidate();
+		this.#offsetFormats.clear();
 		super.invalidateTicks();
 	}
 

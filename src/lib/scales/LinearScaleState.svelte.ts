@@ -1304,6 +1304,11 @@ export class LinearScaleState {
 		if (shared !== this.#sharedFormat) this.#sharedFormat = shared;
 	}
 
+	/** The format an axis is written in: its own, else the one the charts on this scale agree on. */
+	axisFormat(format: ValueFormat | null): ValueFormat | null {
+		return format ?? this.#sharedFormat;
+	}
+
 	/**
 	 * The scale type's tick format for `count` ticks, with a d3 specifier
 	 * where one is set. Linear: D3's scale.tickFormat(count, specifier), which

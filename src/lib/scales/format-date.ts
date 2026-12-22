@@ -86,11 +86,16 @@ function withFraction(format: Intl.DateTimeFormat, date: Date, fraction: string)
 
 const utcFormatters = new Map<string, (date: Date) => string>();
 
-/** A d3 time specifier compiled once (through d3-scale: no d3-time-format of our own), in UTC. */
+/**
+ * A d3 time specifier compiled once (through d3-scale: no d3-time-format of our
+ * own), in UTC. One of two rows (`"%b\n%Y"`) is written on one line, as a
+ * tooltip and an axis of one row have it: a time axis's rows are taken apart
+ * before they get here (date-rows.ts).
+ */
 export function utcFormatter(specifier: string): (date: Date) => string {
 	let format = utcFormatters.get(specifier);
 	if (!format) {
-		format = scaleUtc().tickFormat(0, specifier) as (date: Date) => string;
+		format = scaleUtc().tickFormat(0, specifier.replace(/\n/g, ' ')) as (date: Date) => string;
 		utcFormatters.set(specifier, format);
 	}
 	return format;

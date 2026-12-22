@@ -33,6 +33,11 @@
 		 * names the groups in a row of their own, above the bands', where no mark
 		 * is coloured by them. `1` keeps the bands' row alone; `2` names the groups
 		 * whatever the colours.
+		 *
+		 * A time axis writes its ticks in one row (`Feb`) and the period they are in
+		 * under it, once (`2024`). `1`, or a `tickFormat` with no line break, keeps
+		 * one row; so does a `margin.bottom` with no room for two, unless `rows` is
+		 * `2`. A `tickFormat` of `'%b\n%Y'` says both rows.
 		 */
 		rows?: 1 | 2;
 	}
