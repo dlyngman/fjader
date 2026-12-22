@@ -386,10 +386,11 @@
 		<h3>8. By sex, the species stacked within</h3>
 		<p>
 			Three bars an island, female, male and not known, each a stack of species from 0. The same
-			brush. The legend names the species, so the axis names the sexes, in a row of their own.
+			brush. The legend names the species, so the axis names the sexes, in a row of their own, and
+			its title says both.
 		</p>
 		<div class="panel">
-			<ChartContainer xLabel="island" yLabel="penguins">
+			<ChartContainer yLabel="penguins">
 				<Frame /><AxisLeft /><AxisBottom />
 				<BarMarkY
 					table="shapes_penguins"
@@ -461,7 +462,7 @@
 		{/each}
 		<label><input type="checkbox" bind:checked={bySex} /> coloured by sex</label>
 		<div class="panel" style:width="{rowsWidth}px">
-			<ChartContainer xLabel="island" yLabel="penguins">
+			<ChartContainer yLabel="penguins">
 				<Frame /><AxisLeft /><AxisBottom {rows} />
 				<BarMarkY
 					table="shapes_penguins"
@@ -510,7 +511,6 @@
 			<div class="panel" style:height="{columnHeight}px">
 				<ChartContainer
 					xLabel="penguins"
-					yLabel="island"
 					fx={columnFacets ? 'species' : null}
 					columns={columnFacets ? 3 : null}
 				>

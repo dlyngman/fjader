@@ -1,9 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { fitLabels, groupToName as named, nameRoom, type BandGroup } from './group-row';
+import {
+	fitLabels,
+	groupToName as named,
+	nameRoom,
+	titleWithGroup,
+	type BandGroup
+} from './group-row';
 
 const group = (key: string | null, over: Partial<BandGroup> = {}): BandGroup => ({
 	axis: 'x',
 	key,
+	field: key,
 	drawn: true,
 	scale: null,
 	...over
@@ -115,5 +122,19 @@ describe('the group names beside a left axis', () => {
 	it('are none where they would overlap, or read alike', () => {
 		expect(fit(['Female', 'Male'], 11)).toBeNull();
 		expect(fit(['Group A', 'Group B'], 90)).toBeNull();
+	});
+});
+
+describe('the title of an axis that names groups', () => {
+	it('names both, unless its author wrote one', () => {
+		expect(titleWithGroup('island', false, 'sex')).toBe('island, sex');
+		expect(titleWithGroup('Island', true, 'sex')).toBe('Island');
+		expect(titleWithGroup('', true, 'sex')).toBe('');
+	});
+
+	it('is as it was with no group, a group with no name, or no title', () => {
+		expect(titleWithGroup('island', false, undefined)).toBe('island');
+		expect(titleWithGroup('island', false, null)).toBe('island');
+		expect(titleWithGroup(null, false, 'sex')).toBeNull();
 	});
 });

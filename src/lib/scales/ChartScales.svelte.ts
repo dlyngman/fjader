@@ -52,7 +52,7 @@ function isPanZoomScale(inst: ScaleStateInstance | null): inst is ContinuousScal
  * What a mark's channel would title its axis (ScaleRequirement.title): the bare
  * name of a column or of a bin's column. Never an expression's SQL.
  */
-function columnTitle(channel: unknown): string | null | undefined {
+export function columnTitle(channel: unknown): string | null | undefined {
 	const field: unknown = isBinExpression(channel) ? channel.field : channel;
 	if (typeof field === 'string') return field;
 	if (!isNode(field)) return undefined;

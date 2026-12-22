@@ -33,6 +33,8 @@ export interface BandGroup {
 	readonly axis: 'x' | 'y';
 	/** The grouping field's identity key; null while the mark is not grouped. */
 	readonly key: string | null;
+	/** The field itself, for its name. */
+	readonly field: unknown;
 	/** Whether the mark is on the chart and can draw its groups. */
 	readonly drawn: boolean;
 	/** The scale its categories, and their order, are read from. */
@@ -94,6 +96,21 @@ export function groupToName(
 		if (colorKey(entry.fill) === group.key || colorKey(entry.stroke) === group.key) return null;
 	}
 	return group;
+}
+
+/**
+ * An axis's title where it names groups: its own, then the group's column, as
+ * the labels read from the axis's own inwards (`island, sex`). Only the title a
+ * chart gives itself: a label its author wrote (`labelled`) is left as written,
+ * and an axis with no title gets none. `column` null is a group by an
+ * expression, which has no name to show.
+ */
+export function titleWithGroup(
+	title: string | null,
+	labelled: boolean,
+	column: string | null | undefined
+): string | null {
+	return title && column && !labelled ? `${title}, ${column}` : title;
 }
 
 /**

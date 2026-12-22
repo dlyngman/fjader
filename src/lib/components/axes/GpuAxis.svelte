@@ -11,8 +11,10 @@
 		GROUP_COLUMN_WIDTH,
 		groupToName,
 		LABEL_ROW_HEIGHT,
-		nameRoom
+		nameRoom,
+		titleWithGroup
 	} from './group-row';
+	import { columnTitle } from '$lib/scales/ChartScales.svelte';
 	import { subBandEdges } from '$lib/gpu/sub-band';
 	import type { AxisSpec, AxisTitle } from './axis-spec';
 	import type { TextAtlas, TextStyle } from '$lib/gpu/text/TextAtlas.svelte';
@@ -158,10 +160,12 @@
 		texts: readonly string[] | null;
 	}
 
-	/** The groups to name, or null for an axis of one row (on the left, column). Of no size. */
+	/** The group this axis names, or null for an axis of one row (on the left, column). */
+	const namedGroup = $derived(band ? groupToName(c.config, axis, spec.rows, c.isFaceted) : null);
+
+	/** Its names, whatever room there is for them. */
 	const groupNames: GroupNames | null = $derived.by(() => {
-		if (!band) return null;
-		const group = groupToName(c.config, axis, spec.rows, c.isFaceted);
+		const group = namedGroup;
 		if (!group) return null;
 		const key = group.key!;
 		const scaleOf = group.scale;
@@ -530,7 +534,14 @@
 	// The label, else the column the axis shows (ChartScales.xTitle): a title
 	// needs no label, so a label is only written to rename the axis. It is
 	// display only: sharing is by table and column, or a named group.
-	const titleString = $derived(spec.title ? (axis === 'x' ? c.xTitle : c.yTitle) : null);
+	// One that names groups says their column too, whether or not the names fit
+	// now: the bands are split by it either way, and a resize does not change it.
+	const titleString = $derived.by(() => {
+		if (!spec.title) return null;
+		const title = axis === 'x' ? c.xTitle : c.yTitle;
+		const label = axis === 'x' ? c.xLabel : c.yLabel;
+		return titleWithGroup(title, label != null, namedGroup && columnTitle(namedGroup.field));
+	});
 	const titleSlotNow = $derived.by(() => {
 		const text = titleString;
 		return untrack(() => {
