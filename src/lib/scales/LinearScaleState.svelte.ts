@@ -23,6 +23,11 @@ import { LINEAR_SPACE, type ScaleSpace } from './scale-space';
 
 /** How far past the data a user may pan, in data widths (`xPanLimit` unset). */
 export const DEFAULT_PAN_LIMIT = 10;
+/**
+ * The largest value a log or symlog axis pans to: ticks and marks reach the GPU
+ * as f32, and past this they are all Infinity, in one place while the axis moves.
+ */
+export const MAX_SHOWN = 3.4028234663852886e38;
 /** How many times a user may zoom into the data extent (`xZoomLimit` unset). */
 export const DEFAULT_ZOOM_LIMIT = 100;
 
@@ -90,9 +95,9 @@ export interface LinearScaleOptions {
 }
 
 interface PanContext {
+	/** The domain as grabbed, in spring space: a drag moves it by whole pixels there. */
 	initialMin: number;
 	initialMax: number;
-	domainWidth: number;
 	/** The plot's size along the axis, in the pointer's pixels. */
 	screenSize: number;
 	axis: 'x' | 'y';
@@ -867,12 +872,9 @@ export class LinearScaleState {
 		this.#zoomAccumulator.hasUpdates = false;
 
 		this.#currentSpring(this.#springOutputScratch);
-		const panMin = this.fromSpringSpace(this.#springOutputScratch[0]);
-		const panMax = this.fromSpringSpace(this.#springOutputScratch[1]);
 		this.#panContext = {
-			initialMin: panMin,
-			initialMax: panMax,
-			domainWidth: panMax - panMin,
+			initialMin: this.#springOutputScratch[0],
+			initialMax: this.#springOutputScratch[1],
 			screenSize: context.screenSize,
 			axis: context.axis,
 			startScreenPos: context.initialScreenPos
@@ -884,8 +886,8 @@ export class LinearScaleState {
 
 	/**
 	 * Update pan position.
-	 * Uses normalizeValue/denormalizeValue so pan is uniform in visual space
-	 * for all scale types (linear, log, symlog).
+	 * Moved in spring space, so pan is uniform in visual space for all scale
+	 * types (linear, log, symlog), and a long one cannot overflow on the way.
 	 */
 	updatePanPosition(screenX: number, screenY: number): void {
 		if (!this.#panContext) return;
@@ -900,11 +902,8 @@ export class LinearScaleState {
 		// spring's differ by a frame's extrapolation.
 		const normalizedDelta = (sign * screenDelta) / ctx.screenSize;
 
-		// Shift in visual space and convert back to data space
-		const newMin = this.denormalizeValue(normalizedDelta, ctx.initialMin, ctx.initialMax);
-		const newMax = this.denormalizeValue(1 + normalizedDelta, ctx.initialMin, ctx.initialMax);
-
-		const clamped = this.#clampDomain(newMin, newMax);
+		const shift = normalizedDelta * (ctx.initialMax - ctx.initialMin);
+		const clamped = this.#clampDomain(ctx.initialMin + shift, ctx.initialMax + shift);
 		this.#setTarget(clamped.min, clamped.max);
 	}
 
@@ -1575,7 +1574,11 @@ export class LinearScaleState {
 
 		// Skip if extent hasn't changed (e.g. a shared scale losing a mark
 		// whose extent was identical to the remaining marks)
-		if (next[0] === this.#extent[0] && next[1] === this.#extent[1]) return;
+		if (next[0] === this.#extent[0] && next[1] === this.#extent[1]) {
+			// A first one that is the placeholder's own ([0, 100]) has set no limits yet.
+			if (first) this.resetDomainLimits();
+			return;
+		}
 		if (hold && !first && this.scaleType === 'linear' && fitHolds(next, this.#extent)) return;
 
 		this.#extent[0] = next[0];
@@ -2181,35 +2184,38 @@ export class LinearScaleState {
 			newMax = this.denormalizeValue(visMid + minVisualWidth / 2, extMin, extMax);
 		}
 
-		const clamped = this.#clampDomain(newMin, newMax);
+		const clamped = this.#clampDomain(this.toSpringSpace(newMin), this.toSpringSpace(newMax));
 		this.#setTarget(clamped.min, clamped.max);
 	}
 
-	#clampDomain(min: number, max: number): { min: number; max: number } {
+	/**
+	 * A view held within the pan limits, its width kept: given in spring space,
+	 * where the width is what is on screen, for every scale type (kept in data
+	 * units, a log axis zoomed at its limit). As data values.
+	 */
+	#clampDomain(lo: number, hi: number): { min: number; max: number } {
 		const limits = this.domainLimits;
-		const width = max - min;
-		const limitWidth = limits.max - limits.min;
+		const limitLo = this.toSpringSpace(limits.min);
+		const limitHi = this.toSpringSpace(limits.max);
+		const width = hi - lo;
 
-		if (width > limitWidth) {
+		if (width > limitHi - limitLo) {
 			this.#clampResult.min = limits.min;
 			this.#clampResult.max = limits.max;
 			return this.#clampResult;
 		}
 
-		if (min < limits.min) {
-			min = limits.min;
-			max = min + width;
+		if (lo < limitLo) {
+			lo = limitLo;
+			hi = lo + width;
 		}
-		if (max > limits.max) {
-			max = limits.max;
-			min = max - width;
-			if (min < limits.min) {
-				min = limits.min;
-			}
+		if (hi > limitHi) {
+			hi = limitHi;
+			lo = Math.max(limitLo, hi - width);
 		}
 
-		this.#clampResult.min = min;
-		this.#clampResult.max = max;
+		this.#clampResult.min = this.fromSpringSpace(lo);
+		this.#clampResult.max = this.fromSpringSpace(hi);
 		return this.#clampResult;
 	}
 
