@@ -66,7 +66,7 @@ describe('uniform struct sizes', () => {
 		['gridLineRuleConstants', './GridLine.svelte', 'RuleConstants'],
 		['textsMarkConstants', './TextsDriver.svelte.ts', 'MarkConstants'],
 		['labelConstants', './BoxLabels.svelte', 'LabelConstants'],
-		['axisConstants', './AxisRenderer.svelte', 'AxisConstants'],
+		['axisConstants', './axis-shader.ts', 'AxisConstants'],
 		['borderConstants', './PlotBorderRenderer.svelte', 'BorderConstants'],
 		['parallelConfig', './ParallelLines.svelte', 'ParallelConfig'],
 		['parallelAxisConstants', './ParallelAxisRenderer.svelte', 'ParallelAxisConstants']

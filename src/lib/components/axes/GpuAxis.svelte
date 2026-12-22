@@ -5,6 +5,8 @@
 	import AxisRenderer from '../rendering/AxisRenderer.svelte';
 	import { dimsBySelection } from '$lib/components/rendering/activity-reads';
 	import { clearTitleOffset, textWidth } from './axis-title';
+	import { fitLabels, groupToName, LABEL_ROW_HEIGHT } from './group-row';
+	import { subBandEdges } from '$lib/gpu/sub-band';
 	import type { AxisSpec, AxisTitle } from './axis-spec';
 	import type { TextAtlas, TextStyle } from '$lib/gpu/text/TextAtlas.svelte';
 	import type { BandScaleState } from '$lib/scales/BandScaleState.svelte';
@@ -130,6 +132,56 @@
 		}
 		return indices;
 	});
+
+	// --- The row naming the sub-bands of a grouped mark's bands ---
+
+	/** What the inner row says: the group's categories by id, and their labels. */
+	interface InnerRow {
+		/** The group's identity key, for its selection's dimming. */
+		key: string;
+		ids: readonly number[];
+		/** Null where they do not fit: the row is not drawn. Empty until they are known. */
+		texts: readonly string[] | null;
+	}
+
+	/**
+	 * A band's width as laid out, in whole px: a transition moves it by the frame,
+	 * and the row is worked out again only when it changes.
+	 */
+	const bandWidth = $derived(
+		axis === 'x' && band && scale
+			? Math.floor((scale as BandScaleState).bandwidth(c.innerWidth))
+			: 0
+	);
+
+	/**
+	 * The groups to name, or null for an axis of one row. Bottom axis only.
+	 * Whether they fit is said for the whole row, from the band's width as laid
+	 * out, so no label stands without its neighbours.
+	 */
+	const innerRow: InnerRow | null = $derived.by(() => {
+		if (axis !== 'x' || !band) return null;
+		const group = groupToName(c.config, axis, spec.rows);
+		if (!group) return null;
+		const key = group.key!;
+		const names = group.scale;
+		const ids = names?.categoryIds;
+		const identity = names?.identity;
+		if (!ids?.length || !identity || !bandWidth) return { key, ids: [], texts: [] };
+		const format = names!.categoryFormat();
+		const labels = ids.map((id) => {
+			const value = identity.values[id];
+			return identity.synthetic.has(id) ? String(value) : format(value);
+		});
+		const step = subBandEdges(0, bandWidth, 1, ids.length)[0];
+		return { key, ids, texts: fitLabels(labels, step, textWidth) };
+	});
+	/** Each of its categories' opacity under the selections, reused. */
+	const innerOpacity: number[] = [];
+
+	/** Sub-bands a band as the committed ticks name them, and how far that moves the axis's own labels. */
+	let subBandCount = $state(0);
+	let outerShift = $state(0);
 
 	// --- Per tick, whenever the axis changes ---
 
@@ -258,6 +310,7 @@
 			const slot = text !== undefined ? atlas.acquire(text, STYLE) : -1;
 			if (slot >= 0) slots.push(slot);
 			out[i * 4 + 2] = slot;
+			out[i * 4 + 3] = -1;
 		}
 		// The title as it was drawn: by now the live title may be the new column's.
 		let frozenTitle: AxisTitle | null = null;
@@ -291,6 +344,8 @@
 			untrack(() => {
 				sweep();
 				commitTicks(0, false, null);
+				subBandCount = 0;
+				outerShift = 0;
 			});
 			return;
 		}
@@ -307,7 +362,13 @@
 			// Tracked: the axis's format, and the categories' type, can both change
 			// with no change to the ticks.
 			const format = b.categoryFormat(spec.tickFormat);
-			const out = ensureBack(list.length);
+			const inner = innerRow;
+			const names = inner?.texts ?? [];
+			for (let k = 0; k < names.length; k++) {
+				innerOpacity[k] = filterGroups?.opacityOfId(inner!.key, gs, inner!.ids[k]) ?? 1;
+			}
+			const total = list.length * (1 + names.length);
+			const out = ensureBack(total);
 			for (let i = 0; i < list.length; i++) {
 				const tick = list[i];
 				const selected = !filterGroups
@@ -317,6 +378,7 @@
 						: filterGroups.opacityOfValue(key, gs, tick.value);
 				out[i * 4] = tick.key;
 				out[i * 4 + 1] = selected;
+				out[i * 4 + 3] = -1;
 			}
 			untrack(() => {
 				backTexts.length = 0;
@@ -330,8 +392,27 @@
 					out[i * 4 + 2] = slotOf(text);
 					backTexts.push(text);
 				}
+				// Then each band's sub-bands: at the band's own place, and moved to
+				// the sub-band's middle on the GPU, so a reorder and a resize
+				// write nothing.
+				let at = list.length;
+				for (let k = 0; k < names.length; k++) {
+					const slot = slotOf(names[k]);
+					for (let i = 0; i < list.length; i++, at++) {
+						out[at * 4] = out[i * 4];
+						// The least visible of the two, as the marks dim (markActivity).
+						out[at * 4 + 1] = Math.min(out[i * 4 + 1], innerOpacity[k]);
+						out[at * 4 + 2] = slot;
+						out[at * 4 + 3] = k;
+						backTexts.push(names[k]);
+					}
+				}
 				sweep();
-				commitTicks(list.length, false, null);
+				commitTicks(total, false, null);
+				subBandCount = names.length;
+				// Past the row while it is on its way too, so the labels do not move
+				// when it lands; where it does not fit, back in its place.
+				outerShift = inner?.texts ? LABEL_ROW_HEIGHT : 0;
 				committedScale = s;
 			});
 			return;
@@ -370,9 +451,12 @@
 				out[i * 4] = crossfading ? t.position : t.value - origin;
 				out[i * 4 + 1] = t.alpha;
 				out[i * 4 + 2] = slotOf(text);
+				out[i * 4 + 3] = -1;
 			}
 			sweep();
 			commitTicks(frame.length, crossfading, time ? origin : null);
+			subBandCount = 0;
+			outerShift = 0;
 			committedScale = s;
 		});
 	});
@@ -429,7 +513,9 @@
 		if (slot < 0) return null;
 		if (axis === 'x') {
 			const mode = spec.titleAnchor === 'start' ? 1 : spec.titleAnchor === 'end' ? 2 : 0;
-			return { slot, mode, offset: 20 };
+			// Below both rows, whether or not the inner one fits now: a resize does
+			// not move it.
+			return { slot, mode, offset: innerRow ? 20 + LABEL_ROW_HEIGHT : 20 };
 		}
 		if (spec.titlePlacement === 'top') return { slot, mode: 4, offset: 10 };
 		const offset =
@@ -471,6 +557,8 @@
 			plotSpace={layer.frozen ? true : plotSpace}
 			origin={layer.frozen ? null : tickOrigin}
 			title={layer.frozen ? layer.frozen.title : title}
+			subBandCount={layer.frozen ? 0 : subBandCount}
+			outerShift={layer.frozen ? 0 : outerShift}
 			color={colorWatch.rgba}
 			fadeFrom={layer.incoming ? 0 : 1}
 			fadeTo={layer.frozen ? 0 : !layer.incoming || shownId === layer.id ? 1 : 0}

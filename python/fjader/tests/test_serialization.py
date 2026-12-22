@@ -83,6 +83,7 @@ class TestFullSpec:
         spec = fj.plot(
             fj.bar_x(table="t", x="importance", y="feature"),
             y_title_placement="top", y_title_offset="auto", x_title_anchor="end",
+            x_rows=1,
             frame=False, x_label="",
         ).to_dict()
 
@@ -90,12 +91,13 @@ class TestFullSpec:
         assert plot["yTitlePlacement"] == "top"
         assert plot["yTitleOffset"] == "auto"
         assert plot["xTitleAnchor"] == "end"
+        assert plot["xRows"] == 1
         assert plot["frame"] is False
         assert plot["xLabel"] == ""
 
     def test_axis_title_and_frame_options_unset(self):
         plot = fj.plot(fj.dot(table="t", x="a", y="b")).to_dict()["plot"]
-        for key in ("yTitlePlacement", "yTitleOffset", "xTitleAnchor", "frame"):
+        for key in ("yTitlePlacement", "yTitleOffset", "xTitleAnchor", "xRows", "frame"):
             assert key not in plot
 
     def test_opts_sets_frame(self):

@@ -21,6 +21,7 @@
 	 * 9. A box plot a sex for each species: box, whiskers and median in one
 	 *    place, the median in one colour (group="sex").
 	 * 10. Chart 9 from a spec.
+	 * 11. Chart 8 sorted, at any width: the axis's row of group labels.
 	 *
 	 * Record, brush chart 4 by hand, Stop, Save log: box-morph.json, with every
 	 * frame, statement and transition between, to tell a dropped frame from
@@ -106,6 +107,11 @@
 		stacked: [kde(), stackY()]
 	};
 	let curves = $state('overlaid');
+
+	/** Chart 11: its width, its axis's rows, and what colours it. */
+	let rowsWidth = $state(860);
+	let rows = $state(undefined);
+	let bySex = $state(false);
 
 	const CUTS = { x: ['Fair', 'Good', 'Very Good', 'Premium', 'Ideal'] };
 	/** The part of the band the median spans, in chart 4. */
@@ -367,7 +373,7 @@
 		<h3>8. By sex, the species stacked within</h3>
 		<p>
 			Three bars an island, female, male and not known, each a stack of species from 0. The same
-			brush.
+			brush. The legend names the species, so the axis names the sexes, in a row of their own.
 		</p>
 		<div class="panel">
 			<ChartContainer xLabel="island" yLabel="penguins">
@@ -424,6 +430,50 @@
 
 		<h3>10. The same from a spec</h3>
 		<PlotFromSpec spec={groupedBoxSpec} />
+
+		<h3>11. The groups' row, sorted and narrow</h3>
+		<p>
+			Chart 8 with its islands by count: brush flipper lengths below and they change places, and the
+			labels of both rows move with their bars. Narrow the panel: the sexes are shortened, then
+			their row goes as a whole, the islands' labels move up, and the title stays. With 1 row the
+			title and the margin are as on any axis; with 2 the row is there though the bars are coloured
+			by it.
+		</p>
+		<label>
+			width <input type="range" min="160" max="860" bind:value={rowsWidth} />
+			{rowsWidth} px
+		</label>
+		{#each [['auto', undefined], ['1', 1], ['2', 2]] as [name, value] (name)}
+			<label><input type="radio" {value} bind:group={rows} /> rows {name}</label>
+		{/each}
+		<label><input type="checkbox" bind:checked={bySex} /> coloured by sex</label>
+		<div class="panel" style:width="{rowsWidth}px">
+			<ChartContainer xLabel="island" yLabel="penguins">
+				<Frame /><AxisLeft /><AxisBottom {rows} />
+				<BarMarkY
+					table="shapes_penguins"
+					x="island"
+					y={count()}
+					fill={bySex ? 'sex' : 'species'}
+					group="sex"
+					sort={{ x: 'y', order: 'desc' }}
+					selection="flipper"
+				/>
+				<Toggle selection="flipper" field="island" />
+			</ChartContainer>
+		</div>
+		<div class="panel short">
+			<ChartContainer xLabel="flipper length (mm)" yLabel="penguins">
+				<Frame /><AxisLeft ticksNumber={3} /><AxisBottom />
+				<RectYMark
+					table="shapes_penguins"
+					x={bin('flipper_length', { steps: 60 })}
+					y={count()}
+					selection="flipper"
+				/>
+				<IntervalX selection="flipper" />
+			</ChartContainer>
+		</div>
 	</div>
 {/if}
 

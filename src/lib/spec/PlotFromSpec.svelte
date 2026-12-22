@@ -73,7 +73,7 @@
 			<Frame />
 		{/if}
 		<AxisLeft titlePlacement={spec.yTitlePlacement} titleOffset={spec.yTitleOffset} />
-		<AxisBottom titleAnchor={spec.xTitleAnchor} />
+		<AxisBottom titleAnchor={spec.xTitleAnchor} rows={spec.xRows} />
 		<MarginLabel />
 		<Grid />
 		{#each resolvedMarks as { component: MarkComponent, props }, i (i)}
