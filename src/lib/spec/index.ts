@@ -19,7 +19,9 @@ import { mount, unmount } from 'svelte';
 import { ScaleRegistry } from '$lib/scales/ScaleRegistry.svelte';
 import { GPUCoordinator } from '$lib/gpu/GPUCoordinator.svelte';
 import { createQueryServices } from '$lib/query-engine';
-import { getOrCreateQueryEngine, loadData } from './LazyQueryEngine';
+import type { QueryEngine } from '$lib/query-engine/QueryEngine';
+import { getOrCreateQueryEngine } from './LazyQueryEngine';
+import { loadTables } from './spec-tables';
 import LayoutFromSpec from './LayoutFromSpec.svelte';
 import type { FjaderSpec, RenderOptions, FjaderHandle } from './types';
 
@@ -29,6 +31,10 @@ import type { FjaderSpec, RenderOptions, FjaderHandle } from './types';
  * The QueryEngine (DuckDB-WASM) is lazily created as a singleton —
  * multiple render() calls share it. ScaleRegistry and GPUCoordinator are
  * per-call so each chart group gets independent scale/GPU state.
+ *
+ * With the engine they share its tables: a name in `data` is one table for
+ * every chart on the page. The same name with other data is an error while
+ * another chart reads it, and replaces the table once that one is destroyed.
  */
 export async function render(
 	target: HTMLElement,
@@ -38,11 +44,31 @@ export async function render(
 	// 1. Lazy-create or reuse QueryEngine
 	const queryEngine = await getOrCreateQueryEngine(options.queryEngine);
 
-	// 2. Load data tables (idempotent)
-	if (spec.data) {
-		await loadData(queryEngine, spec.data, options.baseUrl);
+	// 2. Load the data tables, shared with the page's other charts
+	const releaseTables = spec.data
+		? await loadTables(queryEngine, spec.data, target, options.baseUrl)
+		: () => {};
+	try {
+		const destroy = await mountSpec(target, spec, queryEngine);
+		return {
+			destroy() {
+				destroy();
+				releaseTables();
+			}
+		};
+	} catch (error) {
+		// No chart, so none that reads them.
+		releaseTables();
+		throw error;
 	}
+}
 
+/** Mount the spec's charts over an engine that has their tables; returns what takes them down. */
+async function mountSpec(
+	target: HTMLElement,
+	spec: FjaderSpec,
+	queryEngine: QueryEngine
+): Promise<() => void> {
 	// 3. Create per-render Fjader services
 	const scaleRegistry = new ScaleRegistry(spec.theme);
 	// The theme's font for everything the spec lays out, titles and legends included.
@@ -75,12 +101,9 @@ export async function render(
 		context
 	});
 
-	// 6. Return handle for cleanup
-	return {
-		destroy() {
-			unmount(component);
-			gpuCoordinator.destroy();
-		}
+	return () => {
+		unmount(component);
+		gpuCoordinator.destroy();
 	};
 }
 

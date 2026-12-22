@@ -13,6 +13,8 @@ import '$lib/theme.css';
 const root = document.getElementById('root')!;
 let handle: FjaderHandle | null = null;
 let generation = 0;
+/** The render before, settled: a run waits for it, or both would hold the tables a spec names. */
+let previous: Promise<void> = Promise.resolve();
 
 function onRender(event: Event): void {
 	const gen = ++generation;
@@ -25,17 +27,20 @@ function onRender(event: Event): void {
 	}
 	root.innerHTML = '';
 
-	renderFromData(
-		root,
-		args.spec as string,
-		args.data_manifest as string,
-		(entry: ManifestEntry) => {
-			const arrowTable = args[entry.arg as string] as ArrowTable;
-			// .serialize().data returns the Arrow IPC bytes for the data table
-			return arrowTable.serialize().data;
-		}
-	)
-		.then((h) => {
+	previous = previous
+		.then(async () => {
+			// Superseded while it waited.
+			if (gen !== generation) return;
+			const h = await renderFromData(
+				root,
+				args.spec as string,
+				args.data_manifest as string,
+				(entry: ManifestEntry) => {
+					const arrowTable = args[entry.arg as string] as ArrowTable;
+					// .serialize().data returns the Arrow IPC bytes for the data table
+					return arrowTable.serialize().data;
+				}
+			);
 			if (gen !== generation) {
 				h.destroy();
 				return;
