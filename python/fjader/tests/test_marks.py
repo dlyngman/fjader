@@ -110,7 +110,9 @@ class TestRulesAndTicks:
             "mark": "ruleX", "x": 1.5, "stroke": "red", "strokeWidth": 2,
         }
 
-    @pytest.mark.parametrize("position", ["price", None, True])
+    @pytest.mark.parametrize(
+        "position", ["price", None, True, float("nan"), float("inf")]
+    )
     def test_rule_without_data_refuses_anything_else(self, position):
         with pytest.raises(ValueError, match="takes a number"):
             fj.rule_x(x=position)

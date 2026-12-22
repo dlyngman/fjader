@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, ClassVar
 
@@ -17,7 +18,11 @@ class _RuleMark(Mark):
     def __post_init__(self) -> None:
         super().__post_init__()
         position: Any = getattr(self, self._position)
-        constant = isinstance(position, (int, float)) and not isinstance(position, bool)
+        constant = (
+            isinstance(position, (int, float))
+            and not isinstance(position, bool)
+            and math.isfinite(position)
+        )
         if self.table is None and not constant:
             raise ValueError(
                 f"rule_{self._position}() without data takes a number for {self._position}, "
