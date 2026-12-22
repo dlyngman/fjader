@@ -407,19 +407,18 @@ export function areasDriver(context: AreasContext, inputs: AreasInputs): AreasDr
 	      if (markConstants.dotRadius < 0.0) {
 	        // Auto-dots: heuristic density fade (no M4 for Areas)
 	        let baseR = abs(markConstants.dotRadius) * frameUniforms.devicePixelRatio;
-	        // Select primary axis based on orientation
+	        // Select primary axis based on orientation. The range is in device
+	        // pixels already, as a line's dots measure their spacing (DensityHost).
 	        var viewSpan: f32;
 	        var pixelSpan: f32;
 	        if (markConstants.orientation == 0u) {
 	          let scale = chartScaleX();
 	          viewSpan = scale.p2 - scale.p1;
-	          pixelSpan = (frameUniforms.rangeMax.x - frameUniforms.rangeMin.x)
-	            * frameUniforms.devicePixelRatio;
+	          pixelSpan = frameUniforms.rangeMax.x - frameUniforms.rangeMin.x;
 	        } else {
 	          let scale = chartScaleY();
 	          viewSpan = scale.p2 - scale.p1;
-	          pixelSpan = (frameUniforms.rangeMax.y - frameUniforms.rangeMin.y)
-	            * frameUniforms.devicePixelRatio;
+	          pixelSpan = frameUniforms.rangeMax.y - frameUniforms.rangeMin.y;
 	        }
 	        let frac = select(1.0, viewSpan / markConstants.fullDomainSpan,
 	          markConstants.fullDomainSpan > 0.0);

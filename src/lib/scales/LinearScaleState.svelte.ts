@@ -19,7 +19,7 @@ import { untrack } from 'svelte';
  */
 export type ValueFormat = string | ((value: unknown) => string);
 import { countScaleRead, READ_LINEAR } from './debug/scale-reads.svelte';
-import { LINEAR_SPACE, type ScaleSpace } from './scale-space';
+import { LINEAR_SPACE, toSpace, type ScaleSpace } from './scale-space';
 
 /** How far past the data a user may pan, in data widths (`xPanLimit` unset). */
 export const DEFAULT_PAN_LIMIT = 10;
@@ -1624,6 +1624,19 @@ export class LinearScaleState {
 		return [out[0], out[1]];
 	}
 
+	/** Bumped as the extent, its pins or its limits change, not by a zoom or a pan. */
+	#extentVersion = $state(0);
+
+	/**
+	 * How wide `effectiveExtent` is in the scale's space: the whole of which a
+	 * view's `domainMax - domainMin` in the GPU params is a part. Reactive.
+	 */
+	get extentSpan(): number {
+		this.#extentVersion;
+		const [lo, hi] = this.#effectiveInto(this.#resolveScratch);
+		return toSpace(this.space, hi) - toSpace(this.space, lo);
+	}
+
 	/** `effectiveExtent` into `out`, without allocating. */
 	#effectiveInto(out: Float64Array): Float64Array {
 		const lo = this.#extent[0];
@@ -1706,6 +1719,7 @@ export class LinearScaleState {
 	resetDomainLimits(): void {
 		const resolved = this.#effectiveInto(this.#resolved);
 		this.setDomainLimits(resolved[0], resolved[1]);
+		this.#extentVersion++;
 	}
 
 	/** The pan and zoom limits around [min, max]. Log and symlog widen them in their own space. */

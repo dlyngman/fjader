@@ -277,12 +277,11 @@ export function areaMark(host: MarkHost, area: AreaChannels): void {
 		return -baseR;
 	});
 
-	// Full data domain span for density calculation: the dimension axis's
+	// Full data domain span for density calculation: the dimension axis's, in the
+	// scale's space, as the view's span is in the shader.
 	const fullDomainSpan = $derived.by(() => {
 		const dimScale = D === 'x' ? chartContext.xScaleState : chartContext.yScaleState;
-		if (!dimScale || !('effectiveExtent' in dimScale)) return 0;
-		const [min, max] = dimScale.effectiveExtent;
-		return max - min;
+		return dimScale && 'extentSpan' in dimScale ? dimScale.extentSpan : 0;
 	});
 
 	host.mountTooltip(() =>
