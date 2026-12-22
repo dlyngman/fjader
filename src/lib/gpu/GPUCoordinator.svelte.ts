@@ -147,6 +147,17 @@ export interface ChartConfig {
 	/** When the chart began waiting for a layer's first pipeline (#chartWaitsForPipelines), or 0. */
 	pipelineWaitSince: number;
 	_isDirty: boolean;
+	/** Its drawing threw: not drawn until something of its own changes (#fault, #retry). */
+	faulted: boolean;
+	/** The fault took GPU work with it that is not encoded again: only new data or another layer mends it. */
+	faultLostWork: boolean;
+	/** Its last try at drawing threw: the next one that does gives up. */
+	faultTried: boolean;
+	/** The fault last logged, until the chart recovers from one it gave up on: the same is not logged twice. */
+	faultSaid: string | null;
+	/** The fault `onFault` was last told of, or null. */
+	faultTold: string | null;
+	onFault: ((message: string | null) => void) | null;
 	/** The entrance this chart makes, with reduced motion already applied. */
 	entranceMode: EntranceMode;
 	/** True once the chart has first drawn data, when its entrance begins. */
@@ -469,6 +480,8 @@ interface ChartRegistrationConfig {
 	entranceGate?: EntranceGate | null;
 	/** The plot area within the canvas, in CSS pixels. */
 	plotRect: PlotRect;
+	/** Told, once, that the chart's drawing threw and why, and `null` when it draws again. */
+	onFault?: (message: string | null) => void;
 }
 
 /** A chart's entrance starting, for observeEntrances. */
@@ -883,7 +896,12 @@ export class GPUCoordinator {
 	 */
 	#refreshStaleFrameUniforms(): void {
 		for (const chart of this.#registeredCharts.values()) {
-			if (frameUniformIsStale(chart)) this.updateChartFrameUniforms(chart.chartId);
+			if (chart.faulted || !frameUniformIsStale(chart)) continue;
+			try {
+				this.updateChartFrameUniforms(chart.chartId);
+			} catch (error) {
+				this.#fault(chart, error);
+			}
 		}
 	}
 
@@ -1277,7 +1295,6 @@ export class GPUCoordinator {
 
 		// 2. Gather charts to render BEFORE removing rested scales
 		const chartArray = this.#chartsToRenderArray;
-		const currentRenderId = this.#frameId;
 
 		// Add charts affected by animated scales
 		for (let i = 0; i < this.#animatedSourcesArray.length; i++) {
@@ -1290,18 +1307,7 @@ export class GPUCoordinator {
 					const chartId = affected[j];
 					const chart = this.#registeredCharts.get(chartId);
 
-					if (chart && chart._lastRenderFrame !== currentRenderId) {
-						if (chart.visible && chart.contextConfigured) {
-							// Waiting: not marked rendered, or with no frame rendered the
-							// frame id would not move and it would never be gathered again.
-							if (this.#chartWaitsForPipelines(chart)) {
-								this.#waitingChartsArray.push(chart);
-							} else {
-								chart._lastRenderFrame = currentRenderId;
-								chartArray.push(chart);
-							}
-						}
-					}
+					if (chart) this.#gather(chart);
 				}
 			}
 		}
@@ -1313,17 +1319,7 @@ export class GPUCoordinator {
 
 			if (!chart._isDirty) continue; // Removed or already processed
 
-			if (chart._lastRenderFrame !== currentRenderId) {
-				if (chart.visible && chart.contextConfigured) {
-					if (this.#chartWaitsForPipelines(chart)) {
-						this.#waitingChartsArray.push(chart);
-					} else {
-						chart._lastRenderFrame = currentRenderId;
-						chartArray.push(chart);
-					}
-				}
-			}
-			// Last: a chart that threw above is still dirty (#abandonFrame).
+			this.#gather(chart);
 			chart._isDirty = false;
 		}
 		this.#dirtyChartsArray.length = 0;
@@ -1355,6 +1351,8 @@ export class GPUCoordinator {
 		if (chartArray.length > 0 || this.#images.prepping) {
 			this.#coordinatedRender(chartArray);
 		}
+		// Those that threw in the render, for their second try.
+		this.#redirty(this.#waitingChartsArray);
 		// The steps counted are this frame's: a frame skipped for back-pressure
 		// (above) leaves them for the next one, as it leaves the clocks.
 		this.#stepsThisFrame = 0;
@@ -1379,6 +1377,93 @@ export class GPUCoordinator {
 			}
 			if (callbacks[i] !== fn) i--;
 		}
+	}
+
+	/** Add a chart to the frame, or to those that wait for a pipeline or a domain. */
+	#gather(chart: ChartConfig): void {
+		if (chart._lastRenderFrame === this.#frameId || chart.faulted) return;
+		if (!chart.visible || !chart.contextConfigured) return;
+		try {
+			// Waiting: not marked rendered, or with no frame rendered the
+			// frame id would not move and it would never be gathered again.
+			if (this.#chartWaitsForPipelines(chart)) {
+				this.#waitingChartsArray.push(chart);
+				return;
+			}
+		} catch (error) {
+			this.#fault(chart, error);
+			return;
+		}
+		chart._lastRenderFrame = this.#frameId;
+		this.#chartsToRenderArray.push(chart);
+	}
+
+	/**
+	 * A chart's own drawing threw. The frame is every chart's, so the chart
+	 * leaves it (the phases to come test `#inFrame`) and the frame goes on:
+	 * given up, it would take the others' compute work with it, which marks
+	 * itself done as it is encoded. The chart is tried once more, in the next
+	 * frame, since it may have thrown on something passing; a second throw, or
+	 * one that lost GPU work, and it is not drawn again until something of its
+	 * own changes (`#retry`). Logged once, not on every frame.
+	 *
+	 * What no one chart owns (the slot table, the masks, a scale's step) still
+	 * fails the frame (#abandonFrame).
+	 */
+	#fault(chart: ChartConfig, error: unknown, lostWork = false): void {
+		const again = !chart.faultTried && !lostWork;
+		chart.faultTried = true;
+		chart._lastRenderFrame = -1;
+		this.#images.forget(chart);
+		const message = error instanceof Error ? error.message : String(error);
+		if (chart.faultSaid !== message) {
+			chart.faultSaid = message;
+			console.error(`[fjader] Chart ${chart.chartId} could not be drawn:`, error);
+		}
+		if (again) {
+			// Dirty for the next frame, once this one is through its own list.
+			this.#waitingChartsArray.push(chart);
+			return;
+		}
+		chart.faulted = true;
+		chart.faultLostWork ||= lostWork;
+		if (chart.faultTold !== message) this.#tellFault(chart, message);
+	}
+
+	#tellFault(chart: ChartConfig, message: string | null): void {
+		chart.faultTold = message;
+		try {
+			chart.onFault?.(message);
+		} catch (error) {
+			console.error('[fjader] A chart fault listener threw:', error);
+		}
+	}
+
+	/** Work drawn in several charts (a faceted mark's cells) threw: none of them can draw it. */
+	#faultWork = (chartIds: readonly string[], error: unknown): void => {
+		for (let i = 0; i < chartIds.length; i++) {
+			const chart = this.#registeredCharts.get(chartIds[i]);
+			if (chart) this.#fault(chart, error, true);
+		}
+	};
+
+	/** Whether the chart is drawn this frame: gathered into it, and not thrown out of it since. */
+	#inFrame(chart: ChartConfig): boolean {
+		return chart._lastRenderFrame === this.#frameId;
+	}
+
+	/**
+	 * Something of the chart's own changed: one whose drawing threw is tried
+	 * again. Not a hover, a pan or a zoom, which change nothing it failed on.
+	 * `mends`: new data, or a layer added or gone. Only that mends a fault that
+	 * lost GPU work (`faultLostWork`): a morph marks itself done as it is
+	 * encoded, so drawn again on a resize it would show rows never resolved.
+	 */
+	#retry(chart: ChartConfig, mends: boolean): void {
+		if (!chart.faulted || (chart.faultLostWork && !mends)) return;
+		chart.faulted = false;
+		chart.faultLostWork = false;
+		this.invalidateChart(chart.chartId);
 	}
 
 	/**
@@ -1508,9 +1593,14 @@ export class GPUCoordinator {
 		const views = this.#acquiredViews;
 		for (let i = 0; i < numCharts; i++) {
 			const chart = chartsNeedingRender[i];
-			views[i] = (
-				this.offscreenFrames ? this.#offscreenTexture(chart) : this.#acquireCanvasTexture(chart)
-			).createView();
+			views[i] = null;
+			try {
+				views[i] = (
+					this.offscreenFrames ? this.#offscreenTexture(chart) : this.#acquireCanvasTexture(chart)
+				).createView();
+			} catch (error) {
+				this.#fault(chart, error);
+			}
 		}
 		// Drop any tail left by a frame that rendered more charts than this one,
 		// so a grid shrinking from forty cells to two stops holding thirty-eight
@@ -1537,8 +1627,14 @@ export class GPUCoordinator {
 		this.#scaleResources.updateIdentitySlots(this.#scales, this.#filterGroups);
 		this.#refreshStaleFrameUniforms();
 		for (let i = 0; i < numCharts; i++) {
-			const blocks = this.#scaleBlocks.get(chartsNeedingRender[i].chartId);
-			if (blocks) for (const block of blocks) this.#refreshScaleBlock(block);
+			const chart = chartsNeedingRender[i];
+			const blocks = this.#scaleBlocks.get(chart.chartId);
+			if (!blocks || !this.#inFrame(chart)) continue;
+			try {
+				for (const block of blocks) this.#refreshScaleBlock(block);
+			} catch (error) {
+				this.#fault(chart, error);
+			}
 		}
 
 		// PHASE 2b: EACH CHART'S IMMEDIATES, before any compute work.
@@ -1548,14 +1644,19 @@ export class GPUCoordinator {
 		// chart is drawing data yet, so the plan is built first.
 		for (let i = 0; i < numCharts; i++) {
 			const chart = chartsNeedingRender[i];
-			if (chart.needsPlanRebuild) this.#buildRenderPlanForChart(chart);
-			const known = this.#writeChartScales(chart, chart.immediates);
-			if (!chart.entranceStarted) this.#startEntranceIfDrawing(chart, known);
-			this.#writeEntrance(chart, chart.immediates);
-			// A render pass reads no rows.
-			chart.immediateRows[12] = 0;
-			chart.immediateRows[13] = 0;
-			chart.scalesKnown = known;
+			if (!this.#inFrame(chart)) continue;
+			try {
+				if (chart.needsPlanRebuild) this.#buildRenderPlanForChart(chart);
+				const known = this.#writeChartScales(chart, chart.immediates);
+				if (!chart.entranceStarted) this.#startEntranceIfDrawing(chart, known);
+				this.#writeEntrance(chart, chart.immediates);
+				// A render pass reads no rows.
+				chart.immediateRows[12] = 0;
+				chart.immediateRows[13] = 0;
+				chart.scalesKnown = known;
+			} catch (error) {
+				this.#fault(chart, error);
+			}
 		}
 
 		// PHASE 3: GPU COMMAND ENCODING
@@ -1572,16 +1673,22 @@ export class GPUCoordinator {
 		// the work first, in this same encoder.
 		if (this.#computeWork.size > 0) {
 			for (const work of this.#computeWork.values()) {
-				if (work.chartId !== null) {
-					const chart = this.#registeredCharts.get(work.chartId);
-					if (chart?._lastRenderFrame !== this.#frameId) continue;
+				if (work.chartId === null) {
+					work.fn(commandEncoder);
+					continue;
 				}
-				work.fn(commandEncoder);
+				const chart = this.#registeredCharts.get(work.chartId);
+				if (!chart || !this.#inFrame(chart)) continue;
+				try {
+					work.fn(commandEncoder);
+				} catch (error) {
+					this.#fault(chart, error);
+				}
 			}
 		}
 
 		// The entity steps, after the masks above: a filter's change finds its rows.
-		this.#entityWork.encode(commandEncoder, this.#registeredCharts, this.#frameId);
+		this.#entityWork.encode(commandEncoder, this.#registeredCharts, this.#frameId, this.#faultWork);
 
 		// The morphs, after the work above: a decimator's output is an input a
 		// morph may one day read, never the other way round.
@@ -1589,6 +1696,7 @@ export class GPUCoordinator {
 			commandEncoder,
 			this.#registeredCharts,
 			this.#frameId,
+			this.#faultWork,
 			this.#noteMorphed
 		);
 
@@ -1597,7 +1705,15 @@ export class GPUCoordinator {
 		// runs it for the image).
 		// What made every pan image stale since the last frame, for a saved log.
 		this.#images.noteStoreWrites(this.tableColumns.writes, this.tableMasks.writes);
-		for (let i = 0; i < numCharts; i++) this.#images.decide(chartsNeedingRender[i]);
+		for (let i = 0; i < numCharts; i++) {
+			const chart = chartsNeedingRender[i];
+			if (!this.#inFrame(chart)) continue;
+			try {
+				this.#images.decide(chart);
+			} catch (error) {
+				this.#fault(chart, error);
+			}
+		}
 
 		// PHASE 3b: PLACEMENT. After every resolve above (slots, morphs), which
 		// placement reads, and before the render passes, which read its records.
@@ -1607,9 +1723,21 @@ export class GPUCoordinator {
 		// before the charts' passes lay them out; one drawn ahead of a pan.
 		for (let i = 0; i < numCharts; i++) {
 			const chart = chartsNeedingRender[i];
-			if (chart.imageUse) this.#images.draw(commandEncoder, chart);
+			if (!chart.imageUse || !this.#inFrame(chart)) continue;
+			try {
+				this.#images.draw(commandEncoder, chart);
+			} catch (error) {
+				this.#fault(chart, error);
+			}
 		}
-		this.#images.encodePrep(commandEncoder);
+		const prepping = this.#images.preppingChart;
+		if (prepping) {
+			try {
+				this.#images.encodePrep(commandEncoder);
+			} catch (error) {
+				this.#fault(prepping, error);
+			}
+		}
 		// The chart under the pointer drew (a zoom settling, new data): its
 		// image is drawn ahead once it rests again.
 		this.#images.afterFrame(this.#frameId);
@@ -1617,54 +1745,22 @@ export class GPUCoordinator {
 		const capture = this.#captureRequest;
 
 		for (let i = 0; i < numCharts; i++) {
-			const chartConfig = chartsNeedingRender[i];
-			const view = views[i]!;
-
-			// A pass a run of one sample count (most charts: one). The chart's
-			// immediates were written in phase 2b; a placement dispatch may have
-			// left its rows in the array, and they are cleared so every pass sees
-			// the bytes phase 2b wrote.
-			const scalesKnown = chartConfig.scalesKnown;
-			chartConfig.immediateRows[12] = 0;
-			chartConfig.immediateRows[13] = 0;
-			const runEnds = chartConfig.runEnds;
-			const runSamples = chartConfig.runSamples;
-			const runs = runEnds.length;
-			if (runs === 0) {
-				// No layer yet: the canvas is cleared all the same.
-				commandEncoder.beginRenderPass(this.#runPassDescriptor(view, chartConfig, 0, 1)).end();
-			}
-			let from = 0;
-			for (let run = 0; run < runs; run++) {
-				const samples = runSamples[run];
-				const to = runEnds[run];
-				let passEncoder = commandEncoder.beginRenderPass(
-					this.#runPassDescriptor(view, chartConfig, run, samples)
-				);
-				this.#drawRun(passEncoder, chartConfig, from, to, scalesKnown);
-				if (run > 0 && samples > 1) {
-					// Resolved into the scratch: laid over the canvas in a pass at
-					// 1 sample, which the next run (at 1 sample) then draws in too.
-					passEncoder.end();
-					passEncoder = commandEncoder.beginRenderPass(this.#canvasLoadPass(view, chartConfig));
-					passEncoder.setPipeline(this.#ensureCompositePipeline());
-					passEncoder.setBindGroup(0, chartConfig.scratch!.bindGroup);
-					passEncoder.draw(3);
-					if (run + 1 < runs) {
-						run++;
-						this.#drawRun(passEncoder, chartConfig, to, runEnds[run], scalesKnown);
+			const chart = chartsNeedingRender[i];
+			const view = views[i];
+			if (this.#inFrame(chart)) {
+				try {
+					this.#drawChart(commandEncoder, chart, view!);
+					if (capture) {
+						const drew =
+							!!chart.perFrameBindGroup &&
+							chart.renderPlan.some((layer) => layerCanDraw(layer, chart.scalesKnown));
+						this.#encodeCapture(commandEncoder, chart, drew, capture.copies);
 					}
+				} catch (error) {
+					this.#fault(chart, error);
 				}
-				passEncoder.end();
-				from = runEnds[run];
 			}
-
-			if (capture) {
-				const drew =
-					!!chartConfig.perFrameBindGroup &&
-					chartConfig.renderPlan.some((layer) => layerCanDraw(layer, scalesKnown));
-				this.#encodeCapture(commandEncoder, chartConfig, drew, capture.copies);
-			}
+			if (view && !this.#inFrame(chart)) this.#clearCanvas(commandEncoder, view);
 		}
 
 		// PHASE 4: SUBMIT
@@ -1688,7 +1784,99 @@ export class GPUCoordinator {
 			this.#framesInFlight--;
 		});
 
+		// One that had thrown and draws again.
+		for (let i = 0; i < numCharts; i++) {
+			const chart = chartsNeedingRender[i];
+			if (!chart.faultTried || !this.#inFrame(chart)) continue;
+			chart.faultTried = false;
+			if (chart.faultTold === null) continue;
+			chart.faultSaid = null;
+			this.#tellFault(chart, null);
+		}
+
 		this.#frameId++;
+	}
+
+	/** A chart's render passes: one a run of one sample count. */
+	#drawChart(
+		commandEncoder: GPUCommandEncoder,
+		chartConfig: ChartConfig,
+		view: GPUTextureView
+	): void {
+		// A pass a run of one sample count (most charts: one). The chart's
+		// immediates were written in phase 2b; a placement dispatch may have
+		// left its rows in the array, and they are cleared so every pass sees
+		// the bytes phase 2b wrote.
+		const scalesKnown = chartConfig.scalesKnown;
+		chartConfig.immediateRows[12] = 0;
+		chartConfig.immediateRows[13] = 0;
+		const runEnds = chartConfig.runEnds;
+		const runSamples = chartConfig.runSamples;
+		const runs = runEnds.length;
+		if (runs === 0) {
+			// No layer yet: the canvas is cleared all the same.
+			commandEncoder.beginRenderPass(this.#runPassDescriptor(view, chartConfig, 0, 1)).end();
+		}
+		// Null while none is open: one left open by a throw would fail the
+		// encoder, and with it every chart's frame; one ended twice is an error.
+		let passEncoder: GPURenderPassEncoder | null = null;
+		try {
+			let from = 0;
+			for (let run = 0; run < runs; run++) {
+				const samples = runSamples[run];
+				const to = runEnds[run];
+				passEncoder = commandEncoder.beginRenderPass(
+					this.#runPassDescriptor(view, chartConfig, run, samples)
+				);
+				this.#drawRun(passEncoder, chartConfig, from, to, scalesKnown);
+				if (run > 0 && samples > 1) {
+					// Resolved into the scratch: laid over the canvas in a pass at
+					// 1 sample, which the next run (at 1 sample) then draws in too.
+					passEncoder.end();
+					passEncoder = null;
+					passEncoder = commandEncoder.beginRenderPass(this.#canvasLoadPass(view, chartConfig));
+					passEncoder.setPipeline(this.#ensureCompositePipeline());
+					passEncoder.setBindGroup(0, chartConfig.scratch!.bindGroup);
+					passEncoder.draw(3);
+					if (run + 1 < runs) {
+						run++;
+						this.#drawRun(passEncoder, chartConfig, to, runEnds[run], scalesKnown);
+					}
+				}
+				passEncoder.end();
+				passEncoder = null;
+				from = runEnds[run];
+			}
+		} finally {
+			passEncoder?.end();
+		}
+	}
+
+	#clearPass: GPURenderPassDescriptor = {
+		label: 'fault clear',
+		colorAttachments: [
+			{
+				view: undefined as unknown as GPUTextureView,
+				clearValue: { r: 0, g: 0, b: 0, a: 0 },
+				loadOp: 'clear',
+				storeOp: 'store'
+			}
+		]
+	};
+
+	/**
+	 * The canvas of a chart that left the frame, over what it had drawn of it.
+	 * A pass of its own at one sample, with nothing of the chart's; and a canvas
+	 * that cannot even be cleared stays as it is.
+	 */
+	#clearCanvas(encoder: GPUCommandEncoder, view: GPUTextureView): void {
+		const attachment = (this.#clearPass.colorAttachments as GPURenderPassColorAttachment[])[0];
+		attachment.view = view;
+		try {
+			encoder.beginRenderPass(this.#clearPass).end();
+		} catch {
+			// Said already, by the fault that brought it here.
+		}
 	}
 
 	// =========================================================================
@@ -2107,6 +2295,12 @@ export class GPUCoordinator {
 			domainWaitSince: 0,
 			pipelineWaitSince: 0,
 			_isDirty: false,
+			faulted: false,
+			faultLostWork: false,
+			faultTried: false,
+			faultSaid: null,
+			faultTold: null,
+			onFault: config.onFault ?? null,
 			entranceMode: resolveEntrance(config.entrance),
 			entranceStarted: false,
 			entranceClock: null,
@@ -2206,6 +2400,7 @@ export class GPUCoordinator {
 				r.y = rect.y;
 				r.width = rect.width;
 				r.height = rect.height;
+				this.#retry(cfg, false);
 				this.updateChartFrameUniforms(chartId);
 				this.invalidateChart(chartId);
 			},
@@ -2216,7 +2411,12 @@ export class GPUCoordinator {
 					this.invalidateChart(chartId);
 				}
 			},
-			invalidate: () => this.invalidateChart(chartId),
+			// The canvas's owner, on a resize: of the chart's own.
+			invalidate: () => {
+				const cfg = this.#registeredCharts.get(chartId);
+				if (cfg) this.#retry(cfg, false);
+				this.invalidateChart(chartId);
+			},
 			remove: () => this.unregisterChart(chartId)
 		};
 	}
@@ -2391,6 +2591,7 @@ export class GPUCoordinator {
 			// New scales wait for their first domain afresh (#chartWaitsForDomains):
 			// a switch straight from a table that gave none still holds.
 			chartConfig.domainWaitSince = 0;
+			this.#retry(chartConfig, false);
 			this.invalidateChart(chartId);
 		}
 	}
@@ -2541,6 +2742,7 @@ export class GPUCoordinator {
 			chartConfig.perFrameBindGroup = null;
 			this.#createChartFrameBindGroup(chartId);
 		}
+		this.#retry(chartConfig, false);
 		this.invalidateChart(chartId);
 	}
 
@@ -2689,6 +2891,7 @@ export class GPUCoordinator {
 			order
 		} as LayerConfig);
 		chart.needsPlanRebuild = true;
+		this.#retry(chart, true);
 		this.invalidateChart(chartId);
 
 		return {
@@ -2708,6 +2911,7 @@ export class GPUCoordinator {
 		const chart = this.#registeredCharts.get(chartId);
 		if (!chart) return;
 		chart.needsPlanRebuild = true;
+		this.#retry(chart, false);
 		this.invalidateChart(chartId);
 	}
 
@@ -2844,6 +3048,7 @@ export class GPUCoordinator {
 		if (chart?.layers.has(layerId)) {
 			chart.layers.delete(layerId);
 			chart.needsPlanRebuild = true;
+			this.#retry(chart, true);
 			this.invalidateChart(chartId);
 		}
 	}
@@ -3544,6 +3749,11 @@ fn fragmentMain(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32
 	 */
 	stageWrites(writer: StagedWriter): void {
 		this.#staged.push(writer);
+		const charts = writer.flushCharts();
+		for (let i = 0; i < charts.length; i++) {
+			const chart = this.#registeredCharts.get(charts[i]);
+			if (chart?.faulted) this.#retry(chart, true);
+		}
 	}
 
 	/** A renderer that asked and is going away. */
@@ -3566,7 +3776,13 @@ fn fragmentMain(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32
 				staged[kept++] = writer;
 				continue;
 			}
-			writer.flush();
+			try {
+				writer.flush();
+			} catch (error) {
+				if (charts.length === 0) throw error;
+				this.#faultWork(charts, error);
+				continue;
+			}
 			// The flush asks for no redraw of its own (this frame draws it). Its
 			// charts that are not in this frame still need one: a facet's cells.
 			for (let j = 0; j < charts.length; j++) {
@@ -3691,32 +3907,38 @@ fn fragmentMain(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32
 		this.#placementEncoder = encoder;
 		for (let i = 0; i < charts.length; i++) {
 			const chart = charts[i];
+			if (!this.#inFrame(chart)) continue;
 			const list = this.#placementByChart.get(chart.chartId);
 			if (!list || list.length === 0) continue;
 			if (!chart.perFrameBindGroup || !chart.viewport.drawable || !chart.scalesKnown) continue;
-			const imaged = chart.imageUse?.renderer ?? null;
-			for (let j = 0; j < list.length; j++) {
-				const work = list[j];
-				// A layer shown as its image: its placement runs only to draw the
-				// image (with the image's frame and widened scales), else not at all.
-				const forImage = imaged !== null && work.owner === imaged;
-				if (forImage && !chart.imageCull) continue;
-				const image = forImage ? chart.imageCull : null;
-				this.#placementFrameGroup = image ? image.frameGroup : chart.perFrameBindGroup;
-				const given = image ? image.scales : chart.immediates;
-				const immediates = this.#immediatesFor(chart, work.owner, given, !image);
-				const rows =
-					immediates !== given
-						? this.#layerImmediateRows
-						: image
-							? image.scalesRows
-							: chart.immediateRows;
-				work.fn(
-					this.#openPlacement,
-					immediates,
-					rows,
-					image ? this.#images.viewportOf(image) : chart.viewport
-				);
+			try {
+				const imaged = chart.imageUse?.renderer ?? null;
+				for (let j = 0; j < list.length; j++) {
+					const work = list[j];
+					// A layer shown as its image: its placement runs only to draw the
+					// image (with the image's frame and widened scales), else not at all.
+					const forImage = imaged !== null && work.owner === imaged;
+					if (forImage && !chart.imageCull) continue;
+					const image = forImage ? chart.imageCull : null;
+					this.#placementFrameGroup = image ? image.frameGroup : chart.perFrameBindGroup;
+					const given = image ? image.scales : chart.immediates;
+					const immediates = this.#immediatesFor(chart, work.owner, given, !image);
+					const rows =
+						immediates !== given
+							? this.#layerImmediateRows
+							: image
+								? image.scalesRows
+								: chart.immediateRows;
+					work.fn(
+						this.#openPlacement,
+						immediates,
+						rows,
+						image ? this.#images.viewportOf(image) : chart.viewport
+					);
+				}
+			} catch (error) {
+				// The pass stays open: the next chart's work sets its own groups.
+				this.#fault(chart, error);
 			}
 		}
 		this.#closePlacement();
@@ -3738,17 +3960,20 @@ fn fragmentMain(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32
 	): void {
 		const list = this.#placementByChart.get(chart.chartId);
 		this.#placementEncoder = encoder;
-		if (list) {
-			for (let j = 0; j < list.length; j++) {
-				const work = list[j];
-				if (work.owner !== owner) continue;
-				this.#placementFrameGroup = frameGroup;
-				const immediates = this.#immediatesFor(chart, work.owner, scales, false);
-				const rows = immediates !== scales ? this.#layerImmediateRows : scalesRows;
-				work.fn(this.#openPlacement, immediates, rows, viewport);
+		try {
+			if (list) {
+				for (let j = 0; j < list.length; j++) {
+					const work = list[j];
+					if (work.owner !== owner) continue;
+					this.#placementFrameGroup = frameGroup;
+					const immediates = this.#immediatesFor(chart, work.owner, scales, false);
+					const rows = immediates !== scales ? this.#layerImmediateRows : scalesRows;
+					work.fn(this.#openPlacement, immediates, rows, viewport);
+				}
 			}
+		} finally {
+			this.#closePlacement();
 		}
-		this.#closePlacement();
 	}
 
 	#placementEncoder: GPUCommandEncoder | null = null;
@@ -3770,8 +3995,10 @@ fn fragmentMain(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32
 	};
 
 	#closePlacement(): void {
-		this.#placementPass?.end();
+		const pass = this.#placementPass;
+		// Before it is ended: kept past a throw, it would take the next frame's work.
 		this.#placementPass = null;
+		pass?.end();
 		this.#placementEncoder = null;
 		this.#placementFrameGroup = null;
 	}
