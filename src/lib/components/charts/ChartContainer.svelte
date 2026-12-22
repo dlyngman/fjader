@@ -19,6 +19,7 @@
 	import type { DimValue } from '$lib/query-engine/categorical-identity';
 	import { identityKeyFor } from '$lib/query-engine/identity-key';
 	import { checkFacetCells } from './facet-limits';
+	import type { ValueFormat } from '$lib/scales/LinearScaleState.svelte';
 	import { problemView, type ProblemView } from './problem-view';
 	import ProblemBox from './ProblemBox.svelte';
 	import { FACET_LABEL_HEIGHT, hasTopYTitle } from './facet-margin';
@@ -90,6 +91,13 @@
 		 * needs, for the same reason.
 		 */
 		fxDomain?: DimValue[] | null;
+		/**
+		 * How the cells' headings write an `fx` that is a date or a time: a d3 time
+		 * specifier (`'%b %d'`), or a function given a Date. Default: in full. This
+		 * chart's own, where the scale is shared. Headings of any other type read as
+		 * the value itself. An axis's `tickFormat` is for its own field, not this one.
+		 */
+		fxTickFormat?: ValueFormat | null;
 		columns?: number | null;
 		/**
 		 * The chart's components: marks, `Grid`, `Frame`, the axes, overlays
@@ -180,6 +188,7 @@
 		yScale = undefined,
 		fx = null,
 		fxDomain = null,
+		fxTickFormat = null,
 		columns: facetColumns = null,
 		children = undefined,
 		status = undefined,
@@ -817,7 +826,7 @@
 					<ChartCell
 						cellChartId={facetChartIds[i]}
 						facetIndex={i}
-						facetLabel={facetBandScale?.categoryFormat()(cat) ?? ''}
+						facetLabel={facetBandScale?.categoryFormat(fxTickFormat)(cat) ?? ''}
 						extraTop={facetTitleRoom}
 						margin={{ top: 20, right: 10, bottom: 35, left: 55 }}
 						{scales}

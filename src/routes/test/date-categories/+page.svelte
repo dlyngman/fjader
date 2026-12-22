@@ -47,7 +47,7 @@
 	<h2>Categories that are dates</h2>
 	{#if ready}
 		<label>
-			Axis tickFormat
+			tickFormat, and the facets' fxTickFormat
 			<select bind:value={format}>
 				<option value={null}>none: in full</option>
 				<option value="%b %d">%b %d</option>
@@ -85,7 +85,7 @@
 		{/each}
 		<h3>Facets by a DATE</h3>
 		<div class="chart wide">
-			<ChartContainer fx="day" yLabel="facet_rows">
+			<ChartContainer fx="day" fxTickFormat={format} yLabel="facet_rows">
 				<Frame />
 				<AxisLeft />
 				<AxisBottom />
