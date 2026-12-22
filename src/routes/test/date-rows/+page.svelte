@@ -3,8 +3,9 @@
 	 * A time axis in two rows: the tick, and under it the period it is in, said once.
 	 *
 	 * 1. Automatic, from years to fractions of a second: the buttons, or wheel
-	 *    and drag. The period that began before the plot stands at its left edge,
-	 *    the next one pushes it out, and it is cut off there.
+	 *    and drag. A period's label is centred under the tick it begins at; one
+	 *    that began before the plot is centred on its left edge, until the next
+	 *    one pushes it out.
 	 * 2. The author's two rows, "%b\n%Y": automatic ones zoomed in to days, and
 	 *    the hover's date on one line.
 	 * 3. One row: a format with no line break, rows={1}, and a bottom margin given
@@ -84,9 +85,9 @@
 	{:else if isLoaded}
 		<h3>1. Automatic</h3>
 		<p>
-			Pan slowly: the period at the left edge stays, is pushed out by the next one, and is cut off
-			at the plot's edge. Zoom across a level: both rows change in one frame. The plot does not
-			change height.
+			Both rows are centred under their ticks. Pan slowly: the period at the left edge stays,
+			centred on it, and the next one pushes it out. Zoom across a level: both rows change in one
+			frame. The plot does not change height.
 		</p>
 		{#each Object.keys(SPANS) as name (name)}
 			<button class:on={span === name} onclick={() => (span = name)}>{name}</button>
