@@ -22,8 +22,8 @@
 	import { getContext } from 'svelte';
 	import BrushOverlay from './BrushOverlay.svelte';
 	import { brushCell } from './brush-cell.svelte';
-	import { brushHandleAt, WHEEL_SENSITIVITY } from './brush-utils';
-	import { shiftWheelDelta } from './wheel';
+	import { brushHandleAt } from './brush-utils';
+	import { wheelBrushFactor } from './wheel';
 	import { brushWidthText } from '$lib/components/charts/readout-format';
 	import type { ChartContext, Point } from '$lib/types';
 	import type { IntervalDrag, IntervalShared } from './interval-drag.svelte';
@@ -177,7 +177,7 @@
 		const s0 = scaleOf(a0);
 		const s1 = two ? scaleOf(a1) : null;
 		if (!s0 || (two && !s1)) return;
-		drag.zoomAxes(1 + shiftWheelDelta(event) * WHEEL_SENSITIVITY, s0, s1);
+		drag.zoomAxes(wheelBrushFactor(event), s0, s1);
 		sayWidths();
 	}
 </script>

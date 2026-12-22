@@ -1,7 +1,6 @@
 export const EPS_RELATIVE = 1e-10;
 export const EPS_ABSOLUTE = 1e-12;
 export const DRAG_THRESHOLD = 3;
-export const WHEEL_SENSITIVITY = 0.001;
 
 export function closeTo(a: number | null | undefined, b: number | null | undefined): boolean {
 	if (a === b) return true;

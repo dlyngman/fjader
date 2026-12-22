@@ -2,9 +2,9 @@
 	import type { ColorScaleState } from '$lib/scales/ColorScaleState.svelte';
 	import { format } from 'd3-format';
 	import { column } from '@uwdata/mosaic-sql';
-	import { scaleBrushExtent1D, WHEEL_SENSITIVITY } from '$lib/interactors/brush-utils';
+	import { scaleBrushExtent1D } from '$lib/interactors/brush-utils';
 	import { intervalPredicate } from '$lib/sql/predicates';
-	import { shiftWheelDelta } from '$lib/interactors/wheel';
+	import { wheelBrushFactor } from '$lib/interactors/wheel';
 	import { getContext, onDestroy } from 'svelte';
 	import type { SourceHandle } from '$lib/query-engine/FilterGroup.svelte';
 	import type { FilterGroupRegistry } from '$lib/query-engine/FilterGroupRegistry.svelte';
@@ -330,7 +330,7 @@
 		e.preventDefault();
 		e.stopPropagation();
 
-		const scaleFactor = 1 + shiftWheelDelta(e) * WHEEL_SENSITIVITY;
+		const scaleFactor = wheelBrushFactor(e);
 		const [newMin, newMax] = scaleBrushExtent1D(brushMin!, brushMax!, scaleFactor);
 
 		const range = max - min;
