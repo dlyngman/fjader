@@ -112,6 +112,73 @@ describe('a shared in-flight query, cancelled by one of its callers', () => {
 		expect(sent).toEqual([`lane ${SQL}`]);
 	});
 
+	it('on a sliced lane: asked for right after the cancel, it is sent anew', async () => {
+		const { conn, sent, cancelled } = laneConnection();
+		const engine = new QueryEngine(conn);
+
+		const first = engine.query(SQL, read('mark-1'));
+		first.catch(() => {});
+		await new Promise((r) => setTimeout(r, 0));
+		engine.cancel('mark-1');
+		// In the same tick: the cancelled statement has not rejected yet.
+		const second = engine.query(SQL, read('mark-2'));
+		const third = engine.query(SQL, read('mark-3'));
+
+		await expect(first).rejects.toMatchObject({ name: 'AbortError' });
+		expect((await second).numRows).toBe(1);
+		expect((await third).numRows).toBe(1);
+		expect(cancelled).toEqual([SQL]);
+		// Once for the two of them, and the cancelled run's end takes nothing of
+		// theirs out of the cache.
+		expect(sent).toEqual([`lane ${SQL}`, `lane ${SQL}`]);
+		await engine.query(SQL, read('mark-4'));
+		expect(sent).toHaveLength(2);
+	});
+
+	it('on a sliced lane, with no caller id: a signal aborted leaves nothing to join', async () => {
+		const { conn, sent } = laneConnection();
+		const engine = new QueryEngine(conn);
+		const ask = { cache: true, source: 'flights', data: true };
+
+		const stop = new AbortController();
+		const first = engine.query(SQL, { ...ask, signal: stop.signal });
+		first.catch(() => {});
+		await new Promise((r) => setTimeout(r, 0));
+		stop.abort();
+		const second = engine.query(SQL, ask);
+
+		await expect(first).rejects.toMatchObject({ name: 'AbortError' });
+		expect((await second).numRows).toBe(1);
+		expect(sent).toHaveLength(2);
+	});
+
+	it('on the main connection: asked for after the cancel, it joins what still runs', async () => {
+		let finish!: () => void;
+		const sent: string[] = [];
+		const conn: DuckDBConnection = {
+			async query(sql: string) {
+				sent.push(sql);
+				await new Promise<void>((r) => (finish = r));
+				return { numRows: 1, get: () => ({ a: 1 }) } as never;
+			},
+			async close() {}
+		};
+		const engine = new QueryEngine(conn);
+
+		const first = engine.query(SQL, { callerId: 'mark-1' });
+		first.catch(() => {});
+		await new Promise((r) => setTimeout(r, 0));
+		engine.cancel('mark-1');
+		const second = engine.query(SQL, { callerId: 'mark-1' });
+		await new Promise((r) => setTimeout(r, 0));
+		finish();
+
+		await expect(first).rejects.toThrow('superseded');
+		expect((await second).numRows).toBe(1);
+		// A statement sent there runs to its end: a second one would be wasted.
+		expect(sent).toEqual([SQL]);
+	});
+
 	it('a failing query that is not cached leaves another caller’s cached result alone', async () => {
 		let fail = false;
 		const sent: string[] = [];
