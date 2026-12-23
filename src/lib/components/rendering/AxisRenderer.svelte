@@ -31,8 +31,8 @@
 		/**
 		 * Four floats per tick: position, opacity, label slot (−1 none), and the
 		 * sub-band of its band it names, or −1 for a tick of the axis. A label
-		 * alone in a second row has its tick's position, its anchor's
-		 * (TimeScaleState.tickRows), its slot, and −2 less its opacity.
+		 * alone in a second row has its tick's position, 1 where its period begins
+		 * there or 0 (TimeScaleState.tickRows), its slot, and −2 less its opacity.
 		 */
 		ticks: Float32Array;
 		count: number;
@@ -50,7 +50,7 @@
 		subBandCount?: number;
 		/** CSS pixels the axis's own labels move out, past the row naming the sub-bands. */
 		outerShift?: number;
-		/** The second row: 0 under its anchors, 1 under its ticks (TimeScaleState.periodGlide). */
+		/** The second row: 0 as the axis moves, 1 under its ticks (TimeScaleState.periodGlide). */
 		glide?: number;
 		color: [number, number, number, number];
 		/** CSS pixels. */

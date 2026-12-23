@@ -748,6 +748,8 @@ export class LinearScaleState {
 	 * Called once per frame by AnimationLoop.
 	 */
 	updateRenderState(extrapolationDt: number): void {
+		const wasMin = this.#renderMin;
+		const wasMax = this.#renderMax;
 		if (this.#tween) {
 			// The f marks read is the one this frame's domain was drawn from.
 			const f = this.#tween.getRenderable(extrapolationDt);
@@ -758,6 +760,10 @@ export class LinearScaleState {
 		}
 		this.#renderMin = this.fromSpringSpace(this.#springOutput[0]);
 		this.#renderMax = this.fromSpringSpace(this.#springOutput[1]);
+		if (!this.#moving && (this.#renderMin !== wasMin || this.#renderMax !== wasMax)) {
+			this.#moving = true;
+			this.movingChanged(true);
+		}
 		this.#updateGpuState();
 		this.#fadeRendered = this.#crossfading
 			? Math.min(1, (this.#fadeElapsed + extrapolationDt) / FADE_SECONDS)
@@ -795,7 +801,6 @@ export class LinearScaleState {
 	 */
 	_markAtRest(): void {
 		this.#isAnimating = false;
-		if (!this.#panContext) this.movingChanged(false);
 		const pair = this.#springPair;
 		// Velocity too: a spring that reached the target with some left would
 		// have had this frame's render state extrapolated past it.
@@ -808,6 +813,7 @@ export class LinearScaleState {
 			pair.set(pair.targetA, pair.targetB);
 			this.updateRenderState(0);
 		}
+		this.#rested();
 	}
 
 	// ===========================================================================
@@ -884,7 +890,7 @@ export class LinearScaleState {
 	 */
 	endPan(): void {
 		this.#panContext = null;
-		if (!this.#isAnimating) this.movingChanged(false);
+		this.#rested();
 		this.#setStiffness(SCALE_SPRING_PRESETS.default);
 	}
 
@@ -2170,16 +2176,21 @@ export class LinearScaleState {
 		return out;
 	}
 
-	/**
-	 * The drawn domain starts to move, or rests with no drag under way. Can be
-	 * told what it knows: a drag held still rests and starts again.
-	 */
+	/** Whether the drawn domain has moved since it last rested with no drag under way. */
+	#moving = false;
+
+	/** That changed: told once each way, and not of a press that moves nothing. */
 	protected movingChanged(_moving: boolean): void {}
+
+	#rested(): void {
+		if (!this.#moving || this.#isAnimating || this.#panContext) return;
+		this.#moving = false;
+		this.movingChanged(false);
+	}
 
 	#ensureAnimating(): void {
 		if (!this.#isAnimating && this.#gpuCoordinator) {
 			this.#isAnimating = true;
-			this.movingChanged(true);
 			this.#gpuCoordinator.addAnimatingScale(this);
 		}
 	}

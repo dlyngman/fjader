@@ -17,16 +17,16 @@ const SECOND_ROW_GAP = 8;
 
 /**
  * A label of the second row, centred under the first tick of its period, no
- * further left than flush with the plot. While the axis moves (`glide` 0) it is
- * under its anchor instead, the tick it was under (TimeScaleState.periodGlide):
- * it stops at the plot's left edge, and the next label pushes it out, cut off
- * there. At rest one with no room before the next is not drawn.
+ * further left than flush with the plot. While the axis moves (`glide` 0) it
+ * stands at the plot's left edge instead, unless its period begins at that tick
+ * (TimeScaleState.periodGlide), and the next label pushes it out, cut off there.
+ * At rest one with no room before the next is not drawn.
  */
 const SECOND_ROW = `
         if (second) {
           let flush = size.x * 0.5;
           let rest = max(at, flush);
-          let anchorAt = max(placeOf(t.y), flush);
+          let moving = select(flush, rest, t.y > 0.5);
           // The furthest right it can be, clear of the next label.
           var last = 1.0e9;
           let k = i % n + 1u;
@@ -36,8 +36,7 @@ const SECOND_ROW = `
           }
           let glide = axisConstants.glide;
           alpha = (-2.0 - t.w) * select(1.0 - glide, 1.0, rest <= last);
-          at = mix(min(anchorAt, last), rest, glide);
-          if (at > plotW + 0.5) { return nothing(); }
+          at = mix(min(moving, last), rest, glide);
           edge = 0.0;
         }`;
 
@@ -77,12 +76,13 @@ export function axisShader(axis: 'x' | 'y'): string {
       layerAlpha: f32,     // presence/handoff fade (BaseGPURenderer.fadeLayerTo)
       subBandCount: f32,   // sub-bands a band, where ticks name them
       outerShift: f32,     // CSS pixels: the axis's own labels, past those
-      glide: f32,          // the second row: 0 at its anchors, 1 under its ticks
+      glide: f32,          // the second row: 0 as the axis moves, 1 under its ticks
     };
     @group(1) @binding(${AXIS_BINDINGS.CONSTANTS}) var<uniform> axisConstants: AxisConstants;
     // Per tick: x = position, y = opacity, z = label slot, w = the sub-band it
     // names (-1: a tick of the axis). A label alone, in the second row, is
-    // x = its tick, y = its anchor, z = label slot, w = -2 - opacity.
+    // x = its tick, y = 1 where its period begins there, z = label slot,
+    // w = -2 - opacity.
     @group(1) @binding(${AXIS_BINDINGS.TICKS}) var<storage, read> ticks: array<vec4<f32>>;
 
     struct VertexOutput {

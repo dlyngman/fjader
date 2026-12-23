@@ -14,21 +14,18 @@ import { PerView } from './point-format';
 import { originFar, originFor } from './time-origin';
 import type { GpuScaleState, ValueFormat } from './LinearScaleState.svelte';
 
-/** The periods' glide once the axis rests: critically damped, there in about 150 ms. */
+/** The periods' glide as the axis starts to move and once it rests: critically damped, there in about 150 ms. */
 const PERIOD_GLIDE = { stiffness: 1700, precision: 0.01 };
-
-/** By a period's text: the first tick in it, and what its label rides with. */
-type PeriodAnchors = Map<string, { first: number; anchor: number }>;
 
 /** A time axis's ticks in two rows (TimeScaleState.tickRows). */
 export interface TickRows {
 	/** The first row: a tick's own label. */
 	format: (offset: number) => string;
 	/**
-	 * The second: each period, the index of the first tick in it, and the offset
-	 * its label rides with while the axis moves (periodGlide).
+	 * The second: each period, the index of the first tick in it, and whether it
+	 * begins there: a tick before that one would be in another.
 	 */
-	periods: { tick: number; text: string; anchor: number }[];
+	periods: { tick: number; text: string; begins: boolean }[];
 }
 
 /**
@@ -434,20 +431,14 @@ export class TimeScaleState extends LinearScaleState {
 				: // Rounded: an offset is seconds, and a day of them can be a hair short.
 					rowsForStep(Math.round(step * this.#unit * 1000));
 		const periods: TickRows['periods'] = [];
-		const key = `${count} ${specifier}`;
-		const before = this.#anchors.get(key);
-		const anchors: PeriodAnchors = new Map();
-		this.#anchors.set(key, anchors);
+		this.#inRows = true;
 		if (rows.second) {
 			const write = this.#offsetFormat(rows.second);
 			let last: string | null = null;
 			for (let tick = 0; tick < values.length; tick++) {
 				const text = write(values[tick]);
 				if (text !== last) {
-					const first = values[tick];
-					const anchor = (this.#moving ? before?.get(text)?.anchor : undefined) ?? first;
-					anchors.set(text, { first, anchor });
-					periods.push({ tick, text, anchor });
+					periods.push({ tick, text, begins: write(values[tick] - step) !== text });
 				}
 				last = text;
 			}
@@ -458,57 +449,22 @@ export class TimeScaleState extends LinearScaleState {
 	// --- The periods' labels while the axis moves ---
 	//
 	// At rest a period is said under the first tick in it. That tick changes as
-	// the axis moves, and the label would jump from one to the next: it rides
-	// with the one it was under (its anchor), which the shader stops at the
-	// plot's left edge, and glides under the first tick once the axis rests.
+	// the axis moves, and the label would jump from one to the next: so it glides
+	// to the plot's left edge, or stays with the tick its period begins at, and
+	// back once the axis rests.
 
-	/** By tick count and format, as asked for: each period's first tick when last written, and its anchor. */
-	#anchors = new Map<string, PeriodAnchors>();
-	/** From when the axis starts to move until its labels have glided back. */
-	#moving = false;
 	#glide: EasedValue;
 	#glideDrawn = $state(1);
+	/** Whether an axis on this scale is written in two rows: there are labels to glide. */
+	#inRows = false;
 
-	/** How far the labels are from their anchors (0) to their first ticks (1). */
+	/** Where the periods' labels are: 0 as the axis moves, 1 under their first ticks. */
 	get periodGlide(): number {
 		return this.#glideDrawn;
 	}
 
 	protected override movingChanged(moving: boolean): void {
-		if (moving) {
-			if (this.#moving && this.#glide.now > 0) this.#regrab();
-			this.#moving = true;
-			if (this.#anchors.size > 0) this.#glide.set(0);
-			return;
-		}
-		let away = false;
-		for (const anchors of this.#anchors.values()) {
-			for (const { first, anchor } of anchors.values()) away ||= first !== anchor;
-		}
-		if (away) this.#glide.easeTo(1, this.#glided);
-		else {
-			this.#moving = false;
-			this.#glide.set(1);
-		}
-	}
-
-	/** The labels are under their first ticks: the ticks are written again, anchored there. */
-	#glided = (): void => {
-		this.#moving = false;
-		super.invalidateTicks();
-	};
-
-	/** The axis moves again as they glide: each rides on from where it is. */
-	#regrab(): void {
-		const min = this.domain.current[0];
-		const glide = this.#glide.now;
-		for (const anchors of this.#anchors.values()) {
-			for (const at of anchors.values()) {
-				const from = Math.max(at.anchor, min);
-				at.anchor = from + (at.first - from) * glide;
-			}
-		}
-		super.invalidateTicks();
+		if (this.#inRows) this.#glide.easeTo(moving ? 0 : 1);
 	}
 
 	override destroy(): void {
@@ -570,7 +526,6 @@ export class TimeScaleState extends LinearScaleState {
 	protected override invalidateTicks(): void {
 		this.#tellsTicks.invalidate();
 		this.#offsetFormats.clear();
-		this.#anchors.clear();
 		super.invalidateTicks();
 	}
 

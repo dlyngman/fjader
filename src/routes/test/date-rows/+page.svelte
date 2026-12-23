@@ -4,9 +4,8 @@
 	 *
 	 * 1. Automatic, from years to fractions of a second: the buttons, or wheel
 	 *    and drag. At rest a period is said under the first tick in it. While the axis moves
-	 *    its label rides with that tick, and stops at the plot's left edge when the
-	 *    tick goes past, until the next period pushes it out; once the axis rests
-	 *    it glides under the first tick.
+	 *    its label is at the plot's left edge, or with the tick its period begins
+	 *    at, and the next period pushes it out; it glides there and back.
 	 * 2. The author's two rows, "%b\n%Y": automatic ones zoomed in to days, and
 	 *    the hover's date on one line.
 	 * 3. One row: a format with no line break, rows={1}, and a bottom margin given
@@ -86,10 +85,10 @@
 	{:else if isLoaded}
 		<h3>1. Automatic</h3>
 		<p>
-			At rest a period stands under the first tick in it. Pan slowly: its label rides with that
-			tick, stays at the left edge when the tick goes past, and is pushed out by the next period.
-			Let go, and it glides under the first tick; after a small pan it is there already. Zoom across
-			a level: both rows change in one frame. The plot does not change height.
+			At rest a period stands under the first tick in it. Pan: its label glides to the left edge and
+			stays there, either way, until the next period pushes it out. Let go, and it glides back under
+			the first tick. A click moves nothing. Zoom across a level: both rows change in one frame. The
+			plot does not change height.
 		</p>
 		{#each Object.keys(SPANS) as name (name)}
 			<button class:on={span === name} onclick={() => (span = name)}>{name}</button>

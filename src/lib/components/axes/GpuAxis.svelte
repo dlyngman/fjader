@@ -101,7 +101,7 @@
 		});
 	});
 
-	/** How far the periods' labels are from where they stood while the axis moved to their ticks. */
+	/** Where the periods' labels are between the plot's edge and their ticks (periodGlide). */
 	const glide = $derived(scale instanceof TimeScaleState ? scale.periodGlide : 1);
 
 	// --- Label strings → atlas slots ---
@@ -539,11 +539,11 @@
 			}
 			// Then the periods, each a label alone under its first tick.
 			let at = frame.length;
-			for (const { tick, text, anchor } of periods) {
+			for (const { tick, text, begins } of periods) {
 				const t = drawn[tick];
 				backTexts.push(text);
 				out[at * 4] = crossfading ? t.position : t.value - origin;
-				out[at * 4 + 1] = crossfading ? t.position : anchor - origin;
+				out[at * 4 + 1] = begins ? 1 : 0;
 				out[at * 4 + 2] = slotOf(text);
 				out[at * 4 + 3] = -2 - t.alpha;
 				at++;
