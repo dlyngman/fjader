@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { untrack } from 'svelte';
 	import { inheritSelectBins, takesPartInBins } from '$lib/config/same-chart';
 	import { distributionFit } from './utils/distribution-fit';
 	import { MarkHost } from './lifecycle/mark-host.svelte';
@@ -20,6 +21,7 @@
 		generateMarkId,
 		resolveTip
 	} from './utils';
+	import { jitterPart } from './utils/jitter';
 	import { buildReactiveConfig } from './utils/reactive-config';
 	import { ENTITY_CHANNEL } from '$lib/query-engine/query-builder';
 	import { resultColumns, type EntityInput, type EntityResult } from '../rendering/entity-morph';
@@ -40,6 +42,15 @@
 		 * A hover shows its value first, unless `tip` lists what to show.
 		 */
 		by?: string;
+		/**
+		 * Spread the dots over their band, so those of one category do not lie on a
+		 * line: `true` over 0.6 of it, or the part given (0 to 1). On a category
+		 * axis only. Where a dot goes is its row's, so it does not move under a
+		 * pan, a zoom or a brush; of dots drawn from a query's result (`r` a
+		 * function, a transform), a filter can renumber the rows, and they do. No
+		 * tooltip, and a click selects the band.
+		 */
+		jitter?: boolean | number;
 	}
 
 	let {
@@ -56,6 +67,7 @@
 		r = 3,
 		radiusRange = [2, 12],
 		by = undefined,
+		jitter = undefined,
 		limit,
 		preferredXScaleType = null,
 		preferredYScaleType = null,
@@ -85,6 +97,7 @@
 			r: () => r,
 			radiusRange: () => radiusRange,
 			by: () => by,
+			jitter: () => jitter,
 			transforms: () => transforms,
 			selection: () => selection,
 			selectionResponse: () => selectionResponse,
@@ -122,6 +135,27 @@
 			BAND_AXES.has(chartContext.scaleTypes?.x ?? '') ||
 			BAND_AXES.has(chartContext.scaleTypes?.y ?? '')
 	);
+
+	/** The part of its band a dot is spread over: 0 on axes with none. */
+	const jittered = $derived(onBandAxis ? jitterPart(entry.jitter) : 0);
+	// Asked for on axes with no bands: drawn as without it, and said. Once the
+	// chart knows its axes, which it does not while a table's schema loads.
+	const jitterProblem = $derived(
+		jitterPart(entry.jitter) > 0 && !onBandAxis && !!effectiveXScaleType && !!effectiveYScaleType
+	);
+	$effect(() => {
+		if (!jitterProblem) return;
+		const { config } = chartContext;
+		untrack(() =>
+			config?.report?.({
+				markId,
+				kind: 'jitter',
+				severity: 'warning',
+				message: 'jitter spreads dots over a band, and neither axis is of categories: not applied.'
+			})
+		);
+		return () => config?.resolve?.(markId, 'jitter');
+	});
 
 	// 1. Color Logic — reads from entry
 	const markColor = new MarkColor(
@@ -423,6 +457,8 @@
 			offScaleAxes: setup!.offScaleAxes,
 			colorColumn: 'fill',
 			bandAxes: { x: true, y: true },
+			// A lookup knows the band under the pointer, not where in it a dot is.
+			wholeBand: jittered > 0,
 			markColor,
 			proximityAxis: entry.tooltipProximity,
 			constantRadius: typeof entry.r === 'number' ? entry.r : undefined,
@@ -478,6 +514,9 @@
 		},
 		get opacity() {
 			return opacityConstant ?? 1;
+		},
+		get jitter() {
+			return jittered;
 		},
 		get colorValueData() {
 			return resident?.columns.fill ?? markColor.data;

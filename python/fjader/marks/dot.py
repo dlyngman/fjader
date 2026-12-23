@@ -22,5 +22,7 @@ class DotMark(Mark):
     radius_range: list[float] | tuple[float, float] | None = None
     # One dot an entity (a country), travelling as the filter changes.
     by: str | None = None
+    # Spread over their band: 0.6 of it, or the part given.
+    jitter: bool | float | None = None
     preferred_x_scale_type: ScaleType | None = None
     preferred_y_scale_type: ScaleType | None = None

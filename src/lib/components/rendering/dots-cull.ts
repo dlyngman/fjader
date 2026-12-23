@@ -72,8 +72,29 @@ export const DOTS_MARK_CONSTANTS_WGSL = /* wgsl */ `
       rowMode: u32,
       layerAlpha: f32,          // Animated presence/handoff alpha (BaseGPURenderer.fadeLayerTo)
       opacity: f32,             // The mark's opacity, eased (BaseGPURenderer.easeOpacityTo)
-      _pad2: u32,
+      jitter: f32,              // The part of its band a dot is spread over; 0 none (DOT_PLACE_WGSL)
     };`;
+
+/**
+ * Where a row's dot is drawn, from where the scales put it (`at`, plot px):
+ * spread over its band by the row itself, so it stands still however the rows
+ * are chosen, a pan, a zoom, a brush. Shared by the draw and `cellOf`: a row
+ * must be culled where it is drawn. An axis with no bands has a bandwidth of 0.
+ */
+export const DOT_PLACE_WGSL = /* wgsl */ `
+    // PCG (Jarzynski and Olano, 2020): a row's hash, evenly spread.
+    fn pcgHash(v: u32) -> u32 {
+      let state = v * 747796405u + 2891336453u;
+      let word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+      return (word >> 22u) ^ word;
+    }
+    fn dotPlace(at: vec2<f32>, row: u32) -> vec2<f32> {
+      if (markConstants.jitter <= 0.0) { return at; }
+      // Each axis its own hash: with one, bands on both would fill diagonals.
+      let hash = vec2<f32>(f32(pcgHash(row * 2u)), f32(pcgHash(row * 2u + 1u)));
+      let spread = hash / 4294967296.0 - 0.5;
+      return at + spread * markConstants.jitter * vec2<f32>(getBandwidthX(), getBandwidthY());
+    }`;
 
 export const ROW_MODE = { ALL: 0, MASK: 1, LIST: 2 } as const;
 
@@ -147,6 +168,7 @@ const NO_CELL = '0xffffffffu';
  * agree to the bit.
  */
 const CELL_OF_WGSL = /* wgsl */ `
+    ${DOT_PLACE_WGSL}
     fn cellOf(row: u32) -> u32 {
       let x = xValues[row];
       let y = yValues[row];
@@ -161,18 +183,19 @@ const CELL_OF_WGSL = /* wgsl */ `
 
       {{X_AXIS_LOGIC}}
       {{Y_AXIS_LOGIC}}
+      let place = dotPlace(vec2<f32>(scaledX, scaledY), row);
 
       let displayRadius = radius * frameUniforms.devicePixelRatio;
       // Drawn nowhere, kept nowhere: no position (by its bits: a float test
       // of NaN is folded away on Apple GPUs), or no radius (the draw's own
       // test). A NaN would pass no bounds test below and clamp into a cell.
-      if (${isNanExpr('scaledX')} || ${isNanExpr('scaledY')} || ${noDotExpr('displayRadius')}) {
+      if (${isNanExpr('place.x')} || ${isNanExpr('place.y')} || ${noDotExpr('displayRadius')}) {
         return ${NO_CELL};
       }
       // The dot's quad, as the draw sizes it: kept when it reaches the plot.
       let pad = displayRadius + max(1.5, frameUniforms.devicePixelRatio);
       let size = frameUniforms.resolution;
-      if (scaledX < -pad || scaledY < -pad || scaledX >= size.x + pad || scaledY >= size.y + pad) {
+      if (place.x < -pad || place.y < -pad || place.x >= size.x + pad || place.y >= size.y + pad) {
         return ${NO_CELL};
       }
       // The grid (cellGrid): on an axis that pans, cells fixed in the scale's
@@ -184,8 +207,8 @@ const CELL_OF_WGSL = /* wgsl */ `
       // reaching in from outside is kept in a border cell.
       let range = frameUniforms.rangeMax - frameUniforms.rangeMin;
       let t = vec2<f32>(
-        (scaledX - frameUniforms.rangeMin.x) / range.x,
-        (frameUniforms.rangeMax.y - scaledY) / range.y
+        (place.x - frameUniforms.rangeMin.x) / range.x,
+        (frameUniforms.rangeMax.y - place.y) / range.y
       );
       let cg = cullGrid();
       let last = vec2<f32>(cg.dims - 1u);

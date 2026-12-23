@@ -110,6 +110,8 @@ export interface MarkEntry {
 	 * TextMark), or one line or area path each, by a column or an expression.
 	 */
 	by?: FieldRef | null;
+	/** The part of its band a dot is spread over (DotsMark). */
+	jitter?: boolean | number;
 	/** Side by side in the band: by the colour's field (`true`), or a field (MarkGroup). */
 	group?: boolean | FieldRef | null;
 	/** Whether series stack: unset, the mark decides (withImplicitStack). */
