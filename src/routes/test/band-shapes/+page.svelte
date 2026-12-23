@@ -557,9 +557,9 @@
 		<h3>13. Dots spread over their band</h3>
 		<p>
 			Brush flipper lengths below, pan and zoom the mass axis: a dot that stays stands where it was.
-			No tooltip; a click on a dot selects its species. The second chart has categories on both
-			axes: the dots fill each cell, on no diagonal. The third is 200 000 flights: zoom in on the
-			delay and the dots keep their places as more of them show.
+			No tooltip; in this chart a click on a dot selects its species. The second chart has
+			categories on both axes: the dots fill each cell, on no diagonal. The third is 200 000
+			flights: zoom in on the delay and the dots keep their places as more of them show.
 		</p>
 		{#each [['off', false], ['0.2', 0.2], ['on (0.6)', true], ['1', 1]] as [name, value] (name)}
 			<label><input type="radio" {value} bind:group={jitter} /> jitter {name}</label>

@@ -149,12 +149,13 @@
 		untrack(() =>
 			config?.report?.({
 				markId,
-				kind: 'jitter',
+				// The component's own (props:), which a lifecycle's setup leaves standing.
+				kind: 'props:jitter',
 				severity: 'warning',
 				message: 'jitter spreads dots over a band, and neither axis is of categories: not applied.'
 			})
 		);
-		return () => config?.resolve?.(markId, 'jitter');
+		return () => config?.resolve?.(markId, 'props:jitter');
 	});
 
 	// 1. Color Logic — reads from entry
