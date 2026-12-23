@@ -425,7 +425,9 @@ export class TimeScaleState extends LinearScaleState {
 		const periods: TickRows['periods'] = [];
 		if (rows.second) {
 			const write = this.#offsetFormat(rows.second);
-			let last = values.length > 0 ? write(values[0] - step) : null;
+			// Not a whole step before the first tick: months and quarters differ by
+			// a tenth, and April less a quarter of 91 days is in the year before.
+			let last = values.length > 0 ? write(values[0] - step * 0.9) : null;
 			if (last !== null) periods.push({ tick: 0, text: last, begins: false });
 			for (let tick = 0; tick < values.length; tick++) {
 				const text = write(values[tick]);

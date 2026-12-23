@@ -76,6 +76,30 @@ describe('a time axis in two rows', () => {
 		}
 	});
 
+	it('begins a period at its first tick and no other, wherever the view is', () => {
+		const s = axis();
+		const at = (offset: number) => s.offsetToDate(offset)!.toISOString();
+		// The view, how far it is panned each time, and what the ticks that begin a period are.
+		const views: [number, number, RegExp][] = [
+			[540 * DAY, 5 * DAY, /-01-01T00:00/],
+			[300 * DAY, 5 * DAY, /-01-01T00:00/],
+			[120 * DAY, DAY, /-01-01T00:00/],
+			[35 * DAY, DAY / 2, /-0[1-7]T00:00/],
+			// Every other day, counted on through the months: the 1st or the 2nd.
+			[10 * DAY, DAY / 4, /-0[12]T00:00/],
+			[5 * DAY, DAY / 4, /-01T00:00/],
+			[36 * HOUR, HOUR / 2, /T00:00/],
+			[2 * HOUR, HOUR / 8, /T00:00/]
+		];
+		for (const [span, by, start] of views) {
+			for (let i = 0; i < 400; i++) {
+				const from = new Date(Date.UTC(2023, 0, 20) + i * by * 1000).toISOString();
+				const { periods, ticks } = rows(s, from, span);
+				for (const p of periods) if (p.begins) expect(at(ticks[p.tick]), from).toMatch(start);
+			}
+		}
+	});
+
 	it('has the period before the first one that begins in view, for a pan to bring in', () => {
 		const { periods } = rows(axis(), '2024-01-01T00:00Z', 120 * DAY);
 		expect(periods).toEqual([
