@@ -25,6 +25,8 @@
 	import { FACET_LABEL_HEIGHT, hasTopYTitle, legendOverlap } from './facet-margin';
 	import { GROUP_COLUMN_WIDTH, groupToName, LABEL_ROW_HEIGHT } from '../axes/group-row';
 	import ChartCell from './ChartCell.svelte';
+	import { TimeScaleState } from '$lib/scales/TimeScaleState.svelte';
+	import { hasDateRows } from '$lib/scales/date-rows';
 	import {
 		DECLARATION_CHART,
 		DECLARATION_REGISTRY,
@@ -545,16 +547,28 @@
 	const chartConfig = new ChartConfig();
 
 	/**
-	 * Room a cell adds below its plot for the row naming a grouped mark's groups
-	 * (GpuAxis): the title moves down past it. With no title the two rows fit the
+	 * Room a cell adds below its plot for a second row of labels, a grouped
+	 * mark's groups or a time axis's periods (GpuAxis): the title moves down past it. With no title the two rows fit the
 	 * margin as it is, and a `margin.bottom` that was given is left alone. From
-	 * the marks' props, not from whether the row fits: a resize does not move it.
+	 * the marks' props and the scale's type, not from what the row says or whether
+	 * it fits: a resize or a zoom does not move it. The type is known when the
+	 * scale is made, and nothing is drawn before that.
 	 */
-	const groupRowRoom = $derived.by(() => {
+	const labelRowRoom = $derived.by(() => {
 		if (marginOverride.bottom !== undefined || !scales?.xTitle) return 0;
 		const bottom = declarationRegistry.axes.find((a) => a.side === 'bottom');
 		if (!bottom?.title) return 0;
-		return groupToName(chartConfig, 'x', bottom.rows, !!fx) ? LABEL_ROW_HEIGHT : 0;
+		const x = scales.xScaleState;
+		const two =
+			x instanceof TimeScaleState
+				? hasDateRows({
+						rows: bottom.rows,
+						format: x.axisFormat(bottom.tickFormat),
+						margin: null,
+						titled: true
+					})
+				: groupToName(chartConfig, 'x', bottom.rows, !!fx) !== null;
+		return two ? LABEL_ROW_HEIGHT : 0;
 	});
 
 	/**
@@ -866,7 +880,7 @@
 						facetIndex={i}
 						facetLabel={facetBandScale?.categoryFormat(fxTickFormat)(cat) ?? ''}
 						extraTop={facetTitleRoom}
-						extraBottom={groupRowRoom}
+						extraBottom={labelRowRoom}
 						extraLeft={groupColumnRoom}
 						margin={{ top: 20, right: 10, bottom: 35, left: 55 }}
 						{scales}
@@ -908,7 +922,7 @@
 		<ChartCell
 			cellChartId={layout.chartId}
 			margin={cellMargin}
-			extraBottom={groupRowRoom}
+			extraBottom={labelRowRoom}
 			extraLeft={groupColumnRoom}
 			{clipPadding}
 			{scales}

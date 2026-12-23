@@ -17,7 +17,7 @@ if TYPE_CHECKING:
 
 _PLOT_FIELDS = (
     "width", "height", "margin", "x_label", "y_label",
-    "y_title_placement", "y_title_offset", "x_title_anchor", "x_rows", "y_rows", "frame",
+    "y_title_placement", "y_title_offset", "x_title_anchor", "x_rows", "y_rows", "x_sticky_period", "frame",
     "x_scale", "y_scale", "fx",
     "columns", "legend",
     "interactors", "use_selection", "zoom_limit", "pan_limit", "disable_zoom",
@@ -44,6 +44,7 @@ class Plot:
     x_title_anchor: Literal["start", "center", "end"] | None = None
     x_rows: Literal[1, 2] | None = None
     y_rows: Literal[1, 2] | None = None
+    x_sticky_period: bool | None = None
     frame: bool | None = None
     x_scale: str | Literal[False] | None = None
     y_scale: str | Literal[False] | None = None
@@ -200,6 +201,7 @@ def plot(
     x_title_anchor: Literal["start", "center", "end"] | None = None,
     x_rows: Literal[1, 2] | None = None,
     y_rows: Literal[1, 2] | None = None,
+    x_sticky_period: bool | None = None,
     frame: bool | None = None,
     x_scale: str | Literal[False] | None = None,
     y_scale: str | Literal[False] | None = None,
@@ -236,9 +238,14 @@ def plot(
             ``"center"`` (default) or ``"end"``.
         x_rows: Rows of x tick labels. Marks grouped side by side (``group``)
             get a row naming the groups where no mark is coloured by them;
-            ``1`` leaves it out, ``2`` always draws it.
+            ``1`` leaves it out, ``2`` always draws it. A time axis has the
+            month, year or date under its ticks; ``1`` keeps it to one row.
         y_rows: The same beside the y axis, as a column; a facet grid draws it
             only with ``2``.
+        x_sticky_period: On a time axis in two rows, say the month, year or date
+            that began before the plot at its left edge (default ``True``).
+            ``False`` says one only under its first tick, and none where no
+            such tick is in view.
         frame: Draw the border around the plot area (default ``True``).
         x_scale: Which charts share the x axis (domain, zoom and pan). By
             default axes on the same table and column share; an aggregate or
@@ -286,7 +293,7 @@ def plot(
         width=width, height=height, margin=margin,
         x_label=x_label, y_label=y_label,
         y_title_placement=y_title_placement, y_title_offset=y_title_offset,
-        x_title_anchor=x_title_anchor, x_rows=x_rows, y_rows=y_rows, frame=frame,
+        x_title_anchor=x_title_anchor, x_rows=x_rows, y_rows=y_rows, x_sticky_period=x_sticky_period, frame=frame,
         x_scale=x_scale, y_scale=y_scale,
         fx=fx, columns=columns,
         legend=legend, interactors=interactors,

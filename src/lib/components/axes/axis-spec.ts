@@ -7,7 +7,8 @@
 
 /**
  * A tick format: a function, or a d3-format specifier (`'+%'`, `',.0f'`) the
- * scale applies with the precision its tick step needs.
+ * scale applies with the precision its tick step needs. On an x time axis one
+ * with a line break (`'%b\n%Y'`) is its two rows.
  */
 export type TickFormat = string | ((value: unknown) => string);
 
@@ -18,8 +19,10 @@ export interface AxisSpec {
 	readonly ticksNumber: number;
 	readonly tickFormat: TickFormat | null;
 	readonly title: boolean;
-	/** Rows of labels: 1 never names a grouped mark's sub-bands, 2 always; unset, groupToName says. */
+	/** Rows of labels: 1 or 2, or unset for what groupToName and, on a time axis, hasDateRows say. */
 	readonly rows?: 1 | 2;
+	/** A time axis in two rows: the period begun before the plot is said at its left edge. */
+	readonly stickyPeriod?: boolean;
 	/** Bottom: where along the axis the title sits. */
 	readonly titleAnchor: 'start' | 'center' | 'end';
 	/** Left: px from the axis, or `'auto'` (clear of the widest label); unset, defaultTitleOffset. */

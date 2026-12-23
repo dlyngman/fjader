@@ -1,8 +1,38 @@
 import { ATLAS_WGSL } from '$lib/gpu/text/atlas-bindings';
 import { SUB_BAND_WGSL } from '$lib/gpu/sub-band';
+import { LABEL_ROW_HEIGHT } from '../axes/group-row';
 
 /** What an axis layer binds: its ticks and its constants. */
 export const AXIS_BINDINGS = { TICKS: 0, CONSTANTS: 1 };
+
+/** The least between two labels of the second row, in CSS px. */
+const SECOND_ROW_GAP = 8;
+
+/**
+ * A label of the second row, centred: under its tick, or, for a period that
+ * began before the plot, on the plot's left edge, as on a tick there. The next
+ * label pushes that one out, cut off where it stood; one under a tick with no
+ * room before the next is not drawn, as the later says what begins. Asked here,
+ * since a pan, a zoom and a resize move them with no tick written.
+ */
+const SECOND_ROW = `
+        if (second) {
+          var last = 1.0e9;
+          let k = i % n + 1u;
+          if (k < n) {
+            let next = ticks[k];
+            let nextPlot = frameUniforms.rangeMin.x + next.x * (frameUniforms.rangeMax.x - frameUniforms.rangeMin.x);
+            let nextAt = select(scaleX(next.x), nextPlot, axisConstants.plotSpace != 0u);
+            let nextWidth = textAtlasEntries.rects[u32(max(next.z, 0.0))].z;
+            last = nextAt - (size.x + nextWidth) * 0.5 - ${SECOND_ROW_GAP.toFixed(1)} * dpr;
+          }
+          if (t.w < -2.5) {
+            at = min(0.0, last);
+            edge = -size.x * 0.5;
+          } else if (at > last) {
+            return nothing();
+          }
+        }`;
 
 /**
  * The WGSL that draws one axis (AxisRenderer), for the scale templates to
@@ -44,7 +74,8 @@ export function axisShader(axis: 'x' | 'y'): string {
     };
     @group(1) @binding(${AXIS_BINDINGS.CONSTANTS}) var<uniform> axisConstants: AxisConstants;
     // Per tick: x = position, y = opacity, z = label slot, w = the sub-band it
-    // names (-1: a tick of the axis).
+    // names (-1: a tick of the axis). A label alone, in the second row, has -2
+    // under its tick, -3 at the plot's left edge.
     @group(1) @binding(${AXIS_BINDINGS.TICKS}) var<storage, read> ticks: array<vec4<f32>>;
 
     struct VertexOutput {
@@ -89,6 +120,14 @@ export function axisShader(axis: 'x' | 'y'): string {
       return out;
     }
 
+    /** textQuad, cut off left of \`edge\` (plot px). */
+    fn cutTextQuad(slot: f32, origin: vec2<f32>, corner: vec2<f32>, alpha: f32, edge: f32) -> VertexOutput {
+      let size = textAtlasEntries.rects[u32(slot)].zw;
+      if (size.x <= 0.0) { return nothing(); }
+      let cut = clamp(round(plotToCell(vec2<f32>(edge, 0.0)).x) - round(plotToCell(origin).x), 0.0, size.x);
+      return textQuad(slot, origin, vec2<f32>(max(corner.x, cut / size.x), corner.y), alpha, false);
+    }
+
     @vertex
     fn vertexMain(
       @location(0) corner: vec2<f32>,
@@ -122,6 +161,8 @@ export function axisShader(axis: 'x' | 'y'): string {
       ${along}
       // A label of a sub-band stands at its middle, and has no tick mark.
       let inner = t.w >= 0.0;
+      let second = t.w < -1.5;
+      if (second && i < n) { return nothing(); }
       if (inner) {
         if (i < n) { return nothing(); }
         let halfBand = getBandwidth${axis.toUpperCase()}() * 0.5;
@@ -130,20 +171,24 @@ export function axisShader(axis: 'x' | 'y'): string {
       }
       // A tick beyond the plot (a band category off its edge) is not drawn.
       let extent = ${axis === 'x' ? 'plotW' : 'plotH'};
-      if (at < -0.5 || at > extent + 0.5) { return nothing(); }
+      if (t.w > -2.5 && (at < -0.5 || at > extent + 0.5)) { return nothing(); }
 
       if (i >= n) {
         // A tick label.
         let slot = t.z;
         if (slot < 0.0) { return nothing(); }
         let size = textAtlasEntries.rects[u32(slot)].zw;
-        let gap = (axisConstants.labelGap + select(axisConstants.outerShift, 0.0, inner)) * dpr;
+        let shift = select(axisConstants.outerShift, 0.0, inner) + select(0.0, ${LABEL_ROW_HEIGHT.toFixed(1)}, second);
+        let gap = (axisConstants.labelGap + shift) * dpr;
+        // Cut off left of this, where a label of the second row is pushed out.
+        var edge = -1.0e9;
+        ${axis === 'x' ? SECOND_ROW : ''}
         ${
 					axis === 'x'
 						? 'let origin = vec2<f32>(at - size.x * 0.5, plotH + gap);'
 						: 'let origin = vec2<f32>(-gap - size.x, at - size.y * 0.5);'
 				}
-        return textQuad(slot, origin, corner, t.y, false);
+        return cutTextQuad(slot, origin, corner, t.y, edge);
       }
 
       // A tick mark waits for its label: a tick entering during a pan would

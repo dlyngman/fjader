@@ -30,7 +30,9 @@
 		axis: 'x' | 'y';
 		/**
 		 * Four floats per tick: position, opacity, label slot (−1 none), and the
-		 * sub-band of its band it names, or −1 for a tick of the axis.
+		 * sub-band of its band it names, −1 for a tick of the axis, or for a
+		 * label alone in a second row −2 under the tick at its position, −3 at
+		 * the plot's left edge.
 		 */
 		ticks: Float32Array;
 		count: number;

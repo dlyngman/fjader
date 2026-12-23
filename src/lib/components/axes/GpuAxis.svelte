@@ -2,6 +2,8 @@
 	import { getContext, onDestroy, untrack } from 'svelte';
 	import { hasEntered } from '$lib/scales/entered';
 	import { guideOrigin } from '$lib/scales/time-origin';
+	import { hasDateRows } from '$lib/scales/date-rows';
+	import { TimeScaleState } from '$lib/scales/TimeScaleState.svelte';
 	import AxisRenderer from '../rendering/AxisRenderer.svelte';
 	import { dimsBySelection } from '$lib/components/rendering/activity-reads';
 	import { clearTitleOffset, defaultTitleOffset, textWidth } from './axis-title';
@@ -78,11 +80,25 @@
 		// as a Date. Passed, not set on the scale, which charts may share. For as
 		// many ticks as are drawn: their step gives the decimals.
 		const s = scale;
-		if (s && 'tickFormatFor' in s)
+		// Not on a placeholder (axisWithoutMarks), which is a number axis whatever
+		// the one to come is: a date format throws there.
+		if (s && !withoutMarks && 'tickFormatFor' in s)
 			return (s as ContinuousScaleState).tickFormatFor(spec.ticksNumber, spec.tickFormat) as (
 				value: unknown
 			) => string;
 		return String;
+	});
+
+	/** Whether this is a time axis written in two rows (date-rows.ts). Bottom axis only. */
+	const dateRows: boolean = $derived.by(() => {
+		const s = scale;
+		if (axis !== 'x' || !(s instanceof TimeScaleState)) return false;
+		return hasDateRows({
+			rows: spec.rows,
+			format: s.axisFormat(spec.tickFormat),
+			margin: c.margin.bottom,
+			titled: spec.title && !!c.xTitle
+		});
 	});
 
 	// --- Label strings → atlas slots ---
@@ -336,20 +352,21 @@
 		const out = new Float32Array(n * 4);
 		const slots: number[] = [];
 		const convert = 'scaleDataToScreen' in old;
+		const place = (v: number) =>
+			plotSpace || !convert
+				? v
+				: (old as unknown as { scaleDataToScreen(v: number, r: number): number }).scaleDataToScreen(
+						v + lastOrigin,
+						1
+					);
 		for (let i = 0; i < n; i++) {
-			const v = ticks[i * 4];
-			out[i * 4] =
-				plotSpace || !convert
-					? v
-					: (
-							old as unknown as { scaleDataToScreen(v: number, r: number): number }
-						).scaleDataToScreen(v + lastOrigin, 1);
+			out[i * 4] = place(ticks[i * 4]);
 			out[i * 4 + 1] = ticks[i * 4 + 1];
 			const text = texts[i];
 			const slot = text !== undefined ? atlas.acquire(text, STYLE) : -1;
 			if (slot >= 0) slots.push(slot);
 			out[i * 4 + 2] = slot;
-			out[i * 4 + 3] = -1;
+			out[i * 4 + 3] = ticks[i * 4 + 3];
 		}
 		// The title as it was drawn: by now the live title may be the new column's.
 		let frozenTitle: AxisTitle | null = null;
@@ -369,6 +386,8 @@
 	/** The origin the committed ticks' values are less (the axis's own, guideOrigin; 0 off a time scale). */
 	let lastOrigin = 0;
 	let lastFormat: unknown = null;
+	let lastDateRows = false;
+	let lastSticky = false;
 
 	$effect(() => {
 		const s = scale;
@@ -378,7 +397,12 @@
 		// No scale yet, or not entered: no ticks. Cleared, not left: ticks of the
 		// scale before (a band axis switched to a numeric one) would otherwise be
 		// drawn through the new one.
-		if (!s || !c.scaleTypes || (!isBand && (!hasEntered(s) || !('tickFrame' in s)))) {
+		if (
+			!s ||
+			withoutMarks ||
+			!c.scaleTypes ||
+			(!isBand && (!hasEntered(s) || !('tickFrame' in s)))
+		) {
 			lastFrame = null;
 			untrack(() => {
 				sweep();
@@ -459,6 +483,8 @@
 		const frame = cs.tickFrame(n);
 		const crossfading = cs.crossfading;
 		const format = formatter;
+		const inRows = dateRows;
+		const sticky = spec.stickyPeriod;
 		// What a tick's value is sent less: on a time scale an origin of the
 		// axis's own near the view as drawn (guideOrigin, which keeps it within 64
 		// widths), chosen as the ticks are written; else 0. Read untracked: the
@@ -472,18 +498,39 @@
 			: 0;
 		// At rest the same frame is the same ticks (tickFrame): nothing to do on
 		// a pan frame that keeps them. A crossfade moves opacities every frame.
-		if (!crossfading && frame === lastFrame && format === lastFormat && origin === lastOrigin) {
+		if (
+			!crossfading &&
+			frame === lastFrame &&
+			format === lastFormat &&
+			inRows === lastDateRows &&
+			sticky === lastSticky &&
+			origin === lastOrigin
+		) {
 			return;
 		}
 		lastFrame = frame;
 		lastFormat = format;
+		lastDateRows = inRows;
+		lastSticky = sticky;
 		lastOrigin = origin;
 		untrack(() => {
-			const out = ensureBack(frame.length);
+			// The rows are the ticks' at rest: an outgoing one of a crossfade is in none.
+			const drawn = inRows ? frame.filter((t) => t.target) : [];
+			const rows =
+				inRows && cs instanceof TimeScaleState
+					? cs.tickRows(
+							drawn.map((t) => t.value),
+							n,
+							cs.axisFormat(spec.tickFormat) as string | null
+						)
+					: null;
+			const write = rows ? (rows.format as (value: unknown) => string) : format;
+			const periods = (rows?.periods ?? []).filter((p) => p.begins || sticky);
+			const out = ensureBack(frame.length + periods.length);
 			backTexts.length = 0;
 			for (let i = 0; i < frame.length; i++) {
 				const t = frame[i];
-				const text = labelOf(t.value, format);
+				const text = labelOf(t.value, write);
 				backTexts.push(text);
 				if (t.target) measure(text, s);
 				out[i * 4] = crossfading ? t.position : t.value - origin;
@@ -491,8 +538,20 @@
 				out[i * 4 + 2] = slotOf(text);
 				out[i * 4 + 3] = -1;
 			}
+			// Then the periods, each a label alone: under the tick it begins at, or at
+			// the plot's edge.
+			let at = frame.length;
+			for (const { tick, text, begins } of periods) {
+				const t = drawn[tick];
+				backTexts.push(text);
+				out[at * 4] = crossfading ? t.position : t.value - origin;
+				out[at * 4 + 1] = t.alpha;
+				out[at * 4 + 2] = slotOf(text);
+				out[at * 4 + 3] = begins ? -2 : -3;
+				at++;
+			}
 			sweep();
-			commitTicks(frame.length, crossfading, time ? origin : null);
+			commitTicks(at, crossfading, time ? origin : null);
 			subBandCount = 0;
 			outerShift = 0;
 			committedScale = s;
@@ -560,7 +619,7 @@
 			const mode = spec.titleAnchor === 'start' ? 1 : spec.titleAnchor === 'end' ? 2 : 0;
 			// Below both rows, whether or not the inner one fits now: a resize does
 			// not move it.
-			return { slot, mode, offset: groupNames ? 20 + LABEL_ROW_HEIGHT : 20 };
+			return { slot, mode, offset: groupNames || dateRows ? 20 + LABEL_ROW_HEIGHT : 20 };
 		}
 		if (spec.titlePlacement === 'top') return { slot, mode: 4, offset: 10 };
 		// Past the column's whole room, as below: a resize does not move it.

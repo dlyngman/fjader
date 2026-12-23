@@ -260,8 +260,9 @@ describe('a time scale through its layers', () => {
 		s.setFit([30 * day, 60 * day], 'mark-1', { instant: true });
 		expect(s.t0!.getTime()).toBe(t0);
 		const [lo, hi] = s.effectiveExtent;
-		expect(lo).toBeGreaterThanOrEqual(29 * day);
-		expect(hi).toBeLessThanOrEqual(62 * day);
+		// Rounded out to the weeks its ticks are on.
+		expect(lo).toBeGreaterThan(23 * day);
+		expect(hi).toBeLessThan(67 * day);
 		s.clearFit('mark-1');
 		expect(s.offsetToDate(s.effectiveExtent[1])!.getTime()).toBeGreaterThanOrEqual(
 			new Date('2024-12-31').getTime()

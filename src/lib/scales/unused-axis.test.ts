@@ -4,20 +4,19 @@
  * mapping and the guides want both axes, so such an axis gets a placeholder
  * scale, where the chart draws without it, and is not drawn itself.
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { ChartScales } from './ChartScales.svelte';
 import { ScaleRegistry } from './ScaleRegistry.svelte';
 import { LinearScaleState } from './LinearScaleState.svelte';
 import { SCALE_PRIORITIES } from './ScalePriorities';
 import { EntranceGate } from '$lib/animation/EntranceGate';
+import type { AxisDomain } from '$lib/types';
 import { scaleKeyFor, unusedAxisKey } from './scale-key';
 
 const registry = new ScaleRegistry();
 let charts = 0;
 
-function chart(
-	options: { xDomain?: [number | null, number | null]; entranceGate?: EntranceGate } = {}
-) {
+function chart(options: { xDomain?: AxisDomain; entranceGate?: EntranceGate } = {}) {
 	return new ChartScales({
 		gpuCoordinator: {} as never,
 		scaleRegistry: registry,
@@ -112,9 +111,29 @@ describe('an axis no mark asks for', () => {
 		scales.fillUnusedAxes();
 		expect(scales.xScaleState).toBeNull();
 		expect(scales.yScaleState).toBeNull();
+		// Nor a pinned axis: the mark to come may put it on another type of scale.
+		const pinned = chart({ xDomain: [10, 20], entranceGate: gate });
+		pinned.fillUnusedAxes();
+		expect(pinned.xScaleState).toBeNull();
 		// Nor without a gate to say so.
 		const bare = chart();
 		bare.fillUnusedAxes();
 		expect(bare.xScaleState).toBeNull();
+	});
+
+	it('pinned to dates: not drawn as numbers, and nothing said of them', () => {
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+		for (const xDomain of [
+			['2023-11-15', '2024-03-15'],
+			[new Date(0), null]
+		] as AxisDomain[]) {
+			const scales = chart({ xDomain, entranceGate: new EntranceGate() });
+			ruleOnY(scales);
+			scales.fillUnusedAxes();
+			expect(scales.axisWithoutMarks('x')).toBe(true);
+			expect((scales.xScaleState as LinearScaleState).effectiveExtent).toEqual([0, 1]);
+		}
+		expect(warn).not.toHaveBeenCalled();
+		warn.mockRestore();
 	});
 });
