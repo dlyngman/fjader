@@ -290,6 +290,14 @@ export interface MarkConfig {
 	 * bar's `group` beside another `fill`): a stack is each sub-band's own.
 	 */
 	group?: string | null;
+	/**
+	 * The mark spreads its value across the bands of an axis (a violin): the
+	 * measure is the `spread` channel, `band` the band axis's, and the other
+	 * axis is the one it bins. What `dense()` then pads (every bin of every
+	 * band, which it refuses otherwise), what `kde()` smooths, and what gives
+	 * each row its lane. Absent on every other mark.
+	 */
+	bandSpread?: { band: 'x' | 'y' } | null;
 	/** The mark's transforms stack or normalize its series: a kde()'s densities then share a total. */
 	seriesCombined?: boolean;
 	/**
@@ -300,7 +308,8 @@ export interface MarkConfig {
 	rowLayout?: RowLayout;
 	/**
 	 * The value channels the query added linear binning's spill sums for
-	 * (kde(), KDE_LEFT and KDE_RIGHT): a line's `y`, an area's `y` and `y2`.
+	 * (kde(), KDE_LEFT and KDE_RIGHT): a line's `y`, an area's `y` and `y2`, a
+	 * violin's `spread`.
 	 * Absent: none, a bin's weight sits at its point.
 	 */
 	binSpill?: readonly string[];

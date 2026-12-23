@@ -1098,8 +1098,8 @@ function unwrapCast(expr: unknown): unknown {
 	}
 }
 
-/** The channels that place a row: where its point is drawn. */
-const POSITIONAL = new Set(['x', 'x1', 'x2', 'y', 'y1', 'y2']);
+/** The channels that place a row: where its point is drawn (`spread`: how far across its band). */
+const POSITIONAL = new Set(['x', 'x1', 'x2', 'y', 'y1', 'y2', 'spread']);
 
 /** Whether `channel` places a row, as opposed to colouring or sizing it. */
 export function isPositionalChannel(channel: string): boolean {

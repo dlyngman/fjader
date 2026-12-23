@@ -164,6 +164,7 @@ function densify(
 ): SelectQuery {
 	const { band, dim, cross, bins } = plan;
 	const crossAlias = new Map(cross.map(([key], i) => [key, `k${i}`]));
+	for (const [key, kept] of plan.shared) crossAlias.set(key, crossAlias.get(kept)!);
 	const binOf = new Map(bins);
 	const select: Record<string, ExprNode> = {};
 	for (const alias of aliases) {
@@ -337,6 +338,8 @@ interface DensePlan {
 	bins: [string, BinPadding][] | null;
 	/** Every other group key with a dim of its own, crossed in: [channel, dim]. */
 	cross: [string, string][];
+	/** Keys on the dim of one crossed in: [channel, the crossed key whose ids it takes] (binCross). */
+	shared: [string, string][];
 	identity: Record<string, ChannelIdentity>;
 }
 
@@ -465,7 +468,7 @@ function densePlan(
 		return null;
 	}
 
-	return { band, dim, cross, bins: null, identity };
+	return { band, dim, cross, shared: [], bins: null, identity };
 }
 
 /**
@@ -475,6 +478,12 @@ function densePlan(
  * enumerated; null before identity setup, when a key that will have a dim has
  * none yet.
  *
+ * Two keys of one dim (an area's `fill` and `by` on one field) are one key:
+ * crossed, all but the rows where they agree would be empty. `shared` holds
+ * the second with the one kept, whose ids it takes. Never the facet, whose rows
+ * a grid reads as so many series in EVERY facet: left out of the cross, each
+ * facet would hold another series.
+ *
  * One derivation for `dense()`'s row limit and for the bound a path mark's
  * lifecycle puts on its bins (`binLimit`), so the two cannot disagree.
  */
@@ -483,18 +492,30 @@ export function binCross(
 	aliases: readonly string[],
 	identity: Record<string, ChannelIdentity> | null | undefined,
 	binned: ReadonlySet<string>
-): { cross: [string, string][]; rowsPerBin: number } | { missing: string } | null {
+):
+	| { cross: [string, string][]; shared: [string, string][]; rowsPerBin: number }
+	| { missing: string }
+	| null {
 	const cross: [string, string][] = [];
+	const shared: [string, string][] = [];
 	let rowsPerBin = 1;
 	for (const key of groupKeys) {
 		if (binned.has(key) || !aliases.includes(key)) continue;
 		if (!identity) return null;
 		const keyIdentity = identity[key];
 		if (!keyIdentity) return { missing: key };
+		const kept =
+			key === FACET_CHANNEL
+				? undefined
+				: cross.find(([other, dim]) => other !== FACET_CHANNEL && dim === keyIdentity.dim);
+		if (kept) {
+			shared.push([key, kept[0]]);
+			continue;
+		}
 		cross.push([key, keyIdentity.dim]);
 		rowsPerBin *= keyIdentity.size + 1;
 	}
-	return { cross, rowsPerBin };
+	return { cross, shared, rowsPerBin };
 }
 
 /**
@@ -519,7 +540,9 @@ export function binLimit(
  * resolved, crossed with each other group key's ids as for a categorical band.
  * Null with nothing binned. Refuses, saying why, what it cannot enumerate: bins
  * on both axes (a 2D histogram) or beside a categorical axis, a group key with
- * no dim, and too many rows. Silent while identity has not landed for a group
+ * no dim, and too many rows. A mark that spreads over its bands (a violin:
+ * MarkConfig.bandSpread) is the one with a categorical axis beside its bins:
+ * the band is then one more key, and each category a curve of its own. Silent while identity has not landed for a group
  * key that will get it.
  */
 function binPlan(
@@ -542,7 +565,7 @@ function binPlan(
 		return null;
 	}
 	const categorical = identity ? aliases.filter((ch) => identity[ch]?.positional) : [];
-	if (categorical.length > 0) {
+	if (categorical.length > 0 && !config?.bandSpread) {
 		say(`A binned axis beside a categorical one (${categorical.join(', ')}).`);
 		return null;
 	}
@@ -559,7 +582,7 @@ function binPlan(
 		);
 		return null;
 	}
-	const { cross } = crossed;
+	const { cross, shared } = crossed;
 	const rows = binCount * crossed.rowsPerBin;
 	if (rows > DENSE_ROW_LIMIT) {
 		say(
@@ -568,7 +591,7 @@ function binPlan(
 		);
 		return null;
 	}
-	return { band: bins[0][0], dim: '', cross, bins, identity: identity ?? {} };
+	return { band: bins[0][0], dim: '', cross, shared, bins, identity: identity ?? {} };
 }
 
 /**

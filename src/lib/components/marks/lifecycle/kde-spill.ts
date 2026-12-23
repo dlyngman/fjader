@@ -19,7 +19,7 @@ import type { BinPadding, Transform } from '$lib/types';
 export interface KdeSpill {
 	/** The binned axis. */
 	axis: 'x' | 'y';
-	/** The value channels the sums are of: `y`, and an area's `y2` when it is the same value. */
+	/** The value channels the sums are of: `y`, and an area's `y2` when it is the same value; a violin's `spread`. */
 	channels: string[];
 	/** What each row weighs: 1 for a count, w for a sum(w). */
 	weight: ExprNode;
@@ -58,7 +58,7 @@ function weightOf(value: unknown): ExprNode | null {
 /**
  * The mark's linear binning, worked out once from what it was given: a kde()
  * that bins linearly, a bin() on x or y, and a count() or sum() on the other
- * axis. Null when any is missing.
+ * axis, or as the `spread`. Null when any is missing.
  */
 export function kdeSpillOf(
 	select: Record<string, unknown>,
@@ -69,11 +69,13 @@ export function kdeSpillOf(
 	const axis = isBinExpression(select.x) ? 'x' : isBinExpression(select.y) ? 'y' : null;
 	if (!axis) return null;
 	const value = axis === 'x' ? 'y' : 'x';
-	const first = [value, `${value}2`].find((ch) => weightOf(select[ch]) !== null);
+	// A violin's other axis is its band, and its measure the spread across it.
+	const measures = select.spread != null ? ['spread'] : [value, `${value}1`, `${value}2`];
+	const first = measures.find((ch) => ch !== `${value}1` && weightOf(select[ch]) !== null);
 	if (!first) return null;
 	const weight = weightOf(select[first])!;
 	const same = String(select[first]);
-	const channels = [value, `${value}1`, `${value}2`].filter(
+	const channels = measures.filter(
 		(ch) => select[ch] != null && weightOf(select[ch]) !== null && String(select[ch]) === same
 	);
 	return { axis, channels, weight };

@@ -118,7 +118,7 @@ export const BAND_SOURCE_COLUMN = '__dplot_band_src';
 export const FACET_CHANNEL = '__facet';
 
 /** The channels that place a row (query-builder's isPositionalChannel). */
-export const POSITIONAL_MEASURES = new Set(['x', 'x1', 'x2', 'y', 'y1', 'y2']);
+export const POSITIONAL_MEASURES = new Set(['x', 'x1', 'x2', 'y', 'y1', 'y2', 'spread']);
 
 /**
  * A band channel as what to partition by (SQL): the channel, and beside it
