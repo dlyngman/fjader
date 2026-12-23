@@ -80,7 +80,7 @@ import { identityKeyFor } from '$lib/query-engine/identity-key';
 import type { TableColumnSpec, TableRows } from '$lib/query-engine/table-columns';
 import type { TableColumn } from '$lib/gpu/TableColumns.svelte';
 import { ResidentColumns, type HeldColumns } from './resident-columns.svelte';
-import { residentSpecs, type ResidentChannel } from './resident-channels';
+import { positionChannel, residentSpecs, type ResidentChannel } from './resident-channels';
 import { Bins } from './bins.svelte';
 import { ResultGrid } from './result-grid';
 import {
@@ -290,6 +290,9 @@ export interface ReactiveConfig {
 // MarkLifecycleV2
 // ---------------------------------------------------------------------------
 
+/** Why a mark on a band axis is not drawn one an entity. */
+const ON_BAND_AXIS = 'it is on a band axis';
+
 /**
  * A mark's rows as its table's resident columns (TableColumns): what it draws
  * from in place of a query result. A channel with no column is a constant.
@@ -472,6 +475,11 @@ export class MarkLifecycleV2 {
 	/** The columns `#residentVersion` last moved for. */
 	#residentShownFor: HeldColumns | null = null;
 
+	/** Whether either axis is of categories. */
+	get #onBandAxis(): boolean {
+		return isCategoricalType(this.#scaleTypeOf('x')) || isCategoricalType(this.#scaleTypeOf('y'));
+	}
+
 	/**
 	 * What each resident channel holds, or the reason one cannot be resident;
 	 * null before setup. Read off the SEMANTIC select: a categorical channel
@@ -480,6 +488,8 @@ export class MarkLifecycleV2 {
 	 */
 	#residentSpecs: Record<string, TableColumnSpec> | string | null = $derived.by(() => {
 		if (!this.#residentAllowed?.()) return 'its mark does not draw resident rows';
+		// One an entity it is not drawn on a band axis (EntityRows): held for nothing.
+		if (this.#entitiesOnly && this.#onBandAxis) return ON_BAND_AXIS;
 		const select = this.#resolvedSelect;
 		const schema = this.#schema;
 		if (!this.setupComplete || !select || !schema) return null;
@@ -492,20 +502,18 @@ export class MarkLifecycleV2 {
 		const from = { x: this.#residentFrom('x'), y: this.#residentFrom('y') };
 		if (from.x === null || from.y === null) return null;
 		const channels: ResidentChannel[] = [
-			{
-				channel: 'x',
-				kind: 'number',
-				source: select.x,
+			positionChannel('x', {
 				scaleType: this.actualXScaleType,
+				field: this.#config.select.x,
+				selected: select.x,
 				from: from.x
-			},
-			{
-				channel: 'y',
-				kind: 'number',
-				source: select.y,
+			}),
+			positionChannel('y', {
 				scaleType: this.actualYScaleType,
+				field: this.#config.select.y,
+				selected: select.y,
 				from: from.y
-			}
+			})
 		];
 		const colorChannel = this.#roles.color;
 		if (select[colorChannel] != null) {
@@ -1087,9 +1095,7 @@ export class MarkLifecycleV2 {
 					(this.#config.transforms ?? []).some((t) => t.stage === 'sql' && t.type !== 'filter') ||
 					!!this.#rankingSort,
 				jsTransforms: this.#transformCompiler.hasJSTransforms(),
-				limited: this.#reactiveConfig.limit != null,
-				xScaleType: this.actualXScaleType,
-				yScaleType: this.actualYScaleType
+				limited: this.#reactiveConfig.limit != null
 			}),
 			queryEngine,
 			gpu: () => chartContext.gpuCoordinator
@@ -1118,6 +1124,9 @@ export class MarkLifecycleV2 {
 			by: config.by ?? null,
 			faceted: () => !!chartContext.fx,
 			path: () => {
+				// An entity travels between its rows' places, and one between two
+				// categories is none: its rows are drawn, each a dot.
+				if (this.#onBandAxis) return { ok: false, why: ON_BAND_AXIS };
 				const path = this.#columns.path;
 				const error = this.#selectionMask.error;
 				return path?.ok && error ? { ok: false, why: error } : path;
@@ -1149,12 +1158,7 @@ export class MarkLifecycleV2 {
 					? joinsIdsToRows(this.#config.select, this.#transformCompiler.hasHaving())
 					: this.#joinsIdsAfterGrouping(),
 			blocked: () => {
-				if (
-					isCategoricalType(this.#scaleTypeOf('x')) ||
-					isCategoricalType(this.#scaleTypeOf('y'))
-				) {
-					return 'it is on a band axis';
-				}
+				if (this.#onBandAxis) return ON_BAND_AXIS;
 				const makesRows = (config.transforms ?? []).some((t) => t.type !== 'filter');
 				return makesRows ? 'a transform makes or moves its rows' : null;
 			},
@@ -3419,7 +3423,8 @@ export class MarkLifecycleV2 {
 	 * Whether a hover reads the mark's table itself (tooltipSource) rather than
 	 * a copy of its rows: it draws its table's resident rows, so its rows are
 	 * the table's under its own clauses. Not with a tip expression (an
-	 * aggregate or window), which the copy computes beside the rows. Whether
+	 * aggregate or window), which the copy computes beside the rows. Nor on a
+	 * band axis, where the lookup is by a category's id, which only the copy has. Whether
 	 * a tooltip is on is tooltipEnabled's: a mark with none writes no copy
 	 * either (a fit reads the copy only through JS transforms, never resident).
 	 */
@@ -3427,6 +3432,7 @@ export class MarkLifecycleV2 {
 		() =>
 			!tooltipLookup.copy &&
 			this.resident !== null &&
+			!this.#onBandAxis &&
 			Object.keys(this.#getTipExtras()).length === 0
 	);
 

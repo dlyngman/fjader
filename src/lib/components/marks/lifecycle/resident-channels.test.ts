@@ -4,6 +4,7 @@ import {
 	columnsLanded,
 	residentChannelSql,
 	residentKey,
+	positionChannel,
 	residentSpecs,
 	type ResidentChannel,
 	type ResidentIdentity
@@ -65,16 +66,13 @@ describe('residentSpecs', () => {
 		expect(Object.keys(specs)).toEqual(['x', 'y', 'stroke', 'size', '__facet']);
 	});
 
-	it('refuses a positional channel on a band axis, before asking what it holds', () => {
-		for (const scaleType of ['band']) {
-			expect(
-				residentSpecs(
-					[{ channel: 'x', kind: 'number', source: 'name', scaleType }],
-					schema,
-					identity
-				)
-			).toBe('it is on a band axis');
-		}
+	it('holds a position on a band axis as its category, by the field the mark was given', () => {
+		const x = positionChannel('x', { scaleType: 'band', field: 'species', selected: '__id' });
+		const y = positionChannel('y', { scaleType: 'linear', field: 'bill', selected: 'bill' });
+		expect(x).toEqual({ channel: 'x', kind: 'id', source: 'species' });
+		const specs = residentSpecs([x], schema, identity);
+		expect(specs).toMatchObject({ x: { encoding: 'id', field: 'species' } });
+		expect(y).toMatchObject({ kind: 'number', source: 'bill', scaleType: 'linear' });
 	});
 
 	it('holds a time column as its seconds from an origin near the view, with that origin', () => {

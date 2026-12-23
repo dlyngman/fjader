@@ -13,7 +13,7 @@ import { column as sqlColumn, isNode } from '@uwdata/mosaic-sql';
 import { identityKeyFor } from '$lib/query-engine/identity-key';
 import { tableColumnExpr, type TableColumnSpec } from '$lib/query-engine/table-columns';
 import type { FieldRef } from '$lib/types';
-import { isTemporalScale } from '$lib/scales/scale-categories';
+import { isCategoricalScale, isTemporalScale } from '$lib/scales/scale-categories';
 
 /** One channel a mark would draw from a resident column. */
 export interface ResidentChannel {
@@ -31,7 +31,7 @@ export interface ResidentChannel {
 	 * own value would be the identity view's id column).
 	 */
 	readonly source: unknown;
-	/** A positional channel: its axis's scale type. A band axis is not resident. */
+	/** A positional number: its axis's scale type. */
 	readonly scaleType?: string | null;
 	/**
 	 * On a time axis: the epoch seconds its values count from (the axis's
@@ -39,6 +39,25 @@ export interface ResidentChannel {
 	 * counts them. Required for a channel on a time axis.
 	 */
 	readonly from?: number;
+}
+
+/**
+ * A position's channel on its axis: a category's id on a band axis, as its
+ * query would carry it, by the `field` the mark was given; else the number, or
+ * the time, its select holds.
+ */
+export function positionChannel(
+	channel: 'x' | 'y',
+	axis: {
+		readonly scaleType: string | null | undefined;
+		readonly field: unknown;
+		readonly selected: unknown;
+		readonly from?: number;
+	}
+): ResidentChannel {
+	const { scaleType, field, selected, from } = axis;
+	if (isCategoricalScale(scaleType)) return { channel, kind: 'id', source: field };
+	return { channel, kind: 'number', source: selected, scaleType, from };
 }
 
 /** A field's identity over the mark's table, or null: it has none there. */
@@ -66,8 +85,6 @@ export function residentSpecs(
 			specs[channel] = { encoding: 'slot', expr: sqlColumn(source as string).toString() };
 			continue;
 		}
-		// Said as what it is: a category's column is "not a number" too.
-		if (scaleType === 'band') return 'it is on a band axis';
 		if (isTemporalScale(scaleType)) {
 			// Seconds from an origin near the view, as the mark's query counts them
 			// (MarkLifecycleV2 #inlineTimeOffsets): a date or a timestamp, not a

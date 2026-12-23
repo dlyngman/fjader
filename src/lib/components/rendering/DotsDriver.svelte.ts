@@ -738,7 +738,7 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 			}
 		};
 		let morphed: RendererCommit['morphed'] = null;
-		// Only a result's rows travel: a table's rows are not on a band axis.
+		// Only a result's rows travel, one a category: a table's are each a dot.
 		if (set) {
 			column(BINDINGS.X, x);
 			column(BINDINGS.Y, y);

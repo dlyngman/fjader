@@ -47,7 +47,7 @@
 		 * line: `true` over 0.6 of it, or the part given (0 to 1). On a category
 		 * axis only. Where a dot goes is its row's, so it does not move under a
 		 * pan, a zoom or a brush; of dots drawn from a query's result (`r` a
-		 * function, a transform), a filter can renumber the rows, and they do. No
+		 * function, a `sort`, a transform), a filter can renumber the rows, and they do. No
 		 * tooltip, and a click selects the band.
 		 */
 		jitter?: boolean | number;
