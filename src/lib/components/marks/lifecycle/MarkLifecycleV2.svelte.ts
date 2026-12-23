@@ -3521,6 +3521,11 @@ export class MarkLifecycleV2 {
 	 * field it filters it.
 	 */
 	#reads: readonly string[] = $derived.by(() => {
+		// Again once identity setup has run: the scales' identity keys are plain
+		// fields, and setup itself asks for the route (#filteredAtSetup) before
+		// they have any. Kept from then, a mark was filtered by a click on a
+		// field it draws by.
+		void this.#identity;
 		const renderer = rendererForMark(this.#config.markType);
 		if (!renderer) return NO_READS;
 		const color = this.#colorScaleState;
