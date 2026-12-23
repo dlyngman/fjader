@@ -23,6 +23,9 @@
 	 * 10. Chart 9 from a spec.
 	 * 11. Chart 8 sorted, at any width: the axis's row of group labels.
 	 * 12. Lying down: the names in a column beside the left axis.
+	 * 13. Dots spread over their band (jitter), over a box plot; categories on
+	 *    both axes; and 200 000 of them, culled.
+	 * 14. Jitter with no category axis: a warning, and dots as without it.
 	 *
 	 * Record, brush chart 4 by hand, Stop, Save log: box-morph.json, with every
 	 * frame, statement and transition between, to tell a dropped frame from
@@ -38,6 +41,7 @@
 		AxisLeft,
 		BarMarkY,
 		ChartContainer,
+		DotsMark,
 		Frame,
 		Legend,
 		BarMarkX,
@@ -119,6 +123,9 @@
 	let columnRows = $state(undefined);
 	let columnTitle = $state('default');
 	let columnFacets = $state(false);
+
+	/** Chart 13: the part of its band a dot is spread over. */
+	let jitter = $state(true);
 	const COLUMN_TITLES = {
 		default: {},
 		'at 32': { titleOffset: 32 },
@@ -177,6 +184,12 @@
 		try {
 			const url = `${location.origin}/data/penguins.parquet`;
 			const diamonds = `${location.origin}/data/diamonds.csv`;
+			await queryEngine.exec(`
+				CREATE TABLE shapes_flights AS
+				SELECT delay, CASE WHEN "time" < 6 THEN 'night' WHEN "time" < 12 THEN 'morning'
+					WHEN "time" < 18 THEN 'afternoon' ELSE 'evening' END AS block
+				FROM read_parquet('${location.origin}/data/flights-200k.parquet')
+			`);
 			await queryEngine.exec(`
 				CREATE TABLE shapes_penguins AS SELECT * FROM read_parquet('${url}');
 				CREATE TABLE shapes_values AS
@@ -538,6 +551,78 @@
 					selection="flipper"
 				/>
 				<IntervalX selection="flipper" />
+			</ChartContainer>
+		</div>
+
+		<h3>13. Dots spread over their band</h3>
+		<p>
+			Brush flipper lengths below, pan and zoom the mass axis: a dot that stays stands where it was.
+			No tooltip; in this chart a click on a dot selects its species. The second chart has
+			categories on both axes: the dots fill each cell, on no diagonal. The third is 200 000
+			flights: zoom in on the delay and the dots keep their places as more of them show.
+		</p>
+		{#each [['off', false], ['0.2', 0.2], ['on (0.6)', true], ['1', 1]] as [name, value] (name)}
+			<label><input type="radio" {value} bind:group={jitter} /> jitter {name}</label>
+		{/each}
+		<div class="panel tall">
+			<ChartContainer xLabel="species" yLabel="body mass (g)">
+				<Frame /><AxisLeft /><AxisBottom />
+				<DotsMark
+					table="shapes_penguins"
+					x="species"
+					y="body_mass"
+					fill="species"
+					{jitter}
+					selection="flipper"
+				/>
+				<TickMarkY
+					table="shapes_penguins"
+					x="species"
+					y={median('body_mass')}
+					stroke={MEDIAN}
+					selection="flipper"
+				/>
+				<Toggle selection="flipper" field="species" />
+			</ChartContainer>
+		</div>
+		<div class="panel short">
+			<ChartContainer xLabel="flipper length (mm)" yLabel="penguins">
+				<Frame /><AxisLeft ticksNumber={3} /><AxisBottom />
+				<RectYMark
+					table="shapes_penguins"
+					x={bin('flipper_length', { steps: 60 })}
+					y={count()}
+					selection="flipper"
+				/>
+				<IntervalX selection="flipper" />
+			</ChartContainer>
+		</div>
+		<div class="panel tall">
+			<ChartContainer xLabel="species" yLabel="island">
+				<Frame /><AxisLeft titleOffset="auto" /><AxisBottom />
+				<DotsMark
+					table="shapes_penguins"
+					x="species"
+					y="island"
+					fill="sex"
+					{jitter}
+					selection="flipper"
+				/>
+			</ChartContainer>
+		</div>
+		<div class="panel tall">
+			<ChartContainer xLabel="time of day" yLabel="delay (min)">
+				<Frame /><AxisLeft /><AxisBottom />
+				<DotsMark table="shapes_flights" x="block" y="delay" r={1} opacity={0.3} {jitter} />
+			</ChartContainer>
+		</div>
+
+		<h3>14. Jitter with no category axis</h3>
+		<p>A warning over the chart, once, and the dots as they are without it.</p>
+		<div class="panel">
+			<ChartContainer xLabel="flipper length (mm)" yLabel="body mass (g)">
+				<Frame /><AxisLeft /><AxisBottom />
+				<DotsMark table="shapes_penguins" x="flipper_length" y="body_mass" jitter />
 			</ChartContainer>
 		</div>
 	</div>

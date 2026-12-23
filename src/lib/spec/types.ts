@@ -307,6 +307,8 @@ export interface DotMarkSpec extends BaseMarkSpec, ContinuousScaleTypeSpec {
 	 * it. Otherwise the rows are drawn, and the chart says why.
 	 */
 	by?: string;
+	/** Spread the dots over their band: 0.6 of it, or the part given (DotsMark.jitter). */
+	jitter?: boolean | number;
 }
 
 export interface BarXMarkSpec extends BaseMarkSpec {

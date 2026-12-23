@@ -28,6 +28,7 @@ import {
 	DOTS_MARK_CONSTANTS_WGSL,
 	DotsCull,
 	noDotExpr,
+	DOT_PLACE_WGSL,
 	ROW_MODE,
 	STACK_SHIFT,
 	type CullInputs
@@ -77,7 +78,8 @@ const UNIFORM_OFFSETS = {
 	COLOR_STRIDE: 44,
 	ROW_MODE: 48,
 	LAYER_ALPHA: 52,
-	OPACITY: 56
+	OPACITY: 56,
+	JITTER: 60
 };
 
 /** What a dots driver draws from: the mark's state, each read through its getter. */
@@ -109,6 +111,8 @@ export interface DotsInputs {
 	 * commit. Default 1.
 	 */
 	opacity?: number;
+	/** The part of its band a dot is spread over, by its row (DOT_PLACE_WGSL). Default 0. */
+	jitter?: number;
 	facetData?: Float32Array | TableColumn | null;
 	/**
 	 * The selection over the table's rows, a bit a row (TableMasks), for a
@@ -243,6 +247,7 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 	const constantColor = $derived(inputs.constantColor ?? DEFAULT_STROKE_COLOR);
 	const sizeMode = $derived(inputs.sizeMode ?? 0);
 	const sizeScaleIndex = $derived(inputs.sizeScaleIndex ?? 0);
+	const jitter = $derived(inputs.jitter ?? 0);
 	const bandAxis = $derived(inputs.bandAxis ?? null);
 	const bandIds = $derived(inputs.bandIds ?? null);
 	const originX = $derived(inputs.origins?.x ?? 0);
@@ -314,6 +319,7 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
     @group(1) @binding(2) var<storage, read> radiusValues: array<f32>;
     @group(1) @binding(3) var<storage, read> alphaValues: array<f32>;
     @group(1) @binding(4) var<storage, read> colorValues: array<f32>;
+    ${DOT_PLACE_WGSL}
     // Which rows are drawn (rowMode): the selection over the table's rows, a
     // bit a row (1); the rows a culled scatter keeps, ascending (2); a
     // stand-in, unread (0).
@@ -375,7 +381,7 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
         displayRadius + max(1.5, frameUniforms.devicePixelRatio),
         !${noDotExpr('displayRadius')}
       );
-      let worldPos = vec2<f32>(scaledX, scaledY) + quadPosition * radiusWithPadding;
+      let worldPos = dotPlace(vec2<f32>(scaledX, scaledY), row) + quadPosition * radiusWithPadding;
       let normalizedPos = (worldPos / frameUniforms.resolution) * 2.0 - 1.0;
 
       var output: VertexOutput;
@@ -732,7 +738,7 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 			}
 		};
 		let morphed: RendererCommit['morphed'] = null;
-		// Only a result's rows travel: a table's rows are not on a band axis.
+		// Only a result's rows travel, one a category: a table's are each a dot.
 		if (set) {
 			column(BINDINGS.X, x);
 			column(BINDINGS.Y, y);
@@ -828,6 +834,7 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 		view.setFloat32(UNIFORM_OFFSETS.LAYER_ALPHA, 1, LE);
 		// The renderer's to keep (easeOpacityTo): written back over this.
 		view.setFloat32(UNIFORM_OFFSETS.OPACITY, 1, LE);
+		view.setFloat32(UNIFORM_OFFSETS.JITTER, jitter, LE);
 		drawsList = culled;
 		// A culled scatter is heavy and placed only by its scales: shown as an
 		// image of itself while its chart pans (pan-image.ts), drawn in slices

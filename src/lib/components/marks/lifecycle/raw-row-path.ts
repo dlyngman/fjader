@@ -1,4 +1,3 @@
-import { isCategoricalScale } from '$lib/scales/scale-categories';
 import type { TableRows } from '$lib/query-engine/table-columns';
 
 /**
@@ -32,8 +31,6 @@ export interface RawRowFacts {
 	 * by channel: one row's own expression of the table's columns.
 	 */
 	channels: Readonly<Record<string, string>>;
-	xScaleType: string | null | undefined;
-	yScaleType: string | null | undefined;
 	/** The table's rowid check (`QueryEngine.tableRows`). */
 	table: TableRows;
 	/** The most rows a column buffer may hold on this device. */
@@ -70,12 +67,8 @@ export function rawRowPath(facts: RawRowFacts): RawRowPath {
 			return no(`its ${channel} channel is not one row's own expression`);
 		}
 	}
-	// A dot on a band axis travels between results by its row's id: a result.
-	if (isCategoricalScale(facts.xScaleType) || isCategoricalScale(facts.yScaleType)) {
-		return no('it is on a band axis');
-	}
-	// A time axis is resident too: its column holds seconds from an origin
-	// near the view, read again when that origin moves (resident-channels.ts).
+	// Any axis: a band's column holds its category's id, a time axis's seconds
+	// from an origin near the view (resident-channels.ts).
 	if (facts.filteredBySelection) return no('a selection filters it');
 	if (facts.table.ok === false) return no(facts.table.why);
 	if (facts.table.rows > facts.maxRows) {

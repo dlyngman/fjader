@@ -32,6 +32,11 @@ class TestDotMark:
         assert d["r"] == 4
         assert d["tooltip"] is True
 
+    def test_jitter(self):
+        assert fj.dot(table="t", x="a", y="b", jitter=True).to_mark_dict()["jitter"] is True
+        assert fj.dot(table="t", x="a", y="b", jitter=0.3).to_mark_dict()["jitter"] == 0.3
+        assert "jitter" not in fj.dot(table="t", x="a", y="b").to_mark_dict()
+
     def test_by(self):
         m = fj.dot(table="gapminder", x=fj.avg("gdp"), y=fj.avg("life"), by="country")
         d = m.to_mark_dict()
