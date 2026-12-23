@@ -74,11 +74,6 @@ describe('a time axis in two rows', () => {
 		}
 	});
 
-	it('knows a period that begins at its first tick from one that began before', () => {
-		const { periods } = rows(axis(), '2023-11-15T00:00Z', 120 * DAY);
-		expect(periods.map((p) => p.begins)).toEqual([false, true]);
-	});
-
 	it('says the first tick’s period whatever is in view', () => {
 		const s = axis();
 		for (let span = 60; span < 360 * DAY; span *= 1.7) {

@@ -518,16 +518,6 @@ export class LinearScaleState {
 
 	// --- Animation State ---
 	#isAnimating: boolean = false;
-	/**
-	 * Whether the drawn domain is moving, or held by a drag that may move it:
-	 * from the first change until it rests with no drag under way. Reactive,
-	 * and written only as that changes, not by the frame.
-	 */
-	#moving = $state(false);
-
-	get moving(): boolean {
-		return this.#moving;
-	}
 	#gpuCoordinator: GPUCoordinator | null = null;
 	#registry: { chartsUsing(scale: unknown): string[] } | null = null;
 
@@ -805,7 +795,7 @@ export class LinearScaleState {
 	 */
 	_markAtRest(): void {
 		this.#isAnimating = false;
-		if (!this.#panContext) this.#moving = false;
+		if (!this.#panContext) this.movingChanged(false);
 		const pair = this.#springPair;
 		// Velocity too: a spring that reached the target with some left would
 		// have had this frame's render state extrapolated past it.
@@ -894,7 +884,7 @@ export class LinearScaleState {
 	 */
 	endPan(): void {
 		this.#panContext = null;
-		if (!this.#isAnimating) this.#moving = false;
+		if (!this.#isAnimating) this.movingChanged(false);
 		this.#setStiffness(SCALE_SPRING_PRESETS.default);
 	}
 
@@ -2180,10 +2170,16 @@ export class LinearScaleState {
 		return out;
 	}
 
+	/**
+	 * The drawn domain starts to move, or rests with no drag under way. Can be
+	 * told what it knows: a drag held still rests and starts again.
+	 */
+	protected movingChanged(_moving: boolean): void {}
+
 	#ensureAnimating(): void {
 		if (!this.#isAnimating && this.#gpuCoordinator) {
 			this.#isAnimating = true;
-			this.#moving = true;
+			this.movingChanged(true);
 			this.#gpuCoordinator.addAnimatingScale(this);
 		}
 	}

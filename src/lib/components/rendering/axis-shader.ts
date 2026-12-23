@@ -16,41 +16,29 @@ const PLACE_OF = `
 const SECOND_ROW_GAP = 8;
 
 /**
- * A label of the second row, under the tick it is for (`at`). At rest one with
- * no room before the next is not drawn: the later says what begins. Asked here,
- * since a zoom and a resize move the two with no tick written.
- *
- * Held while the axis moves, it stands where `heldAt` (period-hold.ts) says, the
- * next one pushes it out, cut off left of where it stands at the plot's edge,
- * and `glide` takes it to its tick after.
+ * A label of the second row, centred under the first tick of its period, no
+ * further left than flush with the plot. While the axis moves (`glide` 0) it is
+ * under its anchor instead, the tick it was under (TimeScaleState.periodGlide):
+ * it stops at the plot's left edge, and the next label pushes it out, cut off
+ * there. At rest one with no room before the next is not drawn.
  */
 const SECOND_ROW = `
         if (second) {
-          let k = i % n + 1u;
-          var follows = vec4<f32>(0.0);
-          if (k < n) { follows = ticks[k]; }
-          let held = follows.w < -2.5;
-          var next = follows;
-          if (held) {
-            next = vec4<f32>(0.0);
-            if (k + 1u < n) { next = ticks[k + 1u]; }
-          }
-          // From this label's middle to the next one's, at the least; none after it is far off.
+          let flush = size.x * 0.5;
+          let rest = max(at, flush);
+          let anchorAt = max(placeOf(t.y), flush);
+          // The furthest right it can be, clear of the next label.
           var last = 1.0e9;
-          if (next.w < -1.5 && next.w > -2.5) {
-            let nextWidth = textAtlasEntries.rects[u32(max(next.z, 0.0))].z;
-            last = placeOf(next.x) - (size.x + nextWidth) * 0.5 - ${SECOND_ROW_GAP.toFixed(1)} * dpr;
+          let k = i % n + 1u;
+          if (k < n) {
+            let nextWidth = textAtlasEntries.rects[u32(max(ticks[k].z, 0.0))].z;
+            last = placeOf(ticks[k].x) - (size.x + nextWidth) * 0.5 - ${SECOND_ROW_GAP.toFixed(1)} * dpr;
           }
-          if (!held) {
-            if (at > last) { return nothing(); }
-          } else {
-            var stands = clamp(placeOf(follows.x), 0.0, max(follows.y * plotW, 0.0));
-            if (follows.z > 0.5) { stands = max(stands, at); }
-            let glide = axisConstants.glide;
-            alpha *= select(1.0 - glide, 1.0, at <= last);
-            at = mix(min(stands, last), at, glide);
-            edge = -size.x * 0.5;
-          }
+          let glide = axisConstants.glide;
+          alpha = (-2.0 - t.w) * select(1.0 - glide, 1.0, rest <= last);
+          at = mix(min(anchorAt, last), rest, glide);
+          if (at > plotW + 0.5) { return nothing(); }
+          edge = 0.0;
         }`;
 
 /**
@@ -89,13 +77,12 @@ export function axisShader(axis: 'x' | 'y'): string {
       layerAlpha: f32,     // presence/handoff fade (BaseGPURenderer.fadeLayerTo)
       subBandCount: f32,   // sub-bands a band, where ticks name them
       outerShift: f32,     // CSS pixels: the axis's own labels, past those
-      glide: f32,          // held labels: 0 where they are held, 1 at their ticks
+      glide: f32,          // the second row: 0 at its anchors, 1 under its ticks
     };
     @group(1) @binding(${AXIS_BINDINGS.CONSTANTS}) var<uniform> axisConstants: AxisConstants;
     // Per tick: x = position, y = opacity, z = label slot, w = the sub-band it
-    // names (-1: a tick of the axis; -2: a label alone, in the second row).
-    // A -2 held off its tick is followed by -3: x = anchor, y = cap (a fraction
-    // of the plot), z = 1 where its period begins at the tick.
+    // names (-1: a tick of the axis). A label alone, in the second row, is
+    // x = its tick, y = its anchor, z = label slot, w = -2 - opacity.
     @group(1) @binding(${AXIS_BINDINGS.TICKS}) var<storage, read> ticks: array<vec4<f32>>;
 
     struct VertexOutput {
@@ -183,7 +170,7 @@ export function axisShader(axis: 'x' | 'y'): string {
       // A label of a sub-band stands at its middle, and has no tick mark.
       let inner = t.w >= 0.0;
       let second = t.w < -1.5;
-      if (t.w < -2.5 || (second && i < n)) { return nothing(); }
+      if (second && i < n) { return nothing(); }
       if (inner) {
         if (i < n) { return nothing(); }
         let halfBand = getBandwidth${axis.toUpperCase()}() * 0.5;
@@ -192,7 +179,7 @@ export function axisShader(axis: 'x' | 'y'): string {
       }
       // A tick beyond the plot (a band category off its edge) is not drawn.
       let extent = ${axis === 'x' ? 'plotW' : 'plotH'};
-      // Nor its label; one of the second row can be held as its tick leaves.
+      // Nor its label; one of the second row can stay as its tick leaves.
       if (!second && (at < -0.5 || at > extent + 0.5)) { return nothing(); }
 
       if (i >= n) {
@@ -203,7 +190,7 @@ export function axisShader(axis: 'x' | 'y'): string {
         let shift = select(axisConstants.outerShift, 0.0, inner) + select(0.0, ${LABEL_ROW_HEIGHT.toFixed(1)}, second);
         let gap = (axisConstants.labelGap + shift) * dpr;
         var alpha = t.y;
-        // Cut off left of this, where a held label is pushed out.
+        // Cut off left of this, where a label of the second row is pushed out.
         var edge = -1.0e9;
         ${axis === 'x' ? SECOND_ROW : ''}
         ${
