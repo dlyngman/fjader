@@ -54,25 +54,3 @@ export function subBandProblem(name: string, count: number): string | null {
 		? `${name}: group has ${count} categories, and a band holds at most ${MAX_SUB_BANDS}.`
 		: null;
 }
-
-/**
- * Each row's sub-band from its category id: the place of the id in `ids`, the
- * grouping scale's categories in legend order. `previous` is returned when it
- * says the same: a padded result has the same rows whatever the filter, so a
- * brush uploads nothing.
- */
-export function subBandSlots(
-	rows: ArrayLike<number>,
-	ids: readonly number[],
-	previous: Float32Array | null
-): Float32Array {
-	const slotOf = new Map<number, number>();
-	ids.forEach((id, slot) => slotOf.set(id, slot));
-	const slots = new Float32Array(rows.length);
-	let same = previous?.length === rows.length;
-	for (let i = 0; i < rows.length; i++) {
-		slots[i] = slotOf.get(rows[i]) ?? NaN;
-		same &&= Object.is(slots[i], previous![i]);
-	}
-	return same ? previous! : slots;
-}

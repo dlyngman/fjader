@@ -43,6 +43,15 @@ describe('a raw scatter on a band axis', () => {
 		expect(ROWS).toBeGreaterThanOrEqual(new GPUCoordinator().cullFrom);
 	});
 
+	it('carries a grouping field of its own as its category’s id, one more column', () => {
+		const specs = residentSpecs(
+			[{ channel: 'group', kind: 'id', source: 'sex' }],
+			new Map([['sex', { jsType: 'string' }]]),
+			(key) => (key === 'sex' ? { keySql: '"sex"', dim: 'dim_sex' } : null)
+		);
+		expect(specs).toMatchObject({ group: { encoding: 'id', dim: 'dim_sex' } });
+	});
+
 	it('does not where its rows are aggregated, one a category: those travel between results', () => {
 		expect(scatter({ aggregated: true, grouped: true, windowed: false }).path?.ok).toBe(false);
 	});

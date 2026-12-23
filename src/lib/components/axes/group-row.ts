@@ -30,7 +30,8 @@ const MIN_KEPT = 3;
 
 /** A mark's grouping, as the axis it splits the bands of reads it (MarkGroup). Reactive. */
 export interface BandGroup {
-	readonly axis: 'x' | 'y';
+	/** Null while the mark is on no band axis. */
+	readonly axis: 'x' | 'y' | null;
 	/** The grouping field's identity key; null while the mark is not grouped. */
 	readonly key: string | null;
 	/** The field itself, for its name. */

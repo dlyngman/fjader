@@ -24,5 +24,7 @@ class DotMark(Mark):
     by: str | None = None
     # Spread over their band: 0.6 of it, or the part given.
     jitter: bool | float | None = None
+    # In their group's part of the band: by the fill's field (True), or another.
+    group: bool | FieldSpec | None = None
     preferred_x_scale_type: ScaleType | None = None
     preferred_y_scale_type: ScaleType | None = None

@@ -41,3 +41,20 @@ describe('nulls plumbing', () => {
 		}
 	});
 });
+
+/**
+ * A backstop, by the source: a lifecycle's deriveds keep their first value in
+ * these tests (they compile for the server), so what is checked is that the
+ * fields a mark dims by follow identity setup. Setup asks for the route before
+ * the band scale has an identity, and kept from then, a click on the band's
+ * field filtered the mark where it should dim it.
+ */
+describe('the fields a mark dims by', () => {
+	it('are read again once identity setup has run', () => {
+		const source = readFileSync(dir + 'lifecycle/MarkLifecycleV2.svelte.ts', 'utf8');
+		const reads = /#reads: readonly string\[\] = \$derived\.by\(\(\) => \{([\s\S]*?)\n\t\}\);/.exec(
+			source
+		)?.[1];
+		expect(reads).toMatch(/void this\.#identity;/);
+	});
+});

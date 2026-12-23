@@ -5,9 +5,9 @@ import type { GPUCoordinator } from '$lib/gpu';
 import type { RendererCommit } from './BaseGPURenderer.svelte';
 import { DEFAULT_FILL_COLOR } from '$lib/scales/color-utils';
 import type { ChartContext, WebGPUCanvasContext } from '$lib/types';
-import { activityReads, markActivityWGSL } from './activity-reads';
+import { activityReads, groupActivityWGSL, markActivityWGSL } from './activity-reads';
 import { landingTracker } from './path-fold';
-import { SUB_BAND_WGSL, type SubBands } from '$lib/gpu/sub-band';
+import { GROUPED_BAND_WGSL, type SubBands } from '$lib/gpu/sub-band';
 
 /**
  * Rules: a line a row across the plot, at a position on one axis (`axis`),
@@ -45,7 +45,8 @@ const UNIFORM_OFFSETS = {
 	OPACITY: 36,
 	ALPHA_STRIDE: 40,
 	EXTENT_SPAN: 44,
-	SUB_BAND_COUNT: 48
+	SUB_BAND_COUNT: 48,
+	GROUP_SCALE_INDEX: 52
 };
 
 /** The rules' per-mark constants, as the shader reads them. 64 bytes. */
@@ -61,6 +62,7 @@ const MARK_CONSTANTS_WGSL = `
       alphaStride: u32,         // 0: one alpha for every rule; 1: one a row
       extentSpan: f32,          // How much of the extent is drawn, about its middle (1: all)
       subBandCount: f32,        // How many sub-bands a band is split into (a grouped rule)
+      groupScaleIndex: u32,     // The grouping field's colour scale: its sub-band slots
     };`;
 
 /** What a rules driver draws from: the mark's state, each read through its getter. */
@@ -113,7 +115,7 @@ export interface RulesInputs {
 	extentSpan?: number;
 	/**
 	 * Whether the rows are drawn in sub-bands of their band. Read once, when the
-	 * driver is made: it picks the pipeline, which takes a slot a row as a vertex
+	 * driver is made: it picks the pipeline, which takes a category id a row as a vertex
 	 * attribute, no storage buffer being left to spare.
 	 */
 	grouped?: boolean;
@@ -187,8 +189,8 @@ export function rulesDriver(
 	const PU = P.toUpperCase();
 	const QU = Q.toUpperCase();
 	const effectiveMarkType = `rule${PU}${hasExtent ? '-extent' : ''}${grouped ? '-grouped' : ''}${faceted ? '-faceted' : ''}`;
-	/** The vertex slot a grouped rule's sub-bands are on: after the facet's. */
-	const subBandSlot = faceted ? FACET_VERTEX_SLOT + 1 : FACET_VERTEX_SLOT;
+	/** The vertex slot a grouped rule's category ids are on: after the facet's. */
+	const groupIdSlot = faceted ? FACET_VERTEX_SLOT + 1 : FACET_VERTEX_SLOT;
 
 	// --- Renderer definition (compile-time) ---
 	const positionDef = { concept: 'position', channels: [P] };
@@ -248,12 +250,12 @@ export function rulesDriver(
 	const subBandWGSL = !grouped
 		? ''
 		: inputs.extentIsBand
-			? `let sub = subBandEdges(scaled${QU}0, scaled${QU}1, subBand, markConstants.subBandCount);
+			? `let sub = groupedBand(scaled${QU}0, scaled${QU}1, markConstants.groupScaleIndex, groupId, markConstants.subBandCount);
       let from${QU} = sub.x;
       let to${QU} = sub.y;
       let at${PU} = scaled${PU};`
 			: `let halfBand = getBandwidth${PU}() * 0.5;
-      let sub = subBandEdges(scaled${PU} - halfBand, scaled${PU} + halfBand, subBand, markConstants.subBandCount);
+      let sub = groupedBand(scaled${PU} - halfBand, scaled${PU} + halfBand, markConstants.groupScaleIndex, groupId, markConstants.subBandCount);
       let at${PU} = (sub.x + sub.y) * 0.5;
       ${hasExtent ? `let from${QU} = scaled${QU}0;\n      let to${QU} = scaled${QU}1;` : ''}`;
 	const wholeWGSL = `let at${PU} = scaled${PU};
@@ -261,7 +263,7 @@ export function rulesDriver(
 
 	const rulesShaderCode = `
     ${MARK_CONSTANTS_WGSL}
-    ${grouped ? SUB_BAND_WGSL : ''}
+    ${grouped ? GROUPED_BAND_WGSL : ''}
     @group(1) @binding(6) var<uniform> markConstants: MarkConstants;
 
     struct VertexOutput {
@@ -281,7 +283,7 @@ export function rulesDriver(
       @location(0) lineVertex: vec2<f32>,
       @builtin(instance_index) instanceIdx: u32,
       ${faceted ? '@location(1) facetIdx: f32,' : ''}
-      ${grouped ? '@location(2) subBand: f32,' : ''}
+      ${grouped ? '@location(2) groupId: f32,' : ''}
     ) -> VertexOutput {
       ${faceted ? FACET_DISCARD_WGSL : ''}
       let ${P} = ${P}Values[instanceIdx];
@@ -317,13 +319,23 @@ export function rulesDriver(
       var output: VertexOutput;
       output.position = vec4<f32>(normalizedPos.x, -normalizedPos.y, 0.0, 1.0);
       output.colorValue = colorValue;
+      let groupActivity = ${
+				grouped
+					? groupActivityWGSL(ACTIVITY_READS, {
+							split: 'markConstants.subBandCount > 0.0',
+							scaleIndex: 'markConstants.groupScaleIndex',
+							id: 'groupId',
+							group: 'markConstants.groupIndex'
+						})
+					: '1.0'
+			};
       output.alpha = alpha * markConstants.opacity * markConstants.layerAlpha * entranceAlpha(0u) * selectionDim(
-        ${markActivityWGSL(ACTIVITY_READS, {
+        min(groupActivity, ${markActivityWGSL(ACTIVITY_READS, {
 					color: 'markConstants.colorMode, markConstants.colorScaleIndex, colorValue',
 					x: P === 'x' ? 'x' : 'x0',
 					y: P === 'y' ? 'y' : 'y0',
 					group: 'markConstants.groupIndex'
-				})}
+				})})
       );
       return output;
     }
@@ -408,7 +420,9 @@ export function rulesDriver(
 		// Whole or not made: a colour by value whose column has not arrived would
 		// draw from a buffer never written.
 		if (colorMode === 1 && !colorValueData) return;
-		if (grouped && !subBands) return;
+		// A rule's rows are a result's: an array, never a table's column.
+		const groupIds = subBands?.ids instanceof Float32Array ? subBands.ids : null;
+		if (grouped && !groupIds) return;
 
 		const own: RendererCommit['columns'][number][] = [[BINDINGS.POSITION, position]];
 		const across: RendererCommit['columns'][number][] = [];
@@ -460,10 +474,11 @@ export function rulesDriver(
 		view.setUint32(UNIFORM_OFFSETS.ALPHA_STRIDE, alphaData?.length === 1 ? 0 : 1, LE);
 		view.setFloat32(UNIFORM_OFFSETS.EXTENT_SPAN, extentSpan, LE);
 		view.setFloat32(UNIFORM_OFFSETS.SUB_BAND_COUNT, subBands?.count ?? 0, LE);
+		view.setUint32(UNIFORM_OFFSETS.GROUP_SCALE_INDEX, subBands?.scaleIndex ?? 0, LE);
 
 		const vertex: [number, Float32Array][] = [];
 		if (facetData) vertex.push([FACET_VERTEX_SLOT, facetData]);
-		if (grouped && subBands) vertex.push([subBandSlot, subBands.slots]);
+		if (grouped && groupIds) vertex.push([groupIdSlot, groupIds]);
 
 		renderer.commit({
 			binning: null,
@@ -493,9 +508,9 @@ export function rulesDriver(
 		}
 		if (grouped) {
 			// As the facet's: declared, so never drawn without.
-			const slots = r.getVertexBuffer(subBandSlot);
-			if (!slots) return;
-			passEncoder.setVertexBuffer(subBandSlot, slots);
+			const ids = r.getVertexBuffer(groupIdSlot);
+			if (!ids) return;
+			passEncoder.setVertexBuffer(groupIdSlot, ids);
 		}
 		passEncoder.draw(6, r.instanceCount);
 	}

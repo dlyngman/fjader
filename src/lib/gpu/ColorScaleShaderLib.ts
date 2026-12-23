@@ -38,6 +38,9 @@ export const COLOR_CONFIG_BYTES = 48;
  */
 export const COLOR_CONFIG_SLOT_BASE_OFFSET = 32;
 
+/** Where `groupSlotBase` sits: patched on its own too, as its block moves. */
+export const COLOR_CONFIG_GROUP_SLOT_BASE_OFFSET = 36;
+
 /** `slotBase` meaning "this channel already carries a palette index". */
 export const NO_SLOT_TABLE = 0xffffffff;
 
@@ -76,7 +79,7 @@ struct ColorConfig {
     transformType: u32,     // byte 24 — normalization transform (linear/log/symlog/sqrt/pow)
     transformParam: f32,    // byte 28 — symlog constant C, or pow exponent
     slotBase: u32,          // byte 32 — base into identitySlots, or NO_SLOT_TABLE
-    _pad0: u32,             // byte 36
+    groupSlotBase: u32,     // byte 36 — base of its sub-band slots (sub-band.ts), or NO_SLOT_TABLE
     _pad1: u32,             // byte 40
     _pad2: u32,             // byte 44
 }

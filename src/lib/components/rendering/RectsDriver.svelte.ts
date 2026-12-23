@@ -9,8 +9,13 @@ import { DEFAULT_FILL_COLOR } from '$lib/scales/color-utils';
 import type { ChartContext, WebGPUCanvasContext } from '$lib/types';
 import type { SplitProp } from '../marks/lifecycle/other-rows.svelte';
 import type { RebinSource } from '$lib/gpu/bin-remap';
-import { SUB_BAND_WGSL, type SubBands } from '$lib/gpu/sub-band';
-import { activityReads, markActivityWGSL, otherRowActivityWGSL } from './activity-reads';
+import { GROUPED_BAND_WGSL, type SubBands } from '$lib/gpu/sub-band';
+import {
+	activityReads,
+	groupActivityWGSL,
+	markActivityWGSL,
+	otherRowActivityWGSL
+} from './activity-reads';
 import {
 	BOX_RECORD_STRIDE,
 	BOX_RECORD_WGSL,
@@ -102,8 +107,8 @@ export interface RectsInputs {
 	grow?: 'x' | 'y' | null;
 	/**
 	 * The sub-band of its band each row is drawn in (a grouped bar). Read from
-	 * the band axis's second channel, which holds the category id again and is
-	 * not read on a band axis: no buffer of its own.
+	 * the band axis's second channel, which holds the band's id again and is
+	 * not read on a band axis: the grouping category's id, in no buffer of its own.
 	 */
 	subBands?: SubBands | null;
 	/** The mark's label host, which this renderer fills in while ready. Read once. */
@@ -194,7 +199,8 @@ export function rectsDriver(context: RectsContext, inputs: RectsInputs): RectsDr
 		LAYER_ALPHA: 56,
 		OPACITY: 60,
 		SUB_BAND_AXIS: 64,
-		SUB_BAND_COUNT: 68
+		SUB_BAND_COUNT: 68,
+		GROUP_SCALE_INDEX: 72
 	};
 
 	const { chartContext, webGPUContext, gpuCoordinator } = context;
@@ -303,6 +309,7 @@ export function rectsDriver(context: RectsContext, inputs: RectsInputs): RectsDr
       opacity: f32,             // The mark's opacity, eased (BaseGPURenderer.easeOpacityTo)
       subBandAxis: u32,         // 0: whole bands, 1: split along x, 2: along y
       subBandCount: f32,        // How many sub-bands a band is split into
+      groupScaleIndex: u32,     // The grouping field's colour scale: its sub-band slots
     };
     @group(1) @binding(6) var<uniform> markConstants: MarkConstants;
 
@@ -384,7 +391,8 @@ export function rectsDriver(context: RectsContext, inputs: RectsInputs): RectsDr
 
 	// --- Placement kernels (gpu/placement.ts) ---
 	//
-	// Two, because one would bind 9-10 storage buffers and the default is 8.
+	// Two, because one would bind 9-10 storage buffers and the default is 8. In
+	// this order: the second reads what the first left in the record.
 	// Each covers the drawn rows; a faceted mark's dispatch per cell places
 	// only that cell's rows, with that cell's frame uniforms.
 
@@ -414,7 +422,7 @@ export function rectsDriver(context: RectsContext, inputs: RectsInputs): RectsDr
 	const geometryKernelCode = `
     ${MARK_CONSTANTS_WGSL}
     ${RECORD_WGSL}
-    ${SUB_BAND_WGSL}
+    ${GROUPED_BAND_WGSL}
     @group(1) @binding(${BINDINGS.X0}) var<storage, read> x0Values: array<f32>;
     @group(1) @binding(${BINDINGS.X1}) var<storage, read> x1Values: array<f32>;
     @group(1) @binding(${BINDINGS.Y0}) var<storage, read> y0Values: array<f32>;
@@ -436,13 +444,16 @@ export function rectsDriver(context: RectsContext, inputs: RectsInputs): RectsDr
       var p0 = entrancePosition(vec2<f32>(scaledX0, scaledY0), markConstants.entranceAxis);
       var p1 = entrancePosition(vec2<f32>(scaledX1, scaledY1), markConstants.entranceAxis);
 
-      // A grouped bar's own part of its band. Its second band channel is the slot.
+      // A grouped bar's own part of its band. Its second band channel is its category's id.
+      var groupId = -1.0;
       if (markConstants.subBandAxis == 1u) {
-        let edges = subBandEdges(p0.x, p1.x, x1, markConstants.subBandCount);
+        groupId = x1;
+        let edges = groupedBand(p0.x, p1.x, markConstants.groupScaleIndex, x1, markConstants.subBandCount);
         p0.x = edges.x;
         p1.x = edges.y;
       } else if (markConstants.subBandAxis == 2u) {
-        let edges = subBandEdges(p0.y, p1.y, y1, markConstants.subBandCount);
+        groupId = y1;
+        let edges = groupedBand(p0.y, p1.y, markConstants.groupScaleIndex, y1, markConstants.subBandCount);
         p0.y = edges.x;
         p1.y = edges.y;
       }
@@ -458,6 +469,15 @@ export function rectsDriver(context: RectsContext, inputs: RectsInputs): RectsDr
         p0.x + ix0 + d.x, p0.y + iy0 + d.y,
         p1.x - ix1 + d.x, p1.y - iy1 + d.y
       );
+      // How selected its group is, for the appearance kernel, which has no
+      // storage buffer left to bind the id by: it reads this, then writes the
+      // row's opacity over it.
+      records[i].alpha = ${groupActivityWGSL(ACTIVITY_READS, {
+				split: 'markConstants.subBandAxis != 0u',
+				scaleIndex: 'markConstants.groupScaleIndex',
+				id: 'groupId',
+				group: 'markConstants.groupIndex'
+			})};
     }`;
 
 	/**
@@ -484,12 +504,14 @@ export function rectsDriver(context: RectsContext, inputs: RectsInputs): RectsDr
       let colorValue = colorValues[i];
       let split = splitValues[i];
       let enterAlpha = entranceAlpha(markConstants.entranceAxis);
-      let activity = ${markActivityWGSL(ACTIVITY_READS, {
+      // From the geometry kernel, dispatched just before: never one without the other.
+      let groupActivity = records[i].alpha;
+      let activity = min(groupActivity, ${markActivityWGSL(ACTIVITY_READS, {
 				color: 'markConstants.colorMode, markConstants.colorScaleIndex, colorValue',
 				x: 'x0',
 				y: 'y0',
 				group: 'markConstants.groupIndex'
-			})};
+			})});
       let a = alpha * selectionDim(activity) * enterAlpha;
       // The unselected part is computed only on an Other row: every other bar
       // skips its activity reads.
@@ -505,7 +527,7 @@ export function rectsDriver(context: RectsContext, inputs: RectsInputs): RectsDr
           bandFreeActivityY(markConstants.groupIndex),
           markConstants.splitAlongX == 1u
         );
-        rest = alpha * selectionDim(min(otherActivity, free)) * enterAlpha;
+        rest = alpha * selectionDim(min(groupActivity, min(otherActivity, free))) * enterAlpha;
       }
       records[i].alpha = a;
       records[i].alphaRest = rest;
@@ -663,9 +685,9 @@ export function rectsDriver(context: RectsContext, inputs: RectsInputs): RectsDr
 		if (!x0Data || !x1Data || !y0Data || !y1Data) return;
 		if (colorMode === 1 && !colorValueData) return;
 
-		// On the band axis the second channel is the row's sub-band, when it has one.
-		const x1OrSlot = subBands?.axis === 'x' ? subBands.slots : x1Data;
-		const y1OrSlot = subBands?.axis === 'y' ? subBands.slots : y1Data;
+		// On the band axis the second channel is the row's grouping category, when it has one.
+		const x1OrGroup = subBands?.axis === 'x' ? subBands.ids : x1Data;
+		const y1OrGroup = subBands?.axis === 'y' ? subBands.ids : y1Data;
 		const columns: RendererCommit['columns'][number][] = [];
 		let morphed: RendererCommit['morphed'] = null;
 		if (bandAxis) {
@@ -692,14 +714,14 @@ export function rectsDriver(context: RectsContext, inputs: RectsInputs): RectsDr
 							scaled: SCALED_X
 						};
 			// The band's own channels: a category id, never interpolated.
-			if (bandAxis === 'x') columns.push([BINDINGS.X0, x0Data], [BINDINGS.X1, x1OrSlot]);
-			else columns.push([BINDINGS.Y0, y0Data], [BINDINGS.Y1, y1OrSlot]);
+			if (bandAxis === 'x') columns.push([BINDINGS.X0, x0Data], [BINDINGS.X1, x1OrGroup]);
+			else columns.push([BINDINGS.Y0, y0Data], [BINDINGS.Y1, y1OrGroup]);
 		} else {
 			columns.push(
 				[BINDINGS.X0, x0Data],
-				[BINDINGS.X1, x1OrSlot],
+				[BINDINGS.X1, x1OrGroup],
 				[BINDINGS.Y0, y0Data],
-				[BINDINGS.Y1, y1OrSlot]
+				[BINDINGS.Y1, y1OrGroup]
 			);
 		}
 		// Without a band axis the share is a column as it is. A mark that had
@@ -748,6 +770,7 @@ export function rectsDriver(context: RectsContext, inputs: RectsInputs): RectsDr
 			LE
 		);
 		view.setFloat32(UNIFORM_OFFSETS.SUB_BAND_COUNT, subBands?.count ?? 0, LE);
+		view.setUint32(UNIFORM_OFFSETS.GROUP_SCALE_INDEX, subBands?.scaleIndex ?? 0, LE);
 
 		// The bin edges are the band axis's static pair: a cut writes the pieces'
 		// own. Seams only where the pipeline reads them, on the axis it was built for.

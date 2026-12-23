@@ -79,7 +79,7 @@ export function tickMark(host: MarkHost<MarkEntry>, tick: TickChannels): void {
 	const grouping = new MarkGroup({
 		markId,
 		group: () => entry.group,
-		axis: B,
+		axis: () => B,
 		band: tick.band,
 		color: markColor,
 		colorProp: 'stroke',
@@ -121,7 +121,7 @@ export function tickMark(host: MarkHost<MarkEntry>, tick: TickChannels): void {
 		// The renderer reads the band as the rule's extent: routing must agree.
 		ruleExtent: true,
 		colorChannel: 'stroke',
-		...groupedConfig(grouping, B)
+		...groupedConfig(grouping)
 	});
 
 	const reactiveConfig = buildReactiveConfig(entry, { resolveFitDomain: () => resolvedFit });

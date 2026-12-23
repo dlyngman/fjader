@@ -3,7 +3,7 @@ import { count } from '@uwdata/mosaic-sql';
 import { scaleBand } from 'd3-scale';
 import { bin } from '$lib/sql/bin';
 import { SUB_BAND_PADDING, SUB_BAND_WGSL, subBandEdges } from '$lib/gpu/sub-band';
-import { groupPlan, subBandProblem, subBandSlots, type GroupProp } from './sub-band-slots';
+import { groupPlan, subBandProblem, type GroupProp } from './sub-band-slots';
 
 const plan = (group: GroupProp, color: unknown = 'species', band: unknown = 'island') =>
 	groupPlan({ group, color, colorProp: 'fill', band, name: 'BarMarkY' });
@@ -34,24 +34,6 @@ describe('what a group prop asks for', () => {
 	it('refuses more categories than a band can hold', () => {
 		expect(subBandProblem('BarMarkY', 20)).toBeNull();
 		expect(subBandProblem('BarMarkY', 21)).toContain('21 categories');
-	});
-});
-
-describe('each row’s sub-band', () => {
-	it('by the id’s place in the scale’s order, whichever rows there are', () => {
-		// Legend order 2, 0, 1; the brush left no row of 0.
-		expect([...subBandSlots([1, 2, 1], [2, 0, 1], null)]).toEqual([2, 0, 2]);
-	});
-
-	it('NaN, drawn nowhere, for an id of no category (a padded row of -1)', () => {
-		expect([...subBandSlots([-1, 0], [0, 1], null)]).toEqual([NaN, 0]);
-	});
-
-	it('is the same array while it says the same, so a brush uploads nothing', () => {
-		const first = subBandSlots([-1, 0, 1], [0, 1], null);
-		expect(subBandSlots(new Float32Array([-1, 0, 1]), [0, 1], first)).toBe(first);
-		expect(subBandSlots([-1, 1, 0], [0, 1], first)).not.toBe(first);
-		expect(subBandSlots([-1, 0], [0, 1], first)).toHaveLength(2);
 	});
 });
 

@@ -1,7 +1,7 @@
 /**
  * Which selection activities a mark reads: its ordinal colour, its band x,
- * its band y, and a line's or area's series. One answer per renderer, used
- * twice:
+ * its band y, a line's or area's series, and the field a mark's bands are split
+ * by (`group`). One answer per renderer, used twice:
  *
  * - The renderer builds its shader's `markActivity` call from it, so a read
  *   the table does not list is passed as 1.0 and cannot happen.
@@ -40,11 +40,14 @@ export interface ActivityReads {
 	readonly y: boolean;
 	/** A line's or area's `by`: the series field when it is not the colour field. */
 	readonly series: boolean;
+	/** The field its bands are split by (MarkGroup), when it is not the colour field. */
+	readonly group: boolean;
 }
 
-const ALL: ActivityReads = { color: true, x: true, y: true, series: false };
-const CONNECTED: ActivityReads = { color: true, x: false, y: false, series: true };
-const COLOR_ONLY: ActivityReads = { color: true, x: false, y: false, series: false };
+const PLACED: ActivityReads = { color: true, x: true, y: true, series: false, group: false };
+const GROUPED: ActivityReads = { ...PLACED, group: true };
+const CONNECTED: ActivityReads = { color: true, x: false, y: false, series: true, group: false };
+const COLOR_ONLY: ActivityReads = { ...CONNECTED, series: false };
 
 /**
  * What a renderer reads. `hasExtent` is a rule's: RuleX with y1/y2, RuleY with
@@ -56,12 +59,13 @@ export function activityReads(renderer: ActivityRenderer, hasExtent = false): Ac
 	switch (renderer) {
 		case 'dots':
 		case 'rects':
+			return GROUPED;
 		case 'text':
-			return ALL;
+			return PLACED;
 		case 'rulex':
-			return { color: true, x: true, y: hasExtent, series: false };
+			return { ...GROUPED, y: hasExtent };
 		case 'ruley':
-			return { color: true, x: hasExtent, y: true, series: false };
+			return { ...GROUPED, x: hasExtent };
 		case 'lines':
 		case 'areas':
 			return CONNECTED;
@@ -119,16 +123,24 @@ export function rendererForMark(markType: string): ActivityRenderer | null {
  * no identity: a field with no identity has no activity to dim by, so a
  * selection on it filters the mark). `series` is null unless the mark has a
  * `by` of its own; a series that is the colour field is already in `color`.
+ * `group` likewise, for a mark grouped by a field it is not coloured by.
  */
 export function readsFor(
 	reads: ActivityReads,
-	keys: { color: string | null; x: string | null; y: string | null; series?: string | null }
+	keys: {
+		color: string | null;
+		x: string | null;
+		y: string | null;
+		series?: string | null;
+		group?: string | null;
+	}
 ): readonly string[] {
 	const out: string[] = [];
 	if (reads.color && keys.color) out.push(keys.color);
 	if (reads.x && keys.x) out.push(keys.x);
 	if (reads.y && keys.y) out.push(keys.y);
 	if (reads.series && keys.series) out.push(keys.series);
+	if (reads.group && keys.group) out.push(keys.group);
 	if (out.length === 0) return NO_READS;
 	return [...new Set(out)].sort();
 }
@@ -232,4 +244,19 @@ export function markActivityWGSL(
 	const x = reads.x ? `bandActivityX(${args.x}, ${args.group})` : '1.0';
 	const y = reads.y ? `bandActivityY(${args.y}, ${args.group})` : '1.0';
 	return `markActivity(${color}, ${x}, ${y})`;
+}
+
+/**
+ * The WGSL activity of a row's grouping category, for a renderer that splits
+ * bands: colour's lookup on the grouping field's scale, 1.0 where the mark is
+ * not grouped (`split`, a WGSL bool). The renderer takes it by `min` with its
+ * markActivity, the least active winning, so a group by the colour's own field
+ * dims once.
+ */
+export function groupActivityWGSL(
+	reads: ActivityReads,
+	args: { split: string; scaleIndex: string; id: string; group: string }
+): string {
+	if (!reads.group) throw new Error('groupActivityWGSL: this renderer reads no group');
+	return `markColorActivity(select(0u, 1u, ${args.split}), ${args.scaleIndex}, ${args.id}, ${args.group})`;
 }

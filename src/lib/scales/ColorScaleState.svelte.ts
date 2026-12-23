@@ -33,6 +33,7 @@ import type { GPUCoordinator } from '$lib/gpu/GPUCoordinator.svelte';
 import { COLOR_RAMP_RESOLUTION } from '$lib/gpu/ColorScaleShaderLib';
 import {
 	COLOR_CONFIG_BYTES,
+	COLOR_CONFIG_GROUP_SLOT_BASE_OFFSET,
 	COLOR_CONFIG_SLOT_BASE_OFFSET,
 	NO_SLOT_TABLE,
 	NULL_COLOR_RANK,
@@ -40,6 +41,7 @@ import {
 } from '$lib/gpu/ColorScaleShaderLib';
 import { DEFAULT_MISSING_COLOR, THEME_SCHEME } from './theme';
 import type { SlotSource } from '$lib/gpu/identity-slot-packing';
+import type { GroupBlock } from '$lib/gpu/scale-resources';
 import { countScaleRead, READ_COLOR } from './debug/scale-reads.svelte';
 
 interface ColorScaleConfig {
@@ -351,6 +353,84 @@ export class ColorScaleState {
 	 */
 	get #configSlotBase(): number {
 		return this.hasIdentity && this.#slotBase >= 0 ? this.#slotBase : NO_SLOT_TABLE;
+	}
+
+	// --- Sub-band slots (gpu/sub-band.ts) ---
+	//
+	// Where each category's sub-band is, for marks grouped by this field: its
+	// place in `categoryIds`. Not the palette ranks above, which give NULL and
+	// every Other bucket no place and start at the field's place in a shared
+	// palette. A block of its own in the slot table, packed only while a mark
+	// groups by the field.
+
+	/** The marks grouped by this scale's field. */
+	#groupUsers = 0;
+	#groupSlots = { count: 0, from: new Float32Array(0), to: new Float32Array(0), t: 1, version: 0 };
+	/** Where the packer placed the block; -1: nowhere, not yet or no more. */
+	#groupSlotBase = -1;
+	#groupVersion = 0;
+	readonly #groupBlock: GroupBlock = {
+		id: `${this.#id}:group`,
+		slots: this.#groupSlots,
+		setSlotBase: (base) => this.#setGroupSlotBase(base)
+	};
+
+	/** The block, for the packer; null while no mark groups by the field. */
+	get groupBlock(): GroupBlock | null {
+		return this.#groupUsers > 0 ? this.#groupBlock : null;
+	}
+
+	/**
+	 * Moves when what a grouped row reads does, its slots or where they are.
+	 * Plain: read in the frame, by what keeps rows it placed (DotsCull).
+	 */
+	get groupVersion(): number {
+		return this.#groupVersion;
+	}
+
+	/** A mark is grouped by this scale's field, until the returned call. */
+	holdGroupSlots(): () => void {
+		if (this.#groupUsers++ === 0) this.#refreshGroupSlots();
+		let held = true;
+		return () => {
+			if (!held) return;
+			held = false;
+			// Its space may be another scale's from the next pack on.
+			if (--this.#groupUsers === 0) this.#setGroupSlotBase(-1);
+		};
+	}
+
+	/** Each category's slot by its id, -1 for one not in `categoryIds` (an id not shown). */
+	#refreshGroupSlots(): void {
+		if (this.#groupUsers === 0) return;
+		const identity = this.#identity;
+		const table = new Float32Array(identity?.present ? identity.values.length : 0).fill(-1);
+		if (table.length > 0) this.#idsInOrder(identity!).forEach((id, slot) => (table[id] = slot));
+		const slots = this.#groupSlots;
+		slots.from = table;
+		slots.to = table;
+		slots.count = table.length;
+		slots.version++;
+		this.#groupVersion++;
+	}
+
+	/** As setSlotBase: the packer calls this every frame, and an unchanged base writes nothing. */
+	#setGroupSlotBase(base: number): void {
+		if (this.#groupSlotBase === base) return;
+		this.#groupSlotBase = base;
+		this.#groupVersion++;
+		// Destroyed, its config slot may be another scale's.
+		if (this.#configSlot >= 0 && !this.#destroyed) {
+			this.#gpuCoordinator?.writeColorConfigSlotBase(
+				this.#configSlot,
+				this.#configGroupSlotBase,
+				COLOR_CONFIG_GROUP_SLOT_BASE_OFFSET
+			);
+		}
+	}
+
+	get #configGroupSlotBase(): number {
+		return this.#groupSlotBase >= 0 ? this.#groupSlotBase : NO_SLOT_TABLE;
 	}
 
 	// ViewManager integration - tracks tables this scale has registered columns for
@@ -721,6 +801,10 @@ export class ColorScaleState {
 		void this.#ranksRevision;
 		const identity = this.#identity;
 		if (!this.isOrdinal || !identity?.present || this.domain.length === 0) return null;
+		return this.#idsInOrder(identity);
+	}
+
+	#idsInOrder(identity: FieldIdentity): number[] {
 		const ids = new Set<number>();
 		for (const value of [...(this.#pinned ?? []), ...this.domain]) {
 			const id = ColorScaleState.#idOf(identity, value);
@@ -747,6 +831,8 @@ export class ColorScaleState {
 	 * colour survive its category disappearing.
 	 */
 	#refreshRanks(): void {
+		// Its sub-bands follow what the ranks do: the domain, the pin, the identity.
+		this.#refreshGroupSlots();
 		const identity = this.#identity;
 		if (!identity?.present) return;
 		this.#ranksVersion = identity.version;
@@ -1049,6 +1135,7 @@ export class ColorScaleState {
 		view.setUint32(24, params.transformType ?? 0, LE);
 		view.setFloat32(28, params.transformParam ?? 0, LE);
 		view.setUint32(COLOR_CONFIG_SLOT_BASE_OFFSET, params.slotBase ?? NO_SLOT_TABLE, LE);
+		view.setUint32(COLOR_CONFIG_GROUP_SLOT_BASE_OFFSET, this.#configGroupSlotBase, LE);
 
 		return buffer;
 	}

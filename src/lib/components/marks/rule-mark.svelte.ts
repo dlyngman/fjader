@@ -232,7 +232,7 @@ export function ruleMark(rule: RuleChannels, props: RuleProps): RuleView {
 	const grouping = new MarkGroup({
 		markId,
 		group: () => (entry ? (entry.group as GroupProp) : null),
-		axis: P,
+		axis: () => P,
 		band: rule.position,
 		color: markColor,
 		colorProp: 'stroke',
@@ -299,7 +299,7 @@ export function ruleMark(rule: RuleChannels, props: RuleProps): RuleView {
 			// rules then travel between results, and a morph across two origins
 			// would mix them.
 			exactTime: positionType !== 'band',
-			...groupedConfig(grouping, P)
+			...groupedConfig(grouping)
 		};
 	});
 

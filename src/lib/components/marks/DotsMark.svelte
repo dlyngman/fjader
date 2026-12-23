@@ -14,6 +14,8 @@
 		resolveChannelData,
 		resolveConstantChannel,
 		computeInstanceCount,
+		GROUP_CHANNEL,
+		MarkGroup,
 		buildTooltipConfig,
 		MarkColor,
 		MarkSize,
@@ -22,6 +24,8 @@
 		resolveTip
 	} from './utils';
 	import { jitterPart } from './utils/jitter';
+	import { groupedConfig } from './utils/MarkGroup.svelte';
+	import { reportPropProblem } from './utils/prop-problem';
 	import { buildReactiveConfig } from './utils/reactive-config';
 	import { ENTITY_CHANNEL } from '$lib/query-engine/query-builder';
 	import { resultColumns, type EntityInput, type EntityResult } from '../rendering/entity-morph';
@@ -51,6 +55,14 @@
 		 * tooltip, and a click selects the band.
 		 */
 		jitter?: boolean | number;
+		/**
+		 * Each dot in its group's part of the band, where grouped bars, rules and
+		 * ticks have theirs: `true` by the field of `fill`, or a field. On a
+		 * category axis only; with categories on both, x is the one split.
+		 * `jitter` then spreads within that part. No tooltip, and a click selects
+		 * the band.
+		 */
+		group?: boolean | FieldRef;
 	}
 
 	let {
@@ -68,6 +80,7 @@
 		radiusRange = [2, 12],
 		by = undefined,
 		jitter = undefined,
+		group = undefined,
 		limit,
 		preferredXScaleType = null,
 		preferredYScaleType = null,
@@ -98,6 +111,7 @@
 			radiusRange: () => radiusRange,
 			by: () => by,
 			jitter: () => jitter,
+			group: () => group,
 			transforms: () => transforms,
 			selection: () => selection,
 			selectionResponse: () => selectionResponse,
@@ -129,33 +143,42 @@
 
 	/** Whether either axis is a band axis, as the mark infers it or the chart resolved it. */
 	const BAND_AXES = new Set(['band']);
-	const onBandAxis = $derived(
-		BAND_AXES.has(effectiveXScaleType ?? '') ||
-			BAND_AXES.has(effectiveYScaleType ?? '') ||
-			BAND_AXES.has(chartContext.scaleTypes?.x ?? '') ||
-			BAND_AXES.has(chartContext.scaleTypes?.y ?? '')
+	const onBandX = $derived(
+		BAND_AXES.has(effectiveXScaleType ?? '') || BAND_AXES.has(chartContext.scaleTypes?.x ?? '')
 	);
+	const onBandY = $derived(
+		BAND_AXES.has(effectiveYScaleType ?? '') || BAND_AXES.has(chartContext.scaleTypes?.y ?? '')
+	);
+	const onBandAxis = $derived(onBandX || onBandY);
+	/** The band axis a grouped mark splits: x where both are, its parts side by side in each cell. */
+	const splitAxis = $derived(onBandX ? 'x' : onBandY ? 'y' : null);
 
 	/** The part of its band a dot is spread over: 0 on axes with none. */
 	const jittered = $derived(onBandAxis ? jitterPart(entry.jitter) : 0);
 	// Asked for on axes with no bands: drawn as without it, and said. Once the
 	// chart knows its axes, which it does not while a table's schema loads.
-	const jitterProblem = $derived(
-		jitterPart(entry.jitter) > 0 && !onBandAxis && !!effectiveXScaleType && !!effectiveYScaleType
-	);
+	const noBands = $derived(!onBandAxis && !!effectiveXScaleType && !!effectiveYScaleType);
+	const jitterProblem = $derived(noBands && jitterPart(entry.jitter) > 0);
+	const groupProblem = $derived(noBands && !!entry.group);
+	/** A warning of the component's own (props:), which a lifecycle's setup leaves standing. */
+	const warn = (kind: string, message: string) => {
+		const { config } = chartContext;
+		untrack(() => config?.report?.({ markId, kind, severity: 'warning', message }));
+		return () => config?.resolve?.(markId, kind);
+	};
 	$effect(() => {
 		if (!jitterProblem) return;
-		const { config } = chartContext;
-		untrack(() =>
-			config?.report?.({
-				markId,
-				// The component's own (props:), which a lifecycle's setup leaves standing.
-				kind: 'props:jitter',
-				severity: 'warning',
-				message: 'jitter spreads dots over a band, and neither axis is of categories: not applied.'
-			})
+		return warn(
+			'props:jitter',
+			'jitter spreads dots over a band, and neither axis is of categories: not applied.'
 		);
-		return () => config?.resolve?.(markId, 'props:jitter');
+	});
+	$effect(() => {
+		if (!groupProblem) return;
+		return warn(
+			'props:group',
+			'group splits the bands of a category axis, and neither axis is of categories: not applied.'
+		);
 	});
 
 	// 1. Color Logic — reads from entry
@@ -197,6 +220,21 @@
 
 	const setup = $derived(host.lifecycle);
 
+	// Each in its group's part of the band, as the bars it stands on (`group`).
+	const grouping = new MarkGroup({
+		markId,
+		group: () => entry.group,
+		axis: () => splitAxis,
+		band: () => (splitAxis === 'y' ? entry.y : entry.x),
+		color: markColor,
+		colorProp: 'fill',
+		name: 'DotsMark',
+		setup: () => setup,
+		scaleRegistry,
+		chartContext,
+		isHidden: () => !presence.mounted
+	});
+
 	// 2. Config — reads from entry
 	// Three steps, so a change elsewhere in the chart stops at the grid's string
 	// (inheritSelectBins): the select, its inherited grid, the select with it.
@@ -205,7 +243,8 @@
 			x: entry.x,
 			y: entry.y,
 			...(markColor.selectField && { fill: markColor.selectField }),
-			...(markSize.selectField && { r: markSize.selectField })
+			...(markSize.selectField && { r: markSize.selectField }),
+			...(grouping.ownField && { [GROUP_CHANNEL]: grouping.ownField })
 		})
 	);
 	const binGrid = $derived(
@@ -259,7 +298,8 @@
 		// travel between categories, and a morph across two origins would
 		// mix them.
 		exactTime: !onBandAxis,
-		by: byColumn
+		by: byColumn,
+		...groupedConfig(grouping)
 	});
 
 	const reactiveConfig = buildReactiveConfig(entry, {
@@ -274,15 +314,19 @@
 		track: () => {
 			void config;
 			void scaleGeneration;
+			void grouping.refusal;
 		},
-		create: () =>
-			entry.table && effectiveXScaleType && effectiveYScaleType && queryEngine
+		create: () => {
+			reportPropProblem(chartContext, markId, grouping.refusal);
+			if (grouping.refusal) return null;
+			return entry.table && effectiveXScaleType && effectiveYScaleType && queryEngine
 				? host.createLifecycle(config, reactiveConfig, {
 						// A radius computed by a function needs the rows in JS.
 						residentRows: () => typeof entry.r !== 'function',
 						params: () => (typeof entry.opacity === 'number' ? opacityParams : NO_PARAMS)
 					})
-				: null
+				: null;
+		}
 	});
 
 	// The table's resident columns, when the mark draws from them and not from
@@ -459,7 +503,7 @@
 			colorColumn: 'fill',
 			bandAxes: { x: true, y: true },
 			// A lookup knows the band under the pointer, not where in it a dot is.
-			wholeBand: jittered > 0,
+			wholeBand: jittered > 0 || grouping.active,
 			markColor,
 			proximityAxis: entry.tooltipProximity,
 			constantRadius: typeof entry.r === 'number' ? entry.r : undefined,
@@ -482,6 +526,7 @@
 			(setup?.gpuReady || !entry.table) &&
 			markColor.ready &&
 			markSize.ready &&
+			grouping.ready &&
 			xData &&
 			yData
 		)
@@ -492,7 +537,7 @@
 	 * then, and keeps drawing what it last committed meanwhile.
 	 */
 	const scalesReady = $derived(
-		(setup?.gpuReady || !entry.table) && markColor.ready && markSize.ready
+		(setup?.gpuReady || !entry.table) && markColor.ready && markSize.ready && grouping.ready
 	);
 
 	/** What the driver draws from: getters, so its effects track the mark's state. */
@@ -518,6 +563,12 @@
 		},
 		get jitter() {
 			return jittered;
+		},
+		get subBands() {
+			return grouping.subBands;
+		},
+		get groupScale() {
+			return grouping.scale;
 		},
 		get colorValueData() {
 			return resident?.columns.fill ?? markColor.data;
@@ -548,7 +599,9 @@
 		},
 		get empty() {
 			// A result is there and has no rows. No result yet (data null) is a
-			// gap, through which what was drawn stays.
+			// gap, through which what was drawn stays. Nor does it where the props
+			// cannot be grouped by: the chart says the mark draws nothing.
+			if (grouping.blocked) return true;
 			return !resident && !!setup?.data && instanceCount === 0;
 		},
 		get entities() {

@@ -2136,9 +2136,9 @@ export class GPUCoordinator {
 		this.#scaleRegistry?.releaseColorSlot(slot);
 	}
 
-	/** Patch one colour config's `slotBase` (ScaleResources.writeColorConfigSlotBase). */
-	writeColorConfigSlotBase(slot: number, base: number): void {
-		this.#scaleResources.writeColorConfigSlotBase(slot, base);
+	/** Patch one colour config's slot base, or another at `field` (ScaleResources.writeColorConfigSlotBase). */
+	writeColorConfigSlotBase(slot: number, base: number, field?: number): void {
+		this.#scaleResources.writeColorConfigSlotBase(slot, base, field);
 	}
 
 	/** Write a 256-colour gradient ramp to ramp `slot` (ScaleResources). */

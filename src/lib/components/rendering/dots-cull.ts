@@ -37,6 +37,7 @@ import type { CompactTarget } from '$lib/gpu/BitsetCompactor';
 import type { PlotViewport } from '$lib/gpu/plot-viewport';
 import type { RowBits } from '$lib/gpu/EntityColumns';
 import { isNanExpr } from '$lib/gpu/NanShaderLib';
+import { GROUPED_BAND_WGSL } from '$lib/gpu/sub-band';
 import { UNIFORM_BYTES } from './uniform-sizes';
 
 /**
@@ -52,7 +53,7 @@ export function noDotExpr(radius: string): string {
 
 /**
  * The dots' per-mark constants, as the draw reads them and `keepTop` does
- * (radius by the same rule). 64 bytes.
+ * (radius by the same rule). 80 bytes.
  */
 export const DOTS_MARK_CONSTANTS_WGSL = /* wgsl */ `
     struct MarkConstants {
@@ -73,15 +74,22 @@ export const DOTS_MARK_CONSTANTS_WGSL = /* wgsl */ `
       layerAlpha: f32,          // Animated presence/handoff alpha (BaseGPURenderer.fadeLayerTo)
       opacity: f32,             // The mark's opacity, eased (BaseGPURenderer.easeOpacityTo)
       jitter: f32,              // The part of its band a dot is spread over; 0 none (DOT_PLACE_WGSL)
+      subBandAxis: u32,         // 0: whole bands, 1: split along x, 2: along y
+      subBandCount: f32,        // How many sub-bands a band is split into
+      groupScaleIndex: u32,     // The grouping field's colour scale: its sub-band slots
     };`;
 
 /**
- * Where a row's dot is drawn, from where the scales put it (`at`, plot px):
- * spread over its band by the row itself, so it stands still however the rows
- * are chosen, a pan, a zoom, a brush. Shared by the draw and `cellOf`: a row
- * must be culled where it is drawn. An axis with no bands has a bandwidth of 0.
+ * Where a row's dot is drawn, from where the scales put it (`at`, plot px): at
+ * the middle of its sub-band where the mark is grouped, and spread over its
+ * band, or that part of it, by the row itself, so it stands still however the
+ * rows are chosen, a pan, a zoom, a brush. Shared by the draw and `cellOf`: a
+ * row must be culled where it is drawn. An axis with no bands has a bandwidth
+ * of 0. Reads `groupValues`, each row's grouping category id, which both
+ * declare, only where the mark is grouped.
  */
 export const DOT_PLACE_WGSL = /* wgsl */ `
+    ${GROUPED_BAND_WGSL}
     // PCG (Jarzynski and Olano, 2020): a row's hash, evenly spread.
     fn pcgHash(v: u32) -> u32 {
       let state = v * 747796405u + 2891336453u;
@@ -89,11 +97,25 @@ export const DOT_PLACE_WGSL = /* wgsl */ `
       return (word >> 22u) ^ word;
     }
     fn dotPlace(at: vec2<f32>, row: u32) -> vec2<f32> {
-      if (markConstants.jitter <= 0.0) { return at; }
+      var place = at;
+      var width = vec2<f32>(getBandwidthX(), getBandwidthY());
+      if (markConstants.subBandAxis != 0u) {
+        let a = markConstants.subBandAxis - 1u;
+        let sub = groupedBand(
+          at[a] - width[a] * 0.5,
+          at[a] + width[a] * 0.5,
+          markConstants.groupScaleIndex,
+          groupValues[row],
+          markConstants.subBandCount
+        );
+        place[a] = (sub.x + sub.y) * 0.5;
+        width[a] = sub.y - sub.x;
+      }
+      if (markConstants.jitter <= 0.0) { return place; }
       // Each axis its own hash: with one, bands on both would fill diagonals.
       let hash = vec2<f32>(f32(pcgHash(row * 2u)), f32(pcgHash(row * 2u + 1u)));
       let spread = hash / 4294967296.0 - 0.5;
-      return at + spread * markConstants.jitter * vec2<f32>(getBandwidthX(), getBandwidthY());
+      return place + spread * markConstants.jitter * width;
     }`;
 
 export const ROW_MODE = { ALL: 0, MASK: 1, LIST: 2 } as const;
@@ -110,7 +132,8 @@ const B = {
 	BITS: 9,
 	KEPT: 10,
 	ARGS: 11,
-	SLICES: 12
+	SLICES: 12,
+	GROUP: 13
 };
 
 const CULL_PARAMS_WGSL = /* wgsl */ `
@@ -225,6 +248,7 @@ const ROW_COLUMNS_WGSL = /* wgsl */ `
     @group(1) @binding(${B.X}) var<storage, read> xValues: array<f32>;
     @group(1) @binding(${B.Y}) var<storage, read> yValues: array<f32>;
     @group(1) @binding(${B.RADIUS}) var<storage, read> radiusValues: array<f32>;
+    @group(1) @binding(${B.GROUP}) var<storage, read> groupValues: array<f32>;
     // A cell: k slots, its highest rows (row + 1, highest first), then how
     // many rows landed there (up to cull.saturate).
     @group(1) @binding(${B.GRID}) var<storage, read_write> grid: array<atomic<u32>>;`;
@@ -353,6 +377,9 @@ const ROW_COLUMN_BINDINGS = [
 	entry(B.X, 'read-only-storage'),
 	entry(B.Y, 'read-only-storage'),
 	entry(B.RADIUS, 'read-only-storage'),
+	// With the slot table in group 2, keepTop then binds 7 storage buffers and
+	// tagKept 8: all a stage has by default.
+	entry(B.GROUP, 'read-only-storage'),
 	entry(B.CONSTANTS, 'uniform'),
 	entry(B.PARAMS, 'uniform'),
 	entry(B.GRID, 'storage')
@@ -492,6 +519,10 @@ export interface CullInputs {
 	y: CullColumn | null;
 	/** A column on the GPU, or the renderer's own buffer (a constant). */
 	radius: CullColumn | null;
+	/** Each row's grouping category id, where the mark is grouped; null or absent: it is not. */
+	group?: CullColumn | null;
+	/** The scale its sub-bands are read from: the rows are placed again when those move. */
+	groupScale?: { readonly groupVersion: number } | null;
 	/** Which rows are in, a bit a row (a `TableMask`, or which entities have a row); null: every one. */
 	mask: RowBits | null;
 	k: number;
@@ -528,9 +559,9 @@ const groupOf = (bindings: readonly number[]): Group => ({
 	next: bindings.map(() => null)
 });
 
-const KEEP_BINDINGS = [B.X, B.Y, B.RADIUS, B.CONSTANTS, B.MASK, B.PARAMS, B.GRID];
+const KEEP_BINDINGS = [B.X, B.Y, B.RADIUS, B.CONSTANTS, B.MASK, B.PARAMS, B.GRID, B.GROUP];
 const MARK_BINDINGS = [B.PARAMS, B.GRID, B.BITS];
-const TAG_BINDINGS = [B.X, B.Y, B.RADIUS, B.CONSTANTS, B.PARAMS, B.GRID, B.KEPT, B.ARGS];
+const TAG_BINDINGS = [B.X, B.Y, B.RADIUS, B.CONSTANTS, B.PARAMS, B.GRID, B.KEPT, B.ARGS, B.GROUP];
 const SLICE_BINDINGS = [B.ARGS, B.SLICES];
 
 /**
@@ -570,6 +601,9 @@ export class DotsCull {
 	#yVersion = -1;
 	#radius: CullColumn | null = null;
 	#radiusVersion = -1;
+	#groupColumn: CullColumn | null = null;
+	#groupColumnVersion = -1;
+	#groupSlots = -1;
 	#mask: RowBits | null = null;
 	#maskVersion = -1;
 	#k = -1;
@@ -628,6 +662,11 @@ export class DotsCull {
 		if (!keepKernel || !markKernel || !tagKernel || !constants || !x || !y || !radius) return;
 		const mask = inputs.mask;
 		if (mask && !mask.buffer) return;
+		// Not grouped, x stands in: the binding is never read.
+		const groupColumn = inputs.group ?? null;
+		const group = groupColumn ? groupColumn.buffer : x;
+		if (!group) return;
+		const groupSlots = inputs.groupScale?.groupVersion ?? 0;
 
 		const dpr = typeof window === 'undefined' ? 1 : window.devicePixelRatio || 1;
 		const device = this.#gpu.device;
@@ -691,6 +730,9 @@ export class DotsCull {
 			this.#yVersion === versionOf(inputs.y) &&
 			this.#radius === inputs.radius &&
 			this.#radiusVersion === versionOf(inputs.radius) &&
+			this.#groupColumn === groupColumn &&
+			this.#groupColumnVersion === versionOf(groupColumn) &&
+			this.#groupSlots === groupSlots &&
 			this.#mask === mask &&
 			this.#maskVersion === (mask?.version ?? 0) &&
 			this.#k === k &&
@@ -742,6 +784,7 @@ export class DotsCull {
 		keepNext[4] = mask?.buffer ?? x;
 		keepNext[5] = params;
 		keepNext[6] = grid;
+		keepNext[7] = group;
 		const keep = this.#group(device, this.#keep, keepKernel.layout);
 		const markNext = this.#mark.next;
 		markNext[0] = params;
@@ -757,6 +800,7 @@ export class DotsCull {
 		tagNext[5] = grid;
 		tagNext[6] = target.kept;
 		tagNext[7] = target.args;
+		tagNext[8] = group;
 		const tag = this.#group(device, this.#tag, tagKernel.layout);
 
 		const pass = open();
@@ -812,6 +856,9 @@ export class DotsCull {
 		this.#yVersion = versionOf(inputs.y);
 		this.#radius = inputs.radius;
 		this.#radiusVersion = versionOf(inputs.radius);
+		this.#groupColumn = groupColumn;
+		this.#groupColumnVersion = versionOf(groupColumn);
+		this.#groupSlots = groupSlots;
 		this.#mask = mask;
 		this.#maskVersion = mask?.version ?? 0;
 		this.#k = k;

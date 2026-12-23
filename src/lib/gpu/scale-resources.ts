@@ -36,6 +36,15 @@ interface SlotBaseConsumer {
 	setSlotBase(base: number): void;
 }
 
+/**
+ * A second block a scale packs, under an id of its own: the sub-band slots of
+ * a colour scale marks are grouped by (ColorScaleState.groupBlock).
+ */
+export interface GroupBlock extends SlotBaseConsumer {
+	readonly id: string;
+	readonly slots: SlotSource;
+}
+
 /** No fields to pack, for a coordinator without filter groups. */
 const NO_FIELDS: readonly FieldActivity[] = [];
 
@@ -44,6 +53,8 @@ interface SlotScale {
 	id: string;
 	slots?: SlotSource;
 	identityKey?: string | null;
+	/** Its second block, while it has one; null or absent: none, and no space taken. */
+	groupBlock?: GroupBlock | null;
 }
 
 /** What a write made stale, counted for the pan images (PanImages.count). */
@@ -375,7 +386,6 @@ export class ScaleResources {
 		// Entries are pooled and overwritten in place: this runs every frame, and
 		// an object per scale per frame is garbage for nothing.
 		const scales = this.#identitySlotScales;
-		const pool = this.#identitySlotEntryPool;
 		scales.length = 0;
 		const consumers = this.#slotBaseConsumers;
 		consumers.length = 0;
@@ -387,23 +397,23 @@ export class ScaleResources {
 			// here as each migrates.
 			const slots = scale.slots;
 			if (!slots) continue;
-			const entry = (pool[scales.length] ??= { id: '', slots, field: null });
-			entry.id = scale.id;
-			entry.slots = slots;
 			// The field whose activity block this scale's header points at. Every
 			// field a scale draws has one, so a selection moves nothing; the
 			// registry creates its FieldActivity once (a Map lookup after that).
 			const field = scale.identityKey ?? null;
-			entry.field = field;
 			if (field) registry?.field(field);
-			scales.push(entry);
-			// Index-aligned with `scales`, so the base can be handed back after
-			// packing without searching for the instance again.
-			consumers.push(
+			this.#offerSlots(
+				scale.id,
+				slots,
+				field,
 				(scale as unknown as SlotBaseConsumer).setSlotBase
 					? (scale as unknown as SlotBaseConsumer)
 					: null
 			);
+			// Its sub-band slots, while a mark groups by it. No field: nothing
+			// dims through this block, the scale's own is read for that.
+			const group = scale.groupBlock;
+			if (group) this.#offerSlots(group.id, group.slots, null, group);
 		}
 
 		// Every field follows its live identity here, where nothing is reactive:
@@ -464,6 +474,24 @@ export class ScaleResources {
 		);
 	}
 
+	/** One block for this frame's pack, in a pooled entry: this runs every frame. */
+	#offerSlots(
+		id: string,
+		slots: SlotSource,
+		field: string | null,
+		consumer: SlotBaseConsumer | null
+	): void {
+		const scales = this.#identitySlotScales;
+		const entry = (this.#identitySlotEntryPool[scales.length] ??= { id, slots, field });
+		entry.id = id;
+		entry.slots = slots;
+		entry.field = field;
+		scales.push(entry);
+		// Index-aligned with the scales, so the base can be handed back after
+		// packing without searching for the instance again.
+		this.#slotBaseConsumers.push(consumer);
+	}
+
 	/** The frame was submitted: the colour configs as written are now as drawn (only when one was). */
 	afterSubmit(): void {
 		if (!this.#colorWrittenSinceSubmit) return;
@@ -505,9 +533,14 @@ export class ScaleResources {
 	 * Separate from `writeColorConfig` because the rest of the struct is written
 	 * when the SCALE changes, while the base moves whenever a NEIGHBOURING scale
 	 * resizes. The scale calls this itself; this owns the buffer, not the
-	 * decision.
+	 * decision. `field` is which base: its palette ranks', or its sub-band
+	 * slots' (COLOR_CONFIG_GROUP_SLOT_BASE_OFFSET).
 	 */
-	writeColorConfigSlotBase(slot: number, base: number): void {
+	writeColorConfigSlotBase(
+		slot: number,
+		base: number,
+		field: number = COLOR_CONFIG_SLOT_BASE_OFFSET
+	): void {
 		if (!this.#colorConfigBuffer) return;
 		if (slot < 0 || slot >= this.#maxColorSlots) {
 			console.warn(`[ScaleResources] Invalid color config slot: ${slot}`);
@@ -517,13 +550,10 @@ export class ScaleResources {
 		this.#onWrite('stale:config');
 		this.#device!.queue.writeBuffer(
 			this.#colorConfigBuffer,
-			slot * COLOR_CONFIG_BYTES + COLOR_CONFIG_SLOT_BASE_OFFSET,
+			slot * COLOR_CONFIG_BYTES + field,
 			this.#slotBasePatch
 		);
-		this.#colorWritten.set(
-			this.#slotBasePatchBytes,
-			slot * COLOR_CONFIG_BYTES + COLOR_CONFIG_SLOT_BASE_OFFSET
-		);
+		this.#colorWritten.set(this.#slotBasePatchBytes, slot * COLOR_CONFIG_BYTES + field);
 		this.#colorWrittenSinceSubmit = true;
 	}
 
