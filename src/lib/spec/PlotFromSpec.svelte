@@ -77,7 +77,11 @@
 			titleOffset={spec.yTitleOffset}
 			rows={spec.yRows}
 		/>
-		<AxisBottom titleAnchor={spec.xTitleAnchor} rows={spec.xRows} />
+		<AxisBottom
+			titleAnchor={spec.xTitleAnchor}
+			rows={spec.xRows}
+			stickyPeriod={spec.xStickyPeriod}
+		/>
 		<MarginLabel />
 		<Grid />
 		{#each resolvedMarks as { component: MarkComponent, props }, i (i)}
