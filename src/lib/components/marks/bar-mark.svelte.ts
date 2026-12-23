@@ -116,7 +116,7 @@ export function barMark(host: MarkHost, bar: BarChannels): void {
 	const grouping = new MarkGroup({
 		markId,
 		group: () => entry.group,
-		axis: B,
+		axis: () => B,
 		band: bar.band,
 		color: markColor,
 		colorProp: 'fill',
@@ -201,7 +201,7 @@ export function barMark(host: MarkHost, bar: BarChannels): void {
 					dimensionChannel: B
 				}
 			}),
-		...groupedConfig(grouping, B),
+		...groupedConfig(grouping),
 		// A bar of an aggregate drawn from 0 has 0 on its axis
 		zeroBaseline: zeroBaselineFrom(V, bar.lo(), hi)
 	});

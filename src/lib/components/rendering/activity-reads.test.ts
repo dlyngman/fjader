@@ -1,7 +1,9 @@
 import { describe, it, expect } from 'vitest';
+import { CrossfilterSelection } from '$lib/query-engine/CrossfilterSelection.svelte';
 import {
 	activityReads,
 	connectedActivityWGSL,
+	groupActivityWGSL,
 	markActivityWGSL,
 	readsFor,
 	ruleHasExtent,
@@ -17,19 +19,39 @@ const ARGS = { color: 'cm, ci, cv', x: 'x', y: 'y', group: 'g' };
 describe('activity reads', () => {
 	it('reads colour and both band axes for dots, rects and text', () => {
 		for (const r of ['dots', 'rects', 'text'] as const) {
-			expect(activityReads(r)).toEqual({ color: true, x: true, y: true, series: false });
+			// Text is not grouped: the others read the field their bands are split by.
+			const group = r !== 'text';
+			expect(activityReads(r)).toEqual({ color: true, x: true, y: true, series: false, group });
 		}
 	});
 
 	it('reads colour and series for lines and areas, colour only for parallel coordinates', () => {
 		for (const r of ['lines', 'areas'] as const) {
-			expect(activityReads(r)).toEqual({ color: true, x: false, y: false, series: true });
+			expect(activityReads(r)).toEqual({
+				color: true,
+				x: false,
+				y: false,
+				series: true,
+				group: false
+			});
 		}
-		expect(activityReads('parallel')).toEqual({ color: true, x: false, y: false, series: false });
+		expect(activityReads('parallel')).toEqual({
+			color: true,
+			x: false,
+			y: false,
+			series: false,
+			group: false
+		});
 	});
 
 	it('reads a rule’s cross axis only when the rule has an extent', () => {
-		const rule = (x: boolean, y: boolean) => ({ color: true, x, y, series: false });
+		const rule = (x: boolean, y: boolean) => ({
+			color: true,
+			x,
+			y,
+			series: false,
+			group: true
+		});
 		expect(activityReads('rulex')).toEqual(rule(true, false));
 		expect(activityReads('rulex', true)).toEqual(rule(true, true));
 		expect(activityReads('ruley')).toEqual(rule(false, true));
@@ -189,12 +211,61 @@ describe('an Other row reads no activity on its own field', () => {
 		// Below the split: as any bar. Above it: the other fields' activity and
 		// the field's free slot, so it fades in when the selection is cleared.
 		expect(source).toContain('let a = alpha * selectionDim(activity)');
-		expect(source).toContain('rest = alpha * selectionDim(min(otherActivity, free))');
+		expect(source).toContain(
+			'rest = alpha * selectionDim(min(groupActivity, min(otherActivity, free)))'
+		);
 		expect(source).toContain('records[i].alphaRest = rest');
 		expect(source).toContain('bandFreeActivityX(markConstants.groupIndex)');
 		const fragment = source.slice(source.indexOf('fn fragmentMain'));
 		expect(fragment.indexOf('fwidth(input.along)')).toBeGreaterThan(-1);
 		expect(fragment.indexOf('fwidth(input.along)')).toBeLessThan(fragment.indexOf('if ('));
 		expect(fragment).toContain('mix(input.alphaRest, input.alpha, below)');
+	});
+});
+
+describe('a mark grouped by a field it is not coloured by', () => {
+	const SPLITS = ['dots', 'rects', 'rulex', 'ruley'] as const;
+	/** Black dots or medians, x="species" group="sex". */
+	const black = { color: null, x: 'species', y: null, group: 'sex' };
+	/** Whether a legend click on `key` filters a mark with these reads. */
+	const filtered = (reads: readonly string[], key: string) => {
+		const selection = new CrossfilterSelection();
+		selection.addRegistration('legend', { chart: null, discrete: true });
+		selection.update('legend', {
+			predicate: `${key} IN ('a')`,
+			value: ['a'],
+			categorical: { key, values: new Set(['a']) }
+		});
+		return selection.predicate({ reads, chart: {} }).length > 0;
+	};
+
+	it.each(SPLITS)('%s: a click on the group’s field dims it, as the boxes under it', (renderer) => {
+		const reads = readsFor(activityReads(renderer, true), black);
+		expect(reads).toEqual(['sex', 'species']);
+		expect(filtered(reads, 'sex')).toBe(false);
+		// Another field still filters it.
+		expect(filtered(reads, 'island')).toBe(true);
+	});
+
+	it('reads both its colour and its group, and one field once', () => {
+		const reads = activityReads('rects');
+		expect(readsFor(reads, { ...black, color: 'island' })).toEqual(['island', 'sex', 'species']);
+		expect(readsFor(reads, { ...black, color: 'sex' })).toEqual(['sex', 'species']);
+		// Not grouped: a selection on sex filters it, as before.
+		expect(filtered(readsFor(reads, { ...black, group: null }), 'sex')).toBe(true);
+	});
+
+	it('only a renderer that splits bands reads a group', () => {
+		for (const renderer of ['text', 'lines', 'areas', 'parallel'] as const) {
+			expect(readsFor(activityReads(renderer), { ...black, x: null })).toEqual([]);
+			expect(() =>
+				groupActivityWGSL(activityReads(renderer), {
+					split: 's',
+					scaleIndex: 'i',
+					id: 'v',
+					group: 'g'
+				})
+			).toThrow();
+		}
 	});
 });

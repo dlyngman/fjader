@@ -3521,13 +3521,16 @@ export class MarkLifecycleV2 {
 		// The series is a field of its own only on a separate channel (`by`);
 		// without one, the series channel is the colour channel, read above.
 		const ownSeries = this.#roles.ownSeries !== null;
+		const seriesKey = ownSeries ? (this.#seriesScaleState?.identityKey ?? null) : null;
 		return readsForResponse(
 			this.#reactiveConfig.selectionResponse,
 			readsFor(activityReads(renderer, this.#config.ruleExtent ?? false), {
 				color: color?.isOrdinal ? color.identityKey : null,
 				x: bandKey('x'),
 				y: bandKey('y'),
-				series: ownSeries ? (this.#seriesScaleState?.identityKey ?? null) : null
+				series: seriesKey,
+				// A grouping field of its own travels as the series does (groupedConfig).
+				group: this.#config.groupChannel ? seriesKey : null
 			})
 		);
 	});
