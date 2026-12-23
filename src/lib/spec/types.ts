@@ -309,6 +309,8 @@ export interface DotMarkSpec extends BaseMarkSpec, ContinuousScaleTypeSpec {
 	by?: string;
 	/** Spread the dots over their band: 0.6 of it, or the part given (DotsMark.jitter). */
 	jitter?: boolean | number;
+	/** Each in its group's part of the band, by the fill's field (`true`) or another. */
+	group?: boolean | FieldSpec;
 }
 
 export interface BarXMarkSpec extends BaseMarkSpec {

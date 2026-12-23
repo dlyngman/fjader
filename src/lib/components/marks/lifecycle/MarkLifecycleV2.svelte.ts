@@ -306,6 +306,8 @@ export interface ResidentRows {
 		/** The colour: a value, or a category's identity id. */
 		readonly fill?: TableColumn;
 		readonly r?: TableColumn;
+		/** The id of the category its band is split by, on a channel of its own (MarkGroup). */
+		readonly group?: TableColumn;
 		/** The facet's identity id. */
 		readonly facet?: TableColumn;
 	};
@@ -527,6 +529,14 @@ export class MarkLifecycleV2 {
 		if (select[sizeChannel] != null) {
 			channels.push({ channel: sizeChannel, kind: 'number', source: select[sizeChannel] });
 		}
+		const groupChannel = this.#config.groupChannel;
+		if (groupChannel && select[groupChannel] != null) {
+			channels.push({
+				channel: groupChannel,
+				kind: 'id',
+				source: this.#config.select[groupChannel]
+			});
+		}
 		if (this.#chartContext.fx) {
 			channels.push({ channel: '__facet', kind: 'id', source: this.#chartContext.fx });
 		}
@@ -577,6 +587,7 @@ export class MarkLifecycleV2 {
 				y: columns.y,
 				fill: columns[this.#roles.color],
 				r: columns[this.#roles.size],
+				group: this.#config.groupChannel ? columns[this.#config.groupChannel] : undefined,
 				facet: columns.__facet
 			}
 		};

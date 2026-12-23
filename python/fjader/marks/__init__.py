@@ -43,6 +43,7 @@ def dot(
     radius_range: list[float] | tuple[float, float] | None = None,
     by: str | None = None,
     jitter: bool | float | None = None,
+    group: bool | FieldSpec | None = None,
     preferred_x_scale_type: ScaleType | None = None,
     preferred_y_scale_type: ScaleType | None = None,
     selection: str | None = None,
@@ -75,6 +76,9 @@ def dot(
             the chart says why. Labels with the same ``by`` (``fj.text``) travel with it.
         jitter: Spread the dots over their band, on a category axis: ``True`` over
             0.6 of it, or the part given (0 to 1). They show no tooltip.
+        group: Each in its group's part of the band, as grouped bars: ``True`` by the field of
+            ``fill``, or a column. On a category axis; with categories on both, ``x`` is split.
+            ``jitter`` then spreads within that part. They show no tooltip.
         preferred_x_scale_type: Force x-axis scale type (e.g. ``'log'``, ``'time'``).
         preferred_y_scale_type: Force y-axis scale type.
         selection: Selection parameter name for linked interactors.
@@ -112,7 +116,7 @@ def dot(
     """
     return DotMark(
         data=data, table=table, x=x, y=y, fill=fill, opacity=opacity, r=r,
-        radius_range=radius_range, by=by, jitter=jitter,
+        radius_range=radius_range, by=by, jitter=jitter, group=group,
         preferred_x_scale_type=preferred_x_scale_type,
         preferred_y_scale_type=preferred_y_scale_type,
         selection=selection, selection_response=selection_response, nulls=nulls, holds_entrance=holds_entrance, scheme=scheme, limit=limit,

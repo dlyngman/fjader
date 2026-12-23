@@ -26,6 +26,11 @@
 	 * 13. Dots spread over their band (jitter), over a box plot; categories on
 	 *    both axes; and 200 000 of them, culled.
 	 * 14. Jitter with no category axis: a warning, and dots as without it.
+	 * 15. Every penguin over chart 9's boxes, each dot in its sex's part of the
+	 *    band; the same lying down, coloured by another field than it is grouped
+	 *    by; categories on both axes; and 200 000 flights, culled.
+	 * 16. A group on no category axis (a warning), and by a number of too many
+	 *    values (nothing drawn, and the chart says why).
 	 *
 	 * Record, brush chart 4 by hand, Stop, Save log: box-morph.json, with every
 	 * frame, statement and transition between, to tell a dropped frame from
@@ -126,6 +131,11 @@
 
 	/** Chart 13: the part of its band a dot is spread over. */
 	let jitter = $state(true);
+
+	/** Chart 15: what its dots are grouped by, and how far they are spread. */
+	const GROUPS = { 'sex, the fill’s (true)': true, 'sex, by name': 'sex', none: false };
+	let dotGroup = $state('sex, the fill’s (true)');
+	let dotJitter = $state(true);
 	const COLUMN_TITLES = {
 		default: {},
 		'at 32': { titleOffset: 32 },
@@ -186,7 +196,8 @@
 			const diamonds = `${location.origin}/data/diamonds.csv`;
 			await queryEngine.exec(`
 				CREATE TABLE shapes_flights AS
-				SELECT delay, CASE WHEN "time" < 6 THEN 'night' WHEN "time" < 12 THEN 'morning'
+				SELECT delay, CASE WHEN distance < 500 THEN 'short' WHEN distance < 1000 THEN 'medium'
+					ELSE 'long' END AS haul, CASE WHEN "time" < 6 THEN 'night' WHEN "time" < 12 THEN 'morning'
 					WHEN "time" < 18 THEN 'afternoon' ELSE 'evening' END AS block
 				FROM read_parquet('${location.origin}/data/flights-200k.parquet')
 			`);
@@ -623,6 +634,155 @@
 			<ChartContainer xLabel="flipper length (mm)" yLabel="body mass (g)">
 				<Frame /><AxisLeft /><AxisBottom />
 				<DotsMark table="shapes_penguins" x="flipper_length" y="body_mass" jitter />
+			</ChartContainer>
+		</div>
+
+		<h3>15. Dots in their group's part of the band</h3>
+		<p>
+			Each penguin over the box of its species and sex, those of unknown sex in the third place, and
+			spread no wider than the box. Jitter off: a line down the middle of each box, on the whisker.
+			Grouped by name, black dots stand where the coloured ones did; a click on a sex in the legend
+			dims them and the medians with the boxes of the other. Brush flipper lengths below, pan and
+			zoom the mass: a dot that stays stands where it was. No tooltip; a click selects the species.
+		</p>
+		{#each Object.keys(GROUPS) as name (name)}
+			<label><input type="radio" value={name} bind:group={dotGroup} /> group {name}</label>
+		{/each}
+		<br />
+		{#each [['off', false], ['0.2', 0.2], ['on (0.6)', true], ['1', 1]] as [name, value] (name)}
+			<label><input type="radio" {value} bind:group={dotJitter} /> jitter {name}</label>
+		{/each}
+		<div class="panel tall">
+			<ChartContainer xLabel="species" yLabel="body mass (g)">
+				<Frame /><AxisLeft /><AxisBottom />
+				<RuleMarkX
+					table="shapes_penguins"
+					x="species"
+					y1={min('body_mass')}
+					y2={max('body_mass')}
+					stroke="sex"
+					group
+					selection="flipper"
+				/>
+				<BarMarkY
+					table="shapes_penguins"
+					x="species"
+					y1={quantile('body_mass', 0.25)}
+					y2={quantile('body_mass', 0.75)}
+					fill="sex"
+					group
+					opacity={0.35}
+					selection="flipper"
+				/>
+				<TickMarkY
+					table="shapes_penguins"
+					x="species"
+					y={median('body_mass')}
+					stroke={MEDIAN}
+					group="sex"
+					selection="flipper"
+				/>
+				<DotsMark
+					table="shapes_penguins"
+					x="species"
+					y="body_mass"
+					fill={GROUPS[dotGroup] === 'sex' ? MEDIAN : 'sex'}
+					group={GROUPS[dotGroup]}
+					jitter={dotJitter}
+					selection="flipper"
+				/>
+				<Toggle selection="flipper" field="species" />
+				<Legend color="sex" selection="flipper" />
+			</ChartContainer>
+		</div>
+		<div class="panel short">
+			<ChartContainer xLabel="flipper length (mm)" yLabel="penguins">
+				<Frame /><AxisLeft ticksNumber={3} /><AxisBottom />
+				<RectYMark
+					table="shapes_penguins"
+					x={bin('flipper_length', { steps: 60 })}
+					y={count()}
+					selection="flipper"
+				/>
+				<IntervalX selection="flipper" />
+			</ChartContainer>
+		</div>
+		<p>
+			Lying down, coloured by species and grouped by sex: the axis names the sexes in a column of
+			their own.
+		</p>
+		<div class="panel tall">
+			<ChartContainer xLabel="body mass (g)" yLabel="island">
+				<Frame /><AxisLeft /><AxisBottom />
+				<DotsMark
+					table="shapes_penguins"
+					x="body_mass"
+					y="island"
+					fill="species"
+					group="sex"
+					jitter={dotJitter}
+					selection="flipper"
+				/>
+				<Legend color="species" selection="flipper" />
+			</ChartContainer>
+		</div>
+		<p>
+			Categories on both axes: the sexes side by side in each cell, spread over the cell's whole
+			height.
+		</p>
+		<div class="panel tall">
+			<ChartContainer xLabel="species" yLabel="island">
+				<Frame /><AxisLeft titleOffset="auto" /><AxisBottom />
+				<DotsMark
+					table="shapes_penguins"
+					x="species"
+					y="island"
+					fill="sex"
+					group
+					jitter={dotJitter}
+					selection="flipper"
+				/>
+			</ChartContainer>
+		</div>
+		<p>
+			200 000 flights, culled: three parts a band, by how far they flew. Zoom in on the delay: more
+			of them show, and none changes places. Click a legend entry: the others leave no gap that
+			closes.
+		</p>
+		<div class="panel tall">
+			<ChartContainer xLabel="time of day" yLabel="delay (min)">
+				<Frame /><AxisLeft /><AxisBottom />
+				<DotsMark
+					table="shapes_flights"
+					x="block"
+					y="delay"
+					fill="haul"
+					group
+					r={1}
+					opacity={0.3}
+					jitter={dotJitter}
+					selection="haul"
+					selectionResponse="filter"
+				/>
+				<Legend color="haul" selection="haul" />
+			</ChartContainer>
+		</div>
+
+		<h3>16. Groups that cannot be drawn</h3>
+		<p>
+			With no category axis: a warning, and dots as without it. By body mass, which has more than 20
+			values: nothing is drawn, and the chart says why.
+		</p>
+		<div class="panel">
+			<ChartContainer xLabel="flipper length (mm)" yLabel="body mass (g)">
+				<Frame /><AxisLeft /><AxisBottom />
+				<DotsMark table="shapes_penguins" x="flipper_length" y="body_mass" fill="sex" group />
+			</ChartContainer>
+		</div>
+		<div class="panel">
+			<ChartContainer xLabel="species" yLabel="flipper length (mm)">
+				<Frame /><AxisLeft /><AxisBottom />
+				<DotsMark table="shapes_penguins" x="species" y="flipper_length" group="body_mass" />
 			</ChartContainer>
 		</div>
 	</div>

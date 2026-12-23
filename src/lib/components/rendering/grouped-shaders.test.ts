@@ -1,0 +1,185 @@
+import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { spawn, spawnSync } from 'node:child_process';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { scaleTemplateSystem } from '$lib/gpu/ScaleTemplateSystem';
+import { GROUPED_BAND_WGSL } from '$lib/gpu/sub-band';
+import { isNegativeOrNanExpr } from '$lib/gpu/NanShaderLib';
+
+/**
+ * The shaders of every driver that splits a band into sub-bands, as the driver
+ * hands them to its renderer: within WebGPU's default storage buffers a stage,
+ * and valid WGSL (naga, where it is installed; not Chrome's compiler).
+ */
+
+interface Kernel {
+	name: string;
+	code: string;
+	bindings: { binding: number; type?: string; source?: string }[];
+}
+interface Init {
+	markShaderCode: string;
+	rendererDefinition: unknown;
+	dataBindingConfig: { type: string; visibility: number }[];
+	kernels?: Kernel[];
+	placement?: { kernels: Kernel[] };
+}
+
+const mounted: Init[] = [];
+vi.mock('./RendererHost.svelte', () => ({
+	RendererHost: class {
+		renderer = null;
+		error = null;
+		mount({ init }: { init: Init }) {
+			mounted.push(init);
+		}
+	}
+}));
+
+beforeAll(() => {
+	(globalThis as Record<string, unknown>).GPUShaderStage ??= { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 };
+});
+
+/** What each driver mounts, by name, for the scale types it can meet on a band axis. */
+async function shaders() {
+	const { dotsDriver } = await import('./DotsDriver.svelte');
+	const { rectsDriver } = await import('./RectsDriver.svelte');
+	const { rulesDriver } = await import('./RulesDriver.svelte');
+	const out: [string, Init, (readonly [string, string])[]][] = [];
+	const xBand = ['band', 'linear'] as const;
+	const yBand = ['linear', 'band'] as const;
+	for (const fx of [null, 'species']) {
+		const context = { chartContext: { fx }, webGPUContext: {}, gpuCoordinator: {} } as never;
+		const faceted = fx ? ' faceted' : '';
+		const add = (name: string, make: () => unknown, pairs: (readonly [string, string])[]) => {
+			mounted.length = 0;
+			make();
+			out.push([`${name}${faceted}`, mounted[0], pairs]);
+		};
+		add('dots', () => dotsDriver(context, {} as never), [
+			xBand,
+			yBand,
+			['band', 'band'],
+			['linear', 'time']
+		]);
+		add('rects', () => rectsDriver(context, {} as never), [xBand, yBand]);
+		for (const grouped of [true, false]) {
+			const kind = grouped ? 'grouped ' : '';
+			const rule = { grouped, hasExtent: true } as never;
+			const tick = { grouped, hasExtent: true, extentIsBand: true } as never;
+			add(`${kind}rules on x`, () => rulesDriver(context, rule, 'x'), [xBand]);
+			add(`${kind}rules on y`, () => rulesDriver(context, rule, 'y'), [yBand]);
+			add(`${kind}ticks on y`, () => rulesDriver(context, tick, 'y'), [xBand]);
+			add(`${kind}ticks on x`, () => rulesDriver(context, tick, 'x'), [yBand]);
+		}
+	}
+	return out;
+}
+
+/** The slot table in group 2, which every stage that places a row reads. */
+const SLOT_TABLE = 1;
+
+describe('a grouped mark’s shaders', () => {
+	it('bind at most the 8 storage buffers a stage has by default', async () => {
+		for (const [name, init] of await shaders()) {
+			const vertex = init.dataBindingConfig.filter(
+				(b) => b.type !== 'uniform' && b.visibility & GPUShaderStage.VERTEX
+			).length;
+			expect(vertex + SLOT_TABLE, `${name}, draw`).toBeLessThanOrEqual(8);
+			for (const kernel of [...(init.kernels ?? []), ...(init.placement?.kernels ?? [])]) {
+				const storage = kernel.bindings.filter((b) => (b.type ?? b.source) !== 'uniform').length;
+				expect(storage + SLOT_TABLE, `${name}, ${kernel.name}`).toBeLessThanOrEqual(8);
+			}
+		}
+	});
+
+	it('all find the sub-band by the one lookup', async () => {
+		for (const [name, init] of await shaders()) {
+			const placing = init.placement?.kernels[0].code ?? init.markShaderCode;
+			const grouped = !/^(rules|ticks)/.test(name);
+			expect(placing.includes('fn groupedBand('), name).toBe(grouped);
+		}
+	});
+
+	it('dim by the group’s activity, whatever the colour, and an ungrouped rule by none', async () => {
+		const read = 'markColorActivity(select(0u, 1u, ';
+		for (const [name, init] of await shaders()) {
+			const kernels = init.placement?.kernels;
+			const code = kernels?.[0].code ?? init.markShaderCode;
+			expect(code.includes(read), name).toBe(!/^(rules|ticks)/.test(name));
+			expect(kernels?.[1].code ?? code, name).toContain('min(groupActivity, markActivity(');
+			if (!kernels) continue;
+			// The geometry kernel leaves it in the record, and the appearance kernel,
+			// dispatched after it, reads it there before it writes the opacity.
+			expect(kernels.map((k) => k.name)).toEqual(['geometry', 'appearance']);
+			expect(code).toContain(`records[i].alpha = ${read}`);
+			const appearance = kernels[1].code;
+			const at = appearance.indexOf('let groupActivity = records[i].alpha;');
+			expect(at).toBeGreaterThan(-1);
+			expect(at).toBeLessThan(appearance.indexOf('records[i].alpha = a;'));
+		}
+	});
+
+	it('test an id for negative and NaN, by its bits, before the cast', () => {
+		const test = GROUPED_BAND_WGSL.indexOf(isNegativeOrNanExpr('id'));
+		expect(test).toBeGreaterThan(-1);
+		expect(test).toBeLessThan(GROUPED_BAND_WGSL.indexOf('u32(id)'));
+	});
+});
+
+const naga = spawnSync('naga', ['--version']).status === 0;
+
+/** naga over one file, without waiting for it here: the shaders are checked side by side. */
+const check = (file: string) =>
+	new Promise<string>((resolve) => {
+		let said = '';
+		const run = spawn('naga', [file]);
+		run.stderr.on('data', (chunk) => (said += chunk));
+		run.on('close', (code) => resolve(code === 0 ? '' : said || `exit ${code}`));
+	});
+
+describe.skipIf(!naga)('a grouped mark’s WGSL (naga)', () => {
+	it('compiles, the draw and every kernel', { timeout: 60_000 }, async () => {
+		const dir = mkdtempSync(join(tmpdir(), 'fjader-grouped-'));
+		const files: [string, string][] = [];
+		for (const [name, init, pairs] of await shaders()) {
+			const parts: [string, string][] = [
+				['draw', init.markShaderCode],
+				...[...(init.kernels ?? []), ...(init.placement?.kernels ?? [])].map(
+					(k): [string, string] => [k.name, k.code]
+				)
+			];
+			for (const [part, code] of parts) {
+				for (const [x, y] of pairs) {
+					const what = `${name}, ${part}, ${x}-${y}`;
+					const { shaderCode } = scaleTemplateSystem.generateShader(
+						{ x, y },
+						code,
+						init.rendererDefinition as never,
+						`test ${what}`
+					);
+					const file = join(dir, `${what.replace(/\W+/g, '-')}.wgsl`);
+					// The chart's scales as a uniform, as in dots-cull.test.ts.
+					writeFileSync(
+						file,
+						shaderCode
+							.replace(/^requires immediate_address_space;/m, '')
+							.replace(
+								'var<immediate> chartScales: ChartScales;',
+								'@group(3) @binding(0) var<uniform> chartScales: ChartScales;'
+							)
+					);
+					files.push([what, file]);
+				}
+			}
+		}
+		// A few at a time: a process a shader.
+		for (let i = 0; i < files.length; i += 8) {
+			const batch = files.slice(i, i + 8);
+			const said = await Promise.all(batch.map(([, file]) => check(file)));
+			said.forEach((error, j) => expect(error, batch[j][0]).toBe(''));
+		}
+		expect(files.length).toBeGreaterThan(40);
+	});
+});

@@ -242,6 +242,24 @@ describe('a culling', () => {
 		expect(frame()).toHaveLength(6);
 	});
 
+	it('runs again when a grouped dot’s sub-band may have moved, with no commit', () => {
+		const { inputs, frame, column } = setup();
+		const scale = { groupVersion: 1 };
+		frame();
+		inputs.group = column('group') as never;
+		inputs.groupScale = scale;
+		expect(frame()).toHaveLength(6);
+		expect(frame()).toEqual([]);
+		// The scale's block was packed, or its categories changed order.
+		scale.groupVersion++;
+		expect(frame()).toHaveLength(6);
+		(inputs.group as unknown as { version: number }).version++;
+		expect(frame()).toHaveLength(6);
+		// Its ids not on the GPU yet: what was listed stays.
+		inputs.group = { buffer: null, version: 0 };
+		expect(frame()).toEqual([]);
+	});
+
 	it('lists at most k rows a cell, and grows the list only for more', () => {
 		const { inputs, viewport, frame, made } = setup();
 		// More rows than the cells keep.

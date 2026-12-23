@@ -22,7 +22,8 @@ import type { ColumnData } from './BaseGPURenderer.svelte';
 import type { TableMask } from '$lib/gpu/TableMasks.svelte';
 import { DEFAULT_STROKE_COLOR } from '$lib/scales/color-utils';
 import type { ChartContext, WebGPUCanvasContext } from '$lib/types';
-import { activityReads, markActivityWGSL } from './activity-reads';
+import { activityReads, groupActivityWGSL, markActivityWGSL } from './activity-reads';
+import type { SubBands } from '$lib/gpu/sub-band';
 import {
 	DOTS_CULL_KERNELS,
 	DOTS_MARK_CONSTANTS_WGSL,
@@ -50,11 +51,20 @@ const BINDINGS = {
 	COLOR: 4,
 	CONSTANTS: 5,
 	// The rows drawn: the mask (rowMode 1) or the kept list (2). See dots-cull.ts.
-	ROWS: 6
+	ROWS: 6,
+	/** Each row's grouping category id: the colour's column again, or one of its own. */
+	GROUP: 7
 };
 
 /** The bindings a table's column may be bound to, held by the column switches. */
-const COLUMN_BINDINGS = [BINDINGS.X, BINDINGS.Y, BINDINGS.RADIUS, BINDINGS.ALPHA, BINDINGS.COLOR];
+const COLUMN_BINDINGS = [
+	BINDINGS.X,
+	BINDINGS.Y,
+	BINDINGS.RADIUS,
+	BINDINGS.ALPHA,
+	BINDINGS.COLOR,
+	BINDINGS.GROUP
+];
 
 /** The entities' channels a commit waits to see gathered from the mark's own columns (gatheredFrom). */
 const WAITED = ['fill', 'r'];
@@ -79,7 +89,10 @@ const UNIFORM_OFFSETS = {
 	ROW_MODE: 48,
 	LAYER_ALPHA: 52,
 	OPACITY: 56,
-	JITTER: 60
+	JITTER: 60,
+	SUB_BAND_AXIS: 64,
+	SUB_BAND_COUNT: 68,
+	GROUP_SCALE_INDEX: 72
 };
 
 /** What a dots driver draws from: the mark's state, each read through its getter. */
@@ -111,8 +124,12 @@ export interface DotsInputs {
 	 * commit. Default 1.
 	 */
 	opacity?: number;
-	/** The part of its band a dot is spread over, by its row (DOT_PLACE_WGSL). Default 0. */
+	/** The part of its band, or sub-band, a dot is spread over, by its row (DOT_PLACE_WGSL). Default 0. */
 	jitter?: number;
+	/** The sub-band of its band each row is drawn in, where the mark is grouped (MarkGroup). */
+	subBands?: SubBands | null;
+	/** That grouping's scale, for the culling: its sub-bands may move with no commit. */
+	groupScale?: { readonly groupVersion: number } | null;
 	facetData?: Float32Array | TableColumn | null;
 	/**
 	 * The selection over the table's rows, a bit a row (TableMasks), for a
@@ -121,7 +138,8 @@ export interface DotsInputs {
 	 */
 	mask?: TableMask | null;
 	/**
-	 * Whether the mark's result arrived with no rows: then nothing is drawn.
+	 * Whether the mark's result arrived with no rows, or it cannot be drawn as
+	 * it is grouped: then nothing is drawn.
 	 * Its channels are null then, as they are while a result is still to come,
 	 * when what was committed last stays drawn: this tells the two apart.
 	 * Entities have their own way out (they fade): read only without them.
@@ -248,6 +266,8 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 	const sizeMode = $derived(inputs.sizeMode ?? 0);
 	const sizeScaleIndex = $derived(inputs.sizeScaleIndex ?? 0);
 	const jitter = $derived(inputs.jitter ?? 0);
+	const subBands = $derived(inputs.subBands ?? null);
+	const groupScale = $derived(inputs.groupScale ?? null);
 	const bandAxis = $derived(inputs.bandAxis ?? null);
 	const bandIds = $derived(inputs.bandIds ?? null);
 	const originX = $derived(inputs.origins?.x ?? 0);
@@ -319,6 +339,7 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
     @group(1) @binding(2) var<storage, read> radiusValues: array<f32>;
     @group(1) @binding(3) var<storage, read> alphaValues: array<f32>;
     @group(1) @binding(4) var<storage, read> colorValues: array<f32>;
+    @group(1) @binding(7) var<storage, read> groupValues: array<f32>;
     ${DOT_PLACE_WGSL}
     // Which rows are drawn (rowMode): the selection over the table's rows, a
     // bit a row (1); the rows a culled scatter keeps, ascending (2); a
@@ -394,13 +415,22 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
       // Per-dot alpha, the mark's opacity included (it is a dot's, and stacks),
       // excluding layerAlpha, which is multiplied AFTER stacking in fragmentMain
       // so a culled cell standing for n rows fades linearly with the layer.
+      let split = markConstants.subBandAxis != 0u;
+      var groupId = -1.0;
+      if (split) { groupId = groupValues[row]; }
+      let groupActivity = ${groupActivityWGSL(ACTIVITY_READS, {
+				split: 'split',
+				scaleIndex: 'markConstants.groupScaleIndex',
+				id: 'groupId',
+				group: 'markConstants.groupIndex'
+			})};
       output.alpha = alpha * markConstants.opacity * entranceAlpha(0u) * selectionDim(
-        ${markActivityWGSL(ACTIVITY_READS, {
+        min(groupActivity, ${markActivityWGSL(ACTIVITY_READS, {
 					color: 'markConstants.colorMode, markConstants.colorScaleIndex, colorValue',
 					x: 'x',
 					y: 'y',
 					group: 'markConstants.groupIndex'
-				})}
+				})})
       );
       return output;
     }
@@ -474,6 +504,8 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 		// the slot table in group 2): the mask or the kept rows, one binding.
 		// The facet is a vertex attribute.
 		{ binding: BINDINGS.ROWS, type: 'read-only-storage', visibility: GPUShaderStage.VERTEX },
+		// The eighth and last: a stand-in, unread, where the mark is not grouped.
+		{ binding: BINDINGS.GROUP, type: 'read-only-storage', visibility: GPUShaderStage.VERTEX },
 		{
 			binding: BINDINGS.CONSTANTS,
 			type: 'uniform',
@@ -582,6 +614,8 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 		cullInputs.rows = 0;
 		cullInputs.x = null;
 		cullInputs.y = null;
+		cullInputs.group = null;
+		cullInputs.groupScale = null;
 		cullInputs.commits++;
 	};
 	// One dot an entity: the set drawn, and its travel (entity-morph.ts). It
@@ -714,6 +748,10 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 		if (!has(x) || !has(y) || !has(r) || !has(alpha)) return;
 		if (colorMode === 1 && !has(color)) return;
 		if (faceted && !has(facetData)) return;
+		// Entities are not drawn on a band axis, so none are grouped.
+		const grouped = set ? null : subBands;
+		const groupIds = grouped?.ids ?? null;
+		if (grouped && !has(groupIds)) return;
 
 		const columns: [number, ColumnData][] = [];
 		// An array is written to this renderer's own buffer; a column on the
@@ -779,6 +817,11 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 			switches.letGo(BINDINGS.COLOR, renderer);
 			columns.push([BINDINGS.COLOR, null]);
 		}
+		if (groupIds) column(BINDINGS.GROUP, groupIds);
+		else {
+			switches.letGo(BINDINGS.GROUP, renderer);
+			columns.push([BINDINGS.GROUP, null]);
+		}
 
 		const buffer = new ArrayBuffer(UNIFORM_BYTES.dotsMarkConstants);
 		const view = new DataView(buffer);
@@ -814,7 +857,11 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 		// is then read by the culling, and the draw binds the list.
 		const culled =
 			// A table's rows only: a result's column on the GPU is never culled.
-			culledInput && !faceted && isResident(x) && isResident(y);
+			culledInput &&
+			!faceted &&
+			isResident(x) &&
+			isResident(y) &&
+			(!groupIds || isResident(groupIds));
 		const rowMode = culled ? ROW_MODE.LIST : masked ? ROW_MODE.MASK : ROW_MODE.ALL;
 		// Bound where it is, as a column; its bits (or rows) change under the binding.
 		const rowsBound = culled ? cull : masked;
@@ -835,6 +882,9 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 		// The renderer's to keep (easeOpacityTo): written back over this.
 		view.setFloat32(UNIFORM_OFFSETS.OPACITY, 1, LE);
 		view.setFloat32(UNIFORM_OFFSETS.JITTER, jitter, LE);
+		view.setUint32(UNIFORM_OFFSETS.SUB_BAND_AXIS, grouped ? (grouped.axis === 'x' ? 1 : 2) : 0, LE);
+		view.setFloat32(UNIFORM_OFFSETS.SUB_BAND_COUNT, grouped?.count ?? 0, LE);
+		view.setUint32(UNIFORM_OFFSETS.GROUP_SCALE_INDEX, grouped?.scaleIndex ?? 0, LE);
 		drawsList = culled;
 		// A culled scatter is heavy and placed only by its scales: shown as an
 		// image of itself while its chart pans (pan-image.ts), drawn in slices
@@ -864,6 +914,8 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 				: r instanceof Float32Array
 					? null
 					: r;
+		cullInputs.group = culled && isResident(groupIds) ? groupIds : null;
+		cullInputs.groupScale = culled && grouped ? groupScale : null;
 		cullInputs.mask = culled ? masked : null;
 		cullInputs.cell = cullCell;
 		cullInputs.panX = PANS.has(chartContext.scaleTypes?.x ?? '');

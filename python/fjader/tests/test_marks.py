@@ -110,7 +110,7 @@ class TestStack:
 
 class TestGroup:
     @pytest.mark.parametrize(
-        "mark", [fj.bar_x, fj.bar_y, fj.rule_x, fj.rule_y, fj.tick_x, fj.tick_y]
+        "mark", [fj.dot, fj.bar_x, fj.bar_y, fj.rule_x, fj.rule_y, fj.tick_x, fj.tick_y]
     )
     def test_group(self, mark):
         assert "group" not in mark(table="t", x="a", y="b").to_mark_dict()
