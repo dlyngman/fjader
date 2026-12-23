@@ -30,9 +30,9 @@
 		axis: 'x' | 'y';
 		/**
 		 * Four floats per tick: position, opacity, label slot (−1 none), and the
-		 * sub-band of its band it names, or −1 for a tick of the axis. A label
-		 * alone in a second row has its tick's position, 1 where its period begins
-		 * there or 0 (TimeScaleState.tickRows), its slot, and −2 less its opacity.
+		 * sub-band of its band it names, −1 for a tick of the axis, or for a
+		 * label alone in a second row −2 under the tick at its position, −3 at
+		 * the plot's left edge.
 		 */
 		ticks: Float32Array;
 		count: number;
@@ -50,8 +50,6 @@
 		subBandCount?: number;
 		/** CSS pixels the axis's own labels move out, past the row naming the sub-bands. */
 		outerShift?: number;
-		/** The second row: 0 as the axis moves, 1 under its ticks (TimeScaleState.periodGlide). */
-		glide?: number;
 		color: [number, number, number, number];
 		/** CSS pixels. */
 		tickLength?: number;
@@ -79,7 +77,6 @@
 		title,
 		subBandCount = 0,
 		outerShift = 0,
-		glide = 1,
 		color,
 		tickLength = 5,
 		labelGap = 8,
@@ -179,7 +176,6 @@
 		view.setFloat32(44, lineWidth, LE);
 		view.setFloat32(52, subBandCount, LE);
 		view.setFloat32(56, outerShift, LE);
-		view.setFloat32(60, glide, LE);
 		// The renderer writes its eased value back over this (fadeLayerTo).
 		view.setFloat32(48, 1, LE);
 		if (count > 0) {

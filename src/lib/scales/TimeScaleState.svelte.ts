@@ -7,15 +7,11 @@ import { untrack } from 'svelte';
 import { LinearScaleState, extentSource, extentSources } from './LinearScaleState.svelte';
 import type { ExtentOptions, LinearScaleOptions } from './LinearScaleState.svelte';
 import type { GPUCoordinator } from '$lib/gpu/GPUCoordinator.svelte';
-import { EasedValue } from '$lib/animation/EasedValue';
 import { formatDate, utcFormatter } from './format-date';
 import { rowsForStep, rowsOfSpecifier } from './date-rows';
 import { PerView } from './point-format';
 import { originFar, originFor } from './time-origin';
 import type { GpuScaleState, ValueFormat } from './LinearScaleState.svelte';
-
-/** The periods' glide as the axis starts to move and once it rests: critically damped, there in about 150 ms. */
-const PERIOD_GLIDE = { stiffness: 1700, precision: 0.01 };
 
 /** A time axis's ticks in two rows (TimeScaleState.tickRows). */
 export interface TickRows {
@@ -23,7 +19,8 @@ export interface TickRows {
 	format: (offset: number) => string;
 	/**
 	 * The second: each period, the index of the first tick in it, and whether it
-	 * begins there: a tick before that one would be in another.
+	 * begins there: a tick before that one would be in another. Where the first
+	 * tick begins one, the period before it comes first, for a pan to bring in.
 	 */
 	periods: { tick: number; text: string; begins: boolean }[];
 }
@@ -71,12 +68,6 @@ export class TimeScaleState extends LinearScaleState {
 		gpuCoordinator: GPUCoordinator | null
 	) {
 		super(name, extent, type ?? 'time', zoomLimits, options, gpuCoordinator);
-		this.#glide = new EasedValue(1, {
-			loop: gpuCoordinator,
-			...PERIOD_GLIDE,
-			charts: () => options.registry?.chartsUsing(this) ?? [],
-			write: (value) => (this.#glideDrawn = value)
-		});
 	}
 
 	// ===========================================================================
@@ -306,12 +297,13 @@ export class TimeScaleState extends LinearScaleState {
 
 	/**
 	 * Time-aware nice: the union in epoch ms rounded to calendar boundaries,
-	 * as offsets from t0.
+	 * as offsets from t0. For the ticks an axis asks for (5, as a linear axis
+	 * rounds): its ends then have one, nearly always.
 	 */
 	protected override niceExtent(lo: number, hi: number, out: Float64Array): void {
 		const [niceMin, niceMax] = scaleUtc()
 			.domain([new Date(lo), new Date(hi)])
-			.nice()
+			.nice(5)
 			.domain();
 		const t0 = this.#t0?.getTime() ?? 0;
 		const unitMs = this.#unit * 1000;
@@ -431,45 +423,17 @@ export class TimeScaleState extends LinearScaleState {
 				: // Rounded: an offset is seconds, and a day of them can be a hair short.
 					rowsForStep(Math.round(step * this.#unit * 1000));
 		const periods: TickRows['periods'] = [];
-		this.#inRows = true;
 		if (rows.second) {
 			const write = this.#offsetFormat(rows.second);
-			let last: string | null = null;
+			let last = values.length > 0 ? write(values[0] - step) : null;
+			if (last !== null) periods.push({ tick: 0, text: last, begins: false });
 			for (let tick = 0; tick < values.length; tick++) {
 				const text = write(values[tick]);
-				if (text !== last) {
-					periods.push({ tick, text, begins: write(values[tick] - step) !== text });
-				}
+				if (text !== last) periods.push({ tick, text, begins: true });
 				last = text;
 			}
 		}
 		return { format: this.#offsetFormat(rows.first), periods };
-	}
-
-	// --- The periods' labels while the axis moves ---
-	//
-	// At rest a period is said under the first tick in it. That tick changes as
-	// the axis moves, and the label would jump from one to the next: so it glides
-	// to the plot's left edge, or stays with the tick its period begins at, and
-	// back once the axis rests.
-
-	#glide: EasedValue;
-	#glideDrawn = $state(1);
-	/** Whether an axis on this scale is written in two rows: there are labels to glide. */
-	#inRows = false;
-
-	/** Where the periods' labels are: 0 as the axis moves, 1 under their first ticks. */
-	get periodGlide(): number {
-		return this.#glideDrawn;
-	}
-
-	protected override movingChanged(moving: boolean): void {
-		if (this.#inRows) this.#glide.easeTo(moving ? 0 : 1);
-	}
-
-	override destroy(): void {
-		this.#glide.stop();
-		super.destroy();
 	}
 
 	/** A specifier's formatter of offsets: the same function until the origin moves. */

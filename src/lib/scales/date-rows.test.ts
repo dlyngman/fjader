@@ -22,7 +22,9 @@ function rows(s: TimeScaleState, from: string, span: number, format: string | nu
 	const { format: write, periods } = s.tickRows(ticks, 5, format);
 	const first = ticks.map(write);
 	const second = periods.map((p) => p.text);
-	return { first, second, under: periods.map((p) => first[p.tick]), periods, ticks, lo };
+	/** Of those that begin in view, the tick each is under. */
+	const under = periods.filter((p) => p.begins).map((p) => first[p.tick]);
+	return { first, second, under, periods, ticks, lo };
 }
 
 describe('a time axis in two rows', () => {
@@ -35,7 +37,7 @@ describe('a time axis in two rows', () => {
 	it('months over years', () => {
 		const { first, second, under } = rows(axis(), '2023-11-15T00:00Z', 120 * DAY);
 		expect(first).toEqual(['Dec', 'Jan', 'Feb', 'Mar']);
-		expect(under).toEqual(['Dec', 'Jan']);
+		expect(under).toEqual(['Jan']);
 		expect(second).toEqual(['2023', '2024']);
 	});
 
@@ -46,7 +48,7 @@ describe('a time axis in two rows', () => {
 		// Weeks: March under its first tick, not at March 1, where there is none.
 		const weeks = rows(axis(), '2024-02-20T00:00Z', 35 * DAY);
 		expect(weeks.second).toEqual(['Feb 2024', 'Mar 2024']);
-		expect(weeks.under).toEqual(['25', '3']);
+		expect(weeks.under).toEqual(['3']);
 	});
 
 	it('times over dates, on a 24-hour clock', () => {
@@ -74,11 +76,30 @@ describe('a time axis in two rows', () => {
 		}
 	});
 
-	it('says the first tick’s period whatever is in view', () => {
-		const s = axis();
-		for (let span = 60; span < 360 * DAY; span *= 1.7) {
-			expect(rows(s, '2011-05-09T03:00Z', span).periods[0].tick, `${span} s`).toBe(0);
+	it('has the period before the first one that begins in view, for a pan to bring in', () => {
+		const { periods } = rows(axis(), '2024-01-01T00:00Z', 120 * DAY);
+		expect(periods).toEqual([
+			{ tick: 0, text: '2023', begins: false },
+			{ tick: 0, text: '2024', begins: true }
+		]);
+	});
+});
+
+describe('a new time axis', () => {
+	it('has a tick at each end, for nearly every range of data', () => {
+		let onTicks = 0;
+		const ranges = 500;
+		for (let i = 0; i < ranges; i++) {
+			const from = Date.UTC(2023, 0, 1) + ((i * 7919) % 700) * DAY * 1000 + (i % 24) * HOUR * 1000;
+			const span = HOUR * 1000 * (20 * 365 * 24) ** (((i * 104729) % 1000) / 1000);
+			const s = new TimeScaleState('t', [0, 1], 'time', [1, 1e12], {}, null);
+			s.entered = true;
+			s.addDatetimeExtent([new Date(from), new Date(from + span)], 'm', { instant: true });
+			const ticks = s.getTicks(5);
+			const [min, max] = s.domain.current;
+			if (Math.abs(ticks[0] - min) < 1e-3 && Math.abs(ticks.at(-1)! - max) < 1e-3) onTicks++;
 		}
+		expect(onTicks / ranges).toBeGreaterThan(0.9);
 	});
 });
 

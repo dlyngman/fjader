@@ -40,6 +40,13 @@
 		 * `2`. A `tickFormat` of `'%b\n%Y'` says both rows.
 		 */
 		rows?: 1 | 2;
+		/**
+		 * On a time axis in two rows, say the period that began before the plot at
+		 * the plot's left edge, until the next one pushes it out (default). `false`:
+		 * a period is said only under the tick it begins at (`2024` under `Jan`), so
+		 * a view with no such tick says none.
+		 */
+		stickyPeriod?: boolean;
 	}
 
 	let {
@@ -47,7 +54,8 @@
 		tickFormat = null,
 		title = true,
 		titleAnchor = 'center',
-		rows = undefined
+		rows = undefined,
+		stickyPeriod = true
 	}: Props = $props();
 	// A pure declaration: it reads no chart context here. What the axis does
 	// per cell, including handing a custom tickFormat to the scale (for
@@ -69,6 +77,9 @@
 		},
 		get rows() {
 			return rows;
+		},
+		get stickyPeriod() {
+			return stickyPeriod;
 		},
 		titlePlacement: 'side'
 	};

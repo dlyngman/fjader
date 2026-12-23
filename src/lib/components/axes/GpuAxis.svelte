@@ -101,9 +101,6 @@
 		});
 	});
 
-	/** Where the periods' labels are between the plot's edge and their ticks (periodGlide). */
-	const glide = $derived(scale instanceof TimeScaleState ? scale.periodGlide : 1);
-
 	// --- Label strings → atlas slots ---
 
 	/** Acquired strings, and whether this pass used each. */
@@ -390,6 +387,7 @@
 	let lastOrigin = 0;
 	let lastFormat: unknown = null;
 	let lastDateRows = false;
+	let lastSticky = false;
 
 	$effect(() => {
 		const s = scale;
@@ -486,6 +484,7 @@
 		const crossfading = cs.crossfading;
 		const format = formatter;
 		const inRows = dateRows;
+		const sticky = spec.stickyPeriod;
 		// What a tick's value is sent less: on a time scale an origin of the
 		// axis's own near the view as drawn (guideOrigin, which keeps it within 64
 		// widths), chosen as the ticks are written; else 0. Read untracked: the
@@ -504,6 +503,7 @@
 			frame === lastFrame &&
 			format === lastFormat &&
 			inRows === lastDateRows &&
+			sticky === lastSticky &&
 			origin === lastOrigin
 		) {
 			return;
@@ -511,6 +511,7 @@
 		lastFrame = frame;
 		lastFormat = format;
 		lastDateRows = inRows;
+		lastSticky = sticky;
 		lastOrigin = origin;
 		untrack(() => {
 			// The rows are the ticks' at rest: an outgoing one of a crossfade is in none.
@@ -524,7 +525,7 @@
 						)
 					: null;
 			const write = rows ? (rows.format as (value: unknown) => string) : format;
-			const periods = rows?.periods ?? [];
+			const periods = (rows?.periods ?? []).filter((p) => p.begins || sticky);
 			const out = ensureBack(frame.length + periods.length);
 			backTexts.length = 0;
 			for (let i = 0; i < frame.length; i++) {
@@ -537,15 +538,16 @@
 				out[i * 4 + 2] = slotOf(text);
 				out[i * 4 + 3] = -1;
 			}
-			// Then the periods, each a label alone under its first tick.
+			// Then the periods, each a label alone: under the tick it begins at, or at
+			// the plot's edge.
 			let at = frame.length;
 			for (const { tick, text, begins } of periods) {
 				const t = drawn[tick];
 				backTexts.push(text);
 				out[at * 4] = crossfading ? t.position : t.value - origin;
-				out[at * 4 + 1] = begins ? 1 : 0;
+				out[at * 4 + 1] = t.alpha;
 				out[at * 4 + 2] = slotOf(text);
-				out[at * 4 + 3] = -2 - t.alpha;
+				out[at * 4 + 3] = begins ? -2 : -3;
 				at++;
 			}
 			sweep();
@@ -665,7 +667,6 @@
 			title={layer.frozen ? layer.frozen.title : title}
 			subBandCount={layer.frozen ? 0 : subBandCount}
 			outerShift={layer.frozen ? 0 : outerShift}
-			glide={layer.frozen ? 1 : glide}
 			color={colorWatch.rgba}
 			fadeFrom={layer.incoming ? 0 : 1}
 			fadeTo={layer.frozen ? 0 : !layer.incoming || shownId === layer.id ? 1 : 0}

@@ -2,10 +2,10 @@
 	/**
 	 * A time axis in two rows: the tick, and under it the period it is in, said once.
 	 *
-	 * 1. Automatic, from years to fractions of a second: the buttons, or wheel
-	 *    and drag. At rest a period is said under the first tick in it. While the axis moves
-	 *    its label is at the plot's left edge, or with the tick its period begins
-	 *    at, and the next period pushes it out; it glides there and back.
+	 * 1. Automatic, from years to fractions of a second: the buttons (each its own
+	 *    data, so the axis rounds its ends), or wheel and drag. The period begun
+	 *    before the plot is said at its left edge; with stickyPeriod={false} a
+	 *    period is said only under the tick it begins at.
 	 * 2. The author's two rows, "%b\n%Y": automatic ones zoomed in to days, and
 	 *    the hover's date on one line.
 	 * 3. One row: a format with no line break, rows={1}, and a bottom margin given
@@ -43,6 +43,9 @@
 		'2 seconds': ['2024-03-05T23:59:59Z', '2024-03-06T00:00:01Z']
 	};
 	let span = $state('18 months');
+	let stickyPeriod = $state(true);
+	/** Chart 1's data: 500 dates over the span, its two ends among them. */
+	const tableOf = (name) => `date_rows_${Object.keys(SPANS).indexOf(name)}`;
 	let width = $state(300);
 	let column = $state('at');
 	const TWO_ROWS = '%b\n%Y';
@@ -67,6 +70,16 @@
 					(hash(i + 11) % 1000) / 10.0
 				FROM generate_series(0, 7999) AS t(i)
 			`);
+			for (const [name, [from, to]] of Object.entries(SPANS)) {
+				const [start, end] = [from, to].map((t) => `epoch_ms(${Date.parse(t)})`);
+				await queryEngine.exec(`
+					CREATE TABLE ${tableOf(name)} AS
+					SELECT
+						${start} + to_microseconds(((epoch_us(${end}) - epoch_us(${start})) * i // 499)::BIGINT) AS at,
+						(hash(i + 7) % 1000) / 10.0 AS value
+					FROM generate_series(0, 499) AS t(i)
+				`);
+			}
 			isLoaded = true;
 		} catch (error) {
 			loadError = error.message;
@@ -85,19 +98,22 @@
 	{:else if isLoaded}
 		<h3>1. Automatic</h3>
 		<p>
-			At rest a period stands under the first tick in it. Pan: its label glides to the left edge and
-			stays there, either way, until the next period pushes it out. Let go, and it glides back under
-			the first tick. A click moves nothing. Zoom across a level: both rows change in one frame. The
-			plot does not change height.
+			The axis starts and ends on a tick, for nearly every range. Pan, sticky: the period begun
+			before the plot is centred on its left edge until the next one pushes it out. Not sticky: a
+			period is only under the tick it begins at, and a view with no such tick says none. Zoom
+			across a level: both rows change in one frame. The plot does not change height.
 		</p>
 		{#each Object.keys(SPANS) as name (name)}
 			<button class:on={span === name} onclick={() => (span = name)}>{name}</button>
 		{/each}
+		<label><input type="checkbox" bind:checked={stickyPeriod} /> sticky</label>
 		<div class="panel">
-			<ChartContainer xDomain={SPANS[span]} xScale={false} xZoomLimit={1e10}>
-				<Frame /><AxisLeft /><AxisBottom /><Crosshair /><MarginLabel />
-				{@render dots()}
-			</ChartContainer>
+			{#key span}
+				<ChartContainer xLabel="at" xScale={false} xZoomLimit={1e10}>
+					<Frame /><AxisLeft /><AxisBottom {stickyPeriod} /><Crosshair /><MarginLabel />
+					<DotsMark table={tableOf(span)} x="at" y="value" dotRadius={2} opacity={0.5} />
+				</ChartContainer>
+			{/key}
 		</div>
 
 		<h3>2. The author's two rows: "%b\n%Y"</h3>
