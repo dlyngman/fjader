@@ -240,6 +240,7 @@ describe('rules and ticks through export and back', () => {
 		expect(half.props).toMatchObject({ mirror: false, side });
 		expect(String(half.props.spread)).toBe(String(sum('w')));
 		expect(through({ spread: 'w' }).props.spread).toBe('w');
+		expect(through({ mirror: 'split' }).props.mirror).toBe('split');
 		const written = through({ spread: sql`sum("w") / 2` });
 		expect(written.spec).toMatchObject({ spread: { sql: 'sum("w") / 2' } });
 		expect(String(written.props.spread)).toBe('sum("w") / 2');
@@ -247,7 +248,7 @@ describe('rules and ticks through export and back', () => {
 		for (const prop of ['spread', 'mirror', 'side']) expect(plain.spec).not.toHaveProperty(prop);
 	});
 
-	it.each(['bary', 'dot'])(
+	it.each(['bary', 'dot', 'areax', 'areay'])(
 		'a group on %s: true for the colour’s field, a field, or left out',
 		(markType) => {
 			const exportedGroup = (group: unknown) => {

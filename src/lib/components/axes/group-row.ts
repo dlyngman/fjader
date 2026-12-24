@@ -38,8 +38,13 @@ export interface BandGroup {
 	readonly field: unknown;
 	/** Whether the mark is on the chart and can draw its groups. */
 	readonly drawn: boolean;
-	/** The scale its categories, and their order, are read from. */
+	/** The scale its categories' names are read from. */
 	readonly scale: ColorScaleState | null;
+	/**
+	 * Its categories' ids in the order they stand in the band, each with an equal
+	 * part of it; null until they are known.
+	 */
+	readonly ids: readonly number[] | null;
 }
 
 /** What this reads of a chart (ChartConfig). */
@@ -48,8 +53,11 @@ interface GroupedChart {
 	readonly entries: ReadonlyMap<string, { hidden?: boolean; fill?: unknown; stroke?: unknown }>;
 }
 
-/** Charts told that their marks group one axis by different fields. */
+/** Charts told that their marks group one axis by different fields, or stand their groups differently. */
 const told = new WeakSet<object>();
+
+const sameIds = (a: readonly number[], b: readonly number[]) =>
+	a.length === b.length && a.every((id, i) => id === b[i]);
 
 /** The identity key of the field a colour channel colours by, or null. */
 function colorKey(channel: unknown): string | null {
@@ -65,6 +73,11 @@ function colorKey(channel: unknown): string | null {
  * colours, and their legend, name the others. A median in one colour over boxes
  * coloured by the field adds no row. `rows` 2 names it anyway, 1 never, which is
  * a left axis's default in a facet grid: every cell would give up the width.
+ *
+ * One rule for every mark that groups: bars, boxes, dots, violins side by side,
+ * and the two halves of a split one, which have half a band each. None where
+ * marks stand the same groups differently (a split violin that leaves NULL out
+ * over boxes that keep its place): a name would be under one and beside the other.
  *
  * Known from the marks' props, before any data: the chart's margin is laid out
  * by it.
@@ -89,7 +102,17 @@ export function groupToName(
 			}
 			return null;
 		}
-		group ??= g;
+		if (group?.ids && g.ids && !sameIds(group.ids, g.ids)) {
+			if (!told.has(chart)) {
+				told.add(chart);
+				console.warn(
+					`[fjader] The ${axis} axis does not name its groups: its marks stand those of ` +
+						`"${g.key}" in different places.`
+				);
+			}
+			return null;
+		}
+		group = group?.ids ? group : g;
 	}
 	if (!group || rows === 2) return group;
 	for (const entry of chart.entries.values()) {

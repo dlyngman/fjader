@@ -25,16 +25,15 @@ function setup() {
 describe('a violin’s spread scale', () => {
 	it('draws no width until a widest value is known, then that one at once', () => {
 		const { scale, writes, sources } = setup();
-		scale.setSides(-1, 1);
-		expect(writes).toEqual([[5, 0, 0, -1, 1]]);
+		// Whatever the slot's last mark left there.
+		expect(writes).toEqual([[5, 0, 0, 0, 0]]);
 		scale.show(0.25);
-		expect(writes.at(-1)).toEqual([5, 0, 0.25, -1, 1]);
+		expect(writes.at(-1)).toEqual([5, 0, 0.25, 0, 0]);
 		expect(sources.size).toBe(0);
 	});
 
 	it('eases to another on the coordinator’s loop, writing its slot each frame it moves', () => {
 		const { scale, writes, sources, frame, charts } = setup();
-		scale.setSides(0, 1);
 		scale.show(1);
 		writes.length = 0;
 		scale.show(2);

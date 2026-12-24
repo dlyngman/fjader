@@ -258,7 +258,7 @@ export interface MarkLifecycleV2Config {
 	 * violin; MarkConfig.bandSpread). Its rows then carry their lane
 	 * (LANE_COLUMN), which its renderer takes for their series.
 	 */
-	bandSpread?: { band: 'x' | 'y' } | null;
+	bandSpread?: { band: 'x' | 'y'; group?: string | null } | null;
 	/**
 	 * A mark that joins its rows into a path: the row layouts its renderer can
 	 * address (row-layout.ts). A result laid out any other way is refused, with

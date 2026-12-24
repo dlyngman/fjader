@@ -234,16 +234,26 @@ describe('a path spread across bands (a violin)', () => {
 				'sex',
 				'species'
 			]);
+			// And by its group, on a field of its own.
+			const grouped = { ...keys, series: null, group: 'year' };
+			expect(readsFor(activityReads(renderer, false, 'x'), grouped)).toContain('year');
 			// Any other area or line spans its categories.
 			expect(readsFor(activityReads(renderer), keys)).toEqual(['island', 'sex']);
 		}
 	});
 
 	it('reads the band and the series out of the row’s lane', () => {
-		const args = { color: 'cm, ci, cv', seriesScale: 'sm, si', lane: 'v', group: 'g' };
+		const args = {
+			color: 'cm, ci, cv',
+			seriesScale: 'sm, si',
+			lane: 'v',
+			group: 'g',
+			split: 'p',
+			groupScale: 'gs'
+		};
 		expect(spreadActivityWGSL(activityReads('areas', false, 'x'), 'x', args)).toBe(
 			'min(min(markColorActivity(cm, ci, cv, g), markColorActivity(sm, si, laneSeries(v), g)), ' +
-				'bandActivityX(laneBand(v), g))'
+				'min(bandActivityX(laneBand(v), g), markColorActivity(select(0u, 1u, p), gs, laneGroup(v), g)))'
 		);
 		expect(() => spreadActivityWGSL(activityReads('areas'), 'x', args)).toThrow();
 	});

@@ -66,6 +66,8 @@ interface Violin {
 	/** Channels beside x (the band) and y (the bin): each a column and its dim. */
 	keys?: Record<string, [column: string, dim: string, size: number]>;
 	series?: string | null;
+	/** The channel its group's ids are on: the fill's, or 'group' for a field of its own. */
+	group?: string | null;
 	spread?: ExprNode;
 	where?: string;
 	/** Off: the mark does not say it spreads over its band. */
@@ -106,7 +108,8 @@ async function violin(options: Violin = {}) {
 		// What a mark on a band x resolves to: the axis it bins, not its measure.
 		valueAxis: 'y',
 		binSpill: spill?.channels,
-		...(spreads && { bandSpread: { band: 'x' } })
+		...(options.group === 'group' && { group: 'group' }),
+		...(spreads && { bandSpread: { band: 'x', group: options.group } })
 	} as MarkConfig;
 	const transforms = withLaneCode(withDenseCategories([smoothing]), spreads);
 	const compiler = new TransformCompiler(transforms, config);
@@ -137,8 +140,8 @@ async function violin(options: Violin = {}) {
 	const out = compiler.applyToData(data, config, {}, { rowLayout: layout });
 	const smoothed = out.getColumn('spread') as Float32Array;
 	/** A lane's values, bin after bin. */
-	const lane = (values: Float32Array, band: number, id = -1) => {
-		const code = laneCode(band, id);
+	const lane = (values: Float32Array, band: number, id = -1, group = -1) => {
+		const code = laneCode(band, id, group);
 		return [...values].filter((_, i) => columns[LANE_COLUMN][i] === code);
 	};
 	return { text, rows, columns, layout, aligned, smoothed, lane, config, compiler, facts, select };
@@ -200,6 +203,49 @@ describe('a violin’s grid', () => {
 		if (layout.kind !== 'grid') throw new Error('not a grid');
 		expect(layout.series).toBe(12);
 		expect(layout.bins).toBeLessThan(BINS);
+	});
+});
+
+describe('a violin’s groups', () => {
+	it('by the fill’s field: in the lane twice, and no lane more', async () => {
+		const { layout, columns, lane, smoothed } = await violin({ ...S, group: 'fill' });
+		expect(layout).toMatchObject({ kind: 'grid', series: 4 * 3 });
+		columns[LANE_COLUMN].forEach((code, i) => expect(laneId.group(code)).toBe(columns.fill[i]));
+		const plain = await violin(S);
+		expect(lane(smoothed, 1, 0, 0)).toEqual(plain.lane(plain.smoothed, 1, 0));
+	});
+
+	it('by a field of its own: a lane each (band, fill, group), each a density', async () => {
+		const { layout, columns, lane, smoothed } = await violin({
+			keys: { fill: ['s', 's_dim', 2], group: ['f', 'f_dim', 2] },
+			series: 'group',
+			group: 'group'
+		});
+		expect(layout).toMatchObject({ kind: 'grid', series: 4 * 3 * 3 });
+		const lanes = [...columns[LANE_COLUMN].subarray(0, 36)];
+		expect(new Set(lanes).size).toBe(36);
+		lanes.forEach((code, i) =>
+			expect([laneId.band(code), laneId.series(code), laneId.group(code)]).toEqual([
+				columns.x[i],
+				columns.fill[i],
+				columns.group[i]
+			])
+		);
+		for (const group of [0, 1]) {
+			expect(total(lane(smoothed, 1, 0, group)) * 2).toBeCloseTo(1, 4);
+		}
+	});
+
+	it('by a field of its own with no fill: no series in the lane', async () => {
+		const { columns } = await violin({
+			keys: { group: ['f', 'f_dim', 2] },
+			series: 'group',
+			group: 'group'
+		});
+		columns[LANE_COLUMN].forEach((code, i) => {
+			expect(laneId.series(code)).toBe(-1);
+			expect(laneId.group(code)).toBe(columns.group[i]);
+		});
 	});
 });
 

@@ -15,7 +15,8 @@ export const LANE_COLUMN = '__dplot_lane';
  * The lane column beside the result's own, from its channels' ids. Last of the
  * SQL transforms: `dense()` before it writes the ids of the rows it pads, and
  * a read of a preagg table goes through it as any read does. Reads the band and
- * the series off the mark (MarkConfig.bandSpread, series), and passes a query
+ * the series off the mark (MarkConfig.bandSpread, series), and the channel that
+ * carries its group's ids (the fill's, or one of its own), and passes a query
  * without them through.
  */
 function laneCode(): SqlTransform {
@@ -29,12 +30,16 @@ function laneCode(): SqlTransform {
 			const id = (channel: string | null | undefined) =>
 				channel && channel !== band && aliases.includes(channel) ? `${column(channel)}` : null;
 			// A continuous colour's series ids travel on a channel of their own.
-			const series = aliases.includes(SERIES_CHANNEL) ? SERIES_CHANNEL : config?.series;
+			// A group of its own takes the series' place in the config: the series is
+			// then the fill's (stackSeriesOf), where that has ids.
+			const own = config?.group && config.series === config.group ? 'fill' : config?.series;
+			const ids = own && config?.identity && !config.identity[own] ? null : own;
+			const series = aliases.includes(SERIES_CHANNEL) ? SERIES_CHANNEL : ids;
 			// A series on the band's own field is the band again: the same lanes.
 			return Query.from({ __lanes: query }).select({
 				...passthroughSelect(aliases),
 				[LANE_COLUMN]: rawSql(
-					laneCodeSQL(`${column(band)}`, id(series), id(config?.group))
+					laneCodeSQL(`${column(band)}`, id(series), id(config?.bandSpread?.group))
 				) as ExprNode
 			}) as SelectQuery;
 		},

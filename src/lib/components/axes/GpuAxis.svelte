@@ -185,7 +185,7 @@
 		if (!group) return null;
 		const key = group.key!;
 		const scaleOf = group.scale;
-		const ids = scaleOf?.categoryIds;
+		const ids = group.ids;
 		const identity = scaleOf?.identity;
 		if (!ids?.length || !identity) return { key, ids: [], names: [] };
 		const format = scaleOf!.categoryFormat();

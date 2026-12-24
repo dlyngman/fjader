@@ -6,7 +6,6 @@ import type { M4Decimator } from '$lib/gpu/decimation/M4Decimator.svelte';
 import type { RowLayout } from '$lib/components/marks/lifecycle/row-layout';
 import type { ChartContext, CurveType } from '$lib/types';
 import { untrack } from 'svelte';
-import { UNIFORM_BYTES } from './uniform-sizes';
 import type { BaseGPURenderer } from './BaseGPURenderer.svelte';
 import {
 	MarkColumns,
@@ -50,25 +49,27 @@ function pathScale(state: unknown, px0: number, pxLen: number, origin: number): 
  * `spread`: the scale of a path spread across the bands of its value axis (a
  * violin), a mark's own. Its values are then measured from the middle of a
  * band, over half of it: which band a curve is in is its lane's, and moves
- * none of its points against another.
+ * none of its points against another. `spreadShare` is the part of the band
+ * a curve has to itself, where the band is split by a group.
  */
 export function pathStoreScales(
 	chartContext: ChartContext,
 	alongDimX: boolean,
-	spread: (() => ChannelScale | null) | null = null
+	spread: (() => ChannelScale | null) | null = null,
+	spreadShare: () => number = () => 1
 ): Pick<MarkColumnsOptions, 'scales' | 'valueScale' | 'clockHost'> {
 	const valueState = () =>
 		(spread ? spread() : alongDimX ? chartContext.yScaleState : chartContext.xScaleState) as
 			| ChannelScale
 			| null
 			| undefined;
-	/** Half a band in pixels: what a spread scale's domain is drawn over. */
+	/** Half a band, or half a group's part of one, in pixels: what a spread scale's domain is drawn over. */
 	const halfBand = () => {
 		const [state, size] = alongDimX
 			? [chartContext.yScaleState, chartContext.innerHeight]
 			: [chartContext.xScaleState, chartContext.innerWidth];
 		const band = state as { bandwidth?(size: number): number } | null | undefined;
-		return (band?.bandwidth?.(size) ?? 0) / 2;
+		return ((band?.bandwidth?.(size) ?? 0) * spreadShare()) / 2;
 	};
 	return {
 		scales: (originX, originY): DrawnScales | null => {
@@ -151,13 +152,6 @@ export function gridExtents(
 export const PATH_BINNING = { geometry: 'point' } as const;
 
 // ----- Runs, as a driver says them to its store -----
-
-/** The uniform naming the size slot a violin is measured on (sub-band.ts, bandSpreadWGSL). */
-export function spreadConstants(slot: number): Uint8Array {
-	const words = new Uint32Array(UNIFORM_BYTES.bandSpreadConstants / 4);
-	words[0] = slot;
-	return new Uint8Array(words.buffer);
-}
 
 /** The one series of a mark that groups by none. */
 export const ONE_SERIES: readonly number[] = [0];
@@ -264,6 +258,8 @@ export interface PathCoreOptions {
 	offsets: PathUniformOffsets;
 	/** The scale of a path spread across bands (pathStoreScales); absent: the chart's value axis. */
 	spread?: (() => ChannelScale | null) | null;
+	/** The part of its band each of its curves has (pathStoreScales). */
+	spreadShare?: () => number;
 	/** An area: two edges, and its stack's seam (MarkColumnsOptions). */
 	area?: boolean;
 	seam?(): boolean;
@@ -357,7 +353,7 @@ export class PathCore {
 			// Asked at each start: untracked there, it follows the mark.
 			seam: o.seam,
 			bindings: o.bindings,
-			...pathStoreScales(o.chartContext, o.alongDimX, o.spread),
+			...pathStoreScales(o.chartContext, o.alongDimX, o.spread, o.spreadShare),
 			constantsFor: this.sampleConstants,
 			onRest: o.onRest
 		});

@@ -22,8 +22,10 @@ class AreaYMark(Mark):
     stack: bool | None = None
     spread: FieldSpec | None = None
     """How wide a violin is at each bin, with a category on the value axis (default a count)."""
-    mirror: bool | None = None
+    mirror: bool | Literal["split"] | None = None
     side: Literal["top", "bottom"] | None = None
+    # A violin's curves side by side in the band: by the fill's field (True), or another.
+    group: bool | FieldSpec | None = None
     by: FieldSpec | None = None
     """One path per value of this column or expression (overrides the implicit grouping by fill)."""
     fill_opacity: float | None = None
@@ -49,8 +51,10 @@ class AreaXMark(Mark):
     stack: bool | None = None
     spread: FieldSpec | None = None
     """How wide a violin is at each bin, with a category on the value axis (default a count)."""
-    mirror: bool | None = None
+    mirror: bool | Literal["split"] | None = None
     side: Literal["left", "right"] | None = None
+    # A violin's curves side by side in the band: by the fill's field (True), or another.
+    group: bool | FieldSpec | None = None
     by: FieldSpec | None = None
     """One path per value of this column or expression (overrides the implicit grouping by fill)."""
     fill_opacity: float | None = None

@@ -396,8 +396,13 @@ export interface AreaYMarkSpec extends BaseMarkSpec, ContinuousScaleTypeSpec {
 	 * each bin (default a count); see AreaMarkY.
 	 */
 	spread?: FieldSpec;
-	/** Drawn both ways from the middle of its band: a violin's default; not with `side`. */
-	mirror?: boolean;
+	/**
+	 * Drawn both ways from the middle of its band: a violin's default; not with
+	 * `side`. `'split'`: two groups back to back, by `group`'s field, else the fill's.
+	 */
+	mirror?: boolean | 'split';
+	/** A violin's curves side by side in the band, by the fill's field (`true`) or another. */
+	group?: boolean | FieldSpec;
 	/** One half of a violin: on this side of the middle of its band. */
 	side?: 'top' | 'bottom';
 	by?: FieldSpec | null;
@@ -423,8 +428,13 @@ export interface AreaXMarkSpec extends BaseMarkSpec, ContinuousScaleTypeSpec {
 	 * each bin (default a count); see AreaMarkX.
 	 */
 	spread?: FieldSpec;
-	/** Drawn both ways from the middle of its band: a violin's default; not with `side`. */
-	mirror?: boolean;
+	/**
+	 * Drawn both ways from the middle of its band: a violin's default; not with
+	 * `side`. `'split'`: two groups back to back, by `group`'s field, else the fill's.
+	 */
+	mirror?: boolean | 'split';
+	/** A violin's curves side by side in the band, by the fill's field (`true`) or another. */
+	group?: boolean | FieldSpec;
 	/** One half of a violin: on this side of the middle of its band. */
 	side?: 'left' | 'right';
 	by?: FieldSpec | null;

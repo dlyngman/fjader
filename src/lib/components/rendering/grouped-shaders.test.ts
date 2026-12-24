@@ -107,7 +107,8 @@ async function shaders() {
 const SLOT_TABLE = 1;
 
 describe('a grouped mark’s shaders', () => {
-	it('bind at most the 8 storage buffers a stage has by default', async () => {
+	// The first to import the drivers, which takes seconds beside the other files.
+	it('bind at most the 8 storage buffers a stage has by default', { timeout: 30_000 }, async () => {
 		for (const [name, init] of await shaders()) {
 			const vertex = init.dataBindingConfig.filter(
 				(b) => b.type !== 'uniform' && b.visibility & GPUShaderStage.VERTEX
@@ -123,7 +124,7 @@ describe('a grouped mark’s shaders', () => {
 	it('all find the sub-band by the one lookup', async () => {
 		for (const [name, init] of await shaders()) {
 			const placing = init.placement?.kernels[0].code ?? init.markShaderCode;
-			const grouped = !/^(rules|ticks|violin|area|line)/.test(name);
+			const grouped = !/^(rules|ticks|area|line)/.test(name);
 			expect(placing.includes('fn groupedBand('), name).toBe(grouped);
 		}
 	});
@@ -155,6 +156,7 @@ describe('a grouped mark’s shaders', () => {
 			const code = init.markShaderCode;
 			expect(code.includes('fn spreadPx('), name).toBe(violin);
 			expect(code.includes('laneBand(seriesValues['), name).toBe(violin);
+			expect(code.includes('laneGroup(seriesValues['), name).toBe(violin);
 			if (!violin) continue;
 			// No point is left where a value axis would put it, and no id is read raw.
 			expect(code, name).not.toMatch(/[^n] enterPx\(/);

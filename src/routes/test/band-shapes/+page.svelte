@@ -34,10 +34,12 @@
 	 * 17. Violins: a density for each species, mirrored, one side of its band
 	 *    under jittered dots, lying down, a curve a sex in each band, and in
 	 *    facets.
-	 * 18. Violins from a spec, as Python writes them: whole, one half, and of a
-	 *    sum of weights.
-	 * 19. An area whose fill and by are one field, as one coloured by it alone.
-	 * 20. Violins that cannot be drawn as asked.
+	 * 18. Violins from a spec, as Python writes them: whole, one half, of a sum
+	 *    of weights, and split.
+	 * 19. Violins in groups: side by side in their band, or two back to back;
+	 *    under medians, lying down and in facets.
+	 * 20. An area whose fill and by are one field, as one coloured by it alone.
+	 * 21. Violins that cannot be drawn as asked.
 	 *
 	 * Record, brush chart 4 by hand, Stop, Save log: box-morph.json, with every
 	 * frame, statement and transition between, to tell a dropped frame from
@@ -182,8 +184,23 @@
 			{ mark: 'tickY', x: 'species', y: 'median(body_mass)', stroke: MEDIAN, group: 'sex' }
 		].map((m) => ({ group: true, ...m, table: 'shapes_penguins', selection: 'flipper' }))
 	};
-	/** Chart 18: a whole violin, one half of it, and one of weighted rows. */
-	const VIOLIN_SPECS = [{}, { side: 'left' }, { spread: 'sum(flipper_length)' }].map((props) => ({
+	/** Chart 19: how the two sexes share a band. */
+	const SHARED = {
+		'side by side': { fill: 'sex', group: true },
+		split: { fill: 'sex', mirror: 'split' },
+		'side by side, coloured by species': { fill: 'species', group: 'sex' },
+		'split, coloured by species': { fill: 'species', group: 'sex', mirror: 'split' },
+		'a half each, side by side': { fill: 'sex', group: true, side: 'right' },
+		overlaid: { fill: 'sex' }
+	};
+	let shared = $state('side by side');
+	/** Chart 18: a whole violin, one half of it, one of weighted rows, and two sexes back to back. */
+	const VIOLIN_SPECS = [
+		{},
+		{ side: 'left' },
+		{ spread: 'sum(flipper_length)' },
+		{ fill: 'sex', mirror: 'split', nulls: 'drop' }
+	].map((props) => ({
 		xLabel: 'species',
 		yLabel: 'body mass (g)',
 		height: 300,
@@ -924,13 +941,99 @@
 		<p>
 			The first is chart 17's first, smoothed to area 1 each: the same under the brush and a zoom.
 			The second is the left half of it. The third weighs each penguin by its flipper length, in mm:
-			nearly the first's shape and as smooth, whatever unit the lengths are in.
+			nearly the first's shape and as smooth, whatever unit the lengths are in. The fourth has the
+			sexes back to back.
 		</p>
 		{#each VIOLIN_SPECS as spec, i (i)}
 			<PlotFromSpec {spec} />
 		{/each}
 
-		<h3>19. One field as fill and by</h3>
+		<h3>19. Violins in groups</h3>
+		<p>
+			Body mass by species and sex, the rows with no sex left out. Side by side, each curve is as
+			wide as its part of the band allows, its median in the same place; split, female and male
+			share the band's middle, with no line down it. One width for all: the widest fills its part.
+			Brush the flipper lengths below and zoom the mass axis: every curve keeps to its own part. A
+			click in the legend dims the others. Where the colours are the species, the axis names the
+			sexes in a second row.
+		</p>
+		{#each Object.keys(SHARED) as name (name)}
+			<label><input type="radio" value={name} bind:group={shared} /> {name}</label>
+		{/each}
+		<div class="panel tall">
+			<ChartContainer xLabel="species" yLabel="body mass (g)">
+				<Frame /><AxisLeft /><AxisBottom />
+				<AreaMarkX
+					table="shapes_penguins"
+					x="species"
+					y={bin('body_mass', { steps: 60 })}
+					nulls="drop"
+					strokeWidth={outlined ? undefined : 0}
+					transforms={VIOLINS[violins]}
+					selection="flipper19"
+					{...SHARED[shared]}
+				/>
+				{#if shared === 'side by side'}
+					<TickMarkY
+						table="shapes_penguins"
+						x="species"
+						y={median('body_mass')}
+						group="sex"
+						stroke={MEDIAN}
+						nulls="drop"
+						selection="flipper19"
+					/>
+				{/if}
+				{#key SHARED[shared].fill}
+					<Legend color={SHARED[shared].fill} selection="flipper19" />
+				{/key}
+			</ChartContainer>
+		</div>
+		<div class="panel short">
+			<ChartContainer xLabel="flipper length (mm)" yLabel="penguins">
+				<Frame /><AxisLeft ticksNumber={3} /><AxisBottom />
+				<RectYMark
+					table="shapes_penguins"
+					x={bin('flipper_length', { steps: 60 })}
+					y={count()}
+					selection="flipper19"
+				/>
+				<IntervalX selection="flipper19" />
+			</ChartContainer>
+		</div>
+		<p>Split, lying down (the first sex above the middle), and in a facet for each island.</p>
+		<div class="panel tall">
+			<ChartContainer xLabel="body mass (g)" yLabel="species">
+				<Frame /><AxisLeft /><AxisBottom />
+				<AreaMarkY
+					table="shapes_penguins"
+					x={bin('body_mass', { steps: 60 })}
+					y="species"
+					fill="sex"
+					mirror="split"
+					nulls="drop"
+					transforms={VIOLINS[violins]}
+					selection="flipper19"
+				/>
+			</ChartContainer>
+		</div>
+		<div class="panel tall">
+			<ChartContainer xLabel="species" yLabel="body mass (g)" fx="island" columns={3}>
+				<Frame /><AxisLeft /><AxisBottom />
+				<AreaMarkX
+					table="shapes_penguins"
+					x="species"
+					y={bin('body_mass', { steps: 60 })}
+					fill="sex"
+					mirror="split"
+					nulls="drop"
+					transforms={VIOLINS[violins]}
+					selection="flipper19"
+				/>
+			</ChartContainer>
+		</div>
+
+		<h3>20. One field as fill and by</h3>
 		<p>The two charts are the same, under the brush too.</p>
 		{#each [undefined, 'species'] as by (by ?? 'none')}
 			<div class="panel">
@@ -948,9 +1051,12 @@
 			</div>
 		{/each}
 
-		<h3>20. Violins that cannot be drawn as asked</h3>
-		<p>Each chart says why: a stack, mirror off with no side, no bins, and no category.</p>
-		{#each [{ x: 'species', y: bin('body_mass'), stack: true }, { x: 'species', y: bin('body_mass'), mirror: false }, { x: 'species', y: 'body_mass' }, { x: 'flipper_length', y: 'body_mass', side: 'right' }] as props, i (i)}
+		<h3>21. Violins that cannot be drawn as asked</h3>
+		<p>
+			Each chart says why: a stack, mirror off with no side, no bins, no category; split with a NULL
+			sex, by three species, and with no group; and a group of another field than fill beside by.
+		</p>
+		{#each [{ x: 'species', y: bin('body_mass'), stack: true }, { x: 'species', y: bin('body_mass'), mirror: false }, { x: 'species', y: 'body_mass' }, { x: 'flipper_length', y: 'body_mass', side: 'right' }, { x: 'species', y: bin('body_mass'), fill: 'sex', mirror: 'split' }, { x: 'island', y: bin('body_mass'), fill: 'species', mirror: 'split' }, { x: 'species', y: bin('body_mass'), mirror: 'split' }, { x: 'species', y: bin('body_mass'), by: 'island', group: 'sex' }] as props, i (i)}
 			<div class="panel short">
 				<ChartContainer xLabel="" yLabel="">
 					<Frame />
