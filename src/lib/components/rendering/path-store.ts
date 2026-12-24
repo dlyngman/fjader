@@ -6,6 +6,7 @@ import type { M4Decimator } from '$lib/gpu/decimation/M4Decimator.svelte';
 import type { RowLayout } from '$lib/components/marks/lifecycle/row-layout';
 import type { ChartContext, CurveType } from '$lib/types';
 import { untrack } from 'svelte';
+import { UNIFORM_BYTES } from './uniform-sizes';
 import type { BaseGPURenderer } from './BaseGPURenderer.svelte';
 import {
 	MarkColumns,
@@ -129,6 +130,13 @@ export function gridExtents(
 export const PATH_BINNING = { geometry: 'point' } as const;
 
 // ----- Runs, as a driver says them to its store -----
+
+/** The uniform naming the size slot a violin is measured on (sub-band.ts, bandSpreadWGSL). */
+export function spreadConstants(slot: number): Uint8Array {
+	const words = new Uint32Array(UNIFORM_BYTES.bandSpreadConstants / 4);
+	words[0] = slot;
+	return new Uint8Array(words.buffer);
+}
 
 /** The one series of a mark that groups by none. */
 export const ONE_SERIES: readonly number[] = [0];

@@ -5,6 +5,7 @@
 import { Query, column, type ExprNode, type SelectQuery } from '@uwdata/mosaic-sql';
 import type { MarkConfig, SqlTransform, Transform } from '$lib/types';
 import { laneCodeSQL } from '$lib/gpu/lane-code';
+import { SERIES_CHANNEL } from '$lib/query-engine/query-builder';
 import { getSelectAliases, passthroughSelect, rawSql } from './shared';
 
 /** The column. `__dplot_`-prefixed, so no tooltip shows it. */
@@ -27,11 +28,13 @@ function laneCode(): SqlTransform {
 			if (!band || !aliases.includes(band)) return query;
 			const id = (channel: string | null | undefined) =>
 				channel && channel !== band && aliases.includes(channel) ? `${column(channel)}` : null;
+			// A continuous colour's series ids travel on a channel of their own.
+			const series = aliases.includes(SERIES_CHANNEL) ? SERIES_CHANNEL : config?.series;
 			// A series on the band's own field is the band again: the same lanes.
 			return Query.from({ __lanes: query }).select({
 				...passthroughSelect(aliases),
 				[LANE_COLUMN]: rawSql(
-					laneCodeSQL(`${column(band)}`, id(config?.series), id(config?.group))
+					laneCodeSQL(`${column(band)}`, id(series), id(config?.group))
 				) as ExprNode
 			}) as SelectQuery;
 		},

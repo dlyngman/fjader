@@ -27,6 +27,8 @@ export const UNIFORM_BYTES = {
 	ruleYMarkConstants: 64,
 	linesMarkConstants: 80,
 	areasMarkConstants: 80,
+	/** Which size slot a path spread across bands is measured on (sub-band.ts, bandSpreadWGSL). */
+	bandSpreadConstants: 16,
 	gridLineRuleConstants: 32,
 	textsMarkConstants: 64,
 	labelConstants: 64,

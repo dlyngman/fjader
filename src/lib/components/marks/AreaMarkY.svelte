@@ -21,6 +21,17 @@
 		 * after a `kde()` too. A stack written in `transforms` always runs.
 		 */
 		stack?: boolean;
+		/**
+		 * With a category on `y` and `bin()` on `x`: a violin, a curve for each
+		 * category across its band, usually with `transforms={[kde()]}`. How wide
+		 * it is at each bin: a count unless this names another measure. The widest
+		 * fills its band, and settles after a filter.
+		 */
+		spread?: FieldRef;
+		/** Drawn both ways from the middle of its band. The default for a violin; not with `side`. */
+		mirror?: boolean;
+		/** One half of a violin: on this side of the middle of its band. */
+		side?: 'top' | 'bottom';
 		fillOpacity?: number;
 		stroke?: string | null;
 		dotRadius?: number;
@@ -40,6 +51,9 @@
 		y2: y2Prop,
 		fill = null,
 		stack = undefined,
+		spread = undefined,
+		mirror = undefined,
+		side = undefined,
 		by = null,
 		order = undefined,
 		scheme,
@@ -76,6 +90,9 @@
 			y2: () => y2Prop,
 			fill: () => fill,
 			stack: () => stack,
+			spread: () => spread,
+			mirror: () => mirror,
+			side: () => side,
 			by: () => by,
 			order: () => order,
 			scheme: () => scheme,

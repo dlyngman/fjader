@@ -54,8 +54,16 @@ const COLOR_ONLY: ActivityReads = { ...CONNECTED, series: false };
  * x1/x2. Lines and areas dim by colour and by series (`by`), never by a band
  * axis: a line over a band axis spans its categories. Parallel coordinates
  * have no `by` and dim by colour only.
+ *
+ * `spreadBand` is an area's, and its outline's: the band axis it spreads its
+ * value across (a violin). Each of its curves then stands in one category, and
+ * dims by it as a bar does.
  */
-export function activityReads(renderer: ActivityRenderer, hasExtent = false): ActivityReads {
+export function activityReads(
+	renderer: ActivityRenderer,
+	hasExtent = false,
+	spreadBand: 'x' | 'y' | null = null
+): ActivityReads {
 	switch (renderer) {
 		case 'dots':
 		case 'rects':
@@ -68,7 +76,7 @@ export function activityReads(renderer: ActivityRenderer, hasExtent = false): Ac
 			return { ...GROUPED, x: hasExtent };
 		case 'lines':
 		case 'areas':
-			return CONNECTED;
+			return spreadBand ? { ...CONNECTED, [spreadBand]: true } : CONNECTED;
 		case 'parallel':
 			return COLOR_ONLY;
 	}
@@ -259,4 +267,27 @@ export function groupActivityWGSL(
 ): string {
 	if (!reads.group) throw new Error('groupActivityWGSL: this renderer reads no group');
 	return `markColorActivity(select(0u, 1u, ${args.split}), ${args.scaleIndex}, ${args.id}, ${args.group})`;
+}
+
+/**
+ * The WGSL activity of a path spread across the bands of `band` (a violin, and
+ * its outline): what connectedActivityWGSL reads, and its category's on the
+ * band axis. `lane` is the row's lane code (gpu/lane-code.ts), which holds the
+ * ids its series column does not.
+ */
+export function spreadActivityWGSL(
+	reads: ActivityReads,
+	band: 'x' | 'y',
+	args: { color: string; seriesScale: string; lane: string; group: string }
+): string {
+	if (!reads[band]) throw new Error('spreadActivityWGSL: this renderer does not read the band');
+	const connected = connectedActivityWGSL(
+		{ ...reads, x: false, y: false },
+		{
+			color: args.color,
+			series: `${args.seriesScale}, laneSeries(${args.lane})`,
+			group: args.group
+		}
+	);
+	return `min(${connected}, bandActivity${band.toUpperCase()}(laneBand(${args.lane}), ${args.group}))`;
 }

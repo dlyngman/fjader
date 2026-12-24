@@ -42,11 +42,14 @@ function isMass(value: unknown): boolean {
 /**
  * The binned axis's bins and the value axis across from it: bins on `x` or
  * `x1` (a line's x, a RectYMark's extent) give `y`; on `y` or `y1`, `x`.
- * Null without bins, or with bins on both axes.
+ * Null without bins, or with bins on both axes. And for a mark that spreads its
+ * value across bands (a violin's `spread`): across from its bins are
+ * categories, which nothing here holds, fits or titles.
  */
 export function binnedValueAxis(
 	select: Record<string, unknown>
 ): { bins: AutoBinNode; value: 'x' | 'y' } | null {
+	if (select.spread != null) return null;
 	const x = [select.x, select.x1].find(isBinExpression);
 	const y = [select.y, select.y1].find(isBinExpression);
 	// Bins on both axes (a heatmap): no value axis, whatever its transforms.

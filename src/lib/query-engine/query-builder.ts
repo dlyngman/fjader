@@ -50,6 +50,8 @@ import { dimMatch, ident } from '$lib/sql/text';
 // ---------------------------------------------------------------------------
 
 interface OrderConfig {
+	/** The band axis a violin's curves stand on: its rows are a curve a (band, series). */
+	bandChannel?: string | null;
 	seriesChannel: string | null;
 	dimensionChannel: string;
 }
@@ -820,7 +822,8 @@ export function buildQueryParts(
 	if (aliasMap.has('__facet')) chans.push('__facet');
 
 	if (orderConfig) {
-		const { dimensionChannel } = orderConfig;
+		const { bandChannel, dimensionChannel } = orderConfig;
+		if (bandChannel && aliasMap.has(bandChannel)) chans.push(bandChannel);
 		// The series by its ids where it has a channel of its own for them (a
 		// continuous colour's field, SERIES_CHANNEL): the order the GPU groups
 		// rows by, NULL last as its dim has it.

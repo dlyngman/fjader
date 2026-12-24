@@ -46,6 +46,8 @@ async function shaders() {
 	const { dotsDriver } = await import('./DotsDriver.svelte');
 	const { rectsDriver } = await import('./RectsDriver.svelte');
 	const { rulesDriver } = await import('./RulesDriver.svelte');
+	const { areasDriver } = await import('./AreasDriver.svelte');
+	const { linesDriver } = await import('./LinesDriver.svelte');
 	const out: [string, Init, (readonly [string, string])[]][] = [];
 	const xBand = ['band', 'linear'] as const;
 	const yBand = ['linear', 'band'] as const;
@@ -64,6 +66,25 @@ async function shaders() {
 			['linear', 'time']
 		]);
 		add('rects', () => rectsDriver(context, {} as never), [xBand, yBand]);
+		for (const curve of ['linear', 'monotone-x', 'monotone-y'] as const) {
+			for (const band of ['x', 'y'] as const) {
+				// Its path runs along the other axis: an area on x is horizontal.
+				const orientation = band === 'x' ? 'horizontal' : 'vertical';
+				const dimAxis = band === 'x' ? 'y' : 'x';
+				const pairs: (readonly [string, string])[] =
+					band === 'x' ? [xBand, ['band', 'time']] : [yBand, ['log', 'band']];
+				const area = { curve, orientation, spreads: true } as never;
+				add(`violin on ${band}, ${curve}`, () => areasDriver(context, area), pairs);
+				for (const spreadEdge of ['top', 'bottom'] as const) {
+					const line = { curve, dimAxis, spreadEdge } as never;
+					const name = `violin outline on ${band}, ${spreadEdge}, ${curve}`;
+					add(name, () => linesDriver(context, line), pairs);
+				}
+			}
+			const plain = { curve } as never;
+			add(`area, ${curve}`, () => areasDriver(context, plain), [['linear', 'linear']]);
+			add(`line, ${curve}`, () => linesDriver(context, plain), [['linear', 'linear']]);
+		}
 		for (const grouped of [true, false]) {
 			const kind = grouped ? 'grouped ' : '';
 			const rule = { grouped, hasExtent: true } as never;
@@ -97,7 +118,7 @@ describe('a grouped mark’s shaders', () => {
 	it('all find the sub-band by the one lookup', async () => {
 		for (const [name, init] of await shaders()) {
 			const placing = init.placement?.kernels[0].code ?? init.markShaderCode;
-			const grouped = !/^(rules|ticks)/.test(name);
+			const grouped = !/^(rules|ticks|violin|area|line)/.test(name);
 			expect(placing.includes('fn groupedBand('), name).toBe(grouped);
 		}
 	});
@@ -107,6 +128,7 @@ describe('a grouped mark’s shaders', () => {
 		for (const [name, init] of await shaders()) {
 			const kernels = init.placement?.kernels;
 			const code = kernels?.[0].code ?? init.markShaderCode;
+			if (/^(violin|area|line)/.test(name)) continue;
 			expect(code.includes(read), name).toBe(!/^(rules|ticks)/.test(name));
 			expect(kernels?.[1].code ?? code, name).toContain('min(groupActivity, markActivity(');
 			if (!kernels) continue;
@@ -118,6 +140,21 @@ describe('a grouped mark’s shaders', () => {
 			const at = appearance.indexOf('let groupActivity = records[i].alpha;');
 			expect(at).toBeGreaterThan(-1);
 			expect(at).toBeLessThan(appearance.indexOf('records[i].alpha = a;'));
+		}
+	});
+
+	it('a violin’s are measured by one spread, and dim by the band each curve is on', async () => {
+		for (const [name, init] of await shaders()) {
+			if (!/^(violin|area|line)/.test(name)) continue;
+			const violin = name.startsWith('violin');
+			const code = init.markShaderCode;
+			expect(code.includes('fn spreadPx('), name).toBe(violin);
+			expect(code.includes('laneBand(seriesValues['), name).toBe(violin);
+			if (!violin) continue;
+			// No point is left where a value axis would put it, and no id is read raw.
+			expect(code, name).not.toMatch(/[^n] enterPx\(/);
+			expect(code, name).not.toMatch(/ScaleIndex, seriesValues\[/);
+			expect(code, name).toContain(name.includes(' on x') ? 'bandActivityX(' : 'bandActivityY(');
 		}
 	});
 

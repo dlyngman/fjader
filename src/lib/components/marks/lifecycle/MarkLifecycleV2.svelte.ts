@@ -239,7 +239,11 @@ export interface MarkLifecycleV2Config {
 	constants?: Record<string, number>;
 	colorChannel?: string;
 	sizeChannel?: string;
-	_orderConfig?: { seriesChannel: string | null; dimensionChannel: string };
+	_orderConfig?: {
+		bandChannel?: string | null;
+		seriesChannel: string | null;
+		dimensionChannel: string;
+	};
 	/**
 	 * The mark attaches a series scale (MarkSeries): its setup waits for it
 	 * where it has a series, and a continuous colour's series ids travel on
@@ -3551,14 +3555,21 @@ export class MarkLifecycleV2 {
 		const seriesKey = ownSeries ? (this.#seriesScaleState?.identityKey ?? null) : null;
 		return readsForResponse(
 			this.#reactiveConfig.selectionResponse,
-			readsFor(activityReads(renderer, this.#config.ruleExtent ?? false), {
-				color: color?.isOrdinal ? color.identityKey : null,
-				x: bandKey('x'),
-				y: bandKey('y'),
-				series: seriesKey,
-				// A grouping field of its own travels as the series does (groupedConfig).
-				group: this.#config.groupChannel ? seriesKey : null
-			})
+			readsFor(
+				activityReads(
+					renderer,
+					this.#config.ruleExtent ?? false,
+					this.#config.bandSpread?.band ?? null
+				),
+				{
+					color: color?.isOrdinal ? color.identityKey : null,
+					x: bandKey('x'),
+					y: bandKey('y'),
+					series: seriesKey,
+					// A grouping field of its own travels as the series does (groupedConfig).
+					group: this.#config.groupChannel ? seriesKey : null
+				}
+			)
 		);
 	});
 
