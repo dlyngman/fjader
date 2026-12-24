@@ -156,7 +156,7 @@ import { fitChannels, fitSelect, fitWindowWhere, windowEdges, windowedFit } from
 import { layoutFor, rowLayoutOf, RUNS, type ReadableLayout, type RowLayout } from './row-layout';
 import type { RebinSource } from '$lib/gpu/bin-remap';
 import { insideBinWindow, viewInBinUnits } from './bin-window';
-import { binSpecKey, rebinTweens } from './rebin';
+import { binSpecKey, rebinTweens, registersValuesAgain } from './rebin';
 import {
 	buildQueryParts,
 	assembleQuery,
@@ -2792,7 +2792,13 @@ export class MarkLifecycleV2 {
 		// colour, whose units it changes; an average's units stay, so its axis,
 		// and a user's zoom of it, stays too.
 		const binStep = !!data && this.#bins.takeBinStep();
-		const rebin = reparam || (binStep && (this.#bins.binnedBoth() || this.#rebinChangesUnit));
+		const rebin = registersValuesAgain({
+			reparam,
+			binStep,
+			binnedBoth: this.#bins.binnedBoth(),
+			changesUnit: this.#rebinChangesUnit,
+			spreads: !!this.#config.bandSpread
+		});
 
 		// Once domains are derived from the first query result, skip
 		// re-registration on subsequent results (e.g., crossfilter updates).

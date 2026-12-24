@@ -34,6 +34,28 @@ export function rebinTweens(userDriven: boolean, catchUp: boolean): boolean {
 	return !userDriven && !catchUp;
 }
 
+/**
+ * Whether a result's values are to be registered on the value axis again, as a
+ * rebin's are: other bins of a total (`changesUnit`) or of a heatmap's colour,
+ * or a JS transform's parameter changed (`reparam`: a scrubbed kde()), which is
+ * other values on the same bins.
+ *
+ * Never for a mark that spreads its value across bands (a violin): its value
+ * axis holds categories, and its width has a scale and a settling of its own
+ * (BandSpread).
+ */
+export function registersValuesAgain(facts: {
+	reparam: boolean;
+	/** The bins are others than the last result's. */
+	binStep: boolean;
+	binnedBoth: boolean;
+	changesUnit: boolean;
+	spreads: boolean;
+}): boolean {
+	if (facts.spreads) return false;
+	return facts.reparam || (facts.binStep && (facts.binnedBoth || facts.changesUnit));
+}
+
 /** `bins` as one comparable string; null without any (no bin channel, or none resolved yet). */
 export function binSpecKey(bins: Record<string, BinPadding> | null | undefined): string | null {
 	return bins ? JSON.stringify(bins) : null;
