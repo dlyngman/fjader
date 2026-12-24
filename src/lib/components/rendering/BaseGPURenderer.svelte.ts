@@ -77,6 +77,12 @@ export interface RendererOptions {
 		readonly originX: number;
 		readonly originY: number;
 	} | null;
+	/**
+	 * The scale the morphed bindings of the value axis are measured on, where
+	 * it is the mark's own and not the chart's: a violin's spread, across the
+	 * bands of an axis. Read on every encode. Absent: the chart's scale there.
+	 */
+	valueScale?: () => ChannelScale | null;
 }
 
 export interface InitConfig {
@@ -674,6 +680,7 @@ export class BaseGPURenderer {
 		this.#opacitySlot = options.opacity ?? null;
 		this.#getCommitRest = options.getCommitRest ?? null;
 		this.#originsFrom = options.originsFrom ?? null;
+		this.#valueScale = options.valueScale ?? null;
 		this.#markId = options.markId;
 		const eased = {
 			loop: gpuCoordinator,
@@ -745,6 +752,7 @@ export class BaseGPURenderer {
 
 	#onError: ((error: unknown) => void) | null;
 	#getCommitRest: (() => (() => void) | null | undefined) | null;
+	#valueScale: (() => ChannelScale | null) | null;
 	#originsFrom:
 		| (() => {
 				readonly originsSaid: boolean;
@@ -1719,6 +1727,9 @@ export class BaseGPURenderer {
 			// scan of two, no allocation.
 			scaleFor: (binding) => {
 				const axis = this.#measuredAxis(binding);
+				if (this.#valueScale && axis !== null && !this.#alignedAxes.get(binding)) {
+					return this.#valueScale();
+				}
 				const scale =
 					axis === 'x'
 						? this.#chartContext.xScaleState

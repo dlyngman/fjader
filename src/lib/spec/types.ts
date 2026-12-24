@@ -391,6 +391,15 @@ export interface AreaYMarkSpec extends BaseMarkSpec, ContinuousScaleTypeSpec {
 	fill?: ColorChannelSpec | null;
 	/** Whether series stack (default, except after a `kde()`); see AreaMarkY. */
 	stack?: boolean;
+	/**
+	 * With a category on `y` and a bin on `x`: a violin, and how wide it is at
+	 * each bin (default a count); see AreaMarkY.
+	 */
+	spread?: FieldSpec;
+	/** Drawn both ways from the middle of its band: a violin's default; not with `side`. */
+	mirror?: boolean;
+	/** One half of a violin: on this side of the middle of its band. */
+	side?: 'top' | 'bottom';
 	by?: FieldSpec | null;
 	fillOpacity?: number;
 	stroke?: string | null; // CSS constant
@@ -409,6 +418,15 @@ export interface AreaXMarkSpec extends BaseMarkSpec, ContinuousScaleTypeSpec {
 	fill?: ColorChannelSpec | null;
 	/** Whether series stack (default, except after a `kde()`); see AreaMarkY. */
 	stack?: boolean;
+	/**
+	 * With a category on `x` and a bin on `y`: a violin, and how wide it is at
+	 * each bin (default a count); see AreaMarkX.
+	 */
+	spread?: FieldSpec;
+	/** Drawn both ways from the middle of its band: a violin's default; not with `side`. */
+	mirror?: boolean;
+	/** One half of a violin: on this side of the middle of its band. */
+	side?: 'left' | 'right';
 	by?: FieldSpec | null;
 	fillOpacity?: number;
 	stroke?: string | null; // CSS constant

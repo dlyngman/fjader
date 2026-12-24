@@ -4,6 +4,7 @@ import {
 	activityReads,
 	connectedActivityWGSL,
 	groupActivityWGSL,
+	spreadActivityWGSL,
 	markActivityWGSL,
 	readsFor,
 	ruleHasExtent,
@@ -220,6 +221,31 @@ describe('an Other row reads no activity on its own field', () => {
 		expect(fragment.indexOf('fwidth(input.along)')).toBeGreaterThan(-1);
 		expect(fragment.indexOf('fwidth(input.along)')).toBeLessThan(fragment.indexOf('if ('));
 		expect(fragment).toContain('mix(input.alphaRest, input.alpha, below)');
+	});
+});
+
+describe('a path spread across bands (a violin)', () => {
+	const keys = { color: 'sex', x: 'species', y: null, series: 'island' };
+
+	it('dims by its band too, as the boxes and dots over it', () => {
+		for (const renderer of ['areas', 'lines'] as const) {
+			expect(readsFor(activityReads(renderer, false, 'x'), keys)).toEqual([
+				'island',
+				'sex',
+				'species'
+			]);
+			// Any other area or line spans its categories.
+			expect(readsFor(activityReads(renderer), keys)).toEqual(['island', 'sex']);
+		}
+	});
+
+	it('reads the band and the series out of the row’s lane', () => {
+		const args = { color: 'cm, ci, cv', seriesScale: 'sm, si', lane: 'v', group: 'g' };
+		expect(spreadActivityWGSL(activityReads('areas', false, 'x'), 'x', args)).toBe(
+			'min(min(markColorActivity(cm, ci, cv, g), markColorActivity(sm, si, laneSeries(v), g)), ' +
+				'bandActivityX(laneBand(v), g))'
+		);
+		expect(() => spreadActivityWGSL(activityReads('areas'), 'x', args)).toThrow();
 	});
 });
 

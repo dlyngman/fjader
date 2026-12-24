@@ -133,6 +133,7 @@ import {
 	recipeOrder
 } from '$lib/lod/recipe-params';
 import { combinesSeries, isKdeTransform, kdeCommon } from '$lib/transforms/kde';
+import { withLaneCode } from '$lib/transforms/lane-code';
 import { kdeSpillOf, kdeSpillSelect, type KdeSpill } from './kde-spill';
 import { kdeAxisTitle, rebinChangesUnit, withDistributionAxis } from './distribution-axis';
 import type {
@@ -238,7 +239,11 @@ export interface MarkLifecycleV2Config {
 	constants?: Record<string, number>;
 	colorChannel?: string;
 	sizeChannel?: string;
-	_orderConfig?: { seriesChannel: string | null; dimensionChannel: string };
+	_orderConfig?: {
+		bandChannel?: string | null;
+		seriesChannel: string | null;
+		dimensionChannel: string;
+	};
 	/**
 	 * The mark attaches a series scale (MarkSeries): its setup waits for it
 	 * where it has a series, and a continuous colour's series ids travel on
@@ -248,6 +253,12 @@ export interface MarkLifecycleV2Config {
 	seriesScale?: boolean;
 	/** The channel the mark's bands are split by, when it is one of its own (MarkGroup). */
 	groupChannel?: string | null;
+	/**
+	 * The mark spreads its `spread` channel across the bands of an axis (a
+	 * violin; MarkConfig.bandSpread). Its rows then carry their lane
+	 * (LANE_COLUMN), which its renderer takes for their series.
+	 */
+	bandSpread?: { band: 'x' | 'y' } | null;
 	/**
 	 * A mark that joins its rows into a path: the row layouts its renderer can
 	 * address (row-layout.ts). A result laid out any other way is refused, with
@@ -1208,6 +1219,7 @@ export class MarkLifecycleV2 {
 			rankedSeries: this.#rankedSeries(config),
 			series: config._orderConfig?.seriesChannel ?? null,
 			group: config.groupChannel ?? null,
+			...(config.bandSpread && { bandSpread: config.bandSpread }),
 			seriesCombined: combinesSeries(config.transforms ?? []),
 			...(this.#kdeSpill && { binSpill: this.#kdeSpill.channels }),
 			path: !!config._rowLayouts,
@@ -1243,12 +1255,15 @@ export class MarkLifecycleV2 {
 		// mark's own result (#fitExtentChannels), so the fit sends no query and
 		// reads one value. With no such fit it passes the query through.
 		this.#transformCompiler = new TransformCompiler(
-			withFitExtent(
-				withRanking(
-					withDenseCategories(config.transforms || [], config.dense !== false),
-					() => this.#rankingSort
+			withLaneCode(
+				withFitExtent(
+					withRanking(
+						withDenseCategories(config.transforms || [], config.dense !== false),
+						() => this.#rankingSort
+					),
+					() => this.#fitExtentChannels()
 				),
-				() => this.#fitExtentChannels()
+				!!config.bandSpread
 			),
 			this.#transformConfig
 		);
@@ -3540,14 +3555,21 @@ export class MarkLifecycleV2 {
 		const seriesKey = ownSeries ? (this.#seriesScaleState?.identityKey ?? null) : null;
 		return readsForResponse(
 			this.#reactiveConfig.selectionResponse,
-			readsFor(activityReads(renderer, this.#config.ruleExtent ?? false), {
-				color: color?.isOrdinal ? color.identityKey : null,
-				x: bandKey('x'),
-				y: bandKey('y'),
-				series: seriesKey,
-				// A grouping field of its own travels as the series does (groupedConfig).
-				group: this.#config.groupChannel ? seriesKey : null
-			})
+			readsFor(
+				activityReads(
+					renderer,
+					this.#config.ruleExtent ?? false,
+					this.#config.bandSpread?.band ?? null
+				),
+				{
+					color: color?.isOrdinal ? color.identityKey : null,
+					x: bandKey('x'),
+					y: bandKey('y'),
+					series: seriesKey,
+					// A grouping field of its own travels as the series does (groupedConfig).
+					group: this.#config.groupChannel ? seriesKey : null
+				}
+			)
 		);
 	});
 

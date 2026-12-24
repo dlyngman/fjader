@@ -4,17 +4,18 @@
  * markup; a mark now makes one where it mounted that, in an effect, and
  * destroys it there.
  */
-import { activityReads, connectedActivityWGSL } from './activity-reads';
+import { activityReads, connectedActivityWGSL, spreadActivityWGSL } from './activity-reads';
 import { UNIFORM_BYTES } from './uniform-sizes';
 import { RendererHost } from './RendererHost.svelte';
 import type { BaseGPURenderer, ColumnData, RendererCommit } from './BaseGPURenderer.svelte';
 import { columnReady, type GpuColumn } from '$lib/gpu/gpu-column';
 import type { ColumnName, MarkColumns } from './MarkColumns';
-import { PathCore, PATH_BINNING } from './path-store';
+import { PathCore, PATH_BINNING, spreadConstants } from './path-store';
 import type { GPUCoordinator } from '$lib/gpu';
 import { getCurveWGSL, getCurveResolution } from '$lib/gpu/CurveShaderLib';
 import { NAN_WGSL } from '$lib/gpu/NanShaderLib';
 import { PATH_WGSL, pathFacetWGSL } from '$lib/gpu/PathShaderLib';
+import { bandSpreadWGSL } from '$lib/gpu/sub-band';
 import type { RebinSource } from '$lib/gpu/bin-remap';
 import { RUNS } from '$lib/components/marks/lifecycle/row-layout';
 import { foldsBetweenUpdates, landingTracker } from './path-fold';
@@ -36,7 +37,9 @@ const BINDINGS = {
 	SERIES: 2,
 	COLOR: 3,
 	CONSTANTS: 4,
-	FACET: 5
+	FACET: 5,
+	/** A violin's outline's: which size slot its spread is measured on. A uniform. */
+	SPREAD: 6
 };
 
 // Uniform struct offsets (matching WGSL MarkConstants; size in uniform-sizes.ts)
@@ -127,6 +130,14 @@ export interface LinesInputs {
 	 * each time it is needed.
 	 */
 	source?: LinesSource;
+	/**
+	 * The outline of an area spread across the bands of its value axis (a
+	 * violin): which of its edges, both being its top one way or the other from
+	 * the middle of its band. Read once, as the area's. The value is the
+	 * spread, on the size slot `spreadSlot`; the series, each row's lane.
+	 */
+	spreadEdge?: 'top' | 'bottom' | null;
+	spreadSlot?: number;
 	/**
 	 * The axis this line grows along when its chart enters, or null to fade
 	 * in. A line mark fades; an area's outline grows with its fill.
@@ -238,6 +249,8 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 	const rebinSource = $derived(inputs.rebinSource ?? null);
 	const dimAxis = $derived(inputs.dimAxis ?? 'x');
 	const landsFor = $derived(inputs.landsFor ?? 0);
+	const spreadSlot = $derived(inputs.spreadSlot ?? 0);
+	const spreadEdge = inputs.spreadEdge ?? null;
 
 	/** How the rows are laid out; a refused layout draws nothing (the lifecycle says why). */
 	const rowLayout = $derived(rebinSource?.layout() ?? RUNS);
@@ -250,11 +263,41 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 	const decimator = $derived(rowLayout.kind === 'runs' ? m4Decimator : null);
 
 	const faceted = !!chartContext.fx;
-	const baseMarkType = curve === 'linear' ? 'lines' : `lines-${curve}`;
+	/** The band axis a violin's outline is spread across: the axis its path does not run along. */
+	const spreadBand: 'x' | 'y' | null = !spreadEdge ? null : inputs.dimAxis === 'y' ? 'x' : 'y';
+	const baseMarkType = `${curve === 'linear' ? 'lines' : `lines-${curve}`}${spreadBand ? `-spread-${spreadBand}-${spreadEdge}` : ''}`;
 	const effectiveMarkType = faceted ? `${baseMarkType}-faceted` : baseMarkType;
 
 	/** The selection activity this shader reads; routing reads the same table. */
-	const ACTIVITY_READS = activityReads('lines');
+	const ACTIVITY_READS = activityReads('lines', false, spreadBand);
+	/** The activity of the row at `row`, as WGSL. */
+	const activityOf = (row: string) =>
+		spreadBand
+			? spreadActivityWGSL(ACTIVITY_READS, spreadBand, {
+					color: `markConstants.activityColorMode, markConstants.activityColorScaleIndex, colorValues[${row}]`,
+					seriesScale: 'markConstants.activitySeriesMode, markConstants.activitySeriesScaleIndex',
+					lane: `seriesValues[${row}]`,
+					group: 'markConstants.groupIndex'
+				})
+			: connectedActivityWGSL(ACTIVITY_READS, {
+					color: `markConstants.activityColorMode, markConstants.activityColorScaleIndex, colorValues[${row}]`,
+					series: `markConstants.activitySeriesMode, markConstants.activitySeriesScaleIndex, seriesValues[${row}]`,
+					group: 'markConstants.groupIndex'
+				});
+	/** A point in plot pixels, as WGSL, from its x and y (a violin's outline: its bin and its spread). */
+	const pointPx = (x: string, y: string, row: string) =>
+		spreadBand
+			? `spreadPx(${spreadBand === 'x' ? `${y}, ${x}` : `${x}, ${y}`}, seriesValues[${row}], ${spreadEdge === 'top'})`
+			: `enterPx(vec2<f32>(${x}, ${y}))`;
+	/** A violin's lane with nothing in it draws no line down the middle of its band. */
+	const flatWGSL = !spreadBand
+		? ''
+		: `
+	    if (${spreadBand}Curr == 0.0 && ${spreadBand}Next == 0.0) {
+	      var output: VertexOutput;
+	      output.position = DISCARD_POS;
+	      return output;
+	    }`;
 
 	// Faceted: the facet index buffer and its two discards (PathShaderLib).
 	const FACET_WGSL = pathFacetWGSL(BINDINGS.FACET);
@@ -408,7 +451,7 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 	  ${NAN_WGSL}
 	  ${PATH_WGSL}
 
-	  const DISCARD_POS = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+	  const DISCARD_POS = vec4<f32>(2.0, 2.0, 2.0, 1.0);${spreadBand ? bandSpreadWGSL(spreadBand, BINDINGS.SPREAD) : ''}
 
 	  @vertex
 	  fn vertexMain(
@@ -437,12 +480,12 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 	      }
 	      let x = xValues[rowIdx];
 	      let y = yValues[rowIdx];
-	      if (isNaN(x) || isNaN(y)) {
+	      if (isNaN(x) || isNaN(y)${spreadBand ? ` || ${spreadBand} == 0.0` : ''}) {
 	        var output: VertexOutput;
 	        output.position = DISCARD_POS;
 	        return output;
 	      }
-	      let center = enterPx(vec2<f32>(x, y));
+	      let center = ${pointPx('x', 'y', 'rowIdx')};
 
 	      // JS computes dotRadius via DotsRung. 0 = no dots. >0 = show at this size.
 	      // Never for samples: the join stays, the dots go. In the shader, not
@@ -457,13 +500,7 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 	      output.position = pixelsToClip(pos);
 	      output.colorValue = colorValues[rowIdx];
 	      output.alpha = markConstants.globalAlpha * markConstants.layerAlpha * entranceAlpha(markConstants.entranceAxis) * selectionDim(
-	        ${connectedActivityWGSL(ACTIVITY_READS, {
-						color:
-							'markConstants.activityColorMode, markConstants.activityColorScaleIndex, colorValues[rowIdx]',
-						series:
-							'markConstants.activitySeriesMode, markConstants.activitySeriesScaleIndex, seriesValues[rowIdx]',
-						group: 'markConstants.groupIndex'
-					})}
+	        ${activityOf('rowIdx')}
 	      );
 	      output.circleUV = quadPosition;
 	      output.circleRadius = circleR;
@@ -495,9 +532,9 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 	      return output;
 	    }
 
-	    // Project segment endpoints to pixel space
-	    let pCurr = enterPx(vec2<f32>(xCurr, yCurr));
-	    let pNext = enterPx(vec2<f32>(xNext, yNext));
+${flatWGSL}	    // Project segment endpoints to pixel space
+	    let pCurr = ${pointPx('xCurr', 'yCurr', 'currIdx')};
+	    let pNext = ${pointPx('xNext', 'yNext', 'nextIdx')};
 
 	    // Adaptive sub-segment resolution: more segments for longer pixel spans.
 	    // Fixed-resolution curves (linear, step) have CURVE_RESOLUTION <= 3;
@@ -537,8 +574,8 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 	      let prevIdx = pathPrev(path, seriesCurr);
 	      let afterIdx = pathAfter(path, seriesNext);
 	      // Project neighbor control points
-	      pPrev = enterPx(vec2<f32>(xValues[prevIdx], yValues[prevIdx]));
-	      pAfter = enterPx(vec2<f32>(xValues[afterIdx], yValues[afterIdx]));
+	      pPrev = ${pointPx('xValues[prevIdx]', 'yValues[prevIdx]', 'prevIdx')};
+	      pAfter = ${pointPx('xValues[afterIdx]', 'yValues[afterIdx]', 'afterIdx')};
 	      // Evaluate curve at sub-segment endpoints for tangent direction
 	      pLeft = evaluateCurve(pPrev, pCurr, pNext, pAfter, tLeft);
 	      pRight = evaluateCurve(pPrev, pCurr, pNext, pAfter, tRight);
@@ -572,13 +609,7 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 	    output.position = pixelsToClip(finalPos);
 	    output.colorValue = colorValues[currIdx];
 	    output.alpha = markConstants.globalAlpha * markConstants.layerAlpha * entranceAlpha(markConstants.entranceAxis) * selectionDim(
-	      ${connectedActivityWGSL(ACTIVITY_READS, {
-					color:
-						'markConstants.activityColorMode, markConstants.activityColorScaleIndex, colorValues[currIdx]',
-					series:
-						'markConstants.activitySeriesMode, markConstants.activitySeriesScaleIndex, seriesValues[currIdx]',
-					group: 'markConstants.groupIndex'
-				})}
+	      ${activityOf('currIdx')}
 	    );
 	    output.circleUV = vec2<f32>(-2.0, -2.0);
 	    output.circleRadius = 0.0;
@@ -641,12 +672,15 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 		}
 	];
 
-	const dataBindingConfig = faceted
-		? [
-				...baseDataBindingConfig,
-				{ binding: BINDINGS.FACET, type: 'read-only-storage', visibility: GPUShaderStage.VERTEX }
-			]
-		: baseDataBindingConfig;
+	const dataBindingConfig = [
+		...baseDataBindingConfig,
+		...(spreadBand
+			? [{ binding: BINDINGS.SPREAD, type: 'uniform', visibility: GPUShaderStage.VERTEX }]
+			: []),
+		...(faceted
+			? [{ binding: BINDINGS.FACET, type: 'read-only-storage', visibility: GPUShaderStage.VERTEX }]
+			: [])
+	];
 
 	// --- THE COMMIT ---
 
@@ -782,7 +816,10 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 			// a commit after either moved is the same rows again, and lands.
 			originX,
 			originY,
-			uniforms: [[BINDINGS.CONSTANTS, uniform]],
+			uniforms: [
+				[BINDINGS.CONSTANTS, uniform],
+				...(spreadBand ? [[BINDINGS.SPREAD, spreadConstants(spreadSlot)] as const] : [])
+			],
 			count
 		};
 		if (source?.columns) {

@@ -1,4 +1,5 @@
 import { isNegativeOrNanExpr } from './NanShaderLib';
+import { LANE_WGSL } from './lane-code';
 import type { TableColumn } from './TableColumns.svelte';
 
 /**
@@ -47,6 +48,41 @@ export const GROUPED_BAND_WGSL = /* wgsl */ `
       if (slot < 0.0) { return nowhere; }
       return subBandEdges(lo, hi, slot, count);
     }`;
+
+/**
+ * `spreadPx(dim, spread, lane, top)`: where a point of a path spread across the
+ * bands of `axis` is, in plot pixels (a violin's fill and its outlines): along
+ * the other axis by `dim`, and `spread` away from the middle of its band.
+ *
+ * The spread is measured on a scale of the mark's own, 0 to the widest it is
+ * now (SpreadScaleState): a size slot, `domainMax` the widest, which reaches
+ * half the band. One write moves the fill, its outlines and a transition's
+ * samples together. `rangeMin` and `rangeMax` say which way the mark's bottom
+ * and top edges go: -1 and 1 mirrored, 0 for an edge on the middle.
+ *
+ * `binding` holds which slot. The entrance grows the spread, not the position:
+ * a band axis has no 0 to grow from.
+ */
+export function bandSpreadWGSL(axis: 'x' | 'y', binding: number): string {
+	const [band, along] = axis === 'x' ? ['X', 'Y'] : ['Y', 'X'];
+	const at = axis === 'x' ? 'middle + across, along' : 'along, middle + across';
+	return /* wgsl */ `
+    ${LANE_WGSL}
+    struct BandSpread { slot: u32, _pad0: u32, _pad1: u32, _pad2: u32 };
+    @group(1) @binding(${binding}) var<uniform> bandSpread: BandSpread;
+    fn spreadPx(dim: f32, spread: f32, lane: f32, top: bool) -> vec2<f32> {
+      let scale = sizeConfigs[bandSpread.slot];
+      let side = select(scale.rangeMin, scale.rangeMax, top);
+      var across = 0.0;
+      if (scale.domainMax > 0.0) {
+        across = side * 0.5 * getBandwidth${band}() * spread / scale.domainMax;
+      }
+      if (markConstants.entranceAxis != 0u) { across *= chartScales.entrance.x; }
+      let middle = scale${band}(laneBand(lane));
+      let along = scale${along}(dim);
+      return vec2<f32>(${at});
+    }`;
+}
 
 /** The CPU twin of `SUB_BAND_WGSL`. */
 export function subBandEdges(

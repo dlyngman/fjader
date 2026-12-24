@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, ClassVar
+from typing import TYPE_CHECKING, ClassVar, Literal
 
 from ._base import Mark
 
@@ -20,6 +20,10 @@ class AreaYMark(Mark):
     y2: FieldSpec | None = None
     fill: ColorChannel | None = None
     stack: bool | None = None
+    spread: FieldSpec | None = None
+    """How wide a violin is at each bin, with a category on the value axis (default a count)."""
+    mirror: bool | None = None
+    side: Literal["top", "bottom"] | None = None
     by: FieldSpec | None = None
     """One path per value of this column or expression (overrides the implicit grouping by fill)."""
     fill_opacity: float | None = None
@@ -43,6 +47,10 @@ class AreaXMark(Mark):
     x2: FieldSpec | None = None
     fill: ColorChannel | None = None
     stack: bool | None = None
+    spread: FieldSpec | None = None
+    """How wide a violin is at each bin, with a category on the value axis (default a count)."""
+    mirror: bool | None = None
+    side: Literal["left", "right"] | None = None
     by: FieldSpec | None = None
     """One path per value of this column or expression (overrides the implicit grouping by fill)."""
     fill_opacity: float | None = None

@@ -168,4 +168,45 @@ describe('pathStoreScales', () => {
 		expect(scales.dim.p).toEqual([15, 75, 1 / 60, 0]);
 		expect(scales.value.p).toEqual([0, 10, 0.1, 0]);
 	});
+
+	describe('of a path spread across bands (a violin)', () => {
+		const mass = {
+			scaleType: 'linear',
+			gpuState: { domainMin: 2000, domainMax: 6000, domainScale: 1 / 4000, p4: 0 }
+		};
+		// A band axis has no scale a path can be resampled under.
+		const band = { scaleType: 'band', bandwidth: (size: number) => size / 4 };
+		const own = {
+			scaleType: 'linear',
+			gpuState: { domainMin: 0, domainMax: 0.5, domainScale: 2, p4: 0 },
+			tween: { segment: 3, f: 0.25 }
+		};
+		const chart = {
+			xScaleState: band,
+			yScaleState: mass,
+			innerWidth: 600,
+			innerHeight: 400
+		} as unknown as ChartContext;
+
+		it('measures its values on its own scale, over half a band', () => {
+			const store = pathStoreScales(chart, false, () => own as never);
+			const { dim, value, tween } = store.scales(0, 0)!;
+			expect(dim).toMatchObject({ kind: 'linear', px0: 400, pxLen: -400 });
+			expect(value).toEqual({ kind: 'linear', p: [0, 0.5, 2, 0], px0: 0, pxLen: 75 });
+			expect(tween).toEqual({ segment: 3, f: 0.25 });
+			expect(store.valueScale()).toBe(own);
+		});
+
+		it('either way round', () => {
+			const turned = { ...chart, xScaleState: mass, yScaleState: band } as ChartContext;
+			const { dim, value } = pathStoreScales(turned, true, () => own as never).scales(0, 0)!;
+			expect(dim).toMatchObject({ px0: 0, pxLen: 600 });
+			expect(value).toMatchObject({ px0: 0, pxLen: 50 });
+		});
+
+		it('does not travel before it has a scale, nor without saying it is one', () => {
+			expect(pathStoreScales(chart, false, () => null).scales(0, 0)).toBeNull();
+			expect(pathStoreScales(chart, false).scales(0, 0)).toBeNull();
+		});
+	});
 });

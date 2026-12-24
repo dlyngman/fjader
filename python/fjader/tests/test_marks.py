@@ -222,6 +222,17 @@ class TestAreaMarks:
         d = m.to_mark_dict()
         assert d["mark"] == "areaX"
 
+    @pytest.mark.parametrize("mark, side", [(fj.area_x, "right"), (fj.area_y, "top")])
+    def test_violin(self, mark, side):
+        plain = mark(table="t", x="a", y="b").to_mark_dict()
+        assert not {"spread", "mirror", "side"} & plain.keys()
+        d = mark(
+            table="t", x="a", y="b", spread=fj.sum("w"), mirror=False, side=side,
+        ).to_mark_dict()
+        assert d["spread"] == {"aggregate": "sum", "field": "w"}
+        assert d["mirror"] is False
+        assert d["side"] == side
+
 
 class TestRectMarks:
     def test_rect(self):

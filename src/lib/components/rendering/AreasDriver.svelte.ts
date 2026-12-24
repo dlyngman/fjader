@@ -4,20 +4,22 @@
  * markup; a mark now makes one where it mounted that, in an effect, and
  * destroys it there.
  */
-import { activityReads, connectedActivityWGSL } from './activity-reads';
+import { activityReads, connectedActivityWGSL, spreadActivityWGSL } from './activity-reads';
 import { UNIFORM_BYTES } from './uniform-sizes';
 import { RendererHost } from './RendererHost.svelte';
 import type { BaseGPURenderer, ColumnData, RendererCommit } from './BaseGPURenderer.svelte';
 import { columnReady, type GpuColumn } from '$lib/gpu/gpu-column';
 import type { MarkColumns } from './MarkColumns';
-import { gridExtents, PathCore, PATH_BINNING } from './path-store';
+import { gridExtents, PathCore, PATH_BINNING, spreadConstants } from './path-store';
 import type { GPUCoordinator } from '$lib/gpu/GPUCoordinator.svelte';
 import { getCurveWGSL, getCurveResolution } from '$lib/gpu/CurveShaderLib';
 import { NAN_WGSL } from '$lib/gpu/NanShaderLib';
 import { PATH_WGSL, pathFacetWGSL } from '$lib/gpu/PathShaderLib';
+import { bandSpreadWGSL } from '$lib/gpu/sub-band';
 import { DEFAULT_FILL_COLOR } from '$lib/scales/color-utils';
 import type { ChartContext, WebGPUCanvasContext, CurveType } from '$lib/types';
 import type { RebinSource } from '$lib/gpu/bin-remap';
+import type { ChannelScale } from '$lib/gpu/MorphedChannels';
 import { RUNS } from '$lib/components/marks/lifecycle/row-layout';
 import { foldsBetweenUpdates, landingTracker } from './path-fold';
 
@@ -40,7 +42,9 @@ export const AREA_BINDINGS = {
 	SERIES: 3,
 	COLOR: 4,
 	CONSTANTS: 5,
-	FACET: 6
+	FACET: 6,
+	/** A violin's: which size slot its spread is measured on. A uniform. */
+	SPREAD: 7
 };
 
 // Uniform struct offsets (matching WGSL MarkConstants; size in uniform-sizes.ts)
@@ -138,6 +142,16 @@ export interface AreasInputs {
 	 */
 	stacked?: boolean;
 	/**
+	 * The area is spread across the bands of its value axis (a violin): the top
+	 * is how far, on the size slot `spreadSlot`, and the series is each row's
+	 * lane (gpu/lane-code.ts). Whether it is, is read once: it is compiled into
+	 * the shader, and no other area's shader changes for it.
+	 */
+	spreads?: boolean;
+	spreadSlot?: number;
+	/** That slot's scale: what the values travel on between results. */
+	spreadScale?: ChannelScale | null;
+	/**
 	 * The data version whose first write lands at once, not travelling: a
 	 * catch-up result (MarkLifecycleV2.landsFor). 0: none.
 	 */
@@ -206,16 +220,48 @@ export function areasDriver(context: AreasContext, inputs: AreasInputs): AreasDr
 	const stacked = $derived(inputs.stacked ?? false);
 	const seriesCount = $derived(inputs.seriesCount ?? 0);
 	const landsFor = $derived(inputs.landsFor ?? 0);
+	const spreadSlot = $derived(inputs.spreadSlot ?? 0);
 
 	/** How the rows are laid out; a refused layout draws nothing (the lifecycle says why). */
 	const rowLayout = $derived(rebinSource?.layout() ?? RUNS);
 
 	const faceted = !!chartContext.fx;
-	const baseMarkType = curve === 'linear' ? 'areas' : `areas-${curve}`;
+	/** The band axis a violin is spread across: its value axis. Null for any other area. */
+	const spreadBand: 'x' | 'y' | null = !inputs.spreads
+		? null
+		: inputs.orientation === 'horizontal'
+			? 'x'
+			: 'y';
+	const baseMarkType = `${curve === 'linear' ? 'areas' : `areas-${curve}`}${spreadBand ? `-spread-${spreadBand}` : ''}`;
 	const effectiveMarkType = faceted ? `${baseMarkType}-faceted` : baseMarkType;
 
+	/** A violin's values are measured on its own scale, not on the axis of its bands. */
+	const spreadScaleOf = spreadBand ? () => inputs.spreadScale ?? null : null;
+
 	/** The selection activity this shader reads; routing reads the same table. */
-	const ACTIVITY_READS = activityReads('areas');
+	const ACTIVITY_READS = activityReads('areas', false, spreadBand);
+	/** The activity of the row at `row`, as WGSL. */
+	const activityOf = (row: string) =>
+		spreadBand
+			? spreadActivityWGSL(ACTIVITY_READS, spreadBand, {
+					color: `markConstants.colorMode, markConstants.colorScaleIndex, colorValues[${row}]`,
+					seriesScale: 'markConstants.activitySeriesMode, markConstants.activitySeriesScaleIndex',
+					lane: `seriesValues[${row}]`,
+					group: 'markConstants.groupIndex'
+				})
+			: connectedActivityWGSL(ACTIVITY_READS, {
+					color: `markConstants.colorMode, markConstants.colorScaleIndex, colorValues[${row}]`,
+					series: `markConstants.activitySeriesMode, markConstants.activitySeriesScaleIndex, seriesValues[${row}]`,
+					group: 'markConstants.groupIndex'
+				});
+	/**
+	 * A point of one edge in plot pixels, as WGSL: `value` is that edge's own. A
+	 * violin's edges are both its top, one each way from the middle of its band.
+	 */
+	const edgePx = (edge: 'top' | 'bottom', dim: string, value: string, row: string) =>
+		spreadBand
+			? `spreadPx(${dim}, topValues[${row}], seriesValues[${row}], ${edge === 'top'})`
+			: `enterPx(makePoint(${dim}, ${value}))`;
 
 	// Faceted: the facet index buffer and its two discards (PathShaderLib).
 	const FACET_WGSL = pathFacetWGSL(AREA_BINDINGS.FACET);
@@ -234,6 +280,7 @@ export function areasDriver(context: AreasContext, inputs: AreasInputs): AreasDr
 			offset: UNIFORM_OFFSETS.FILL_OPACITY,
 			value: () => fillOpacity
 		},
+		valueScale: spreadScaleOf ?? undefined,
 		// The renderer this one replaces and is kept as (RendererHost.end).
 		retainId: inputs.markId || undefined,
 		geometry: { vertices: () => createAreaGeometry(resolution), label: `areas-geometry-${curve}` },
@@ -280,6 +327,7 @@ export function areasDriver(context: AreasContext, inputs: AreasInputs): AreasDr
 			layerAlpha: UNIFORM_OFFSETS.LAYER_ALPHA
 		},
 		area: true,
+		spread: spreadScaleOf,
 		seam: () => stacked
 	});
 	/** One sub-segment's quad: what a sample is drawn with (its dots are hidden). */
@@ -360,7 +408,7 @@ export function areasDriver(context: AreasContext, inputs: AreasInputs): AreasDr
 	    return entrancePosition(projectToPixels(p), markConstants.entranceAxis);
 	  }
 
-	  const DISCARD_POS = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+	  const DISCARD_POS = vec4<f32>(2.0, 2.0, 2.0, 1.0);${spreadBand ? bandSpreadWGSL(spreadBand, AREA_BINDINGS.SPREAD) : ''}
 
 	  @vertex
 	  fn vertexMain(
@@ -401,7 +449,7 @@ export function areasDriver(context: AreasContext, inputs: AreasInputs): AreasDr
 	        output.position = DISCARD_POS;
 	        return output;
 	      }
-	      let center = enterPx(makePoint(dim, boundary));
+	      let center = ${spreadBand ? 'spreadPx(dim, topValues[rowIdx], seriesValues[rowIdx], !isBottomCircle)' : 'enterPx(makePoint(dim, boundary))'};
 
 	      var circleR: f32;
 	      if (markConstants.dotRadius < 0.0) {
@@ -437,12 +485,7 @@ export function areasDriver(context: AreasContext, inputs: AreasInputs): AreasDr
 	      output.position = pixelsToClip(pos);
 	      output.colorValue = colorValues[rowIdx];
 	      output.alpha = markConstants.layerAlpha * entranceAlpha(markConstants.entranceAxis) * selectionDim(
-	        ${connectedActivityWGSL(ACTIVITY_READS, {
-						color: 'markConstants.colorMode, markConstants.colorScaleIndex, colorValues[rowIdx]',
-						series:
-							'markConstants.activitySeriesMode, markConstants.activitySeriesScaleIndex, seriesValues[rowIdx]',
-						group: 'markConstants.groupIndex'
-					})}
+	        ${activityOf('rowIdx')}
 	      );
 	      output.circleUV = quadCorner;
 	      output.circleRadius = circleR;
@@ -488,10 +531,10 @@ export function areasDriver(context: AreasContext, inputs: AreasInputs): AreasDr
 	    }
 
 	    // Project segment endpoints for adaptive resolution
-	    let topPxCurr = enterPx(makePoint(dimCurr, topCurr));
-	    let topPxNext = enterPx(makePoint(dimNext, topNext));
-	    let botPxCurr = enterPx(makePoint(dimCurr, botCurr));
-	    let botPxNext = enterPx(makePoint(dimNext, botNext));
+	    let topPxCurr = ${edgePx('top', 'dimCurr', 'topCurr', 'currIdx')};
+	    let topPxNext = ${edgePx('top', 'dimNext', 'topNext', 'nextIdx')};
+	    let botPxCurr = ${edgePx('bottom', 'dimCurr', 'botCurr', 'currIdx')};
+	    let botPxNext = ${edgePx('bottom', 'dimNext', 'botNext', 'nextIdx')};
 
 	    // Adaptive sub-segment resolution: more segments for longer pixel spans.
 	    // Use the longer of top/bottom chord for resolution calculation.
@@ -534,10 +577,10 @@ export function areasDriver(context: AreasContext, inputs: AreasInputs): AreasDr
 	      let dimPrev = dimValues[prevIdx];
 	      let dimAfter = dimValues[afterIdx];
 
-	      let topPxPrev = enterPx(makePoint(dimPrev, topValues[prevIdx]));
-	      let topPxAfter = enterPx(makePoint(dimAfter, topValues[afterIdx]));
-	      let botPxPrev = enterPx(makePoint(dimPrev, bottomValues[prevIdx]));
-	      let botPxAfter = enterPx(makePoint(dimAfter, bottomValues[afterIdx]));
+	      let topPxPrev = ${edgePx('top', 'dimPrev', 'topValues[prevIdx]', 'prevIdx')};
+	      let topPxAfter = ${edgePx('top', 'dimAfter', 'topValues[afterIdx]', 'afterIdx')};
+	      let botPxPrev = ${edgePx('bottom', 'dimPrev', 'bottomValues[prevIdx]', 'prevIdx')};
+	      let botPxAfter = ${edgePx('bottom', 'dimAfter', 'bottomValues[afterIdx]', 'afterIdx')};
 
 	      // Evaluate both boundary curves at t
 	      topPos = evaluateCurve(topPxPrev, topPxCurr, topPxNext, topPxAfter, t);
@@ -551,12 +594,7 @@ export function areasDriver(context: AreasContext, inputs: AreasInputs): AreasDr
 	    output.position = pixelsToClip(finalPos);
 	    output.colorValue = colorValues[currIdx];
 	    output.alpha = markConstants.fillOpacity * markConstants.layerAlpha * entranceAlpha(markConstants.entranceAxis) * selectionDim(
-	      ${connectedActivityWGSL(ACTIVITY_READS, {
-					color: 'markConstants.colorMode, markConstants.colorScaleIndex, colorValues[currIdx]',
-					series:
-						'markConstants.activitySeriesMode, markConstants.activitySeriesScaleIndex, seriesValues[currIdx]',
-					group: 'markConstants.groupIndex'
-				})}
+	      ${activityOf('currIdx')}
 	    );
 	    output.circleUV = vec2<f32>(-2.0, -2.0);
 	    output.circleRadius = 0.0;
@@ -619,16 +657,21 @@ export function areasDriver(context: AreasContext, inputs: AreasInputs): AreasDr
 		}
 	];
 
-	const dataBindingConfig = faceted
-		? [
-				...baseDataBindingConfig,
-				{
-					binding: AREA_BINDINGS.FACET,
-					type: 'read-only-storage',
-					visibility: GPUShaderStage.VERTEX
-				}
-			]
-		: baseDataBindingConfig;
+	const dataBindingConfig = [
+		...baseDataBindingConfig,
+		...(spreadBand
+			? [{ binding: AREA_BINDINGS.SPREAD, type: 'uniform', visibility: GPUShaderStage.VERTEX }]
+			: []),
+		...(faceted
+			? [
+					{
+						binding: AREA_BINDINGS.FACET,
+						type: 'read-only-storage',
+						visibility: GPUShaderStage.VERTEX
+					}
+				]
+			: [])
+	];
 
 	// --- THE COMMIT ---
 
@@ -745,7 +788,10 @@ export function areasDriver(context: AreasContext, inputs: AreasInputs): AreasDr
 			// a commit after either moved is the same rows again, and lands.
 			originX,
 			originY,
-			uniforms: [[AREA_BINDINGS.CONSTANTS, new Uint8Array(buffer)]],
+			uniforms: [
+				[AREA_BINDINGS.CONSTANTS, new Uint8Array(buffer)],
+				...(spreadBand ? [[AREA_BINDINGS.SPREAD, spreadConstants(spreadSlot)] as const] : [])
+			],
 			count: drawable ? dimData.length : 0
 		};
 		const columnsStore = path.ensure(renderer);

@@ -114,6 +114,11 @@ export interface MarkEntry {
 	jitter?: boolean | number;
 	/** Side by side in the band: by the colour's field (`true`), or a field (MarkGroup). */
 	group?: boolean | FieldRef | null;
+	/** How wide a violin is at each point (AreaMarkX, AreaMarkY over a category): default a count. */
+	spread?: FieldRef | null;
+	/** Drawn both ways from the middle of its band, a violin's default; or on one `side` of it. */
+	mirror?: boolean;
+	side?: 'left' | 'right' | 'top' | 'bottom';
 	/** Whether series stack: unset, the mark decides (withImplicitStack). */
 	stack?: boolean;
 	opacity?: number;

@@ -430,7 +430,9 @@ export function kde(options: KdeOptions = {}): KdeTransform {
 		},
 		kde: { stat, adjust: baseAdjust, common: baseCommon, binning },
 		apply(data: DataAccessor, config: MarkConfig): DataAccessor {
-			const value = config.valueAxis;
+			// A violin's measure is its spread, along the axis its bands are not on.
+			const spread = config.bandSpread ?? null;
+			const value = spread?.band ?? config.valueAxis;
 			const layout = config.rowLayout;
 			if (!value) {
 				warnOnce('the mark has no value axis to smooth');
@@ -449,11 +451,13 @@ export function kde(options: KdeOptions = {}): KdeTransform {
 			// Every column on the value axis the result has: a line's `y`, an
 			// area's `y` with its drawn top `y2` and baseline `y1` (a ribbon
 			// between two measures stays one, smoothing being linear).
-			const names = [value, `${value}1`, `${value}2`].filter((name) => data.hasColumn(name));
+			const names = (spread ? ['spread'] : [value, `${value}1`, `${value}2`]).filter((name) =>
+				data.hasColumn(name)
+			);
 			const primary = names[0];
 			const at = primary ? binPositions(data, band, bins, series) : null;
 			if (!primary || !at) {
-				warnOnce(`its ${primary ? band : value} channel cannot be read`);
+				warnOnce(`its ${primary ? band : spread ? 'spread' : value} channel cannot be read`);
 				return data;
 			}
 			const lanesCount = facets * series;

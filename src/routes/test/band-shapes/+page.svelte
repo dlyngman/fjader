@@ -31,6 +31,12 @@
 	 *    by; categories on both axes; and 200 000 flights, culled.
 	 * 16. A group on no category axis (a warning), and by a number of too many
 	 *    values (nothing drawn, and the chart says why).
+	 * 17. Violins: a density for each species, mirrored, one side of its band
+	 *    under jittered dots, lying down, a curve a sex in each band, and in
+	 *    facets.
+	 * 18. Violins from a spec, whole and one half, as Python writes them.
+	 * 19. An area whose fill and by are one field, as one coloured by it alone.
+	 * 20. Violins that cannot be drawn as asked.
 	 *
 	 * Record, brush chart 4 by hand, Stop, Save log: box-morph.json, with every
 	 * frame, statement and transition between, to tell a dropped frame from
@@ -41,6 +47,7 @@
 	import { bin, initFjader, kde, quantile, stackY } from '$lib';
 	import PlotFromSpec from '$lib/spec/PlotFromSpec.svelte';
 	import {
+		AreaMarkX,
 		AreaMarkY,
 		AxisBottom,
 		AxisLeft,
@@ -136,6 +143,15 @@
 	const GROUPS = { 'sex, the fill’s (true)': true, 'sex, by name': 'sex', none: false };
 	let dotGroup = $state('sex, the fill’s (true)');
 	let dotJitter = $state(true);
+
+	/** Chart 17: how its curves are made, and whether they are outlined. */
+	const VIOLINS = {
+		'area 1 each': [kde()],
+		'by count': [kde({ common: true })],
+		'not smoothed': []
+	};
+	let violins = $state('area 1 each');
+	let outlined = $state(true);
 	const COLUMN_TITLES = {
 		default: {},
 		'at 32': { titleOffset: 32 },
@@ -165,6 +181,24 @@
 			{ mark: 'tickY', x: 'species', y: 'median(body_mass)', stroke: MEDIAN, group: 'sex' }
 		].map((m) => ({ group: true, ...m, table: 'shapes_penguins', selection: 'flipper' }))
 	};
+	/** Chart 18: a whole violin, and one half of it. */
+	const VIOLIN_SPECS = [{}, { side: 'left' }].map((props) => ({
+		xLabel: 'species',
+		yLabel: 'body mass (g)',
+		height: 300,
+		marks: [
+			{
+				mark: 'areaX',
+				table: 'shapes_penguins',
+				x: 'species',
+				y: { bin: 'body_mass', steps: 60 },
+				fill: 'species',
+				transforms: [{ transform: 'kde' }],
+				selection: 'flipper',
+				...props
+			}
+		]
+	}));
 	const boxSpec = {
 		xLabel: 'cut',
 		yLabel: 'price ($)',
@@ -785,6 +819,143 @@
 				<DotsMark table="shapes_penguins" x="species" y="flipper_length" group="body_mass" />
 			</ChartContainer>
 		</div>
+
+		<h3>17. Violins</h3>
+		<p>
+			Each species' body mass as a density across its band, the widest filling it. Brush flipper
+			lengths below: the curves follow, and their widths settle once the brush rests. Until then a
+			narrow curve may reach into its neighbour's band. Zoom the mass axis: the bins change, and
+			each curve goes over to its new shape in its own band, its outline with it. Not smoothed, the
+			counts fall as the bins get finer, and the widths stay.
+		</p>
+		{#each Object.keys(VIOLINS) as name (name)}
+			<label><input type="radio" value={name} bind:group={violins} /> {name}</label>
+		{/each}
+		<label><input type="checkbox" bind:checked={outlined} /> outlined</label>
+		<div class="panel tall">
+			<ChartContainer xLabel="species" yLabel="body mass (g)">
+				<Frame /><AxisLeft /><AxisBottom />
+				<AreaMarkX
+					table="shapes_penguins"
+					x="species"
+					y={bin('body_mass', { steps: 60 })}
+					fill="species"
+					strokeWidth={outlined ? undefined : 0}
+					transforms={VIOLINS[violins]}
+					selection="flipper"
+				/>
+				<Toggle selection="flipper" field="species" />
+			</ChartContainer>
+		</div>
+		<div class="panel short">
+			<ChartContainer xLabel="flipper length (mm)" yLabel="penguins">
+				<Frame /><AxisLeft ticksNumber={3} /><AxisBottom />
+				<RectYMark
+					table="shapes_penguins"
+					x={bin('flipper_length', { steps: 60 })}
+					y={count()}
+					selection="flipper"
+				/>
+				<IntervalX selection="flipper" />
+			</ChartContainer>
+		</div>
+		<p>One half of each, on the right of the middle, over every penguin.</p>
+		<div class="panel tall">
+			<ChartContainer xLabel="species" yLabel="body mass (g)">
+				<Frame /><AxisLeft /><AxisBottom />
+				<DotsMark
+					table="shapes_penguins"
+					x="species"
+					y="body_mass"
+					fill="species"
+					r={1.5}
+					jitter={0.3}
+					selection="flipper"
+				/>
+				<AreaMarkX
+					table="shapes_penguins"
+					x="species"
+					y={bin('body_mass', { steps: 60 })}
+					fill="species"
+					side="right"
+					strokeWidth={outlined ? undefined : 0}
+					transforms={VIOLINS[violins]}
+					selection="flipper"
+				/>
+			</ChartContainer>
+		</div>
+		<p>
+			Lying down, a curve for each sex over the other in each island's band. A click on a sex in the
+			legend dims the other's curves; no island has an outline with no curve in it.
+		</p>
+		<div class="panel tall">
+			<ChartContainer xLabel="body mass (g)" yLabel="island">
+				<Frame /><AxisLeft /><AxisBottom />
+				<AreaMarkY
+					table="shapes_penguins"
+					x={bin('body_mass', { steps: 60 })}
+					y="island"
+					fill="sex"
+					strokeWidth={outlined ? undefined : 0}
+					transforms={VIOLINS[violins]}
+					selection="flipper"
+				/>
+				<Legend color="sex" selection="flipper" />
+			</ChartContainer>
+		</div>
+		<p>In a facet for each island: Dream has no Gentoo, Torgersen Adelie only.</p>
+		<div class="panel tall">
+			<ChartContainer xLabel="species" yLabel="body mass (g)" fx="island" columns={3}>
+				<Frame /><AxisLeft /><AxisBottom />
+				<AreaMarkX
+					table="shapes_penguins"
+					x="species"
+					y={bin('body_mass', { steps: 60 })}
+					fill="species"
+					strokeWidth={outlined ? undefined : 0}
+					transforms={VIOLINS[violins]}
+					selection="flipper"
+				/>
+			</ChartContainer>
+		</div>
+
+		<h3>18. Violins from a spec</h3>
+		<p>
+			The first is chart 17's first, smoothed to area 1 each: the same under the brush and a zoom.
+			The second is the left half of it.
+		</p>
+		{#each VIOLIN_SPECS as spec, i (i)}
+			<PlotFromSpec {spec} />
+		{/each}
+
+		<h3>19. One field as fill and by</h3>
+		<p>The two charts are the same, under the brush too.</p>
+		{#each [undefined, 'species'] as by (by ?? 'none')}
+			<div class="panel">
+				<ChartContainer xLabel="body mass (g)" yLabel="penguins">
+					<Frame /><AxisLeft /><AxisBottom />
+					<AreaMarkY
+						table="shapes_penguins"
+						x={bin('body_mass', { steps: 40 })}
+						y={count()}
+						fill="species"
+						{by}
+						selection="flipper"
+					/>
+				</ChartContainer>
+			</div>
+		{/each}
+
+		<h3>20. Violins that cannot be drawn as asked</h3>
+		<p>Each chart says why: a stack, mirror off with no side, no bins, and no category.</p>
+		{#each [{ x: 'species', y: bin('body_mass'), stack: true }, { x: 'species', y: bin('body_mass'), mirror: false }, { x: 'species', y: 'body_mass' }, { x: 'flipper_length', y: 'body_mass', side: 'right' }] as props, i (i)}
+			<div class="panel short">
+				<ChartContainer xLabel="" yLabel="">
+					<Frame />
+					<AreaMarkX table="shapes_penguins" {...props} />
+				</ChartContainer>
+			</div>
+		{/each}
 	</div>
 {/if}
 

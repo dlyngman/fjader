@@ -1,5 +1,5 @@
 import { onDestroy, untrack } from 'svelte';
-import { BaseGPURenderer, type InitConfig } from './BaseGPURenderer.svelte';
+import { BaseGPURenderer, type InitConfig, type RendererOptions } from './BaseGPURenderer.svelte';
 import type { GPUCoordinator } from '$lib/gpu';
 import type { ChartContext, WebGPUCanvasContext } from '$lib/types';
 
@@ -105,6 +105,8 @@ export interface RendererHostOptions {
 		readonly originX: number;
 		readonly originY: number;
 	} | null;
+	/** The mark's own value scale, in place of the chart's (BaseGPURenderer `valueScale`). */
+	valueScale?: RendererOptions['valueScale'];
 }
 
 export interface RendererMount {
@@ -292,7 +294,8 @@ export class RendererHost {
 			opacity,
 			colorScaleIndex,
 			getCommitRest,
-			originsFrom
+			originsFrom,
+			valueScale
 		} = this.#options;
 		try {
 			const renderer = new BaseGPURenderer(markType, ctx, gpuCoordinator, chartContext, {
@@ -307,6 +310,7 @@ export class RendererHost {
 				colorScaleIndex,
 				getCommitRest,
 				originsFrom,
+				valueScale,
 				markId,
 				// A recompile for changed scale types: recorded as a failed mount is.
 				onError: (error) => {
