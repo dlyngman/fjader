@@ -66,6 +66,11 @@ async function shaders() {
 			['linear', 'time']
 		]);
 		add('rects', () => rectsDriver(context, {} as never), [xBand, yBand]);
+		// A histogram's: its geometry kernel binds the seams of a rebin too.
+		for (const binnedAxis of ['x', 'y'] as const) {
+			const make = () => rectsDriver(context, { binnedAxis } as never);
+			add(`rects binned on ${binnedAxis}`, make, [xBand, yBand, ['linear', 'linear']]);
+		}
 		for (const curve of ['linear', 'monotone-x', 'monotone-y'] as const) {
 			for (const band of ['x', 'y'] as const) {
 				// Its path runs along the other axis: an area on x is horizontal.
