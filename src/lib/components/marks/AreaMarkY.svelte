@@ -28,10 +28,20 @@
 		 * fills its band, and settles after a filter.
 		 */
 		spread?: FieldRef;
-		/** Drawn both ways from the middle of its band. The default for a violin; not with `side`. */
-		mirror?: boolean;
+		/**
+		 * Drawn both ways from the middle of its band: the default for a violin; not
+		 * with `side`. `'split'`: two groups back to back, by `group`'s field, else
+		 * the fill's. More than two are refused, NULL counted (`nulls="drop"`).
+		 */
+		mirror?: boolean | 'split';
 		/** One half of a violin: on this side of the middle of its band. */
 		side?: 'top' | 'bottom';
+		/**
+		 * A violin's curves side by side in their band, by the fill's field (`true`)
+		 * or another, where grouped bars and boxes have theirs. Series of another
+		 * fill overlay within each.
+		 */
+		group?: boolean | FieldRef;
 		/** Default 0.5, and 1 where the series stack. */
 		fillOpacity?: number;
 		stroke?: string | null;
@@ -56,6 +66,7 @@
 		spread = undefined,
 		mirror = undefined,
 		side = undefined,
+		group = undefined,
 		by = null,
 		order = undefined,
 		scheme,
@@ -95,6 +106,7 @@
 			spread: () => spread,
 			mirror: () => mirror,
 			side: () => side,
+			group: () => group,
 			by: () => by,
 			order: () => order,
 			scheme: () => scheme,

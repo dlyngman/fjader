@@ -25,9 +25,9 @@ export interface SpreadScaleHost {
  */
 export class SpreadScaleState extends LinearScaleState {
 	#host: SpreadScaleHost;
-	/** SizeConfig: domainMin, domainMax, rangeMin, rangeMax (SizeScaleShaderLib). */
+	/** SizeConfig: domainMin, domainMax, rangeMin, rangeMax (SizeScaleShaderLib); the range unread. */
 	#config = new Float32Array(4);
-	#sent = new Float32Array(4).fill(NaN);
+	#sent = NaN;
 	#known = false;
 
 	constructor(host: SpreadScaleHost) {
@@ -47,21 +47,13 @@ export class SpreadScaleState extends LinearScaleState {
 			} as unknown as GPUCoordinator
 		);
 		this.#host = host;
+		// The slot may hold another mark's width: none until this one's is known.
+		this.#write();
 	}
 
 	/** Whether a widest value has been shown: until then there is nothing to hold. */
 	get known(): boolean {
 		return this.#known;
-	}
-
-	/**
-	 * Which way the mark's bottom and top edges go from the middle, and how far
-	 * of the half band: -1 and 1 mirrored, 0 for an edge on the middle.
-	 */
-	setSides(bottom: number, top: number): void {
-		this.#config[2] = bottom;
-		this.#config[3] = top;
-		this.#write();
 	}
 
 	/**
@@ -95,11 +87,8 @@ export class SpreadScaleState extends LinearScaleState {
 		config[0] = 0;
 		// 0 until a widest value is known: the shader then draws no width.
 		config[1] = this.#known ? this.gpuState.domainMax : 0;
-		const sent = this.#sent;
-		if (config[1] === sent[1] && config[2] === sent[2] && config[3] === sent[3]) {
-			return;
-		}
-		sent.set(config);
+		if (config[1] === this.#sent) return;
+		this.#sent = config[1];
 		this.#host.gpu?.writeSizeConfig(this.#host.slot, config.buffer);
 	}
 }

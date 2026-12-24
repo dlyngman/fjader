@@ -14,7 +14,9 @@ import { laneProblem } from '$lib/gpu/lane-code';
 import type { BandScaleState } from '$lib/scales/BandScaleState.svelte';
 import { LANE_COLUMN } from '$lib/transforms/lane-code';
 import { spreadUnitIsBins } from './lifecycle/distribution-axis';
-import { bandSpreadPlan, noBandProblem } from './utils/band-spread';
+import { bandSpreadPlan, noBandProblem, splitGroups } from './utils/band-spread';
+import { SPREAD_SIDE, type SpreadPlace } from '$lib/gpu/sub-band';
+import { GROUP_CHANNEL, MarkGroup } from './utils/MarkGroup.svelte';
 import { BandSpread } from './utils/BandSpread.svelte';
 import { reportPropProblem } from './utils/prop-problem';
 import { SCALE_PRIORITIES } from '$lib/scales/ScalePriorities';
@@ -115,10 +117,12 @@ export function areaMark(host: MarkHost, area: AreaChannels): void {
 						axis: V,
 						spread: entry.spread,
 						mirror: entry.mirror,
-						side: entry.side
+						side: entry.side,
+						group: entry.group
 					})
 				: null
 	);
+	const splits = $derived(spreadPlan?.side === SPREAD_SIDE.split);
 	const spreadValue = $derived((entry.spread as FieldRef | null | undefined) ?? ROWS);
 
 	// Observable Plot pattern: the value shorthand → auto-stack, explicit edges → opt-out
@@ -174,8 +178,10 @@ export function areaMark(host: MarkHost, area: AreaChannels): void {
 
 	// Series grouping: `by` overrides fill for grouping
 	const seriesChannelKey = entry.by != null ? 'by' : 'fill';
+	// A violin's group by a field of its own takes the lifecycle's one series
+	// scale; its series is then its fill, which the colour scale has.
 	const markSeries = new MarkSeries(
-		() => entry.by ?? entry.fill,
+		() => (grouping.ownField ? null : (entry.by ?? entry.fill)),
 		seriesChannelKey,
 		() => setup,
 		scaleRegistry,
@@ -196,6 +202,36 @@ export function areaMark(host: MarkHost, area: AreaChannels): void {
 		() => !presence.mounted,
 		() => presence.interactive
 	);
+
+	/** A violin's `group`: its curves side by side in the band, or two of them back to back. */
+	const grouping = new MarkGroup({
+		markId,
+		// Split without a group: by the fill's.
+		group: () => entry.group ?? (splits ? true : null),
+		axis: () => (spreads ? V : null),
+		band: () => area.value(),
+		color: markColor,
+		colorProp: 'fill',
+		name,
+		setup: () => setup,
+		scaleRegistry,
+		chartContext,
+		isHidden: () => !presence.mounted,
+		standing: () => (splits ? (halves?.ids ?? null) : grouping.categories)
+	});
+	/** Why it cannot be grouped as asked, or null. */
+	const groupRefusal = $derived.by(() => {
+		if (!spreads) return null;
+		// First: what it says of a group nobody asked for would only puzzle.
+		if (splits && !grouping.active && (entry.group == null || !grouping.refusal)) {
+			return `${name}: mirror="split" draws two groups back to back, and it has none. Name them: fill="sex", or group="sex".`;
+		}
+		if (grouping.refusal) return grouping.refusal;
+		if (entry.by != null && grouping.ownField) {
+			return `${name}: with by, group takes the fill's field, and it is another here. Leave out by: the fill's curves are drawn apart without it.`;
+		}
+		return null;
+	});
 
 	const setup = $derived(host.lifecycle);
 
@@ -221,6 +257,7 @@ export function areaMark(host: MarkHost, area: AreaChannels): void {
 					: { x: hi, ...pathDimChannels('y', area.dim()), x1: lo, x2: hi }),
 			...(markColor.selectField && { fill: markColor.selectField }),
 			...(entry.by != null && markSeries.selectField && { by: markSeries.selectField }),
+			...(grouping.ownField && { [GROUP_CHANNEL]: grouping.ownField }),
 			...(entry.order != null && { __order: entry.order })
 		})
 	);
@@ -274,7 +311,11 @@ export function areaMark(host: MarkHost, area: AreaChannels): void {
 		// Ensures SQL ORDER BY series, dimension for consistent stacking and path rendering
 		_orderConfig: {
 			...(spreads && { bandChannel: V }),
-			seriesChannel: markSeries.selectField ? seriesChannelKey : null,
+			seriesChannel: grouping.ownField
+				? GROUP_CHANNEL
+				: markSeries.selectField
+					? seriesChannelKey
+					: null,
 			dimensionChannel: entry.order != null ? '__order' : D
 		},
 		// Its series scale (MarkSeries) reads the series ids: setup waits for it.
@@ -284,7 +325,13 @@ export function areaMark(host: MarkHost, area: AreaChannels): void {
 		// A constant floor the author gave (not the default 0), or the 0 overlaid
 		// series start from: the value axis reaches it (MarkLifecycleV2's constant ends).
 		constants: buildConstantsFromChannels({ [V1]: area.lo() ?? overlaidFrom }),
-		...(spreads && { bandSpread: { band: V } })
+		...(grouping.ownField && { groupChannel: GROUP_CHANNEL }),
+		...(spreads && {
+			bandSpread: {
+				band: V,
+				group: !grouping.active ? null : grouping.ownField ? GROUP_CHANNEL : 'fill'
+			}
+		})
 	});
 
 	const reactiveConfig = buildReactiveConfig(entry, {
@@ -300,10 +347,12 @@ export function areaMark(host: MarkHost, area: AreaChannels): void {
 			void config;
 			void scaleGeneration;
 			void refusal;
+			void groupRefusal;
 		},
 		create: () => {
-			reportPropProblem(chartContext, markId, refusal);
-			if (refusal) return null;
+			const problem = refusal ?? groupRefusal;
+			reportPropProblem(chartContext, markId, problem);
+			if (problem) return null;
 			// Not until scale type inference has resolved
 			return entry.table && effectiveXScaleType && effectiveYScaleType && queryEngine
 				? host.createLifecycle(config, reactiveConfig)
@@ -360,8 +409,7 @@ export function areaMark(host: MarkHost, area: AreaChannels): void {
 
 	/** The scale a violin's spread is measured on, and the slot its shaders read. */
 	const bandSpread = new BandSpread({
-		active: () => spreads && presence.mounted && !refusal,
-		sides: () => spreadPlan?.sides ?? { bottom: -1, top: 1 },
+		active: () => spreads && presence.mounted && !refusal && !groupRefusal,
 		values: () => (spreads ? topData : null),
 		// A catch-up result's, not a scrubbed parameter's: that one's width settles.
 		lands: () => !!setup && setup.landsFor > 0 && setup.landsFor === setup.dataVersion,
@@ -376,6 +424,46 @@ export function areaMark(host: MarkHost, area: AreaChannels): void {
 		chartContext
 	});
 
+	/** A split violin's two groups, once its field's are known. */
+	const halves = $derived.by(() => {
+		if (!splits || !grouping.categories) return null;
+		return splitGroups({
+			name,
+			ids: grouping.categories,
+			nullId: grouping.scale?.identity?.nullId ?? null,
+			dropsNull: entry.nulls === 'drop'
+		});
+	});
+	$effect(() => {
+		const problem = halves?.problem;
+		if (!problem) return;
+		const { config } = chartContext;
+		untrack(() =>
+			config?.report?.({
+				markId,
+				kind: 'props:split',
+				severity: 'fatal',
+				message: `draws nothing: ${problem}`
+			})
+		);
+		return () => config?.resolve?.(markId, 'props:split');
+	});
+
+	/** Where its curves stand in their band; null until that is known. */
+	const spreadPlace = $derived.by((): SpreadPlace | null => {
+		if (!spreadPlan || bandSpread.slot < 0) return null;
+		const { subBands } = grouping;
+		if (grouping.active && (!subBands || grouping.blocked)) return null;
+		if (splits && (!halves || halves.problem)) return null;
+		return {
+			slot: bandSpread.slot,
+			side: spreadPlan.side,
+			groupScale: subBands?.scaleIndex ?? -1,
+			groupCount: splits ? 0 : (subBands?.count ?? 0),
+			startId: halves?.ids[0] ?? 0
+		};
+	});
+
 	/** Why its categories do not fit a lane, once they are known: such a row is drawn nowhere. */
 	const lanesProblem = $derived.by(() => {
 		if (!spreads || !setup?.setupComplete) return null;
@@ -385,7 +473,11 @@ export function areaMark(host: MarkHost, area: AreaChannels): void {
 		// Both, on one field too: the series' part of the lane is its own, and smaller.
 		return (
 			laneProblem('band', band?.idSpan ?? 0) ??
-			laneProblem('series', markSeries.scaleState?.identity?.values.length ?? 0)
+			laneProblem(
+				'series',
+				(markSeries.scaleState ?? markColor.scaleState)?.identity?.values.length ?? 0
+			) ??
+			laneProblem('group', grouping.active ? (grouping.scale?.identity?.values.length ?? 0) : 0)
 		);
 	});
 	$effect(() => {
@@ -464,7 +556,7 @@ export function areaMark(host: MarkHost, area: AreaChannels): void {
 				dimData &&
 				topData &&
 				bottomData &&
-				(!spreads || (seriesData && bandSpread.slot >= 0))
+				(!spreads || (seriesData && spreadPlace))
 		)
 	);
 	/** A violin is outlined unless told not to be: its fill lets the next band's show through. */
@@ -558,8 +650,8 @@ export function areaMark(host: MarkHost, area: AreaChannels): void {
 		get spreads() {
 			return spreads;
 		},
-		get spreadSlot() {
-			return Math.max(0, bandSpread.slot);
+		get spreadPlace() {
+			return spreadPlace;
 		},
 		get spreadScale() {
 			return bandSpread.scale;
@@ -602,8 +694,8 @@ export function areaMark(host: MarkHost, area: AreaChannels): void {
 				return markId;
 			},
 			spreadEdge: spreads ? edge : null,
-			get spreadSlot() {
-				return Math.max(0, bandSpread.slot);
+			get spreadPlace() {
+				return spreadPlace;
 			},
 			source: {
 				get renderer() {

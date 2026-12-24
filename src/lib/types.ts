@@ -297,7 +297,7 @@ export interface MarkConfig {
 	 * band, which it refuses otherwise), what `kde()` smooths, and what gives
 	 * each row its lane. Absent on every other mark.
 	 */
-	bandSpread?: { band: 'x' | 'y' } | null;
+	bandSpread?: { band: 'x' | 'y'; group?: string | null } | null;
 	/** The mark's transforms stack or normalize its series: a kde()'s densities then share a total. */
 	seriesCombined?: boolean;
 	/**

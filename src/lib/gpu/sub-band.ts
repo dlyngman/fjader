@@ -49,6 +49,55 @@ export const GROUPED_BAND_WGSL = /* wgsl */ `
       return subBandEdges(lo, hi, slot, count);
     }`;
 
+/** Which way a violin's curves go from the middle of their band (SpreadPlace.side), as the shader has it. */
+export const SPREAD_SIDE = {
+	/** Both ways: its bottom edge towards the band's start (left, top), its top towards its end. */
+	mirror: 0,
+	/** One way, the other edge on the middle. */
+	start: 1,
+	end: 2,
+	/** Two groups back to back: one towards the start, the other towards the end. */
+	split: 3
+} as const;
+
+/** Where a violin's curves stand in their band: what its fill and its outlines are both placed by. */
+export interface SpreadPlace {
+	/** The size slot its spread is measured on. */
+	readonly slot: number;
+	readonly side: number;
+	/** The grouping field's colour scale (its config index); -1: not grouped. */
+	readonly groupScale: number;
+	/** Grouped side by side: how many sub-bands a band holds. 0 when split, or not grouped. */
+	readonly groupCount: number;
+	/** Split: the id of the group towards the band's start. */
+	readonly startId: number;
+}
+
+/** `SpreadPlace` as the shader's uniform (bandSpreadWGSL). */
+export function spreadConstants(place: SpreadPlace): Uint8Array {
+	const { slot, side, groupScale, groupCount, startId } = place;
+	return new Uint8Array(
+		Uint32Array.of(
+			slot,
+			side,
+			groupScale < 0 ? NO_GROUP_SCALE : groupScale,
+			side === SPREAD_SIDE.split ? startId : groupCount
+		).buffer
+	);
+}
+
+const NO_GROUP_SCALE = 0xffffffff;
+
+/** WGSL: whether a violin's curves are of groups, side by side or back to back. */
+export const SPREAD_GROUPED = `bandSpread.groupScale != ${NO_GROUP_SCALE}u`;
+
+/** The part of a band one of `count` sub-bands fills; all of it for none. */
+export function subBandShare(count: number): number {
+	if (count < 1) return 1;
+	const [start, end] = subBandEdges(0, 1, 0, count);
+	return end - start;
+}
+
 /**
  * `spreadPx(dim, spread, lane, top)`: where a point of a path spread across the
  * bands of `axis` is, in plot pixels (a violin's fill and its outlines): along
@@ -57,10 +106,12 @@ export const GROUPED_BAND_WGSL = /* wgsl */ `
  * The spread is measured on a scale of the mark's own, 0 to the widest it is
  * now (SpreadScaleState): a size slot, `domainMax` the widest, which reaches
  * half the band. One write moves the fill, its outlines and a transition's
- * samples together. `rangeMin` and `rangeMax` say which way the mark's bottom
- * and top edges go: -1 and 1 mirrored, 0 for an edge on the middle.
+ * samples together, and marks of other sides may be measured on one slot.
  *
- * `binding` holds which slot. The entrance grows the spread, not the position:
+ * `binding` holds which slot, and where in the band the curves stand
+ * (SpreadPlace): the whole of it, their group's sub-band, or their group's half.
+ * Which half goes by the id, not by the group's place among the sub-bands: a
+ * NULL group left out of the query still has a place there. The entrance grows the spread, not the position:
  * a band axis has no 0 to grow from.
  */
 export function bandSpreadWGSL(axis: 'x' | 'y', binding: number): string {
@@ -68,17 +119,28 @@ export function bandSpreadWGSL(axis: 'x' | 'y', binding: number): string {
 	const at = axis === 'x' ? 'middle + across, along' : 'along, middle + across';
 	return /* wgsl */ `
     ${LANE_WGSL}
-    struct BandSpread { slot: u32, _pad0: u32, _pad1: u32, _pad2: u32 };
+    ${GROUPED_BAND_WGSL}
+    // group: how many sub-bands, or for two halves the id of the one towards the start.
+    struct BandSpread { slot: u32, side: u32, groupScale: u32, group: u32 };
     @group(1) @binding(${binding}) var<uniform> bandSpread: BandSpread;
     fn spreadPx(dim: f32, spread: f32, lane: f32, top: bool) -> vec2<f32> {
-      let scale = sizeConfigs[bandSpread.slot];
-      let side = select(scale.rangeMin, scale.rangeMax, top);
-      var across = 0.0;
-      if (scale.domainMax > 0.0) {
-        across = side * 0.5 * getBandwidth${band}() * spread / scale.domainMax;
+      let widest = sizeConfigs[bandSpread.slot].domainMax;
+      let split = bandSpread.side == ${SPREAD_SIDE.split}u;
+      var middle = scale${band}(laneBand(lane));
+      var half = 0.5 * getBandwidth${band}();
+      if (${SPREAD_GROUPED} && !split) {
+        let edges = groupedBand(middle - half, middle + half, bandSpread.groupScale, laneGroup(lane), f32(bandSpread.group));
+        middle = 0.5 * (edges.x + edges.y);
+        half = 0.5 * (edges.y - edges.x);
       }
+      // The top edge's way; the bottom one is opposite when mirrored, else on the middle.
+      let toStart = bandSpread.side == ${SPREAD_SIDE.start}u ||
+        (split && laneGroup(lane) == f32(bandSpread.group));
+      var way = select(1.0, -1.0, toStart);
+      if (!top) { way = select(0.0, -1.0, bandSpread.side == ${SPREAD_SIDE.mirror}u); }
+      var across = 0.0;
+      if (widest > 0.0) { across = way * half * spread / widest; }
       if (markConstants.entranceAxis != 0u) { across *= chartScales.entrance.x; }
-      let middle = scale${band}(laneBand(lane));
       let along = scale${along}(dim);
       return vec2<f32>(${at});
     }`;

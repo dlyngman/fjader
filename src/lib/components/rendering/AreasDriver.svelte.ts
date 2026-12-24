@@ -10,12 +10,18 @@ import { RendererHost } from './RendererHost.svelte';
 import type { BaseGPURenderer, ColumnData, RendererCommit } from './BaseGPURenderer.svelte';
 import { columnReady, type GpuColumn } from '$lib/gpu/gpu-column';
 import type { MarkColumns } from './MarkColumns';
-import { gridExtents, PathCore, PATH_BINNING, spreadConstants } from './path-store';
+import { gridExtents, PathCore, PATH_BINNING } from './path-store';
 import type { GPUCoordinator } from '$lib/gpu/GPUCoordinator.svelte';
 import { getCurveWGSL, getCurveResolution } from '$lib/gpu/CurveShaderLib';
 import { NAN_WGSL } from '$lib/gpu/NanShaderLib';
 import { PATH_WGSL, pathFacetWGSL } from '$lib/gpu/PathShaderLib';
-import { bandSpreadWGSL } from '$lib/gpu/sub-band';
+import {
+	bandSpreadWGSL,
+	SPREAD_GROUPED,
+	spreadConstants,
+	subBandShare,
+	type SpreadPlace
+} from '$lib/gpu/sub-band';
 import { DEFAULT_FILL_COLOR } from '$lib/scales/color-utils';
 import type { ChartContext, WebGPUCanvasContext, CurveType } from '$lib/types';
 import type { RebinSource } from '$lib/gpu/bin-remap';
@@ -143,12 +149,13 @@ export interface AreasInputs {
 	stacked?: boolean;
 	/**
 	 * The area is spread across the bands of its value axis (a violin): the top
-	 * is how far, on the size slot `spreadSlot`, and the series is each row's
+	 * is how far, on the size slot of `spreadPlace`, and the series is each row's
 	 * lane (gpu/lane-code.ts). Whether it is, is read once: it is compiled into
 	 * the shader, and no other area's shader changes for it.
 	 */
 	spreads?: boolean;
-	spreadSlot?: number;
+	/** Where its curves stand in their band. */
+	spreadPlace?: SpreadPlace | null;
 	/** That slot's scale: what the values travel on between results. */
 	spreadScale?: ChannelScale | null;
 	/**
@@ -220,7 +227,7 @@ export function areasDriver(context: AreasContext, inputs: AreasInputs): AreasDr
 	const stacked = $derived(inputs.stacked ?? false);
 	const seriesCount = $derived(inputs.seriesCount ?? 0);
 	const landsFor = $derived(inputs.landsFor ?? 0);
-	const spreadSlot = $derived(inputs.spreadSlot ?? 0);
+	const spreadPlace = $derived(inputs.spreadPlace ?? null);
 
 	/** How the rows are laid out; a refused layout draws nothing (the lifecycle says why). */
 	const rowLayout = $derived(rebinSource?.layout() ?? RUNS);
@@ -247,7 +254,9 @@ export function areasDriver(context: AreasContext, inputs: AreasInputs): AreasDr
 					color: `markConstants.colorMode, markConstants.colorScaleIndex, colorValues[${row}]`,
 					seriesScale: 'markConstants.activitySeriesMode, markConstants.activitySeriesScaleIndex',
 					lane: `seriesValues[${row}]`,
-					group: 'markConstants.groupIndex'
+					group: 'markConstants.groupIndex',
+					split: SPREAD_GROUPED,
+					groupScale: 'bandSpread.groupScale'
 				})
 			: connectedActivityWGSL(ACTIVITY_READS, {
 					color: `markConstants.colorMode, markConstants.colorScaleIndex, colorValues[${row}]`,
@@ -328,6 +337,7 @@ export function areasDriver(context: AreasContext, inputs: AreasInputs): AreasDr
 		},
 		area: true,
 		spread: spreadScaleOf,
+		spreadShare: () => subBandShare(inputs.spreadPlace?.groupCount ?? 0),
 		seam: () => stacked
 	});
 	/** One sub-segment's quad: what a sample is drawn with (its dots are hidden). */
@@ -790,7 +800,9 @@ export function areasDriver(context: AreasContext, inputs: AreasInputs): AreasDr
 			originY,
 			uniforms: [
 				[AREA_BINDINGS.CONSTANTS, new Uint8Array(buffer)],
-				...(spreadBand ? [[AREA_BINDINGS.SPREAD, spreadConstants(spreadSlot)] as const] : [])
+				...(spreadBand && spreadPlace
+					? [[AREA_BINDINGS.SPREAD, spreadConstants(spreadPlace)] as const]
+					: [])
 			],
 			count: drawable ? dimData.length : 0
 		};

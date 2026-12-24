@@ -7,7 +7,7 @@ import type { SubBands } from '$lib/gpu/sub-band';
 import type { MarkSetupState } from './mark-types';
 import type { MarkColor } from './MarkColor.svelte';
 import { MarkSeries } from './MarkSeries.svelte';
-import { groupPlan, subBandProblem, type GroupProp } from './sub-band-slots';
+import { groupPlan, subBandProblem, type GroupProp } from './group-plan';
 
 /** The channel a grouping field of its own is selected on. */
 export const GROUP_CHANNEL = 'group';
@@ -29,6 +29,12 @@ export interface MarkGroupOptions {
 	scaleRegistry: ScaleRegistry;
 	chartContext: ChartContext;
 	isHidden: () => boolean;
+	/**
+	 * Its groups in the order they stand, where that is not every category in a
+	 * sub-band of its own (a split violin's two halves); null until known. Absent:
+	 * it is.
+	 */
+	standing?: () => readonly number[] | null;
 }
 
 /**
@@ -128,8 +134,15 @@ export class MarkGroup implements BandGroup {
 	/** The grouping field's identity key; null for a mark not grouped. */
 	key: string | null = $derived.by(() => identityKeyFor(this.#plan.field)?.key ?? null);
 
-	/** The grouping categories' ids in legend order; null until the scale has them. */
-	#ids: readonly number[] | null = $derived(this.active ? (this.scale?.categoryIds ?? null) : null);
+	/** The grouping categories' ids in legend order, the whole table's; null until the scale has them. */
+	categories: readonly number[] | null = $derived(
+		this.active ? (this.scale?.categoryIds ?? null) : null
+	);
+
+	/** The groups the axis names, in the order they stand in a band. */
+	ids: readonly number[] | null = $derived.by(() =>
+		this.#options.standing && this.active ? this.#options.standing() : this.categories
+	);
 
 	/** Why the props cannot be grouped by, or null: the mark builds nothing (reportPropProblem). */
 	refusal: string | null = $derived(this.#plan.problem);
@@ -139,7 +152,7 @@ export class MarkGroup implements BandGroup {
 	 * `refusal`: the mark is built, and draws nothing.
 	 */
 	#tooMany: string | null = $derived.by(() =>
-		this.#ids ? subBandProblem(this.#options.name, this.#ids.length) : null
+		this.categories ? subBandProblem(this.#options.name, this.categories.length) : null
 	);
 
 	/** Whether it draws nothing as it is grouped: refused, or too many categories. */
@@ -163,7 +176,7 @@ export class MarkGroup implements BandGroup {
 	 * known: the scale's config slot too, which the shader finds the slots by.
 	 */
 	subBands: SubBands | null = $derived.by(() => {
-		const order = this.#ids;
+		const order = this.categories;
 		const ids = this.#rows;
 		const scaleIndex = this.scale?.gpuIndex ?? -1;
 		const axis = this.axis;

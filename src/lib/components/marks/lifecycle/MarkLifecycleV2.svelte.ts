@@ -156,7 +156,7 @@ import { fitChannels, fitSelect, fitWindowWhere, windowEdges, windowedFit } from
 import { layoutFor, rowLayoutOf, RUNS, type ReadableLayout, type RowLayout } from './row-layout';
 import type { RebinSource } from '$lib/gpu/bin-remap';
 import { insideBinWindow, viewInBinUnits } from './bin-window';
-import { binSpecKey, rebinTweens } from './rebin';
+import { binSpecKey, rebinTweens, registersValuesAgain } from './rebin';
 import {
 	buildQueryParts,
 	assembleQuery,
@@ -258,7 +258,7 @@ export interface MarkLifecycleV2Config {
 	 * violin; MarkConfig.bandSpread). Its rows then carry their lane
 	 * (LANE_COLUMN), which its renderer takes for their series.
 	 */
-	bandSpread?: { band: 'x' | 'y' } | null;
+	bandSpread?: { band: 'x' | 'y'; group?: string | null } | null;
 	/**
 	 * A mark that joins its rows into a path: the row layouts its renderer can
 	 * address (row-layout.ts). A result laid out any other way is refused, with
@@ -2792,7 +2792,13 @@ export class MarkLifecycleV2 {
 		// colour, whose units it changes; an average's units stay, so its axis,
 		// and a user's zoom of it, stays too.
 		const binStep = !!data && this.#bins.takeBinStep();
-		const rebin = reparam || (binStep && (this.#bins.binnedBoth() || this.#rebinChangesUnit));
+		const rebin = registersValuesAgain({
+			reparam,
+			binStep,
+			binnedBoth: this.#bins.binnedBoth(),
+			changesUnit: this.#rebinChangesUnit,
+			spreads: !!this.#config.bandSpread
+		});
 
 		// Once domains are derived from the first query result, skip
 		// re-registration on subsequent results (e.g., crossfilter updates).

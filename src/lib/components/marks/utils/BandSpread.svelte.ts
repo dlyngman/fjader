@@ -11,7 +11,6 @@ const SETTLE_MS = 300;
 export interface BandSpreadOptions {
 	/** Whether the mark is spread across bands, and on the chart. */
 	active: () => boolean;
-	sides: () => { bottom: number; top: number };
 	/** Its spread, a value a row; null until a result is there. */
 	values: () => Float32Array | null;
 	/** Whether that result lands at once (a chart back in view): so does its width. */
@@ -68,14 +67,6 @@ export class BandSpread {
 					this.#slot = -1;
 					scaleRegistry.releaseSizeSlot(slot);
 				};
-			});
-		});
-		$effect(() => {
-			const { bottom, top } = options.sides();
-			const scale = this.#scale;
-			untrack(() => {
-				scale?.setSides(bottom, top);
-				this.#redraw(options);
 			});
 		});
 		$effect(() => {

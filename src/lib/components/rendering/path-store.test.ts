@@ -1,3 +1,4 @@
+import { subBandShare } from '$lib/gpu/sub-band';
 import { describe, it, expect } from 'vitest';
 import { TRANSITION_TOTAL_MAX } from '$lib/gpu/PathTransitionShader';
 import { gridExtents, maxSeriesRun, pathStoreScales, runPoints, runSeriesIds } from './path-store';
@@ -195,6 +196,20 @@ describe('pathStoreScales', () => {
 			expect(value).toEqual({ kind: 'linear', p: [0, 0.5, 2, 0], px0: 0, pxLen: 75 });
 			expect(tween).toEqual({ segment: 3, f: 0.25 });
 			expect(store.valueScale()).toBe(own);
+		});
+
+		it('over half its group’s part, where the band is split by one', () => {
+			const share = subBandShare(2);
+			const own2 = pathStoreScales(
+				chart,
+				false,
+				() => own as never,
+				() => share
+			);
+			const { value } = own2.scales(0, 0)!;
+			expect(value.pxLen).toBeCloseTo(75 * share, 6);
+			expect(share).toBeCloseTo(0.95 / 1.95, 6);
+			expect(subBandShare(0)).toBe(1);
 		});
 
 		it('either way round', () => {

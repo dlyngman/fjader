@@ -116,8 +116,8 @@ export interface MarkEntry {
 	group?: boolean | FieldRef | null;
 	/** How wide a violin is at each point (AreaMarkX, AreaMarkY over a category): default a count. */
 	spread?: FieldRef | null;
-	/** Drawn both ways from the middle of its band, a violin's default; or on one `side` of it. */
-	mirror?: boolean;
+	/** Drawn both ways from the middle of its band, a violin's default; two groups back to back; or on one `side`. */
+	mirror?: boolean | 'split';
 	side?: 'left' | 'right' | 'top' | 'bottom';
 	/** Whether series stack: unset, the mark decides (withImplicitStack). */
 	stack?: boolean;

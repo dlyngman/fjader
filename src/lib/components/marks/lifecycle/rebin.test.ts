@@ -1,7 +1,14 @@
 import { describe, it, expect } from 'vitest';
 import { AutoBinNode } from '$lib/sql/bin';
 import type { BinPadding } from '$lib/types';
-import { binRowsMoved, binSpecKey, heldCoversView, isRebin, rebinTweens } from './rebin';
+import {
+	binRowsMoved,
+	binSpecKey,
+	heldCoversView,
+	isRebin,
+	rebinTweens,
+	registersValuesAgain
+} from './rebin';
 
 /** The spec a mark's parts carry for one bin channel, as the lifecycle builds it. */
 function spec(
@@ -111,5 +118,27 @@ describe('whether a hold’s rows cover what the new rows draw in view', () => {
 
 	it('ignores new rows outside the view', () => {
 		expect(heldCoversView([40, 60], [0, 100], [45, 55], 5)).toBe(true);
+	});
+});
+
+describe('registersValuesAgain', () => {
+	const facts = {
+		reparam: false,
+		binStep: false,
+		binnedBoth: false,
+		changesUnit: false,
+		spreads: false
+	};
+
+	it('for other bins of a total or a heatmap, and for a scrubbed parameter', () => {
+		expect(registersValuesAgain(facts)).toBe(false);
+		expect(registersValuesAgain({ ...facts, reparam: true })).toBe(true);
+		expect(registersValuesAgain({ ...facts, binStep: true })).toBe(false);
+		expect(registersValuesAgain({ ...facts, binStep: true, changesUnit: true })).toBe(true);
+		expect(registersValuesAgain({ ...facts, binStep: true, binnedBoth: true })).toBe(true);
+	});
+
+	it('never for a violin: a scrubbed bandwidth has only its categories to register', () => {
+		expect(registersValuesAgain({ ...facts, reparam: true, spreads: true })).toBe(false);
 	});
 });

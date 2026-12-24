@@ -10,7 +10,8 @@ import {
 	kdeAxisTitle,
 	spreadUnitIsBins
 } from '../lifecycle/distribution-axis';
-import { bandSpreadPlan, noBandProblem, widestOf } from './band-spread';
+import { SPREAD_SIDE } from '$lib/gpu/sub-band';
+import { bandSpreadPlan, noBandProblem, splitGroups, widestOf } from './band-spread';
 
 const plan = (over: Partial<Parameters<typeof bandSpreadPlan>[0]> = {}) =>
 	bandSpreadPlan({
@@ -29,20 +30,20 @@ const plan = (over: Partial<Parameters<typeof bandSpreadPlan>[0]> = {}) =>
 
 describe('what a violin draws', () => {
 	it('both ways from the middle of its band, unless it says a side', () => {
-		const both = { sides: { bottom: -1, top: 1 }, mirrored: true, problem: null };
+		const both = { side: SPREAD_SIDE.mirror, mirrored: true, problem: null };
 		expect(plan()).toEqual(both);
 		expect(plan({ mirror: true })).toEqual(both);
 	});
 
 	it('one side: its base on the middle, its curve that way on screen', () => {
 		expect(plan({ side: 'right' })).toMatchObject({
-			sides: { bottom: 0, top: 1 },
+			side: SPREAD_SIDE.end,
 			mirrored: false
 		});
-		expect(plan({ side: 'left' }).sides).toEqual({ bottom: 0, top: -1 });
+		expect(plan({ side: 'left' }).side).toBe(SPREAD_SIDE.start);
 		// Screen y runs down.
-		expect(plan({ axis: 'y', side: 'top' }).sides).toEqual({ bottom: 0, top: -1 });
-		expect(plan({ axis: 'y', side: 'bottom' }).sides).toEqual({ bottom: 0, top: 1 });
+		expect(plan({ axis: 'y', side: 'top' }).side).toBe(SPREAD_SIDE.start);
+		expect(plan({ axis: 'y', side: 'bottom' }).side).toBe(SPREAD_SIDE.end);
 	});
 
 	it('refuses what it cannot draw, saying what to write', () => {
@@ -66,11 +67,47 @@ describe('what a violin draws', () => {
 				spread: undefined,
 				mirror: undefined,
 				side: undefined,
+				group: undefined,
 				...props
 			});
 		expect(of({})).toBeNull();
 		expect(of({ side: 'left' })).toContain('side is for a category on x');
 		expect(of({ spread: count(), mirror: true })).toContain('spread and mirror are');
+		expect(of({ group: 'sex' })).toContain('group is for a category on x');
+		expect(of({ group: false })).toBeNull();
+	});
+
+	it('split: one outline a half, and neither a side nor any other word with it', () => {
+		expect(plan({ mirror: 'split' })).toEqual({
+			side: SPREAD_SIDE.split,
+			mirrored: false,
+			problem: null
+		});
+		expect(plan({ mirror: 'split', side: 'left' }).problem).toContain('Leave out side');
+		expect(plan({ mirror: 'both' as never }).problem).toContain('mirror="both" is not a way');
+	});
+
+	describe('the two groups of a split one', () => {
+		const of = (ids: number[], nullId: number | null = null, dropsNull = false) =>
+			splitGroups({ name: 'AreaMarkX', ids, nullId, dropsNull });
+
+		it('the first in legend order goes to the start; one alone may too', () => {
+			expect(of([4, 2])).toEqual({ ids: [4, 2], problem: null });
+			expect(of([4])).toEqual({ ids: [4], problem: null });
+		});
+
+		it('a NULL group is a third, and says how to leave it out', () => {
+			expect(of([0, 1, 2], 2).problem).toContain('nulls="drop"');
+			// The field's scale lists NULL still, first or last: no half is given to it.
+			expect(of([2, 0, 1], 2, true)).toEqual({ ids: [0, 1], problem: null });
+			expect(of([0, 1, 2], 2, true)).toEqual({ ids: [0, 1], problem: null });
+		});
+
+		it('more than two are refused, NULL dropped or not', () => {
+			expect(of([0, 1, 2]).problem).toContain('there are 3. Draw them side by side');
+			expect(of([0, 1, 2, 3], 3, true).problem).toContain('there are 3.');
+			expect(of([0, 1, 2, 3], 3).problem).not.toContain('drop');
+		});
 	});
 
 	it('its widest value, gaps left out', () => {

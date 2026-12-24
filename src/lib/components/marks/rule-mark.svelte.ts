@@ -26,7 +26,7 @@ import {
 import { groupedConfig } from './utils/MarkGroup.svelte';
 import { reportPropProblem } from './utils/prop-problem';
 import { buildReactiveConfig } from './utils/reactive-config';
-import type { GroupProp } from './utils/sub-band-slots';
+import type { GroupProp } from './utils/group-plan';
 import type { MarkSpec } from '$lib/spec/types';
 import type { ColorProp, FieldRef } from '$lib/types';
 

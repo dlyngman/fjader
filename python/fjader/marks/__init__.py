@@ -442,8 +442,9 @@ def area_y(
     fill: ColorChannel | None = None,
     stack: bool | None = None,
     spread: FieldSpec | None = None,
-    mirror: bool | None = None,
+    mirror: bool | Literal["split"] | None = None,
     side: Literal["top", "bottom"] | None = None,
+    group: bool | FieldSpec | None = None,
     by: FieldSpec | None = None,
     fill_opacity: float | None = None,
     stroke: str | None = None,
@@ -488,8 +489,12 @@ def area_y(
         spread: How wide a violin is at each bin: a count unless this names another
             measure, such as ``"sum(weight)"``. The widest fills its band.
         mirror: Whether a violin is drawn both ways from the middle of its band (the
-            default). Not with ``side``.
+            default). Not with ``side``. ``"split"`` draws two groups back to back, by the
+            field of ``group``, else of ``fill``. More than two are refused; NULL counts as
+            one unless ``nulls="drop"``.
         side: One half of a violin, on this side of the middle of its band: ``'top'`` or ``'bottom'``.
+        group: A violin's curves side by side in their band, as grouped bars: ``True`` by the
+            field of ``fill``, or another field. Series of another ``fill`` overlay within each.
         by: One path per value of this column or expression (overrides the implicit grouping by ``fill``).
         fill_opacity: Fill opacity (0–1): 0.5 by default, 1 where the series stack.
         stroke: CSS color for area outline (e.g. ``'#333'``). Not data-driven.
@@ -533,7 +538,7 @@ def area_y(
     """
     return AreaYMark(
         data=data, table=table, x=x, y=y, y1=y1, y2=y2, fill=fill, stack=stack,
-        spread=spread, mirror=mirror, side=side, by=by,
+        spread=spread, mirror=mirror, side=side, group=group, by=by,
         fill_opacity=fill_opacity, stroke=stroke, stroke_width=stroke_width,
         dot_radius=dot_radius, auto_dots=auto_dots, curve=curve,
         preferred_x_scale_type=preferred_x_scale_type,
@@ -557,8 +562,9 @@ def area_x(
     fill: ColorChannel | None = None,
     stack: bool | None = None,
     spread: FieldSpec | None = None,
-    mirror: bool | None = None,
+    mirror: bool | Literal["split"] | None = None,
     side: Literal["left", "right"] | None = None,
+    group: bool | FieldSpec | None = None,
     by: FieldSpec | None = None,
     fill_opacity: float | None = None,
     stroke: str | None = None,
@@ -603,8 +609,12 @@ def area_x(
         spread: How wide a violin is at each bin: a count unless this names another
             measure, such as ``"sum(weight)"``. The widest fills its band.
         mirror: Whether a violin is drawn both ways from the middle of its band (the
-            default). Not with ``side``.
+            default). Not with ``side``. ``"split"`` draws two groups back to back, by the
+            field of ``group``, else of ``fill``. More than two are refused; NULL counts as
+            one unless ``nulls="drop"``.
         side: One half of a violin, on this side of the middle of its band: ``'left'`` or ``'right'``.
+        group: A violin's curves side by side in their band, as grouped bars: ``True`` by the
+            field of ``fill``, or another field. Series of another ``fill`` overlay within each.
         by: One path per value of this column or expression (overrides the implicit grouping by ``fill``).
         fill_opacity: Fill opacity (0–1): 0.5 by default, 1 where the series stack.
         stroke: CSS color for area outline (e.g. ``'#333'``). Not data-driven.
@@ -648,7 +658,7 @@ def area_x(
     """
     return AreaXMark(
         data=data, table=table, y=y, x=x, x1=x1, x2=x2, fill=fill, stack=stack,
-        spread=spread, mirror=mirror, side=side, by=by,
+        spread=spread, mirror=mirror, side=side, group=group, by=by,
         fill_opacity=fill_opacity, stroke=stroke, stroke_width=stroke_width,
         dot_radius=dot_radius, auto_dots=auto_dots, curve=curve,
         preferred_x_scale_type=preferred_x_scale_type,

@@ -57,7 +57,7 @@ const COLOR_ONLY: ActivityReads = { ...CONNECTED, series: false };
  *
  * `spreadBand` is an area's, and its outline's: the band axis it spreads its
  * value across (a violin). Each of its curves then stands in one category, and
- * dims by it as a bar does.
+ * dims by it as a bar does, and by the group its band is split by.
  */
 export function activityReads(
 	renderer: ActivityRenderer,
@@ -76,7 +76,7 @@ export function activityReads(
 			return { ...GROUPED, x: hasExtent };
 		case 'lines':
 		case 'areas':
-			return spreadBand ? { ...CONNECTED, [spreadBand]: true } : CONNECTED;
+			return spreadBand ? { ...CONNECTED, [spreadBand]: true, group: true } : CONNECTED;
 		case 'parallel':
 			return COLOR_ONLY;
 	}
@@ -272,13 +272,21 @@ export function groupActivityWGSL(
 /**
  * The WGSL activity of a path spread across the bands of `band` (a violin, and
  * its outline): what connectedActivityWGSL reads, and its category's on the
- * band axis. `lane` is the row's lane code (gpu/lane-code.ts), which holds the
- * ids its series column does not.
+ * band axis, and its group's (groupActivityWGSL's `split` and `scaleIndex`).
+ * `lane` is the row's lane code (gpu/lane-code.ts), which holds the ids its
+ * series column does not.
  */
 export function spreadActivityWGSL(
 	reads: ActivityReads,
 	band: 'x' | 'y',
-	args: { color: string; seriesScale: string; lane: string; group: string }
+	args: {
+		color: string;
+		seriesScale: string;
+		lane: string;
+		group: string;
+		split: string;
+		groupScale: string;
+	}
 ): string {
 	if (!reads[band]) throw new Error('spreadActivityWGSL: this renderer does not read the band');
 	const connected = connectedActivityWGSL(
@@ -289,5 +297,12 @@ export function spreadActivityWGSL(
 			group: args.group
 		}
 	);
-	return `min(${connected}, bandActivity${band.toUpperCase()}(laneBand(${args.lane}), ${args.group}))`;
+	const grouped = groupActivityWGSL(reads, {
+		split: args.split,
+		scaleIndex: args.groupScale,
+		id: `laneGroup(${args.lane})`,
+		group: args.group
+	});
+	const onBand = `bandActivity${band.toUpperCase()}(laneBand(${args.lane}), ${args.group})`;
+	return `min(${connected}, min(${onBand}, ${grouped}))`;
 }

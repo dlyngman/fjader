@@ -10,12 +10,17 @@ import { RendererHost } from './RendererHost.svelte';
 import type { BaseGPURenderer, ColumnData, RendererCommit } from './BaseGPURenderer.svelte';
 import { columnReady, type GpuColumn } from '$lib/gpu/gpu-column';
 import type { ColumnName, MarkColumns } from './MarkColumns';
-import { PathCore, PATH_BINNING, spreadConstants } from './path-store';
+import { PathCore, PATH_BINNING } from './path-store';
 import type { GPUCoordinator } from '$lib/gpu';
 import { getCurveWGSL, getCurveResolution } from '$lib/gpu/CurveShaderLib';
 import { NAN_WGSL } from '$lib/gpu/NanShaderLib';
 import { PATH_WGSL, pathFacetWGSL } from '$lib/gpu/PathShaderLib';
-import { bandSpreadWGSL } from '$lib/gpu/sub-band';
+import {
+	bandSpreadWGSL,
+	SPREAD_GROUPED,
+	spreadConstants,
+	type SpreadPlace
+} from '$lib/gpu/sub-band';
 import type { RebinSource } from '$lib/gpu/bin-remap';
 import { RUNS } from '$lib/components/marks/lifecycle/row-layout';
 import { foldsBetweenUpdates, landingTracker } from './path-fold';
@@ -134,10 +139,11 @@ export interface LinesInputs {
 	 * The outline of an area spread across the bands of its value axis (a
 	 * violin): which of its edges, both being its top one way or the other from
 	 * the middle of its band. Read once, as the area's. The value is the
-	 * spread, on the size slot `spreadSlot`; the series, each row's lane.
+	 * spread, on the size slot of `spreadPlace`; the series, each row's lane.
 	 */
 	spreadEdge?: 'top' | 'bottom' | null;
-	spreadSlot?: number;
+	/** Where its curves stand in their band. */
+	spreadPlace?: SpreadPlace | null;
 	/**
 	 * The axis this line grows along when its chart enters, or null to fade
 	 * in. A line mark fades; an area's outline grows with its fill.
@@ -249,7 +255,7 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 	const rebinSource = $derived(inputs.rebinSource ?? null);
 	const dimAxis = $derived(inputs.dimAxis ?? 'x');
 	const landsFor = $derived(inputs.landsFor ?? 0);
-	const spreadSlot = $derived(inputs.spreadSlot ?? 0);
+	const spreadPlace = $derived(inputs.spreadPlace ?? null);
 	const spreadEdge = inputs.spreadEdge ?? null;
 
 	/** How the rows are laid out; a refused layout draws nothing (the lifecycle says why). */
@@ -277,7 +283,9 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 					color: `markConstants.activityColorMode, markConstants.activityColorScaleIndex, colorValues[${row}]`,
 					seriesScale: 'markConstants.activitySeriesMode, markConstants.activitySeriesScaleIndex',
 					lane: `seriesValues[${row}]`,
-					group: 'markConstants.groupIndex'
+					group: 'markConstants.groupIndex',
+					split: SPREAD_GROUPED,
+					groupScale: 'bandSpread.groupScale'
 				})
 			: connectedActivityWGSL(ACTIVITY_READS, {
 					color: `markConstants.activityColorMode, markConstants.activityColorScaleIndex, colorValues[${row}]`,
@@ -818,7 +826,9 @@ ${flatWGSL}	    // Project segment endpoints to pixel space
 			originY,
 			uniforms: [
 				[BINDINGS.CONSTANTS, uniform],
-				...(spreadBand ? [[BINDINGS.SPREAD, spreadConstants(spreadSlot)] as const] : [])
+				...(spreadBand && spreadPlace
+					? [[BINDINGS.SPREAD, spreadConstants(spreadPlace)] as const]
+					: [])
 			],
 			count
 		};

@@ -13,6 +13,7 @@ const group = (key: string | null, over: Partial<BandGroup> = {}): BandGroup => 
 	field: key,
 	drawn: true,
 	scale: null,
+	ids: null,
 	...over
 });
 const groupToName = (
@@ -66,6 +67,19 @@ describe('the group an axis names', () => {
 		expect(groupToName(c, 'x', undefined)).toBeNull();
 		expect(groupToName(c, 'x', undefined)).toBeNull();
 		expect(warn).toHaveBeenCalledTimes(1);
+	});
+
+	it('is none, and said once, where marks stand its groups in different places', () => {
+		// Boxes that keep a place for NULL, and a split violin that leaves it out.
+		const boxes = group('sex', { ids: [0, 1, 2] });
+		const split = group('sex', { ids: [0, 1] });
+		const c = chart([boxes, split]);
+		expect(groupToName(c, 'x', undefined)).toBeNull();
+		expect(groupToName(c, 'x', undefined)).toBeNull();
+		expect(warn).toHaveBeenCalledTimes(1);
+		const alike = chart([group('sex'), split, group('sex', { ids: [0, 1] })]);
+		// The one whose places are known already.
+		expect(groupToName(alike, 'x', undefined)).toBe(split);
 	});
 
 	it('is asked for on the left of a facet grid, and not under it', () => {
