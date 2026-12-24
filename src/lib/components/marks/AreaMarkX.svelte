@@ -32,10 +32,12 @@
 		mirror?: boolean;
 		/** One half of a violin: on this side of the middle of its band. */
 		side?: 'left' | 'right';
+		/** Default 0.5, and 1 where the series stack. */
 		fillOpacity?: number;
 		stroke?: string | null;
 		dotRadius?: number;
 		autoDots?: boolean;
+		/** The outline's width in pixels: default 0, none; 1.5 on a violin. */
 		strokeWidth?: number;
 	}
 
@@ -62,7 +64,7 @@
 		stroke = null,
 		dotRadius = 0,
 		autoDots = false,
-		strokeWidth = 0,
+		strokeWidth = undefined,
 		limit,
 		preferredXScaleType = null,
 		preferredYScaleType = null,

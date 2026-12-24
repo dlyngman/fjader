@@ -14,7 +14,7 @@ import { laneProblem } from '$lib/gpu/lane-code';
 import type { BandScaleState } from '$lib/scales/BandScaleState.svelte';
 import { LANE_COLUMN } from '$lib/transforms/lane-code';
 import { spreadUnitIsBins } from './lifecycle/distribution-axis';
-import { bandSpreadPlan, noBandProblem, oneCurve } from './utils/band-spread';
+import { bandSpreadPlan, noBandProblem } from './utils/band-spread';
 import { BandSpread } from './utils/BandSpread.svelte';
 import { reportPropProblem } from './utils/prop-problem';
 import { SCALE_PRIORITIES } from '$lib/scales/ScalePriorities';
@@ -37,6 +37,9 @@ import type { CurveType, FieldRef } from '$lib/types';
 
 /** What a violin's width counts when it is given no `spread`. */
 const ROWS = count();
+
+/** How wide a violin's outline is when it is given no `strokeWidth`, in pixels. */
+const VIOLIN_OUTLINE = 1.5;
 
 /** An area's channels, named for what they are rather than for an axis. */
 export interface AreaChannels {
@@ -116,11 +119,6 @@ export function areaMark(host: MarkHost, area: AreaChannels): void {
 					})
 				: null
 	);
-	/** A violin with no series, or whose series is its band again: a curve a category. */
-	const oneCurveABand = $derived.by(() => {
-		const series = markSeries.selectField;
-		return spreads && (series === null || oneCurve(area.value(), series));
-	});
 	const spreadValue = $derived((entry.spread as FieldRef | null | undefined) ?? ROWS);
 
 	// Observable Plot pattern: the value shorthand → auto-stack, explicit edges → opt-out
@@ -469,7 +467,9 @@ export function areaMark(host: MarkHost, area: AreaChannels): void {
 				(!spreads || (seriesData && bandSpread.slot >= 0))
 		)
 	);
-	const hasOutline = $derived((entry.strokeWidth ?? 0) > 0);
+	/** A violin is outlined unless told not to be: its fill lets the next band's show through. */
+	const strokeWidth = $derived(entry.strokeWidth ?? (spreads ? VIOLIN_OUTLINE : 0));
+	const hasOutline = $derived(strokeWidth > 0);
 
 	// --- The fill: an areas driver, made before the outlines, as it mounted before them ---
 
@@ -520,9 +520,9 @@ export function areaMark(host: MarkHost, area: AreaChannels): void {
 		// A stack's bands do not overlap, so they draw opaque by default: their
 		// shades as the legend shows them. Areas drawn over one another (no
 		// stack) default to half, so each stays readable through the others. So does
-		// a violin with a series in its band; one curve a band covers nothing.
+		// a violin: a curve may reach into the next band until its width settles.
 		get fillOpacity() {
-			return entry.fillOpacity ?? (hasStackTransform || oneCurveABand ? 1 : 0.5);
+			return entry.fillOpacity ?? (hasStackTransform ? 1 : 0.5);
 		},
 		get dotRadius() {
 			return effectiveDotRadius;
@@ -659,7 +659,7 @@ export function areaMark(host: MarkHost, area: AreaChannels): void {
 				return strokeConstantColor;
 			},
 			get strokeWidth() {
-				return entry.strokeWidth ?? 0;
+				return strokeWidth;
 			},
 			get zIndex() {
 				return 1;

@@ -1,4 +1,3 @@
-import { identityKeyFor } from '$lib/query-engine/identity-key';
 import { isBinExpression } from '$lib/sql/bin';
 import type { Transform } from '$lib/types';
 
@@ -92,10 +91,4 @@ export function widestOf(values: ArrayLike<number>): number {
 	let widest = 0;
 	for (let i = 0; i < values.length; i++) if (values[i] > widest) widest = values[i];
 	return widest;
-}
-
-/** Whether a violin's series is the field of its band: a curve a band, not several over each other. */
-export function oneCurve(band: unknown, series: unknown): boolean {
-	const key = identityKeyFor(band)?.key;
-	return key != null && key === identityKeyFor(series)?.key;
 }

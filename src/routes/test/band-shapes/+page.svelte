@@ -821,7 +821,7 @@
 					x="species"
 					y={bin('body_mass', { steps: 60 })}
 					fill="species"
-					strokeWidth={outlined ? 1.5 : 0}
+					strokeWidth={outlined ? undefined : 0}
 					transforms={VIOLINS[violins]}
 					selection="flipper"
 				/>
@@ -859,7 +859,7 @@
 					y={bin('body_mass', { steps: 60 })}
 					fill="species"
 					side="right"
-					strokeWidth={outlined ? 1.5 : 0}
+					strokeWidth={outlined ? undefined : 0}
 					transforms={VIOLINS[violins]}
 					selection="flipper"
 				/>
@@ -877,7 +877,7 @@
 					x={bin('body_mass', { steps: 60 })}
 					y="island"
 					fill="sex"
-					strokeWidth={outlined ? 1.5 : 0}
+					strokeWidth={outlined ? undefined : 0}
 					transforms={VIOLINS[violins]}
 					selection="flipper"
 				/>
@@ -893,7 +893,7 @@
 					x="species"
 					y={bin('body_mass', { steps: 60 })}
 					fill="species"
-					strokeWidth={outlined ? 1.5 : 0}
+					strokeWidth={outlined ? undefined : 0}
 					transforms={VIOLINS[violins]}
 					selection="flipper"
 				/>

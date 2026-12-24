@@ -10,7 +10,7 @@ import {
 	kdeAxisTitle,
 	spreadUnitIsBins
 } from '../lifecycle/distribution-axis';
-import { bandSpreadPlan, noBandProblem, oneCurve, widestOf } from './band-spread';
+import { bandSpreadPlan, noBandProblem, widestOf } from './band-spread';
 
 const plan = (over: Partial<Parameters<typeof bandSpreadPlan>[0]> = {}) =>
 	bandSpreadPlan({
@@ -71,12 +71,6 @@ describe('what a violin draws', () => {
 		expect(of({})).toBeNull();
 		expect(of({ side: 'left' })).toContain('side is for a category on x');
 		expect(of({ spread: count(), mirror: true })).toContain('spread and mirror are');
-	});
-
-	it('has one curve a band where its series is the band’s field', () => {
-		expect(oneCurve('species', 'species')).toBe(true);
-		expect(oneCurve('species', 'sex')).toBe(false);
-		expect(oneCurve('species', count())).toBe(false);
 	});
 
 	it('its widest value, gaps left out', () => {
