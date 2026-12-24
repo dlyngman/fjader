@@ -223,6 +223,15 @@ describe('a histogram adopting a sibling kde()’s stat', () => {
 		expect(distributionKeyOf({ x: 'delay', y: count() })).toBeNull();
 	});
 
+	it('of a violin is its spread, given or the count it is by default', () => {
+		const curve = distributionKeyOf({ x: 'species', y: bin('mass') });
+		expect(distributionKeyOf({ x: 'species', y1: bin('mass'), spread: count() })).toBe(curve);
+		expect(distributionKeyOf({ x: 'species', y: bin('mass'), spread: sum('w') })).not.toBe(curve);
+		// Never a value on the axis itself, whose unit is another.
+		expect(distributionKeyOf({ x: count(), y: bin('mass') })).not.toBe(curve);
+		expect(distributionKeyOf({ x2: 5, y: bin('mass') })).toBeNull();
+	});
+
 	it('offers: a kde() of density or rate; not one of counts, nor a mark without one', () => {
 		expect(statOffersOf(kdeLine()).map((o) => o.stat)).toEqual(['density']);
 		expect(statOffersOf(kdeLine('rate')).map((o) => o.stat)).toEqual(['rate']);

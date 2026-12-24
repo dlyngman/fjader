@@ -21,6 +21,22 @@
 		 * always runs.
 		 */
 		stack?: boolean;
+		/**
+		 * With a category on `x` and `bin()` on `y`: a histogram-violin, a
+		 * histogram for each category across its band. How wide it is at each bin: a
+		 * count unless this names another measure. The widest fills its band.
+		 */
+		spread?: FieldRef;
+		/**
+		 * Drawn both ways from the middle of its band (its default; not with `side`),
+		 * or `'split'`: two groups back to back, by `group`'s field, else the fill's.
+		 */
+		mirror?: boolean | 'split';
+		/** One half of it: on this side of the middle of its band. */
+		side?: 'left' | 'right';
+		/** Side by side in the band, by the fill's field (`true`) or another. */
+		group?: boolean | FieldRef;
+		/** Default 1; 0.5 where a histogram-violin's series overlap. */
 		opacity?: number;
 		preferredYScaleType?: ScaleType | null;
 		fitDomain?: FitDomainProp;
@@ -30,7 +46,10 @@
 		 * `count()` or `sum()` over bins.
 		 */
 		stat?: BinStat;
-		/** A density's total: the facet's (true, the default) or each series' own. */
+		/**
+		 * A density's total: the facet's (true, the default) or each series' own,
+		 * which a histogram-violin's shapes have by default.
+		 */
 		common?: boolean;
 		onMarkLOD?: (surface: MarkParamSurface | null) => void;
 	}
@@ -49,8 +68,12 @@
 		y2: y2Prop = null,
 		fill = null,
 		stack = undefined,
+		spread = undefined,
+		mirror = undefined,
+		side = undefined,
+		group = undefined,
 		scheme,
-		opacity = 1,
+		opacity = undefined,
 		limit,
 		preferredYScaleType = null,
 		transforms = [],
@@ -84,6 +107,10 @@
 			y2: () => y2Prop,
 			fill: () => fill,
 			stack: () => stack,
+			spread: () => spread,
+			mirror: () => mirror,
+			side: () => side,
+			group: () => group,
 			scheme: () => scheme,
 			opacity: () => opacity,
 			transforms: () => transforms,

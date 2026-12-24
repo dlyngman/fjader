@@ -94,14 +94,17 @@ export function rebinningAxisOf(
 
 /**
  * Why a mark's `stat` cannot apply, or null: a rate or a density divides a
- * total over bins (a `count()` or a `sum()`); an average per bin has none.
+ * total over bins (a `count()` or a `sum()`); an average per bin has none. A
+ * violin's total is its `spread`.
  */
 export function binStatProblem(
 	stat: string | null | undefined,
 	select: Record<string, unknown>
 ): string | null {
 	if (!stat || stat === 'count') return null;
-	return rebinChangesUnit(select, [])
+	const binned = [select.x, select.x1, select.y, select.y1].some(isBinExpression);
+	const total = select.spread != null ? binned && isMass(select.spread) : null;
+	return (total ?? rebinChangesUnit(select, []))
 		? null
 		: `stat="${stat}" needs a count() or sum() over bins on the other axis`;
 }
@@ -160,8 +163,24 @@ export function kdeAxisTitle(
  * not divided by the bin's width as a kde()'s density and rate are.
  */
 export function spreadUnitIsBins(spread: unknown, transforms: readonly Transform[]): boolean {
+	return isMass(spread) && dividedBy(transforms) === null;
+}
+
+/** What a mark's bins are divided into: by its kde(), or its stat (binStat). Null: totals as they are. */
+function dividedBy(transforms: readonly Transform[]): 'density' | 'rate' | null {
 	const kde = transforms.find(isKdeTransform);
-	return isMass(spread) && (!kde || kde.kde.stat === 'count');
+	const stat = kde ? kde.kde.stat : transforms.find(isBinStatTransform)?.binStat.stat;
+	return !stat || stat === 'count' ? null : stat;
+}
+
+/**
+ * The unit of a violin's widths, where they are of one whatever its bins: a
+ * density (per unit of the binned axis, whatever it is a density of), or a rate
+ * of what it counts. Null otherwise: a total a bin, an average.
+ */
+export function spreadUnitOf(spread: unknown, transforms: readonly Transform[]): string | null {
+	const by = isMass(spread) ? dividedBy(transforms) : null;
+	return by === 'rate' ? `rate of ${String(spread)}` : by;
 }
 
 /** What distributionAxisOf reads and withDistributionAxis sets. */

@@ -7,7 +7,7 @@ import type { ExprNode, SelectQuery } from '@uwdata/mosaic-sql';
 import type { SqlTransform, Transform, MarkConfig } from '$lib/types';
 import { binEdgeAlias } from '$lib/sql/bin';
 import { valueAxisOf } from './value-axis';
-import { getSelectAliases, passthroughSelect, stackSeriesOf } from './shared';
+import { getSelectAliases, passthroughSelect, rawSql, stackSeriesOf } from './shared';
 
 /** What a histogram's bins show: the total, the total per unit of the binned axis, or a density. */
 export type BinStat = 'count' | 'density' | 'rate';
@@ -23,6 +23,10 @@ export interface BinStatTransform extends SqlTransform {
 	};
 }
 
+/** The channels it divides: the value axis's, or a violin's spread. */
+const measuresOf = (config: MarkConfig | undefined, valueAxis: 'x' | 'y') =>
+	config?.bandSpread ? ['spread'] : [valueAxis, `${valueAxis}1`, `${valueAxis}2`];
+
 export function isBinStatTransform(t: Transform): t is BinStatTransform {
 	return t.type === 'binStat';
 }
@@ -32,6 +36,9 @@ export function isBinStatTransform(t: Transform): t is BinStatTransform {
  * width (`rate`), or by its width and the total of every bin (`density`: area
  * 1). `common` (default true): one total for the facet, so stacked series add
  * up to the whole's density; false: each series its own, area 1 each.
+ *
+ * A violin's (MarkConfig.bandSpread) total is its `spread`, across its bands: its
+ * mark gives `common: false` by default, area 1 a shape, as a kde()'s are.
  *
  * The SQL on the grouped (and padded) result, so a preagg table answers it as
  * the base table does. Mark-agnostic: the value axis is the mark's
@@ -78,13 +85,14 @@ export function binStat(
 		// The value channels it divides, in DOUBLE.
 		realOutputs(aliases: string[], config?: MarkConfig) {
 			const valueAxis = given ?? (valueAxisOf(config) === 'x' ? 'x' : 'y');
-			return [valueAxis, `${valueAxis}1`, `${valueAxis}2`].filter((ch) => aliases.includes(ch));
+			return measuresOf(config, valueAxis).filter((ch) => aliases.includes(ch));
 		},
 		apply(query: SelectQuery, config?: MarkConfig) {
 			const aliases = getSelectAliases(query);
-			const valueAxis = given ?? (valueAxisOf(config) === 'x' ? 'x' : 'y');
+			const spread = config?.bandSpread ?? null;
+			const valueAxis = spread?.band ?? given ?? (valueAxisOf(config) === 'x' ? 'x' : 'y');
 			const bandAxis = valueAxis === 'x' ? 'y' : 'x';
-			const value = config?.[valueAxis];
+			const value = spread ? 'spread' : config?.[valueAxis];
 			// The bins' extent channels by axis, whichever of them the config names
 			// (a rect's names x2).
 			const lower = `${bandAxis}1`;
@@ -108,25 +116,27 @@ export function binStat(
 			let denominator = width;
 			if (stat === 'density') {
 				const common = readCommon();
-				const keys: ExprNode[] = [];
-				if (aliases.includes('__facet')) keys.push(column('__facet') as unknown as ExprNode);
-				const series = stackSeriesOf(config);
-				if (!common && typeof series === 'string' && aliases.includes(series)) {
-					keys.push(column(series) as unknown as ExprNode);
-				}
+				// What has a total of its own: a series, and of a violin each shape, by
+				// its band, its colour and its group (some of them one channel).
+				const own = spread
+					? [spread.band, 'fill', config?.series, spread.group]
+					: [stackSeriesOf(config)];
+				const keys = new Set(
+					['__facet', ...(common ? [] : own)].filter(
+						(ch): ch is string => typeof ch === 'string' && aliases.includes(ch)
+					)
+				);
 				const over =
-					keys.length === 0
+					keys.size === 0
 						? sqlTag`OVER ()`
-						: keys.length === 1
-							? sqlTag`OVER (PARTITION BY ${keys[0]})`
-							: sqlTag`OVER (PARTITION BY ${keys[0]}, ${keys[1]})`;
+						: rawSql(`OVER (PARTITION BY ${[...keys].map((ch) => `${column(ch)}`).join(', ')})`);
 				const v = sqlTag`CAST(${column(value)} AS DOUBLE)`;
 				const total = sqlTag`SUM(${v}) FILTER (WHERE NOT isnan(${v})) ${over}`;
 				denominator = sqlTag`(${total} * ${width})`;
 			}
 
 			const out = passthroughSelect(aliases);
-			for (const channel of [valueAxis, `${valueAxis}1`, `${valueAxis}2`]) {
+			for (const channel of measuresOf(config, valueAxis)) {
 				if (!aliases.includes(channel)) continue;
 				out[channel] =
 					sqlTag`COALESCE(CAST(${column(channel)} AS DOUBLE) / NULLIF(${denominator}, 0), 0)`;

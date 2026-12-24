@@ -137,6 +137,9 @@ export function createChartContext(parts: ChartContextParts, own: ChartContextOw
 		get readout() {
 			return parts.chartReadout;
 		},
+		get spreadScales() {
+			return parts.scales()?.spreadScales ?? null;
+		},
 		get xScaleState() {
 			return parts.scales()?.xScaleState;
 		},

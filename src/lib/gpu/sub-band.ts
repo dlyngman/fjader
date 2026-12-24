@@ -114,12 +114,17 @@ export function subBandShare(count: number): number {
  * NULL group left out of the query still has a place there. The entrance grows the spread, not the position:
  * a band axis has no 0 to grow from.
  */
-export function bandSpreadWGSL(axis: 'x' | 'y', binding: number): string {
+export function bandSpreadWGSL(
+	axis: 'x' | 'y',
+	binding: number,
+	/** For a shader that has GROUPED_BAND_WGSL already. */
+	groupedBand = GROUPED_BAND_WGSL
+): string {
 	const [band, along] = axis === 'x' ? ['X', 'Y'] : ['Y', 'X'];
 	const at = axis === 'x' ? 'middle + across, along' : 'along, middle + across';
 	return /* wgsl */ `
     ${LANE_WGSL}
-    ${GROUPED_BAND_WGSL}
+    ${groupedBand}
     // group: how many sub-bands, or for two halves the id of the one towards the start.
     struct BandSpread { slot: u32, side: u32, groupScale: u32, group: u32 };
     @group(1) @binding(${binding}) var<uniform> bandSpread: BandSpread;

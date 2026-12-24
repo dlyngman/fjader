@@ -475,6 +475,17 @@ export interface RectXMarkSpec extends BaseMarkSpec {
 	fill?: ColorChannelSpec | null;
 	/** Whether rows at one place stack (default); `false` draws each from zero. */
 	stack?: boolean;
+	/**
+	 * With a category on `x` and a bin on `y`: a histogram-violin, and how wide
+	 * it is at each bin (default a count); see RectXMark.
+	 */
+	spread?: FieldSpec;
+	/** Both ways from the middle of its band (its default), or two groups back to back. */
+	mirror?: boolean | 'split';
+	/** One half of it: on this side of the middle of its band. */
+	side?: 'left' | 'right';
+	/** Side by side in the band, by the fill's field (`true`) or another. */
+	group?: boolean | FieldSpec;
 	opacity?: number;
 	inset?: number;
 	dx?: number;
@@ -498,6 +509,17 @@ export interface RectYMarkSpec extends BaseMarkSpec {
 	fill?: ColorChannelSpec | null;
 	/** Whether rows at one place stack (default); `false` draws each from zero. */
 	stack?: boolean;
+	/**
+	 * With a category on `y` and a bin on `x`: a histogram-violin, and how wide
+	 * it is at each bin (default a count); see RectYMark.
+	 */
+	spread?: FieldSpec;
+	/** Both ways from the middle of its band (its default), or two groups back to back. */
+	mirror?: boolean | 'split';
+	/** One half of it: on this side of the middle of its band. */
+	side?: 'top' | 'bottom';
+	/** Side by side in the band, by the fill's field (`true`) or another. */
+	group?: boolean | FieldSpec;
 	opacity?: number;
 	inset?: number;
 	dx?: number;

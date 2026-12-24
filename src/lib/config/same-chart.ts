@@ -228,6 +228,17 @@ function valueKeyOf(select: Record<string, unknown>, axis: 'x' | 'y'): string | 
 }
 
 /**
+ * A violin's value: its `spread`, the count of rows it is by default, across the
+ * category on `axis`. Null where nothing is there. Never the key of a value ON
+ * the axis: bars up an axis and a width across a band are not one unit.
+ */
+function spreadKeyOf(select: Record<string, unknown>, axis: 'x' | 'y'): string | null {
+	const band = select[axis] ?? select[`${axis}2`];
+	if (band == null || typeof band === 'number') return null;
+	return `spread ${String(select.spread ?? 'count(*)')}`;
+}
+
+/**
  * What a histogram and a kde() must share to share a stat: the binned axis
  * and field, and the value (a count() beside a count(); a density of weights
  * is another distribution than one of rows). Null without bins on one axis
@@ -238,7 +249,8 @@ export function distributionKeyOf(select: Record<string, unknown>): string | nul
 	const y = [select.y, select.y1].find(isBinExpression);
 	if (!x === !y) return null;
 	const bins = (x ?? y)!;
-	const value = valueKeyOf(select, x ? 'y' : 'x');
+	const axis = x ? 'y' : 'x';
+	const value = valueKeyOf(select, axis) ?? spreadKeyOf(select, axis);
 	return value ? `${x ? 'x' : 'y'}:${binFieldKey(bins)}|${value}` : null;
 }
 

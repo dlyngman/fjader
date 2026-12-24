@@ -1,14 +1,16 @@
 import { describe, expect, it } from 'vitest';
-import { count } from '@uwdata/mosaic-sql';
+import { count, sum } from '@uwdata/mosaic-sql';
 import { bin } from '$lib/sql/bin';
 import { kde } from '$lib/transforms/kde';
-import { stackX } from '$lib/transforms';
+import { binStat, stackX } from '$lib/transforms';
 import {
 	binnedValueAxis,
 	distributionAxisOf,
 	fittedAxisOf,
 	kdeAxisTitle,
-	spreadUnitIsBins
+	spreadUnitIsBins,
+	spreadUnitOf,
+	binStatProblem
 } from '../lifecycle/distribution-axis';
 import { SPREAD_SIDE } from '$lib/gpu/sub-band';
 import { bandSpreadPlan, noBandProblem, splitGroups, widestOf } from './band-spread';
@@ -124,6 +126,28 @@ describe('a violin’s band', () => {
 		expect(spreadUnitIsBins(count(), [kde({ stat: 'count' })])).toBe(true);
 		expect(spreadUnitIsBins(count(), [kde()])).toBe(false);
 		expect(spreadUnitIsBins('weight', [])).toBe(false);
+		expect(spreadUnitIsBins(count(), [binStat('density')])).toBe(false);
+	});
+
+	it('shares its width’s unit where that is the same whatever the bins', () => {
+		expect(spreadUnitOf(count(), [kde()])).toBe('density');
+		// A density of weights is per unit of the axis too, and so is a histogram's.
+		expect(spreadUnitOf(sum('w'), [binStat('density')])).toBe('density');
+		expect(spreadUnitOf(count(), [binStat('rate')])).toBe(
+			spreadUnitOf(count(), [kde({ stat: 'rate' })])
+		);
+		expect(spreadUnitOf(sum('w'), [kde({ stat: 'rate' })])).not.toBe(
+			spreadUnitOf(count(), [kde({ stat: 'rate' })])
+		);
+		for (const transforms of [[], [kde({ stat: 'count' })]])
+			expect(spreadUnitOf(count(), transforms)).toBeNull();
+		expect(spreadUnitOf('weight', [kde()])).toBeNull();
+	});
+
+	it('takes a stat over its spread, a total over bins', () => {
+		expect(binStatProblem('density', select)).toBeNull();
+		expect(binStatProblem('density', { ...select, spread: 'weight' })).toContain('needs a count()');
+		expect(binStatProblem('density', { ...select, y: 'mass' })).toContain('needs a count()');
 	});
 
 	it('is no value axis: not held, fitted or titled as one', () => {

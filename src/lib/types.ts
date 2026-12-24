@@ -801,6 +801,9 @@ export interface ChartContext {
 	/** A gesture's readout in the margins (ChartReadout); null outside a chart container. */
 	readonly readout?: import('$lib/components/charts/ChartReadout.svelte').ChartReadout | null;
 
+	/** What the chart's violins measure their widths on; null until its scales are made. */
+	readonly spreadScales?: import('$lib/scales/SpreadScales').SpreadScales | null;
+
 	// Data points
 	readonly currentXDataPoint: number | null | undefined;
 	readonly currentYDataPoint: number | null | undefined;

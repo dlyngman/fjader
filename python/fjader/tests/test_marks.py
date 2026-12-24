@@ -110,7 +110,7 @@ class TestStack:
 
 class TestGroup:
     @pytest.mark.parametrize(
-        "mark", [fj.area_x, fj.area_y, fj.dot, fj.bar_x, fj.bar_y, fj.rule_x, fj.rule_y, fj.tick_x, fj.tick_y]
+        "mark", [fj.area_x, fj.area_y, fj.rect_x, fj.rect_y, fj.dot, fj.bar_x, fj.bar_y, fj.rule_x, fj.rule_y, fj.tick_x, fj.tick_y]
     )
     def test_group(self, mark):
         assert "group" not in mark(table="t", x="a", y="b").to_mark_dict()
@@ -222,7 +222,7 @@ class TestAreaMarks:
         d = m.to_mark_dict()
         assert d["mark"] == "areaX"
 
-    @pytest.mark.parametrize("mark, side", [(fj.area_x, "right"), (fj.area_y, "top")])
+    @pytest.mark.parametrize("mark, side", [(fj.area_x, "right"), (fj.area_y, "top"), (fj.rect_x, "left"), (fj.rect_y, "bottom")])
     def test_violin(self, mark, side):
         plain = mark(table="t", x="a", y="b").to_mark_dict()
         assert not {"spread", "mirror", "side"} & plain.keys()
