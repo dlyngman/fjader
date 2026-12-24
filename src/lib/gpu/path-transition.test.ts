@@ -1,3 +1,4 @@
+import { laneCode, laneId } from './lane-code';
 import { describe, it, expect } from 'vitest';
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, writeFileSync } from 'node:fs';
@@ -249,6 +250,47 @@ describe('extract', () => {
 		expect(as(slot(out, 8, 2))).toEqual([9, 19, 29]);
 		expect(as(slot(out, 8, 4))).toEqual([104, 114, 124]);
 		expect(as(slot(out, 8, 5))).toEqual([109, 119, 129]);
+	});
+
+	it('a violin’s curves each by their lane: by their series ids they would all be the first band’s', () => {
+		// Two bands of the same two series, two bins, bin first.
+		const lanes = [laneCode(0, 0), laneCode(0, 1), laneCode(1, 0), laneCode(1, 1)];
+		const rows = [0, 1].flatMap((b) => lanes.map((lane, s) => ({ b, lane, a: b * 10 + s })));
+		const side = (series: number[]) =>
+			runs(
+				rows.map((r) => r.b * 10),
+				rows.map((r) => r.a),
+				{ layout: { kind: 'grid', bins: 2, series: 4 }, series }
+			);
+		const read = (series: number[], slotSeries: number[]) => {
+			const out = extractReference(LINE, side(series), {
+				slotSeries,
+				facets: 1,
+				stride: 4,
+				segCap: 1
+			});
+			return slotSeries.map((_, k) => as(slot(out, 4, k)));
+		};
+		expect(
+			read(
+				rows.map((r) => Math.fround(r.lane)),
+				lanes
+			)
+		).toEqual([
+			[0, 10],
+			[1, 11],
+			[2, 12],
+			[3, 13]
+		]);
+		expect(
+			read(
+				rows.map((r) => laneId.series(r.lane)),
+				[0, 1]
+			)
+		).toEqual([
+			[0, 10],
+			[1, 11]
+		]);
 	});
 
 	it('finds a run’s rows by looking, in whatever order series and facets come', () => {

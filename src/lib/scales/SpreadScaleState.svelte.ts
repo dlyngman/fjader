@@ -64,13 +64,24 @@ export class SpreadScaleState extends LinearScaleState {
 		this.#write();
 	}
 
-	/** Half the band is `widest` from now on: eased to, or at once. The first is at once. */
-	show(widest: number, instant = false): void {
+	/**
+	 * Half the band is `widest` from now on. `eased` springs there; `unit` is a
+	 * change of what the values count (a rebin's counts), which tweens so that
+	 * every value keeps the place it is drawn at (LinearScaleState.discrete); the
+	 * first, and `once`, are there at once.
+	 */
+	show(widest: number, how: 'eased' | 'unit' | 'once' = 'eased'): void {
 		if (!(widest > 0) || !Number.isFinite(widest)) return;
-		const at = instant || !this.#known;
+		const first = !this.#known;
 		this.#known = true;
-		this.domain.set([0, widest], { instant: at });
-		if (at) this.#write();
+		if (how === 'unit' && !first) {
+			this.discrete(() => this.domain.set([0, widest], { instant: true }));
+			return;
+		}
+		this.domain.set([0, widest], { instant: first || how === 'once' });
+		// A scale tweens only once it has been drawn on.
+		if (first) this.entered = true;
+		if (first || how === 'once') this.#write();
 	}
 
 	override updateRenderState(extrapolationDt: number): void {

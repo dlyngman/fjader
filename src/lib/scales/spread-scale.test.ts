@@ -61,8 +61,22 @@ describe('a violin’s spread scale', () => {
 		scale.show(0);
 		scale.show(NaN);
 		expect(writes.at(-1)![2]).toBe(3);
-		scale.show(4, true);
+		scale.show(4, 'once');
 		expect(writes.at(-1)![2]).toBe(4);
+	});
+
+	it('tweens a change of unit from where it is drawn, for the values to keep their place', () => {
+		const { scale, sources, frame, writes } = setup();
+		scale.show(8);
+		scale.show(4, 'unit');
+		// Marks follow it as they do an axis's (ChannelScale.tween).
+		expect(scale.tween).not.toBeNull();
+		expect(scale.tween!.targetParams.domainMax).toBe(4);
+		expect(sources.size).toBe(1);
+		expect(scale.gpuState.domainMax).toBe(8);
+		for (let i = 0; i < 400; i++) frame();
+		expect(scale.tween).toBeNull();
+		expect(writes.at(-1)![2]).toBeCloseTo(4, 6);
 	});
 
 	it('leaves the loop when its mark goes', () => {

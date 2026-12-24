@@ -19,6 +19,7 @@ import { bandSpreadWGSL } from '$lib/gpu/sub-band';
 import { DEFAULT_FILL_COLOR } from '$lib/scales/color-utils';
 import type { ChartContext, WebGPUCanvasContext, CurveType } from '$lib/types';
 import type { RebinSource } from '$lib/gpu/bin-remap';
+import type { ChannelScale } from '$lib/gpu/MorphedChannels';
 import { RUNS } from '$lib/components/marks/lifecycle/row-layout';
 import { foldsBetweenUpdates, landingTracker } from './path-fold';
 
@@ -148,6 +149,8 @@ export interface AreasInputs {
 	 */
 	spreads?: boolean;
 	spreadSlot?: number;
+	/** That slot's scale: what the values travel on between results. */
+	spreadScale?: ChannelScale | null;
 	/**
 	 * The data version whose first write lands at once, not travelling: a
 	 * catch-up result (MarkLifecycleV2.landsFor). 0: none.
@@ -232,6 +235,9 @@ export function areasDriver(context: AreasContext, inputs: AreasInputs): AreasDr
 	const baseMarkType = `${curve === 'linear' ? 'areas' : `areas-${curve}`}${spreadBand ? `-spread-${spreadBand}` : ''}`;
 	const effectiveMarkType = faceted ? `${baseMarkType}-faceted` : baseMarkType;
 
+	/** A violin's values are measured on its own scale, not on the axis of its bands. */
+	const spreadScaleOf = spreadBand ? () => inputs.spreadScale ?? null : null;
+
 	/** The selection activity this shader reads; routing reads the same table. */
 	const ACTIVITY_READS = activityReads('areas', false, spreadBand);
 	/** The activity of the row at `row`, as WGSL. */
@@ -274,6 +280,7 @@ export function areasDriver(context: AreasContext, inputs: AreasInputs): AreasDr
 			offset: UNIFORM_OFFSETS.FILL_OPACITY,
 			value: () => fillOpacity
 		},
+		valueScale: spreadScaleOf ?? undefined,
 		// The renderer this one replaces and is kept as (RendererHost.end).
 		retainId: inputs.markId || undefined,
 		geometry: { vertices: () => createAreaGeometry(resolution), label: `areas-geometry-${curve}` },
@@ -320,6 +327,7 @@ export function areasDriver(context: AreasContext, inputs: AreasInputs): AreasDr
 			layerAlpha: UNIFORM_OFFSETS.LAYER_ALPHA
 		},
 		area: true,
+		spread: spreadScaleOf,
 		seam: () => stacked
 	});
 	/** One sub-segment's quad: what a sample is drawn with (its dots are hidden). */
@@ -716,9 +724,7 @@ export function areasDriver(context: AreasContext, inputs: AreasInputs): AreasDr
 						]
 					: [[AREA_BINDINGS.TOP, topData]],
 				land: landing ? 'all' : undefined,
-				// A violin's spread is on no axis of the chart's: its values are mixed as
-				// they are.
-				scaled: spreadBand ? undefined : bottomMoves ? SCALED_EDGES : SCALED_TOP
+				scaled: bottomMoves ? SCALED_EDGES : SCALED_TOP
 			};
 			if (!bottomMoves) columns.push([AREA_BINDINGS.BOTTOM, bottomData]);
 		} else {

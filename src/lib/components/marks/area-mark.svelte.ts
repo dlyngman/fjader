@@ -13,6 +13,7 @@ import { count } from '@uwdata/mosaic-sql';
 import { laneProblem } from '$lib/gpu/lane-code';
 import type { BandScaleState } from '$lib/scales/BandScaleState.svelte';
 import { LANE_COLUMN } from '$lib/transforms/lane-code';
+import { spreadUnitIsBins } from './lifecycle/distribution-axis';
 import { bandSpreadPlan, noBandProblem, oneCurve } from './utils/band-spread';
 import { BandSpread } from './utils/BandSpread.svelte';
 import { reportPropProblem } from './utils/prop-problem';
@@ -366,6 +367,12 @@ export function areaMark(host: MarkHost, area: AreaChannels): void {
 		values: () => (spreads ? topData : null),
 		// A catch-up result's, not a scrubbed parameter's: that one's width settles.
 		lands: () => !!setup && setup.landsFor > 0 && setup.landsFor === setup.dataVersion,
+		unit: () => {
+			if (!spreadUnitIsBins(spreadValue, effectiveTransforms)) return null;
+			const layout = setup?.rebinSource?.layout();
+			if (!dimData || layout?.kind !== 'grid' || layout.bins < 2) return null;
+			return dimData[layout.series] - dimData[0];
+		},
 		scaleRegistry,
 		gpuCoordinator,
 		chartContext
@@ -553,6 +560,9 @@ export function areaMark(host: MarkHost, area: AreaChannels): void {
 		},
 		get spreadSlot() {
 			return Math.max(0, bandSpread.slot);
+		},
+		get spreadScale() {
+			return bandSpread.scale;
 		},
 		get bottomMoves() {
 			return !spreads && (hasStackTransform || typeof lo !== 'number');

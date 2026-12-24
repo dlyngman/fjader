@@ -805,8 +805,9 @@
 		<p>
 			Each species' body mass as a density across its band, the widest filling it. Brush flipper
 			lengths below: the curves follow, and their widths settle once the brush rests. Until then a
-			narrow curve may reach into its neighbour's band. The values jump to a new shape after a zoom
-			on the mass axis: that transition is not made yet.
+			narrow curve may reach into its neighbour's band. Zoom the mass axis: the bins change, and
+			each curve goes over to its new shape in its own band, its outline with it. Not smoothed, the
+			counts fall as the bins get finer, and the widths stay.
 		</p>
 		{#each Object.keys(VIOLINS) as name (name)}
 			<label><input type="radio" value={name} bind:group={violins} /> {name}</label>

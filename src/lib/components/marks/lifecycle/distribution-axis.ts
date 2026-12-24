@@ -155,6 +155,15 @@ export function kdeAxisTitle(
 	return binnedValueAxis(select)?.value === axis ? kde.kde.stat : undefined;
 }
 
+/**
+ * Whether a violin's widths are in units its bins make: a count or a sum a bin,
+ * not divided by the bin's width as a kde()'s density and rate are.
+ */
+export function spreadUnitIsBins(spread: unknown, transforms: readonly Transform[]): boolean {
+	const kde = transforms.find(isKdeTransform);
+	return isMass(spread) && (!kde || kde.kde.stat === 'count');
+}
+
 /** What distributionAxisOf reads and withDistributionAxis sets. */
 export interface DistributionAxisConfig {
 	select: Record<string, unknown>;

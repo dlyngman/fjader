@@ -16,6 +16,12 @@ export interface BandSpreadOptions {
 	values: () => Float32Array | null;
 	/** Whether that result lands at once (a chart back in view): so does its width. */
 	lands: () => boolean;
+	/**
+	 * How wide its bins are, where that is what a value counts (a count a bin, a
+	 * sum): other bins are then another unit. Null where the values do not
+	 * follow it (a density).
+	 */
+	unit: () => number | null;
 	scaleRegistry: ScaleRegistry;
 	gpuCoordinator: GPUCoordinator | null;
 	chartContext: ChartContext;
@@ -33,6 +39,8 @@ export interface BandSpreadOptions {
 export class BandSpread {
 	#scale: SpreadScaleState | null = $state.raw(null);
 	#slot = $state(-1);
+	/** The bins' width at the last result, where it is the values' unit. */
+	#unit: number | null = null;
 
 	constructor(options: BandSpreadOptions) {
 		const { scaleRegistry, gpuCoordinator, chartContext } = options;
@@ -75,10 +83,16 @@ export class BandSpread {
 			const values = options.values();
 			if (!scale || !values) return;
 			const lands = untrack(options.lands);
+			const unit = untrack(options.unit);
 			const widest = widestOf(values);
-			if (!scale.known || lands) {
+			// By more than an f32's edges differ from bin to bin.
+			const rebinned =
+				unit !== null && this.#unit !== null && Math.abs(unit / this.#unit - 1) > 1e-3;
+			this.#unit = unit;
+			if (!scale.known || lands || rebinned) {
+				// With the curves, whose values are in the new unit from this result on.
 				untrack(() => {
-					scale.show(widest, true);
+					scale.show(widest, lands || !rebinned ? 'once' : 'unit');
 					this.#redraw(options);
 				});
 				return;

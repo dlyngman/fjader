@@ -7,7 +7,8 @@ import {
 	binnedValueAxis,
 	distributionAxisOf,
 	fittedAxisOf,
-	kdeAxisTitle
+	kdeAxisTitle,
+	spreadUnitIsBins
 } from '../lifecycle/distribution-axis';
 import { bandSpreadPlan, noBandProblem, oneCurve, widestOf } from './band-spread';
 
@@ -86,6 +87,13 @@ describe('what a violin draws', () => {
 
 describe('a violin’s band', () => {
 	const select = { x: 'species', y: bin('mass'), spread: count() };
+
+	it('is measured in its bins’ units only where a value is a total a bin', () => {
+		expect(spreadUnitIsBins(count(), [])).toBe(true);
+		expect(spreadUnitIsBins(count(), [kde({ stat: 'count' })])).toBe(true);
+		expect(spreadUnitIsBins(count(), [kde()])).toBe(false);
+		expect(spreadUnitIsBins('weight', [])).toBe(false);
+	});
 
 	it('is no value axis: not held, fitted or titled as one', () => {
 		expect(binnedValueAxis(select)).toBeNull();
