@@ -441,6 +441,9 @@ def area_y(
     y2: FieldSpec | None = None,
     fill: ColorChannel | None = None,
     stack: bool | None = None,
+    spread: FieldSpec | None = None,
+    mirror: bool | None = None,
+    side: Literal["top", "bottom"] | None = None,
     by: FieldSpec | None = None,
     fill_opacity: float | None = None,
     stroke: str | None = None,
@@ -466,6 +469,12 @@ def area_y(
 ) -> AreaYMark:
     """Vertical area mark (x dimension, y1/y2 boundaries).
 
+    With a category on ``y`` and ``fj.bin()`` on ``x`` it is a violin: a curve for each
+    category across its band, usually smoothed::
+
+        fj.area_y(data=df, y="species", x=fj.bin("body_mass"), fill="species",
+                  transforms=[fj.kde()])
+
     Args:
         table: Table name in DuckDB.
         x: X position — column name, aggregate, or bin.
@@ -475,11 +484,16 @@ def area_y(
         fill: Fill color — column name for color scale (also groups into series); ``fj.colors()`` for explicit colours.
         stack: Whether series stack. By default they do, except after ``fj.kde()``, whose
             curves overlay from zero. ``False`` overlays them; ``True`` stacks them after a
-            ``fj.kde()`` too.
+            ``fj.kde()`` too. A violin's series always overlay.
+        spread: How wide a violin is at each bin: a count unless this names another
+            measure, such as ``"sum(weight)"``. The widest fills its band.
+        mirror: Whether a violin is drawn both ways from the middle of its band (the
+            default). Not with ``side``.
+        side: One half of a violin, on this side of the middle of its band: ``'top'`` or ``'bottom'``.
         by: One path per value of this column or expression (overrides the implicit grouping by ``fill``).
-        fill_opacity: Fill opacity (0–1).
+        fill_opacity: Fill opacity (0–1): 0.5 by default, 1 where the series stack.
         stroke: CSS color for area outline (e.g. ``'#333'``). Not data-driven.
-        stroke_width: Outline width in pixels.
+        stroke_width: Outline width in pixels: none by default, 1.5 on a violin.
         dot_radius: Radius of dots at data points (0 to hide).
         auto_dots: Density-based dot fading — show dots when data is sparse.
         curve: Interpolation curve type (e.g. ``'monotone'``, ``'step'``).
@@ -518,7 +532,8 @@ def area_y(
             ``False`` keeps the axis at its first result's domain.
     """
     return AreaYMark(
-        data=data, table=table, x=x, y=y, y1=y1, y2=y2, fill=fill, stack=stack, by=by,
+        data=data, table=table, x=x, y=y, y1=y1, y2=y2, fill=fill, stack=stack,
+        spread=spread, mirror=mirror, side=side, by=by,
         fill_opacity=fill_opacity, stroke=stroke, stroke_width=stroke_width,
         dot_radius=dot_radius, auto_dots=auto_dots, curve=curve,
         preferred_x_scale_type=preferred_x_scale_type,
@@ -541,6 +556,9 @@ def area_x(
     x2: FieldSpec | None = None,
     fill: ColorChannel | None = None,
     stack: bool | None = None,
+    spread: FieldSpec | None = None,
+    mirror: bool | None = None,
+    side: Literal["left", "right"] | None = None,
     by: FieldSpec | None = None,
     fill_opacity: float | None = None,
     stroke: str | None = None,
@@ -566,6 +584,12 @@ def area_x(
 ) -> AreaXMark:
     """Horizontal area mark (y dimension, x1/x2 boundaries).
 
+    With a category on ``x`` and ``fj.bin()`` on ``y`` it is a violin: a curve for each
+    category across its band, usually smoothed::
+
+        fj.area_x(data=df, x="species", y=fj.bin("body_mass"), fill="species",
+                  transforms=[fj.kde()])
+
     Args:
         table: Table name in DuckDB.
         y: Y position — column name, aggregate, or bin.
@@ -575,11 +599,16 @@ def area_x(
         fill: Fill color — column name for color scale (also groups into series); ``fj.colors()`` for explicit colours.
         stack: Whether series stack. By default they do, except after ``fj.kde()``, whose
             curves overlay from zero. ``False`` overlays them; ``True`` stacks them after a
-            ``fj.kde()`` too.
+            ``fj.kde()`` too. A violin's series always overlay.
+        spread: How wide a violin is at each bin: a count unless this names another
+            measure, such as ``"sum(weight)"``. The widest fills its band.
+        mirror: Whether a violin is drawn both ways from the middle of its band (the
+            default). Not with ``side``.
+        side: One half of a violin, on this side of the middle of its band: ``'left'`` or ``'right'``.
         by: One path per value of this column or expression (overrides the implicit grouping by ``fill``).
-        fill_opacity: Fill opacity (0–1).
+        fill_opacity: Fill opacity (0–1): 0.5 by default, 1 where the series stack.
         stroke: CSS color for area outline (e.g. ``'#333'``). Not data-driven.
-        stroke_width: Outline width in pixels.
+        stroke_width: Outline width in pixels: none by default, 1.5 on a violin.
         dot_radius: Radius of dots at data points (0 to hide).
         auto_dots: Density-based dot fading — show dots when data is sparse.
         curve: Interpolation curve type.
@@ -618,7 +647,8 @@ def area_x(
             ``False`` keeps the axis at its first result's domain.
     """
     return AreaXMark(
-        data=data, table=table, y=y, x=x, x1=x1, x2=x2, fill=fill, stack=stack, by=by,
+        data=data, table=table, y=y, x=x, x1=x1, x2=x2, fill=fill, stack=stack,
+        spread=spread, mirror=mirror, side=side, by=by,
         fill_opacity=fill_opacity, stroke=stroke, stroke_width=stroke_width,
         dot_radius=dot_radius, auto_dots=auto_dots, curve=curve,
         preferred_x_scale_type=preferred_x_scale_type,

@@ -52,6 +52,7 @@ export const FIELD_CHANNELS = new Set([
 	'fill',
 	'r',
 	'by',
+	'spread',
 	'text'
 ]);
 

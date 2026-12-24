@@ -220,6 +220,33 @@ describe('rules and ticks through export and back', () => {
 		expect(kinds()).toEqual(['line', 'line', 'ruleX']);
 	});
 
+	it.each([
+		['areax', 'right'],
+		['areay', 'top']
+	])('a violin on %s: its spread the same SQL, its side and mirror as given', (markType, side) => {
+		const through = (props: Record<string, unknown>) => {
+			const config = new ChartConfig();
+			const getters = Object.entries({ table: 't', x: 'a', y: 'b', ...props });
+			config.registerMark(
+				'v',
+				markType,
+				Object.fromEntries(getters.map(([key, value]) => [key, () => value]))
+			);
+			const [spec] = exported(config);
+			return { spec, props: resolveMarkEntry(spec).props };
+		};
+		const half = through({ spread: sum('w'), mirror: false, side });
+		expect(half.spec).toMatchObject({ spread: 'sum(w)', mirror: false, side });
+		expect(half.props).toMatchObject({ mirror: false, side });
+		expect(String(half.props.spread)).toBe(String(sum('w')));
+		expect(through({ spread: 'w' }).props.spread).toBe('w');
+		const written = through({ spread: sql`sum("w") / 2` });
+		expect(written.spec).toMatchObject({ spread: { sql: 'sum("w") / 2' } });
+		expect(String(written.props.spread)).toBe('sum("w") / 2');
+		const plain = through({ spread: undefined, mirror: undefined, side: undefined });
+		for (const prop of ['spread', 'mirror', 'side']) expect(plain.spec).not.toHaveProperty(prop);
+	});
+
 	it.each(['bary', 'dot'])(
 		'a group on %s: true for the colour’s field, a field, or left out',
 		(markType) => {

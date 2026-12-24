@@ -34,8 +34,9 @@
 	 * 17. Violins: a density for each species, mirrored, one side of its band
 	 *    under jittered dots, lying down, a curve a sex in each band, and in
 	 *    facets.
-	 * 18. An area whose fill and by are one field, as one coloured by it alone.
-	 * 19. Violins that cannot be drawn as asked.
+	 * 18. Violins from a spec, whole and one half, as Python writes them.
+	 * 19. An area whose fill and by are one field, as one coloured by it alone.
+	 * 20. Violins that cannot be drawn as asked.
 	 *
 	 * Record, brush chart 4 by hand, Stop, Save log: box-morph.json, with every
 	 * frame, statement and transition between, to tell a dropped frame from
@@ -180,6 +181,24 @@
 			{ mark: 'tickY', x: 'species', y: 'median(body_mass)', stroke: MEDIAN, group: 'sex' }
 		].map((m) => ({ group: true, ...m, table: 'shapes_penguins', selection: 'flipper' }))
 	};
+	/** Chart 18: a whole violin, and one half of it. */
+	const VIOLIN_SPECS = [{}, { side: 'left' }].map((props) => ({
+		xLabel: 'species',
+		yLabel: 'body mass (g)',
+		height: 300,
+		marks: [
+			{
+				mark: 'areaX',
+				table: 'shapes_penguins',
+				x: 'species',
+				y: { bin: 'body_mass', steps: 60 },
+				fill: 'species',
+				transforms: [{ transform: 'kde' }],
+				selection: 'flipper',
+				...props
+			}
+		]
+	}));
 	const boxSpec = {
 		xLabel: 'cut',
 		yLabel: 'price ($)',
@@ -900,7 +919,16 @@
 			</ChartContainer>
 		</div>
 
-		<h3>18. One field as fill and by</h3>
+		<h3>18. Violins from a spec</h3>
+		<p>
+			The first is chart 17's first, smoothed to area 1 each: the same under the brush and a zoom.
+			The second is the left half of it.
+		</p>
+		{#each VIOLIN_SPECS as spec, i (i)}
+			<PlotFromSpec {spec} />
+		{/each}
+
+		<h3>19. One field as fill and by</h3>
 		<p>The two charts are the same, under the brush too.</p>
 		{#each [undefined, 'species'] as by (by ?? 'none')}
 			<div class="panel">
@@ -918,7 +946,7 @@
 			</div>
 		{/each}
 
-		<h3>19. Violins that cannot be drawn as asked</h3>
+		<h3>20. Violins that cannot be drawn as asked</h3>
 		<p>Each chart says why: a stack, mirror off with no side, no bins, and no category.</p>
 		{#each [{ x: 'species', y: bin('body_mass'), stack: true }, { x: 'species', y: bin('body_mass'), mirror: false }, { x: 'species', y: 'body_mass' }, { x: 'flipper_length', y: 'body_mass', side: 'right' }] as props, i (i)}
 			<div class="panel short">
