@@ -135,6 +135,8 @@ The Python package's widget and Streamlit bundles are build output and not in gi
 
 The pages under `src/routes/` are development and test pages for working on fjader, not documentation. They read the example data that `npm run fetch-data` downloads.
 
+How the GPU side is laid out, and what to do when a shader runs out of storage buffers, is in `docs/gpu-architecture.md`; how performance is measured, in `docs/measuring.md`.
+
 ## Acknowledgements
 
 fjader takes ideas from two projects, and in places code from Mosaic:
