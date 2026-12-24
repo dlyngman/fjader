@@ -7,7 +7,7 @@ import type { SubBands } from '$lib/gpu/sub-band';
 import type { MarkSetupState } from './mark-types';
 import type { MarkColor } from './MarkColor.svelte';
 import { MarkSeries } from './MarkSeries.svelte';
-import { groupPlan, subBandProblem, type GroupProp } from './sub-band-slots';
+import { groupPlan, subBandProblem, type GroupProp } from './group-plan';
 
 /** The channel a grouping field of its own is selected on. */
 export const GROUP_CHANNEL = 'group';

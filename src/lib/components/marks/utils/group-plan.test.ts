@@ -3,7 +3,7 @@ import { count } from '@uwdata/mosaic-sql';
 import { scaleBand } from 'd3-scale';
 import { bin } from '$lib/sql/bin';
 import { SUB_BAND_PADDING, SUB_BAND_WGSL, subBandEdges } from '$lib/gpu/sub-band';
-import { groupPlan, subBandProblem, type GroupProp } from './sub-band-slots';
+import { groupPlan, subBandProblem, type GroupProp } from './group-plan';
 
 const plan = (group: GroupProp, color: unknown = 'species', band: unknown = 'island') =>
 	groupPlan({ group, color, colorProp: 'fill', band, name: 'BarMarkY' });
