@@ -43,6 +43,7 @@ import {
 import { WINDOW_TIME_PREFIX, isWindowTimeColumn } from '$lib/sql/window-time';
 import type { BinPadding, BinWindow } from '$lib/types';
 import { binWindowSourceFilter } from '$lib/transforms';
+import { castDouble, isDoubleColumn } from '$lib/sql/double-column';
 import { dimMatch, ident } from '$lib/sql/text';
 
 // ---------------------------------------------------------------------------
@@ -340,6 +341,11 @@ export function castReal(expr: unknown): ExprNode {
 	return coalesce(cast(expr as ExprNode, 'REAL'), sql`'NaN'::REAL`) as ExprNode;
 }
 
+/** A measure as its channel's column holds it: a REAL, or a DOUBLE where only JS reads it (isDoubleColumn). */
+export function castMeasure(channel: string | undefined, expr: unknown): ExprNode {
+	return channel !== undefined && isDoubleColumn(channel) ? castDouble(expr) : castReal(expr);
+}
+
 /**
  * The one rule for which select expressions get CAST-wrapped:
  * - aggregates and window functions: always numeric
@@ -364,7 +370,7 @@ export function castNumeric(
 ): unknown {
 	if (expr == null) return expr;
 	if (isAggregateExpression(expr as ExprNode) || isWindowExpression(expr)) {
-		return castReal(expr);
+		return castMeasure(channel, expr);
 	}
 	if (isNode(expr) && !isColumnRef(expr)) {
 		return castReal(expr);
@@ -722,7 +728,7 @@ export function splitWindowSelect(
 			}
 			windowChannels[ch] = outer;
 		} else if (isAggregateExpression(expr as ExprNode)) {
-			innerSelect[ch] = castReal(expr);
+			innerSelect[ch] = castMeasure(ch, expr);
 		} else {
 			innerSelect[ch] = castNumeric(expr, schema, ch);
 			innerGroupBy.push(sqlColumn(ch));

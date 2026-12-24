@@ -65,7 +65,8 @@ def kde(
 
     Args:
         bandwidth: The kernel's standard deviation, in the binned axis's data
-            units. Default: Silverman's rule, per series.
+            units. Default: Silverman's rule, per series; over a
+            ``sum(w)`` by how many rows the weights are worth, whatever w's unit.
         stat: ``"density"`` (default, area 1), ``"rate"`` (per unit of the
             axis) or ``"count"`` (per bin, for a curve on a histogram's axis).
         common: For a density: ``True``, one total for a facet's series, so

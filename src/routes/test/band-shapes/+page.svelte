@@ -34,7 +34,8 @@
 	 * 17. Violins: a density for each species, mirrored, one side of its band
 	 *    under jittered dots, lying down, a curve a sex in each band, and in
 	 *    facets.
-	 * 18. Violins from a spec, whole and one half, as Python writes them.
+	 * 18. Violins from a spec, as Python writes them: whole, one half, and of a
+	 *    sum of weights.
 	 * 19. An area whose fill and by are one field, as one coloured by it alone.
 	 * 20. Violins that cannot be drawn as asked.
 	 *
@@ -181,8 +182,8 @@
 			{ mark: 'tickY', x: 'species', y: 'median(body_mass)', stroke: MEDIAN, group: 'sex' }
 		].map((m) => ({ group: true, ...m, table: 'shapes_penguins', selection: 'flipper' }))
 	};
-	/** Chart 18: a whole violin, and one half of it. */
-	const VIOLIN_SPECS = [{}, { side: 'left' }].map((props) => ({
+	/** Chart 18: a whole violin, one half of it, and one of weighted rows. */
+	const VIOLIN_SPECS = [{}, { side: 'left' }, { spread: 'sum(flipper_length)' }].map((props) => ({
 		xLabel: 'species',
 		yLabel: 'body mass (g)',
 		height: 300,
@@ -922,7 +923,8 @@
 		<h3>18. Violins from a spec</h3>
 		<p>
 			The first is chart 17's first, smoothed to area 1 each: the same under the brush and a zoom.
-			The second is the left half of it.
+			The second is the left half of it. The third weighs each penguin by its flipper length, in mm:
+			nearly the first's shape and as smooth, whatever unit the lengths are in.
 		</p>
 		{#each VIOLIN_SPECS as spec, i (i)}
 			<PlotFromSpec {spec} />

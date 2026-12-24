@@ -20,7 +20,8 @@ import { FilterGroup } from './FilterGroup.svelte';
 import type { MarkHandle } from './MarkHandle.svelte';
 import { TransformCompiler } from '$lib/transforms/TransformCompiler';
 import { dense, filter, having, rank, stackY, topN } from '$lib/transforms';
-import { kdeSpillSelect } from '$lib/components/marks/lifecycle/kde-spill';
+import { kde } from '$lib/transforms/kde';
+import { kdeSpillSelect, kdeSquaresOf } from '$lib/components/marks/lifecycle/kde-spill';
 import { bin } from '$lib/sql/bin';
 import type { BinPadding, MarkConfig, Transform } from '$lib/types';
 import { rowLayoutOf } from '$lib/components/marks/lifecycle/row-layout';
@@ -2099,6 +2100,40 @@ describe('kde()’s linear binning through a preagg table', () => {
 		// g = 1 is x in [250, 500): its spills are there, not zero.
 		const spills = rowsOf(viaPreagg).map((r) => Number(r[3]) + Number(r[4]));
 		expect(spills.some((v) => v > 0)).toBe(true);
+	});
+
+	it('and a sum’s squared weights, past what a REAL holds', async () => {
+		await engine.ensureColumns('t', { categorical: ['g'] });
+		const stats = { x: { min: 0, max: 999 } };
+		const lower = bin('x', { steps: 20 });
+		const y = sum(sql`"x" * 1e18::DOUBLE`);
+		const select = () => ({
+			x1: castReal(lower.resolve(stats, 'linear')),
+			x2: castReal(lower.withOffset(1).resolve(stats, 'linear')),
+			y,
+			...kdeSquaresOf({ x: lower, y }, [kde()])
+		});
+		const viaPreagg = await mark('kde-squares', select());
+		const reference = new FilterGroup();
+		reference.setEngine(engine);
+		const viaBase = await mark('kde-squares-ref', select(), { into: reference });
+
+		await activateToggle(['g']);
+		const toggle = group.registerToggle('g');
+		const referenceToggle = reference.registerToggle('g');
+		await settle([viaPreagg], () => toggle.set([[1]]));
+		expect(nonDDL().at(-1)).toContain('__dplot_preagg_');
+		await settle([viaBase], () => referenceToggle.set([[1]]));
+		expect(nonDDL().at(-1)).not.toContain('__dplot_preagg_');
+		const squares = (handle: typeof viaPreagg) => rowsOf(handle).map((r) => Number(r[3]));
+		const total = squares(viaPreagg).reduce((a, b) => a + b, 0);
+		let want = 0;
+		for (let x = 250; x < 500; x++) want += (x * 1e18) ** 2;
+		expect(want).toBeGreaterThan(3.5e38);
+		expect(total / want).toBeCloseTo(1, 12);
+		squares(viaBase).forEach((v, i) =>
+			expect(Math.abs(squares(viaPreagg)[i] - v)).toBeLessThanOrEqual(1e-12 * want)
+		);
 	});
 });
 

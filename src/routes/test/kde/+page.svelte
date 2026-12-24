@@ -14,7 +14,8 @@
 	 *    after a kde(), each band of area 1) or stacked (a stackY() after it),
 	 *    the bands adding up to area 1.
 	 * 5. Delay as an unstacked density area: its drawn top (y2) smoothed too.
-	 * 4. Distance, with a brush that filters 1 to 3 and 5.
+	 * 6. Delay weighted by distance, in miles and in metres: one curve.
+	 * 4. Distance, with a brush that filters 1 to 3, 5 and 6.
 	 *
 	 * Shift+scroll over a KDE curve, or over empty plot space where a KDE is
 	 * the chart's binned mark, scrubs its bandwidth factor (kde.adjust,
@@ -22,7 +23,7 @@
 	 * The bins (and kde.common) are in the command palette. A palette edit or
 	 * a toggle morphs.
 	 */
-	import { count } from '@uwdata/mosaic-sql';
+	import { count, sql, sum } from '@uwdata/mosaic-sql';
 	import { onMount } from 'svelte';
 	import { initFjader, kde, stackY } from '$lib';
 	import {
@@ -51,6 +52,8 @@
 	// eases the axis and does not rebuild the marks.
 	const counts = [kde({ stat: 'count' })];
 	const density = [kde()];
+	/** Chart 6: a sum of weights in two units. */
+	const METRES = sum(sql`"distance" * 1609.344`);
 	const stackedDensity = [kde(), stackY()];
 	/** Chart 3: the bands stacked, or over one another. */
 	let stacked = $state(true);
@@ -215,7 +218,39 @@
 			</ChartContainer>
 		</div>
 
-		<h3>4. Distance: brush to filter 1 to 3 and 5</h3>
+		<h3>6. Delay weighted by distance, in miles and in metres</h3>
+		<p class="expect">
+			The thin dark line runs along the middle of the wide light one, under the brush too: the
+			default bandwidth goes by how many flights the weights are worth, not by their total, which is
+			1609 times larger in metres. Shift+scroll tunes one line, the hovered one, so they part.
+		</p>
+		<div class="panel">
+			<ChartContainer xLabel="delay (min) #6" yLabel="density (1/min) #6">
+				<Frame />
+				<AxisLeft />
+				<AxisBottom />
+				<LineMark
+					table="kde_flights"
+					x={bin('delay', { steps: 150 })}
+					y={sum('distance')}
+					stroke="#9ecae1"
+					strokeWidth={7}
+					transforms={density}
+					selection="brush"
+				/>
+				<LineMark
+					table="kde_flights"
+					x={bin('delay', { steps: 150 })}
+					y={METRES}
+					stroke="#08306b"
+					strokeWidth={1.5}
+					transforms={density}
+					selection="brush"
+				/>
+			</ChartContainer>
+		</div>
+
+		<h3>4. Distance: brush to filter 1 to 3, 5 and 6</h3>
 		<p class="expect">
 			Brushing here changes the counts above; the curves stay smooth and keep their shape rules.
 		</p>

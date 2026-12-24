@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { combinesSeries, kde, silverman, smoothLane, shiftLane } from './kde';
+import { combinesSeries, kde, KDE_SQUARES, silverman, smoothLane, shiftLane } from './kde';
 import { normalize, stackY, topN, withDenseCategories } from './index';
 import { parseTransforms } from '$lib/spec/TransformParser';
 import { ColumnDataAccessor } from '$lib/data/DataAccessor';
@@ -173,6 +173,34 @@ describe('silverman', () => {
 
 	it('falls back to a bin’s width with nothing to go on', () => {
 		expect(silverman(new Float64Array(10), 10, 0, 2)).toBe(2);
+	});
+
+	it('takes how many rows there are where the weights do not say', () => {
+		const counts = Float64Array.from({ length: 40 }, (_, b) =>
+			Math.round(100 * Math.exp(-((b - 20) ** 2) / 30))
+		);
+		const rows = sum(counts);
+		const h = silverman(counts, 40, 0, 1);
+		for (const unit of [1e-6, 0.001, 200, 1e6]) {
+			expect(
+				silverman(
+					counts.map((c) => c * unit),
+					40,
+					0,
+					1,
+					rows
+				)
+			).toBeCloseTo(h, 9);
+		}
+	});
+
+	it('is a bin’s width for weights that add up to nothing or less, or to one row', () => {
+		// 400 / 5 rows by the squares, and a negative total: no spread to take a root of.
+		const negative = Float64Array.of(-5, 1, -20, 1, -5);
+		expect(silverman(negative, 5, 0, 2, 80)).toBe(2);
+		expect(silverman(Float64Array.of(3, 9, 3), 3, 0, 2, 1)).toBe(2);
+		// A positive total of mixed signs is a number too, whatever its spread.
+		expect(silverman(Float64Array.of(-9, 1, 20, 1, -9), 5, 0, 2, 80)).toBeGreaterThan(0);
 	});
 });
 
@@ -467,5 +495,71 @@ describe('kde(): what it writes', () => {
 		} as const;
 		expect(kde({ bandwidth: 3, stat: 'rate', common: false, boundary: 'zero' }).spec).toEqual(spec);
 		expect(parseTransforms([spec])[0].spec).toEqual(spec);
+	});
+});
+
+describe('a weighted kde()', () => {
+	const bell = normal(50, 12, 400);
+	/** A sum of weights over the bell's rows, `w(row)` each, and their squares. */
+	const weighted = (w: (row: number) => number, squares = true) => {
+		const sums: number[] = [];
+		const squared: number[] = [];
+		let row = 0;
+		for (let b = 0; b < 50; b++) {
+			let total = 0;
+			let square = 0;
+			for (let i = 0; i < Math.round(bell(b * 2, b * 2 + 2)); i++, row++) {
+				total += w(row);
+				square += w(row) ** 2;
+			}
+			sums.push(total);
+			squared.push(square);
+		}
+		const { data, config } = grid(
+			50,
+			2,
+			[(lo) => sums[lo / 2]],
+			squares ? { [KDE_SQUARES]: (b) => squared[b] } : {}
+		);
+		return kde().apply(data, config).getColumn('y') as Float32Array;
+	};
+	const furthest = (a: Float32Array, b: Float32Array) =>
+		Math.max(...a.map((v, i) => Math.abs(v - b[i]))) / Math.max(...a);
+
+	it('of equal weights is the count’s curve, in any unit', () => {
+		const count = weighted(() => 1, false);
+		for (const unit of [0.001, 1, 200, 1e6]) {
+			expect(
+				furthest(
+					count,
+					weighted(() => unit)
+				)
+			).toBeLessThan(1e-5);
+		}
+		// Without the squares the unit is taken for rows.
+		expect(
+			furthest(
+				count,
+				weighted(() => 200, false)
+			)
+		).toBeGreaterThan(0.01);
+	});
+
+	it('of unequal weights does not follow their unit either', () => {
+		const w = (row: number) => 1 + (row % 10) ** 2;
+		expect(
+			furthest(
+				weighted(w),
+				weighted((row) => 1000 * w(row))
+			)
+		).toBeLessThan(1e-5);
+	});
+
+	it('of a few heavy rows is drawn as of about that many', () => {
+		// Four rows of 1000 among 400 of 1: n is about 4.8, not 4396.
+		const heavy = weighted((row) => (row % 100 === 50 ? 1000 : 1));
+		expect(heavy.every(Number.isFinite)).toBe(true);
+		const taken = weighted((row) => (row % 100 === 50 ? 1000 : 1), false);
+		expect(Math.max(...heavy)).toBeLessThan(0.6 * Math.max(...taken));
 	});
 });

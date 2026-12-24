@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { avg, count, isAggregateExpression, sql, sum } from '@uwdata/mosaic-sql';
 import { bin } from '$lib/sql/bin';
-import { kde, KDE_LEFT, KDE_RIGHT } from '$lib/transforms/kde';
-import { kdeSpillOf, kdeSpillSelect } from './kde-spill';
+import { kde, KDE_LEFT, KDE_RIGHT, KDE_SQUARES } from '$lib/transforms/kde';
+import { kdeSpillOf, kdeSpillSelect, kdeSquaresOf } from './kde-spill';
 import type { BinPadding } from '$lib/types';
 
 const NUMERIC: BinPadding = {
@@ -76,5 +76,34 @@ describe('kdeSpillSelect', () => {
 		} as BinPadding;
 		expect(kdeSpillSelect(spill, { x: time })).toEqual({});
 		expect(kdeSpillSelect(spill, null)).toEqual({});
+	});
+});
+
+describe('kdeSquaresOf: which marks ask for their squared weights', () => {
+	const x = bin('v');
+	const of = (select: Record<string, unknown>, options = {}) =>
+		kdeSquaresOf(select, [kde(options)])?.[KDE_SQUARES];
+
+	it('a sum(w) with no fixed bandwidth, whatever its binning: cast before it is squared', () => {
+		const squared = 'sum(CAST(("w") AS DOUBLE) * CAST(("w") AS DOUBLE))';
+		expect(String(of({ x, y: sum('w') }))).toBe(squared);
+		expect(String(of({ x, y: sum('w') }, { binning: 'simple' }))).toBe(squared);
+		expect(String(of({ x, y: sum('w') }, { bandwidth: () => null }))).toBe(squared);
+		expect(String(of({ x: 'species', y: bin('v'), spread: sum('w') }))).toBe(squared);
+	});
+
+	it('of an area between two sums, the first’s', () => {
+		expect(String(of({ x, y: sum('a'), y1: sum('b'), y2: sum('a') }))).toContain('"a"');
+	});
+
+	it('no other: a count, an average, a DISTINCT or FILTERed sum, a fixed bandwidth', () => {
+		expect(of({ x, y: count() })).toBeUndefined();
+		expect(of({ x, y: avg('w') })).toBeUndefined();
+		expect(of({ x, y: avg('w'), y2: sum('w') })).toBeUndefined();
+		expect(of({ x, y: sum('w').distinct() })).toBeUndefined();
+		expect(of({ x, y: sum('w').where(sql`"k" > 1`) })).toBeUndefined();
+		expect(of({ x, y: sum('w') }, { bandwidth: 3 })).toBeUndefined();
+		expect(of({ x: 'v', y: sum('w') })).toBeUndefined();
+		expect(kdeSquaresOf({ x, y: sum('w') }, [])).toBeNull();
 	});
 });

@@ -33,10 +33,12 @@
  * - Deriche (1993), "Recursively Implementing the Gaussian and Its Derivatives" (INRIA RR-1893) — the recursive Gaussian (POLES).
  * - Heer (2021), "Fast & Accurate Gaussian Kernel Density Estimation" (IEEE VIS) — binned O(bins) Gaussian KDE.
  * - Silverman (1986), "Density Estimation for Statistics and Data Analysis" — bandwidth rule of thumb (silverman).
+ * - Kish (1965), "Survey Sampling" — effective sample size of weighted rows (effectiveRows).
  * - Wand (1994), "Fast Computation of Multivariate Kernel Estimators" (JCGS) — linear binning (shiftLane).
  */
 import type { JsTransform, MarkConfig } from '$lib/types';
 import type { DataAccessor } from '$lib/data/DataAccessor';
+import { DOUBLE_PREFIX } from '$lib/sql/double-column';
 
 /** What kde() writes: a density (area 1), a rate per unit of the axis, or a count per bin. */
 export type KdeStat = 'density' | 'rate' | 'count';
@@ -47,7 +49,8 @@ export interface KdeOptions {
 	/**
 	 * The kernel's standard deviation, in the binned axis's data units. A
 	 * getter is read on each result. Absent (or not a positive number):
-	 * Silverman's rule, per series.
+	 * Silverman's rule, per series. Over a `sum(w)` it goes by how many rows
+	 * the weights are worth, not by their total, so w's unit changes nothing.
 	 */
 	bandwidth?: number | (() => number | null | undefined);
 	/** `density` (the default), `rate` or `count`. */
@@ -88,6 +91,12 @@ export type KdeBinning = 'linear' | 'simple';
  */
 export const KDE_LEFT = '__dplot_kde_left';
 export const KDE_RIGHT = '__dplot_kde_right';
+/**
+ * The column of a sum(w)'s squared weights a bin, sum(w²), which the query adds
+ * where the bandwidth is left to Silverman's rule (kde-spill.ts, kdeSquaresOf):
+ * how many rows the sum is worth, whatever w's unit.
+ */
+export const KDE_SQUARES = `${DOUBLE_PREFIX}kde_squares`;
 
 /** The palette's values for `common` (`kde.common`). */
 export const KDE_COMMON = 'common';
@@ -102,6 +111,8 @@ export interface KdeTransform extends JsTransform {
 		/** The authored `common`, before an override; null where it is left to the default (kdeCommon). */
 		readonly common: () => boolean | null;
 		readonly binning: KdeBinning;
+		/** Whether the bandwidth is, or by its getter can be, left to Silverman's rule. */
+		readonly ruled: boolean;
 	};
 }
 
@@ -244,15 +255,26 @@ function divide(ar: number, ai: number, br: number, bi: number): [number, number
  * edge and `width` a bin's width; a count sits at its bin's centre for the
  * spread, and is spread evenly across its bin for the quartiles. Falls back
  * to a bin's width where the rule has nothing to go on.
+ *
+ * `rows` is how many rows the lane stands for where its values are weights and
+ * not counts (effectiveRows); by default what they add up to.
  */
-export function silverman(counts: Float64Array, n: number, start: number, width: number): number {
+export function silverman(
+	counts: Float64Array,
+	n: number,
+	start: number,
+	width: number,
+	rows?: number
+): number {
 	let total = 0;
 	let sum = 0;
 	for (let b = 0; b < n; b++) {
 		total += counts[b];
 		sum += counts[b] * (start + (b + 0.5) * width);
 	}
-	if (!(total > 1)) return width;
+	// The total too: below zero, the squares have no root and the quartiles no place.
+	const size = rows ?? total;
+	if (!(total > 0) || !(size > 1)) return width;
 	const mean = sum / total;
 	let squares = 0;
 	for (let b = 0; b < n; b++) {
@@ -264,7 +286,27 @@ export function silverman(counts: Float64Array, n: number, start: number, width:
 		quantile(counts, n, start, width, total, 0.75) - quantile(counts, n, start, width, total, 0.25);
 	const spread = sd > 0 && iqr > 0 ? Math.min(sd, iqr / 1.34) : Math.max(sd, iqr / 1.34);
 	if (!(spread > 0)) return width;
-	return 0.9 * spread * Math.pow(total, -0.2);
+	return 0.9 * spread * Math.pow(size, -0.2);
+}
+
+/**
+ * How many rows of one weight a lane of weights is worth, (Σw)² / Σw² (Kish's
+ * effective sample size): every row where they weigh the same, fewer the more a
+ * few outweigh the rest, and the same in any unit. `total` is Σw, `squares` the
+ * query's Σw² a bin (KDE_SQUARES), added up over lane (f, s). Undefined where
+ * there is nothing to divide by.
+ */
+function effectiveRows(
+	total: number,
+	squares: ArrayLike<number>,
+	f: number,
+	s: number,
+	bins: number,
+	series: number
+): number | undefined {
+	let sum = 0;
+	for (let b = 0; b < bins; b++) sum += Number(squares[(f * bins + b) * series + s]);
+	return sum > 0 && Number.isFinite(sum) ? (total * total) / sum : undefined;
 }
 
 function quantile(
@@ -409,6 +451,7 @@ export function kde(options: KdeOptions = {}): KdeTransform {
 	};
 	const baseCommon = () => commonOf() ?? null;
 	const boundary: KdeBoundary = options.boundary ?? 'reflect';
+	const ruled = !(typeof given === 'number' && given > 0);
 	const binning: KdeBinning = options.binning ?? 'linear';
 	let warned = '';
 	const warnOnce = (why: string) => {
@@ -428,7 +471,7 @@ export function kde(options: KdeOptions = {}): KdeTransform {
 			...(typeof givenAdjust === 'number' && { adjust: givenAdjust }),
 			...(options.binning !== undefined && { binning: options.binning })
 		},
-		kde: { stat, adjust: baseAdjust, common: baseCommon, binning },
+		kde: { stat, adjust: baseAdjust, common: baseCommon, binning, ruled },
 		apply(data: DataAccessor, config: MarkConfig): DataAccessor {
 			// A violin's measure is its spread, along the axis its bands are not on.
 			const spread = config.bandSpread ?? null;
@@ -483,12 +526,16 @@ export function kde(options: KdeOptions = {}): KdeTransform {
 				leftScratch = new Float64Array(bins);
 				rightScratch = new Float64Array(bins);
 			}
+			const squares = ruled ? (data.getColumn(KDE_SQUARES) as ArrayLike<number> | null) : null;
+			/** What the lane `load` last read added up to, before its spill shift. */
+			let loadedSum = 0;
 			/** Whether the lane `load` last read had no value below zero (before its spill shift). */
 			let loadedNonNegative = true;
 			/** Lane (f, s) of a column into `lane`, shifted when it is spilled; its total, or NaN for a gap. */
 			const load = (name: string, values: ArrayLike<number>, f: number, s: number): number => {
 				const total = loadLane(values, lane, f, s, bins, series);
 				loadedNonNegative = laneNonNegative;
+				loadedSum = total;
 				if (Number.isNaN(total) || !spillLeft || !spillRight || !spilled!.includes(name)) {
 					return total;
 				}
@@ -507,7 +554,13 @@ export function kde(options: KdeOptions = {}): KdeTransform {
 						? NaN
 						: ((typeof fixed === 'number' && fixed > 0
 								? fixed
-								: silverman(lane, bins, at.start, at.width)) *
+								: silverman(
+										lane,
+										bins,
+										at.start,
+										at.width,
+										squares ? effectiveRows(loadedSum, squares, f, s, bins, series) : undefined
+									)) *
 								adjust) /
 							at.width;
 				}

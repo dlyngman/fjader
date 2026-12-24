@@ -134,7 +134,7 @@ import {
 } from '$lib/lod/recipe-params';
 import { combinesSeries, isKdeTransform, kdeCommon } from '$lib/transforms/kde';
 import { withLaneCode } from '$lib/transforms/lane-code';
-import { kdeSpillOf, kdeSpillSelect, type KdeSpill } from './kde-spill';
+import { kdeSpillOf, kdeSpillSelect, kdeSquaresOf, type KdeSpill } from './kde-spill';
 import { kdeAxisTitle, rebinChangesUnit, withDistributionAxis } from './distribution-axis';
 import type {
 	MarkLODDiagnostics,
@@ -771,6 +771,7 @@ export class MarkLifecycleV2 {
 			if (this.#kdeSpill) {
 				Object.assign(resolvedSelect, kdeSpillSelect(this.#kdeSpill, this.#bins.padding()));
 			}
+			if (this.#kdeSquares) Object.assign(resolvedSelect, this.#kdeSquares);
 		}
 
 		// Identity setup changes what this resolves to downstream; see the field.
@@ -960,6 +961,8 @@ export class MarkLifecycleV2 {
 	#reparams = $state(0);
 	/** kde()'s linear binning: the value channels its spill sums are of, and their weight; or null. */
 	#kdeSpill: KdeSpill | null = null;
+	/** The squared weights a kde() over a sum(w) works its bandwidth out from; or null. */
+	#kdeSquares: Record<string, ExprNode> | null = null;
 	/** A Shift+scroll step wrote a param (createKdeParams' onScrub): its change lands at once. */
 	#scrubPending = false;
 	/** The rows version a Shift+scroll step's change made, which lands without a morph; or -1. */
@@ -1209,6 +1212,7 @@ export class MarkLifecycleV2 {
 		// Built once: markType/select/constants are all structural config.
 		// kde()'s linear binning, from what the mark was given (kde-spill.ts).
 		this.#kdeSpill = kdeSpillOf(config.select, config.transforms ?? []);
+		this.#kdeSquares = kdeSquaresOf(config.select, config.transforms ?? []);
 		this.#transformConfig = {
 			markType: config.markType,
 			table: config.table,
