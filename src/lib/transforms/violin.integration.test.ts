@@ -5,21 +5,26 @@
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import duckdb from 'duckdb';
-import { avg, column, count, sql, type ExprNode } from '@uwdata/mosaic-sql';
+import { avg, column, count, sql, sum, type ExprNode } from '@uwdata/mosaic-sql';
 import { ColumnDataAccessor } from '$lib/data/DataAccessor';
 import { laneCode, laneCodeSQL, laneId } from '$lib/gpu/lane-code';
-import { kdeSpillOf, kdeSpillSelect } from '$lib/components/marks/lifecycle/kde-spill';
+import {
+	kdeSpillOf,
+	kdeSpillSelect,
+	kdeSquaresOf
+} from '$lib/components/marks/lifecycle/kde-spill';
 import { rowLayoutOf } from '$lib/components/marks/lifecycle/row-layout';
 import {
 	assembleQuery,
 	buildQueryParts,
+	castMeasure,
 	castReal,
 	pathGapChannels
 } from '$lib/query-engine/query-builder';
 import { bin } from '$lib/sql/bin';
 import type { BinPadding, ChannelIdentity, MarkConfig } from '$lib/types';
 import { TransformCompiler, withDenseCategories } from './index';
-import { kde, type KdeOptions } from './kde';
+import { kde, KDE_SQUARES, type KdeOptions } from './kde';
 import { LANE_COLUMN, withLaneCode } from './lane-code';
 
 const db = new duckdb.Database(':memory:');
@@ -65,18 +70,22 @@ interface Violin {
 	where?: string;
 	/** Off: the mark does not say it spreads over its band. */
 	spreads?: boolean;
-	kde?: Omit<KdeOptions, 'bandwidth'>;
+	kde?: KdeOptions;
 	binWindow?: [number, number] | null;
 }
 
 async function violin(options: Violin = {}) {
 	const { keys = {}, series = null, spread = count(), where, spreads = true } = options;
-	const spill = kdeSpillOf({ x: 'b', y: bin('v'), spread }, [kde()]);
+	const smoothing = kde({ bandwidth: 2, ...options.kde });
+	const channels = { x: 'b', y: bin('v'), spread };
+	const spill = kdeSpillOf(channels, [smoothing]);
+	const squares = kdeSquaresOf(channels, [smoothing]) ?? {};
 	const select: Record<string, ExprNode> = {
 		x: castReal(column('b')),
 		y: sql`CAST((floor("v" / 2) + 0.5) * 2 AS REAL)` as ExprNode,
 		spread: castReal(spread),
 		...(spill && kdeSpillSelect(spill, { y: PADDING })),
+		...Object.fromEntries(Object.entries(squares).map(([ch, e]) => [ch, castMeasure(ch, e)])),
 		...Object.fromEntries(Object.entries(keys).map(([ch, [col]]) => [ch, castReal(column(col))]))
 	};
 	const parts = buildQueryParts(select, { seriesChannel: series, dimensionChannel: 'y' }, true);
@@ -99,10 +108,7 @@ async function violin(options: Violin = {}) {
 		binSpill: spill?.channels,
 		...(spreads && { bandSpread: { band: 'x' } })
 	} as MarkConfig;
-	const transforms = withLaneCode(
-		withDenseCategories([kde({ bandwidth: 2, ...options.kde })]),
-		spreads
-	);
+	const transforms = withLaneCode(withDenseCategories([smoothing]), spreads);
 	const compiler = new TransformCompiler(transforms, config);
 	const binWindow = options.binWindow ?? null;
 	const text = String(
@@ -280,6 +286,46 @@ describe('kde() on a violin', () => {
 		const a = linear.lane(linear.smoothed, 0);
 		const b = simple.lane(simple.smoothed, 0);
 		expect(a.some((v, i) => Math.abs(v - b[i]) > 1e-4)).toBe(true);
+	});
+
+	describe('of weights, its bandwidth left to Silverman’s rule', () => {
+		const ruled = { bandwidth: undefined };
+		const FACETED: Violin = { keys: { __facet: ['f', 'f_dim', 2], ...S.keys }, series: 'fill' };
+		const same = (a: Float32Array, b: Float32Array) => {
+			expect(a.length).toBe(b.length);
+			const peak = Math.max(...b.filter(Number.isFinite));
+			a.forEach((v, i) => {
+				if (Number.isNaN(b[i])) expect(v).toBeNaN();
+				else expect(Math.abs(v - b[i]) / peak).toBeLessThan(1e-4);
+			});
+		};
+
+		it.each(['0.001', '200', '4000000000::BIGINT'])(
+			'all of %s: the count’s curves, in every facet, band and series',
+			async (weight) => {
+				const count = await violin({ ...FACETED, kde: ruled });
+				const spread = sum(sql([weight] as unknown as TemplateStringsArray));
+				for (const binning of ['linear', 'simple'] as const) {
+					const counted = await violin({ ...FACETED, kde: { ...ruled, binning } });
+					same(
+						(await violin({ ...FACETED, spread, kde: { ...ruled, binning } })).smoothed,
+						counted.smoothed
+					);
+				}
+				expect(count.text).not.toContain(KDE_SQUARES);
+			}
+		);
+
+		it('a row with no weight counts for none', async () => {
+			const spread = sum(sql`CASE WHEN "f" = 0 THEN 200 END`);
+			const { smoothed, text } = await violin({ ...S, spread, kde: ruled });
+			expect(text).toContain(KDE_SQUARES);
+			same(smoothed, (await violin({ ...S, where: '"f" = 0', kde: ruled })).smoothed);
+		});
+
+		it('squares nothing where a bandwidth is given', async () => {
+			expect((await violin({ spread: sum('v') })).text).not.toContain(KDE_SQUARES);
+		});
 	});
 });
 

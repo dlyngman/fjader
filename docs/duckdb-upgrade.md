@@ -122,6 +122,18 @@ else takes (a tooltip, a fit) is left in DOUBLE.
 | A `CAST(double AS REAL)` rounds to nearest, as `Math.fround` does: the cast gives the f32 a conversion in JS gave                                | node: the same file, each value against `Math.fround` of the DOUBLE one                                       | a mark's edges differ by a bit from what it drew before; nothing breaks               |
 | A subquery's column types pass through `SELECT "a", …` unchanged: what the projection does not cast (a rank, a fit's extent, a key) is as it was | node: the same file, "what is not a measure stays as it is"                                                   | a BIGINT rank or a DOUBLE extent changes type, and the reader of it sees other values |
 
+## A weighted `kde()`'s squared weights (`kdeSquaresOf`, `src/lib/components/marks/lifecycle/kde-spill.ts`)
+
+Over a `sum(w)`, a `kde()` with no fixed bandwidth reads `sum(CAST(w AS DOUBLE) * CAST(w AS DOUBLE))` beside
+it, to work out how many rows the weights are worth. The column stays a DOUBLE (`castDouble`), where
+every other measure of a mark is cast to REAL.
+
+| Assumption                                                                                                                       | Check                                                                                                                                    | If it fails                                                             |
+| -------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
+| A product of two BIGINTs past the type is an error, not a DOUBLE: hence the cast before the square                               | node: `violin.integration.test.ts`, "all of 4000000000::BIGINT"                                                                          | nothing: the cast is then redundant                                     |
+| A DOUBLE past what a REAL holds (3.4e38) fails the whole query when it is cast, and does not become infinity: hence no REAL cast | node: `preagg-value.integration.test.ts`, "a sum's squared weights, past what a REAL holds"                                              | nothing: the column could then be a REAL like the rest                  |
+| One more sum in the same scan is cheap                                                                                           | by hand, 2026-12-24, 200,000 rows into 150 bins under a filter, median of 60: 15.9 → 16.2 ms on WASM 1.3.2, 9.03 → 9.06 ms on node 1.4.4 | the squares could be read once, unfiltered, or not at all under a brush |
+
 ## A query's time origin (`QueryParts.timeOrigins`)
 
 A row mark counts a time channel from an origin near the view: the channel is

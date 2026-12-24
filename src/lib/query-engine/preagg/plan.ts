@@ -38,7 +38,7 @@ import {
 import {
 	assembleQuery,
 	castNumeric,
-	castReal,
+	castMeasure,
 	gapChannels,
 	sharedBinKeys,
 	BIN_KEY_PREFIX,
@@ -971,7 +971,7 @@ function assemblePreaggSQL(
 		} else if (windowChannels && ch in windowChannels) {
 			castSelect[ch] = expr;
 		} else {
-			castSelect[ch] = castReal(expr);
+			castSelect[ch] = castMeasure(ch, expr);
 		}
 	}
 
