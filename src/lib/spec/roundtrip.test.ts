@@ -222,7 +222,9 @@ describe('rules and ticks through export and back', () => {
 
 	it.each([
 		['areax', 'right'],
-		['areay', 'top']
+		['areay', 'top'],
+		['rectx', 'left'],
+		['recty', 'bottom']
 	])('a violin on %s: its spread the same SQL, its side and mirror as given', (markType, side) => {
 		const through = (props: Record<string, unknown>) => {
 			const config = new ChartConfig();
@@ -248,7 +250,7 @@ describe('rules and ticks through export and back', () => {
 		for (const prop of ['spread', 'mirror', 'side']) expect(plain.spec).not.toHaveProperty(prop);
 	});
 
-	it.each(['bary', 'dot', 'areax', 'areay'])(
+	it.each(['bary', 'dot', 'areax', 'areay', 'rectx', 'recty'])(
 		'a group on %s: true for the colour’s field, a field, or left out',
 		(markType) => {
 			const exportedGroup = (group: unknown) => {

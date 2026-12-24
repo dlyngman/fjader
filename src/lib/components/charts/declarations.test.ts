@@ -109,3 +109,23 @@ describe('overlays', () => {
 		expect(registry.overlays('interactors')).toEqual([brush]);
 	});
 });
+
+describe('a declaration that takes another one’s place', () => {
+	it('stays when the old one is released after it, whatever the state reads then', () => {
+		const registry = new DeclarationRegistry();
+		const legend = (name: string) =>
+			({ kind: 'legend', spec: { position: 'top', name } }) as unknown as Parameters<
+				DeclarationRegistry['register']
+			>[0];
+		const [a, b] = [legend('a'), legend('b')];
+		const releaseA = registry.register(a);
+		const before = registry.declarations;
+		const releaseB = registry.register(b);
+		// What Svelte hands a component it is destroying: the state before the update.
+		registry.declarations = before;
+		releaseA();
+		expect(registry.declarations).toEqual([b]);
+		releaseB();
+		expect(registry.declarations).toEqual([]);
+	});
+});

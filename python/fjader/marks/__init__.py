@@ -784,6 +784,10 @@ def rect_x(
     y2: FieldSpec | None = None,
     fill: ColorChannel | None = None,
     stack: bool | None = None,
+    spread: FieldSpec | None = None,
+    mirror: bool | Literal["split"] | None = None,
+    side: Literal["left", "right"] | None = None,
+    group: bool | FieldSpec | None = None,
     opacity: float | None = None,
     inset: float | None = None,
     dx: float | None = None,
@@ -807,6 +811,11 @@ def rect_x(
 ) -> RectXMark:
     """Horizontal rect mark (e.g. histograms along x-axis).
 
+    With a category on ``x`` and ``fj.bin()`` on ``y`` it is a histogram-violin: a histogram
+    for each category across its band::
+
+        fj.rect_x(data=df, x="species", y=fj.bin("body_mass"), fill="species")
+
     Args:
         table: Table name in DuckDB.
         x: X position — column name or bin.
@@ -818,7 +827,17 @@ def rect_x(
         fill: Fill color — column name for color scale; ``fj.colors()`` for explicit colours.
         stack: Whether rows at one place stack (default ``True``). ``False`` draws each from
             zero, over the ones before it.
-        opacity: Constant opacity (0–1).
+        spread: How wide a histogram-violin is at each bin: a count unless this names another
+            measure, such as ``"sum(weight)"``. The widest fills its band.
+        mirror: Whether it is drawn both ways from the middle of its band (the default). Not
+            with ``side``. ``"split"`` draws two groups back to back, by the field of
+            ``group``, else of ``fill``. More than two are refused; NULL counts as one unless
+            ``nulls="drop"``.
+        side: One half of it, on this side of the middle of its band: ``'left'`` or ``'right'``.
+        group: Its histograms side by side in their band, as grouped bars: ``True`` by the
+            field of ``fill``, or another field.
+        opacity: Constant opacity (0–1): 1 by default, 0.5 where a histogram-violin's series
+            overlap.
         inset: Pixel inset.
         dx: Horizontal pixel offset.
         dy: Vertical pixel offset.
@@ -863,7 +882,8 @@ def rect_x(
     """
     return RectXMark(
         data=data, table=table, x=x, x1=x1, x2=x2, y=y, y1=y1, y2=y2,
-        fill=fill, stack=stack, opacity=opacity, inset=inset, dx=dx, dy=dy,
+        fill=fill, stack=stack,
+        spread=spread, mirror=mirror, side=side, group=group, opacity=opacity, inset=inset, dx=dx, dy=dy,
         preferred_y_scale_type=preferred_y_scale_type,
         selection=selection, selection_response=selection_response, nulls=nulls, holds_entrance=holds_entrance, scheme=scheme, limit=limit,
         transforms=transforms,
@@ -886,6 +906,10 @@ def rect_y(
     y2: FieldSpec | None = None,
     fill: ColorChannel | None = None,
     stack: bool | None = None,
+    spread: FieldSpec | None = None,
+    mirror: bool | Literal["split"] | None = None,
+    side: Literal["top", "bottom"] | None = None,
+    group: bool | FieldSpec | None = None,
     opacity: float | None = None,
     inset: float | None = None,
     dx: float | None = None,
@@ -909,6 +933,11 @@ def rect_y(
 ) -> RectYMark:
     """Vertical rect mark (e.g. histograms along y-axis).
 
+    With a category on ``y`` and ``fj.bin()`` on ``x`` it is a histogram-violin: a histogram
+    for each category across its band::
+
+        fj.rect_y(data=df, y="species", x=fj.bin("body_mass"), fill="species")
+
     Args:
         table: Table name in DuckDB.
         x: X position — column name or bin.
@@ -920,7 +949,17 @@ def rect_y(
         fill: Fill color — column name for color scale; ``fj.colors()`` for explicit colours.
         stack: Whether rows at one place stack (default ``True``). ``False`` draws each from
             zero, over the ones before it.
-        opacity: Constant opacity (0–1).
+        spread: How wide a histogram-violin is at each bin: a count unless this names another
+            measure, such as ``"sum(weight)"``. The widest fills its band.
+        mirror: Whether it is drawn both ways from the middle of its band (the default). Not
+            with ``side``. ``"split"`` draws two groups back to back, by the field of
+            ``group``, else of ``fill``. More than two are refused; NULL counts as one unless
+            ``nulls="drop"``.
+        side: One half of it, on this side of the middle of its band: ``'top'`` or ``'bottom'``.
+        group: Its histograms side by side in their band, as grouped bars: ``True`` by the
+            field of ``fill``, or another field.
+        opacity: Constant opacity (0–1): 1 by default, 0.5 where a histogram-violin's series
+            overlap.
         inset: Pixel inset.
         dx: Horizontal pixel offset.
         dy: Vertical pixel offset.
@@ -965,7 +1004,8 @@ def rect_y(
     """
     return RectYMark(
         data=data, table=table, x=x, x1=x1, x2=x2, y=y, y1=y1, y2=y2,
-        fill=fill, stack=stack, opacity=opacity, inset=inset, dx=dx, dy=dy,
+        fill=fill, stack=stack,
+        spread=spread, mirror=mirror, side=side, group=group, opacity=opacity, inset=inset, dx=dx, dy=dy,
         preferred_x_scale_type=preferred_x_scale_type,
         selection=selection, selection_response=selection_response, nulls=nulls, holds_entrance=holds_entrance, scheme=scheme, limit=limit,
         transforms=transforms,

@@ -9,7 +9,17 @@ import { DEFAULT_FILL_COLOR } from '$lib/scales/color-utils';
 import type { ChartContext, WebGPUCanvasContext } from '$lib/types';
 import type { SplitProp } from '../marks/lifecycle/other-rows.svelte';
 import type { RebinSource } from '$lib/gpu/bin-remap';
-import { GROUPED_BAND_WGSL, type SubBands } from '$lib/gpu/sub-band';
+import {
+	GROUPED_BAND_WGSL,
+	type SubBands,
+	bandSpreadWGSL,
+	SPREAD_GROUPED,
+	spreadConstants,
+	type SpreadPlace
+} from '$lib/gpu/sub-band';
+import { LANE_WGSL } from '$lib/gpu/lane-code';
+import type { ChannelScale } from '$lib/gpu/MorphedChannels';
+import { rectColumns } from './rect-columns';
 import {
 	activityReads,
 	groupActivityWGSL,
@@ -111,6 +121,17 @@ export interface RectsInputs {
 	 * not read on a band axis: the grouping category's id, in no buffer of its own.
 	 */
 	subBands?: SubBands | null;
+	/**
+	 * The band axis a violin's bars are spread across, or null for any other rect.
+	 * Read once: it is compiled into the shaders. On that axis the first channel
+	 * is each row's lane and the second its spread, on the size slot of
+	 * `spreadPlace`; the other axis's two are its bin's edges.
+	 */
+	spreadBand?: 'x' | 'y' | null;
+	/** Where they stand in their band. */
+	spreadPlace?: SpreadPlace | null;
+	/** That slot's scale: what the spread travels on between results. */
+	spreadScale?: ChannelScale | null;
 	/** The mark's label host, which this renderer fills in while ready. Read once. */
 	labelHost?: LabelRendererHolder | null;
 	/** Called once the latest commit is on the GPU and at rest (for crossfade handoffs). */
@@ -173,7 +194,9 @@ export function rectsDriver(context: RectsContext, inputs: RectsInputs): RectsDr
 		RECORD: 8,
 		/** The kernels' seams (from their vertex slot) and facet indices. */
 		SEAMS: 9,
-		FACET: 10
+		FACET: 10,
+		/** A violin's bars': where they stand in their band. The geometry kernel's uniform. */
+		SPREAD: 11
 	};
 
 	const RECORD_STRIDE = BOX_RECORD_STRIDE;
@@ -235,6 +258,8 @@ export function rectsDriver(context: RectsContext, inputs: RectsInputs): RectsDr
 	const zIndex = inputs.zIndex ?? 0;
 	const binnedAxis = inputs.binnedAxis ?? null;
 	const labelHost = inputs.labelHost ?? null;
+	const spreadBand = inputs.spreadBand ?? null;
+	const spreadPlace = $derived(inputs.spreadPlace ?? null);
 
 	const splitData = $derived(share?.data ?? null);
 	const splitSlides = $derived(share?.slides ?? true);
@@ -246,7 +271,7 @@ export function rectsDriver(context: RectsContext, inputs: RectsInputs): RectsDr
 	// The binned axis picks the pipeline, so it is read once, as the facet is.
 	const seamAxis = binnedAxis;
 	const SEAM_VERTEX_SLOT = faceted ? 2 : 1;
-	const effectiveMarkType = `rects${faceted ? '-faceted' : ''}${seamAxis ? `-seams-${seamAxis}` : ''}`;
+	const effectiveMarkType = `rects${faceted ? '-faceted' : ''}${seamAxis ? `-seams-${seamAxis}` : ''}${spreadBand ? `-spread-${spreadBand}` : ''}`;
 
 	// --- Facet compile-time specialization ---
 	// Facet index arrives as a vertex attribute (stepMode: instance), not a storage buffer.
@@ -271,6 +296,8 @@ export function rectsDriver(context: RectsContext, inputs: RectsInputs): RectsDr
 		opacity: { binding: BINDINGS.CONSTANTS, offset: UNIFORM_OFFSETS.OPACITY, value: () => opacity },
 		// A rebin crossfade's outgoing rows keep the colour they were drawn with.
 		colorScaleIndex: { binding: BINDINGS.CONSTANTS, offset: UNIFORM_OFFSETS.COLOR_SCALE_INDEX },
+		// A violin's spread is measured on its own scale, not on the axis of its bands.
+		valueScale: spreadBand ? () => inputs.spreadScale ?? null : undefined,
 		getCommitRest: () => inputs.onRest,
 		// The renderer this one replaces and is kept as (RendererHost.end).
 		retainId: markId || undefined,
@@ -418,25 +445,8 @@ export function rectsDriver(context: RectsContext, inputs: RectsInputs): RectsDr
       let i = gid.x + chartScales.rows.y;
       ${FACET_KERNEL_SKIP}`;
 
-	/** Where each bar is: the box, as the vertex stage used to compute it per corner. */
-	const geometryKernelCode = `
-    ${MARK_CONSTANTS_WGSL}
-    ${RECORD_WGSL}
-    ${GROUPED_BAND_WGSL}
-    @group(1) @binding(${BINDINGS.X0}) var<storage, read> x0Values: array<f32>;
-    @group(1) @binding(${BINDINGS.X1}) var<storage, read> x1Values: array<f32>;
-    @group(1) @binding(${BINDINGS.Y0}) var<storage, read> y0Values: array<f32>;
-    @group(1) @binding(${BINDINGS.Y1}) var<storage, read> y1Values: array<f32>;
-    @group(1) @binding(${BINDINGS.RECORD}) var<storage, read_write> records: array<Record>;
-    ${seamAxis ? `@group(1) @binding(${BINDINGS.SEAMS}) var<storage, read> seams: array<u32>;` : ''}
-    ${FACET_KERNEL_BINDING}
-    ${KERNEL_HEAD}
-      let x0 = x0Values[i];
-      let x1 = x1Values[i];
-      let y0 = y0Values[i];
-      let y1 = y1Values[i];
-
-      {{X_AXIS_LOGIC}}
+	/** The box of a bar or a cell: `p0` and `p1`, its corners, and the id of its group. */
+	const BAR_BOX_WGSL = `{{X_AXIS_LOGIC}}
       {{Y_AXIS_LOGIC}}
 
       // The chart's entrance: both edges pulled toward 0 on the measure axis,
@@ -456,11 +466,44 @@ export function rectsDriver(context: RectsContext, inputs: RectsInputs): RectsDr
         let edges = groupedBand(p0.y, p1.y, markConstants.groupScaleIndex, y1, markConstants.subBandCount);
         p0.y = edges.x;
         p1.y = edges.y;
-      }
+      }`;
 
+	/**
+	 * A violin's bar: along the other axis its bin, across its band what
+	 * `spreadPx` gives a curve's two edges, so bars and curves meet to the pixel.
+	 */
+	const [LANE, SPREAD, BIN_LO, BIN_HI] =
+		spreadBand === 'y' ? ['y0', 'y1', 'x0', 'x1'] : ['x0', 'x1', 'y0', 'y1'];
+	const SPREAD_BOX_WGSL = `
+      let p0 = spreadPx(${BIN_LO}, ${SPREAD}, ${LANE}, false);
+      let p1 = spreadPx(${BIN_HI}, ${SPREAD}, ${LANE}, true);
+      let groupId = laneGroup(${LANE});`;
+
+	/** Where each bar is: the box, as the vertex stage used to compute it per corner. */
+	const geometryKernelCode = `
+    ${MARK_CONSTANTS_WGSL}
+    ${RECORD_WGSL}
+    ${GROUPED_BAND_WGSL}
+    ${spreadBand ? bandSpreadWGSL(spreadBand, BINDINGS.SPREAD, '') : ''}
+    @group(1) @binding(${BINDINGS.X0}) var<storage, read> x0Values: array<f32>;
+    @group(1) @binding(${BINDINGS.X1}) var<storage, read> x1Values: array<f32>;
+    @group(1) @binding(${BINDINGS.Y0}) var<storage, read> y0Values: array<f32>;
+    @group(1) @binding(${BINDINGS.Y1}) var<storage, read> y1Values: array<f32>;
+    @group(1) @binding(${BINDINGS.RECORD}) var<storage, read_write> records: array<Record>;
+    ${seamAxis ? `@group(1) @binding(${BINDINGS.SEAMS}) var<storage, read> seams: array<u32>;` : ''}
+    ${FACET_KERNEL_BINDING}
+    ${KERNEL_HEAD}
+      let x0 = x0Values[i];
+      let x1 = x1Values[i];
+      let y0 = y0Values[i];
+      let y1 = y1Values[i];
+
+      ${spreadBand ? SPREAD_BOX_WGSL : BAR_BOX_WGSL}
       // Inset, shrinking the rect inward on all sides; a rebin's seams adjust it.
-      let ix = markConstants.inset * sign(p1.x - p0.x);
-      let iy = markConstants.inset * sign(p1.y - p0.y);
+      // Not across a violin's band: two halves meet on its middle, and a thin
+      // tail has no width to give.
+      let ix = ${spreadBand === 'x' ? '0.0' : 'markConstants.inset * sign(p1.x - p0.x)'};
+      let iy = ${spreadBand === 'y' ? '0.0' : 'markConstants.inset * sign(p1.y - p0.y)'};
       ${seamAxis ? 'let seam = select(0u, seams[i], i < arrayLength(&seams));' : ''}
       ${seamInsetsWGSL(seamAxis)}
 
@@ -473,8 +516,8 @@ export function rectsDriver(context: RectsContext, inputs: RectsInputs): RectsDr
       // storage buffer left to bind the id by: it reads this, then writes the
       // row's opacity over it.
       records[i].alpha = ${groupActivityWGSL(ACTIVITY_READS, {
-				split: 'markConstants.subBandAxis != 0u',
-				scaleIndex: 'markConstants.groupScaleIndex',
+				split: spreadBand ? SPREAD_GROUPED : 'markConstants.subBandAxis != 0u',
+				scaleIndex: spreadBand ? 'bandSpread.groupScale' : 'markConstants.groupScaleIndex',
 				id: 'groupId',
 				group: 'markConstants.groupIndex'
 			})};
@@ -488,6 +531,7 @@ export function rectsDriver(context: RectsContext, inputs: RectsInputs): RectsDr
 	 * and the field's free slot, so it is lit only while nothing is selected.
 	 */
 	const appearanceKernelCode = `
+    ${spreadBand ? LANE_WGSL : ''}
     ${MARK_CONSTANTS_WGSL}
     ${RECORD_WGSL}
     @group(1) @binding(${BINDINGS.X0}) var<storage, read> x0Values: array<f32>;
@@ -508,8 +552,8 @@ export function rectsDriver(context: RectsContext, inputs: RectsInputs): RectsDr
       let groupActivity = records[i].alpha;
       let activity = min(groupActivity, ${markActivityWGSL(ACTIVITY_READS, {
 				color: 'markConstants.colorMode, markConstants.colorScaleIndex, colorValue',
-				x: 'x0',
-				y: 'y0',
+				x: spreadBand === 'x' ? 'laneBand(x0)' : 'x0',
+				y: spreadBand === 'y' ? 'laneBand(y0)' : 'y0',
 				group: 'markConstants.groupIndex'
 			})});
       let a = alpha * selectionDim(activity) * enterAlpha;
@@ -567,6 +611,9 @@ export function rectsDriver(context: RectsContext, inputs: RectsInputs): RectsDr
 					{ binding: BINDINGS.Y1, source: 'channel', channel: BINDINGS.Y1 },
 					{ binding: BINDINGS.CONSTANTS, source: 'uniform', channel: BINDINGS.CONSTANTS },
 					{ binding: BINDINGS.RECORD, source: 'record' },
+					...(spreadBand
+						? [{ binding: BINDINGS.SPREAD, source: 'uniform' as const, channel: BINDINGS.SPREAD }]
+						: []),
 					...(seamAxis
 						? [
 								{
@@ -666,8 +713,13 @@ export function rectsDriver(context: RectsContext, inputs: RectsInputs): RectsDr
 	//
 	// The edges travelling are measured on the value axis: a folding snap of that
 	// scale holds them on their pixels (MorphedChannels). Not the Other share.
-	const SCALED_Y = [BINDINGS.Y0, BINDINGS.Y1];
-	const SCALED_X = [BINDINGS.X0, BINDINGS.X1];
+	// Which channels travel is rect-columns.ts's to say.
+	const CHANNEL = { x0: BINDINGS.X0, x1: BINDINGS.X1, y0: BINDINGS.Y0, y1: BINDINGS.Y1 };
+	/** The bindings that travel, by the axis they do not: one array each, compared by identity. */
+	const TRAVELLING = {
+		x: rectColumns('x', spreadBand !== null).travels.map((ch) => CHANNEL[ch]),
+		y: rectColumns('y', spreadBand !== null).travels.map((ch) => CHANNEL[ch])
+	};
 	const lands = landingTracker();
 	/**
 	 * Zeros for the Other share, once there were shares and are none now: one
@@ -688,7 +740,9 @@ export function rectsDriver(context: RectsContext, inputs: RectsInputs): RectsDr
 		// On the band axis the second channel is the row's grouping category, when it has one.
 		const x1OrGroup = subBands?.axis === 'x' ? subBands.ids : x1Data;
 		const y1OrGroup = subBands?.axis === 'y' ? subBands.ids : y1Data;
-		const columns: RendererCommit['columns'][number][] = [];
+		const data = { x0: x0Data, x1: x1OrGroup, y0: y0Data, y1: y1OrGroup };
+		const { travels, fixed, edges: edgePair } = rectColumns(bandAxis, spreadBand !== null);
+		const columns: RendererCommit['columns'][number][] = fixed.map((ch) => [CHANNEL[ch], data[ch]]);
 		let morphed: RendererCommit['morphed'] = null;
 		if (bandAxis) {
 			const split = splitData ? ([[BINDINGS.SHARE, splitData]] as const) : [];
@@ -697,32 +751,13 @@ export function rectsDriver(context: RectsContext, inputs: RectsInputs): RectsDr
 				: splitData && !splitSlides
 					? [BINDINGS.SHARE]
 					: undefined;
-			morphed =
-				bandAxis === 'x'
-					? {
-							bandAxis: 'x',
-							bandIds: bandIds ?? x0Data,
-							channels: [[BINDINGS.Y0, y0Data], [BINDINGS.Y1, y1Data], ...split],
-							land,
-							scaled: SCALED_Y
-						}
-					: {
-							bandAxis: 'y',
-							bandIds: bandIds ?? y0Data,
-							channels: [[BINDINGS.X0, x0Data], [BINDINGS.X1, x1Data], ...split],
-							land,
-							scaled: SCALED_X
-						};
-			// The band's own channels: a category id, never interpolated.
-			if (bandAxis === 'x') columns.push([BINDINGS.X0, x0Data], [BINDINGS.X1, x1OrGroup]);
-			else columns.push([BINDINGS.Y0, y0Data], [BINDINGS.Y1, y1OrGroup]);
-		} else {
-			columns.push(
-				[BINDINGS.X0, x0Data],
-				[BINDINGS.X1, x1OrGroup],
-				[BINDINGS.Y0, y0Data],
-				[BINDINGS.Y1, y1OrGroup]
-			);
+			morphed = {
+				bandAxis,
+				bandIds: bandIds ?? (bandAxis === 'x' ? x0Data : y0Data),
+				channels: [...travels.map((ch) => [CHANNEL[ch], data[ch]] as const), ...split],
+				land,
+				scaled: TRAVELLING[bandAxis]
+			};
 		}
 		// Without a band axis the share is a column as it is. A mark that had
 		// shares and has none now writes zeros; one that never had any writes
@@ -774,12 +809,7 @@ export function rectsDriver(context: RectsContext, inputs: RectsInputs): RectsDr
 
 		// The bin edges are the band axis's static pair: a cut writes the pieces'
 		// own. Seams only where the pipeline reads them, on the axis it was built for.
-		const edges =
-			bandAxis === 'x'
-				? ([BINDINGS.X0, BINDINGS.X1] as const)
-				: bandAxis === 'y'
-					? ([BINDINGS.Y0, BINDINGS.Y1] as const)
-					: null;
+		const edges = edgePair && ([CHANNEL[edgePair[0]], CHANNEL[edgePair[1]]] as const);
 		const seams = seamAxis && seamAxis === bandAxis ? SEAM_VERTEX_SLOT : null;
 		renderer.commit({
 			binning: {
@@ -801,7 +831,10 @@ export function rectsDriver(context: RectsContext, inputs: RectsInputs): RectsDr
 			originX,
 			originY,
 			vertex: facetData ? [[FACET_VERTEX_SLOT, facetData]] : undefined,
-			uniforms: [[BINDINGS.CONSTANTS, new Uint8Array(buffer)]],
+			uniforms: [
+				[BINDINGS.CONSTANTS, new Uint8Array(buffer)],
+				...(spreadPlace ? [[BINDINGS.SPREAD, spreadConstants(spreadPlace)] as const] : [])
+			],
 			count: x0Data?.length ?? 0
 		});
 	});

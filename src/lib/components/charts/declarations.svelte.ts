@@ -163,12 +163,22 @@ export class DeclarationRegistry {
 	 * (it removed nothing), and the specs' live values are getters either way.
 	 */
 	declarations = $state.raw<ChartDeclaration[]>([]);
+	/**
+	 * The same list, plain: what the next one is made from. Never from the state,
+	 * which a component being destroyed reads as it was before the update: where one
+	 * declaration takes another's place (a {#key}), the new one registers first,
+	 * and the old one's release would write back a list without it.
+	 */
+	#list: ChartDeclaration[] = [];
 
 	register(declaration: ChartDeclaration): () => void {
-		this.declarations = [...this.declarations, declaration];
-		return () => {
-			this.declarations = this.declarations.filter((d) => d !== declaration);
-		};
+		this.#set([...this.#list, declaration]);
+		return () => this.#set(this.#list.filter((d) => d !== declaration));
+	}
+
+	#set(list: ChartDeclaration[]): void {
+		this.#list = list;
+		this.declarations = list;
 	}
 
 	of<K extends DeclarationKind>(kind: K): Specs[K][] {

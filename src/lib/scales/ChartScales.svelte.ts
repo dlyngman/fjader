@@ -37,6 +37,7 @@ import {
 /** The placeholder extent's source on an axis no mark asks for (ChartScales.fillUnusedAxes). */
 const UNUSED_AXIS_SOURCE = '__unused-axis__';
 import { FacetCellScales } from './FacetCellScales';
+import { SpreadScales } from './SpreadScales';
 import {
 	LinearScaleState,
 	type AxisClaim,
@@ -155,11 +156,22 @@ export class ChartScales {
 
 	#getFacetChartIds: (() => string[]) | null;
 
+	/** What the chart's violins measure their widths on: on no axis of its own. */
+	readonly spreadScales: SpreadScales;
+
 	constructor(config: ChartScalesConfig) {
 		this.config = config;
 		this.gpuCoordinator = config.gpuCoordinator;
 		this.#scaleRegistry = config.scaleRegistry;
 		this.#getFacetChartIds = config.getFacetChartIds ?? null;
+		this.spreadScales = new SpreadScales({
+			registry: config.scaleRegistry,
+			gpu: config.gpuCoordinator ?? null,
+			chartIds: () => {
+				const cells = this.#getFacetChartIds?.();
+				return cells?.length ? cells : [this.chartId];
+			}
+		});
 		this.#entranceGateOff = config.entranceGate?.onOpen(() => this.#markScalesEntered()) ?? null;
 
 		if (!this.#scaleRegistry) {
@@ -1207,6 +1219,7 @@ export class ChartScales {
 		this.#entranceGateOff = null;
 		this.#reorder?.destroy();
 		this.#reorder = null;
+		this.spreadScales.destroy();
 
 		if (this.#scaleRegistry) {
 			this.#scaleRegistry.removeChartUsage(this.chartId);

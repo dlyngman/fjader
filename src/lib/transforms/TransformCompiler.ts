@@ -311,6 +311,8 @@ export class TransformCompiler {
 		const stat = this.transforms.find((t) => t.type === 'binStat') as
 			| (Transform & { binStat?: { stat: string; axis?: 'x' | 'y' } })
 			| undefined;
+		// A violin's density is its width: its value axis names its categories.
+		if (this.#configFor(undefined)?.bandSpread) return undefined;
 		if (!stat?.binStat || (stat.binStat.axis ?? valueAxis) !== axis) return undefined;
 		return stat.binStat.stat;
 	}

@@ -71,6 +71,13 @@ async function shaders() {
 			const make = () => rectsDriver(context, { binnedAxis } as never);
 			add(`rects binned on ${binnedAxis}`, make, [xBand, yBand, ['linear', 'linear']]);
 		}
+		// A violin's bars: bins along one axis, across the bands of the other.
+		for (const spreadBand of ['x', 'y'] as const) {
+			const bars = { spreadBand, binnedAxis: spreadBand === 'x' ? 'y' : 'x' } as never;
+			const pairs: (readonly [string, string])[] =
+				spreadBand === 'x' ? [xBand, ['band', 'time']] : [yBand, ['log', 'band']];
+			add(`histogram-violin on ${spreadBand}`, () => rectsDriver(context, bars), pairs);
+		}
 		for (const curve of ['linear', 'monotone-x', 'monotone-y'] as const) {
 			for (const band of ['x', 'y'] as const) {
 				// Its path runs along the other axis: an area on x is horizontal.
@@ -162,6 +169,31 @@ describe('a grouped mark’s shaders', () => {
 			expect(code, name).not.toMatch(/[^n] enterPx\(/);
 			expect(code, name).not.toMatch(/ScaleIndex, seriesValues\[/);
 			expect(code, name).toContain(name.includes(' on x') ? 'bandActivityX(' : 'bandActivityY(');
+		}
+	});
+
+	it('a violin’s bars are placed as its curves are, and dim by band and group from the lane', async () => {
+		for (const [name, init] of await shaders()) {
+			const kernels = init.placement?.kernels;
+			if (!kernels) continue;
+			const [geometry, appearance] = kernels.map((k) => k.code);
+			const violin = name.startsWith('histogram-violin');
+			expect(geometry.includes('fn spreadPx('), name).toBe(violin);
+			expect(kernels[0].bindings.some((b) => b.source === 'uniform' && b.binding === 11)).toBe(
+				violin
+			);
+			if (!violin) continue;
+			const [axis, lane] = name.includes(' on x') ? ['x', 'x0'] : ['y', 'y0'];
+			// Both corners by the curve's own formula, and no category read raw.
+			expect(geometry.match(new RegExp(`spreadPx\\(\\w+, ${axis}1, ${lane}, `, 'g'))).toHaveLength(
+				2
+			);
+			expect(geometry).toContain(`let groupId = laneGroup(${lane});`);
+			expect(geometry).toContain('bandSpread.groupScale, groupId');
+			expect(appearance).toContain(`bandActivity${axis.toUpperCase()}(laneBand(${lane})`);
+			// No gap across the band, where two halves meet and a tail has no width to give.
+			expect(geometry).toContain(`let i${axis} = 0.0;`);
+			expect(geometry).toContain(`let i${axis === 'x' ? 'y' : 'x'} = markConstants.inset`);
 		}
 	});
 

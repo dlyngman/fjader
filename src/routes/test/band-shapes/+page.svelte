@@ -38,8 +38,10 @@
 	 *    of weights, and split.
 	 * 19. Violins in groups: side by side in their band, or two back to back;
 	 *    under medians, lying down and in facets.
-	 * 20. An area whose fill and by are one field, as one coloured by it alone.
-	 * 21. Violins that cannot be drawn as asked.
+	 * 20. Histogram-violins: whole, grouped, split, under a curve of the same
+	 *    density, lying down, in facets and from a spec.
+	 * 21. An area whose fill and by are one field, as one coloured by it alone.
+	 * 22. Violins that cannot be drawn as asked.
 	 *
 	 * Record, brush chart 4 by hand, Stop, Save log: box-morph.json, with every
 	 * frame, statement and transition between, to tell a dropped frame from
@@ -61,6 +63,7 @@
 		Legend,
 		BarMarkX,
 		IntervalX,
+		RectXMark,
 		RectYMark,
 		RuleMarkX,
 		RuleMarkY,
@@ -194,6 +197,36 @@
 		overlaid: { fill: 'sex' }
 	};
 	let shared = $state('side by side');
+	/** Chart 20: how its bars share a band, and what they show. */
+	const BARS = {
+		whole: { fill: 'species' },
+		'side by side': { fill: 'sex', group: true },
+		split: { fill: 'sex', mirror: 'split' },
+		'split, coloured by species': { fill: 'species', group: 'sex', mirror: 'split' },
+		'one half': { fill: 'species', side: 'right' },
+		'overlapping (0.5)': { fill: 'sex' }
+	};
+	let bars = $state('whole');
+	let barStat = $state('count');
+	let underCurve = $state(true);
+	const HISTOGRAM_VIOLIN_SPEC = {
+		xLabel: 'species',
+		yLabel: 'body mass (g)',
+		height: 300,
+		marks: [
+			{
+				mark: 'rectX',
+				table: 'shapes_penguins',
+				x: 'species',
+				y: { bin: 'body_mass' },
+				fill: 'sex',
+				mirror: 'split',
+				nulls: 'drop',
+				stat: 'density',
+				selection: 'flipper20'
+			}
+		]
+	};
 	/** Chart 18: a whole violin, one half of it, one of weighted rows, and two sexes back to back. */
 	const VIOLIN_SPECS = [
 		{},
@@ -1033,7 +1066,110 @@
 			</ChartContainer>
 		</div>
 
-		<h3>20. One field as fill and by</h3>
+		<h3>20. Histogram-violins</h3>
+		<p>
+			Body mass by species, as bars. Brush the flipper lengths below: the bars follow, and their
+			widths settle once the brush rests. Zoom the mass axis, slowly and fast: finer bins grow out
+			of the bars they were, coarser ones gather, and no bar passes through another band or part of
+			one on its way. Split, the halves meet with no gap.
+		</p>
+		{#each Object.keys(BARS) as name (name)}
+			<label><input type="radio" value={name} bind:group={bars} /> {name}</label>
+		{/each}
+		<br />
+		{#each ['count', 'density', 'rate'] as name (name)}
+			<label><input type="radio" value={name} bind:group={barStat} /> {name}</label>
+		{/each}
+		<div class="panel tall">
+			<ChartContainer xLabel="species" yLabel="body mass (g)">
+				<Frame /><AxisLeft /><AxisBottom />
+				<RectXMark
+					table="shapes_penguins"
+					x="species"
+					y={bin('body_mass')}
+					nulls="drop"
+					stat={barStat}
+					selection="flipper20"
+					{...BARS[bars]}
+				/>
+				<Legend color={BARS[bars].fill} selection="flipper20" />
+			</ChartContainer>
+		</div>
+		<div class="panel short">
+			<ChartContainer xLabel="flipper length (mm)" yLabel="penguins">
+				<Frame /><AxisLeft ticksNumber={3} /><AxisBottom />
+				<RectYMark
+					table="shapes_penguins"
+					x={bin('flipper_length', { steps: 60 })}
+					y={count()}
+					selection="flipper20"
+				/>
+				<IntervalX selection="flipper20" />
+			</ChartContainer>
+		</div>
+		<p>
+			Under a curve of the same density, which the bars take their unit from: the curve runs along
+			the bars' ends, brushed, zoomed and with Shift+scroll too, as both are measured on one width.
+			Taken away, the bars are counts again and fill their bands by themselves.
+		</p>
+		<label><input type="checkbox" bind:checked={underCurve} /> the curve</label>
+		<div class="panel tall">
+			<ChartContainer xLabel="species" yLabel="body mass (g)">
+				<Frame /><AxisLeft /><AxisBottom />
+				<RectXMark
+					table="shapes_penguins"
+					x="species"
+					y={bin('body_mass')}
+					fill="species"
+					opacity={0.35}
+					selection="flipper20"
+				/>
+				{#if underCurve}
+					<AreaMarkX
+						table="shapes_penguins"
+						x="species"
+						y={bin('body_mass', { steps: 60 })}
+						fill="species"
+						fillOpacity={0.15}
+						transforms={VIOLINS['area 1 each']}
+						selection="flipper20"
+					/>
+				{/if}
+			</ChartContainer>
+		</div>
+		<p>Lying down, side by side; split in a facet for each island; and split, from a spec.</p>
+		<div class="panel tall">
+			<ChartContainer xLabel="body mass (g)" yLabel="species">
+				<Frame /><AxisLeft /><AxisBottom />
+				<RectYMark
+					table="shapes_penguins"
+					x={bin('body_mass')}
+					y="species"
+					fill="sex"
+					group
+					nulls="drop"
+					selection="flipper20"
+				/>
+			</ChartContainer>
+		</div>
+		<div class="panel tall">
+			<ChartContainer xLabel="species" yLabel="body mass (g)" fx="island" columns={3}>
+				<Frame /><AxisLeft /><AxisBottom />
+				<RectXMark
+					table="shapes_penguins"
+					x="species"
+					y={bin('body_mass')}
+					fill="sex"
+					mirror="split"
+					nulls="drop"
+					stat={barStat}
+					selection="flipper20"
+				/>
+			</ChartContainer>
+		</div>
+		<PlotFromSpec spec={HISTOGRAM_VIOLIN_SPEC} />
+
+		<h3>21. One field as fill and by</h3>
 		<p>The two charts are the same, under the brush too.</p>
 		{#each [undefined, 'species'] as by (by ?? 'none')}
 			<div class="panel">
@@ -1051,7 +1187,7 @@
 			</div>
 		{/each}
 
-		<h3>21. Violins that cannot be drawn as asked</h3>
+		<h3>22. Violins that cannot be drawn as asked</h3>
 		<p>
 			Each chart says why: a stack, mirror off with no side, no bins, no category; split with a NULL
 			sex, by three species, and with no group; and a group of another field than fill beside by.
@@ -1061,6 +1197,15 @@
 				<ChartContainer xLabel="" yLabel="">
 					<Frame />
 					<AreaMarkX table="shapes_penguins" {...props} />
+				</ChartContainer>
+			</div>
+		{/each}
+		<p>And as bars: a stack, no bins, and side on no category.</p>
+		{#each [{ x: 'species', y: bin('body_mass'), stack: true }, { x: 'species', y: 'body_mass' }, { x: count(), y: bin('body_mass'), side: 'right' }] as props, i (i)}
+			<div class="panel short">
+				<ChartContainer xLabel="" yLabel="">
+					<Frame />
+					<RectXMark table="shapes_penguins" {...props} />
 				</ChartContainer>
 			</div>
 		{/each}
