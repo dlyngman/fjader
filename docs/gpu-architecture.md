@@ -76,7 +76,7 @@ immediates (scales, rows)   ──► appearance kernel ─┴──► records:
 
 ### 3.2 Sub-band grouping (`src/lib/gpu/sub-band.ts`)
 
-Every grouped mark (`BarMark*`, `RuleMark*`, `TickMark*`, `DotsMark`; planned for violins and histogram-violins) uses one GPU lookup:
+Every grouped mark (`BarMark*`, `RuleMark*`, `TickMark*`, `DotsMark`, violins and histogram-violins) uses one GPU lookup:
 
 - `MarkGroup` holds a refcounted `groupBlock` on the grouping field's `ColorScaleState`, packed into `identitySlots` and pointed to by `ColorConfig.groupSlotBase` (byte 36). Ungrouped charts use no slot space.
 - Shaders pass the row's raw category ID into `groupedBand(lo, hi, scaleIndex, id, count)` (`GROUPED_BAND_WGSL`), which looks up `identitySlot(base, u32(id))` and splits `[lo, hi]` with the shared `SUB_BAND_WGSL` formula (`SUB_BAND_PADDING = 0.05`).
@@ -86,10 +86,11 @@ Every grouped mark (`BarMark*`, `RuleMark*`, `TickMark*`, `DotsMark`; planned fo
 
 When a mark has a local measure that lives _inside_ a band rather than on a chart axis (e.g., a violin's `spread`), it does **not** allocate a chart axis or duplicate `maxSpread` across multiple `MarkConstants` buffers:
 
-- The mark owns a private `SpreadScaleState` (`src/lib/scales/SpreadScaleState.svelte.ts`) extending `LinearScaleState` over `[0, maxSpread]`.
-- It steps on `GPUCoordinator.addAnimatedSource`, holds while interactive updates stream in, settles after 300 ms, and writes one 16-byte `SizeConfig` (`[0, domainMax, sideBottom, sideTop]`) into a `sizeConfigs` slot allocated via `ScaleRegistry.allocateSizeSlot()` (and released on unmount).
-- Fill, both outlines (`LinesDriver` via `LinesSource`), and transition samples all read that one slot through `bandSpreadWGSL` (`spreadPx`).
-- **64-slot page-wide cap:** `MAX_SIZE_SLOTS = 64` is shared across the whole page by all violins and dot size scales; requesting a 65th currently throws. Sharing a width scale across layered marks, keyed by `(bandAxis, unit)` with a shared owner tracking the widest visible value, is planned. Reporting exhaustion in the chart instead of throwing would be worth doing.
+- `SpreadScaleState` (`src/lib/scales/SpreadScaleState.svelte.ts`) extends `LinearScaleState` over `[0, widest]`. It steps on `GPUCoordinator.addAnimatedSource` and writes its width, `domainMax`, to a `sizeConfigs` slot from `ScaleRegistry.allocateSizeSlot()`. The slot holds the width and nothing else.
+- **A chart's scales are held by `SpreadScales`** (`src/lib/scales/SpreadScales.ts`, on `ChartScales`). Marks that name one key, (band axis, unit, part of the band), are measured on one scale: a `kde()` violin over bars of the same density. It fits the widest value of them all, holds while results of any keep coming, and settles 300 ms after the last. Only densities and rates are shared; a total a bin is in units of the mark's own bins, so it keeps a scale of its own. The slot goes back when the last mark leaves.
+- **Where a mark's shapes stand in the band is its own uniform** (`SpreadPlace`, 16 B: the slot, which side, the group's colour scale, and the number of sub-bands or, split, the id of the first half). Marks drawn to other sides can therefore share a slot.
+- `bandSpreadWGSL` (`spreadPx`) places everything from the two: a curve's fill and both outlines, a transition's samples, and a histogram-violin's bars, which so meet the curve over them to the pixel.
+- **64-slot page-wide cap:** `MAX_SIZE_SLOTS = 64` is shared by all violins and dot size scales on the page; asking for a 65th throws. Reporting that in the chart instead would be worth doing.
 
 ### 3.4 Packed lane identity for paths (`src/lib/gpu/lane-code.ts`)
 
@@ -97,11 +98,12 @@ When a mark has a local measure that lives _inside_ a band rather than on a char
 
 - SQL computes a single `f32` lane code after `dense()` padding (`src/lib/transforms/lane-code.ts`): **10 bits band (`0..1022`) + 9 bits series (`0..510`) + 5 bits group (`0..30`) = 24 exact `f32` bits**. All 24 bits are used; facets stay in their own column because transitions treat each facet as holding the same series.
 - Each field is biased by `+1` so absent/`-1` encodes as `0`; an out-of-range or `NULL` ID becomes `'NaN'::REAL`, and its row is not drawn. A field with more categories than its bits hold is reported in the chart (`props:lanes`); a single row with a `NULL` ID is not.
+- **A histogram-violin's bars** hold the lane in the first channel of their band axis and the spread in the second. Only the spread travels between results (`rect-columns.ts`): a blend of two lanes is a third one's. A rebin's cut hands each bar's lane on to its pieces.
 - Shaders decode `laneBand`, `laneSeries`, and `laneGroup`. The lane code disambiguates curves across bands, and keeps `PathTransitionShader`'s extract kernel within 8 storage buffers, where a separate band column would be a ninth. (`AreasDriver`'s draw would reach 8 with a band column, and pass it only with a group column as well.) It needs no extra columns in `MorphedChannels`, `PathShaderLib`, or `LinesSource` outlines.
 
 ### 3.5 Compile-time shader gating vs. fixed layouts
 
-- **Compile-time gating (`AreasDriver`, `LinesDriver`, `RectsDriver`):** Optional modes that change geometry or bindings (`faceted`, `binnedAxis`, `spreadBand`) compile into distinct pipeline cache keys so ordinary marks pay zero runtime cost and keep identical shaders/bindings (non-violin lines and areas contain no violin code or bindings).
+- **Compile-time gating (`AreasDriver`, `LinesDriver`, `RectsDriver`):** Optional modes that change geometry or bindings (`faceted`, `binnedAxis`, `spreadBand`, the last for curves and for a histogram-violin's bars) compile into distinct pipeline cache keys so ordinary marks pay zero runtime cost and keep identical shaders/bindings (non-violin lines and areas contain no violin code or bindings).
 - **Fixed layout with stand-in bindings (`DotsDriver`):** The `group` and `rows` bindings are always present, filled with unread stand-ins when a scatter is not grouped, or neither masked nor culled. Only facets are compiled apart (`dots-faceted`), as an instance-rate vertex attribute. Every scatter's draw is therefore at **8 / 8** storage buffers, with two variants instead of one for each combination of modes.
 
 ### 3.6 Single source of truth for selection dimming (`activity-reads.ts`)
@@ -117,19 +119,20 @@ Deriving both from one table prevents a mark from being filtered _and_ dimmed at
 
 ## 4. Current storage-buffer budget by stage
 
-Checked by `src/lib/components/rendering/grouped-shaders.test.ts` (storage counts + `naga` WGSL validation; binned `RectsDriver` coverage to be added) and `src/lib/gpu/path-transition.test.ts` (`PathTransitionShader` extract):
+Checked by `src/lib/components/rendering/grouped-shaders.test.ts` (storage counts + `naga` WGSL validation) and `src/lib/gpu/path-transition.test.ts` (`PathTransitionShader` extract):
 
-| Stage / Driver                                         | Storage buffers | Notes                                                                                                            |
-| ------------------------------------------------------ | --------------: | ---------------------------------------------------------------------------------------------------------------- |
-| `DotsDriver` draw (every scatter)                      |       **8 / 8** | Always binds `group` and `rows` (with unread stand-ins) + `identitySlots`; `facet` is a vertex attribute         |
-| `dots-cull` (`cull-tag-kept`)                          |       **8 / 8** | Includes `identitySlots`; at default ceiling                                                                     |
-| `PathTransitionShader` extract (faceted coloured area) |       **8 / 8** | `vertices, slotSeries, dim, a, series, b, colour, facet` (no `@group(2)`); enforced in `path-transition.test.ts` |
-| `RectsDriver` geometry kernel (binned + faceted)       |       **8 / 8** | `x0, x1, y0, y1, records, seams (binnedAxis), facets, identitySlots`                                             |
-| `RectsDriver` appearance kernel (faceted)              |       **8 / 8** | `x0, y0, color, alpha, share, records, facets, identitySlots` (7 / 8 un-faceted)                                 |
-| `RectsDriver` draw (vertex)                            |       **2 / 8** | `records` + `identitySlots`                                                                                      |
-| `AreasDriver` draw (violin + faceted)                  |       **7 / 8** | `dim, top, bottom, series(lane), color, facet, identitySlots`                                                    |
-| `LinesDriver` draw (violin outline + faceted)          |       **6 / 8** | `x, y, series(lane), color, facet, identitySlots`                                                                |
-| `RulesDriver` draw (grouped + faceted)                 |       **6 / 8** | Group ID passed as vertex attribute                                                                              |
+| Stage / Driver                                             | Storage buffers | Notes                                                                                                            |
+| ---------------------------------------------------------- | --------------: | ---------------------------------------------------------------------------------------------------------------- |
+| `DotsDriver` draw (every scatter)                          |       **8 / 8** | Always binds `group` and `rows` (with unread stand-ins) + `identitySlots`; `facet` is a vertex attribute         |
+| `dots-cull` (`cull-tag-kept`)                              |       **8 / 8** | Includes `identitySlots`; at default ceiling                                                                     |
+| `PathTransitionShader` extract (faceted coloured area)     |       **8 / 8** | `vertices, slotSeries, dim, a, series, b, colour, facet` (no `@group(2)`); enforced in `path-transition.test.ts` |
+| `RectsDriver` geometry kernel (binned + faceted)           |       **8 / 8** | `x0, x1, y0, y1, records, seams (binnedAxis), facets, identitySlots`                                             |
+| `RectsDriver` geometry kernel (histogram-violin + faceted) |       **8 / 8** | The same eight: the lane and the spread take the band axis's two channels; `SpreadPlace` is a uniform            |
+| `RectsDriver` appearance kernel (faceted)                  |       **8 / 8** | `x0, y0, color, alpha, share, records, facets, identitySlots` (7 / 8 un-faceted)                                 |
+| `RectsDriver` draw (vertex)                                |       **2 / 8** | `records` + `identitySlots`                                                                                      |
+| `AreasDriver` draw (violin + faceted)                      |       **7 / 8** | `dim, top, bottom, series(lane), color, facet, identitySlots`                                                    |
+| `LinesDriver` draw (violin outline + faceted)              |       **6 / 8** | `x, y, series(lane), color, facet, identitySlots`                                                                |
+| `RulesDriver` draw (grouped + faceted)                     |       **6 / 8** | Group ID passed as vertex attribute                                                                              |
 
 ---
 
