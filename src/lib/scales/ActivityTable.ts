@@ -86,7 +86,8 @@ export class ActivityTable {
 			charts: options.charts,
 			stiffness: options.stiffness ?? SELECTION_STIFFNESS,
 			onRest: () => this.#onClockRest(),
-			onFrame: this.#onFrame ?? undefined
+			onFrame: this.#onFrame ?? undefined,
+			appearance: true
 		});
 	}
 

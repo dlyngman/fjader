@@ -1447,6 +1447,9 @@ export class ColorScaleState {
 		return parseColorToRGBA(cssColor);
 	}
 
+	/** Its animation recolours, and moves no shape (AnimatedSource). */
+	readonly _appearance = true;
+
 	/**
 	 * Charts drawing this scale. Asked of the registry, as BandScaleState does,
 	 * so it is current when charts come and go.

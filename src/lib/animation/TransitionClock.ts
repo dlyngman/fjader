@@ -99,6 +99,8 @@ const NO_CHARTS: string[] = [];
 export class TransitionClock {
 	#spring: Spring;
 	#precision: number;
+	/** It fades or recolours, and moves no shape: a pick need not wait for it (GPUCoordinator.shapesAtRest). */
+	readonly _appearance: boolean;
 	/**
 	 * What drives this clock, or null when nothing can — a unit test, or a
 	 * scale built without a coordinator. Then a restart lands immediately:
@@ -144,6 +146,7 @@ export class TransitionClock {
 			onRest?: () => void;
 			onFrame?: () => void;
 			charts?: () => string[];
+			appearance?: boolean;
 		} = {}
 	) {
 		this.#loop = options.loop ?? null;
@@ -152,6 +155,7 @@ export class TransitionClock {
 		this.#onRest = options.onRest ?? null;
 		this.#onFrame = options.onFrame ?? null;
 		this.#charts = options.charts ?? null;
+		this._appearance = options.appearance ?? false;
 	}
 
 	/** Where the transition is, for the frame being drawn. 1 when settled. */
