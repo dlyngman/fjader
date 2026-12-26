@@ -7,7 +7,7 @@ export {
 	resolveConstantChannel,
 	computeInstanceCount
 } from './channel-resolution';
-export { buildTooltipConfig } from './tooltip-helpers';
+export { boxPick, buildTooltipConfig } from './tooltip-helpers';
 export { buildChannelFieldMap, resolveTip } from './channel-field-map';
 export { MarkColor } from './MarkColor.svelte';
 export { MarkSize } from './MarkSize.svelte';

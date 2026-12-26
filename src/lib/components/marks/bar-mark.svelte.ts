@@ -13,6 +13,7 @@ import {
 	buildConstantsFromChannels,
 	resolveChannelData,
 	computeInstanceCount,
+	boxPick,
 	buildTooltipConfig,
 	GROUP_CHANNEL,
 	MarkColor,
@@ -202,6 +203,7 @@ export function barMark(host: MarkHost, bar: BarChannels): void {
 				}
 			}),
 		...groupedConfig(grouping),
+		picked: grouping.active,
 		// A bar of an aggregate drawn from 0 has 0 on its axis
 		zeroBaseline: zeroBaselineFrom(V, bar.lo(), hi)
 	});
@@ -286,31 +288,45 @@ export function barMark(host: MarkHost, bar: BarChannels): void {
 		})
 	);
 
-	host.mountTooltip(() => {
-		const low = hasStackTransform ? V0 : typeof lo === 'number' ? lo : V1;
-		const high = hasStackTransform ? V1 : V2;
-		return buildTooltipConfig({
-			tempTable: setup!.tooltipTableName,
-			markType,
-			chartContext,
-			columns: V === 'y' ? { x: 'x', yLow: low, yHigh: high } : { xLow: low, xHigh: high, y: 'y' },
-			channelFields: setup!.channelFieldMap,
-			offScaleAxes: setup!.offScaleAxes,
-			colorColumn: 'fill',
-			bandAxes: { [B]: true },
-			wholeBand: grouping.active,
-			markColor,
-			displayFields: resolvedTip.displayFields,
-			displayLabels: resolvedTip.displayLabels,
-			otherStats: (point) => {
-				const id = V === 'y' ? point.__bandIdX : point.__bandIdY;
-				const facet = point.__facetId;
-				return typeof id === 'number'
-					? setup!.otherRows.statsAt(id, typeof facet === 'number' ? facet : null)
-					: null;
-			}
-		});
-	});
+	host.mountTooltip(
+		() => {
+			const low = hasStackTransform ? V0 : typeof lo === 'number' ? lo : V1;
+			const high = hasStackTransform ? V1 : V2;
+			return buildTooltipConfig({
+				tempTable: setup!.tooltipTableName,
+				markType,
+				chartContext,
+				columns:
+					V === 'y' ? { x: 'x', yLow: low, yHigh: high } : { xLow: low, xHigh: high, y: 'y' },
+				channelFields: setup!.channelFieldMap,
+				offScaleAxes: setup!.offScaleAxes,
+				colorColumn: 'fill',
+				bandAxes: { [B]: true },
+				// Which bar of its band is under the pointer, only the GPU knows.
+				...(grouping.active && {
+					pick: boxPick(
+						() => driver.current,
+						() => setup
+					)
+				}),
+				...(grouping.ownField && {
+					seriesColumn: GROUP_CHANNEL,
+					markSeries: { scaleState: grouping.scale }
+				}),
+				markColor,
+				displayFields: resolvedTip.displayFields,
+				displayLabels: resolvedTip.displayLabels,
+				otherStats: (point) => {
+					const id = V === 'y' ? point.__bandIdX : point.__bandIdY;
+					const facet = point.__facetId;
+					return typeof id === 'number'
+						? setup!.otherRows.statsAt(id, typeof facet === 'number' ? facet : null)
+						: null;
+				}
+			});
+		},
+		() => entry.tooltip && grouping.ready
+	);
 
 	// The renderer half, filled in by Rects while it is mounted (see the holder).
 	const labelRendererHost = new LabelRendererHolder('box', BOX_RECORD_WGSL);
@@ -384,6 +400,9 @@ export function barMark(host: MarkHost, bar: BarChannels): void {
 		get facetData() {
 			return setup?.facetData;
 		},
+		get rows() {
+			return setup?.drawnRows ?? null;
+		},
 		get dataVersion() {
 			return setup?.dataVersion || 0;
 		},
@@ -428,7 +447,7 @@ export function barMark(host: MarkHost, bar: BarChannels): void {
 		)
 	);
 
-	host.mountDriver({
+	const driver = host.mountDriver({
 		canDraw: () => canDraw,
 		make: (env) => rectsDriver(env, rectsInputs)
 	});

@@ -134,6 +134,9 @@ import {
 } from '$lib/lod/recipe-params';
 import { combinesSeries, isKdeTransform, kdeCommon } from '$lib/transforms/kde';
 import { withLaneCode } from '$lib/transforms/lane-code';
+import { exactMeasures } from './exact-measures';
+import { pickedRow, type DrawnRows } from './picked-row';
+import type { FieldTypes } from '$lib/interactors/temporal-columns';
 import { kdeSpillOf, kdeSpillSelect, kdeSquaresOf, type KdeSpill } from './kde-spill';
 import { kdeAxisTitle, rebinChangesUnit, withDistributionAxis } from './distribution-axis';
 import type {
@@ -231,6 +234,12 @@ export interface MarkLifecycleV2Config {
 	 * the rect marks say it.
 	 */
 	exactTime?: boolean | 'bins';
+	/**
+	 * The mark's hovered row is picked among the shapes it drew (gpu/Picks),
+	 * and read from the result in memory: its measures are kept exactly beside
+	 * the drawn ones (exact-measures.ts), and no tooltip table is written.
+	 */
+	picked?: boolean;
 	/**
 	 * The column whose values are the mark's units: one dot each, where its
 	 * table has one row each under the filter (EntityRows).
@@ -772,6 +781,13 @@ export class MarkLifecycleV2 {
 				Object.assign(resolvedSelect, kdeSpillSelect(this.#kdeSpill, this.#bins.padding()));
 			}
 			if (this.#kdeSquares) Object.assign(resolvedSelect, this.#kdeSquares);
+		}
+		// What a tooltip shows of a picked row, in full.
+		if (this.#config.picked && this.#reactiveConfig.tooltip !== false) {
+			Object.assign(
+				resolvedSelect,
+				exactMeasures(this.#config.select, this.#config.transforms ?? [])
+			);
 		}
 
 		// Identity setup changes what this resolves to downstream; see the field.
@@ -1347,7 +1363,11 @@ export class MarkLifecycleV2 {
 			// fitDomain on a mark with JS transforms reads the table to fit
 			// (#buildFitDomainQuery), so that mark writes eagerly.
 			eager: () => !!this.#reactiveConfig.fitDomain && this.#transformCompiler.hasJSTransforms(),
-			readsTable: () => this.#readsTable,
+			readsTable: () =>
+				this.#readsTable ||
+				// Nor does a picked mark look one up; a fit may still read it.
+				(!!this.#config.picked &&
+					!(this.#reactiveConfig.fitDomain && this.#transformCompiler.hasJSTransforms())),
 			// Its rows' version: a JS transform's parameter rewrites them too.
 			dataVersion: () => this.#rowsVersion,
 			hasRows: () => !!(this.data?.length || this.resident?.rows),
@@ -3451,8 +3471,14 @@ export class MarkLifecycleV2 {
 		return this.#tooltipTable.name;
 	}
 
+	/** A picked mark with rows to pick: true from its first result on, whatever follows. */
+	#pickable: boolean = $derived.by(() => !!this.#config.picked && this.dataVersion > 0);
+
 	get tooltipEnabled(): boolean {
-		return this.#reactiveConfig.tooltip !== false && (this.#tooltipTable.ready || this.#readsTable);
+		return (
+			this.#reactiveConfig.tooltip !== false &&
+			(this.#tooltipTable.ready || this.#readsTable || this.#pickable)
+		);
 	}
 
 	/**
@@ -3512,6 +3538,33 @@ export class MarkLifecycleV2 {
 			isInteger: this.#isIntegerColumn,
 			timeOrigins: { x: this.#timeOrigin('x'), y: this.#timeOrigin('y') }
 		});
+	}
+
+	/**
+	 * What the mark's rows are of, for a picked one to be read by (pickedRow):
+	 * the result, and what its time channels count from. In the commit that
+	 * draws them (RendererCommit.rows), so a row is read from the result it was
+	 * drawn from.
+	 */
+	drawnRows: DrawnRows | null = $derived.by(() => {
+		const data = this.data;
+		if (!data || !this.#config.picked) return null;
+		return { data, origins: untrack(() => this.#builtParts()?.timeOrigins) ?? {} };
+	});
+
+	/**
+	 * A picked row as a tooltip lookup gives it (pickedRow). A tip expression (an
+	 * aggregate or a window) is not in the result: said once, and left out.
+	 */
+	readPicked(rows: DrawnRows, row: number): { row: Record<string, unknown>; types: FieldTypes } {
+		if (Object.keys(this.#getTipExtras()).length > 0) {
+			this.#log(
+				'tooltip-extras',
+				'warning',
+				'shows its tooltip without its tip expressions: they are not read for grouped marks and violins yet.'
+			);
+		}
+		return pickedRow(rows, row);
 	}
 
 	get channelFieldMap(): Record<string, string> {

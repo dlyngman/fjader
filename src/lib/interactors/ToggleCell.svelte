@@ -72,6 +72,29 @@
 		return null;
 	}
 
+	/** Toggle what a hit row holds of the declared field(s). */
+	function togglePoint(point: Record<string, unknown>, isMulti: boolean): void {
+		const otherId = otherHit(point);
+		if (otherId !== null) {
+			const facetId = point.__facetId;
+			declared.toggleOther(otherId, typeof facetId === 'number' ? facetId : null, isMulti);
+			return;
+		}
+		const tuple = fields.map((f) => point[f]);
+		// A missing field is undefined; null is the NULL category, selectable.
+		if (tuple.some((v) => v === undefined)) return;
+		declared.toggle(tuple, isMulti);
+	}
+
+	/** Clear everything this interactor owns. */
+	function clearAll(): void {
+		if (declared.active) declared.clear();
+		for (const toggle of shared.bandToggles.values()) if (toggle.active) toggle.clear();
+	}
+
+	/** Unmounted: a pick still on its way toggles nothing. */
+	let gone = false;
+
 	const onClick: NonNullable<ChartContext['onChartClick']> = (event, point) => {
 		const tm = chart.tooltipManager;
 		const { xInBounds, yInBounds, innerPoint } = chart.getActiveAxes(point);
@@ -79,18 +102,23 @@
 
 		// Path 1: Inner area click — use tooltip hit data (don't require visible —
 		// pointer micro-movement during click hides tooltip but data stays valid)
-		if (xInBounds && yInBounds && tm?.currentPoint) {
-			const otherId = otherHit(tm.currentPoint);
-			if (otherId !== null) {
-				const facetId = tm.currentPoint.__facetId;
-				declared.toggleOther(otherId, typeof facetId === 'number' ? facetId : null, isMulti);
+		if (xInBounds && yInBounds && tm) {
+			// A mark picked on the GPU: the row under this click, not the hover's.
+			const picked = tm.pickAt(innerPoint.x, innerPoint.y);
+			if (picked) {
+				const hovered = tm.currentIsPicked ? null : tm.currentPoint;
+				void picked.then((row) => {
+					if (row === undefined || gone) return;
+					const hit = row ?? hovered;
+					if (hit) togglePoint(hit, isMulti);
+					else clearAll();
+				});
 				return;
 			}
-			const tuple = fields.map((f) => tm.currentPoint![f]);
-			// A missing field is undefined; null is the NULL category, selectable.
-			if (tuple.some((v) => v === undefined)) return;
-			declared.toggle(tuple, isMulti);
-			return;
+			if (tm.currentPoint) {
+				togglePoint(tm.currentPoint, isMulti);
+				return;
+			}
 		}
 
 		// Path 2: Band axis margin click — toggle the axis's own field
@@ -108,13 +136,13 @@
 		}
 
 		// Path 3: Click on empty space — clear everything this interactor owns
-		if (declared.active) declared.clear();
-		for (const toggle of shared.bandToggles.values()) if (toggle.active) toggle.clear();
+		clearAll();
 	};
 
 	chart.onChartClick = onClick;
 
 	onDestroy(() => {
+		gone = true;
 		chart.activators.delete(activate);
 		// Only if still this cell's toggle: another may have taken the hook since.
 		if (chart.onChartClick === onClick) chart.onChartClick = null;

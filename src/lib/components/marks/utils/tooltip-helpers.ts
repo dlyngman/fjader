@@ -1,6 +1,10 @@
 import type { OtherRowStats } from '$lib/components/marks/lifecycle/other-rows.svelte';
 import type { ChartContext } from '$lib/types';
+import type { TooltipPick } from '$lib/interactors/TooltipManager.svelte';
 import type { ColorScaleState } from '$lib/scales/ColorScaleState.svelte';
+import type { PickSource } from '$lib/gpu/Picks';
+import type { MarkLifecycleV2 } from '$lib/components/marks/lifecycle/MarkLifecycleV2.svelte';
+import type { DrawnRows } from '$lib/components/marks/lifecycle/picked-row';
 import type { DimValue } from '$lib/query-engine/categorical-identity';
 import type { BandScaleState } from '$lib/scales/BandScaleState.svelte';
 import type { SizeScaleState } from '$lib/scales/SizeScaleState.svelte';
@@ -27,6 +31,8 @@ interface TooltipConfigParams {
 	bandAxes?: { x?: boolean; y?: boolean };
 	/** The mark is grouped: a lookup knows the band under the pointer, not the sub-band. */
 	wholeBand?: boolean;
+	/** The mark's rows are picked among its shapes on the GPU: no table is looked up. */
+	pick?: TooltipPick;
 	colorColumn?: string;
 	markColor: MarkColorInfo;
 	/**
@@ -71,6 +77,7 @@ interface TooltipConfig {
 	displayLabels?: Record<string, string> | null;
 	otherStats?: (point: Record<string, unknown>) => OtherRowStats | null;
 	wholeBand?: boolean;
+	pick?: TooltipPick;
 	enabled: boolean;
 }
 
@@ -83,6 +90,7 @@ export function buildTooltipConfig({
 	columns,
 	bandAxes,
 	wholeBand,
+	pick,
 	colorColumn,
 	markColor,
 	seriesColumn,
@@ -105,6 +113,7 @@ export function buildTooltipConfig({
 		},
 		...(columns && { columns }),
 		...(wholeBand && { wholeBand }),
+		...(pick && { pick }),
 		channelFields,
 		...(offScaleAxes && { offScaleAxes }),
 		...(colorColumn && channelFields[colorColumn] && { colorColumn }),
@@ -133,5 +142,23 @@ export function buildTooltipConfig({
 		...(displayLabels && { displayLabels }),
 		...(otherStats && { otherStats }),
 		enabled: true
+	};
+}
+
+/** How far from a bar the pointer may be, CSS px: a thin one is hard to hit. A bar under it always wins. */
+const BOX_REACH = 4;
+
+/**
+ * The picked rows of a mark drawn by a rects driver: from the boxes on screen,
+ * read by the lifecycle whose result they are.
+ */
+export function boxPick(
+	driver: () => { pickSource(): PickSource | null } | null,
+	lifecycle: () => MarkLifecycleV2 | null
+): TooltipPick {
+	return {
+		reach: BOX_REACH,
+		source: () => driver()?.pickSource() ?? null,
+		row: (rows, row) => lifecycle()?.readPicked(rows as DrawnRows, row) ?? null
 	};
 }

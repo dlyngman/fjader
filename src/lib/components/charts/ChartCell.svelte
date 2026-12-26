@@ -254,14 +254,21 @@
 			axisFormat: (axis: 'x' | 'y') => declarationRegistry.axisFormat(axis)
 		};
 
-		const tm = new TooltipManager(queryEngine, scaleProvider, chartConfig);
+		const { chartId } = layout;
+		const tm = new TooltipManager(queryEngine, scaleProvider, chartConfig, {
+			request: (pick) => gpuCoordinator.picks.request({ ...pick, chartId }),
+			atRest: () => gpuCoordinator.shapesAtRest(chartId)
+		});
 		tooltipManager = tm;
 
 		const frameCallback = () => tm.tick();
 		gpuCoordinator.addFrameCallback(frameCallback);
+		const pickCallback = () => tm.beforeFrame();
+		gpuCoordinator.addPickCallback(pickCallback);
 
 		return () => {
 			gpuCoordinator.removeFrameCallback(frameCallback);
+			gpuCoordinator.removePickCallback(pickCallback);
 			tm.destroy();
 		};
 	});
@@ -1210,7 +1217,9 @@
 				tooltipManager?.updatePointerClient(x + svgLeft, y + svgTop);
 				tooltipManager?.updatePosition(
 					scales.xScaleState?.currentDataPoint,
-					scales.yScaleState?.currentDataPoint
+					scales.yScaleState?.currentDataPoint,
+					innerPoint.x,
+					innerPoint.y
 				);
 			}
 		} else {
