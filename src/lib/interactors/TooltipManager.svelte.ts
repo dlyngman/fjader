@@ -3,6 +3,7 @@
 import type { OtherRowStats } from '$lib/components/marks/lifecycle/other-rows.svelte';
 import type { QueryEngine } from '$lib/query-engine/QueryEngine';
 import type { ContinuousScaleState, D3Scale, D3BandScale, ScaleStateInstance } from '$lib/types';
+import type { Pick as RowPick, PickRequest, PickSource } from '$lib/gpu/Picks';
 import { isTemporalType } from '$lib/scales/category-format';
 import type { ValueFormat } from '$lib/scales/LinearScaleState.svelte';
 import type { TimeScaleState } from '$lib/scales/TimeScaleState.svelte';
@@ -13,7 +14,7 @@ import { binValueResolution } from '$lib/scales/point-format';
 import { isTemporalScale } from '$lib/scales/scale-categories';
 import type { MarkParamSurface } from '$lib/lod/param-types';
 import type { ChartConfig } from '$lib/config/ChartConfig.svelte';
-import { Type, type Table } from '@uwdata/flechette';
+import { NO_TYPES, temporalColumns, type FieldTypes } from './temporal-columns';
 
 type DataRow = Record<string, unknown>;
 
@@ -32,29 +33,6 @@ export function pxPerUnitAt(
 	const span = Math.abs(Number(scale.invert!(at + 1)) - Number(scale.invert!(at - 1)));
 	return span > 0 ? 2 / span : 0;
 }
-
-/**
- * A result's date and time columns, with a type of that kind (categoryFormatter):
- * flechette reads a DATE or a TIMESTAMP as epoch milliseconds and a TIME as
- * microseconds. The values stay numbers in the rows (a toggle and the sticky
- * focus compare them by value); the tooltip formats these columns.
- */
-function temporalColumns(result: Table): FieldTypes {
-	let types: Record<string, string> | null = null;
-	for (const field of result.schema.fields) {
-		const type = TEMPORAL_TYPES.get(field.type.typeId);
-		if (type) (types ??= {})[field.name] = type;
-	}
-	return types ?? NO_TYPES;
-}
-const TEMPORAL_TYPES = new Map<number, string>([
-	[Type.Date, 'DATE'],
-	[Type.Timestamp, 'TIMESTAMP'],
-	[Type.Time, 'TIME']
-]);
-/** By name, the type of each field that is a date or a time. */
-type FieldTypes = Readonly<Record<string, string>>;
-const NO_TYPES: FieldTypes = {};
 
 export interface MatchedPoint {
 	screenX: number | null;
@@ -79,9 +57,31 @@ export interface TooltipSource {
 	from(box: TooltipBox): string | null;
 }
 
+/**
+ * A mark whose hovered row is found on the GPU, among the shapes it drew
+ * (gpu/Picks): a grouped bar, a violin's bar, whose place only the GPU works
+ * out. No table is looked up: the row is read from the result in memory.
+ */
+export interface TooltipPick {
+	/** How far from the pointer a row may be, CSS px. */
+	reach: number;
+	/** What the mark has on screen; null: nothing. */
+	source: () => PickSource | null;
+	/** Row `row` of `rows` (a pick's answer), its columns by channel, as a lookup gives them. */
+	row: (rows: unknown, row: number) => { row: DataRow; types: FieldTypes } | null;
+}
+
+/** The chart's picks, as the manager asks for them. */
+export interface ChartPicks {
+	request(pick: Omit<PickRequest, 'chartId'>): RowPick;
+	/** Whether nothing moves the chart's shapes. */
+	atRest(): boolean;
+}
+
 interface TooltipMarkRegistration {
 	tempTable: string;
 	source?: TooltipSource;
+	pick?: TooltipPick;
 	markType: string;
 	scaleTypes: { x: string; y: string };
 	channelFields?: Record<string, string>;
@@ -245,6 +245,17 @@ export class TooltipManager {
 	#cursorActive: boolean = false;
 	#suppressUntil: number = 0;
 	#stickyCategory: unknown = null;
+	/** The chart's picks; null where there is no GPU (a test). */
+	#picks: ChartPicks | null;
+	/** How many registered marks are picked. */
+	#picked = 0;
+	/** The pointer's place in the plot, CSS px. */
+	#pendingInnerX = 0;
+	#pendingInnerY = 0;
+	/** The hover's picks not answered yet. */
+	#hoverPicks: RowPick[] = [];
+	/** By mark, the rows the last hover was answered from: other ones on screen, and it asks again. */
+	#answeredRows = new Map<string, unknown>();
 
 	// Reactive state — multi-point with focused index
 	currentPoints: DataRow[] = $state([]);
@@ -295,17 +306,25 @@ export class TooltipManager {
 		return this.matchedPoints[0]?.screenY ?? null;
 	}
 
-	constructor(queryEngine: QueryEngine, scaleProvider: ScaleProvider, chartConfig?: ChartConfig) {
+	constructor(
+		queryEngine: QueryEngine,
+		scaleProvider: ScaleProvider,
+		chartConfig?: ChartConfig,
+		picks: ChartPicks | null = null
+	) {
+		this.#picks = picks;
 		this.#queryEngine = queryEngine;
 		this.#scaleProvider = scaleProvider;
 		this.#chartConfig = chartConfig ?? null;
 	}
 
 	/**
-	 * Update the cursor's data-space position. Called directly from pointer move handler.
+	 * Update the cursor's data-space position, and its place in the plot in CSS
+	 * px. Called directly from pointer move handler.
 	 */
-	updatePosition(xData: number | null, yData: number | null): void {
+	updatePosition(xData: number | null, yData: number | null, innerX = 0, innerY = 0): void {
 		if (xData == null && yData == null) {
+			this.#cancelHover();
 			this.visible = false;
 			this.#hasPending = false;
 			this.#cursorActive = false;
@@ -317,6 +336,8 @@ export class TooltipManager {
 		this.#cursorActive = true;
 		this.#pendingX = xData;
 		this.#pendingY = yData;
+		this.#pendingInnerX = innerX;
+		this.#pendingInnerY = innerY;
 		this.#hasPending = true;
 	}
 
@@ -379,10 +400,14 @@ export class TooltipManager {
 			proximityAxis?: 'x' | 'y' | 'xy';
 		}
 	): void {
+		if (this.#marks.get(markId)?.pick) this.#picked--;
+		if (config.pick) this.#picked++;
 		this.#marks.set(markId, { proximityAxis: 'xy', enabled: true, ...config });
 	}
 
 	unregisterMark(markId: string): void {
+		if (this.#marks.get(markId)?.pick) this.#picked--;
+		this.#answeredRows.delete(markId);
 		this.#marks.delete(markId);
 		if (this.currentMarkId === markId) {
 			this.visible = false;
@@ -418,6 +443,8 @@ export class TooltipManager {
 	 * Called once per animation frame by GPUCoordinator's render loop.
 	 */
 	tick(): void {
+		// A chart with a picked mark asks before the frame (beforeFrame).
+		if (this.#picked > 0) return;
 		// Suppressed by active interaction (pan, zoom, reset)
 		if (performance.now() < this.#suppressUntil) {
 			this.visible = false;
@@ -430,19 +457,131 @@ export class TooltipManager {
 		}
 	}
 
+	/**
+	 * The hover of a chart with a picked mark, each frame before it is drawn, so
+	 * that the pick is in it. Shown only while the chart's shapes are at rest:
+	 * a tooltip over moving bars names one that has moved on. Asked again, with
+	 * no move of the pointer, once they are, and when other rows are drawn
+	 * under it.
+	 */
+	beforeFrame(): void {
+		if (this.#picked === 0 || !this.#cursorActive) return;
+		if (performance.now() < this.#suppressUntil || !this.#picks?.atRest()) {
+			this.#cancelHover();
+			this.visible = false;
+			this.#hasPending = true;
+			return;
+		}
+		for (const [markId, config] of this.#marks) {
+			if (!config.pick) continue;
+			const rows = config.pick.source()?.rows ?? null;
+			if (rows !== (this.#answeredRows.get(markId) ?? null)) this.#hasPending = true;
+		}
+		if (this.#hasPending && !this.#queryPending) this.#executeLatest();
+	}
+
+	#cancelHover(): void {
+		for (const pick of this.#hoverPicks) pick.cancel();
+		this.#hoverPicks.length = 0;
+	}
+
+	/** Ask which of a mark's rows is at (x, y), and read it. null: none there; undefined: given up. */
+	#pickRow(
+		markId: string,
+		config: TooltipMarkRegistration,
+		x: number,
+		y: number,
+		hover: boolean
+	): Promise<QueryResult | null | undefined> {
+		const { reach, source, row: read } = config.pick!;
+		const pick = this.#picks!.request({ source, x, y, reach, waits: hover });
+		if (hover) this.#hoverPicks.push(pick);
+		return pick.answer.then((answer) => {
+			if (!answer) return undefined;
+			if (hover) this.#answeredRows.set(markId, answer.rows);
+			const found = answer.row === null ? null : read(answer.rows, answer.row);
+			if (!found) return null;
+			const { row, types } = found;
+			// As a lookup's: squared.
+			row._distance = answer.distance * answer.distance;
+			return { markId, config, rows: [row], types, raw: false };
+		});
+	}
+
+	/**
+	 * The row under a click at (x, y), CSS px in the plot, as the tooltip names
+	 * it: found by a pick of its own, in the next frame whatever moves, so it is
+	 * the shape clicked and never an older hover's. null: no mark of this chart
+	 * is picked. Its answer null: none is there; undefined: given up.
+	 */
+	pickAt(x: number, y: number): Promise<DataRow | null | undefined> | null {
+		if (this.#picked === 0 || !this.#picks) return null;
+		const picks: Promise<QueryResult | null | undefined>[] = [];
+		for (const [markId, config] of this.#marks) {
+			if (config.enabled && config.pick) picks.push(this.#pickRow(markId, config, x, y, false));
+		}
+		return Promise.all(picks).then((results) => {
+			const best = this.#nearest(results);
+			if (best) return this.#resolveLabels(best.rows[0], best.config, best.raw);
+			return results.includes(undefined) ? undefined : null;
+		});
+	}
+
+	/** Whether the hovered mark is a picked one. */
+	get currentIsPicked(): boolean {
+		return !!(this.currentMarkId && this.#marks.get(this.currentMarkId)?.pick);
+	}
+
+	/**
+	 * The nearest result; of two picked rows as near, the mark drawn on top. One
+	 * that knows the band only (`wholeBand`) yields to any that knows its shape.
+	 */
+	#nearest(results: readonly (QueryResult | null | undefined)[]): QueryResult | null {
+		let best: QueryResult | null = null;
+		let bestDistance = Infinity;
+		for (const result of results) {
+			if (!result) continue;
+			const distance = result.config.wholeBand
+				? Number.MAX_VALUE
+				: ((result.rows[0]._distance as number) ?? 0);
+			const above =
+				distance === bestDistance &&
+				!!best?.config.pick &&
+				!!result.config.pick &&
+				this.#order(result.markId) > this.#order(best.markId);
+			if (distance < bestDistance || above) {
+				bestDistance = distance;
+				best = result;
+			}
+		}
+		return best;
+	}
+
+	#order(markId: string): number {
+		return this.#chartConfig?.orderFor(markId) ?? 0;
+	}
+
 	async #executeLatest(): Promise<void> {
 		if (!this.#hasPending || this.#queryPending) return;
 
 		const xData = this.#pendingX;
 		const yData = this.#pendingY;
+		const innerX = this.#pendingInnerX;
+		const innerY = this.#pendingInnerY;
 		this.#hasPending = false;
 		this.#queryPending = true;
 
 		try {
 			// Build all queries and execute in parallel
-			const queryPromises: Promise<QueryResult | null>[] = [];
+			const queryPromises: Promise<QueryResult | null | undefined>[] = [];
 			for (const [markId, config] of this.#marks) {
 				if (!config.enabled) continue;
+				if (config.pick) {
+					if (this.#picks) {
+						queryPromises.push(this.#pickRow(markId, config, innerX, innerY, true));
+					}
+					continue;
+				}
 
 				const lookup = this.#buildQuery(config, xData, yData);
 				if (!lookup) continue;
@@ -480,19 +619,16 @@ export class TooltipManager {
 			// Only discard if cursor left the chart entirely
 			if (!this.#cursorActive) return;
 
-			// Find the best mark (lowest distance among first rows)
-			let bestDistance = Infinity;
-			let bestResult: QueryResult | null = null;
-
-			for (const r of results) {
-				if (r.status !== 'fulfilled' || !r.value) continue;
-				const { rows } = r.value;
-				const dist = (rows[0]._distance as number) ?? 0;
-				if (dist < bestDistance) {
-					bestDistance = dist;
-					bestResult = r.value;
-				}
+			// The chart set off while this was answered: asked again at its rest.
+			if (this.#picked > 0 && !this.#picks?.atRest()) {
+				this.visible = false;
+				this.#hasPending = true;
+				return;
 			}
+
+			const bestResult = this.#nearest(
+				results.map((r) => (r.status === 'fulfilled' ? r.value : null))
+			);
 
 			if (bestResult && this.#marks.has(bestResult.markId)) {
 				const { config, markId, rows, types, raw } = bestResult;
@@ -560,9 +696,11 @@ export class TooltipManager {
 			this.visible = false;
 		} finally {
 			this.#queryPending = false;
+			this.#hoverPicks.length = 0;
 
 			// If a newer position arrived while we were querying, execute immediately
-			if (this.#hasPending) {
+			// (with a picked mark, in the next frame: beforeFrame)
+			if (this.#hasPending && this.#picked === 0) {
 				this.#executeLatest();
 			}
 		}
@@ -1127,7 +1265,10 @@ export class TooltipManager {
 	// =========================================================================
 
 	destroy(): void {
+		this.#cancelHover();
 		this.#marks.clear();
+		this.#picked = 0;
+		this.#answeredRows.clear();
 		this.visible = false;
 		this.currentPoints = [];
 		this.matchedPoints = [];

@@ -16,7 +16,8 @@
 	 * 6. Penguins' mass by species, lying down: the axis does not start at 0.
 	 *
 	 * 7. Penguins by island, a bar a species side by side, under a brush: an
-	 *    emptied species leaves its place open, and the others stay put.
+	 *    emptied species leaves its place open, and the others stay put. And sums
+	 *    past what an f32 holds, for the tooltip's digits.
 	 * 8. The same by sex, the species stacked within each.
 	 * 9. A box plot a sex for each species: box, whiskers and median in one
 	 *    place, the median in one colour (group="sex").
@@ -47,7 +48,7 @@
 	 * frame, statement and transition between, to tell a dropped frame from
 	 * marks that land apart.
 	 */
-	import { count, max, median, min } from '@uwdata/mosaic-sql';
+	import { count, max, median, min, sql, sum } from '@uwdata/mosaic-sql';
 	import { onDestroy, onMount } from 'svelte';
 	import { bin, initFjader, kde, quantile, stackY } from '$lib';
 	import PlotFromSpec from '$lib/spec/PlotFromSpec.svelte';
@@ -275,6 +276,12 @@
 		].map((m) => (m.table ? { ...m, selection: 'carat' } : m))
 	};
 
+	/** What a click on chart 7 selects by. */
+	let clickField = $state('island');
+	/** An odd weight, so a sum of them ends in digits an f32 loses. */
+	const BIG = sql`CAST("body_mass" AS DOUBLE) * 1003 + 1`;
+	let bigSums = $state([]);
+
 	onMount(async () => {
 		try {
 			const url = `${location.origin}/data/penguins.parquet`;
@@ -294,6 +301,11 @@
 			await queryEngine.exec(`
 				CREATE TABLE shapes_diamonds AS SELECT cut, carat, price FROM read_csv('${diamonds}')
 			`);
+			bigSums = Array.from(
+				await queryEngine.query(
+					`SELECT island, species, CAST(${sum(BIG)} AS DOUBLE) AS total FROM shapes_penguins GROUP BY ALL ORDER BY ALL`
+				)
+			);
 			isLoaded = true;
 		} catch (error) {
 			loadError = error.message;
@@ -460,10 +472,14 @@
 		<p>
 			Every island has three places, in the legend's order: Dream has no Gentoo and leaves that
 			place empty. Brush flipper lengths below: bars grow and shrink where they stand, and none
-			moves sideways. Hovering shows no tooltip; clicking a bar selects its island, a legend entry
-			its species. Untick: stacked.
+			moves sideways. Hovering a bar names its species too, hides while the bars move and comes back
+			by itself. Clicking a bar selects what is chosen here, a legend entry its species. Untick:
+			stacked.
 		</p>
 		<label><input type="checkbox" bind:checked={grouped} /> grouped</label>
+		{#each ['island', 'species'] as field (field)}
+			<label><input type="radio" value={field} bind:group={clickField} /> a click: {field}</label>
+		{/each}
 		<div class="panel">
 			<ChartContainer xLabel="island" yLabel="penguins">
 				<Frame /><AxisLeft /><AxisBottom />
@@ -475,7 +491,7 @@
 					group={grouped}
 					selection="flipper"
 				/>
-				<Toggle selection="flipper" field="island" />
+				{#key clickField}<Toggle selection="flipper" field={clickField} />{/key}
 				<Legend color="species" selection="flipper" />
 			</ChartContainer>
 		</div>
@@ -489,6 +505,27 @@
 					selection="flipper"
 				/>
 				<IntervalX selection="flipper" />
+			</ChartContainer>
+		</div>
+
+		<p>
+			Sums past 16.7 million, where the drawn number skips some. The tooltip of each bar, unbrushed,
+			shows the digits of the list:
+			{#each bigSums as { island, species, total } (island + species)}
+				<br />{island}, {species}: {total.toLocaleString('en-US')}
+			{/each}
+		</p>
+		<div class="panel">
+			<ChartContainer xLabel="island" yLabel="sum">
+				<Frame /><AxisLeft /><AxisBottom />
+				<BarMarkY
+					table="shapes_penguins"
+					x="island"
+					y={sum(BIG)}
+					fill="species"
+					group
+					selection="flipper"
+				/>
 			</ChartContainer>
 		</div>
 

@@ -18,6 +18,7 @@ import { IDENTITY_SLOT_EMPTY, type SlotSource } from './identity-slot-packing';
 import { frameUniformIsStale, FRAME_UNIFORM_BYTES } from './frame-uniform-sync';
 import { ScaleResources } from './scale-resources';
 import { bindLayerData } from './bind-layer-data';
+import { Picks, type PicksHost } from './Picks';
 import { PanImages, type ChartImage, type ImageFace, type PanImagesHost } from './pan-images';
 import type { DataBox, Margins } from './pan-image';
 import { immediatesSupported, IMMEDIATES_MISSING_MESSAGE } from './immediates';
@@ -370,6 +371,8 @@ export interface AnimatedSource {
 	_catchUp?: (steps: number, extrapolationDt: number) => void;
 	/** Charts to redraw while this is running. */
 	_affectedChartsArray?: string[];
+	/** It changes how things look and not where they are (a fade, a dim, a colour's domain): see shapesAtRest. */
+	readonly _appearance?: boolean;
 }
 
 export interface ScaleInstance extends AnimatedSource {
@@ -1348,7 +1351,10 @@ export class GPUCoordinator {
 		// 4. Render if needed
 		// A pan image drawn ahead of a pan runs in frames of its own, with no
 		// chart drawn (#encodePrep).
-		if (chartArray.length > 0 || this.#images.prepping) {
+		// So does a pick, on a chart at rest. The hovers ask here, so that what
+		// the pointer is over now is found in this frame.
+		this.#runCallbacks(this.#pickCallbacks, false);
+		if (chartArray.length > 0 || this.#images.prepping || this.picks.due) {
 			this.#coordinatedRender(chartArray);
 		}
 		// Those that threw in the render, for their second try.
@@ -1367,14 +1373,19 @@ export class GPUCoordinator {
 
 		// 5. Per-frame callbacks (tooltip scheduling, etc.)
 		this.#isAnimating = this.#animatedSources.size > 0;
-		const callbacks = this.#frameCallbacks;
+		this.#runCallbacks(this.#frameCallbacks, this.#isAnimating);
+	}
+
+	/** Call each; one that throws is reported and not called again. */
+	#runCallbacks(callbacks: FrameCallback[], isAnimating: boolean): void {
 		for (let i = 0; i < callbacks.length; i++) {
 			const fn = callbacks[i];
 			try {
-				fn(this.#isAnimating);
+				fn(isAnimating);
 			} catch (error) {
 				this.#dropCallback(callbacks, fn, error);
 			}
+			// Removed, by itself or by the throw: the next one is at `i` now.
 			if (callbacks[i] !== fn) i--;
 		}
 	}
@@ -1576,6 +1587,7 @@ export class GPUCoordinator {
 	#idleCheck = (): boolean => {
 		return (
 			!this.#images.prepping &&
+			!this.picks.waiting &&
 			this.#animatedSources.size === 0 &&
 			this.#dirtyChartsArray.length === 0 &&
 			this.#hoveredCharts.size === 0 &&
@@ -1738,6 +1750,8 @@ export class GPUCoordinator {
 				this.#fault(prepping, error);
 			}
 		}
+		// After placement: a pick searches the shapes this frame draws.
+		this.picks.encode(commandEncoder);
 		// The chart under the pointer drew (a zoom settling, new data): its
 		// image is drawn ahead once it rests again.
 		this.#images.afterFrame(this.#frameId);
@@ -1766,6 +1780,7 @@ export class GPUCoordinator {
 		// PHASE 4: SUBMIT
 		this.#submitArray[0] = commandEncoder.finish();
 		this.#device!.queue.submit(this.#submitArray as [GPUCommandBuffer]);
+		this.picks.afterSubmit();
 		// The colour configs this frame drew with: a crossfade freezes from these.
 		this.#scaleResources.afterSubmit();
 		// What was retired may go: the commands that could read it are submitted.
@@ -2238,6 +2253,37 @@ export class GPUCoordinator {
 	removeFrameCallback(fn: FrameCallback): void {
 		const idx = this.#frameCallbacks.indexOf(fn);
 		if (idx !== -1) this.#frameCallbacks.splice(idx, 1);
+	}
+
+	#pickCallbacks: FrameCallback[] = [];
+
+	/** Called in each frame before it is known what the frame draws: where a hover asks for its pick. */
+	addPickCallback(fn: FrameCallback): void {
+		this.#pickCallbacks.push(fn);
+	}
+
+	removePickCallback(fn: FrameCallback): void {
+		const idx = this.#pickCallbacks.indexOf(fn);
+		if (idx !== -1) this.#pickCallbacks.splice(idx, 1);
+	}
+
+	/**
+	 * Whether nothing moves the shapes of a chart's marks: no pan, no scale,
+	 * band, morph, rebin or entrance under way. A fade, a dimming or a colour
+	 * scale's animation redraws the chart and leaves them where they are. True
+	 * for a chart that is gone: there is nothing to wait for.
+	 */
+	shapesAtRest(chartId: string): boolean {
+		const chart = this.#registeredCharts.get(chartId);
+		if (!chart) return true;
+		if (chart.panning || chart.imageActive) return false;
+		const sources = this.#animatedSourcesArray;
+		for (let i = 0; i < sources.length; i++) {
+			const source = sources[i];
+			if (source._appearance) continue;
+			if (source._affectedChartsArray?.includes(chartId)) return false;
+		}
+		return true;
 	}
 
 	addPhysicsCallback(fn: () => void): void {
@@ -3379,6 +3425,27 @@ export class GPUCoordinator {
 	 */
 	#sharedVersion = 0;
 
+	/** Which row is drawn at a point, for hovers and clicks. */
+	readonly picks: Picks = new Picks(this.#picksHost());
+
+	#picksHost(): PicksHost {
+		const device = () => this.#device;
+		return {
+			get device() {
+				return device();
+			},
+			atRest: (chartId) => this.shapesAtRest(chartId),
+			pixelRatio: (chartId) => {
+				const chart = this.#registeredCharts.get(chartId);
+				return chart?.viewport.drawable && chart.plotRect.width > 0
+					? chart.viewport.width / chart.plotRect.width
+					: 0;
+			},
+			retire: (buffer) => this.retire(buffer),
+			wake: () => this.#wake()
+		};
+	}
+
 	/** The charts' pan images, and what they borrow from here: one host, made once. */
 	readonly #images: PanImages = new PanImages(this.#panImagesHost());
 
@@ -4051,6 +4118,7 @@ fn fragmentMain(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32
 		this.#cullGrid = null;
 		this.#compositePipeline = null;
 		this.#images.destroy();
+		this.picks.destroy();
 
 		// Destroy retained and pending-release renderers
 		for (const retained of this.#retainedRenderers.values()) {

@@ -17,6 +17,7 @@ import {
 	buildConstantsFromChannels,
 	resolveChannelData,
 	computeInstanceCount,
+	boxPick,
 	buildTooltipConfig,
 	MarkColor,
 	inferMarkScaleType,
@@ -244,7 +245,8 @@ export function axisRectMark(host: MarkHost, rect: AxisRectChannels): void {
 		constants: buildConstantsFromChannels({
 			[V1]: rect.lo() ?? (spreads || hasExplicitBounds || hasStackTransform ? undefined : 0)
 		}),
-		...violin.config
+		...violin.config,
+		picked: spreads
 	});
 
 	const reactiveConfig = buildReactiveConfig(entry, {
@@ -381,32 +383,42 @@ export function axisRectMark(host: MarkHost, rect: AxisRectChannels): void {
 		})
 	);
 
-	host.mountTooltip(() => {
-		// Must mirror the render channels: a stack transform emits V0/V1, so
-		// hit-testing V1/V2 would target the unstacked extents while the
-		// geometry is stacked.
-		const low = spreads ? V : hasStackTransform ? V0 : typeof lo === 'number' ? lo : V1;
-		const high = spreads ? V : hasStackTransform ? V1 : V2;
-		return buildTooltipConfig({
-			tempTable: setup!.tooltipTableName,
-			markType,
-			chartContext,
-			columns:
-				V === 'y'
-					? { xLow: 'x1', xHigh: 'x2', yLow: low, yHigh: high }
-					: { xLow: low, xHigh: high, yLow: 'y1', yHigh: 'y2' },
-			channelFields: setup!.channelFieldMap,
-			offScaleAxes: setup!.offScaleAxes,
-			colorColumn: 'fill',
-			bandAxes: spreads ? { [V]: true } : { [E]: true },
-			// A lookup knows the band under the pointer, not the shape in it: no
-			// tooltip, and a click selects the band.
-			...(spreads && { wholeBand: true }),
-			markColor,
-			displayFields: resolvedTip.displayFields,
-			displayLabels: resolvedTip.displayLabels
-		});
-	});
+	host.mountTooltip(
+		() => {
+			// Must mirror the render channels: a stack transform emits V0/V1, so
+			// hit-testing V1/V2 would target the unstacked extents while the
+			// geometry is stacked.
+			const low = hasStackTransform ? V0 : typeof lo === 'number' ? lo : V1;
+			const high = hasStackTransform ? V1 : V2;
+			// A violin's value axis is its band, and has no ends to show.
+			const ends = spreads ? {} : { [`${V}Low`]: low, [`${V}High`]: high };
+			return buildTooltipConfig({
+				tempTable: setup!.tooltipTableName,
+				markType,
+				chartContext,
+				columns: { [`${E}Low`]: E1, [`${E}High`]: E2, ...ends },
+				channelFields: setup!.channelFieldMap,
+				offScaleAxes: setup!.offScaleAxes,
+				colorColumn: 'fill',
+				bandAxes: spreads ? { [V]: true } : { [E]: true },
+				// A violin's bar: where it is in its band, only the GPU knows.
+				...(spreads && {
+					pick: boxPick(
+						() => driver.current,
+						() => setup
+					)
+				}),
+				...(violin.grouping.ownField && {
+					seriesColumn: GROUP_CHANNEL,
+					markSeries: { scaleState: violin.grouping.scale }
+				}),
+				markColor,
+				displayFields: resolvedTip.displayFields,
+				displayLabels: resolvedTip.displayLabels
+			});
+		},
+		() => entry.tooltip && violin.ready
+	);
 
 	// --- The renderer: a rects driver, made once the mark has what it draws ---
 
@@ -468,6 +480,9 @@ export function axisRectMark(host: MarkHost, rect: AxisRectChannels): void {
 		get facetData() {
 			return setup?.facetData;
 		},
+		get rows() {
+			return setup?.drawnRows ?? null;
+		},
 		get dataVersion() {
 			return setup?.dataVersion || 0;
 		},
@@ -516,7 +531,7 @@ export function axisRectMark(host: MarkHost, rect: AxisRectChannels): void {
 		)
 	);
 
-	host.mountDriver({
+	const driver = host.mountDriver({
 		canDraw: () => canDraw,
 		// Compiled into its shaders: another driver when it becomes a violin.
 		key: () => spreads,

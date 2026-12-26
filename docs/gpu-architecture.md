@@ -70,9 +70,22 @@ immediates (scales, rows)   ──► appearance kernel ─┴──► records:
 ```
 
 - The two compute kernels run sequentially in the same compute pass (`geometry` first, then `appearance`). They do **not** write strictly disjoint fields: `geometry` hands off per-row `groupActivity` through `records[i].alpha`, and `appearance` reads `records[i].alpha` before overwriting it with final opacity. WebGPU makes one dispatch's writes visible to the next in the same pass without an explicit barrier, so no second buffer is needed — **but dispatch order matters (`geometry` must precede `appearance`, never reordered or run independently)**.
-- The draw shader binds only **2** storage buffers (`records` + `identitySlots`), and downstream consumers (`<Labels>`, future picking/culling) read `records` directly instead of re-binding every mark channel.
+- The draw shader binds only **2** storage buffers (`records` + `identitySlots`), and downstream consumers (`<Labels>`, picking) read `records` directly instead of re-binding every mark channel.
 - **Resident raw marks (`DotsMark`):** Stay vertex-placed (plus `dots-cull` compute for 50k+ rows) over zero-copy shared `TableColumns` + `TableMask`. A 24 B per-row dot record across multiple views would multiply memory and lower the 128 MiB per-binding row ceiling ~6× (5.6M rows vs. 33.5M for an `f32` column; 8× / 4.2M at 32 B).
 - **Paths (`LinesDriver`, `AreasDriver`):** Stay vertex-placed so curve subdivision (`CurveShaderLib`), M4 decimation, and `PathTransition` resampling work directly over the path's rows/samples.
+
+#### Picking a row (`src/lib/gpu/Picks.ts`, `pick-kernel.ts`)
+
+Which row a hover or a click is on, where only the GPU knows where the rows are (sub-bands, violins):
+
+```
+records (as last placed) ──► nearest: one candidate a workgroup ──► reduce: one answer ──► readback (ring of 3)
+```
+
+- Encoded in the coordinator's frame after placement, so it searches the shapes that frame draws; a frame is made for it when no chart draws. All of a frame's picks share a pass, a parameter buffer (dynamic offsets) and a readback.
+- A **hover** waits until `GPUCoordinator.shapesAtRest(chartId)`: no pan, scale, band, morph, rebin or entrance. A clock that only fades or recolours says so (`appearance`), or the tooltip would blink after each click. A **click** goes in the next frame, whatever moves.
+- The answer is a row number **of what is drawn**, which a rebin may hold while the mark has a newer result: the commit carries what its rows are of (`RendererCommit.rows`), and the pick hands that back with the number.
+- A shape is WGSL that says how far row `i` is from the pointer (`PickShape`); `box` reads the records and places nothing again. Group 0 only: 3 storage buffers.
 
 ### 3.2 Sub-band grouping (`src/lib/gpu/sub-band.ts`)
 

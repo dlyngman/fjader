@@ -31,6 +31,8 @@ import {
 	type PlacementBinding,
 	type PlacementConfig
 } from '$lib/gpu/placement';
+import type { PickSource } from '$lib/gpu/Picks';
+import type { PickShape } from '$lib/gpu/pick-kernel';
 
 export interface RendererOptions {
 	zIndex?: number;
@@ -337,6 +339,12 @@ export interface RendererCommit {
 	originX?: number;
 	originY?: number;
 	/**
+	 * What the rows are of, for whoever picks one (gpu/Picks): handed back with
+	 * a row's number, so a row of a result still drawn is never read from the
+	 * next. Any object; left out: none, and the layer cannot be picked from.
+	 */
+	rows?: unknown;
+	/**
 	 * The mark's own transition carries this result's rows from the ones on
 	 * screen (a path resampled: PathTransition), so the rows are simply
 	 * written: no hold, no remap, whatever the rebin source would decide. The
@@ -635,6 +643,11 @@ export class BaseGPURenderer {
 	/** InitConfig.kernels as compiled for the types last built: replaced whole by a recompile. */
 	#computeKernels = new Map<string, CompiledKernel>();
 	#record: GPUBuffer | null = null;
+	/** What the drawn rows are of (RendererCommit.rows), and which of them each is, where a cut made more. */
+	#drawnRows: unknown = null;
+	#drawnIndex: Uint32Array | null = null;
+	/** pickSource's answer, filled in again each time. */
+	#pickSource: PickSource | null = null;
 	/** The placement registrations, one per chart the renderer draws in. */
 	#placementKeys: string[] = [];
 
@@ -1351,6 +1364,8 @@ export class BaseGPURenderer {
 		this.#originX = commit.originX ?? 0;
 		this.#originY = commit.originY ?? 0;
 		this.#originsSaid = commit.originX !== undefined || commit.originY !== undefined;
+		this.#drawnRows = commit.rows ?? null;
+		this.#drawnIndex = null;
 		this.#bandOrigin = commit.morphed?.bandAxis === 'y' ? this.#originY : this.#originX;
 		for (const column of commit.columns) {
 			const binding = column[0];
@@ -2209,6 +2224,31 @@ export class BaseGPURenderer {
 		}
 	};
 
+	/**
+	 * What is on screen, to pick a row from: the placed records, as the last
+	 * frame that drew the mark left them. null: nothing is, or its rows are not
+	 * said (RendererCommit.rows). One object, filled in again.
+	 */
+	pickSource(shape: PickShape): PickSource | null {
+		const buffer = this.#record;
+		if (!buffer || this.#drawnRows === null || this.#isDestroyed) return null;
+		const source = (this.#pickSource ??= {
+			shape,
+			buffer,
+			count: 0,
+			rows: null,
+			index: null,
+			settled: false
+		});
+		source.shape = shape;
+		source.buffer = buffer;
+		source.count = this.#instanceCount;
+		source.rows = this.#drawnRows;
+		source.index = this.#drawnIndex;
+		source.settled = !this.#hold && !this.#outgoing && this.#opCount === 0;
+		return source;
+	}
+
 	/** Register #place for `chartIds` (replacing earlier registrations). */
 	#registerPlacement(chartIds: readonly string[]): void {
 		for (const key of this.#placementKeys) this.#gpuCoordinator.removePlacement(key);
@@ -2427,6 +2467,10 @@ export class BaseGPURenderer {
 			const rows = cutRows(data, cut);
 			if (rows) this.#writeVertexNow(slot, rows);
 		}
+		this.#drawnIndex = cutRows(
+			this.#drawnIndex ?? Uint32Array.from({ length: cut.heldRows }, (_, i) => i),
+			cut
+		);
 		this.#setCountNow(cut.side.lower.length);
 		const hold = this.#holding(cut.fromNew, cut.seams);
 		hold.cut = { fromHeld: cut.fromHeld, rowIds: cut.side.lower };

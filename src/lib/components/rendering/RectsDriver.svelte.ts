@@ -32,6 +32,7 @@ import {
 	PLACEMENT_WORKGROUP,
 	type PlacementConfig
 } from '$lib/gpu/placement';
+import type { PickSource } from '$lib/gpu/Picks';
 
 /** What a rects driver draws from: the mark's state, each read through its getter. */
 export interface RectsInputs {
@@ -132,6 +133,8 @@ export interface RectsInputs {
 	spreadPlace?: SpreadPlace | null;
 	/** That slot's scale: what the spread travels on between results. */
 	spreadScale?: ChannelScale | null;
+	/** What the rows are of, for a pick to hand back (RendererCommit.rows). Absent or null: not picked from. */
+	rows?: unknown;
 	/** The mark's label host, which this renderer fills in while ready. Read once. */
 	labelHost?: LabelRendererHolder | null;
 	/** Called once the latest commit is on the GPU and at rest (for crossfade handoffs). */
@@ -148,6 +151,8 @@ export interface RectsContext {
 export interface RectsDriver {
 	/** Its renderer's failure message, if bringing it up threw. */
 	readonly error: string | null;
+	/** The boxes on screen, to pick a row from; null while nothing is drawn. */
+	pickSource(): PickSource | null;
 	/** As the component's destroy: the renderer is retained by mark id, or destroyed. */
 	destroy(): void;
 }
@@ -835,7 +840,8 @@ export function rectsDriver(context: RectsContext, inputs: RectsInputs): RectsDr
 				[BINDINGS.CONSTANTS, new Uint8Array(buffer)],
 				...(spreadPlace ? [[BINDINGS.SPREAD, spreadConstants(spreadPlace)] as const] : [])
 			],
-			count: x0Data?.length ?? 0
+			count: x0Data?.length ?? 0,
+			rows: inputs.rows ?? undefined
 		});
 	});
 
@@ -875,6 +881,7 @@ export function rectsDriver(context: RectsContext, inputs: RectsInputs): RectsDr
 		get error() {
 			return initializationError;
 		},
+		pickSource: () => renderer?.pickSource('box') ?? null,
 		destroy
 	};
 }

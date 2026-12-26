@@ -76,7 +76,9 @@ export class EasedValue {
 			precision: this.#opts.precision,
 			charts: this.#opts.charts,
 			onFrame: this.#frame,
-			onRest: this.#rest
+			onRest: this.#rest,
+			// An opacity, wherever one is eased.
+			appearance: true
 		});
 		this.#clock.restart();
 	}
