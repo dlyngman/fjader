@@ -17,7 +17,8 @@ import {
 	buildConstantsFromChannels,
 	resolveChannelData,
 	computeInstanceCount,
-	boxPick,
+	BOX_REACH,
+	rowPick,
 	buildTooltipConfig,
 	MarkColor,
 	inferMarkScaleType,
@@ -403,7 +404,8 @@ export function axisRectMark(host: MarkHost, rect: AxisRectChannels): void {
 				bandAxes: spreads ? { [V]: true } : { [E]: true },
 				// A violin's bar: where it is in its band, only the GPU knows.
 				...(spreads && {
-					pick: boxPick(
+					pick: rowPick(
+						BOX_REACH,
 						() => driver.current,
 						() => setup
 					)

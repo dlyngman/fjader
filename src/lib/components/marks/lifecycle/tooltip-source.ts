@@ -7,6 +7,8 @@
 import { column as sqlColumn, isColumnParam, isColumnRef, isNode } from '@uwdata/mosaic-sql';
 import type { TooltipBox } from '$lib/interactors/TooltipManager.svelte';
 import { buildColumnRef, intervalPredicate } from '$lib/sql/predicates';
+import { dimMatch } from '$lib/sql/text';
+import { rawSql } from '$lib/transforms/shared';
 
 export interface TableLookup {
 	/** The base table: never the identity view, whose join a hover's scan would pay for. */
@@ -99,10 +101,52 @@ export function tableLookupSql({
 	return `SELECT ${columns.join(', ')} FROM ${sqlColumn(table)}${whereSql}`;
 }
 
+export interface TableRow {
+	table: string;
+	/** The mark's channels and tip fields, as TableLookup.select. */
+	select: Record<string, unknown>;
+	/** The channels that hold a category: its value over the table, and its dim (identitySqlFor, dimTableFor). */
+	ids: Readonly<Record<string, { keySql: string; dim: string }>>;
+	/** The row's number in the resident order, which is its rowid (tableRowsSql). */
+	row: number;
+	timeOrigins?: TableLookup['timeOrigins'];
+}
+
+/**
+ * One row of the table, by its number: what a pick found (gpu/Picks). As
+ * tableLookupSql gives it but for its categories, which are their identity ids
+ * (-1: none), as a query's result holds them, so that it is read as one: a band
+ * axis's too, whose label is no number.
+ */
+export function tableRowSql({ table, select, ids, row, timeOrigins }: TableRow): string {
+	const own: Record<string, unknown> = {};
+	const channels = Object.keys(ids).filter((channel) => select[channel] != null);
+	for (const channel in select) if (!channels.includes(channel)) own[channel] = select[channel];
+	channels.forEach((channel, i) => (own[`__dplot_key${i}`] = rawSql(ids[channel].keySql)));
+	const inner = tableLookupSql({
+		table,
+		select: own,
+		where: [`rowid = ${Math.floor(row)}`],
+		box: { x: null, y: null },
+		timeOrigins
+	});
+	if (channels.length === 0) return inner;
+	const keys = channels.map((_, i) => sqlColumn(`__dplot_key${i}`));
+	const named = channels.map(
+		(channel, i) => `CAST(COALESCE(d${i}.id, -1) AS INTEGER) AS ${sqlColumn(channel)}`
+	);
+	const joins = channels.map(
+		(channel, i) =>
+			`LEFT JOIN ${sqlColumn(ids[channel].dim)} d${i} ON ${dimMatch(`t.${keys[i]}`, `d${i}`)}`
+	);
+	return `SELECT t.* EXCLUDE (${keys.join(', ')}), ${named.join(', ')} FROM (${inner}) t ${joins.join(' ')}`;
+}
+
 /**
  * For measuring, set by a test page before its marks mount
  * (`/test/dashboard-30?tooltip=copy`): `copy` makes a resident mark write
  * its rows to `_tt_<markId>` and look them up there, as before it read its
- * table, so one build compares the two.
+ * table, so one build compares the two. `pick: false` makes a large scatter
+ * look its rows up, as before they were picked (`/test/pick-hover`).
  */
-export const tooltipLookup = { copy: false };
+export const tooltipLookup = { copy: false, pick: true };

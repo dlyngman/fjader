@@ -34,6 +34,8 @@ import {
 	STACK_SHIFT,
 	type CullInputs
 } from './dots-cull';
+import { DOTS_PICK_KERNEL, DotsPick, PICK_MASKED } from './dots-pick';
+import type { PickSource } from '$lib/gpu/Picks';
 import { IMAGE_SLICE_ROWS } from '$lib/gpu/pan-image';
 import { entityClockKey } from '$lib/animation/EntityClock';
 
@@ -180,6 +182,8 @@ export interface DotsInputs {
 	sizeMode?: number;
 	sizeScaleIndex?: number;
 	markId?: string;
+	/** What the rows are of, for a pick to hand back (RendererCommit.rows). Absent or null: not picked from. */
+	rows?: unknown;
 	/** Called once the latest commit is on the GPU and at rest (for crossfade handoffs). */
 	onRest?: (() => void) | null;
 	/**
@@ -219,6 +223,8 @@ export interface DotsContext {
 export interface DotsDriver {
 	/** Its renderer's failure message, if bringing it up threw. */
 	readonly error: string | null;
+	/** The dots on screen, to pick a row from; null while none are, or one is drawn an entity. */
+	pickSource(): PickSource | null;
 	/** As the component's destroy: the renderer is retained by mark id, or destroyed. */
 	destroy(): void;
 }
@@ -591,6 +597,12 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 		panY: false
 	};
 	const cull = new DotsCull(gpuCoordinator, cullInputs);
+	const pick = new DotsPick(
+		() => gpuCoordinator.device,
+		() => renderer ?? null
+	);
+	/** The mask the last commit drew under, whose version says which rows are in. */
+	let drawnMask: RowBits | null = null;
 	// What the culling keeps follows the opacity (cullK): read by the cull in
 	// the frame, which runs again when they change. Not in the commit, so a
 	// scrubbed opacity commits nothing.
@@ -886,6 +898,8 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 		view.setFloat32(UNIFORM_OFFSETS.SUB_BAND_COUNT, grouped?.count ?? 0, LE);
 		view.setUint32(UNIFORM_OFFSETS.GROUP_SCALE_INDEX, grouped?.scaleIndex ?? 0, LE);
 		drawsList = culled;
+		drawnMask = masked;
+		pick.mask = masked;
 		// A culled scatter is heavy and placed only by its scales: shown as an
 		// image of itself while its chart pans (pan-image.ts), drawn in slices
 		// across frames (about IMAGE_SLICE_ROWS rows a slice).
@@ -936,7 +950,9 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 			originY: set ? set.origins.y : originY,
 			vertex: facetRows ? [[FACET_VERTEX_SLOT, facetRows]] : undefined,
 			uniforms: [[BINDINGS.CONSTANTS, new Uint8Array(buffer)]],
-			count: x.length
+			count: x.length,
+			// An entity's dot is no row of its own number.
+			rows: set ? undefined : (inputs.rows ?? undefined)
 		});
 	});
 
@@ -1013,7 +1029,8 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 			dataBindingConfig,
 			rendererDefinition: dotRendererDefinition,
 			// A faceted scatter is not culled: its facet is a per-instance attribute.
-			kernels: faceted ? undefined : DOTS_CULL_KERNELS
+			// Nor is its tooltip picked: a cell of a facet grid has none.
+			kernels: faceted ? undefined : [...DOTS_CULL_KERNELS, DOTS_PICK_KERNEL]
 		}
 	});
 
@@ -1033,6 +1050,9 @@ export function dotsDriver(context: DotsContext, inputs: DotsInputs): DotsDriver
 		get error() {
 			return initializationError;
 		},
+		pickSource: () =>
+			renderer?.pickSource(pick.search, drawnMask?.version ?? 0, drawnMask ? PICK_MASKED : 0) ??
+			null,
 		destroy
 	};
 }

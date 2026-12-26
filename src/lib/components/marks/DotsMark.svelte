@@ -16,6 +16,8 @@
 		computeInstanceCount,
 		GROUP_CHANNEL,
 		MarkGroup,
+		rowPick,
+		DOT_REACH,
 		buildTooltipConfig,
 		MarkColor,
 		MarkSize,
@@ -235,6 +237,9 @@
 		isHidden: () => !presence.mounted
 	});
 
+	/** Whether a dot stands elsewhere than its band's middle. */
+	const spreadOut = $derived(jittered > 0 || grouping.active);
+
 	// 2. Config — reads from entry
 	// Three steps, so a change elsewhere in the chart stops at the grid's string
 	// (inheritSelectBins): the select, its inherited grid, the select with it.
@@ -299,7 +304,13 @@
 		// mix them.
 		exactTime: !onBandAxis,
 		by: byColumn,
-		...groupedConfig(grouping)
+		...groupedConfig(grouping),
+		// Spread over its band, only the GPU knows where a dot is; of a table's
+		// many rows, a lookup is a scan. Not one that asks for the nearest along
+		// one axis, nor one dot an entity, whose dots are no rows.
+		picked:
+			spreadOut ||
+			(!byColumn && (entry.tooltipProximity ?? 'xy') === 'xy' ? ('culled' as const) : false)
 	});
 
 	const reactiveConfig = buildReactiveConfig(entry, {
@@ -491,7 +502,9 @@
 		return { key, count, slots, columns, origins, lands: setup!.landsFor > 0 };
 	});
 
-	host.mountTooltip(() => ({
+	/** How a hover finds its row: another registration when it changes, as a table grows or a filter makes the mark a result. */
+	const found = $derived(setup?.picksRows ? 'picked' : 'looked up');
+	const tooltipConfig = () => ({
 		// Drawn from its table's resident rows, a hover reads the table itself.
 		source: setup!.tooltipSource,
 		...buildTooltipConfig({
@@ -502,8 +515,17 @@
 			offScaleAxes: setup!.offScaleAxes,
 			colorColumn: 'fill',
 			bandAxes: { x: true, y: true },
-			// A lookup knows the band under the pointer, not where in it a dot is.
-			wholeBand: jittered > 0 || grouping.active,
+			...(found === 'picked' && {
+				pick: rowPick(
+					DOT_REACH,
+					() => driver.current,
+					() => setup
+				)
+			}),
+			...(grouping.ownField && {
+				seriesColumn: GROUP_CHANNEL,
+				markSeries: { scaleState: grouping.scale }
+			}),
 			markColor,
 			proximityAxis: entry.tooltipProximity,
 			constantRadius: typeof entry.r === 'number' ? entry.r : undefined,
@@ -511,7 +533,8 @@
 			displayFields: resolvedTip.displayFields,
 			displayLabels: resolvedTip.displayLabels
 		})
-	}));
+	});
+	host.mountTooltip(tooltipConfig, () => entry.tooltip && grouping.ready && found);
 
 	// --- The renderer: a dots driver, made once the mark has what it draws ---
 
@@ -627,6 +650,9 @@
 		get cullSaturate() {
 			return cullSaturate;
 		},
+		get rows() {
+			return setup?.drawnRows ?? null;
+		},
 		get dataVersion() {
 			return setup?.dataVersion || 0;
 		},
@@ -662,7 +688,7 @@
 	 * the driver, and a chart cell's `fx` is fixed for its life, so it never
 	 * asks for another driver.
 	 */
-	host.mountDriver({
+	const driver = host.mountDriver({
 		canDraw: () => canDraw,
 		keep: true,
 		make: (env) => dotsDriver(env, dotInputs)

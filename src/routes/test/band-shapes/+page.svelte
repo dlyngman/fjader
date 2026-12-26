@@ -690,9 +690,10 @@
 		<h3>13. Dots spread over their band</h3>
 		<p>
 			Brush flipper lengths below, pan and zoom the mass axis: a dot that stays stands where it was.
-			No tooltip; in this chart a click on a dot selects its species. The second chart has
-			categories on both axes: the dots fill each cell, on no diagonal. The third is 200 000
-			flights: zoom in on the delay and the dots keep their places as more of them show.
+			Hovering rings the dot under the pointer where it is drawn, and names it; a click on a dot
+			selects its species. The second chart has categories on both axes: the dots fill each cell, on
+			no diagonal. The third is 200 000 flights: zoom in on the delay and the dots keep their places
+			as more of them show.
 		</p>
 		{#each [['off', false], ['0.2', 0.2], ['on (0.6)', true], ['1', 1]] as [name, value] (name)}
 			<label><input type="radio" {value} bind:group={jitter} /> jitter {name}</label>
@@ -765,7 +766,8 @@
 			spread no wider than the box. Jitter off: a line down the middle of each box, on the whisker.
 			Grouped by name, black dots stand where the coloured ones did; a click on a sex in the legend
 			dims them and the medians with the boxes of the other. Brush flipper lengths below, pan and
-			zoom the mass: a dot that stays stands where it was. No tooltip; a click selects the species.
+			zoom the mass: a dot that stays stands where it was. Hovering a dot names it, and its sex, and
+			beside one the box; a click selects the species.
 		</p>
 		{#each Object.keys(GROUPS) as name (name)}
 			<label><input type="radio" value={name} bind:group={dotGroup} /> group {name}</label>

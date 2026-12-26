@@ -146,19 +146,23 @@ export function buildTooltipConfig({
 }
 
 /** How far from a bar the pointer may be, CSS px: a thin one is hard to hit. A bar under it always wins. */
-const BOX_REACH = 4;
+export const BOX_REACH = 4;
+/** How far from a dot's edge the pointer may be, CSS px. A dot under it always wins. */
+export const DOT_REACH = 30;
 
 /**
- * The picked rows of a mark drawn by a rects driver: from the boxes on screen,
- * read by the lifecycle whose result they are.
+ * The picked rows of a mark: from what its driver has on screen, read by the
+ * lifecycle whose rows they are.
  */
-export function boxPick(
+export function rowPick(
+	reach: number,
 	driver: () => { pickSource(): PickSource | null } | null,
 	lifecycle: () => MarkLifecycleV2 | null
 ): TooltipPick {
 	return {
-		reach: BOX_REACH,
+		reach,
 		source: () => driver()?.pickSource() ?? null,
-		row: (rows, row) => lifecycle()?.readPicked(rows as DrawnRows, row) ?? null
+		row: async (rows, row, hover) =>
+			(await lifecycle()?.readPicked(rows as DrawnRows, row, hover)) ?? null
 	};
 }
