@@ -106,7 +106,7 @@ import {
 } from './channel-roles';
 import { setupStallMessage, setupStallThreshold, type SetupWait } from './setup-stall';
 import { drawsColumns, registrationFor, type DrawnSourceState } from './drawn-source';
-import { tableLookupSql, tooltipLookup } from './tooltip-source';
+import { tableLookupSql, tableRowSql, tooltipLookup } from './tooltip-source';
 
 /** A SQL integer type, by name: TINYINT, SMALLINT, INTEGER, BIGINT, HUGEINT, and unsigned. */
 const INTEGER_SQL_TYPE = /^U?(TINY|SMALL|BIG|HUGE)?INT(EGER)?$/i;
@@ -136,7 +136,7 @@ import { combinesSeries, isKdeTransform, kdeCommon } from '$lib/transforms/kde';
 import { withLaneCode } from '$lib/transforms/lane-code';
 import { exactMeasures } from './exact-measures';
 import { pickedRow, type DrawnRows } from './picked-row';
-import type { FieldTypes } from '$lib/interactors/temporal-columns';
+import { temporalColumns, type FieldTypes } from '$lib/interactors/temporal-columns';
 import { kdeSpillOf, kdeSpillSelect, kdeSquaresOf, type KdeSpill } from './kde-spill';
 import { kdeAxisTitle, rebinChangesUnit, withDistributionAxis } from './distribution-axis';
 import type {
@@ -236,10 +236,13 @@ export interface MarkLifecycleV2Config {
 	exactTime?: boolean | 'bins';
 	/**
 	 * The mark's hovered row is picked among the shapes it drew (gpu/Picks),
-	 * and read from the result in memory: its measures are kept exactly beside
-	 * the drawn ones (exact-measures.ts), and no tooltip table is written.
+	 * and read from the result in memory, or fetched by its number where the
+	 * table's rows are drawn: a result's measures are kept exactly beside the
+	 * drawn ones (exact-measures.ts), and no tooltip table is written.
+	 * `'culled'`: only while it draws many of the table's rows (`culled`), where
+	 * a lookup is a scan of them.
 	 */
-	picked?: boolean;
+	picked?: boolean | 'culled';
 	/**
 	 * The column whose values are the mark's units: one dot each, where its
 	 * table has one row each under the filter (EntityRows).
@@ -783,7 +786,7 @@ export class MarkLifecycleV2 {
 			if (this.#kdeSquares) Object.assign(resolvedSelect, this.#kdeSquares);
 		}
 		// What a tooltip shows of a picked row, in full.
-		if (this.#config.picked && this.#reactiveConfig.tooltip !== false) {
+		if (this.#config.picked === true && this.#reactiveConfig.tooltip !== false) {
 			Object.assign(
 				resolvedSelect,
 				exactMeasures(this.#config.select, this.#config.transforms ?? [])
@@ -1366,7 +1369,7 @@ export class MarkLifecycleV2 {
 			readsTable: () =>
 				this.#readsTable ||
 				// Nor does a picked mark look one up; a fit may still read it.
-				(!!this.#config.picked &&
+				(this.picksRows &&
 					!(this.#reactiveConfig.fitDomain && this.#transformCompiler.hasJSTransforms())),
 			// Its rows' version: a JS transform's parameter rewrites them too.
 			dataVersion: () => this.#rowsVersion,
@@ -3472,7 +3475,18 @@ export class MarkLifecycleV2 {
 	}
 
 	/** A picked mark with rows to pick: true from its first result on, whatever follows. */
-	#pickable: boolean = $derived.by(() => !!this.#config.picked && this.dataVersion > 0);
+	#pickable: boolean = $derived.by(() => this.picksRows && this.dataVersion > 0);
+
+	/**
+	 * Whether a hover picks the mark's row now, and does not look it up
+	 * (MarkLifecycleV2Config.picked). A large scatter with a tip expression (an
+	 * aggregate, a window) looks it up still: only the copy has those.
+	 */
+	picksRows: boolean = $derived.by(() => {
+		const { picked } = this.#config;
+		if (picked !== 'culled') return !!picked;
+		return tooltipLookup.pick && this.culled && Object.keys(this.#getTipExtras()).length === 0;
+	});
 
 	get tooltipEnabled(): boolean {
 		return (
@@ -3547,24 +3561,58 @@ export class MarkLifecycleV2 {
 	 * drawn from.
 	 */
 	drawnRows: DrawnRows | null = $derived.by(() => {
+		if (!this.picksRows) return null;
+		if (this.resident) {
+			const tableVersion = this.#columns.held?.tableVersion;
+			return tableVersion === undefined ? null : { table: this.#config.table, tableVersion };
+		}
 		const data = this.data;
-		if (!data || !this.#config.picked) return null;
+		if (!data) return null;
 		return { data, origins: untrack(() => this.#builtParts()?.timeOrigins) ?? {} };
 	});
 
 	/**
-	 * A picked row as a tooltip lookup gives it (pickedRow). A tip expression (an
-	 * aggregate or a window) is not in the result: said once, and left out.
+	 * A picked row as a tooltip lookup gives it: of a result, read (pickedRow);
+	 * of the table, fetched, or null once the table is another. A tip expression
+	 * (an aggregate or a window) is in neither: said once, and left out.
 	 */
-	readPicked(rows: DrawnRows, row: number): { row: Record<string, unknown>; types: FieldTypes } {
+	async readPicked(
+		rows: DrawnRows,
+		row: number,
+		hover: boolean
+	): Promise<{ row: Record<string, unknown>; types: FieldTypes } | null> {
 		if (Object.keys(this.#getTipExtras()).length > 0) {
 			this.#log(
 				'tooltip-extras',
 				'warning',
-				'shows its tooltip without its tip expressions: they are not read for grouped marks and violins yet.'
+				'shows its tooltip without its tip expressions: they are not read for grouped or jittered marks and violins yet.'
 			);
 		}
-		return pickedRow(rows, row);
+		if ('data' in rows) return pickedRow(rows, row);
+		const { table, tableVersion } = rows;
+		const engine = this.#queryEngine;
+		const select = this.#resolvedSelect;
+		const specs = this.#residentSpecs;
+		if (!select || !specs || typeof specs === 'string') return null;
+		const ids: Record<string, { keySql: string; dim: string }> = {};
+		for (const channel in specs) {
+			const spec = specs[channel];
+			if (spec.encoding === 'id') ids[channel] = spec;
+		}
+		const isCurrent = () => engine.tableVersion(table) === tableVersion;
+		if (!isCurrent()) return null;
+		const sql = tableRowSql({
+			table,
+			select,
+			ids,
+			row,
+			timeOrigins: { x: this.#timeOrigin('x'), y: this.#timeOrigin('y') }
+		});
+		// A hover's takes the place of an older one waiting; a click's is its own.
+		const callerId = hover ? `tooltip:${this.#markId}` : undefined;
+		const result = await engine.query(sql, { callerId, cache: false });
+		const found = result.get(0) as Record<string, unknown> | undefined;
+		return found && isCurrent() ? { row: { ...found }, types: temporalColumns(result) } : null;
 	}
 
 	get channelFieldMap(): Record<string, string> {

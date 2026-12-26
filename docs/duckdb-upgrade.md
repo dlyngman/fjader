@@ -156,6 +156,29 @@ twice, `COALESCE(CAST(sum(v) AS REAL), 'NaN'::REAL)` to draw and `COALESCE(CAST(
 
 Decision: the exact value travels with every result of such a mark, rather than being fetched on a hover.
 
+## A picked row, by its `rowid` (`tableRowSql`, `src/lib/components/marks/lifecycle/tooltip-source.ts`)
+
+A dot of a table's own rows is picked on the GPU by its number in the resident columns, and its row
+is then read with `WHERE rowid = n`, its categories joined to their dims for the ids a result holds.
+
+| Assumption                                                                                          | Check                                                                                                                                                                                             | If it fails                                                                |
+| --------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| A table with no row deleted numbers its rows 0 to n − 1, and `ORDER BY rowid` is the columns' order | node: `tooltip-source.integration.test.ts`, "is what the GPU has at that place" (the fetched row against the column reads); a table with gaps is refused by `tableRowsSql`, before it is resident | a tooltip and a click name another row than the dot under the pointer      |
+| `rowid = n` is found without a scan of the table: the time does not grow with it                    | the timing below                                                                                                                                                                                  | a hover on a large scatter waits for a scan, as the lookup it replaced did |
+| The dims joined to the one row do not make it one                                                   | the same                                                                                                                                                                                          | read the ids from the resident columns' GPU copy, or in a second statement |
+
+2026-12-26, ms, medians of 50 (the largest p95 at 1M rows and more: 1.16). DuckDB-WASM run in Node, not in a browser:
+
+| Engine, rows     | numbers only | one category of 6 | and one of 2,000 |
+| ---------------- | ------------ | ----------------- | ---------------- |
+| WASM 1.3.2, 200k | 0.43         | 0.73              | 1.07             |
+| WASM 1.3.2, 1M   | 0.24         | 0.52              | 0.80             |
+| WASM 1.3.2, 4M   | 0.24         | 0.47              | 0.75             |
+| node 1.4.4, 4M   | 0.34         | 0.58              | 0.88             |
+
+One row at a time: an `IN` list of 8 rowids is a scan (6 ms at 4M rows, 2026-12-25). In the browser, a
+whole hover against the search it replaced: `/test/pick-hover`, Run session.
+
 ## A query's time origin (`QueryParts.timeOrigins`)
 
 A row mark counts a time channel from an origin near the view: the channel is

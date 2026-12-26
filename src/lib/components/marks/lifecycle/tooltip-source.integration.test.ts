@@ -8,7 +8,9 @@
 
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import duckdb from 'duckdb';
-import { tableLookupSql } from './tooltip-source';
+import { sql } from '@uwdata/mosaic-sql';
+import { tableColumnSql } from '$lib/query-engine/table-columns';
+import { tableLookupSql, tableRowSql } from './tooltip-source';
 
 let db: duckdb.Database;
 const all = (q: string) =>
@@ -138,5 +140,71 @@ describe('a lookup on a time axis', () => {
 		const rows = await all(lookupOn('at', [10 * 3600, 12 * 3600]));
 		expect(rows.map((r) => Number(r.y)).sort((a, b) => a - b)).toEqual([10, 11, 12]);
 		for (const row of rows) expect(Number(row.x)).toBe(Number(row.y) * 3600);
+	});
+});
+
+describe('one row of the table, by the number it is drawn at', () => {
+	const dim = (name: string, field: string) =>
+		all(`
+			CREATE OR REPLACE TABLE ${name} AS
+			SELECT value, NULL::VARCHAR AS label, (row_number() OVER (ORDER BY value NULLS LAST) - 1)::INT AS id
+			FROM (SELECT DISTINCT ${field} AS value FROM flights)
+			UNION ALL SELECT NULL, 'Other', 99
+		`);
+	beforeAll(async () => {
+		await dim('dim_carrier', 'carrier');
+		await dim('dim_origin', 'origin');
+	});
+	const ids = {
+		x: { keySql: '"origin"', dim: 'dim_origin' },
+		fill: { keySql: '"carrier"', dim: 'dim_carrier' }
+	};
+	const select = { x: 'origin', y: 'delay', fill: 'carrier', far: sql`"distance" * 2` };
+	const fetch = (row: number, more = {}) =>
+		all(tableRowSql({ table: 'flights', select, ids, row, ...more }));
+
+	it('is what the GPU has at that place, its categories as ids and its tips as they are', async () => {
+		const drawn = {
+			x: await all(tableColumnSql('flights', { encoding: 'id', field: 'origin', ...ids.x })),
+			y: await all(tableColumnSql('flights', { encoding: 'f32', expr: '"delay"' })),
+			fill: await all(tableColumnSql('flights', { encoding: 'id', field: 'carrier', ...ids.fill }))
+		};
+		// Row 7: a NULL carrier, which has an id of its own; 13: a NULL distance.
+		for (const row of [0, 7, 13, 4242, ROWS - 1]) {
+			const found = await fetch(row);
+			expect(found).toHaveLength(1);
+			const [at] = found;
+			expect(Number(at.__dplot_rowid)).toBe(row);
+			for (const channel of ['x', 'y', 'fill'] as const) {
+				expect(at[channel], `${channel} of ${row}`).toBe(drawn[channel][row].v);
+			}
+			const distance = row % 13 === 0 ? null : (row % 3000) * 2;
+			expect(at.far === null ? null : Number(at.far)).toBe(distance);
+			expect(Object.keys(at).sort()).toEqual(['__dplot_rowid', 'far', 'fill', 'x', 'y']);
+		}
+	});
+
+	it('never takes a NULL for the Other bucket, whose value is NULL too', async () => {
+		const [{ id }] = await all('SELECT id FROM dim_carrier WHERE value IS NULL AND label IS NULL');
+		expect((await fetch(7))[0].fill).toBe(id);
+	});
+
+	it('is none past the table’s end', async () => {
+		expect(await fetch(ROWS)).toEqual([]);
+	});
+
+	it('with no categories, and a time counted from its axis’s origin', async () => {
+		await all(`CREATE OR REPLACE TABLE times AS
+			SELECT TIMESTAMP '2024-01-01' + INTERVAL 1 HOUR * i AS at, i::DOUBLE AS v FROM range(50) r(i)`);
+		const [row] = await all(
+			tableRowSql({
+				table: 'times',
+				select: { x: 'at', y: 'v' },
+				ids: {},
+				row: 5,
+				timeOrigins: { x: Date.UTC(2024, 0, 1) / 1000 }
+			})
+		);
+		expect(row).toMatchObject({ x: 5 * 3600, y: 5 });
 	});
 });

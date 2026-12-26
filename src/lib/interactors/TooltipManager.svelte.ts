@@ -59,16 +59,24 @@ export interface TooltipSource {
 
 /**
  * A mark whose hovered row is found on the GPU, among the shapes it drew
- * (gpu/Picks): a grouped bar, a violin's bar, whose place only the GPU works
- * out. No table is looked up: the row is read from the result in memory.
+ * (gpu/Picks): a grouped bar or dot, a violin's bar, whose place only the GPU
+ * works out, or one of many dots. No table is searched: the row is read from the
+ * result in memory, or fetched by its number.
  */
 export interface TooltipPick {
 	/** How far from the pointer a row may be, CSS px. */
 	reach: number;
 	/** What the mark has on screen; null: nothing. */
 	source: () => PickSource | null;
-	/** Row `row` of `rows` (a pick's answer), its columns by channel, as a lookup gives them. */
-	row: (rows: unknown, row: number) => { row: DataRow; types: FieldTypes } | null;
+	/**
+	 * Row `row` of `rows` (a pick's answer), its columns by channel, as a lookup
+	 * gives them; null: it cannot be read any more. `hover`: for one, or a click.
+	 */
+	row: (
+		rows: unknown,
+		row: number,
+		hover: boolean
+	) => Promise<{ row: DataRow; types: FieldTypes } | null>;
 }
 
 /** The chart's picks, as the manager asks for them. */
@@ -160,6 +168,8 @@ interface QueryResult {
 	types: FieldTypes;
 	/** Read from the table itself (TooltipSource): its colours are the column's values, not ids. */
 	raw: boolean;
+	/** Where a picked row is drawn, CSS px in the plot. */
+	place?: { x: number; y: number };
 }
 
 /** A lookup: its SQL, and whether it reads the table itself (TooltipSource) rather than a copy. */
@@ -255,7 +265,7 @@ export class TooltipManager {
 	/** The hover's picks not answered yet. */
 	#hoverPicks: RowPick[] = [];
 	/** By mark, the rows the last hover was answered from: other ones on screen, and it asks again. */
-	#answeredRows = new Map<string, unknown>();
+	#answeredRows = new Map<string, { rows: unknown; version: number }>();
 
 	// Reactive state — multi-point with focused index
 	currentPoints: DataRow[] = $state([]);
@@ -474,8 +484,11 @@ export class TooltipManager {
 		}
 		for (const [markId, config] of this.#marks) {
 			if (!config.pick) continue;
-			const rows = config.pick.source()?.rows ?? null;
-			if (rows !== (this.#answeredRows.get(markId) ?? null)) this.#hasPending = true;
+			const { rows = null, version = 0 } = config.pick.source() ?? {};
+			const answered = this.#answeredRows.get(markId);
+			if (rows !== (answered?.rows ?? null) || version !== (answered?.version ?? 0)) {
+				this.#hasPending = true;
+			}
 		}
 		if (this.#hasPending && !this.#queryPending) this.#executeLatest();
 	}
@@ -496,15 +509,19 @@ export class TooltipManager {
 		const { reach, source, row: read } = config.pick!;
 		const pick = this.#picks!.request({ source, x, y, reach, waits: hover });
 		if (hover) this.#hoverPicks.push(pick);
-		return pick.answer.then((answer) => {
+		return pick.answer.then(async (answer) => {
 			if (!answer) return undefined;
-			if (hover) this.#answeredRows.set(markId, answer.rows);
-			const found = answer.row === null ? null : read(answer.rows, answer.row);
-			if (!found) return null;
+			const { rows, version, distance, x: placeX, y: placeY } = answer;
+			if (hover) this.#answeredRows.set(markId, { rows, version });
+			if (answer.row === null) return null;
+			// One that cannot be read is given up, and no empty space: a click there
+			// must not clear a selection.
+			const found = await read(rows, answer.row, hover).catch(() => null);
+			if (!found) return undefined;
 			const { row, types } = found;
 			// As a lookup's: squared.
-			row._distance = answer.distance * answer.distance;
-			return { markId, config, rows: [row], types, raw: false };
+			row._distance = distance * distance;
+			return { markId, config, rows: [row], types, raw: false, place: { x: placeX, y: placeY } };
 		});
 	}
 
@@ -631,7 +648,7 @@ export class TooltipManager {
 			);
 
 			if (bestResult && this.#marks.has(bestResult.markId)) {
-				const { config, markId, rows, types, raw } = bestResult;
+				const { config, markId, rows, types, raw, place } = bestResult;
 				const xScale = this.#scaleProvider.xScale;
 				const yScale = this.#scaleProvider.yScale;
 				const cols = config.columns;
@@ -647,8 +664,8 @@ export class TooltipManager {
 					const resolved = config.wholeBand ? bandOnly(labelled, config) : labelled;
 					resolvedPoints.push(resolved);
 
-					const screenX = this.#resolveScreenPos('x', row, config, xScale, cols);
-					const screenY = this.#resolveScreenPos('y', row, config, yScale, cols);
+					const screenX = place?.x ?? this.#resolveScreenPos('x', row, config, xScale, cols);
+					const screenY = place?.y ?? this.#resolveScreenPos('y', row, config, yScale, cols);
 
 					const color = tooltipRowColor({
 						scale: config.colorScaleState ?? null,

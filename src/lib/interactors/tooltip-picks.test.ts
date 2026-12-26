@@ -46,16 +46,24 @@ const picks: ChartPicks = {
 	}
 };
 
+interface Drawn {
+	rows: Record<string, unknown>[];
+	version?: number;
+	/** Its rows can be read no more: their table is another. */
+	gone?: boolean;
+}
+
 /** A mark whose rows are `rows`, as it has them on screen now. */
-function register(tm: TooltipManager, id: string, drawn: { rows: Record<string, unknown>[] }) {
+function register(tm: TooltipManager, id: string, drawn: Drawn) {
 	tm.registerMark(id, {
 		tempTable: `_tt_${id}`,
 		markType: 'bary',
 		scaleTypes: { x: 'linear', y: 'linear' },
 		pick: {
 			reach: 4,
-			source: () => ({ rows: drawn.rows }) as never,
-			row: (rows, row) => ({ row: { ...(rows as typeof drawn.rows)[row] }, types: {} })
+			source: () => ({ rows: drawn.rows, version: drawn.version ?? 0 }) as never,
+			row: async (rows, row) =>
+				drawn.gone ? null : { row: { ...(rows as Drawn['rows'])[row] }, types: {} }
 		}
 	});
 }
@@ -148,6 +156,29 @@ describe('a hover on a picked mark', () => {
 		expect(tm.currentPoint).toMatchObject({ n: 2 });
 	});
 
+	it('is asked again when a selection draws other rows of the same table', async () => {
+		const tm = manager();
+		const drawn: Drawn = { rows: [{ n: 1 }, { n: 2 }], version: 1 };
+		register(tm, 'dots', drawn);
+		tm.updatePosition(1, 2, 30, 40);
+		tm.beforeFrame();
+		await asked[0].answer({ row: 0 });
+		tm.beforeFrame();
+		expect(asked).toHaveLength(1);
+		drawn.version = 2;
+		tm.beforeFrame();
+		expect(asked).toHaveLength(2);
+	});
+
+	it('rings the dot where it is drawn, which its row does not say', async () => {
+		const tm = manager();
+		register(tm, 'dots', { rows: [{ x: 0, y: 0 }] });
+		tm.updatePosition(1, 2, 30, 40);
+		tm.beforeFrame();
+		await asked[0].answer({ row: 0, x: 33, y: 44 });
+		expect(tm.matchedPoints[0]).toMatchObject({ screenX: 33, screenY: 44 });
+	});
+
 	it('is shown over a mark that knows only its band (a violin’s curve over its bars)', async () => {
 		const tm = manager();
 		bandRow = { x: 0, _distance: 0 };
@@ -208,6 +239,14 @@ describe('a click on a picked mark', () => {
 		const lost = tm.pickAt(5, 6)!;
 		await asked[1].answer(null);
 		expect(await lost).toBeUndefined();
+	});
+
+	it('is no empty space where the row can be read no more', async () => {
+		const tm = manager();
+		register(tm, 'dots', { rows: [{ kind: 'a' }], gone: true });
+		const hit = tm.pickAt(5, 6)!;
+		await asked[0].answer({ row: 0 });
+		expect(await hit).toBeUndefined();
 	});
 
 	it('takes the mark on top of two hit, and the nearer of two missed', async () => {

@@ -13,7 +13,8 @@ import {
 	buildConstantsFromChannels,
 	resolveChannelData,
 	computeInstanceCount,
-	boxPick,
+	BOX_REACH,
+	rowPick,
 	buildTooltipConfig,
 	GROUP_CHANNEL,
 	MarkColor,
@@ -304,7 +305,8 @@ export function barMark(host: MarkHost, bar: BarChannels): void {
 				bandAxes: { [B]: true },
 				// Which bar of its band is under the pointer, only the GPU knows.
 				...(grouping.active && {
-					pick: boxPick(
+					pick: rowPick(
+						BOX_REACH,
 						() => driver.current,
 						() => setup
 					)
