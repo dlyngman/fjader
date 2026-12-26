@@ -204,12 +204,12 @@ export class MarkHost<E extends MarkEntry | null = MarkEntry> {
 				return;
 			untrack(() => {
 				const config = build();
-				const fields = this.lifecycle?.tooltipFields;
+				const extras = this.lifecycle?.tooltipExtras;
 				tm.registerMark(this.markId, {
 					...config,
-					...(fields && {
-						channelFields: { ...config.channelFields, ...fields },
-						complete: (row) => this.lifecycle?.completeTooltipRow(row) ?? row
+					...(extras && {
+						channelFields: { ...config.channelFields, ...extras.fields },
+						complete: extras.complete
 					}),
 					binStep: (channel) => this.lifecycle?.binStepOf(channel) ?? null
 				});

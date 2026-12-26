@@ -230,7 +230,10 @@ export function resultRowOf(
 		if (curves && curves[i] !== found[series!]) continue;
 		if (facets && facets[i] !== found.__facet) continue;
 		const d = Math.abs(lower[i] + origin - at);
-		if (d < distance) [nearest, distance] = [i, d];
+		if (d < distance) {
+			nearest = i;
+			distance = d;
+		}
 	}
 	return nearest < 0 ? null : nearest;
 }

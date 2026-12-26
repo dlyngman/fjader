@@ -3587,13 +3587,21 @@ export class MarkLifecycleV2 {
 		return curveTip(select, transforms ?? [], _orderConfig?.seriesChannel ?? null);
 	});
 
-	/** What a tooltip calls the channels drawn as something else than their field; none for most marks. */
-	get tooltipFields(): Record<string, string> | null {
-		return this.#curveTip?.fields ?? null;
+	/**
+	 * What a distribution's tooltip has beside its columns, or null for any other
+	 * mark: names for the channels drawn as something else than their field (none
+	 * for smoothed counts), and what completes a row looked up.
+	 */
+	get tooltipExtras(): {
+		fields: Record<string, string>;
+		complete: (row: Record<string, unknown>) => Record<string, unknown>;
+	} | null {
+		const tip = this.#curveTip;
+		return tip && { fields: tip.fields, complete: this.#withShare };
 	}
 
 	/** A row looked up in the tooltip table, with how much of its curve lies below it. */
-	completeTooltipRow = (found: Record<string, unknown>): Record<string, unknown> => {
+	#withShare = (found: Record<string, unknown>): Record<string, unknown> => {
 		const tip = this.#curveTip;
 		const rows = tip?.share ? this.#resultRows : null;
 		if (!tip || !rows) return found;
