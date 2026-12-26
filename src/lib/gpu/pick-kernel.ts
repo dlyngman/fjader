@@ -14,6 +14,7 @@
  * placed as it is drawn brings a search of its own, compiled with its scales
  * (dots-pick.ts), built on the same `pickSearchWgsl`.
  */
+import { MAX_WORKGROUPS } from './device-limits';
 import { isNanExpr } from './NanShaderLib';
 import { BOX_RECORD_WGSL } from './placement';
 
@@ -21,8 +22,6 @@ import { BOX_RECORD_WGSL } from './placement';
 export const PICK_LANES = 256;
 /** Rows a lane reads: 4M rows are then about 1,000 workgroups. */
 const ROWS_A_LANE = 16;
-/** WebGPU's default limit on workgroups a dimension. */
-const MAX_GROUPS = 65535;
 /** No row within reach. */
 export const NO_ROW = 0xffffffff;
 
@@ -151,6 +150,6 @@ fn reduce(@builtin(local_invocation_index) lane: u32) {
 
 /** How `rows` rows are shared out: rows a lane, and workgroups. */
 export function pickPlan(rows: number): { rowsALane: number; groups: number } {
-	const rowsALane = Math.max(ROWS_A_LANE, Math.ceil(rows / (PICK_LANES * MAX_GROUPS)));
+	const rowsALane = Math.max(ROWS_A_LANE, Math.ceil(rows / (PICK_LANES * MAX_WORKGROUPS)));
 	return { rowsALane, groups: Math.max(1, Math.ceil(rows / (PICK_LANES * rowsALane))) };
 }

@@ -32,6 +32,7 @@
  *   passEncoder.drawIndirect(decimator.indirectBuffer, 0);
  */
 
+import { dispatchLines, MAX_WORKGROUPS, maxStorageBytes, maxStorageRows } from '../device-limits';
 import {
 	WORKGROUP_SIZE,
 	INIT_BINS_SHADER,
@@ -448,6 +449,7 @@ export class M4Decimator {
 	#numBins = $state(0);
 	#numSeries = $state(0);
 	#configured = $state(false);
+	#refused = $state(false);
 
 	// Non-reactive internal state
 	#scales: M4ScaleSource;
@@ -498,6 +500,15 @@ export class M4Decimator {
 		return this.#configured;
 	}
 
+	/**
+	 * Whether what was asked for is more than the device's limits hold: a block
+	 * a series of its bins, so many series. Its line then draws its rows as they
+	 * are, which are few beside so many blocks. Reactive.
+	 */
+	get refused(): boolean {
+		return this.#refused;
+	}
+
 	get indirectBuffer(): GPUBuffer | null {
 		return this.#controlBuffer;
 	}
@@ -538,11 +549,56 @@ export class M4Decimator {
 		const internalBins = numBins + 2;
 		if (xScaleId !== this.#xScaleId) this.#stale = true;
 		this.#xScaleId = xScaleId;
+		if (!this.#fits(internalBins, numSeries)) {
+			this.#refuse();
+			return;
+		}
+		this.#refused = false;
 		if (internalBins === this.#numBins && numSeries === this.#numSeries) return;
 		this.#numBins = internalBins;
 		this.#numSeries = numSeries;
 		this.#stale = true;
 		this.#configured = true;
+	}
+
+	/** Whether the bins, their plan and their output fit a buffer, and every kernel over them a dispatch. */
+	#fits(internalBins: number, numSeries: number): boolean {
+		const blocks = internalBins * numSeries;
+		// The output is 4 rows a bin, in columns of 4 bytes.
+		const widest = Math.max(M4_BIN_SIZE, M4_PLAN_SIZE, 16);
+		return (
+			blocks * widest <= maxStorageBytes(this.#device) &&
+			blocks <= MAX_WORKGROUPS * WORKGROUP_SIZE &&
+			numSeries <= MAX_WORKGROUPS
+		);
+	}
+
+	/** Not configured any more, and its buffers given up: made again by a `configure` that fits. */
+	#refuse(): void {
+		if (this.#refused) return;
+		this.#refused = true;
+		this.#configured = false;
+		this.#numBins = this.#numSeries = 0;
+		this.#allocatedBins = this.#allocatedSeries = 0;
+		this.#outputCapacity = 0;
+		this.#stale = true;
+		// Retired: a frame already recorded may draw them.
+		for (const buffer of [this.#binBuffer, this.#planBuffer, this.#windowBuffer]) {
+			if (buffer) this.#scales.retire(buffer);
+		}
+		this.#binBuffer = this.#planBuffer = this.#windowBuffer = null;
+		for (const key of ['x', 'y', 'series', 'color'] as const) {
+			const buffer = this.#outputBuffers[key];
+			if (buffer) this.#scales.retire(buffer);
+			this.#outputBuffers[key] = null;
+		}
+		this.#inputBindGroups.clear();
+		this.#lastInputBuffers = null;
+		this.#outputBindGroup = this.#scanBindGroup = null;
+		this.#windowBindGroup = this.#windowScanBindGroup = null;
+		this.#passXYInputBindGroup = this.#passSCInputBindGroup = null;
+		this.#passXYOutputBindGroup = this.#passSCOutputBindGroup = null;
+		this.renderBindGroup = null;
 	}
 
 	/**
@@ -653,6 +709,8 @@ export class M4Decimator {
 		originX = 0
 	): void {
 		if (!this.#configured || this.#numBins === 0 || pointCount === 0) return;
+		// Its renderer draws none of so many (RendererCommit).
+		if (pointCount > maxStorageRows(this.#device)) return;
 		const scaleId = this.#xScaleId;
 		if (!scaleId || !this.#scales.writeScaleParams(scaleId, this.#xScale, 0, originX)) return;
 
@@ -711,7 +769,7 @@ export class M4Decimator {
 			pass.setBindGroup(0, this.#inputBindGroups.get('binPoints')!);
 			pass.setBindGroup(1, this.#controlBindGroup!);
 			pass.setImmediates(0, this.#xScale);
-			pass.dispatchWorkgroups(pointWorkgroups);
+			dispatchLines(pass, pointWorkgroups);
 
 			if (split) pass = this.#nextPass(commandEncoder, pass, 2);
 			// Windowed (a passthrough, or auto counting the rows in view): each
@@ -732,7 +790,7 @@ export class M4Decimator {
 			pass.setBindGroup(0, this.#inputBindGroups.get('findMinMax')!);
 			pass.setBindGroup(1, this.#controlBindGroup!);
 			pass.setImmediates(0, this.#xScale);
-			pass.dispatchWorkgroups(pointWorkgroups);
+			dispatchLines(pass, pointWorkgroups);
 
 			if (split) pass = this.#nextPass(commandEncoder, pass, 5);
 			// 3: Plan each bin: its unique points and their count (empty unless decimating)
@@ -760,14 +818,14 @@ export class M4Decimator {
 			pass.setPipeline(this.#k.passthroughXYPipeline);
 			pass.setBindGroup(0, this.#passXYInputBindGroup!);
 			pass.setBindGroup(1, this.#passXYOutputBindGroup!);
-			pass.dispatchWorkgroups(pointWorkgroups);
+			dispatchLines(pass, pointWorkgroups);
 
 			if (split) pass = this.#nextPass(commandEncoder, pass, 9);
 			// 6b: Passthrough series,color copy (skips in decimate)
 			pass.setPipeline(this.#k.passthroughSCPipeline);
 			pass.setBindGroup(0, this.#passSCInputBindGroup!);
 			pass.setBindGroup(1, this.#passSCOutputBindGroup!);
-			pass.dispatchWorkgroups(pointWorkgroups);
+			dispatchLines(pass, pointWorkgroups);
 		} catch (error) {
 			// Its output was not written: due again, whatever x does.
 			this.#stale = true;
@@ -863,6 +921,7 @@ export class M4Decimator {
 		if (!this.#configured || !this.#controlBuffer || this.#numBins === 0) return null;
 		const points = this.pointsFor(pointCount);
 		if (pointCount === 0 || points === 0) return null;
+		if (pointCount > maxStorageRows(this.#device)) return null;
 		this.#prepare(pointCount);
 		const { x, y, series, color } = this.#outputBuffers;
 		if (!x || !y || !series || !color) return null;

@@ -25,7 +25,7 @@ beforeAll(() => {
 
 afterEach(() => vi.restoreAllMocks());
 
-async function setup(options: { markId?: string } = {}) {
+async function setup(options: ConstructorParameters<typeof BaseGPURenderer>[4] = {}) {
 	vi.spyOn(MorphedChannels, 'supported', 'get').mockReturnValue(true);
 	/** Every write that reaches the GPU or the morphed channels, in order. */
 	const gpu: string[] = [];
@@ -675,5 +675,50 @@ describe('a renderer told its mark', () => {
 		await Promise.resolve();
 		stop();
 		expect(records.find((r) => r.part === 'origin')?.mark).toBe('line-rolling');
+	});
+});
+
+describe('a commit of more rows than a buffer holds', () => {
+	/** A column a million rows past the limit, by its size alone. */
+	const HUGE = 34_554_432;
+	const huge = () => ({ byteLength: HUGE * 4 }) as unknown as Float32Array;
+	const tooMany = (over: Partial<RendererCommit> = {}) =>
+		path(huge(), { count: HUGE, columns: [[Y, huge()]], ...over });
+
+	it('draws nothing and says so, with nothing of it on the GPU', async () => {
+		const said: unknown[] = [];
+		const { renderer, frame } = await setup({ onRefused: (rows) => said.push(rows) });
+		renderer.commit(path(new Float32Array(3)));
+		frame();
+		renderer.commit(tooMany());
+		expect(frame()).toEqual([]);
+		expect([renderer.refused, renderer.instanceCount]).toEqual([true, 0]);
+		expect(said).toEqual([{ rows: HUGE, most: 33_554_432 }]);
+	});
+
+	it('goes by the count alone where its columns are elsewhere', async () => {
+		const { renderer, frame } = await setup();
+		renderer.commit(path(new Float32Array(3), { count: HUGE }));
+		frame();
+		expect(renderer.refused).toBe(true);
+	});
+
+	it('draws again once one fits, at once and not from what was there before', async () => {
+		const said: unknown[] = [];
+		const { renderer, frame, morphs } = await setup({ onRefused: (rows) => said.push(rows) });
+		renderer.commit(path(new Float32Array(3), { travels: true }));
+		frame();
+		renderer.commit(tooMany());
+		frame();
+		const value = new Float32Array([4, 5, 6]);
+		renderer.commit(path(value, { travels: true }));
+		frame();
+		expect([renderer.refused, renderer.instanceCount]).toEqual([false, 3]);
+		expect(said.at(-1)).toBeNull();
+		expect(morphs.at(-1)).toMatchObject({ data: value, land: 'all' });
+		// And the next travels as ever.
+		renderer.commit(path(new Float32Array([7, 8, 9]), { travels: true }));
+		frame();
+		expect(morphs.at(-1)!.land).toBeUndefined();
 	});
 });

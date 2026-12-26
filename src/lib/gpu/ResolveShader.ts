@@ -1,3 +1,4 @@
+import { MAX_WORKGROUPS } from './device-limits';
 import { isNanExpr } from './NanShaderLib';
 import {
 	invertExpr,
@@ -67,9 +68,6 @@ import {
 
 /** Threads per workgroup. 64 is the usual floor for good occupancy. */
 export const RESOLVE_WORKGROUP = 64;
-
-/** WebGPU's default limit on workgroups a dimension. */
-const MAX_WORKGROUPS = 65535;
 
 /**
  * Workgroups for a kernel over `count` elements: as many as they take, up to

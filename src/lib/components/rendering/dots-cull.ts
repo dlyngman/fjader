@@ -36,6 +36,7 @@ import type { GPUCoordinator } from '$lib/gpu';
 import type { CompactTarget } from '$lib/gpu/BitsetCompactor';
 import type { PlotViewport } from '$lib/gpu/plot-viewport';
 import type { RowBits } from '$lib/gpu/EntityColumns';
+import { MAX_WORKGROUPS } from '$lib/gpu/device-limits';
 import { isNanExpr } from '$lib/gpu/NanShaderLib';
 import { GROUPED_BAND_WGSL } from '$lib/gpu/sub-band';
 import { UNIFORM_BYTES } from './uniform-sizes';
@@ -178,9 +179,8 @@ const CULL_PARAMS_WGSL = /* wgsl */ `
       return Grid(vec2<f32>(x.x, y.x), cells, dims);
     }`;
 
+/** The kernels stride past a dispatch's limit (MAX_WORKGROUPS). */
 const WORKGROUP = 64;
-/** WebGPU's default limit on workgroups a dimension: the kernels stride past it. */
-const MAX_GROUPS = 65535;
 
 /** No cell: a row kept nowhere. */
 const NO_CELL = '0xffffffffu';
@@ -808,14 +808,14 @@ export class DotsCull {
 		pass.setPipeline(keepKernel.pipeline);
 		pass.setBindGroup(1, keep);
 		pass.setImmediates(0, immediates);
-		pass.dispatchWorkgroups(Math.min(MAX_GROUPS, Math.ceil(inputs.rows / WORKGROUP)));
+		pass.dispatchWorkgroups(Math.min(MAX_WORKGROUPS, Math.ceil(inputs.rows / WORKGROUP)));
 		pass.setPipeline(markKernel.pipeline);
 		pass.setBindGroup(1, mark);
 		pass.setImmediates(0, immediates);
 		// A thread a cell in use (the kernel strides, so the f64 count need not
 		// match its own to the cell).
 		const used = Math.min(maxW, Math.ceil(gx.cells) + 1) * Math.min(maxH, Math.ceil(gy.cells) + 1);
-		pass.dispatchWorkgroups(Math.min(MAX_GROUPS, Math.ceil(used / WORKGROUP)));
+		pass.dispatchWorkgroups(Math.min(MAX_WORKGROUPS, Math.ceil(used / WORKGROUP)));
 		compactor.encode(pass, target);
 		// The bottom kept row of each cell that hid rows stands for them (its
 		// entry's top bits). The compactor set its own group 0: the chart's again.
@@ -823,7 +823,7 @@ export class DotsCull {
 		pass.setPipeline(tagKernel.pipeline);
 		pass.setBindGroup(1, tag);
 		pass.setImmediates(0, immediates);
-		pass.dispatchWorkgroups(Math.min(MAX_GROUPS, Math.ceil(target.capacity / WORKGROUP)));
+		pass.dispatchWorkgroups(Math.min(MAX_WORKGROUPS, Math.ceil(target.capacity / WORKGROUP)));
 		// Its draw in slices, for an image drawn across frames.
 		const slices = inputs.slices ?? 0;
 		const sliceKernel = slices > 0 ? renderer.kernel('cull-slices') : null;
