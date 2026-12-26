@@ -361,6 +361,9 @@ export const WARN_IDENTITY_CARDINALITY = 1000;
  */
 const SLOT_BUDGET = IDENTITY_SLOT_CAPACITY;
 
+/** How many times too low a column's statistics may say its distinct count, with room to spare. */
+const STATS_ERROR = 10;
+
 export class CategoricalIdentity {
 	#exec: IdentityExec;
 	#session: string;
@@ -927,10 +930,12 @@ export class CategoricalIdentity {
 			);
 		const estimate = await this.#cardinalityFromStats(expr, src, table);
 		let n = estimate ?? (await scan());
-		// Statistics are never shrunk (deletes, updates), so an estimate over the
-		// limit can be stale: confirm it with the scan before refusing. A false
-		// refusal is user-visible; the scan runs only in this rare case.
-		if (estimate != null && n > MAX_IDENTITY_CARDINALITY) n = await scan();
+		// Statistics are of a sample, and never shrunk (deletes, updates): too low
+		// by three times has been seen, and too high. Near the limit the scan says.
+		// One passed here by mistake is folded into the dim, which then refuses the
+		// field for every table; a false refusal is as visible. Most fields are
+		// far below, and are not scanned.
+		if (estimate != null && n > MAX_IDENTITY_CARDINALITY / STATS_ERROR) n = await scan();
 
 		if (n > MAX_IDENTITY_CARDINALITY) {
 			throw new Error(
@@ -946,11 +951,10 @@ export class CategoricalIdentity {
 	 * statistics, without scanning: `stats(col)` reads what DuckDB keeps per
 	 * column ("Approx Unique"). Measured on DuckDB-WASM: 1-3 ms, against
 	 * 27-28 ms for approx_count_distinct over 2M rows; it agrees with the scan
-	 * (167 and 167, 245 and 251). It can undercount a very large set (1.26M for
-	 * 2M unique values): still far over the limit, and #checkDimSize counts
-	 * the built dim exactly behind it. It can OVERcount, never shrinking after
-	 * deletes, so an over-limit answer is confirmed by the scan
-	 * (#checkCardinality).
+	 * (167 and 167, 245 and 251). It can undercount (1.26M for 2M unique
+	 * values; 6,819 for 20,000 in a table of 100,000 rows) and overcount, never
+	 * shrinking after deletes, so an answer anywhere near the limit is confirmed
+	 * by the scan (#checkCardinality).
 	 *
 	 * Base tables only (IdentityExec.isBaseTable): on a view, `stats … LIMIT 1`
 	 * runs the view (a view that computes would then run twice, if the column
