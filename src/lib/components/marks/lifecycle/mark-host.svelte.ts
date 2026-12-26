@@ -202,12 +202,18 @@ export class MarkHost<E extends MarkEntry | null = MarkEntry> {
 			const tm = this.chartContext.tooltipManager;
 			if (!tm || !enabled() || !this.lifecycle?.tooltipEnabled || !this.presence.interactive)
 				return;
-			untrack(() =>
+			untrack(() => {
+				const config = build();
+				const fields = this.lifecycle?.tooltipFields;
 				tm.registerMark(this.markId, {
-					...build(),
+					...config,
+					...(fields && {
+						channelFields: { ...config.channelFields, ...fields },
+						complete: (row) => this.lifecycle?.completeTooltipRow(row) ?? row
+					}),
 					binStep: (channel) => this.lifecycle?.binStepOf(channel) ?? null
-				})
-			);
+				});
+			});
 			return () => tm.unregisterMark(this.markId);
 		});
 	}

@@ -141,6 +141,8 @@ interface TooltipMarkRegistration {
 	 * display time, so a selection that changes under the pointer shows at once.
 	 */
 	otherStats?: (point: DataRow) => OtherRowStats | null;
+	/** What the mark adds to a row looked up, by its channels, before it is named and shown. */
+	complete?: (row: DataRow) => DataRow;
 	proximityAxis: 'x' | 'y' | 'xy';
 	enabled: boolean;
 }
@@ -703,7 +705,7 @@ export class TooltipManager {
 			const colorFieldName = colorCol ? (config.channelFields?.[colorCol] ?? colorCol) : null;
 
 			for (const row of rows) {
-				const resolved = this.#resolveLabels(row, config, raw);
+				const resolved = this.#resolveLabels(config.complete?.(row) ?? row, config, raw);
 				resolvedPoints.push(resolved);
 
 				const screenX = place?.x ?? this.#resolveScreenPos('x', row, config, xScale, cols);

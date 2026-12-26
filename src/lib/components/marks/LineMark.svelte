@@ -3,6 +3,7 @@
 	import { distributionFit } from './utils/distribution-fit';
 	import type { FitDomainProp } from './utils/fit-domain';
 	import { pathDimChannels, pathDimTooltipColumns } from './utils/path-dim';
+	import { curveTipNames } from './utils/distribution-tip';
 	import { isBinExpression } from '$lib/sql/bin';
 	import { READS_RUNS_AND_GRIDS } from './lifecycle/row-layout';
 	import { untrack } from 'svelte';
@@ -180,7 +181,9 @@
 		chartContext.config.binInheritanceFor(entry.table, rawSelect, takesPartInBins(entry.transforms))
 	);
 	const channelSelect = $derived(inheritSelectBins(rawSelect, binGrid));
-	const resolvedTip = $derived(resolveTip(entry.tip, channelSelect));
+	const resolvedTip = $derived(
+		resolveTip(entry.tip, channelSelect, curveTipNames(channelSelect, entry.transforms ?? []))
+	);
 
 	// Resolve fitted axis for scale isolation (fitDomain gets its own scale instance)
 	// The mark's fit (fitDomain), resolved: y where the prop names no axis.

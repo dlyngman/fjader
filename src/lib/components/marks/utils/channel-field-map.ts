@@ -114,7 +114,7 @@ export interface ResolvedTip {
 	displayLabels: Record<string, string> | null;
 }
 
-/** Names a mark's tooltip has that its select does not say (a violin's, violin-tip.ts). */
+/** Names a mark's tooltip has that its select does not say (a distribution's, distribution-tip.ts). */
 export interface TipNames {
 	/** What a channel is called in place of its field. */
 	fields: Record<string, string>;

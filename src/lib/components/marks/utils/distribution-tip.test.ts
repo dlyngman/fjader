@@ -3,13 +3,23 @@ import { avg, count, max, sum } from '@uwdata/mosaic-sql';
 import { tableFromArrays } from '@uwdata/flechette';
 import { ArrowDataAccessor } from '$lib/data/DataAccessor';
 import { laneCode } from '$lib/gpu/lane-code';
-import { binEdgeAlias } from '$lib/sql/bin';
+import { bin, binEdgeAlias } from '$lib/sql/bin';
 import { exactAlias } from '$lib/sql/double-column';
-import { binStat, kde, normalize } from '$lib/transforms';
+import { binStat, kde, normalize, stackY } from '$lib/transforms';
 import { LANE_COLUMN } from '$lib/transforms/lane-code';
 import type { RowLayout } from '../lifecycle/row-layout';
 import { resolveTip } from './channel-field-map';
-import { shareBelow, violinTip, violinTipNames, withShare } from './violin-tip';
+import {
+	curveTip,
+	curveTipNames,
+	resultRowOf,
+	shareBelow,
+	violinTip,
+	violinTipNames,
+	withViolinShare
+} from './distribution-tip';
+
+const LANES = { value: 'spread', bin: 'y', series: LANE_COLUMN, perWidth: false } as const;
 
 const density = () => kde({ bandwidth: 1 });
 
@@ -44,22 +54,22 @@ describe('how much of a violin’s curve lies below a bin', () => {
 	for (const grid of [true, false]) {
 		it(`is of its own lane and facet, ${grid ? 'a grid' : 'whose rows are none'}`, () => {
 			const of = rows({ totals: TOTALS, grid });
-			const shares = [0, 2, 4, 6].map((row) => shareBelow(of, row, 'y', false));
+			const shares = [0, 2, 4, 6].map((row) => shareBelow(of, row, LANES));
 			expect(shares).toEqual([0.05, 0.2, 0.45, 0.8]);
-			expect(shareBelow(of, 13, 'y', false)).toBe(0.625);
+			expect(shareBelow(of, 13, LANES)).toBe(0.625);
 		});
 	}
 
 	it('is of the totals under a kde(), not of the curve over them', () => {
 		const of = rows({ totals: TOTALS });
 		const data = of.data.withOverlays({ spread: new Float32Array(16).fill(0.25) });
-		expect(shareBelow({ ...of, data }, 4, 'y', false)).toBe(0.45);
+		expect(shareBelow({ ...of, data }, 4, LANES)).toBe(0.45);
 	});
 
 	it('takes a total in full where the result has it', () => {
 		const extra = { [exactAlias('spread')]: Float64Array.from(TOTALS, (v) => v * 1e12) };
 		const of = rows({ totals: TOTALS.map(() => 7), extra });
-		expect(shareBelow(of, 4, 'y', false)).toBeCloseTo(0.45, 12);
+		expect(shareBelow(of, 4, LANES)).toBeCloseTo(0.45, 12);
 	});
 
 	it('undoes a stat’s division by bins of any width, by their exact edges', () => {
@@ -76,21 +86,21 @@ describe('how much of a violin’s curve lies below a bin', () => {
 			y2: Float32Array.from(TOTALS, (_, i) => (i >> 1) % 4)
 		};
 		const of = rows({ totals: perUnit, extra });
-		expect(shareBelow(of, 4, 'y', true)).toBeCloseTo(0.45, 5);
+		expect(shareBelow(of, 4, { ...LANES, perWidth: true })).toBeCloseTo(0.45, 5);
 	});
 
 	it('is 0 and 1 in the empty tails, and passes over gaps', () => {
 		const lane = (...v: number[]) =>
 			rows({ totals: [...v.flatMap((x) => [x, 0]), ...Array(8).fill(0)] });
-		expect(shareBelow(lane(0, 5, 5, 0), 0, 'y', false)).toBe(0);
-		expect(shareBelow(lane(0, 5, 5, 0), 6, 'y', false)).toBe(1);
-		expect(shareBelow(lane(5, NaN, 5, 0), 4, 'y', false)).toBe(0.75);
+		expect(shareBelow(lane(0, 5, 5, 0), 0, LANES)).toBe(0);
+		expect(shareBelow(lane(0, 5, 5, 0), 6, LANES)).toBe(1);
+		expect(shareBelow(lane(5, NaN, 5, 0), 4, LANES)).toBe(0.75);
 	});
 
 	it('is not known in a window’s bins, below zero, or of nothing', () => {
-		expect(shareBelow(rows({ totals: TOTALS, windowed: true }), 4, 'y', false)).toBeNull();
-		expect(shareBelow(rows({ totals: TOTALS.map((v) => -v) }), 4, 'y', false)).toBeNull();
-		expect(shareBelow(rows({ totals: TOTALS.map(() => 0) }), 4, 'y', false)).toBeNull();
+		expect(shareBelow(rows({ totals: TOTALS, windowed: true }), 4, LANES)).toBeNull();
+		expect(shareBelow(rows({ totals: TOTALS.map((v) => -v) }), 4, LANES)).toBeNull();
+		expect(shareBelow(rows({ totals: TOTALS.map(() => 0) }), 4, LANES)).toBeNull();
 	});
 });
 
@@ -118,18 +128,19 @@ describe('what a violin’s tooltip says', () => {
 	it('is the share in place of a density, unless that is asked for or the share is not known', () => {
 		const tip = violinTip(count(), [density()]);
 		const row = { x: 1, spread: 0.002 };
-		expect(withShare(row, 0.524, tip, null)).toEqual({ x: 1, percentile: '52%' });
-		expect(withShare(row, 0.524, tip, ['percentile'])).toEqual({ x: 1, percentile: '52%' });
-		expect(withShare(row, 0.524, tip, ['density'])).toEqual({ ...row, percentile: '52%' });
-		expect(withShare(row, null, tip, null)).toEqual(row);
-		expect(withShare(row, 0.5, violinTip(count(), []), null)).toEqual({
+		expect(withViolinShare(row, 0.524, tip, null)).toEqual({ x: 1, percentile: '52%' });
+		expect(withViolinShare(row, 0.524, tip, ['percentile'])).toEqual({ x: 1, percentile: '52%' });
+		expect(withViolinShare(row, 0.524, tip, ['density'])).toEqual({ ...row, percentile: '52%' });
+		expect(withViolinShare(row, null, tip, null)).toEqual(row);
+		expect(withViolinShare(row, 0.5, violinTip(count(), []), null)).toEqual({
 			...row,
 			percentile: '50%'
 		});
 	});
 
 	it('says 0% and 100% only of none and all', () => {
-		const text = (share: number) => withShare({}, share, violinTip(count(), []), null).percentile;
+		const text = (share: number) =>
+			withViolinShare({}, share, violinTip(count(), []), null).percentile;
 		expect([0, 0.001, 0.01, 0.998, 1].map(text)).toEqual(['0%', '<1%', '1%', '>99%', '100%']);
 	});
 });
@@ -164,5 +175,53 @@ describe('a violin’s tip', () => {
 	it('is a column like any other on a mark that is no violin', () => {
 		const plain = resolveTip(['percentile'] as never, select);
 		expect(plain.extraSelect).toEqual({ percentile: 'percentile' });
+	});
+});
+
+describe('a curve over a value axis', () => {
+	const line = { x: bin('v'), x1: bin('v'), x2: bin('v'), y: count(), stroke: 's' };
+	const area = { ...line, y1: 0, y2: count() };
+
+	it('is a kde() or a histogram of density or rate, over bins, and no violin', () => {
+		expect(curveTip(line, [], 'stroke')).toBeNull();
+		expect(curveTip({ x: 'v', y: 'w' }, [density()], null)).toBeNull();
+		expect(curveTip({ x: 's', y: bin('v'), spread: count() }, [density()], null)).toBeNull();
+	});
+
+	it('calls its value by its unit, on each channel but its floor, and shows it', () => {
+		expect(curveTip(line, [density()], 'stroke')).toEqual({
+			fields: { y: 'density' },
+			share: 'percentile',
+			columns: { value: 'y', bin: 'x', series: 'stroke', perWidth: false }
+		});
+		const across = { x1: 0, x2: sum('w'), y1: bin('v'), y2: bin('v') };
+		expect(curveTip(across, [binStat('rate')], null)).toEqual({
+			fields: { x2: 'rate' },
+			share: 'share below',
+			columns: { value: 'x2', bin: 'y', series: null, perWidth: true }
+		});
+		expect(curveTip(area, [density()], null)!.fields).toEqual({ y: 'density', y2: 'density' });
+		// Smoothed counts are counts.
+		expect(curveTip(line, [kde({ stat: 'count' })], null)!.fields).toEqual({});
+	});
+
+	it('has a share stacked too, and none of an average or a normalized one', () => {
+		expect(curveTip(area, [density(), stackY()], null)!.share).toBe('percentile');
+		expect(curveTip(area, [density(), normalize()], null)!.share).toBeNull();
+		expect(curveTip({ ...line, y: avg('w') }, [density()], null)!.share).toBeNull();
+	});
+
+	it('takes the names of its own in a tip, and none on a plain mark', () => {
+		const tip = resolveTip(['y', 'percentile'] as never, line, curveTipNames(line, [density()]));
+		expect(tip).toMatchObject({ extraSelect: {}, displayFields: ['density', 'percentile'] });
+		expect(curveTipNames(line, [])).toBeUndefined();
+	});
+
+	it('finds no row of a curve or a bin that is not there', () => {
+		const of = rows({ totals: TOTALS });
+		const found = { y1: 10, [LANE_COLUMN]: laneCode(1), __facet: 1 };
+		expect(resultRowOf(of, found, LANES)).toBe(11);
+		expect(resultRowOf(of, { ...found, [LANE_COLUMN]: null }, LANES)).toBeNull();
+		expect(resultRowOf(of, { ...found, y1: null }, LANES)).toBeNull();
 	});
 });
