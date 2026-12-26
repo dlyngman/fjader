@@ -446,6 +446,17 @@ browser's engine in node (`wasm-connection.test.helper.ts`). Checked 2026-12-22 
 Not covered: a `TIME WITH TIME ZONE` loses its offset on the way to JS, so a click on one is still an
 error; categories of a `TIMESTAMP_NS` less than a microsecond apart are one number in JS.
 
+## A column's distinct count from its statistics (`#checkCardinality`, `src/lib/query-engine/categorical-identity.ts`)
+
+A field of more than 10,000 categories is refused before its dim is built. `stats(column)` says how
+many without a scan ("Approx Unique"), and an answer above a tenth of the limit is confirmed by
+`approx_count_distinct`.
+
+| Assumption                                                                                                                                       | Check                                                                 | If it fails                                                                                                |
+| ------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| Statistics are of a sample and can be too low by about three times: 6,819 for 20,000 values, five rows each (WASM 1.3.2, 2026-12-27). Not by ten | `cardinality-statistics.integration.test.ts`, on the browser's engine | a table over the limit is folded into the dim, which then refuses the field for every table until a reload |
+| `approx_count_distinct` is within about 20 % (8,571 to 12,921 for 10,001 to 12,000 values)                                                       | by hand, the same day                                                 | the same, for a table just over the limit                                                                  |
+
 ## Recorded earlier, not checked again when this page was written
 
 - DuckDB 1.3 and 1.4 convert a many-digit DECIMAL literal to REAL inexactly (about one in twelve
