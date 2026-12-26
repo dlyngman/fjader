@@ -19,8 +19,9 @@ import type { BuildEvent } from './preagg/Preagg';
 import { FilterGroup } from './FilterGroup.svelte';
 import type { MarkHandle } from './MarkHandle.svelte';
 import { TransformCompiler } from '$lib/transforms/TransformCompiler';
-import { dense, filter, having, rank, stackY, topN } from '$lib/transforms';
+import { binStat, dense, filter, having, normalize, rank, stackY, topN } from '$lib/transforms';
 import { kde } from '$lib/transforms/kde';
+import { exactMeasures } from '$lib/components/marks/lifecycle/exact-measures';
 import { kdeSpillSelect, kdeSquaresOf } from '$lib/components/marks/lifecycle/kde-spill';
 import { bin } from '$lib/sql/bin';
 import type { BinPadding, MarkConfig, Transform } from '$lib/types';
@@ -2134,6 +2135,90 @@ describe('kde()’s linear binning through a preagg table', () => {
 		squares(viaBase).forEach((v, i) =>
 			expect(Math.abs(squares(viaPreagg)[i] - v)).toBeLessThanOrEqual(1e-12 * want)
 		);
+	});
+});
+
+describe('a measure kept exactly beside the REAL it is drawn as', () => {
+	// Sums past 2^24, where a REAL skips whole numbers.
+	const y = sum(sql`"x" * 100003`);
+	const wantOf = (g: number) =>
+		conn.all(
+			`SELECT cat, CAST(sum(x * 100003) AS DOUBLE) AS y, avg(x) AS r FROM t WHERE g = ${g} GROUP BY cat ORDER BY cat`
+		);
+
+	it('is answered by the preagg table, which holds no more columns for it', async () => {
+		const view = await engine.ensureColumns('t', { categorical: ['cat', 'g'] });
+		const channels = { x: idChannel('cat'), y, r: avg(column('x')) };
+		const plain = await mark('drawn-only', channels, { table: view });
+		const exact = await mark(
+			'with-exact',
+			{ ...channels, ...exactMeasures(channels, []) },
+			{ table: view }
+		);
+		await activateToggle(['g']);
+		const toggle = group.registerToggle('g');
+		await settle([plain, exact], () => toggle.set([[1]]));
+		const reads = nonDDL().slice(-2);
+		for (const read of reads) expect(read).toContain('__dplot_preagg_');
+
+		// The same partials: one sum for y, a sum and a count for the mean.
+		const partials = creates().map((sql) => new Set(sql.match(/"__ps\d+"/g)).size);
+		expect(new Set(partials)).toEqual(new Set([3]));
+
+		const rows = exact.arrowTable as unknown as Record<string, number>[];
+		const want = await wantOf(1);
+		expect(rows.map((r) => r.__dplot_exact_y).sort()).toEqual(want.map((r) => r.y).sort());
+		expect(rows.map((r) => r.__dplot_exact_r).sort()).toEqual(want.map((r) => r.r).sort());
+		// Which the drawn column is not: this test would pass without the twin.
+		expect(rows.map((r) => r.y).sort()).not.toEqual(want.map((r) => r.y).sort());
+		expect(rows.map((r) => r.y).sort()).toEqual(want.map((r) => Math.fround(r.y as number)).sort());
+	});
+
+	it('is NaN, not 0, for a mean of nothing', async () => {
+		const view = await engine.ensureColumns('t', { categorical: ['cat'] });
+		const channels = { x: idChannel('cat'), y: avg(sql`CASE WHEN "cat" = 'a' THEN "x" END`) };
+		const handle = await mark(
+			'no-value',
+			{ ...channels, ...exactMeasures(channels, []) },
+			{ table: view }
+		);
+		const rows = handle.arrowTable as unknown as Record<string, number>[];
+		expect(rows.map((r) => Number.isNaN(r.__dplot_exact_y)).sort()).toEqual([false, true]);
+	});
+
+	it('is summed into Other, in full', async () => {
+		const view = await engine.ensureColumns('t', { categorical: ['kind'] });
+		const { id: otherId } = await engine.acquireSyntheticIdentity('kind', 'Other');
+		const channels = { x: idChannel('kind'), y };
+		const transforms = [topN(1, { includeOthers: true })];
+		const config = {
+			markType: 'bary',
+			table: 't',
+			x: 'x',
+			y: 'y',
+			groupKeys: ['x'],
+			identity: {
+				x: { dim: engine.dimTableFor('kind'), size: otherId + 1, positional: true, otherId }
+			}
+		} as MarkConfig;
+		const handle = await mark(
+			'exact-other',
+			{ ...channels, ...exactMeasures(channels, transforms) },
+			{ table: view, transforms: { transforms, config } }
+		);
+		const rows = handle.arrowTable as unknown as Record<string, number>[];
+		const [{ total }] = await conn.all('SELECT CAST(sum(x * 100003) AS DOUBLE) AS total FROM t');
+		expect(rows).toHaveLength(2);
+		expect(rows.reduce((all, r) => all + r.__dplot_exact_y, 0)).toBe(total);
+	});
+
+	it('is left out where a transform writes another value to the channel', () => {
+		const channels = { y: count() };
+		expect(Object.keys(exactMeasures(channels, [stackY(), filter(gt(column('x'), 1))]))).toEqual([
+			'__dplot_exact_y'
+		]);
+		for (const other of [kde(), normalize(), binStat('density')])
+			expect(exactMeasures(channels, [other])).toEqual({});
 	});
 });
 

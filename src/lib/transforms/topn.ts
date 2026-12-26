@@ -5,6 +5,7 @@
 import { Query, column, sql as sqlTag } from '@uwdata/mosaic-sql';
 import type { ExprNode, SelectQuery } from '@uwdata/mosaic-sql';
 import type { SqlTransform, MarkConfig } from '$lib/types';
+import { exactAlias } from '$lib/sql/double-column';
 import {
 	BAND_SOURCE_COLUMN,
 	OTHER_IDS_COLUMN,
@@ -14,6 +15,7 @@ import {
 	hasValue,
 	noValueLast,
 	passthroughSelect,
+	rawSql,
 	resolveValueAndBand
 } from './shared';
 
@@ -249,7 +251,7 @@ function topNSQL(count: number | (() => number), options: TopNOptions): SqlTrans
  * |---|---|---|
  * | band, or an id from the band's own dim | itself | the reserved id |
  * | another group key | itself | itself |
- * | the value ranked by | itself | summed |
+ * | the value ranked by, and its exact twin | itself | summed |
  * | anything else | itself | 0 |
  * | rank | itself | n + 1 |
  *
@@ -283,13 +285,16 @@ function collapseIntoOther(
 		alias === band || (!!bandDim && identity?.[alias]?.dim === bandDim);
 	const groupKeys = o.config?.groupKeys ?? (o.series ? [o.series] : []);
 	const isKey = (alias: string) => sameAsBand(alias) || groupKeys.includes(alias);
+	// The same measure as a DOUBLE, for a tooltip (sql/double-column.ts).
+	const exactBy = exactAlias(by);
+	const isValue = (alias: string) => alias === by || alias === exactBy;
 
 	const bucket: Record<string, ExprNode> = {};
 	for (const alias of aliases) {
 		const col = column(alias);
 		if (sameAsBand(alias)) {
 			bucket[alias] = sqlTag`CASE WHEN ${kept} THEN ${col} ELSE ${otherId} END` as ExprNode;
-		} else if (isKey(alias) || alias === by) {
+		} else if (isKey(alias) || isValue(alias)) {
 			bucket[alias] = col;
 		} else {
 			bucket[alias] = sqlTag`CASE WHEN ${kept} THEN ${col} END` as ExprNode;
@@ -313,7 +318,7 @@ function collapseIntoOther(
 	// nothing summed has a value the result is what the rows hold, by MAX: the
 	// NaN of the mark's own read, the NULL of a read without the casts.
 	const valuedSum = (col: ExprNode) =>
-		sqlTag`CAST(COALESCE(SUM(${col}) FILTER (WHERE ${hasValue(col)}), MAX(${col})) AS REAL)` as ExprNode;
+		sqlTag`COALESCE(SUM(${col}) FILTER (WHERE ${hasValue(col)}), MAX(${col}))` as ExprNode;
 	const src = column(BAND_SOURCE_COLUMN);
 	const member: Record<string, ExprNode> = {};
 	const memberKeys: ExprNode[] = [src];
@@ -322,12 +327,11 @@ function collapseIntoOther(
 		if (isKey(alias)) {
 			member[alias] = col;
 			memberKeys.push(col);
-		} else if (alias === by) {
+		} else if (isValue(alias)) {
 			// Not cast yet: members are summed again below, at full precision.
-			// A member with no value keeps what its rows hold (the MAX), as
-			// valuedSum does, for the step below to pass on.
-			member[alias] =
-				sqlTag`COALESCE(SUM(${col}) FILTER (WHERE ${hasValue(col)}), MAX(${col}))` as ExprNode;
+			// A member with no value keeps what its rows hold (the MAX), for the
+			// step below to pass on.
+			member[alias] = valuedSum(col);
 		} else {
 			member[alias] = sqlTag`MAX(${col})` as ExprNode;
 		}
@@ -345,8 +349,9 @@ function collapseIntoOther(
 		if (isKey(alias)) {
 			collapse[alias] = col;
 			keys.push(col);
-		} else if (alias === by) {
-			collapse[alias] = valuedSum(col);
+		} else if (isValue(alias)) {
+			collapse[alias] =
+				sqlTag`CAST(${valuedSum(col)} AS ${rawSql(alias === by ? 'REAL' : 'DOUBLE')})`;
 		} else {
 			collapse[alias] = sqlTag`COALESCE(MAX(${col}), 0)` as ExprNode;
 		}

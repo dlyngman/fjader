@@ -134,6 +134,28 @@ every other measure of a mark is cast to REAL.
 | A DOUBLE past what a REAL holds (3.4e38) fails the whole query when it is cast, and does not become infinity: hence no REAL cast | node: `preagg-value.integration.test.ts`, "a sum's squared weights, past what a REAL holds"                                              | nothing: the column could then be a REAL like the rest                  |
 | One more sum in the same scan is cheap                                                                                           | by hand, 2026-12-24, 200,000 rows into 150 bins under a filter, median of 60: 15.9 → 16.2 ms on WASM 1.3.2, 9.03 → 9.06 ms on node 1.4.4 | the squares could be read once, unfiltered, or not at all under a brush |
 
+## A measure kept exactly beside the drawn one (`exactMeasures`, `src/lib/components/marks/lifecycle/exact-measures.ts`)
+
+A mark whose hovered row is picked on the GPU (grouped bars, histogram-violins) reads its tooltip from
+the result in memory, where a measure is a REAL: about 7 digits. So its query selects each aggregate
+twice, `COALESCE(CAST(sum(v) AS REAL), 'NaN'::REAL)` to draw and `COALESCE(CAST(sum(v) AS DOUBLE),
+'NaN'::DOUBLE)` to show.
+
+| Assumption                                              | Check                                                                                                                                               | If it fails                                                                                            |
+| ------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| An aggregate written twice in a select is computed once | by hand: `EXPLAIN` shows one `sum`, `count_star`, `avg`, `median` or `quantile_cont`, on both engines; timings below                                | each such mark's query costs twice its aggregates: select the DOUBLE in a subquery and cast it outside |
+| A preagg table answers both from the same stored parts  | node: `preagg-value.integration.test.ts`, "is answered by the preagg table, which holds no more columns for it" (ours, `addStat`, not the engine's) | the table grows by a column a measure                                                                  |
+
+2026-12-25, 24 groups under a filter, medians of 40, alternating, one column against both:
+
+| Engine, rows        | `sum`       | `avg`       | `median`      | `quantile_cont` |
+| ------------------- | ----------- | ----------- | ------------- | --------------- |
+| WASM 1.3.2, 200,000 | 2.30 → 2.38 | 2.21 → 2.20 | 6.83 → 6.83   | 5.73 → 5.80     |
+| WASM 1.3.2, 1M      | 9.49 → 9.58 | 9.52 → 9.53 | 32.62 → 32.72 | 27.12 → 27.19   |
+| node 1.4.4, 1M      | 2.59 → 2.59 | 2.41 → 2.42 | 18.73 → 18.67 | 15.45 → 15.57   |
+
+Decision: the exact value travels with every result of such a mark, rather than being fetched on a hover.
+
 ## A query's time origin (`QueryParts.timeOrigins`)
 
 A row mark counts a time channel from an origin near the view: the channel is
