@@ -135,6 +135,24 @@ describe('a grouped mark’s shaders', () => {
 		expect(pick.bindings.filter((b) => b.type !== 'uniform').length + SLOT_TABLE).toBe(7);
 	});
 
+	it('a violin’s curves and grouped lines have a pick too, no other path or rule, nor a facet', async () => {
+		const storage = new Map<string, number>();
+		for (const [name, init] of await shaders()) {
+			const pick = init.kernels?.find((k) => k.name === 'pick');
+			const picked = !name.endsWith(' faceted') && /^(dots|violin on|grouped)/.test(name);
+			expect(!!pick, name).toBe(picked);
+			if (!pick) continue;
+			const kind = name.split(' on ')[0];
+			storage.set(kind, pick.bindings.filter((b) => b.type !== 'uniform').length + SLOT_TABLE);
+		}
+		expect(Object.fromEntries(storage)).toEqual({
+			dots: 7,
+			violin: 5,
+			'grouped rules': 6,
+			'grouped ticks': 6
+		});
+	});
+
 	it('all find the sub-band by the one lookup', async () => {
 		for (const [name, init] of await shaders()) {
 			const placing = init.placement?.kernels[0].code ?? init.markShaderCode;

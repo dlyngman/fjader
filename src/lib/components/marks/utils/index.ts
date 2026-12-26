@@ -7,7 +7,7 @@ export {
 	resolveConstantChannel,
 	computeInstanceCount
 } from './channel-resolution';
-export { BOX_REACH, buildTooltipConfig, DOT_REACH, rowPick } from './tooltip-helpers';
+export { BOX_REACH, buildTooltipConfig, DOT_REACH, LINE_REACH, rowPick } from './tooltip-helpers';
 export { buildChannelFieldMap, resolveTip } from './channel-field-map';
 export { MarkColor } from './MarkColor.svelte';
 export { MarkSize } from './MarkSize.svelte';

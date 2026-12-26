@@ -21,7 +21,9 @@ import {
 	GROUP_CHANNEL,
 	MarkColor,
 	MarkGroup,
-	resolveTip
+	resolveTip,
+	rowPick,
+	LINE_REACH
 } from './utils';
 import { groupedConfig } from './utils/MarkGroup.svelte';
 import { reportPropProblem } from './utils/prop-problem';
@@ -299,7 +301,8 @@ export function ruleMark(rule: RuleChannels, props: RuleProps): RuleView {
 			// rules then travel between results, and a morph across two origins
 			// would mix them.
 			exactTime: positionType !== 'band',
-			...groupedConfig(grouping)
+			...groupedConfig(grouping),
+			picked: grouping.active
 		};
 	});
 
@@ -388,31 +391,44 @@ export function ruleMark(rule: RuleChannels, props: RuleProps): RuleView {
 	// changes (RendererHost `opacity`), over one alpha read by stride 0.
 	const opacity = $derived(entry?.opacity ?? props.opacity());
 
-	host.mountTooltip(() =>
-		buildTooltipConfig({
-			tempTable: setup!.tooltipTableName,
-			markType,
-			chartContext,
-			columns: {
-				[P]: P,
-				...(hasExtent && {
-					[`${X}Low`]: typeof lo === 'number' ? lo : X1,
-					[`${X}High`]: X2
-				})
-			},
-			// A rule across the plot has no extent: the nearest one is by its
-			// position alone (the default, both axes, asked its table for the
-			// other axis's column).
-			proximityAxis: hasExtent ? 'xy' : P,
-			channelFields: setup!.channelFieldMap,
-			offScaleAxes: setup!.offScaleAxes,
-			colorColumn: 'stroke',
-			bandAxes: { [P]: true },
-			wholeBand: grouping.active,
-			markColor,
-			displayFields: resolvedTip.displayFields,
-			displayLabels: resolvedTip.displayLabels
-		})
+	host.mountTooltip(
+		() =>
+			buildTooltipConfig({
+				tempTable: setup!.tooltipTableName,
+				markType,
+				chartContext,
+				columns: {
+					[P]: P,
+					...(hasExtent && {
+						[`${X}Low`]: typeof lo === 'number' ? lo : X1,
+						[`${X}High`]: X2
+					})
+				},
+				// A rule across the plot has no extent: the nearest one is by its
+				// position alone (the default, both axes, asked its table for the
+				// other axis's column).
+				proximityAxis: hasExtent ? 'xy' : P,
+				channelFields: setup!.channelFieldMap,
+				offScaleAxes: setup!.offScaleAxes,
+				colorColumn: 'stroke',
+				bandAxes: { [P]: true },
+				// Which line of its band is under the pointer, only the GPU knows.
+				...(grouping.active && {
+					pick: rowPick(
+						LINE_REACH,
+						() => driver.current,
+						() => setup
+					)
+				}),
+				...(grouping.ownField && {
+					seriesColumn: GROUP_CHANNEL,
+					markSeries: { scaleState: grouping.scale }
+				}),
+				markColor,
+				displayFields: resolvedTip.displayFields,
+				displayLabels: resolvedTip.displayLabels
+			}),
+		() => entry?.tooltip && grouping.ready
 	);
 
 	// --- The renderer: a driver, made once the mark has what it draws ---
@@ -472,6 +488,9 @@ export function ruleMark(rule: RuleChannels, props: RuleProps): RuleView {
 		get subBands() {
 			return grouping.subBands;
 		},
+		get rows() {
+			return setup?.drawnRows ?? null;
+		},
 		get dataVersion() {
 			return setup?.dataVersion || 0;
 		},
@@ -496,7 +515,7 @@ export function ruleMark(rule: RuleChannels, props: RuleProps): RuleView {
 		)
 	);
 
-	host.mountDriver({
+	const driver = host.mountDriver({
 		canDraw: () => canDraw,
 		// Compiled into the shader.
 		key: () => grouping.active,

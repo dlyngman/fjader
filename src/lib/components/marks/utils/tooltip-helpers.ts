@@ -147,6 +147,8 @@ export function buildTooltipConfig({
 
 /** How far from a bar the pointer may be, CSS px: a thin one is hard to hit. A bar under it always wins. */
 export const BOX_REACH = 4;
+/** A line's reach is its search's (rules-pick's LINE_HIT): within it counts as on the line. */
+export const LINE_REACH = 0;
 /** How far from a dot's edge the pointer may be, CSS px. A dot under it always wins. */
 export const DOT_REACH = 30;
 

@@ -75,10 +75,10 @@ def dot(
             aggregated by it (``x=fj.avg("gdp")``); otherwise every row is drawn and
             the chart says why. Labels with the same ``by`` (``fj.text``) travel with it.
         jitter: Spread the dots over their band, on a category axis: ``True`` over
-            0.6 of it, or the part given (0 to 1). They show no tooltip.
+            0.6 of it, or the part given (0 to 1).
         group: Each in its group's part of the band, as grouped bars: ``True`` by the field of
             ``fill``, or a column. On a category axis; with categories on both, ``x`` is split.
-            ``jitter`` then spreads within that part. They show no tooltip.
+            ``jitter`` then spreads within that part.
         preferred_x_scale_type: Force x-axis scale type (e.g. ``'log'``, ``'time'``).
         preferred_y_scale_type: Force y-axis scale type.
         selection: Selection parameter name for linked interactors.

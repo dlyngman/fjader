@@ -89,6 +89,10 @@ records, or a mark's own rows ──► search: one candidate a workgroup ──
 - A **search** is WGSL that says how far row `i`'s shape is from the pointer, 0 inside it, and where it is (`pickSearchWgsl`). Equal distances go to the row drawn on top, so what is under the pointer is what is seen there.
   - Boxes (`BOX_SEARCH_WGSL`): read from the records, nothing placed again. 2 storage buffers.
   - Dots (`dots-pick.ts`): no record, so each row is placed as the draw places it, by the chart's scales and `dotPlace`. A renderer kernel (`InitConfig.kernels`), compiled after the mark can draw (`later`). Every row, not a culled scatter's kept list, which a pan image drawn ahead overwrites.
+  - Violins' curves (`violin-pick.ts`): a curve has no shape a row, so each bin is given the stretch from halfway to the bin before to halfway to the one after, placed by the draw's own `spreadPx`. A bin with no spread, a gap, or a tail thinner than half a device pixel is left out. The place handed back is the outer edge at that bin. A transition's samples are not searched: a click while a curve travels finds the shape it is on its way to.
+  - Grouped rules and ticks (`rules-pick.ts`): placed by the draw's own sub-band code. Within 4 px of a line counts as **on** it, so a median wins over the box it lies in, by the order they are drawn in.
+  - The last three are kernels on one base (`kernel-pick.ts`): the draw's buffers in `@group(1)`, then the pick's parameters and its candidates.
+- No cell of a facet grid is picked: none has a tooltip.
 - A row drawn from its table is then fetched by its number (`tableRowSql`); one drawn from a result is read from it.
 
 ### 3.2 Sub-band grouping (`src/lib/gpu/sub-band.ts`)
@@ -143,6 +147,8 @@ Checked by `src/lib/components/rendering/grouped-shaders.test.ts` (storage count
 | `DotsDriver` draw (every scatter)                          |       **8 / 8** | Always binds `group` and `rows` (with unread stand-ins) + `identitySlots`; `facet` is a vertex attribute         |
 | `dots-cull` (`cull-tag-kept`)                              |       **8 / 8** | Includes `identitySlots`; at default ceiling                                                                     |
 | `dots-pick` search                                         |       **7 / 8** | `x, y, radius, mask, group, found, identitySlots`; the answers are the second pass's (`grouped-shaders.test.ts`) |
+| `violin-pick` search                                       |       **5 / 8** | `dim, top, series(lane), found, identitySlots`; `SpreadPlace` is a uniform                                       |
+| `rules-pick` search (grouped, with an extent)              |       **6 / 8** | `position, extent0, extent1, group, found, identitySlots`                                                        |
 | `PathTransitionShader` extract (faceted coloured area)     |       **8 / 8** | `vertices, slotSeries, dim, a, series, b, colour, facet` (no `@group(2)`); enforced in `path-transition.test.ts` |
 | `RectsDriver` geometry kernel (binned + faceted)           |       **8 / 8** | `x0, x1, y0, y1, records, seams (binnedAxis), facets, identitySlots`                                             |
 | `RectsDriver` geometry kernel (histogram-violin + faceted) |       **8 / 8** | The same eight: the lane and the spread take the band axis's two channels; `SpreadPlace` is a uniform            |

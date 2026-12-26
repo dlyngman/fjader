@@ -4,6 +4,9 @@
  * markup; a mark now makes one where it mounted that, in an effect, and
  * destroys it there.
  */
+import type { PickSource } from '$lib/gpu/Picks';
+import { KernelPick } from './kernel-pick';
+import { VIOLIN_PICK, violinPickKernel } from './violin-pick';
 import { activityReads, connectedActivityWGSL, spreadActivityWGSL } from './activity-reads';
 import { UNIFORM_BYTES } from './uniform-sizes';
 import { RendererHost } from './RendererHost.svelte';
@@ -73,6 +76,36 @@ const UNIFORM_OFFSETS = {
 	SAMPLED: 72, // u32 (1: the rows are a transition's samples)
 	LAYER_ALPHA: 76 // f32 (animated presence/handoff alpha; distinct from authored fillOpacity)
 };
+
+/** The areas' per-mark constants, as the draw and a violin's pick read them. */
+export const AREA_MARK_CONSTANTS_WGSL = /* wgsl */ `
+  struct MarkConstants {
+    pointCount: u32,
+    colorMode: u32,
+    colorScaleIndex: u32,
+    orientation: u32,
+    constantColor: vec4<f32>,
+    fillOpacity: f32,
+    dotRadius: f32,
+    showBottomDots: u32,
+    fullDomainSpan: f32,
+    groupIndex: u32, // Page-wide filter group index, for activity reads
+    // The series scale selection activity is also read through, for a by of
+    // its own; mode 0 reads nothing.
+    activitySeriesMode: u32,
+    activitySeriesScaleIndex: u32,
+    entranceAxis: u32, // 0 fades in, 1 grows along x, 2 along y
+    // A grid's bins and series per facet (PathShaderLib); gridBins 0 for runs.
+    gridBins: u32,
+    gridSeries: u32,
+    // The rows are a transition's samples (PathTransition): the curve is
+    // already in them, so each segment is drawn straight, and they are not
+    // points of the data, so no dots.
+    sampled: u32,
+    // Animated presence/handoff alpha (BaseGPURenderer.fadeLayerTo); distinct
+    // from authored fillOpacity.
+    layerAlpha: f32
+  };`;
 
 /**
  * What an areas driver draws from: what the component took as props. Each is
@@ -156,6 +189,8 @@ export interface AreasInputs {
 	spreads?: boolean;
 	/** Where its curves stand in their band. */
 	spreadPlace?: SpreadPlace | null;
+	/** What a violin's rows are of, for a pick to hand back (RendererCommit.rows). Absent or null: not picked from. */
+	rows?: unknown;
 	/** That slot's scale: what the values travel on between results. */
 	spreadScale?: ChannelScale | null;
 	/**
@@ -185,6 +220,8 @@ export interface AreasDriver {
 	readonly columns: MarkColumns | null;
 	/** Its renderer's failure message, if bringing it up threw. */
 	readonly error: string | null;
+	/** A violin's curves, to pick a row from; null while nothing is drawn, and for any other area. */
+	pickSource(): PickSource | null;
 	/** As the component's destroy: the renderer is retained by mark id, or destroyed. */
 	destroy(): void;
 }
@@ -354,33 +391,7 @@ export function areasDriver(context: AreasContext, inputs: AreasInputs): AreasDr
 		return `
 	  ${getCurveWGSL(curve)}
 
-	  struct MarkConstants {
-	    pointCount: u32,
-	    colorMode: u32,
-	    colorScaleIndex: u32,
-	    orientation: u32,
-	    constantColor: vec4<f32>,
-	    fillOpacity: f32,
-	    dotRadius: f32,
-	    showBottomDots: u32,
-	    fullDomainSpan: f32,
-	    groupIndex: u32, // Page-wide filter group index, for activity reads
-	    // The series scale selection activity is also read through, for a by of
-	    // its own; mode 0 reads nothing.
-	    activitySeriesMode: u32,
-	    activitySeriesScaleIndex: u32,
-	    entranceAxis: u32, // 0 fades in, 1 grows along x, 2 along y
-	    // A grid's bins and series per facet (PathShaderLib); gridBins 0 for runs.
-	    gridBins: u32,
-	    gridSeries: u32,
-	    // The rows are a transition's samples (PathTransition): the curve is
-	    // already in them, so each segment is drawn straight, and they are not
-	    // points of the data, so no dots.
-	    sampled: u32,
-	    // Animated presence/handoff alpha (BaseGPURenderer.fadeLayerTo); distinct
-	    // from authored fillOpacity.
-	    layerAlpha: f32
-	  };
+	  ${AREA_MARK_CONSTANTS_WGSL}
 	  @group(1) @binding(5) var<uniform> markConstants: MarkConstants;
 
 	  struct VertexOutput {
@@ -804,7 +815,8 @@ export function areasDriver(context: AreasContext, inputs: AreasInputs): AreasDr
 					? [[AREA_BINDINGS.SPREAD, spreadConstants(spreadPlace)] as const]
 					: [])
 			],
-			count: drawable ? dimData.length : 0
+			count: drawable ? dimData.length : 0,
+			rows: inputs.rows ?? undefined
 		};
 		const columnsStore = path.ensure(renderer);
 		if (!columnsStore) {
@@ -872,13 +884,39 @@ export function areasDriver(context: AreasContext, inputs: AreasInputs): AreasDr
 		passEncoder.draw(samples ? SAMPLED_VERTICES : areaVertexCount, count);
 	}
 
+	// A violin's curve under the pointer. No cell of a facet grid has a tooltip.
+	const pickedBy =
+		spreadBand && !faceted
+			? violinPickKernel(
+					spreadBand,
+					{
+						dim: AREA_BINDINGS.DIM,
+						top: AREA_BINDINGS.TOP,
+						series: AREA_BINDINGS.SERIES,
+						constants: AREA_BINDINGS.CONSTANTS,
+						spread: AREA_BINDINGS.SPREAD
+					},
+					AREA_MARK_CONSTANTS_WGSL
+				)
+			: null;
+	const pick =
+		pickedBy &&
+		new KernelPick({
+			kernel: pickedBy,
+			params: VIOLIN_PICK.PARAMS,
+			found: VIOLIN_PICK.FOUND,
+			device: () => gpuCoordinator.device,
+			renderer: () => renderer ?? null
+		});
+
 	// As the component mounted: the renderer, its geometry, its layer.
 	void host.mount({
 		init: {
 			markShaderCode: areasShaderCode,
 			vertexBufferLayout,
 			dataBindingConfig,
-			rendererDefinition: areaRendererDefinition
+			rendererDefinition: areaRendererDefinition,
+			kernels: pickedBy ? [pickedBy] : undefined
 		},
 		async ready(r) {
 			// Series and colour are in the commit (zeros until their data).
@@ -894,6 +932,7 @@ export function areasDriver(context: AreasContext, inputs: AreasInputs): AreasDr
 		});
 
 	return {
+		pickSource: () => (pick && renderer?.pickSource(pick.search)) || null,
 		get renderer() {
 			return renderer ?? null;
 		},

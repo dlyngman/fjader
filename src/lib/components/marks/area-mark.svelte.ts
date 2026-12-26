@@ -21,7 +21,9 @@ import {
 	MarkColor,
 	MarkSeries,
 	inferMarkScaleType,
-	resolveTip
+	resolveTip,
+	rowPick,
+	BOX_REACH
 } from './utils';
 import { buildReactiveConfig } from './utils/reactive-config';
 import { withImplicitStack } from '$lib/transforms';
@@ -269,7 +271,8 @@ export function areaMark(host: MarkHost, area: AreaChannels): void {
 		// A constant floor the author gave (not the default 0), or the 0 overlaid
 		// series start from: the value axis reaches it (MarkLifecycleV2's constant ends).
 		constants: buildConstantsFromChannels({ [V1]: area.lo() ?? overlaidFrom }),
-		...violin.config
+		...violin.config,
+		picked: spreads
 	});
 
 	const reactiveConfig = buildReactiveConfig(entry, {
@@ -361,30 +364,42 @@ export function areaMark(host: MarkHost, area: AreaChannels): void {
 		return dimScale && 'extentSpan' in dimScale ? dimScale.extentSpan : 0;
 	});
 
-	host.mountTooltip(() =>
-		buildTooltipConfig({
-			tempTable: setup!.tooltipTableName,
-			markType,
-			chartContext,
-			channelFields: setup!.channelFieldMap,
-			offScaleAxes: setup!.offScaleAxes,
-			colorColumn: 'fill',
-			...(entry.by != null && { seriesColumn: 'by', markSeries }),
-			// A lookup knows the band under the pointer, not the curve in it: no
-			// tooltip, and a click selects the band.
-			...(spreads && { bandAxes: { [V]: true }, wholeBand: true }),
-			// Stacked areas: containment-based proximity (V0 ≤ cursor ≤ V1)
-			// A bin() on the dimension shows as its range, not as one of its three values.
-			columns: {
-				...(hasStackTransform && { [V]: V1, [`${V}Low`]: V0, [`${V}High`]: V1 }),
-				...pathDimTooltipColumns(D, area.dim())
-			},
-			markColor,
-			proximityAxis: entry.tooltipProximity,
-			constantRadius: entry.dotRadius ? Number(entry.dotRadius) : undefined,
-			displayFields: resolvedTip.displayFields,
-			displayLabels: resolvedTip.displayLabels
-		})
+	host.mountTooltip(
+		() =>
+			buildTooltipConfig({
+				tempTable: setup!.tooltipTableName,
+				markType,
+				chartContext,
+				channelFields: setup!.channelFieldMap,
+				offScaleAxes: setup!.offScaleAxes,
+				colorColumn: 'fill',
+				...(entry.by != null && { seriesColumn: 'by', markSeries }),
+				// Which curve of its band is under the pointer, only the GPU knows.
+				...(spreads && {
+					bandAxes: { [V]: true },
+					pick: rowPick(
+						BOX_REACH,
+						() => fill.current,
+						() => setup
+					)
+				}),
+				...(violin.grouping.ownField && {
+					seriesColumn: GROUP_CHANNEL,
+					markSeries: { scaleState: violin.grouping.scale }
+				}),
+				// Stacked areas: containment-based proximity (V0 ≤ cursor ≤ V1)
+				// A bin() on the dimension shows as its range, not as one of its three values.
+				columns: {
+					...(hasStackTransform && { [V]: V1, [`${V}Low`]: V0, [`${V}High`]: V1 }),
+					...pathDimTooltipColumns(D, area.dim())
+				},
+				markColor,
+				proximityAxis: entry.tooltipProximity,
+				constantRadius: entry.dotRadius ? Number(entry.dotRadius) : undefined,
+				displayFields: resolvedTip.displayFields,
+				displayLabels: resolvedTip.displayLabels
+			}),
+		() => entry.tooltip && violin.ready
 	);
 
 	/**
@@ -495,6 +510,9 @@ export function areaMark(host: MarkHost, area: AreaChannels): void {
 		},
 		get spreads() {
 			return spreads;
+		},
+		get rows() {
+			return setup?.drawnRows ?? null;
 		},
 		get spreadPlace() {
 			return violin.place;

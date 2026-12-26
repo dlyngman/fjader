@@ -8,6 +8,9 @@ import type { ChartContext, WebGPUCanvasContext } from '$lib/types';
 import { activityReads, groupActivityWGSL, markActivityWGSL } from './activity-reads';
 import { landingTracker } from './path-fold';
 import { GROUPED_BAND_WGSL, type SubBands } from '$lib/gpu/sub-band';
+import type { PickSource } from '$lib/gpu/Picks';
+import { KernelPick } from './kernel-pick';
+import { RULES_PICK, rulesPickKernel } from './rules-pick';
 
 /**
  * Rules: a line a row across the plot, at a position on one axis (`axis`),
@@ -123,6 +126,8 @@ export interface RulesInputs {
 	extentIsBand?: boolean;
 	/** Each row's sub-band, when grouped. */
 	subBands?: SubBands | null;
+	/** What a grouped mark's rows are of, for a pick to hand back (RendererCommit.rows). Absent or null: not picked from. */
+	rows?: unknown;
 }
 
 /** What a driver is handed in place of a component's context. */
@@ -135,6 +140,8 @@ export interface RulesContext {
 export interface RulesDriver {
 	/** Its renderer's failure message, if bringing it up threw. */
 	readonly error: string | null;
+	/** A grouped mark's lines, to pick a row from; null while nothing is drawn, and for one not grouped. */
+	pickSource(): PickSource | null;
 	/** As the component's destroy: the renderer is retained by mark id, or destroyed. */
 	destroy(): void;
 }
@@ -489,7 +496,8 @@ export function rulesDriver(
 			originY,
 			vertex: vertex.length > 0 ? vertex : undefined,
 			uniforms: [[BINDINGS.CONSTANTS, new Uint8Array(buffer)]],
-			count: position.length
+			count: position.length,
+			rows: inputs.rows ?? undefined
 		});
 	});
 
@@ -515,12 +523,42 @@ export function rulesDriver(
 		passEncoder.draw(6, r.instanceCount);
 	}
 
+	// Which line of its band is under the pointer. No cell of a facet grid has a tooltip.
+	const pickedBy =
+		grouped && !faceted
+			? rulesPickKernel({
+					axis: P,
+					hasExtent,
+					bindings: {
+						position: BINDINGS.POSITION,
+						extent0: BINDINGS.EXTENT0,
+						extent1: BINDINGS.EXTENT1,
+						constants: BINDINGS.CONSTANTS
+					},
+					shared: MARK_CONSTANTS_WGSL + GROUPED_BAND_WGSL,
+					place: subBandWGSL
+				})
+			: null;
+	const pick =
+		pickedBy &&
+		new KernelPick({
+			kernel: pickedBy,
+			params: RULES_PICK.PARAMS,
+			found: RULES_PICK.FOUND,
+			device: () => gpuCoordinator.device,
+			renderer: () => renderer ?? null,
+			// A category id a row, which the draw takes as a vertex attribute.
+			buffer: (binding, r) =>
+				binding === RULES_PICK.GROUP ? r.getVertexBuffer(groupIdSlot) : r.bufferFor(binding)
+		});
+
 	void host.mount({
 		init: {
 			markShaderCode: rulesShaderCode,
 			vertexBufferLayout,
 			dataBindingConfig,
-			rendererDefinition
+			rendererDefinition,
+			kernels: pickedBy ? [pickedBy] : undefined
 		}
 	});
 
@@ -531,6 +569,7 @@ export function rulesDriver(
 		get error() {
 			return initializationError;
 		},
+		pickSource: () => (pick && renderer?.pickSource(pick.search)) || null,
 		destroy
 	};
 }
