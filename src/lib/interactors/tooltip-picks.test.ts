@@ -8,6 +8,8 @@ import { TooltipManager, type ChartPicks } from './TooltipManager.svelte';
 type Asked = Omit<PickRequest, 'chartId'> & {
 	answer: (a: Partial<PickAnswer> | null) => Promise<void>;
 	cancelled: boolean;
+	/** Whether a frame has taken it. */
+	sent: boolean;
 };
 
 let atRest: boolean;
@@ -29,6 +31,7 @@ const picks: ChartPicks = {
 		const one: Asked = {
 			...pick,
 			cancelled: false,
+			sent: true,
 			answer: async (a) => {
 				const { rows = null, version = 0 } = pick.source() ?? {};
 				resolve(a && { row: null, rows, version, distance: 0, x: 0, y: 0, ...a });
@@ -38,6 +41,9 @@ const picks: ChartPicks = {
 		asked.push(one);
 		return {
 			answer,
+			get sent() {
+				return one.sent;
+			},
 			cancel: () => {
 				one.cancelled = true;
 				resolve(null);
@@ -51,6 +57,8 @@ interface Drawn {
 	version?: number;
 	/** Its rows can be read no more: their table is another. */
 	gone?: boolean;
+	/** What reading a row waits for, by row: a fetch from the database. */
+	fetch?: (row: number) => Promise<void>;
 }
 
 /** A mark whose rows are `rows`, as it has them on screen now. */
@@ -62,8 +70,10 @@ function register(tm: TooltipManager, id: string, drawn: Drawn) {
 		pick: {
 			reach: 4,
 			source: () => ({ rows: drawn.rows, version: drawn.version ?? 0 }) as never,
-			row: async (rows, row) =>
-				drawn.gone ? null : { row: { ...(rows as Drawn['rows'])[row] }, types: {} }
+			row: async (rows, row) => {
+				await drawn.fetch?.(row);
+				return drawn.gone ? null : { row: { ...(rows as Drawn['rows'])[row] }, types: {} };
+			}
 		}
 	});
 }
@@ -206,6 +216,109 @@ describe('a hover on a picked mark', () => {
 		await settle();
 		expect(asked[0].cancelled).toBe(true);
 		expect(tm.visible).toBe(false);
+	});
+});
+
+describe('a pointer that keeps moving', () => {
+	const dots = () => ({ rows: Array.from({ length: 9 }, (_, n) => ({ n })) });
+	/** Move to x and let a frame ask. */
+	const move = (tm: TooltipManager, x: number) => {
+		tm.updatePosition(x, 0, x, 0);
+		tm.beforeFrame();
+	};
+	const shown = (tm: TooltipManager) => tm.currentPoint?.n;
+
+	it('is asked for in every frame, with no wait for the answers before', async () => {
+		const tm = manager();
+		register(tm, 'dots', dots());
+		for (const x of [1, 2, 3]) move(tm, x);
+		expect(asked.map((a) => a.x)).toEqual([1, 2, 3]);
+		expect(asked.some((a) => a.cancelled)).toBe(false);
+		// And each is shown as it comes.
+		for (const n of [0, 1, 2]) {
+			await asked[n].answer({ row: n });
+			expect(shown(tm)).toBe(n);
+		}
+	});
+
+	it('never goes back to an older answer, and fetches no row for one passed', async () => {
+		const tm = manager();
+		const fetched: number[] = [];
+		register(tm, 'dots', { ...dots(), fetch: async (row) => void fetched.push(row) });
+		move(tm, 1);
+		move(tm, 2);
+		await asked[1].answer({ row: 5 });
+		await asked[0].answer({ row: 4 });
+		expect(shown(tm)).toBe(5);
+		expect(fetched).toEqual([5]);
+	});
+
+	it('shows an older row while a newer one is fetched, and drops it once that is shown', async () => {
+		const tm = manager();
+		const waits = new Map<number, () => void>();
+		const fetch = (row: number) => new Promise<void>((r) => waits.set(row, r));
+		register(tm, 'dots', { ...dots(), fetch });
+		for (const x of [1, 2, 3]) move(tm, x);
+		for (const n of [0, 1, 2]) await asked[n].answer({ row: n });
+		waits.get(0)!();
+		await settle();
+		expect(shown(tm)).toBe(0);
+		waits.get(2)!();
+		await settle();
+		expect(shown(tm)).toBe(2);
+		waits.get(1)!();
+		await settle();
+		expect(shown(tm)).toBe(2);
+	});
+
+	it('replaces a hover no frame has sent, and leaves those on the GPU', () => {
+		const tm = manager();
+		register(tm, 'dots', dots());
+		move(tm, 1);
+		move(tm, 2);
+		asked[1].sent = false;
+		move(tm, 3);
+		expect(asked.map((a) => a.cancelled)).toEqual([false, true, false]);
+	});
+
+	it('shows none of them after the pointer leaves, or once the chart moves', async () => {
+		const waits: (() => void)[] = [];
+		const fetch = () => new Promise<void>((r) => waits.push(r));
+		for (const stop of [
+			(tm: TooltipManager) => tm.updatePosition(null, null),
+			(tm: TooltipManager) => {
+				atRest = false;
+				tm.beforeFrame();
+				atRest = true;
+			}
+		]) {
+			asked = [];
+			waits.length = 0;
+			const tm = manager();
+			register(tm, 'dots', { ...dots(), fetch });
+			move(tm, 1);
+			move(tm, 2);
+			// One is being fetched, one still on the GPU.
+			await asked[0].answer({ row: 0 });
+			stop(tm);
+			expect(asked[1].cancelled).toBe(true);
+			waits.forEach((go) => go());
+			await settle();
+			expect(tm.visible).toBe(false);
+		}
+	});
+
+	it('waits for its answer beside a mark that is looked up', () => {
+		const tm = manager();
+		register(tm, 'dots', dots());
+		tm.registerMark('line', {
+			tempTable: '_tt_line',
+			markType: 'line',
+			scaleTypes: { x: 'linear', y: 'linear' }
+		});
+		move(tm, 1);
+		move(tm, 2);
+		expect(asked).toHaveLength(1);
 	});
 });
 

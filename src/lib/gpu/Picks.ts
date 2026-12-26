@@ -92,6 +92,8 @@ export interface PickAnswer {
 export interface Pick {
 	/** Its answer; null for one given up: cancelled, or its device gone. */
 	readonly answer: Promise<PickAnswer | null>;
+	/** Whether a frame has it: one that has not is still in the queue, its place the older the longer. */
+	readonly sent: boolean;
 	/** Give it up: its answer is null, at once. */
 	cancel(): void;
 }
@@ -124,6 +126,7 @@ const PARAMS_STRIDE = 256;
 interface Waiting extends PickRequest {
 	resolve: (answer: PickAnswer | null) => void;
 	done: boolean;
+	sent: boolean;
 	/** As it was encoded. */
 	rows: unknown;
 	version: number;
@@ -204,6 +207,7 @@ export class Picks {
 			...request,
 			resolve,
 			done: false,
+			sent: false,
 			rows: null,
 			version: 0,
 			index: null,
@@ -213,6 +217,9 @@ export class Picks {
 		this.#host.wake();
 		return {
 			answer,
+			get sent() {
+				return waiting.sent;
+			},
 			cancel: () => {
 				const at = this.#queue.indexOf(waiting);
 				if (at >= 0) this.#queue.splice(at, 1);
@@ -283,6 +290,7 @@ export class Picks {
 			this.#encoded = readback;
 			readback.busy = true;
 			readback.picks.push(pick);
+			pick.sent = true;
 			const at = (sent * PARAMS_STRIDE) / 4;
 			this.#f32[at] = pick.x * ratio;
 			this.#f32[at + 1] = pick.y * ratio;
@@ -378,6 +386,7 @@ export class Picks {
 	/** A frame that encoded picks and was never submitted: they go in this one. */
 	#takeBack(readback: Readback): void {
 		this.#encoded = null;
+		for (const pick of readback.picks) pick.sent = false;
 		this.#queue.unshift(...readback.picks.filter((pick) => !pick.done));
 		readback.picks.length = 0;
 		readback.busy = false;

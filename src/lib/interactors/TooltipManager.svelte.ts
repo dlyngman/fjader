@@ -262,10 +262,20 @@ export class TooltipManager {
 	/** The pointer's place in the plot, CSS px. */
 	#pendingInnerX = 0;
 	#pendingInnerY = 0;
-	/** The hover's picks not answered yet. */
-	#hoverPicks: RowPick[] = [];
-	/** By mark, the rows the last hover was answered from: other ones on screen, and it asks again. */
-	#answeredRows = new Map<string, { rows: unknown; version: number }>();
+	/** The hovers' picks not answered yet. */
+	#hoverPicks = new Set<RowPick>();
+	/**
+	 * Hovers whose marks are all picked are numbered as they are asked, one a
+	 * frame while the pointer moves, and several are under way at once: an answer
+	 * takes longer than a frame. `#shownHover` is the last one shown, or given
+	 * up: an older one's answer is dropped.
+	 */
+	#lastHover = 0;
+	#shownHover = 0;
+	/** By mark, the newest hover the GPU has answered: an older one's row is not fetched. */
+	#answeredHover = new Map<string, number>();
+	/** By mark, what the last hover was asked of: other rows on screen, and it is asked again. */
+	#askedRows = new Map<string, { rows: unknown; version: number }>();
 
 	// Reactive state — multi-point with focused index
 	currentPoints: DataRow[] = $state([]);
@@ -417,7 +427,8 @@ export class TooltipManager {
 
 	unregisterMark(markId: string): void {
 		if (this.#marks.get(markId)?.pick) this.#picked--;
-		this.#answeredRows.delete(markId);
+		this.#askedRows.delete(markId);
+		this.#answeredHover.delete(markId);
 		this.#marks.delete(markId);
 		if (this.currentMarkId === markId) {
 			this.visible = false;
@@ -482,42 +493,92 @@ export class TooltipManager {
 			this.#hasPending = true;
 			return;
 		}
+		let allPicked = true;
 		for (const [markId, config] of this.#marks) {
-			if (!config.pick) continue;
-			const { rows = null, version = 0 } = config.pick.source() ?? {};
-			const answered = this.#answeredRows.get(markId);
-			if (rows !== (answered?.rows ?? null) || version !== (answered?.version ?? 0)) {
-				this.#hasPending = true;
+			if (!config.pick) {
+				if (config.enabled) allPicked = false;
+				continue;
 			}
+			const { rows = null, version = 0 } = config.pick.source() ?? {};
+			const asked = this.#askedRows.get(markId);
+			if (asked && rows === asked.rows && version === asked.version) continue;
+			this.#askedRows.set(markId, { rows, version });
+			this.#hasPending = true;
 		}
-		if (this.#hasPending && !this.#queryPending) this.#executeLatest();
+		if (!this.#hasPending) return;
+		// A mark that is looked up answers in its own time, and is asked for once
+		// at a time: the hover is then as slow as it.
+		if (allPicked) this.#pickHover();
+		else if (!this.#queryPending) this.#executeLatest();
 	}
 
 	#cancelHover(): void {
 		for (const pick of this.#hoverPicks) pick.cancel();
-		this.#hoverPicks.length = 0;
+		this.#hoverPicks.clear();
+		this.#shownHover = this.#lastHover;
 	}
 
-	/** Ask which of a mark's rows is at (x, y), and read it. null: none there; undefined: given up. */
+	/**
+	 * This frame's hover, where every mark is picked: asked whatever is under way,
+	 * and shown if no newer one has been. How many are on the GPU at once is
+	 * Picks' to say (its readbacks): one still waiting to be sent gives way to
+	 * this one, or a busy GPU would answer for where the pointer was.
+	 */
+	#pickHover(): void {
+		this.#hasPending = false;
+		for (const pick of this.#hoverPicks) if (!pick.sent) pick.cancel();
+		const hover = ++this.#lastHover;
+		const rows: Promise<QueryResult | null | undefined>[] = [];
+		for (const [markId, config] of this.#marks) {
+			if (!config.enabled) continue;
+			rows.push(this.#pickRow(markId, config, this.#pendingInnerX, this.#pendingInnerY, hover));
+		}
+		void Promise.all(rows).then((results) => {
+			// Given up, or passed by a newer one.
+			if (hover <= this.#shownHover || results.includes(undefined)) return;
+			this.#shownHover = hover;
+			try {
+				this.#show(results);
+			} catch (error) {
+				console.error('Tooltip failed:', error);
+				this.visible = false;
+			}
+		});
+	}
+
+	/**
+	 * Ask which of a mark's rows is at (x, y), and read it. null: none there;
+	 * undefined: given up. `hover`: its number; null: a click's.
+	 */
 	#pickRow(
 		markId: string,
 		config: TooltipMarkRegistration,
 		x: number,
 		y: number,
-		hover: boolean
+		hover: number | null
 	): Promise<QueryResult | null | undefined> {
 		const { reach, source, row: read } = config.pick!;
-		const pick = this.#picks!.request({ source, x, y, reach, waits: hover });
-		if (hover) this.#hoverPicks.push(pick);
+		const pick = this.#picks!.request({ source, x, y, reach, waits: hover !== null });
+		if (hover !== null) this.#hoverPicks.add(pick);
 		return pick.answer.then(async (answer) => {
+			this.#hoverPicks.delete(pick);
 			if (!answer) return undefined;
-			const { rows, version, distance, x: placeX, y: placeY } = answer;
-			if (hover) this.#answeredRows.set(markId, { rows, version });
+			const { rows, distance, x: placeX, y: placeY } = answer;
+			if (hover !== null) {
+				if (hover < (this.#answeredHover.get(markId) ?? 0)) return undefined;
+				this.#answeredHover.set(markId, hover);
+			}
 			if (answer.row === null) return null;
-			// One that cannot be read is given up, and no empty space: a click there
-			// must not clear a selection.
-			const found = await read(rows, answer.row, hover).catch(() => null);
-			if (!found) return undefined;
+			let found;
+			try {
+				found = await read(rows, answer.row, hover !== null);
+			} catch (error) {
+				// A newer hover's fetch took this one's place.
+				if ((error as Error)?.name === 'AbortError') return undefined;
+			}
+			// One that cannot be read shows nothing. For a click it is given up, and
+			// no empty space: it must not clear a selection.
+			if (!found) return hover !== null ? null : undefined;
 			const { row, types } = found;
 			// As a lookup's: squared.
 			row._distance = distance * distance;
@@ -535,7 +596,7 @@ export class TooltipManager {
 		if (this.#picked === 0 || !this.#picks) return null;
 		const picks: Promise<QueryResult | null | undefined>[] = [];
 		for (const [markId, config] of this.#marks) {
-			if (config.enabled && config.pick) picks.push(this.#pickRow(markId, config, x, y, false));
+			if (config.enabled && config.pick) picks.push(this.#pickRow(markId, config, x, y, null));
 		}
 		return Promise.all(picks).then((results) => {
 			const best = this.#nearest(results);
@@ -595,7 +656,7 @@ export class TooltipManager {
 				if (!config.enabled) continue;
 				if (config.pick) {
 					if (this.#picks) {
-						queryPromises.push(this.#pickRow(markId, config, innerX, innerY, true));
+						queryPromises.push(this.#pickRow(markId, config, innerX, innerY, ++this.#lastHover));
 					}
 					continue;
 				}
@@ -633,93 +694,95 @@ export class TooltipManager {
 
 			const results = await Promise.allSettled(queryPromises);
 
-			// Only discard if cursor left the chart entirely
-			if (!this.#cursorActive) return;
-
-			// The chart set off while this was answered: asked again at its rest.
-			if (this.#picked > 0 && !this.#picks?.atRest()) {
-				this.visible = false;
-				this.#hasPending = true;
-				return;
-			}
-
-			const bestResult = this.#nearest(
-				results.map((r) => (r.status === 'fulfilled' ? r.value : null))
-			);
-
-			if (bestResult && this.#marks.has(bestResult.markId)) {
-				const { config, markId, rows, types, raw, place } = bestResult;
-				const xScale = this.#scaleProvider.xScale;
-				const yScale = this.#scaleProvider.yScale;
-				const cols = config.columns;
-				const colorCol = config.colorColumn;
-
-				// Resolve all matched rows
-				const resolvedPoints: DataRow[] = [];
-				const matched: MatchedPoint[] = [];
-				const colorFieldName = colorCol ? (config.channelFields?.[colorCol] ?? colorCol) : null;
-
-				for (const row of rows) {
-					const labelled = this.#resolveLabels(row, config, raw);
-					const resolved = config.wholeBand ? bandOnly(labelled, config) : labelled;
-					resolvedPoints.push(resolved);
-
-					const screenX = place?.x ?? this.#resolveScreenPos('x', row, config, xScale, cols);
-					const screenY = place?.y ?? this.#resolveScreenPos('y', row, config, yScale, cols);
-
-					const color = tooltipRowColor({
-						scale: config.colorScaleState ?? null,
-						colorId: colorCol ? row[colorCol] : undefined,
-						colorValue: colorFieldName ? resolved[colorFieldName] : undefined,
-						raw: !!raw,
-						constantColor: config.constantColor ?? null
-					});
-
-					matched.push({ screenX, screenY, color });
-				}
-
-				this.currentPoints = resolvedPoints;
-				this.matchedPoints = matched;
-				this.currentMarkId = markId;
-				this.currentMarkType = config.markType;
-				this.currentChannelFields = config.channelFields ?? null;
-				this.#currentBinStep = config.binStep ?? null;
-				this.currentOffScaleAxes = config.offScaleAxes ?? null;
-				this.currentDisplayFields = config.displayFields ?? null;
-				this.currentDisplayLabels = config.displayLabels ?? null;
-				this.currentFieldTypes = this.#fieldTypes(types, config);
-				this.matchedRadius = this.#resolveRadius(rows[0], config);
-				this.visible = !config.wholeBand;
-
-				const firstColorValue = colorFieldName ? resolvedPoints[0]?.[colorFieldName] : undefined;
-				// A NULL is a category with a colour of its own (the theme's null
-				// colour): only a row with no colour value at all has no swatch.
-				this.currentColorField = firstColorValue !== undefined ? colorFieldName : null;
-
-				// Restore focused index to sticky category, or default to 0
-				if (this.#stickyCategory != null && colorFieldName) {
-					const idx = resolvedPoints.findIndex((pt) => pt[colorFieldName] === this.#stickyCategory);
-					this.focusedIndex = idx >= 0 ? idx : 0;
-				} else {
-					this.focusedIndex = 0;
-				}
-			} else {
-				this.visible = false;
-				this.currentPoints = [];
-				this.matchedPoints = [];
-			}
+			this.#show(results.map((r) => (r.status === 'fulfilled' ? r.value : null)));
 		} catch (error) {
 			console.error('Tooltip query failed:', error);
 			this.visible = false;
 		} finally {
 			this.#queryPending = false;
-			this.#hoverPicks.length = 0;
 
 			// If a newer position arrived while we were querying, execute immediately
 			// (with a picked mark, in the next frame: beforeFrame)
 			if (this.#hasPending && this.#picked === 0) {
 				this.#executeLatest();
 			}
+		}
+	}
+
+	/** Show the nearest of a hover's results, or nothing. */
+	#show(results: readonly (QueryResult | null | undefined)[]): void {
+		// Only discard if cursor left the chart entirely
+		if (!this.#cursorActive) return;
+
+		// The chart set off while this was answered: asked again at its rest.
+		if (this.#picked > 0 && (performance.now() < this.#suppressUntil || !this.#picks?.atRest())) {
+			this.visible = false;
+			this.#hasPending = true;
+			return;
+		}
+
+		const bestResult = this.#nearest(results);
+
+		if (bestResult && this.#marks.has(bestResult.markId)) {
+			const { config, markId, rows, types, raw, place } = bestResult;
+			const xScale = this.#scaleProvider.xScale;
+			const yScale = this.#scaleProvider.yScale;
+			const cols = config.columns;
+			const colorCol = config.colorColumn;
+
+			// Resolve all matched rows
+			const resolvedPoints: DataRow[] = [];
+			const matched: MatchedPoint[] = [];
+			const colorFieldName = colorCol ? (config.channelFields?.[colorCol] ?? colorCol) : null;
+
+			for (const row of rows) {
+				const labelled = this.#resolveLabels(row, config, raw);
+				const resolved = config.wholeBand ? bandOnly(labelled, config) : labelled;
+				resolvedPoints.push(resolved);
+
+				const screenX = place?.x ?? this.#resolveScreenPos('x', row, config, xScale, cols);
+				const screenY = place?.y ?? this.#resolveScreenPos('y', row, config, yScale, cols);
+
+				const color = tooltipRowColor({
+					scale: config.colorScaleState ?? null,
+					colorId: colorCol ? row[colorCol] : undefined,
+					colorValue: colorFieldName ? resolved[colorFieldName] : undefined,
+					raw: !!raw,
+					constantColor: config.constantColor ?? null
+				});
+
+				matched.push({ screenX, screenY, color });
+			}
+
+			this.currentPoints = resolvedPoints;
+			this.matchedPoints = matched;
+			this.currentMarkId = markId;
+			this.currentMarkType = config.markType;
+			this.currentChannelFields = config.channelFields ?? null;
+			this.#currentBinStep = config.binStep ?? null;
+			this.currentOffScaleAxes = config.offScaleAxes ?? null;
+			this.currentDisplayFields = config.displayFields ?? null;
+			this.currentDisplayLabels = config.displayLabels ?? null;
+			this.currentFieldTypes = this.#fieldTypes(types, config);
+			this.matchedRadius = this.#resolveRadius(rows[0], config);
+			this.visible = !config.wholeBand;
+
+			const firstColorValue = colorFieldName ? resolvedPoints[0]?.[colorFieldName] : undefined;
+			// A NULL is a category with a colour of its own (the theme's null
+			// colour): only a row with no colour value at all has no swatch.
+			this.currentColorField = firstColorValue !== undefined ? colorFieldName : null;
+
+			// Restore focused index to sticky category, or default to 0
+			if (this.#stickyCategory != null && colorFieldName) {
+				const idx = resolvedPoints.findIndex((pt) => pt[colorFieldName] === this.#stickyCategory);
+				this.focusedIndex = idx >= 0 ? idx : 0;
+			} else {
+				this.focusedIndex = 0;
+			}
+		} else {
+			this.visible = false;
+			this.currentPoints = [];
+			this.matchedPoints = [];
 		}
 	}
 
@@ -1285,7 +1348,8 @@ export class TooltipManager {
 		this.#cancelHover();
 		this.#marks.clear();
 		this.#picked = 0;
-		this.#answeredRows.clear();
+		this.#askedRows.clear();
+		this.#answeredHover.clear();
 		this.visible = false;
 		this.currentPoints = [];
 		this.matchedPoints = [];

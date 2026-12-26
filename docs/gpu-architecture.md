@@ -84,6 +84,7 @@ records, or a mark's own rows ──► search: one candidate a workgroup ──
 
 - Encoded in the coordinator's frame after placement, so it searches the shapes that frame draws; a frame is made for it when no chart draws. All of a frame's picks share a pass, a parameter buffer (dynamic offsets) and a readback.
 - A **hover** waits until `GPUCoordinator.shapesAtRest(chartId)`: no pan, scale, band, morph, rebin or entrance. A clock that only fades or recolours says so (`appearance`), or the tooltip would blink after each click. A **click** goes in the next frame, whatever moves.
+- While the pointer moves, a hover is asked for in every frame, and several are on their way at once: an answer takes longer than a frame. They are numbered, so none is shown after a newer one, and one no frame has sent yet gives way to the next (`TooltipManager.#pickHover`).
 - The answer is a row number **of what is drawn**, which a rebin may hold while the mark has a newer result: the commit carries what its rows are of (`RendererCommit.rows`), and the pick hands that back with the number.
 - A **search** is WGSL that says how far row `i`'s shape is from the pointer, 0 inside it, and where it is (`pickSearchWgsl`). Equal distances go to the row drawn on top, so what is under the pointer is what is seen there.
   - Boxes (`BOX_SEARCH_WGSL`): read from the records, nothing placed again. 2 storage buffers.
