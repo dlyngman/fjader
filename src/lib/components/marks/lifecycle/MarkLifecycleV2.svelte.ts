@@ -3568,7 +3568,11 @@ export class MarkLifecycleV2 {
 		}
 		const data = this.data;
 		if (!data) return null;
-		return { data, origins: untrack(() => this.#builtParts()?.timeOrigins) ?? {} };
+		const origins = untrack(() => this.#builtParts()?.timeOrigins) ?? {};
+		if (!this.#config.bandSpread) return { data, origins };
+		// With the rows, which a rebin may hold on screen after a newer result.
+		const windowed = (this.#handle?.resultWindow ?? null) !== null;
+		return { data, origins, bins: { layout: this.rowLayout, windowed } };
 	});
 
 	/**

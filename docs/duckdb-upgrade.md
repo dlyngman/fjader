@@ -136,7 +136,7 @@ every other measure of a mark is cast to REAL.
 
 ## A measure kept exactly beside the drawn one (`exactMeasures`, `src/lib/components/marks/lifecycle/exact-measures.ts`)
 
-A mark whose hovered row is picked on the GPU (grouped bars, histogram-violins) reads its tooltip from
+A mark whose hovered row is picked on the GPU (grouped bars, rules and ticks, violins) reads its tooltip from
 the result in memory, where a measure is a REAL: about 7 digits. So its query selects each aggregate
 twice, `COALESCE(CAST(sum(v) AS REAL), 'NaN'::REAL)` to draw and `COALESCE(CAST(sum(v) AS DOUBLE),
 'NaN'::DOUBLE)` to show.

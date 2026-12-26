@@ -29,8 +29,6 @@ interface TooltipConfigParams {
 	offScaleAxes?: { x: boolean; y: boolean };
 	columns?: Record<string, unknown>;
 	bandAxes?: { x?: boolean; y?: boolean };
-	/** The mark is grouped: a lookup knows the band under the pointer, not the sub-band. */
-	wholeBand?: boolean;
 	/** The mark's rows are picked among its shapes on the GPU: no table is looked up. */
 	pick?: TooltipPick;
 	colorColumn?: string;
@@ -76,7 +74,6 @@ interface TooltipConfig {
 	displayFields?: string[] | null;
 	displayLabels?: Record<string, string> | null;
 	otherStats?: (point: Record<string, unknown>) => OtherRowStats | null;
-	wholeBand?: boolean;
 	pick?: TooltipPick;
 	enabled: boolean;
 }
@@ -89,7 +86,6 @@ export function buildTooltipConfig({
 	offScaleAxes,
 	columns,
 	bandAxes,
-	wholeBand,
 	pick,
 	colorColumn,
 	markColor,
@@ -112,7 +108,6 @@ export function buildTooltipConfig({
 			y: chartContext.scaleTypes?.y
 		},
 		...(columns && { columns }),
-		...(wholeBand && { wholeBand }),
 		...(pick && { pick }),
 		channelFields,
 		...(offScaleAxes && { offScaleAxes }),
@@ -147,6 +142,8 @@ export function buildTooltipConfig({
 
 /** How far from a bar the pointer may be, CSS px: a thin one is hard to hit. A bar under it always wins. */
 export const BOX_REACH = 4;
+/** A line's reach is its search's (rules-pick's LINE_HIT): within it counts as on the line. */
+export const LINE_REACH = 0;
 /** How far from a dot's edge the pointer may be, CSS px. A dot under it always wins. */
 export const DOT_REACH = 30;
 
@@ -157,12 +154,17 @@ export const DOT_REACH = 30;
 export function rowPick(
 	reach: number,
 	driver: () => { pickSource(): PickSource | null } | null,
-	lifecycle: () => MarkLifecycleV2 | null
+	lifecycle: () => MarkLifecycleV2 | null,
+	/** What the mark's own tooltip adds to a row, or leaves out. */
+	adds?: (rows: DrawnRows, row: number, found: Record<string, unknown>) => Record<string, unknown>
 ): TooltipPick {
 	return {
 		reach,
 		source: () => driver()?.pickSource() ?? null,
-		row: async (rows, row, hover) =>
-			(await lifecycle()?.readPicked(rows as DrawnRows, row, hover)) ?? null
+		row: async (rows, row, hover) => {
+			const found = (await lifecycle()?.readPicked(rows as DrawnRows, row, hover)) ?? null;
+			if (!found || !adds) return found;
+			return { ...found, row: adds(rows as DrawnRows, row, found.row) };
+		}
 	};
 }

@@ -26,6 +26,7 @@ import type { BinPadding, ChannelIdentity, MarkConfig } from '$lib/types';
 import { TransformCompiler, withDenseCategories } from './index';
 import { kde, KDE_SQUARES, type KdeOptions } from './kde';
 import { LANE_COLUMN, withLaneCode } from './lane-code';
+import { shareBelow } from '$lib/components/marks/utils/violin-tip';
 
 const db = new duckdb.Database(':memory:');
 const all = (text: string) =>
@@ -425,5 +426,31 @@ describe('the lane column', () => {
 		const rows = await all(`${read} ORDER BY y, x, fill`);
 		expect(rows.map((r) => r[LANE_COLUMN])).toEqual([...base.columns[LANE_COLUMN]]);
 		expect(rows.map((r) => Number(r.spread))).toEqual([...base.columns.spread]);
+	});
+});
+
+describe('how much of a curve lies below a bin (violin-tip.ts)', () => {
+	it('is what the table has below its middle, half of the bin counted', async () => {
+		const { columns, layout, smoothed } = await violin(S);
+		const lower = columns.y.map((middle) => middle - 1);
+		const result = new ColumnDataAccessor({ ...columns, y1: lower }, lower.length);
+		const data = result.withOverlays({ spread: smoothed });
+		const of = (row: number, how: typeof layout) =>
+			shareBelow({ data, origins: {}, bins: { layout: how, windowed: false } }, row, 'y', false);
+		let checked = 0;
+		for (let row = 0; row < lower.length; row += 7) {
+			const [b, s] = [columns.x[row], columns.fill[row]];
+			if (b < 0 || s < 0 || (b === 2 && s === 1)) continue;
+			const [{ share }] = await all(
+				`SELECT avg(CASE WHEN floor(v / 2) * 2 < ${lower[row]} THEN 1
+					WHEN floor(v / 2) * 2 = ${lower[row]} THEN 0.5 ELSE 0 END) AS share
+				FROM t WHERE b = ${b} AND s = ${s}`
+			);
+			expect(of(row, layout)).toBeCloseTo(Number(share), 10);
+			// Rows that are no grid give the same.
+			expect(of(row, { kind: 'runs' })).toBeCloseTo(Number(share), 10);
+			checked++;
+		}
+		expect(checked).toBeGreaterThan(20);
 	});
 });

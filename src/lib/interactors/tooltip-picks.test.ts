@@ -16,8 +16,6 @@ let atRest: boolean;
 let asked: Asked[];
 let now: number;
 const queries: string[] = [];
-/** What a lookup in a table finds, or nothing. */
-let bandRow: Record<string, unknown> | null = null;
 
 const settle = async () => {
 	for (let i = 0; i < 10; i++) await Promise.resolve();
@@ -84,7 +82,7 @@ function manager(order: string[] = []) {
 		{
 			query: async (sql: string) => {
 				queries.push(sql);
-				return Object.assign(bandRow ? [bandRow] : [], { schema: { fields: [] } });
+				return Object.assign([], { schema: { fields: [] } });
 			}
 		} as never,
 		{ xScale: scale, yScale: scale, xScaleState: null, yScaleState: null } as never,
@@ -97,7 +95,6 @@ beforeEach(() => {
 	atRest = true;
 	asked = [];
 	queries.length = 0;
-	bandRow = null;
 	now = 1000;
 	vi.spyOn(performance, 'now').mockImplementation(() => now);
 });
@@ -189,22 +186,42 @@ describe('a hover on a picked mark', () => {
 		expect(tm.matchedPoints[0]).toMatchObject({ screenX: 33, screenY: 44 });
 	});
 
-	it('is shown over a mark that knows only its band (a violin’s curve over its bars)', async () => {
-		const tm = manager();
-		bandRow = { x: 0, _distance: 0 };
+	it('names a violin’s curve: its band, its group, the bin’s range and its spread', async () => {
+		const band = { idAtSlot: () => 0, categoryAt: (id: number) => ['Adelie', 'Gentoo'][id] };
+		const scale = scaleLinear();
+		const tm = new TooltipManager(
+			{ query: async () => [] } as never,
+			{ xScale: scale, yScale: scale, xScaleState: band, yScaleState: null } as never,
+			{ orderFor: () => 0 } as never,
+			picks
+		);
+		const channelFields = { x: 'species', y: 'mass', y1: 'mass', y2: 'mass', group: 'sex' };
 		tm.registerMark('curve', {
 			tempTable: '_tt_curve',
 			markType: 'areax',
-			scaleTypes: { x: 'linear', y: 'linear' },
-			wholeBand: true
+			scaleTypes: { x: 'band', y: 'linear' },
+			bandDomains: { x: ['Adelie', 'Gentoo'] },
+			columns: { yLow: 'y1', yHigh: 'y2' },
+			channelFields: { ...channelFields, spread: 'count' },
+			seriesColumn: 'group',
+			seriesScaleState: { categoryAt: (id: number) => ['female', 'male'][id] },
+			pick: {
+				reach: 4,
+				source: () => ({ rows: 'R', version: 0 }) as never,
+				row: async () => ({
+					row: { x: 1, y: 3550, y1: 3500, y2: 3600, group: 1, spread: 0.25 },
+					types: {}
+				})
+			}
 		});
-		register(tm, 'bars', { rows: [{ kind: 'a' }] });
 		tm.updatePosition(1, 2, 30, 40);
 		tm.beforeFrame();
-		await asked[0].answer({ row: 0, distance: 3 });
-		expect(queries).toHaveLength(1);
-		expect(tm.currentMarkId).toBe('bars');
+		await asked[0].answer({ row: 0, x: 31, y: 41 });
 		expect(tm.visible).toBe(true);
+		const { species, sex, mass, count } = tm.currentPoint!;
+		expect({ species, sex, count }).toEqual({ species: 'Gentoo', sex: 'male', count: 0.25 });
+		expect(mass).toMatch(/^3500\D+3600$/);
+		expect(tm.matchedPoints[0]).toMatchObject({ screenX: 31, screenY: 41 });
 	});
 
 	it('is given up when the pointer leaves', async () => {

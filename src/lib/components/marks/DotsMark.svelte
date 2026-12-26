@@ -53,16 +53,14 @@
 		 * line: `true` over 0.6 of it, or the part given (0 to 1). On a category
 		 * axis only. Where a dot goes is its row's, so it does not move under a
 		 * pan, a zoom or a brush; of dots drawn from a query's result (`r` a
-		 * function, a `sort`, a transform), a filter can renumber the rows, and they do. No
-		 * tooltip, and a click selects the band.
+		 * function, a `sort`, a transform), a filter can renumber the rows, and they do.
 		 */
 		jitter?: boolean | number;
 		/**
 		 * Each dot in its group's part of the band, where grouped bars, rules and
 		 * ticks have theirs: `true` by the field of `fill`, or a field. On a
 		 * category axis only; with categories on both, x is the one split.
-		 * `jitter` then spreads within that part. No tooltip, and a click selects
-		 * the band.
+		 * `jitter` then spreads within that part.
 		 */
 		group?: boolean | FieldRef;
 	}

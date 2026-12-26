@@ -13,7 +13,9 @@ import {
 	MarkColor,
 	MarkGroup,
 	resolveChannelData,
-	resolveTip
+	resolveTip,
+	rowPick,
+	LINE_REACH
 } from './utils';
 import { reportPropProblem } from './utils/prop-problem';
 import { buildReactiveConfig } from './utils/reactive-config';
@@ -121,7 +123,8 @@ export function tickMark(host: MarkHost<MarkEntry>, tick: TickChannels): void {
 		// The renderer reads the band as the rule's extent: routing must agree.
 		ruleExtent: true,
 		colorChannel: 'stroke',
-		...groupedConfig(grouping)
+		...groupedConfig(grouping),
+		picked: grouping.active
 	});
 
 	const reactiveConfig = buildReactiveConfig(entry, { resolveFitDomain: () => resolvedFit });
@@ -173,21 +176,34 @@ export function tickMark(host: MarkHost<MarkEntry>, tick: TickChannels): void {
 		});
 	});
 
-	host.mountTooltip(() =>
-		buildTooltipConfig({
-			tempTable: setup!.tooltipTableName,
-			markType,
-			chartContext,
-			channelFields: setup!.channelFieldMap,
-			offScaleAxes: setup!.offScaleAxes,
-			colorColumn: 'stroke',
-			bandAxes: { [B]: true },
-			wholeBand: grouping.active,
-			markColor,
-			proximityAxis: entry.tooltipProximity,
-			displayFields: resolvedTip.displayFields,
-			displayLabels: resolvedTip.displayLabels
-		})
+	host.mountTooltip(
+		() =>
+			buildTooltipConfig({
+				tempTable: setup!.tooltipTableName,
+				markType,
+				chartContext,
+				channelFields: setup!.channelFieldMap,
+				offScaleAxes: setup!.offScaleAxes,
+				colorColumn: 'stroke',
+				bandAxes: { [B]: true },
+				// Which line of its band is under the pointer, only the GPU knows.
+				...(grouping.active && {
+					pick: rowPick(
+						LINE_REACH,
+						() => driver.current,
+						() => setup
+					)
+				}),
+				...(grouping.ownField && {
+					seriesColumn: GROUP_CHANNEL,
+					markSeries: { scaleState: grouping.scale }
+				}),
+				markColor,
+				proximityAxis: entry.tooltipProximity,
+				displayFields: resolvedTip.displayFields,
+				displayLabels: resolvedTip.displayLabels
+			}),
+		() => entry.tooltip && grouping.ready
 	);
 
 	/** What the driver draws from: getters, so its effects track the mark's state. */
@@ -200,6 +216,9 @@ export function tickMark(host: MarkHost<MarkEntry>, tick: TickChannels): void {
 		},
 		get subBands() {
 			return grouping.subBands;
+		},
+		get rows() {
+			return setup?.drawnRows ?? null;
 		},
 		get position() {
 			return valueData!;
@@ -266,7 +285,7 @@ export function tickMark(host: MarkHost<MarkEntry>, tick: TickChannels): void {
 		)
 	);
 
-	host.mountDriver({
+	const driver = host.mountDriver({
 		canDraw: () => canDraw,
 		// Compiled into the shader.
 		key: () => grouping.active,

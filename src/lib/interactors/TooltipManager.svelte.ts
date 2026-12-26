@@ -141,12 +141,6 @@ interface TooltipMarkRegistration {
 	 * display time, so a selection that changes under the pointer shows at once.
 	 */
 	otherStats?: (point: DataRow) => OtherRowStats | null;
-	/**
-	 * A grouped mark, whose sub-bands are laid out on the GPU: a lookup finds the
-	 * band under the pointer, and a row in it that may be another sub-band's. So
-	 * nothing is shown, and a click is told the band's category only (`bandOnly`).
-	 */
-	wholeBand?: boolean;
 	proximityAxis: 'x' | 'y' | 'xy';
 	enabled: boolean;
 }
@@ -180,28 +174,6 @@ interface Lookup {
 
 /** What a tooltip's swatch is coloured by: a colour scale, as TooltipMarkRegistration holds one. */
 type TooltipColorScale = NonNullable<TooltipMarkRegistration['colorScaleState']>;
-
-/**
- * A grouped mark's row as a click reads it: its band's category, by the
- * field's name, with what names an Other bucket and the facet cell. The rest is
- * one sub-band's of the band, and not the one under the pointer for certain: a
- * toggle on the grouping field finds none, and does nothing.
- */
-export function bandOnly(
-	point: DataRow,
-	config: Pick<TooltipMarkRegistration, 'bandDomains' | 'channelFields'>
-): DataRow {
-	const kept: DataRow = {};
-	for (const axis of ['x', 'y'] as const) {
-		if (!config.bandDomains?.[axis]) continue;
-		const field = config.channelFields?.[axis] ?? axis;
-		if (field in point) kept[field] = point[field];
-	}
-	for (const key of ['__bandIdX', '__bandIdY', '__facetId']) {
-		if (key in point) kept[key] = point[key];
-	}
-	return kept;
-}
 
 /**
  * The colour of a hovered row's swatch, as its mark draws it.
@@ -610,18 +582,13 @@ export class TooltipManager {
 		return !!(this.currentMarkId && this.#marks.get(this.currentMarkId)?.pick);
 	}
 
-	/**
-	 * The nearest result; of two picked rows as near, the mark drawn on top. One
-	 * that knows the band only (`wholeBand`) yields to any that knows its shape.
-	 */
+	/** The nearest result; of two picked rows as near, the mark drawn on top. */
 	#nearest(results: readonly (QueryResult | null | undefined)[]): QueryResult | null {
 		let best: QueryResult | null = null;
 		let bestDistance = Infinity;
 		for (const result of results) {
 			if (!result) continue;
-			const distance = result.config.wholeBand
-				? Number.MAX_VALUE
-				: ((result.rows[0]._distance as number) ?? 0);
+			const distance = (result.rows[0]._distance as number) ?? 0;
 			const above =
 				distance === bestDistance &&
 				!!best?.config.pick &&
@@ -736,8 +703,7 @@ export class TooltipManager {
 			const colorFieldName = colorCol ? (config.channelFields?.[colorCol] ?? colorCol) : null;
 
 			for (const row of rows) {
-				const labelled = this.#resolveLabels(row, config, raw);
-				const resolved = config.wholeBand ? bandOnly(labelled, config) : labelled;
+				const resolved = this.#resolveLabels(row, config, raw);
 				resolvedPoints.push(resolved);
 
 				const screenX = place?.x ?? this.#resolveScreenPos('x', row, config, xScale, cols);
@@ -765,7 +731,7 @@ export class TooltipManager {
 			this.currentDisplayLabels = config.displayLabels ?? null;
 			this.currentFieldTypes = this.#fieldTypes(types, config);
 			this.matchedRadius = this.#resolveRadius(rows[0], config);
-			this.visible = !config.wholeBand;
+			this.visible = true;
 
 			const firstColorValue = colorFieldName ? resolvedPoints[0]?.[colorFieldName] : undefined;
 			// A NULL is a category with a colour of its own (the theme's null

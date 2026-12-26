@@ -33,6 +33,16 @@ function aggregateName(value: unknown): string | null {
 	return node.name.toLowerCase();
 }
 
+/**
+ * Which total a bin's value is, where the bins' add up to the whole's: a count or
+ * a sum. Not a DISTINCT one, which counts a value again in each bin it is in.
+ */
+export function massOf(value: unknown): 'count' | 'sum' | null {
+	const name = aggregateName(value);
+	if (name !== 'count' && name !== 'sum') return null;
+	return (value as { isDistinct?: boolean }).isDistinct ? null : name;
+}
+
 /** A count() or a sum(), DISTINCT or FILTERed or not: a total per bin. */
 function isMass(value: unknown): boolean {
 	const name = aggregateName(value);
@@ -167,7 +177,7 @@ export function spreadUnitIsBins(spread: unknown, transforms: readonly Transform
 }
 
 /** What a mark's bins are divided into: by its kde(), or its stat (binStat). Null: totals as they are. */
-function dividedBy(transforms: readonly Transform[]): 'density' | 'rate' | null {
+export function dividedBy(transforms: readonly Transform[]): 'density' | 'rate' | null {
 	const kde = transforms.find(isKdeTransform);
 	const stat = kde ? kde.kde.stat : transforms.find(isBinStatTransform)?.binStat.stat;
 	return !stat || stat === 'count' ? null : stat;

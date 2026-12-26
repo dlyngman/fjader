@@ -25,7 +25,9 @@
 		 * With a category on `y` and `bin()` on `x`: a violin, a curve for each
 		 * category across its band, usually with `transforms={[kde()]}`. How wide
 		 * it is at each bin: a count unless this names another measure. The widest
-		 * fills its band, and settles after a filter.
+		 * fills its band, and settles after a filter. Its tooltip says how much of
+		 * the curve lies below the bin: `percentile`, or `share below` for a `sum()`;
+		 * `tip` can ask for the `density` (or `rate`) drawn too.
 		 */
 		spread?: FieldRef;
 		/**

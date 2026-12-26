@@ -41,13 +41,13 @@ export interface PickFrame {
 	chart(owner: unknown): Float32Array<ArrayBuffer> | null;
 }
 
+/** A mark's own search: it encodes the first pass. False: it cannot be yet (its kernel is compiling). */
+export type PickSearch = (frame: PickFrame) => boolean;
+
 /** What a renderer has drawn, for a pick to search. */
 export interface PickSource {
-	/**
-	 * The first pass: over the placement records in `boxes`; or the mark's own,
-	 * encoded by it. False: it cannot be yet (its kernel is compiling).
-	 */
-	search: { boxes: GPUBuffer } | ((frame: PickFrame) => boolean);
+	/** The first pass: over the placement records in `boxes`, or the mark's own. */
+	search: { boxes: GPUBuffer } | PickSearch;
 	/** Told to the search (PickParams.flags). */
 	flags: number;
 	/** Rows drawn. */

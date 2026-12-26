@@ -159,6 +159,7 @@
 	};
 	let violins = $state('area 1 each');
 	let outlined = $state(true);
+	let densityTip = $state(false);
 	const COLUMN_TITLES = {
 		default: {},
 		'at 32': { titleOffset: 32 },
@@ -553,7 +554,8 @@
 		<h3>9. Mass by species and sex</h3>
 		<p>
 			A box for each sex, its whiskers at its middle and its median across it, edge to edge. Under
-			the brush they move as one.
+			the brush they move as one. Hovering names the part under the pointer: the median within 4 px
+			of it, the whisker above and below the box, and the box elsewhere.
 		</p>
 		<div class="panel">
 			<ChartContainer xLabel="species" yLabel="body mass (g)">
@@ -767,7 +769,7 @@
 			Grouped by name, black dots stand where the coloured ones did; a click on a sex in the legend
 			dims them and the medians with the boxes of the other. Brush flipper lengths below, pan and
 			zoom the mass: a dot that stays stands where it was. Hovering a dot names it, and its sex, and
-			beside one the box; a click selects the species.
+			beside one the median, the box or the whisker; a click selects the species.
 		</p>
 		{#each Object.keys(GROUPS) as name (name)}
 			<label><input type="radio" value={name} bind:group={dotGroup} /> group {name}</label>
@@ -916,12 +918,16 @@
 			lengths below: the curves follow, and their widths settle once the brush rests. Until then a
 			narrow curve may reach into its neighbour's band. Zoom the mass axis: the bins change, and
 			each curve goes over to its new shape in its own band, its outline with it. Not smoothed, the
-			counts fall as the bins get finer, and the widths stay.
+			counts fall as the bins get finer, and the widths stay. Hovering a curve names its species,
+			the nearest bin and how much of the curve lies below it (about 50% at the median); not
+			smoothed, the count too, and zoomed in then the count alone. A click on it selects the
+			species, one beside it clears.
 		</p>
 		{#each Object.keys(VIOLINS) as name (name)}
 			<label><input type="radio" value={name} bind:group={violins} /> {name}</label>
 		{/each}
 		<label><input type="checkbox" bind:checked={outlined} /> outlined</label>
+		<label><input type="checkbox" bind:checked={densityTip} /> tip asks for the density too</label>
 		<div class="panel tall">
 			<ChartContainer xLabel="species" yLabel="body mass (g)">
 				<Frame /><AxisLeft /><AxisBottom />
@@ -931,6 +937,7 @@
 					y={bin('body_mass', { steps: 60 })}
 					fill="species"
 					strokeWidth={outlined ? undefined : 0}
+					tip={densityTip ? ['x', 'y', 'percentile', 'density'] : undefined}
 					transforms={VIOLINS[violins]}
 					selection="flipper"
 				/>
@@ -1027,7 +1034,8 @@
 			share the band's middle, with no line down it. One width for all: the widest fills its part.
 			Brush the flipper lengths below and zoom the mass axis: every curve keeps to its own part. A
 			click in the legend dims the others. Where the colours are the species, the axis names the
-			sexes in a second row.
+			sexes in a second row. Hovering names the species and the sex of the curve under the pointer,
+			and the median near its line; the curve beside a median is at about 50%.
 		</p>
 		{#each Object.keys(SHARED) as name (name)}
 			<label><input type="radio" value={name} bind:group={shared} /> {name}</label>
@@ -1149,7 +1157,8 @@
 		<p>
 			Under a curve of the same density, which the bars take their unit from: the curve runs along
 			the bars' ends, brushed, zoomed and with Shift+scroll too, as both are measured on one width.
-			Taken away, the bars are counts again and fill their bands by themselves.
+			Taken away, the bars are counts again and fill their bands by themselves. Hovering names the
+			curve, which is drawn on top, and the bars without it.
 		</p>
 		<label><input type="checkbox" bind:checked={underCurve} /> the curve</label>
 		<div class="panel tall">

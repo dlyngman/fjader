@@ -114,13 +114,22 @@ export interface ResolvedTip {
 	displayLabels: Record<string, string> | null;
 }
 
+/** Names a mark's tooltip has that its select does not say (a violin's, violin-tip.ts). */
+export interface TipNames {
+	/** What a channel is called in place of its field. */
+	fields: Record<string, string>;
+	/** Worked out from the result: never a column to fetch. A channel's own field of that name is that field. */
+	derived: readonly string[];
+}
+
 /**
  * Resolve a `tip` prop into extra SELECT columns and an ordered display field list.
  *
  * Each tip entry is resolved as:
- * - `'*'` → all channel fields in select order
+ * - `'*'` → all channel fields in select order, then the derived ones
  * - Channel name ('x', 'y', 'fill', …) → that channel's field
  * - Field name already in a channel → included directly
+ * - A derived name (`names`) → shown where the row has it, never fetched
  * - Unknown string → extra DB column to fetch (added to extraSelect)
  * - Expression node (aggregate/window) → tooltip-only, NOT added to extraSelect.
  *   These are injected lazily into the tooltip temp table query by MarkLifecycle.
@@ -132,12 +141,17 @@ export interface ResolvedTip {
  */
 export function resolveTip(
 	tip: (FieldRef | '*')[] | false | undefined,
-	channelSelect: Record<string, unknown>
+	channelSelect: Record<string, unknown>,
+	names?: TipNames
 ): ResolvedTip {
 	if (!tip) return { extraSelect: {}, displayFields: null, displayLabels: null };
 
-	const fieldMap = buildChannelFieldMap(channelSelect);
-	const knownFields = new Set(Object.values(fieldMap));
+	const own = buildChannelFieldMap(channelSelect);
+	const fieldMap = { ...own, ...names?.fields };
+	/** Each name to the one it is shown by: a renamed channel's field is still asked for by its own. */
+	const knownFields = new Map<string, string>();
+	for (const channel in own) knownFields.set(own[channel], fieldMap[channel]);
+	for (const field of Object.values(fieldMap)) knownFields.set(field, field);
 	const extraSelect: Record<string, unknown> = {};
 	const displayFields: string[] = [];
 	const displayLabels: Record<string, string> = {};
@@ -159,7 +173,9 @@ export function resolveTip(
 			}
 			if (channel) return fieldMap[channel] ?? channel;
 			// Field name already in a channel (e.g., 'species' when fill='species')
-			if (knownFields.has(entry)) return entry;
+			const known = knownFields.get(entry);
+			if (known !== undefined) return known;
+			if (names?.derived.includes(entry)) return entry;
 		}
 		// Extra field — added to the select
 		const key = typeof entry === 'string' ? entry : (extractFieldName(entry) ?? `_tip_${i}`);
@@ -172,6 +188,7 @@ export function resolveTip(
 
 		if (entry === '*') {
 			for (const field of Object.values(fieldMap)) show(field);
+			for (const name of names?.derived ?? []) show(name);
 			continue;
 		}
 

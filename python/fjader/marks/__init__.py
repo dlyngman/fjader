@@ -75,10 +75,10 @@ def dot(
             aggregated by it (``x=fj.avg("gdp")``); otherwise every row is drawn and
             the chart says why. Labels with the same ``by`` (``fj.text``) travel with it.
         jitter: Spread the dots over their band, on a category axis: ``True`` over
-            0.6 of it, or the part given (0 to 1). They show no tooltip.
+            0.6 of it, or the part given (0 to 1).
         group: Each in its group's part of the band, as grouped bars: ``True`` by the field of
             ``fill``, or a column. On a category axis; with categories on both, ``x`` is split.
-            ``jitter`` then spreads within that part. They show no tooltip.
+            ``jitter`` then spreads within that part.
         preferred_x_scale_type: Force x-axis scale type (e.g. ``'log'``, ``'time'``).
         preferred_y_scale_type: Force y-axis scale type.
         selection: Selection parameter name for linked interactors.
@@ -488,6 +488,8 @@ def area_y(
             ``fj.kde()`` too. A violin's series always overlay.
         spread: How wide a violin is at each bin: a count unless this names another
             measure, such as ``"sum(weight)"``. The widest fills its band.
+            Its tooltip says how much of the shape lies below the bin (``percentile``, or
+            ``share below`` for a sum); ``tip`` can ask for the ``density`` drawn too.
         mirror: Whether a violin is drawn both ways from the middle of its band (the
             default). Not with ``side``. ``"split"`` draws two groups back to back, by the
             field of ``group``, else of ``fill``. More than two are refused; NULL counts as
@@ -608,6 +610,8 @@ def area_x(
             ``fj.kde()`` too. A violin's series always overlay.
         spread: How wide a violin is at each bin: a count unless this names another
             measure, such as ``"sum(weight)"``. The widest fills its band.
+            Its tooltip says how much of the shape lies below the bin (``percentile``, or
+            ``share below`` for a sum); ``tip`` can ask for the ``density`` drawn too.
         mirror: Whether a violin is drawn both ways from the middle of its band (the
             default). Not with ``side``. ``"split"`` draws two groups back to back, by the
             field of ``group``, else of ``fill``. More than two are refused; NULL counts as
@@ -829,6 +833,8 @@ def rect_x(
             zero, over the ones before it.
         spread: How wide a histogram-violin is at each bin: a count unless this names another
             measure, such as ``"sum(weight)"``. The widest fills its band.
+            Its tooltip says how much of the shape lies below the bin (``percentile``, or
+            ``share below`` for a sum); ``tip`` can ask for the ``density`` drawn too.
         mirror: Whether it is drawn both ways from the middle of its band (the default). Not
             with ``side``. ``"split"`` draws two groups back to back, by the field of
             ``group``, else of ``fill``. More than two are refused; NULL counts as one unless
@@ -951,6 +957,8 @@ def rect_y(
             zero, over the ones before it.
         spread: How wide a histogram-violin is at each bin: a count unless this names another
             measure, such as ``"sum(weight)"``. The widest fills its band.
+            Its tooltip says how much of the shape lies below the bin (``percentile``, or
+            ``share below`` for a sum); ``tip`` can ask for the ``density`` drawn too.
         mirror: Whether it is drawn both ways from the middle of its band (the default). Not
             with ``side``. ``"split"`` draws two groups back to back, by the field of
             ``group``, else of ``fill``. More than two are refused; NULL counts as one unless
