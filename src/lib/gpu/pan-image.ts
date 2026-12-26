@@ -467,6 +467,26 @@ export function imageMap(
 	};
 }
 
+/** How far a texel may be from the pixel it is shown in, device px, for the image to be the live draw there. */
+const ON_PIXELS = 0.01;
+
+/**
+ * Whether the image's texels are the plot's pixels under `map`, all across it: a
+ * whole number of device px apart, not stretched. One that is not is sampled
+ * between its texels, every dot a little soft: no matter while the view moves,
+ * and not what a chart at rest is to show.
+ */
+export function imageOnPixels(
+	{ ax, bx, ay, by }: { ax: number; bx: number; ay: number; by: number },
+	rect: ImageRect
+): boolean {
+	const on = (a: number, b: number, p: number) => {
+		const off = a * p + b - p;
+		return Math.abs(off - Math.round(off)) <= ON_PIXELS;
+	};
+	return on(ax, bx, 0) && on(ax, bx, rect.w) && on(ay, by, 0) && on(ay, by, rect.h);
+}
+
 /**
  * Whether the image covers what must be shown under `map`: the plot, or only
  * the part of it within `need` (plot px: where the data is, or where a drag

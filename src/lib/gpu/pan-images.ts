@@ -25,6 +25,7 @@ import {
 	IMAGE_PARAMS_BYTES,
 	imageCovers,
 	imageMap,
+	imageOnPixels,
 	imageParams,
 	imageRect,
 	imageHolds,
@@ -467,6 +468,8 @@ export class PanImages {
 	 * - With no image to show: drawn whole now (a full-cost frame), then shown
 	 *   from the next; live when one was drawn whole a moment ago, or in a zoom
 	 *   with no slices to renew it.
+	 * - At rest, only one that is the live draw to the pixel (#isLiveDraw) is at
+	 *   the view: any other is renewed.
 	 * - Given up at rest when no pointer is over the chart.
 	 */
 	decide(chart: ChartConfig): void {
@@ -588,6 +591,8 @@ export class PanImages {
 		const z = this.#faceZoom;
 		const serial = this.#faceSerial;
 		let usable = 0;
+		// At the view: its zoom, and once the chart is at rest its pixels too.
+		const still = resting && !chart.panning && !this.#host.atRest();
 		let atView = false;
 		for (let i = 0; i < IMAGE_FACES; i++) {
 			const f = i < faces.length ? faces[i] : null;
@@ -608,7 +613,7 @@ export class PanImages {
 			serial[i] = f ? f.serial : 0;
 			if (ok) {
 				usable++;
-				if (Math.abs(z[i]) <= IMAGE_AT_VIEW) atView = true;
+				if (Math.abs(z[i]) <= IMAGE_AT_VIEW && (!still || this.#isLiveDraw(f, now))) atView = true;
 			}
 		}
 		if (usable === 0) {
@@ -1006,6 +1011,19 @@ export class PanImages {
 		const a = image.admit;
 		for (let i = 0; i < IMAGE_FACES; i++) w[i] = o[i] * (1 - a) + w[i] * a;
 		return w;
+	}
+
+	/**
+	 * Whether the face, shown at `now`, is the live draw to the pixel: a zoom back
+	 * to where it was drawn, about another spot, leaves it part of a pixel off.
+	 * One drawn for this very view always is: at a depth where an f32 cannot say
+	 * the view to the pixel no other would be nearer, and it would be drawn again
+	 * for ever.
+	 */
+	#isLiveDraw(face: ImageFace, now: Float32Array): boolean {
+		let same = true;
+		for (let i = 0; i < 8 && same; i++) same = Object.is(face.base[i], now[i]);
+		return same || imageOnPixels(imageMap(face.scales, now, face.rect), face.rect);
 	}
 
 	/** A face made ready (#prepareFace) in place of `old` among the image's faces, or as one more. */
