@@ -3441,6 +3441,14 @@ export class GPUCoordinator {
 					? chart.viewport.width / chart.plotRect.width
 					: 0;
 			},
+			bindChart: (pass, chartId, owner) => {
+				const chart = this.#registeredCharts.get(chartId);
+				const resources = this.#scaleResources.bindGroup;
+				if (!chart?.perFrameBindGroup || !chart.scalesKnown || !resources) return null;
+				pass.setBindGroup(0, chart.perFrameBindGroup);
+				pass.setBindGroup(2, resources);
+				return this.#immediatesFor(chart, owner, chart.immediates, true);
+			},
 			retire: (buffer) => this.retire(buffer),
 			wake: () => this.#wake()
 		};

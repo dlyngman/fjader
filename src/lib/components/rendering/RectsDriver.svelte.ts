@@ -881,7 +881,11 @@ export function rectsDriver(context: RectsContext, inputs: RectsInputs): RectsDr
 		get error() {
 			return initializationError;
 		},
-		pickSource: () => renderer?.pickSource('box') ?? null,
+		pickSource: () => {
+			// As the last frame that drew the mark placed them.
+			const boxes = renderer?.bufferFor(BINDINGS.RECORD);
+			return boxes ? renderer.pickSource({ boxes }) : null;
+		},
 		destroy
 	};
 }

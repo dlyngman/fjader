@@ -16,24 +16,46 @@
  * the queue, and nothing waits for the GPU.
  */
 import {
+	BOX_SEARCH_WGSL,
 	NO_ROW,
-	PICK_ANSWER_BYTES,
 	PICK_FOUND_BYTES,
 	PICK_PARAMS_BYTES,
-	pickPlan,
-	pickWgsl,
-	type PickShape
+	REDUCE_WGSL,
+	pickPlan
 } from './pick-kernel';
+
+/** What a mark's own search is encoded with (`PickSource.search`). */
+export interface PickFrame {
+	pass: GPUComputePassEncoder;
+	/** The pick's parameters: `PICK_PARAMS_BYTES` of `params` from `offset`. */
+	params: GPUBuffer;
+	offset: number;
+	/** Where its candidates go. */
+	found: GPUBuffer;
+	/** Workgroups to dispatch. */
+	groups: number;
+	/**
+	 * Set the chart's groups 0 and 2, as its draws have them, and return the
+	 * immediates `owner`'s layer is drawn with; null: it is not drawn yet.
+	 */
+	chart(owner: unknown): Float32Array<ArrayBuffer> | null;
+}
 
 /** What a renderer has drawn, for a pick to search. */
 export interface PickSource {
-	shape: PickShape;
-	/** What the shape reads: the placement records. */
-	buffer: GPUBuffer;
+	/**
+	 * The first pass: over the placement records in `boxes`; or the mark's own,
+	 * encoded by it. False: it cannot be yet (its kernel is compiling).
+	 */
+	search: { boxes: GPUBuffer } | ((frame: PickFrame) => boolean);
+	/** Told to the search (PickParams.flags). */
+	flags: number;
 	/** Rows drawn. */
 	count: number;
 	/** What the drawn rows are of: the mark's own, handed back with the answer. */
 	rows: unknown;
+	/** Moves when other rows of them are drawn (a selection's mask). */
+	version: number;
 	/** The row each drawn one shows, where they are not the rows one to one (a rebin's cut bars). */
 	index: Uint32Array | null;
 	/** Whether the rows drawn are the ones the mark means to draw: not while a rebin holds the old ones. */
@@ -57,8 +79,13 @@ export interface PickAnswer {
 	/** Of `rows`; null: none within reach. */
 	row: number | null;
 	rows: unknown;
+	/** The source's `version` as it was searched. */
+	version: number;
 	/** CSS px, 0 inside the row's shape. */
 	distance: number;
+	/** Where the row is, CSS px in the plot: a dot's centre, a box's middle. */
+	x: number;
+	y: number;
 }
 
 /** A pick asked for. */
@@ -76,6 +103,12 @@ export interface PicksHost {
 	atRest(chartId: string): boolean;
 	/** Device px a CSS px of the chart's plot; 0: it has no size yet. */
 	pixelRatio(chartId: string): number;
+	/** PickFrame.chart, for a chart. */
+	bindChart(
+		pass: GPUComputePassEncoder,
+		chartId: string,
+		owner: unknown
+	): Float32Array<ArrayBuffer> | null;
 	/** Give up a buffer a frame not yet submitted may still read. */
 	retire(buffer: GPUBuffer): void;
 	wake(): void;
@@ -93,6 +126,7 @@ interface Waiting extends PickRequest {
 	done: boolean;
 	/** As it was encoded. */
 	rows: unknown;
+	version: number;
 	index: Uint32Array | null;
 	ratio: number;
 }
@@ -104,7 +138,7 @@ interface Readback {
 }
 
 interface Pipelines {
-	nearest: GPUComputePipeline;
+	boxes: GPUComputePipeline;
 	reduce: GPUComputePipeline;
 }
 
@@ -112,15 +146,16 @@ export class Picks {
 	readonly #host: PicksHost;
 	#queue: Waiting[] = [];
 	#device: GPUDevice | null = null;
-	#layout: GPUBindGroupLayout | null = null;
+	#boxLayout: GPUBindGroupLayout | null = null;
+	#reduceLayout: GPUBindGroupLayout | null = null;
 	#params: GPUBuffer | null = null;
 	#answers: GPUBuffer | null = null;
 	#found: GPUBuffer | null = null;
 	#ring: Readback[] = [];
-	/** null: being compiled; 'failed': could not be. */
-	#pipelines = new Map<PickShape, Pipelines | 'failed' | null>();
-	/** By the buffer a pick searches; made again when `found` grows. */
-	#groups = new WeakMap<GPUBuffer, GPUBindGroup>();
+	#pipelines: Pipelines | 'failed' | 'compiling' | null = null;
+	/** By the boxes a pick searches; made again when `found` grows, as the reduction's is. */
+	#boxGroups = new WeakMap<GPUBuffer, GPUBindGroup>();
+	#reduceGroup: GPUBindGroup | null = null;
 	/** Encoded in this frame, not submitted yet. */
 	#encoded: Readback | null = null;
 	readonly #f32 = new Float32Array((MOST * PARAMS_STRIDE) / 4);
@@ -131,29 +166,33 @@ export class Picks {
 		this.#host = host;
 	}
 
-	/** Compile what a pick of this shape needs, ahead of the first one. */
-	prepare(shape: PickShape): void {
+	/** Compile what a pick needs, ahead of the first one. A mark's own search is its renderer's. */
+	prepare(): void {
 		const device = this.#ensure();
-		if (!device || this.#pipelines.has(shape)) return;
-		this.#pipelines.set(shape, null);
-		const module = device.createShaderModule({ label: `pick ${shape}`, code: pickWgsl(shape) });
-		const layout = device.createPipelineLayout({ bindGroupLayouts: [this.#layout!] });
-		const make = (entryPoint: string) =>
+		if (!device || this.#pipelines !== null) return;
+		this.#pipelines = 'compiling';
+		const make = (entryPoint: string, code: string, layout: GPUBindGroupLayout) =>
 			device.createComputePipelineAsync({
-				label: `pick ${shape} ${entryPoint}`,
-				layout,
-				compute: { module, entryPoint }
+				label: `pick ${entryPoint}`,
+				layout: device.createPipelineLayout({ bindGroupLayouts: [layout] }),
+				compute: {
+					module: device.createShaderModule({ label: `pick ${entryPoint}`, code }),
+					entryPoint
+				}
 			});
-		Promise.all([make('nearest'), make('reduce')]).then(
-			([nearest, reduce]) => {
+		Promise.all([
+			make('search', BOX_SEARCH_WGSL, this.#boxLayout!),
+			make('reduce', REDUCE_WGSL, this.#reduceLayout!)
+		]).then(
+			([boxes, reduce]) => {
 				if (this.#device !== device) return;
-				this.#pipelines.set(shape, { nearest, reduce });
+				this.#pipelines = { boxes, reduce };
 				if (this.#queue.length > 0) this.#host.wake();
 			},
 			(error) => {
 				if (this.#device !== device) return;
-				this.#pipelines.set(shape, 'failed');
-				console.error('[fjader] Picking could not be compiled: no tooltip on these marks.', error);
+				this.#pipelines = 'failed';
+				console.error('[fjader] Picking could not be compiled: no tooltip on some marks.', error);
 			}
 		);
 	}
@@ -166,6 +205,7 @@ export class Picks {
 			resolve,
 			done: false,
 			rows: null,
+			version: 0,
 			index: null,
 			ratio: 1
 		};
@@ -212,7 +252,9 @@ export class Picks {
 		if (this.#queue.length === 0) return;
 		const readback = this.#free();
 		if (!readback) return;
-		const device = this.#device!;
+		const pipelines = this.#pipelines;
+		if (pipelines === 'failed') return this.#giveUp();
+		if (pipelines === null || pipelines === 'compiling') return this.prepare();
 		let pass: GPUComputePassEncoder | null = null;
 		let sent = 0;
 		for (let i = 0; i < this.#queue.length && sent < MOST; ) {
@@ -225,23 +267,22 @@ export class Picks {
 			const ratio = this.#host.pixelRatio(pick.chartId);
 			if (!source || source.count === 0 || !(ratio > 0)) {
 				this.#queue.splice(i, 1);
-				settle(pick, { row: null, rows: source?.rows ?? null, distance: Infinity });
+				const { rows = null, version = 0 } = source ?? {};
+				settle(pick, { row: null, rows, version, distance: Infinity, x: 0, y: 0 });
 				continue;
 			}
-			const pipelines = this.#pipelines.get(source.shape);
-			if (pipelines === 'failed') {
-				this.#queue.splice(i, 1);
-				settle(pick, null);
-				continue;
-			}
-			if (!pipelines) {
-				this.prepare(source.shape);
+			const { rowsALane, groups } = pickPlan(source.count);
+			this.#reserveFound(groups);
+			pass ??= encoder.beginComputePass({ label: 'pick' });
+			if (!this.#search(pass, pipelines, pick, source, sent * PARAMS_STRIDE, groups)) {
 				i++;
 				continue;
 			}
 			this.#queue.splice(i, 1);
-			const { rowsALane, groups } = pickPlan(source.count);
-			this.#reserveFound(groups);
+			// From here the frame holds it: one that throws gives it back (#takeBack).
+			this.#encoded = readback;
+			readback.busy = true;
+			readback.picks.push(pick);
 			const at = (sent * PARAMS_STRIDE) / 4;
 			this.#f32[at] = pick.x * ratio;
 			this.#f32[at + 1] = pick.y * ratio;
@@ -250,27 +291,47 @@ export class Picks {
 			this.#u32[at + 4] = rowsALane;
 			this.#u32[at + 5] = groups;
 			this.#u32[at + 6] = sent;
+			this.#u32[at + 7] = source.flags;
 			pick.rows = source.rows;
+			pick.version = source.version;
 			pick.index = source.index;
 			pick.ratio = ratio;
-			// From here the frame holds it: one that throws gives it back (#takeBack).
-			this.#encoded = readback;
-			readback.busy = true;
-			readback.picks.push(pick);
-			pass ??= encoder.beginComputePass({ label: 'pick' });
-			this.#offset[0] = sent * PARAMS_STRIDE;
-			pass.setBindGroup(0, this.#group(device, source.buffer), this.#offset);
-			pass.setPipeline(pipelines.nearest);
-			pass.dispatchWorkgroups(groups);
 			pass.setPipeline(pipelines.reduce);
+			pass.setBindGroup(0, this.#reduceGroup!, this.#offset);
 			pass.dispatchWorkgroups(1);
 			sent++;
 		}
-		if (!pass) return;
-		pass.end();
-		device.queue.writeBuffer(this.#params!, 0, this.#f32, 0, (sent * PARAMS_STRIDE) / 4);
-		const bytes = sent * PICK_ANSWER_BYTES;
+		pass?.end();
+		if (sent === 0) return;
+		this.#device!.queue.writeBuffer(this.#params!, 0, this.#f32, 0, (sent * PARAMS_STRIDE) / 4);
+		const bytes = sent * PICK_FOUND_BYTES;
 		encoder.copyBufferToBuffer(this.#answers!, 0, readback.buffer, 0, bytes);
+	}
+
+	/** The first pass of one pick: the boxes', or the mark's own. False: it cannot be yet. */
+	#search(
+		pass: GPUComputePassEncoder,
+		pipelines: Pipelines,
+		pick: Waiting,
+		{ search }: PickSource,
+		offset: number,
+		groups: number
+	): boolean {
+		this.#offset[0] = offset;
+		if (typeof search === 'function') {
+			return search({
+				pass,
+				params: this.#params!,
+				offset,
+				found: this.#found!,
+				groups,
+				chart: (owner) => this.#host.bindChart(pass, pick.chartId, owner)
+			});
+		}
+		pass.setPipeline(pipelines.boxes);
+		pass.setBindGroup(0, this.#boxGroup(search.boxes), this.#offset);
+		pass.dispatchWorkgroups(groups);
+		return true;
 	}
 
 	/** After the frame's submit: its answers, once the GPU has them. */
@@ -284,15 +345,25 @@ export class Picks {
 	async #read(readback: Readback): Promise<void> {
 		const { buffer, picks } = readback;
 		try {
-			await buffer.mapAsync(GPUMapMode.READ, 0, picks.length * PICK_ANSWER_BYTES);
-			const range = buffer.getMappedRange(0, picks.length * PICK_ANSWER_BYTES);
+			await buffer.mapAsync(GPUMapMode.READ, 0, picks.length * PICK_FOUND_BYTES);
+			const range = buffer.getMappedRange(0, picks.length * PICK_FOUND_BYTES);
 			const f32 = new Float32Array(range);
 			const u32 = new Uint32Array(range);
 			for (let i = 0; i < picks.length; i++) {
 				const pick = picks[i];
-				const drawn = u32[2 * i + 1];
+				const at = 4 * i;
+				const drawn = u32[at + 1];
 				const row = drawn === NO_ROW ? null : pick.index ? pick.index[drawn] : drawn;
-				settle(pick, { row, rows: pick.rows, distance: f32[2 * i] / pick.ratio });
+				const { rows, version, ratio } = pick;
+				const distance = f32[at] / ratio;
+				settle(pick, {
+					row,
+					rows,
+					version,
+					distance,
+					x: f32[at + 2] / ratio,
+					y: f32[at + 3] / ratio
+				});
 			}
 			buffer.unmap();
 		} catch {
@@ -317,18 +388,23 @@ export class Picks {
 		if (!device || this.#device === device) return device;
 		this.#device = device;
 		const compute = GPUShaderStage.COMPUTE;
-		this.#layout = device.createBindGroupLayout({
-			label: 'pick',
-			entries: [
-				{
-					binding: 0,
-					visibility: compute,
-					buffer: { type: 'uniform', hasDynamicOffset: true, minBindingSize: PICK_PARAMS_BYTES }
-				},
-				{ binding: 1, visibility: compute, buffer: { type: 'read-only-storage' } },
-				{ binding: 2, visibility: compute, buffer: { type: 'storage' } },
-				{ binding: 3, visibility: compute, buffer: { type: 'storage' } }
-			]
+		const params: GPUBindGroupLayoutEntry = {
+			binding: 0,
+			visibility: compute,
+			buffer: { type: 'uniform', hasDynamicOffset: true, minBindingSize: PICK_PARAMS_BYTES }
+		};
+		const storage = (binding: number, type: GPUBufferBindingType): GPUBindGroupLayoutEntry => ({
+			binding,
+			visibility: compute,
+			buffer: { type }
+		});
+		this.#boxLayout = device.createBindGroupLayout({
+			label: 'pick boxes',
+			entries: [params, storage(1, 'read-only-storage'), storage(2, 'storage')]
+		});
+		this.#reduceLayout = device.createBindGroupLayout({
+			label: 'pick reduce',
+			entries: [params, storage(2, 'storage'), storage(3, 'storage')]
 		});
 		this.#params = device.createBuffer({
 			label: 'pick params',
@@ -337,13 +413,13 @@ export class Picks {
 		});
 		this.#answers = device.createBuffer({
 			label: 'pick answers',
-			size: MOST * PICK_ANSWER_BYTES,
+			size: MOST * PICK_FOUND_BYTES,
 			usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC
 		});
 		this.#ring = Array.from({ length: RING }, (_, i) => ({
 			buffer: device.createBuffer({
 				label: `pick readback ${i}`,
-				size: MOST * PICK_ANSWER_BYTES,
+				size: MOST * PICK_FOUND_BYTES,
 				usage: GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST
 			}),
 			busy: false,
@@ -361,23 +437,27 @@ export class Picks {
 			size: Math.max(256, bytes),
 			usage: GPUBufferUsage.STORAGE
 		});
-		this.#groups = new WeakMap();
+		this.#boxGroups = new WeakMap();
+		this.#reduceGroup = this.#device!.createBindGroup({
+			label: 'pick reduce',
+			layout: this.#reduceLayout!,
+			entries: [this.#paramsEntry(), at(2, this.#found), at(3, this.#answers!)]
+		});
 	}
 
-	#group(device: GPUDevice, buffer: GPUBuffer): GPUBindGroup {
-		let group = this.#groups.get(buffer);
+	#paramsEntry(): GPUBindGroupEntry {
+		return { binding: 0, resource: { buffer: this.#params!, size: PICK_PARAMS_BYTES } };
+	}
+
+	#boxGroup(boxes: GPUBuffer): GPUBindGroup {
+		let group = this.#boxGroups.get(boxes);
 		if (!group) {
-			group = device.createBindGroup({
-				label: 'pick',
-				layout: this.#layout!,
-				entries: [
-					{ binding: 0, resource: { buffer: this.#params!, size: PICK_PARAMS_BYTES } },
-					{ binding: 1, resource: { buffer } },
-					{ binding: 2, resource: { buffer: this.#found! } },
-					{ binding: 3, resource: { buffer: this.#answers! } }
-				]
+			group = this.#device!.createBindGroup({
+				label: 'pick boxes',
+				layout: this.#boxLayout!,
+				entries: [this.#paramsEntry(), at(1, boxes), at(2, this.#found!)]
 			});
-			this.#groups.set(buffer, group);
+			this.#boxGroups.set(boxes, group);
 		}
 		return group;
 	}
@@ -397,10 +477,16 @@ export class Picks {
 		this.#encoded = null;
 		for (const buffer of [this.#params, this.#answers, this.#found]) buffer?.destroy();
 		this.#params = this.#answers = this.#found = null;
-		this.#pipelines.clear();
+		this.#pipelines = null;
+		this.#reduceGroup = null;
 		this.#device = null;
 	}
 }
+
+const at = (binding: number, buffer: GPUBuffer): GPUBindGroupEntry => ({
+	binding,
+	resource: { buffer }
+});
 
 function settle(pick: Waiting, answer: PickAnswer | null): void {
 	if (pick.done) return;

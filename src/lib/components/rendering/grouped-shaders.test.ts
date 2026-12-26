@@ -128,6 +128,13 @@ describe('a grouped mark’s shaders', () => {
 		}
 	});
 
+	it('the dots’ pick, with a radius, a group and a mask a row, one less', async () => {
+		const [, init] = (await shaders()).find(([name]) => name === 'dots')!;
+		const pick = init.kernels!.find((k) => k.name === 'pick')!;
+		// Its answer is another pass's (gpu/Picks): x, y, r, mask, group, found and the slots.
+		expect(pick.bindings.filter((b) => b.type !== 'uniform').length + SLOT_TABLE).toBe(7);
+	});
+
 	it('all find the sub-band by the one lookup', async () => {
 		for (const [name, init] of await shaders()) {
 			const placing = init.placement?.kernels[0].code ?? init.markShaderCode;

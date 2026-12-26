@@ -79,13 +79,16 @@ immediates (scales, rows)   ──► appearance kernel ─┴──► records:
 Which row a hover or a click is on, where only the GPU knows where the rows are (sub-bands, violins):
 
 ```
-records (as last placed) ──► nearest: one candidate a workgroup ──► reduce: one answer ──► readback (ring of 3)
+records, or a mark's own rows ──► search: one candidate a workgroup ──► reduce: one answer ──► readback (ring of 3)
 ```
 
 - Encoded in the coordinator's frame after placement, so it searches the shapes that frame draws; a frame is made for it when no chart draws. All of a frame's picks share a pass, a parameter buffer (dynamic offsets) and a readback.
 - A **hover** waits until `GPUCoordinator.shapesAtRest(chartId)`: no pan, scale, band, morph, rebin or entrance. A clock that only fades or recolours says so (`appearance`), or the tooltip would blink after each click. A **click** goes in the next frame, whatever moves.
 - The answer is a row number **of what is drawn**, which a rebin may hold while the mark has a newer result: the commit carries what its rows are of (`RendererCommit.rows`), and the pick hands that back with the number.
-- A shape is WGSL that says how far row `i` is from the pointer (`PickShape`); `box` reads the records and places nothing again. Group 0 only: 3 storage buffers.
+- A **search** is WGSL that says how far row `i`'s shape is from the pointer, 0 inside it, and where it is (`pickSearchWgsl`). Equal distances go to the row drawn on top, so what is under the pointer is what is seen there.
+  - Boxes (`BOX_SEARCH_WGSL`): read from the records, nothing placed again. 2 storage buffers.
+  - Dots (`dots-pick.ts`): no record, so each row is placed as the draw places it, by the chart's scales and `dotPlace`. A renderer kernel (`InitConfig.kernels`), compiled after the mark can draw (`later`). Every row, not a culled scatter's kept list, which a pan image drawn ahead overwrites.
+- A row drawn from its table is then fetched by its number (`tableRowSql`); one drawn from a result is read from it.
 
 ### 3.2 Sub-band grouping (`src/lib/gpu/sub-band.ts`)
 
@@ -138,6 +141,7 @@ Checked by `src/lib/components/rendering/grouped-shaders.test.ts` (storage count
 | ---------------------------------------------------------- | --------------: | ---------------------------------------------------------------------------------------------------------------- |
 | `DotsDriver` draw (every scatter)                          |       **8 / 8** | Always binds `group` and `rows` (with unread stand-ins) + `identitySlots`; `facet` is a vertex attribute         |
 | `dots-cull` (`cull-tag-kept`)                              |       **8 / 8** | Includes `identitySlots`; at default ceiling                                                                     |
+| `dots-pick` search                                         |       **7 / 8** | `x, y, radius, mask, group, found, identitySlots`; the answers are the second pass's (`grouped-shaders.test.ts`) |
 | `PathTransitionShader` extract (faceted coloured area)     |       **8 / 8** | `vertices, slotSeries, dim, a, series, b, colour, facet` (no `@group(2)`); enforced in `path-transition.test.ts` |
 | `RectsDriver` geometry kernel (binned + faceted)           |       **8 / 8** | `x0, x1, y0, y1, records, seams (binnedAxis), facets, identitySlots`                                             |
 | `RectsDriver` geometry kernel (histogram-violin + faceted) |       **8 / 8** | The same eight: the lane and the spread take the band axis's two channels; `SpreadPlace` is a uniform            |

@@ -32,7 +32,6 @@ import {
 	type PlacementConfig
 } from '$lib/gpu/placement';
 import type { PickSource } from '$lib/gpu/Picks';
-import type { PickShape } from '$lib/gpu/pick-kernel';
 
 export interface RendererOptions {
 	zIndex?: number;
@@ -110,6 +109,8 @@ export interface ComputeKernelConfig {
 	code: string;
 	entryPoint: string;
 	bindings: DataBindingEntry[];
+	/** Compiled once the mark can draw, which does not wait for it: `kernel(name)` is null until then. */
+	later?: boolean;
 }
 
 /** A compute kernel, compiled for the renderer's scale types: its pipeline and group-1 layout. */
@@ -893,8 +894,8 @@ export class BaseGPURenderer {
 				if (this.#isDestroyed || this.#initGeneration !== currentGen) return;
 			}
 			const computeKernels = new Map<string, CompiledKernel>();
-			for (const kernel of config.kernels ?? []) {
-				const compiled = await this.#gpuCoordinator.acquireComputePipeline(
+			const compile = (kernel: ComputeKernelConfig) =>
+				this.#gpuCoordinator.acquireComputePipeline(
 					`${this.#markType}-${kernel.name}`,
 					scaleTypes,
 					kernel.code,
@@ -902,6 +903,9 @@ export class BaseGPURenderer {
 					rendererDefinition as never,
 					kernel.entryPoint
 				);
+			for (const kernel of config.kernels ?? []) {
+				if (kernel.later) continue;
+				const compiled = await compile(kernel);
 				computeKernels.set(kernel.name, {
 					pipeline: compiled.pipeline,
 					layout: compiled.dataLayout
@@ -924,6 +928,19 @@ export class BaseGPURenderer {
 
 			// Initial empty bind group
 			this.#rebuildBindGroup();
+
+			// Into this compile's map: one for other scale types has a map of its own.
+			for (const kernel of config.kernels ?? []) {
+				if (!kernel.later) continue;
+				compile(kernel).then(
+					({ pipeline, dataLayout }) =>
+						computeKernels.set(kernel.name, { pipeline, layout: dataLayout }),
+					(error) => {
+						if (!this.#isDestroyed)
+							console.error(`[fjader] ${kernel.name} did not compile:`, error);
+					}
+				);
+			}
 
 			// The types were read when this compile started; if the chart's moved
 			// while it ran, the change that announced them was compared against
@@ -2225,23 +2242,25 @@ export class BaseGPURenderer {
 	};
 
 	/**
-	 * What is on screen, to pick a row from: the placed records, as the last
-	 * frame that drew the mark left them. null: nothing is, or its rows are not
-	 * said (RendererCommit.rows). One object, filled in again.
+	 * What is on screen, to pick a row from by `search`: the rows the last
+	 * commit written said (RendererCommit.rows). null: none did. One object,
+	 * filled in again. `version` moves with which of them are drawn, `flags` are
+	 * the search's own.
 	 */
-	pickSource(shape: PickShape): PickSource | null {
-		const buffer = this.#record;
-		if (!buffer || this.#drawnRows === null || this.#isDestroyed) return null;
+	pickSource(search: PickSource['search'], version = 0, flags = 0): PickSource | null {
+		if (this.#drawnRows === null || this.#isDestroyed) return null;
 		const source = (this.#pickSource ??= {
-			shape,
-			buffer,
+			search,
+			flags,
 			count: 0,
 			rows: null,
+			version,
 			index: null,
 			settled: false
 		});
-		source.shape = shape;
-		source.buffer = buffer;
+		source.search = search;
+		source.flags = flags;
+		source.version = version;
 		source.count = this.#instanceCount;
 		source.rows = this.#drawnRows;
 		source.index = this.#drawnIndex;

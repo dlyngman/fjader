@@ -30,7 +30,8 @@ const picks: ChartPicks = {
 			...pick,
 			cancelled: false,
 			answer: async (a) => {
-				resolve(a && { row: null, rows: pick.source()?.rows ?? null, distance: 0, ...a });
+				const { rows = null, version = 0 } = pick.source() ?? {};
+				resolve(a && { row: null, rows, version, distance: 0, x: 0, y: 0, ...a });
 				await settle();
 			}
 		};
