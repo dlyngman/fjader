@@ -373,6 +373,8 @@ export interface AnimatedSource {
 	_affectedChartsArray?: string[];
 	/** It changes how things look and not where they are (a fade, a dim, a colour's domain): see shapesAtRest. */
 	readonly _appearance?: boolean;
+	/** Still on the loop, and there as far as the eye can tell: see shapesAtRest. */
+	looksAtRest?: () => boolean;
 }
 
 export interface ScaleInstance extends AnimatedSource {
@@ -2270,17 +2272,20 @@ export class GPUCoordinator {
 	/**
 	 * Whether nothing moves the shapes of a chart's marks: no pan, no scale,
 	 * band, morph, rebin or entrance under way. A fade, a dimming or a colour
-	 * scale's animation redraws the chart and leaves them where they are. True
-	 * for a chart that is gone: there is nothing to wait for.
+	 * scale's animation redraws the chart and leaves them where they are; so does
+	 * a scale's last half pixel. Nor is a layer shown as its pan image any other
+	 * place: the image is laid where the scales say, and may stay up for as long
+	 * as nothing draws the chart. True for a chart that is gone: there is nothing
+	 * to wait for.
 	 */
 	shapesAtRest(chartId: string): boolean {
 		const chart = this.#registeredCharts.get(chartId);
 		if (!chart) return true;
-		if (chart.panning || chart.imageActive) return false;
+		if (chart.panning) return false;
 		const sources = this.#animatedSourcesArray;
 		for (let i = 0; i < sources.length; i++) {
 			const source = sources[i];
-			if (source._appearance) continue;
+			if (source._appearance || source.looksAtRest?.()) continue;
 			if (source._affectedChartsArray?.includes(chartId)) return false;
 		}
 		return true;

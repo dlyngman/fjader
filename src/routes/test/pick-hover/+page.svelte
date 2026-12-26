@@ -4,13 +4,19 @@
 	 * against the lookup it replaced (`tooltipLookup.pick`: a search of the table
 	 * around the pointer). One build measures both.
 	 *
-	 * Run session (one click, about a minute and a half; keep the tab in front
+	 * Run session (one click, about two minutes; keep the tab in front
 	 * and the mouse still) does the same at 1M and at 4M rows, and saves
 	 * pick-hover.json, also when it fails (`error`):
 	 * - `picked`, `looked-up`: 40 places, each from the pointer's move to the
 	 *   tooltip showing the dot there, through the chart's own handlers. Each
 	 *   picked answer is checked against SQL's: the highest row whose dot the
 	 *   place is in, else the one with the nearest edge.
+	 * - `moving-picked`, `moving-looked-up`: the pointer moving on in every frame
+	 *   for two seconds: in how many the hover ring moved, and how far it was from
+	 *   the pointer. What a hand sees, which one hover at a time does not say.
+	 * - `zoomed`: zoomed in by wheel at two depths, then reset, the pointer still:
+	 *   how long after the last wheel step, and after the reset, the tooltip is
+	 *   back; and at each, five places hovered.
 	 * - `slices-picked`, `slices-none`: the pan image a resting pointer has drawn
 	 *   ahead, eight times, the pointer moving on in every frame meanwhile: with
 	 *   the tooltip, and with none. What a pick costs beside the image's slices.
@@ -247,6 +253,105 @@
 		return out;
 	}
 
+	/** Where the hover ring is, CSS px of the plot, or null: none is shown. */
+	function ringAt() {
+		const ring = chartEl.querySelector('circle.hover-indicator');
+		return ring ? [ring.cx.baseVal.value, ring.cy.baseVal.value] : null;
+	}
+
+	/**
+	 * The pointer round the plot, about 4 px a frame. Each frame: where it was
+	 * put, and where the ring was then, which is what the frame before showed.
+	 */
+	async function moving(probe, phase) {
+		status = `${tableRows.toLocaleString()} rows, ${phase}`;
+		const out = [];
+		const plot = plotOf().getBoundingClientRect();
+		const path = (t) => [0.5 + 0.3 * Math.cos(t / 450), 0.5 + 0.3 * Math.sin(t / 450)];
+		enter(...at(...path(0)));
+		pointer(svgOf(), moveType, ...at(...path(0)));
+		await sleep(400);
+		probe.setPhase(phase);
+		const start = performance.now();
+		for (let t = 0; t < 2000; t = performance.now() - start) {
+			await frame();
+			const ring = ringAt();
+			const [x, y] = at(...path(performance.now() - start));
+			pointer(svgOf(), moveType, x, y);
+			out.push({ t: performance.now() - start, x: x - plot.left, y: y - plot.top, ring });
+		}
+		probe.setPhase('between');
+		leave();
+		await sleep(300);
+		return out;
+	}
+
+	/** Until the tooltip shows a dot, or `most` ms have passed: how long it took, or null. */
+	async function untilShown(most) {
+		const start = performance.now();
+		// It hides as the chart sets off.
+		await frame();
+		await frame();
+		while (shownId() === null) {
+			if (performance.now() - start > most) return null;
+			await frame();
+		}
+		return performance.now() - start;
+	}
+
+	async function zoomed(probe, phase) {
+		const out = [];
+		const [x, y] = at(0.45, 0.5);
+		enter(x, y);
+		pointer(svgOf(), moveType, x, y);
+		await sleep(600);
+		probe.setPhase(phase);
+		const look = async (what) => {
+			status = `${tableRows.toLocaleString()} rows, ${phase}: ${what}`;
+			const backMs = await untilShown(4000);
+			const shown = [];
+			for (let i = 0; i < 5; i++) {
+				await sleep(50);
+				const before = shownId();
+				const changed = changedFrom(before);
+				const moved = performance.now();
+				const to = at(0.42 + 0.03 * i, 0.46 + 0.02 * i);
+				pointer(svgOf(), moveType, ...to);
+				const id = await changed;
+				shown.push({ id: shownId(), ms: id === before ? null : performance.now() - moved });
+			}
+			pointer(svgOf(), moveType, x, y);
+			await sleep(100);
+			out.push({ what, backMs, shown });
+		};
+		const event = (type, more) =>
+			svgOf().dispatchEvent(
+				new (type === 'wheel' ? WheelEvent : MouseEvent)(type, {
+					bubbles: true,
+					cancelable: true,
+					clientX: x,
+					clientY: y,
+					...more
+				})
+			);
+		for (const [what, steps] of [
+			['a bit', 3],
+			['further', 8]
+		]) {
+			for (let i = 0; i < steps; i++) {
+				event('wheel', { deltaY: -100 });
+				await sleep(40);
+			}
+			await look(what);
+		}
+		event('dblclick', {});
+		await look('reset');
+		probe.setPhase('between');
+		leave();
+		await sleep(300);
+		return out;
+	}
+
 	/** The pan image drawn ahead, again and again, the pointer moving in every frame of it. */
 	async function slices(probe, phase) {
 		const stats = gpuCoordinator.panImageStats;
@@ -297,6 +402,8 @@
 		await sleep(1000);
 		tier.picked = await hovers(probe, `${label}/picked`, true);
 		tier.wrong = tier.picked.filter((h) => h.id !== (h.want?.id ?? null)).length;
+		tier.movingPicked = await moving(probe, `${label}/moving-picked`);
+		tier.zoomed = await zoomed(probe, `${label}/zoomed`);
 		tier.slicesPicked = await slices(probe, `${label}/slices-picked`);
 		probe.setPhase('setup');
 		await show(name, rows, { pick: true, tooltip: false });
@@ -304,6 +411,7 @@
 		probe.setPhase('setup');
 		await show(name, rows, { pick: false, tooltip: true });
 		tier.lookedUp = await hovers(probe, `${label}/looked-up`, false);
+		tier.movingLookedUp = await moving(probe, `${label}/moving-looked-up`);
 	}
 
 	async function runSession() {
@@ -365,7 +473,7 @@
 	<h2>Hovering a large scatter</h2>
 	<p>
 		<button disabled={started || failed || !table} onclick={runSession}>
-			Run session (~1.5 min)
+			Run session (~2 min)
 		</button>
 		Keep this tab in front and the mouse still until it says Done.
 	</p>

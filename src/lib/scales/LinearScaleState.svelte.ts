@@ -50,6 +50,12 @@ const TWEEN_PRECISION = 1e-4;
  */
 const REST_POSITION = 1e-5;
 const REST_VELOCITY = 1e-4;
+/**
+ * Where a scale has stopped as far as the eye can tell (looksAtRest): within half
+ * a pixel of its target on a 1000 px axis, moving slower than 20 px a second.
+ */
+const LOOKS_AT_REST_POSITION = 5e-4;
+const LOOKS_AT_REST_VELOCITY = 2e-2;
 
 /**
  * The floor of a tween's `a` (target width over drawn width): the drawn
@@ -785,6 +791,18 @@ export class LinearScaleState {
 		const pair = this.#springPair;
 		const span = Math.abs(pair.targetB - pair.targetA) || 1;
 		return pair.isAtRest(span * REST_POSITION, span * REST_VELOCITY);
+	}
+
+	/**
+	 * Whether what the scale places has stopped as far as the eye can tell: a
+	 * reset is there for a third of a second before `isAtRest` lets go of it.
+	 * Labels that still fade move nothing.
+	 */
+	looksAtRest(): boolean {
+		if (this.#tween || this.#zoomAccumulator.hasUpdates) return false;
+		const pair = this.#springPair;
+		const span = Math.abs(pair.targetB - pair.targetA) || 1;
+		return pair.isAtRest(span * LOOKS_AT_REST_POSITION, span * LOOKS_AT_REST_VELOCITY);
 	}
 
 	/**
