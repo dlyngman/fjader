@@ -192,6 +192,31 @@ function running() {
 	return t;
 }
 
+describe('a path mark’s facets', () => {
+	const grid = (bins: number, facetIds: number[]): Partial<CommitRows> => ({
+		layout: { kind: 'grid', facets: facetIds.length, bins, series: 1 },
+		facetIds
+	});
+
+	it('travel between results of the same facets', () => {
+		const t = setup();
+		t.columns.commit(...rows(8, grid(8, [-1, 0])));
+		t.calls.length = 0;
+		t.columns.commit(...moved(16, grid(16, [-1, 0])));
+		// Kept, to be resampled.
+		expect(t.calls).toEqual([]);
+	});
+
+	it('land where as many are others: no shape travels from one facet into another', () => {
+		const t = setup();
+		t.columns.commit(...rows(8, grid(8, [-1, 0])));
+		t.calls.length = 0;
+		const [commit, said] = moved(16, grid(16, [0, 1]));
+		t.columns.commit(commit, said);
+		expect(t.calls).toEqual([{ how: 'commit', commit: landed(commit) }]);
+	});
+});
+
 describe('a path mark’s columns, at rest', () => {
 	it('hand the first commit straight to the renderer', () => {
 		const t = setup();

@@ -46,6 +46,8 @@ function fakes() {
 			this.destroyed = true;
 		}
 	});
+	/** What was last written to each buffer, by its label. */
+	const written = new Map<string, number[]>();
 	const device = {
 		createBuffer: ({ label, size }: { label: string; size: number }) => buffer(label, size),
 		createShaderModule: () => ({}),
@@ -55,7 +57,12 @@ function fakes() {
 		createBindGroup: ({ entries }: { entries: { resource: { buffer: FakeBuffer } }[] }) => ({
 			buffers: entries.map((e) => e.resource.buffer)
 		}),
-		queue: { writeBuffer() {} }
+		queue: {
+			writeBuffer(b: FakeBuffer, _at: number, data: ArrayLike<number>, from = 0, n?: number) {
+				if (data instanceof Float32Array)
+					written.set(b.label, [...data.subarray(from, from + (n ?? data.length))]);
+			}
+		}
 	} as unknown as GPUDevice;
 	/** The buffers each dispatch was bound to. */
 	const bound: { kernel: string; buffers: FakeBuffer[] }[] = [];
@@ -120,7 +127,7 @@ function fakes() {
 		for (const b of gone) b.destroy();
 		return [...log];
 	};
-	return { device, host, slots, asked, bound, frame, buffer };
+	return { device, host, slots, asked, bound, frame, buffer, written };
 }
 
 const linear = (min: number, max: number): PathScale => ({
@@ -229,6 +236,16 @@ describe('a path’s transition', () => {
 			'line-samples-0-to',
 			'line-samples-0-resolved'
 		]);
+	});
+
+	it('names each sample’s facet by its id, not by its place among the rows', () => {
+		const t = setup();
+		// As a padded result has them: a value its dim does not hold comes first.
+		const plan = { ...t.plan(1), facets: 3, facetIds: [-1, 0, 4], stride: 2, segCap: 1 };
+		t.transition.arm(t.side(8, 'old'), plan);
+		t.frame();
+		t.transition.start(t.side(8, 'new'));
+		expect(t.written.get('line-facet')).toEqual([-1, -1, -1, -1, 0, 0, 0, 0, 4, 4, 4, 4]);
 	});
 
 	it('extracts the old side from the rows it was armed with, and the new from the new', () => {
