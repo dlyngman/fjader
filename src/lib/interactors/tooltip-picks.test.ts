@@ -16,8 +16,6 @@ let atRest: boolean;
 let asked: Asked[];
 let now: number;
 const queries: string[] = [];
-/** What a lookup in a table finds, or nothing. */
-let bandRow: Record<string, unknown> | null = null;
 
 const settle = async () => {
 	for (let i = 0; i < 10; i++) await Promise.resolve();
@@ -84,7 +82,7 @@ function manager(order: string[] = []) {
 		{
 			query: async (sql: string) => {
 				queries.push(sql);
-				return Object.assign(bandRow ? [bandRow] : [], { schema: { fields: [] } });
+				return Object.assign([], { schema: { fields: [] } });
 			}
 		} as never,
 		{ xScale: scale, yScale: scale, xScaleState: null, yScaleState: null } as never,
@@ -97,7 +95,6 @@ beforeEach(() => {
 	atRest = true;
 	asked = [];
 	queries.length = 0;
-	bandRow = null;
 	now = 1000;
 	vi.spyOn(performance, 'now').mockImplementation(() => now);
 });
@@ -187,24 +184,6 @@ describe('a hover on a picked mark', () => {
 		tm.beforeFrame();
 		await asked[0].answer({ row: 0, x: 33, y: 44 });
 		expect(tm.matchedPoints[0]).toMatchObject({ screenX: 33, screenY: 44 });
-	});
-
-	it('is shown over a mark that knows only its band (a violin’s curve over its bars)', async () => {
-		const tm = manager();
-		bandRow = { x: 0, _distance: 0 };
-		tm.registerMark('curve', {
-			tempTable: '_tt_curve',
-			markType: 'areax',
-			scaleTypes: { x: 'linear', y: 'linear' },
-			wholeBand: true
-		});
-		register(tm, 'bars', { rows: [{ kind: 'a' }] });
-		tm.updatePosition(1, 2, 30, 40);
-		tm.beforeFrame();
-		await asked[0].answer({ row: 0, distance: 3 });
-		expect(queries).toHaveLength(1);
-		expect(tm.currentMarkId).toBe('bars');
-		expect(tm.visible).toBe(true);
 	});
 
 	it('names a violin’s curve: its band, its group, the bin’s range and its spread', async () => {

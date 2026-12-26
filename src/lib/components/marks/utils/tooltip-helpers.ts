@@ -29,8 +29,6 @@ interface TooltipConfigParams {
 	offScaleAxes?: { x: boolean; y: boolean };
 	columns?: Record<string, unknown>;
 	bandAxes?: { x?: boolean; y?: boolean };
-	/** The mark is grouped: a lookup knows the band under the pointer, not the sub-band. */
-	wholeBand?: boolean;
 	/** The mark's rows are picked among its shapes on the GPU: no table is looked up. */
 	pick?: TooltipPick;
 	colorColumn?: string;
@@ -76,7 +74,6 @@ interface TooltipConfig {
 	displayFields?: string[] | null;
 	displayLabels?: Record<string, string> | null;
 	otherStats?: (point: Record<string, unknown>) => OtherRowStats | null;
-	wholeBand?: boolean;
 	pick?: TooltipPick;
 	enabled: boolean;
 }
@@ -89,7 +86,6 @@ export function buildTooltipConfig({
 	offScaleAxes,
 	columns,
 	bandAxes,
-	wholeBand,
 	pick,
 	colorColumn,
 	markColor,
@@ -112,7 +108,6 @@ export function buildTooltipConfig({
 			y: chartContext.scaleTypes?.y
 		},
 		...(columns && { columns }),
-		...(wholeBand && { wholeBand }),
 		...(pick && { pick }),
 		channelFields,
 		...(offScaleAxes && { offScaleAxes }),
