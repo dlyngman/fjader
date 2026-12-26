@@ -1,4 +1,5 @@
 import { noteTransition, transitionsObserved } from '$lib/animation/transition-log';
+import { grownBytes } from './device-limits';
 import {
 	RESOLVE_IMMEDIATE_SIZE,
 	SCALED_RESOLVE_IMMEDIATE_SIZE,
@@ -1521,8 +1522,7 @@ export class MorphedChannels implements MorphWork {
 			if (!keepResolved) this.#host.retire(previous.resolved);
 		}
 
-		const BLOCK = 256;
-		const size = (Math.ceil(Math.ceil(required * 1.5) / BLOCK) * BLOCK + 3) & ~3;
+		const size = grownBytes(required, this.#device);
 		const usage = GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC;
 		const make = (role: string) =>
 			this.#device.createBuffer({ size, usage, label: `${this.#label}-${binding}-${role}` });

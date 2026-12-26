@@ -1,4 +1,5 @@
 import { noteTransition, transitionsObserved } from '$lib/animation/transition-log';
+import { grownBytes } from './device-limits';
 import {
 	MorphedChannels,
 	type ChannelScale,
@@ -354,7 +355,7 @@ export class PathTransition implements MorphWork {
 		const grow = (buffer: GPUBuffer | null, floats: number, role: string): GPUBuffer => {
 			if (buffer && buffer.size >= floats * 4) return buffer;
 			if (buffer) this.#host.retire(buffer);
-			return make(Math.ceil(floats * 1.5), role);
+			return make(grownBytes(floats * 4, this.#device) / 4, role);
 		};
 		this.#oldVertices = grow(this.#oldVertices, vertices, 'old');
 		this.#newVertices = grow(this.#newVertices, vertices, 'new');

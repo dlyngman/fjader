@@ -26,10 +26,19 @@ A living reference for what fjader passes to WebGPU, where each kind of state li
 | `maxImmediateSize`                |         **64 B** |                      64 B | **Full on every device.** `ChartScales` is 64 B everywhere; nothing more fits.                                     |
 | `maxUniformBuffersPerShaderStage` |               12 |                        12 | Comfortable headroom.                                                                                              |
 | `maxUniformBufferBindingSize`     |           64 KiB |                    64 KiB | Text atlas entry table (`TextAtlasEntries`) is 64 KiB (hard cap: 4,096 entries).                                   |
-| `maxStorageBufferBindingSize`     |          128 MiB |                     4 GiB | 33.5M `f32` rows per column; 4.2M rows for a 32 B `Record`.                                                        |
+| `maxStorageBufferBindingSize`     |          128 MiB |                     4 GiB | 33.5M `f32` rows per column; 4,194,240 rows for a 32 B `Record` (one dispatch reaches 64 fewer than it holds).     |
 | `maxBindGroups`                   |                4 |                         4 | fjader uses 3 (`@group(0)`–`@group(2)`); `@group(3)` stays free.                                                   |
 | `maxVertexBuffers`                |                8 |                         8 | Separate budget from storage buffers (used for geometry + instance-rate attributes).                               |
 | `maxTextureDimension2D`           |             8192 |                     16384 | Constrains atlas growth and any future shared multi-chart canvas.                                                  |
+
+#### Holding sizes to the limits (`src/lib/gpu/device-limits.ts`)
+
+One bind group or dispatch over a limit rejects the frame's submit, and with it **every** chart. So sizes are held before anything is encoded:
+
+- **A buffer** grows by half, never past what may be bound (`grownBytes`).
+- **A dispatch** has at most 65,535 workgroups an axis. A kernel over more rows either strides (`workgroupsFor`, `stridedLoop`: 64 rows a workgroup) or takes several lines (`dispatchLines`, `rowOf(gid)`: M4, whose subgroup operations need uniform control flow, which a loop would break).
+- **A commit of more rows than fit** is refused whole (`BaseGPURenderer.refused`): the mark draws nothing and its chart says why, until a commit fits. Never the first rows that fit, which would look like all of them.
+- **M4** keeps 24 bytes a bin of each series, so it is the series that count: about 2,800 at 2,000 bins. Past that (`M4Decimator.refused`) the line draws its rows as they are, which loses nothing and is not said.
 
 ---
 

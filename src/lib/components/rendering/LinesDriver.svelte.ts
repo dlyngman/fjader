@@ -902,6 +902,7 @@ ${flatWGSL}	    // Project segment endpoints to pixel space
 		gpuCoordinator.registerComputeWork(
 			m4ComputeKey,
 			(commandEncoder) => {
+				if (renderer.refused) return;
 				inputs.x = renderer.getBuffer(BINDINGS.X);
 				inputs.y = renderer.getBuffer(BINDINGS.Y);
 				inputs.series = renderer.getBuffer(BINDINGS.SERIES);

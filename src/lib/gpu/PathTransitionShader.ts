@@ -1,4 +1,5 @@
 import { CURVE_CONFIGS, getCurveResolution, getCurveWGSL } from './CurveShaderLib';
+import { MAX_WORKGROUPS } from './device-limits';
 import { NAN_WGSL } from './NanShaderLib';
 import type { FoldScaleKind } from './ScaleNormalize';
 import type { CurveType } from '$lib/types';
@@ -83,7 +84,8 @@ export function transitionBudget(
 	slots: number,
 	curve: CurveType
 ): { stride: number; segCap: number } | null {
-	if (points < 1 || slots < 1) return null;
+	// A workgroup a slot.
+	if (points < 1 || slots < 1 || slots > MAX_WORKGROUPS) return null;
 	const resolution = getCurveResolution(curve);
 	const limit = Math.min(TRANSITION_SLOT_MAX, Math.floor(TRANSITION_TOTAL_MAX / slots));
 	// The fewest vertices a slot may need. A point before a gap is two (itself,

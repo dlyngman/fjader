@@ -32,6 +32,7 @@ import {
 	type PlacementConfig
 } from '$lib/gpu/placement';
 import type { PickSource } from '$lib/gpu/Picks';
+import { grownBytes, maxPlacedRows, maxStorageBytes, maxStorageRows } from '$lib/gpu/device-limits';
 
 export interface RendererOptions {
 	zIndex?: number;
@@ -45,6 +46,12 @@ export interface RendererOptions {
 	space?: 'plot' | 'cell';
 	/** A recompile for changed scale types failed (`syncScaleTypes`, which never rejects). */
 	onError?: (error: unknown) => void;
+	/**
+	 * A commit has more rows than this device's buffers hold, and the layer
+	 * draws nothing (`refused`): how many, and the most it draws. null: one
+	 * after it fits. Once each time it changes.
+	 */
+	onRefused?: (rows: { readonly rows: number; readonly most: number } | null) => void;
 	/** Where this renderer's `layerAlpha` uniform lives, for presence/handoff fades. */
 	layerAlpha?: { binding: number; offset: number } | null;
 	/**
@@ -689,6 +696,7 @@ export class BaseGPURenderer {
 		this.#xScaleType = options.xScaleType || 'linear';
 		this.#yScaleType = options.yScaleType || 'linear';
 		this.#onError = options.onError ?? null;
+		this.#onRefused = options.onRefused ?? null;
 		this.#layerAlphaSlot = options.layerAlpha ?? null;
 		this.#colorIndexSlot = options.colorScaleIndex ?? null;
 		this.#opacitySlot = options.opacity ?? null;
@@ -765,6 +773,16 @@ export class BaseGPURenderer {
 	drawImageSlice: ((pass: GPURenderPassEncoder, slice: number) => boolean) | null = null;
 
 	#onError: ((error: unknown) => void) | null;
+	#onRefused: RendererOptions['onRefused'] | null;
+	#refused = false;
+	/**
+	 * Whether the last commit had more rows than a buffer holds: none of it is
+	 * on the GPU, and the layer neither draws nor is placed. What reads its
+	 * buffers in the frame (a decimator) must not either.
+	 */
+	get refused(): boolean {
+		return this.#refused;
+	}
 	#getCommitRest: (() => (() => void) | null | undefined) | null;
 	#valueScale: (() => ChannelScale | null) | null;
 	#originsFrom:
@@ -1298,19 +1316,32 @@ export class BaseGPURenderer {
 	}
 
 	#applyCommit(commit: RendererCommit): void {
+		const tooMany = this.#tooMany(commit);
+		if (tooMany) {
+			this.#refuse(tooMany);
+			return;
+		}
+		const wasRefused = this.#refused;
+		if (wasRefused) {
+			this.#refused = false;
+			this.#onRefused?.(null);
+		}
 		// Positions counted from another origin than the last commit's land at
 		// once. Keep it: a plain (unscaled) resolve mixes values, which would
 		// then mix offsets from two origins; only a value-axis channel resolved
 		// through each side's own params (fromP, toP) could travel across one.
 		const originX = commit.originX ?? 0;
 		const originY = commit.originY ?? 0;
-		this.#originMovedNow = originX !== this.#committedX || originY !== this.#committedY;
+		const originMoved = originX !== this.#committedX || originY !== this.#committedY;
+		// After a commit that was refused, too: what is on the GPU is older than
+		// it, and nothing may travel from there.
+		this.#originMovedNow = originMoved || wasRefused;
 		// An outgoing set counts from the old origins, which this frame's
 		// immediates no longer say: it ends.
 		if (this.#originMovedNow && this.#outgoing) this.#endCrossfade();
 		if (this.#originMovedNow) {
 			const forced = !!commit.morphed && commit.morphed.land !== 'all';
-			if (transitionsObserved()) this.#noteOrigin(originX, originY, forced);
+			if (originMoved && transitionsObserved()) this.#noteOrigin(originX, originY, forced);
 			this.#committedX = originX;
 			this.#committedY = originY;
 			if (forced) commit = { ...commit, morphed: { ...commit.morphed!, land: 'all' } };
@@ -1346,6 +1377,40 @@ export class BaseGPURenderer {
 		}
 		this.#writeRest(commit);
 		this.#notifyCommitRest(Boolean(morphed));
+	}
+
+	/** How many rows `commit` has and the most this layer can draw, where it has more; else null. */
+	#tooMany(commit: RendererCommit): { rows: number; most: number } | null {
+		const device = this.#device;
+		if (!device) return null;
+		let bytes = 0;
+		for (const [, given] of commit.columns) {
+			if (given !== null && !isGpuColumn(given)) bytes = Math.max(bytes, given.byteLength);
+		}
+		for (const [, data] of commit.morphed?.channels ?? []) bytes = Math.max(bytes, data.byteLength);
+		for (const [, data] of commit.vertex ?? []) bytes = Math.max(bytes, data.byteLength);
+		const rows = commit.count ?? bytes / 4;
+		if (rows === 0) return null;
+		let most = maxStorageRows(device);
+		if (bytes > maxStorageBytes(device))
+			most = Math.min(most, maxStorageRows(device, bytes / rows));
+		const placement = this.#placement;
+		if (placement) {
+			most = Math.min(most, maxPlacedRows(device, placement.recordStride, PLACEMENT_WORKGROUP));
+		}
+		return rows > most ? { rows, most } : null;
+	}
+
+	/** Draw nothing, and say so: never the first rows that fit, which would look like all of them. */
+	#refuse(tooMany: { rows: number; most: number }): void {
+		if (this.#hold) this.#releaseHold();
+		if (this.#outgoing) this.#endCrossfade();
+		this.#morphOnGpu = null;
+		this.#drawnRows = null;
+		this.#refused = true;
+		if (this.#instanceCount !== 0) this.#setCountNow(0);
+		this.invalidateLayer();
+		this.#onRefused?.(tooMany);
 	}
 
 	/**
@@ -1623,13 +1688,8 @@ export class BaseGPURenderer {
 			// that binds it may still read the rows the last frame drew.
 			if (buffer) this.#gpuCoordinator.retire(buffer);
 
-			// Smart resizing (1.5x growth) to prevent thrashing
-			const MEMORY_BLOCK_SIZE = 256;
-			const desiredSize = Math.ceil(requiredSize * 1.5);
-			const size = (Math.ceil(desiredSize / MEMORY_BLOCK_SIZE) * MEMORY_BLOCK_SIZE + 3) & ~3;
-
 			buffer = this.#device.createBuffer({
-				size,
+				size: grownBytes(requiredSize, this.#device),
 				// COPY_SRC: a rebin crossfade copies the rows drawn (#takeOutgoing).
 				usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST | GPUBufferUsage.COPY_SRC,
 				label: `${this.#markType}-binding-${binding}`
@@ -1976,12 +2036,8 @@ export class BaseGPURenderer {
 		if (!buffer || buffer.size < requiredSize) {
 			if (buffer) this.#gpuCoordinator.retire(buffer);
 
-			const MEMORY_BLOCK_SIZE = 256;
-			const desiredSize = Math.ceil(requiredSize * 1.5);
-			const size = (Math.ceil(desiredSize / MEMORY_BLOCK_SIZE) * MEMORY_BLOCK_SIZE + 3) & ~3;
-
 			buffer = this.#device.createBuffer({
-				size,
+				size: grownBytes(requiredSize, this.#device),
 				// STORAGE too: a placement kernel reads seams and facet indices as
 				// storage, having no vertex input.
 				usage:
@@ -2144,7 +2200,7 @@ export class BaseGPURenderer {
 		if (!placement || !this.#device) return;
 		const needed = Math.max(1, count) * placement.recordStride;
 		if (this.#record && this.#record.size >= needed) return;
-		const size = Math.ceil((needed * 1.5) / 256) * 256;
+		const size = grownBytes(needed, this.#device);
 		if (this.#record) this.#gpuCoordinator.retire(this.#record);
 		this.#record = this.#device.createBuffer({
 			size,
@@ -2846,6 +2902,7 @@ export class BaseGPURenderer {
 	/** The layer's draw, with an outgoing set drawn first (under it) while one exists. */
 	#withOutgoing(draw: (pass: GPURenderPassEncoder) => void): (pass: GPURenderPassEncoder) => void {
 		return (pass) => {
+			if (this.#refused) return;
 			const out = this.#outgoing;
 			const live = this.#perDataBindGroup;
 			if (out?.drawGroup && live && out.count > 0) {
@@ -3008,7 +3065,7 @@ export class BaseGPURenderer {
 		const record = placement
 			? this.#twin(
 					'record',
-					Math.ceil((Math.max(1, count) * placement.recordStride * 1.5) / 256) * 256,
+					grownBytes(Math.max(1, count) * placement.recordStride, this.#device),
 					GPUBufferUsage.STORAGE
 				)
 			: null;
@@ -3220,7 +3277,9 @@ export class BaseGPURenderer {
 
 		for (const chartId of chartIds) {
 			const control = this.#gpuCoordinator.registerLayer(chartId, {
-				draw: drawFunction,
+				draw: (pass) => {
+					if (!this.#refused) drawFunction(pass);
+				},
 				markType: this.#markType,
 				renderer: this,
 				componentId: this.#rendererId,

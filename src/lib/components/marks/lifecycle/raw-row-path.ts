@@ -1,3 +1,4 @@
+import { maxStorageRows, type BufferLimits } from '$lib/gpu/device-limits';
 import type { TableRows } from '$lib/query-engine/table-columns';
 
 /**
@@ -48,12 +49,13 @@ const no = (why: string): RawRowPath => ({ ok: false, why });
  */
 const NOT_ONE_ROW = /\bselect\b|\bover\s*\(/i;
 
-/** The most rows a resident f32 column may have on `limits`. */
-export function maxResidentRows(limits: {
-	maxBufferSize: number;
-	maxStorageBufferBindingSize: number;
-}): number {
-	return Math.floor(Math.min(limits.maxBufferSize, limits.maxStorageBufferBindingSize) / 4);
+/**
+ * The most rows a mark may draw from resident columns on `limits`: what its
+ * widest buffer a row holds. `rowBytes`: 4 for a mark that draws its columns
+ * as they are; a mark that places its rows says its record's.
+ */
+export function maxResidentRows(limits: BufferLimits, rowBytes = 4): number {
+	return maxStorageRows({ limits }, rowBytes);
 }
 
 export function rawRowPath(facts: RawRowFacts): RawRowPath {

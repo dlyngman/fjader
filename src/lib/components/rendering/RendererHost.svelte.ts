@@ -155,6 +155,7 @@ export class RendererHost {
 		// What it said of itself goes with it: a renderer torn down while its
 		// mark stays (an area's outline) must not leave its problem behind.
 		this.#resolve();
+		this.#sayRows(null);
 		this.#destroyed = true;
 		this.#detachPresence?.();
 		this.#detachPresence = null;
@@ -317,7 +318,8 @@ export class RendererHost {
 					console.error(`${this.#options.label ?? markType} renderer recompile failed:`, error);
 					this.error = (error as Error).message;
 					this.#report(this.error);
-				}
+				},
+				onRefused: (tooMany) => this.#sayRows(tooMany)
 			});
 			// Seed `layerAlpha = 0` before publishing `renderer` when its mark is
 			// fading in (e.g. show after hide or late `addMark`), so the first commit
@@ -394,5 +396,26 @@ export class RendererHost {
 		const { markId, chartContext } = this.#options;
 		if (!markId || this.#destroyed) return;
 		chartContext.config?.resolve?.(markId, this.#kind);
+	}
+
+	/** More rows than the device's buffers hold (BaseGPURenderer `onRefused`), said until a commit fits. */
+	#sayRows(tooMany: { rows: number; most: number } | null): void {
+		const { markId, chartContext } = this.#options;
+		if (!markId || this.#destroyed) return;
+		// A renderer's kind: a setup of its mark leaves it standing (#ownProblems).
+		const kind = `${this.#kind}:rows`;
+		if (!tooMany) {
+			chartContext.config?.resolve?.(markId, kind);
+			return;
+		}
+		const [rows, most] = [tooMany.rows, tooMany.most].map((n) => n.toLocaleString('en-US'));
+		chartContext.config?.report?.({
+			markId,
+			kind,
+			severity: 'fatal',
+			message:
+				`draws nothing: it has ${rows} rows, and a GPU buffer here holds ${most} of them. ` +
+				'Filter or aggregate them.'
+		});
 	}
 }
