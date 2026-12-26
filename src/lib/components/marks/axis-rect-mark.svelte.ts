@@ -17,12 +17,9 @@ import {
 	buildConstantsFromChannels,
 	resolveChannelData,
 	computeInstanceCount,
-	BOX_REACH,
-	rowPick,
 	buildTooltipConfig,
 	MarkColor,
-	inferMarkScaleType,
-	resolveTip
+	inferMarkScaleType
 } from './utils';
 import { buildReactiveConfig } from './utils/reactive-config';
 import { withBinStat, withImplicitStack, type BinStat } from '$lib/transforms';
@@ -190,7 +187,7 @@ export function axisRectMark(host: MarkHost, rect: AxisRectChannels): void {
 			V
 		)
 	);
-	const resolvedTip = $derived(resolveTip(entry.tip, channelSelect));
+	const resolvedTip = $derived(violin.resolveTip(channelSelect));
 
 	// See distributionFit: a total over bins that follow the view fits its axis by default.
 	const resolvedFit = $derived(
@@ -401,19 +398,8 @@ export function axisRectMark(host: MarkHost, rect: AxisRectChannels): void {
 				channelFields: setup!.channelFieldMap,
 				offScaleAxes: setup!.offScaleAxes,
 				colorColumn: 'fill',
-				bandAxes: spreads ? { [V]: true } : { [E]: true },
-				// A violin's bar: where it is in its band, only the GPU knows.
-				...(spreads && {
-					pick: rowPick(
-						BOX_REACH,
-						() => driver.current,
-						() => setup
-					)
-				}),
-				...(violin.grouping.ownField && {
-					seriesColumn: GROUP_CHANNEL,
-					markSeries: { scaleState: violin.grouping.scale }
-				}),
+				bandAxes: { [E]: true },
+				...violin.tooltip(() => driver.current, resolvedTip),
 				markColor,
 				displayFields: resolvedTip.displayFields,
 				displayLabels: resolvedTip.displayLabels

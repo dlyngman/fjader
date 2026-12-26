@@ -159,6 +159,7 @@
 	};
 	let violins = $state('area 1 each');
 	let outlined = $state(true);
+	let densityTip = $state(false);
 	const COLUMN_TITLES = {
 		default: {},
 		'at 32': { titleOffset: 32 },
@@ -918,12 +919,15 @@
 			narrow curve may reach into its neighbour's band. Zoom the mass axis: the bins change, and
 			each curve goes over to its new shape in its own band, its outline with it. Not smoothed, the
 			counts fall as the bins get finer, and the widths stay. Hovering a curve names its species,
-			the nearest bin and its width there; a click on it selects the species, one beside it clears.
+			the nearest bin and how much of the curve lies below it (about 50% at the median); not
+			smoothed, the count too, and zoomed in then the count alone. A click on it selects the
+			species, one beside it clears.
 		</p>
 		{#each Object.keys(VIOLINS) as name (name)}
 			<label><input type="radio" value={name} bind:group={violins} /> {name}</label>
 		{/each}
 		<label><input type="checkbox" bind:checked={outlined} /> outlined</label>
+		<label><input type="checkbox" bind:checked={densityTip} /> tip asks for the density too</label>
 		<div class="panel tall">
 			<ChartContainer xLabel="species" yLabel="body mass (g)">
 				<Frame /><AxisLeft /><AxisBottom />
@@ -933,6 +937,7 @@
 					y={bin('body_mass', { steps: 60 })}
 					fill="species"
 					strokeWidth={outlined ? undefined : 0}
+					tip={densityTip ? ['x', 'y', 'percentile', 'density'] : undefined}
 					transforms={VIOLINS[violins]}
 					selection="flipper"
 				/>
@@ -1030,7 +1035,7 @@
 			Brush the flipper lengths below and zoom the mass axis: every curve keeps to its own part. A
 			click in the legend dims the others. Where the colours are the species, the axis names the
 			sexes in a second row. Hovering names the species and the sex of the curve under the pointer,
-			and the median near its line.
+			and the median near its line; the curve beside a median is at about 50%.
 		</p>
 		{#each Object.keys(SHARED) as name (name)}
 			<label><input type="radio" value={name} bind:group={shared} /> {name}</label>

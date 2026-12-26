@@ -93,7 +93,7 @@ records, or a mark's own rows ──► search: one candidate a workgroup ──
   - Grouped rules and ticks (`rules-pick.ts`): placed by the draw's own sub-band code. Within 4 px of a line counts as **on** it, so a median wins over the box it lies in, by the order they are drawn in.
   - The last three are kernels on one base (`kernel-pick.ts`): the draw's buffers in `@group(1)`, then the pick's parameters and its candidates.
 - No cell of a facet grid is picked: none has a tooltip.
-- A row drawn from its table is then fetched by its number (`tableRowSql`); one drawn from a result is read from it.
+- A row drawn from its table is then fetched by its number (`tableRowSql`); one drawn from a result is read from it. A violin adds how much of its own curve lies below the bin (`violin-tip.ts`), from the totals under its `kde()`: one pass over the lane's bins, no query.
 
 ### 3.2 Sub-band grouping (`src/lib/gpu/sub-band.ts`)
 

@@ -13,6 +13,10 @@ import { BandSpread } from './BandSpread.svelte';
 import { toFloat32 } from './channel-resolution';
 import type { MarkColor } from './MarkColor.svelte';
 import { GROUP_CHANNEL, MarkGroup } from './MarkGroup.svelte';
+import type { PickSource } from '$lib/gpu/Picks';
+import { resolveTip, type ResolvedTip } from './channel-field-map';
+import { BOX_REACH, rowPick } from './tooltip-helpers';
+import { shareBelow, violinTip, violinTipNames, withShare } from './violin-tip';
 
 /** What a violin's width counts when it is given no `spread`. */
 const ROWS = count();
@@ -190,6 +194,48 @@ export class Violin {
 			}
 		};
 	});
+
+	/** What its tooltip says of a bin beside its band and its range (violin-tip.ts). */
+	#tip = $derived.by(() => violinTip(this.value, this.#o.transforms()));
+
+	/** The mark's `tip`, resolved against its `select` and, for a violin, the names of its own. */
+	resolveTip(select: Record<string, unknown>): ResolvedTip {
+		return resolveTip(
+			this.#o.host.entry.tip,
+			select,
+			this.spreads ? violinTipNames(this.#tip) : undefined
+		);
+	}
+
+	/**
+	 * Its part of the mark's tooltip config, over the mark's own; nothing for a
+	 * mark that is none. Where a shape is in its band, only the GPU knows.
+	 */
+	tooltip(driver: () => { pickSource(): PickSource | null } | null, asked: ResolvedTip) {
+		if (!this.spreads) return {};
+		const { axis, host } = this.#o;
+		const { grouping } = this;
+		const bin = axis === 'x' ? 'y' : 'x';
+		return {
+			bandAxes: { [axis]: true },
+			channelFields: { ...host.lifecycle?.channelFieldMap, spread: this.#tip.spread },
+			pick: rowPick(
+				BOX_REACH,
+				driver,
+				() => host.lifecycle,
+				(rows, row, found) => {
+					const tip = this.#tip;
+					const share =
+						tip.share && 'data' in rows ? shareBelow(rows, row, bin, tip.perWidth) : null;
+					return withShare(found, share, tip, asked.displayFields);
+				}
+			),
+			...(grouping.ownField && {
+				seriesColumn: GROUP_CHANNEL,
+				markSeries: { scaleState: grouping.scale }
+			})
+		};
+	}
 
 	/** Each row's lane: its band, series and group (gpu/lane-code.ts); null until a result. */
 	lanes: Float32Array | null = $derived.by(() => {

@@ -6,6 +6,7 @@
  */
 import type { Table } from '@uwdata/flechette';
 import type { DataAccessor } from '$lib/data/DataAccessor';
+import type { RowLayout } from './row-layout';
 import { NO_TYPES, temporalColumns, type FieldTypes } from '$lib/interactors/temporal-columns';
 import { exactAlias } from '$lib/sql/double-column';
 
@@ -24,6 +25,8 @@ export interface TableRowsDrawn {
 export interface ResultRows {
 	data: DataAccessor;
 	origins: { x?: number; y?: number };
+	/** A violin's: how its rows are laid out, and whether they are a bin window's only (shareBelow). */
+	bins?: { layout: RowLayout; windowed: boolean };
 }
 
 const POSITIONS = new Set(['x', 'x1', 'x2', 'y', 'y1', 'y2']);

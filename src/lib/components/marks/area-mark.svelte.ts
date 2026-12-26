@@ -20,10 +20,7 @@ import {
 	buildTooltipConfig,
 	MarkColor,
 	MarkSeries,
-	inferMarkScaleType,
-	resolveTip,
-	rowPick,
-	BOX_REACH
+	inferMarkScaleType
 } from './utils';
 import { buildReactiveConfig } from './utils/reactive-config';
 import { withImplicitStack } from '$lib/transforms';
@@ -211,7 +208,7 @@ export function areaMark(host: MarkHost, area: AreaChannels): void {
 		chartContext.config.binInheritanceFor(entry.table, rawSelect, takesPartInBins(entry.transforms))
 	);
 	const channelSelect = $derived(inheritSelectBins(rawSelect, binGrid));
-	const resolvedTip = $derived(resolveTip(entry.tip, channelSelect));
+	const resolvedTip = $derived(violin.resolveTip(channelSelect));
 
 	// The mark's fit (fitDomain), resolved: its value axis where the prop names none.
 	// A violin has no value axis to fit: its width settles by itself (BandSpread).
@@ -374,19 +371,7 @@ export function areaMark(host: MarkHost, area: AreaChannels): void {
 				offScaleAxes: setup!.offScaleAxes,
 				colorColumn: 'fill',
 				...(entry.by != null && { seriesColumn: 'by', markSeries }),
-				// Which curve of its band is under the pointer, only the GPU knows.
-				...(spreads && {
-					bandAxes: { [V]: true },
-					pick: rowPick(
-						BOX_REACH,
-						() => fill.current,
-						() => setup
-					)
-				}),
-				...(violin.grouping.ownField && {
-					seriesColumn: GROUP_CHANNEL,
-					markSeries: { scaleState: violin.grouping.scale }
-				}),
+				...violin.tooltip(() => fill.current, resolvedTip),
 				// Stacked areas: containment-based proximity (V0 ≤ cursor ≤ V1)
 				// A bin() on the dimension shows as its range, not as one of its three values.
 				columns: {

@@ -154,12 +154,17 @@ export const DOT_REACH = 30;
 export function rowPick(
 	reach: number,
 	driver: () => { pickSource(): PickSource | null } | null,
-	lifecycle: () => MarkLifecycleV2 | null
+	lifecycle: () => MarkLifecycleV2 | null,
+	/** What the mark's own tooltip adds to a row, or leaves out. */
+	adds?: (rows: DrawnRows, row: number, found: Record<string, unknown>) => Record<string, unknown>
 ): TooltipPick {
 	return {
 		reach,
 		source: () => driver()?.pickSource() ?? null,
-		row: async (rows, row, hover) =>
-			(await lifecycle()?.readPicked(rows as DrawnRows, row, hover)) ?? null
+		row: async (rows, row, hover) => {
+			const found = (await lifecycle()?.readPicked(rows as DrawnRows, row, hover)) ?? null;
+			if (!found || !adds) return found;
+			return { ...found, row: adds(rows as DrawnRows, row, found.row) };
+		}
 	};
 }

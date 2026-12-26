@@ -24,7 +24,8 @@
 		/**
 		 * With a category on `y` and `bin()` on `x`: a histogram-violin, a
 		 * histogram for each category across its band. How wide it is at each bin: a
-		 * count unless this names another measure. The widest fills its band.
+		 * count unless this names another measure. The widest fills its band. Its
+		 * tooltip says how much of the shape lies below the bin, as AreaMarkX's.
 		 */
 		spread?: FieldRef;
 		/**
