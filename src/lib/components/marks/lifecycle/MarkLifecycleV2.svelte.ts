@@ -135,7 +135,8 @@ import {
 import { combinesSeries, isKdeTransform, kdeCommon } from '$lib/transforms/kde';
 import { withLaneCode } from '$lib/transforms/lane-code';
 import { exactMeasures } from './exact-measures';
-import { pickedRow, type DrawnRows } from './picked-row';
+import { pickedRow, type DrawnRows, type ResultRows } from './picked-row';
+import { curveTip, resultRowOf, shareBelow, withShare } from '../utils/distribution-tip';
 import { temporalColumns, type FieldTypes } from '$lib/interactors/temporal-columns';
 import { kdeSpillOf, kdeSpillSelect, kdeSquaresOf, type KdeSpill } from './kde-spill';
 import { kdeAxisTitle, rebinChangesUnit, withDistributionAxis } from './distribution-axis';
@@ -3566,14 +3567,47 @@ export class MarkLifecycleV2 {
 			const tableVersion = this.#columns.held?.tableVersion;
 			return tableVersion === undefined ? null : { table: this.#config.table, tableVersion };
 		}
+		return this.#resultRows;
+	});
+
+	/** The result's rows, to read one of: null before the first, and of a table's. */
+	#resultRows: ResultRows | null = $derived.by(() => {
 		const data = this.data;
 		if (!data) return null;
 		const origins = untrack(() => this.#builtParts()?.timeOrigins) ?? {};
-		if (!this.#config.bandSpread) return { data, origins };
+		if (!this.#config.bandSpread && !this.#curveTip) return { data, origins };
 		// With the rows, which a rebin may hold on screen after a newer result.
 		const windowed = (this.#handle?.resultWindow ?? null) !== null;
 		return { data, origins, bins: { layout: this.rowLayout, windowed } };
 	});
+
+	/** What the tooltip of a kde() or a density histogram adds (distribution-tip.ts); null for any other mark. */
+	#curveTip = $derived.by(() => {
+		const { select, transforms, _orderConfig } = this.#config;
+		return curveTip(select, transforms ?? [], _orderConfig?.seriesChannel ?? null);
+	});
+
+	/**
+	 * What a distribution's tooltip has beside its columns, or null for any other
+	 * mark: names for the channels drawn as something else than their field (none
+	 * for smoothed counts), and what completes a row looked up.
+	 */
+	get tooltipExtras(): {
+		fields: Record<string, string>;
+		complete: (row: Record<string, unknown>) => Record<string, unknown>;
+	} | null {
+		const tip = this.#curveTip;
+		return tip && { fields: tip.fields, complete: this.#withShare };
+	}
+
+	/** A row looked up in the tooltip table, with how much of its curve lies below it. */
+	#withShare = (found: Record<string, unknown>): Record<string, unknown> => {
+		const tip = this.#curveTip;
+		const rows = tip?.share ? this.#resultRows : null;
+		if (!tip || !rows) return found;
+		const row = resultRowOf(rows, found, tip.columns);
+		return withShare(found, row === null ? null : shareBelow(rows, row, tip.columns), tip.share);
+	};
 
 	/**
 	 * A picked row as a tooltip lookup gives it: of a result, read (pickedRow);

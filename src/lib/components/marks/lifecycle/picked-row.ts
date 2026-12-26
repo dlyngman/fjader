@@ -25,7 +25,7 @@ export interface TableRowsDrawn {
 export interface ResultRows {
 	data: DataAccessor;
 	origins: { x?: number; y?: number };
-	/** A violin's: how its rows are laid out, and whether they are a bin window's only (shareBelow). */
+	/** A distribution's: how its rows are laid out, and whether they are a bin window's only (shareBelow). */
 	bins?: { layout: RowLayout; windowed: boolean };
 }
 

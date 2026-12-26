@@ -82,3 +82,24 @@ describe('a hover over a mark that reads its table', () => {
 		expect(tm.currentPoints[0].carrier).toBe('decoded');
 	});
 });
+
+describe('what a mark adds to a row looked up', () => {
+	it('is asked of the row by its channels, and shown beside its fields', async () => {
+		const { tm, hover } = setup(null);
+		const asked: Record<string, unknown>[] = [];
+		tm.registerMark('m', {
+			tempTable: '_tt_m',
+			markType: 'line',
+			scaleTypes: { x: 'linear', y: 'linear' },
+			channelFields: { x: 'delay', y: 'density' },
+			complete: (row) => {
+				asked.push(row);
+				return { ...row, percentile: '64%' };
+			}
+		});
+		await hover();
+		expect(asked).toHaveLength(1);
+		expect(asked[0]).toMatchObject({ x: 5, y: 5 });
+		expect(tm.currentPoint).toMatchObject({ delay: 5, density: 5, percentile: '64%' });
+	});
+});

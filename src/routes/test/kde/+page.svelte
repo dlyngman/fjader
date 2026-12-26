@@ -20,6 +20,9 @@
 	 * Shift+scroll over a KDE curve, or over empty plot space where a KDE is
 	 * the chart's binned mark, scrubs its bandwidth factor (kde.adjust,
 	 * "bandwidth ×1.6"): the curve follows the wheel at once, the y axis eases.
+	 * Hovering a curve of density says that and how much of it lies below the
+	 * point: a percentile, or for chart 6's sums the share below.
+	 *
 	 * The bins (and kde.common) are in the command palette. A palette edit or
 	 * a toggle morphs.
 	 */
@@ -223,6 +226,7 @@
 			The thin dark line runs along the middle of the wide light one, under the brush too: the
 			default bandwidth goes by how many flights the weights are worth, not by their total, which is
 			1609 times larger in metres. Shift+scroll tunes one line, the hovered one, so they part.
+			Hovering says the share of the distance flown below the point, the same on both.
 		</p>
 		<div class="panel">
 			<ChartContainer xLabel="delay (min) #6" yLabel="density (1/min) #6">

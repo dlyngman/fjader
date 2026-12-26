@@ -26,7 +26,7 @@ import type { BinPadding, ChannelIdentity, MarkConfig } from '$lib/types';
 import { TransformCompiler, withDenseCategories } from './index';
 import { kde, KDE_SQUARES, type KdeOptions } from './kde';
 import { LANE_COLUMN, withLaneCode } from './lane-code';
-import { shareBelow } from '$lib/components/marks/utils/violin-tip';
+import { shareBelow } from '$lib/components/marks/utils/distribution-tip';
 
 const db = new duckdb.Database(':memory:');
 const all = (text: string) =>
@@ -429,14 +429,19 @@ describe('the lane column', () => {
 	});
 });
 
-describe('how much of a curve lies below a bin (violin-tip.ts)', () => {
+describe('how much of a curve lies below a bin (distribution-tip.ts)', () => {
 	it('is what the table has below its middle, half of the bin counted', async () => {
 		const { columns, layout, smoothed } = await violin(S);
 		const lower = columns.y.map((middle) => middle - 1);
 		const result = new ColumnDataAccessor({ ...columns, y1: lower }, lower.length);
 		const data = result.withOverlays({ spread: smoothed });
 		const of = (row: number, how: typeof layout) =>
-			shareBelow({ data, origins: {}, bins: { layout: how, windowed: false } }, row, 'y', false);
+			shareBelow({ data, origins: {}, bins: { layout: how, windowed: false } }, row, {
+				value: 'spread',
+				bin: 'y',
+				series: LANE_COLUMN,
+				perWidth: false
+			});
 		let checked = 0;
 		for (let row = 0; row < lower.length; row += 7) {
 			const [b, s] = [columns.x[row], columns.fill[row]];

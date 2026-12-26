@@ -16,7 +16,13 @@ import { GROUP_CHANNEL, MarkGroup } from './MarkGroup.svelte';
 import type { PickSource } from '$lib/gpu/Picks';
 import { resolveTip, type ResolvedTip } from './channel-field-map';
 import { BOX_REACH, rowPick } from './tooltip-helpers';
-import { shareBelow, violinTip, violinTipNames, withShare } from './violin-tip';
+import {
+	curveTipNames,
+	shareBelow,
+	violinTip,
+	violinTipNames,
+	withViolinShare
+} from './distribution-tip';
 
 /** What a violin's width counts when it is given no `spread`. */
 const ROWS = count();
@@ -195,15 +201,15 @@ export class Violin {
 		};
 	});
 
-	/** What its tooltip says of a bin beside its band and its range (violin-tip.ts). */
+	/** What its tooltip says of a bin beside its band and its range (distribution-tip.ts). */
 	#tip = $derived.by(() => violinTip(this.value, this.#o.transforms()));
 
-	/** The mark's `tip`, resolved against its `select` and, for a violin, the names of its own. */
+	/** The mark's `tip`, resolved against its `select` and the names a distribution has of its own. */
 	resolveTip(select: Record<string, unknown>): ResolvedTip {
 		return resolveTip(
 			this.#o.host.entry.tip,
 			select,
-			this.spreads ? violinTipNames(this.#tip) : undefined
+			this.spreads ? violinTipNames(this.#tip) : curveTipNames(select, this.#o.transforms())
 		);
 	}
 
@@ -225,9 +231,10 @@ export class Violin {
 				() => host.lifecycle,
 				(rows, row, found) => {
 					const tip = this.#tip;
-					const share =
-						tip.share && 'data' in rows ? shareBelow(rows, row, bin, tip.perWidth) : null;
-					return withShare(found, share, tip, asked.displayFields);
+					const { perWidth } = tip;
+					const columns = { value: 'spread', bin, series: LANE_COLUMN, perWidth } as const;
+					const share = tip.share && 'data' in rows ? shareBelow(rows, row, columns) : null;
+					return withViolinShare(found, share, tip, asked.displayFields);
 				}
 			),
 			...(grouping.ownField && {
