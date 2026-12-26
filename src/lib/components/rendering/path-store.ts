@@ -380,13 +380,20 @@ export class PathCore {
 		const { layout, count, seriesData, rebinSource } = p;
 		const m4 = p.decimator ?? null;
 		let said: CommitRows | null = null;
-		if (layout.kind === 'grid' && !m4) {
+		if (layout.kind === 'grid' && !m4 && !(this.#options.faceted && !p.facetData)) {
 			const afterRuns = this.#options.gridAfterRunsMoved && this.#saidRuns;
 			said = {
 				count,
 				layout,
 				// A grid's rows are bin first: its series are its first rows.
 				seriesIds: seriesData ? Array.from(seriesData.subarray(0, layout.series)) : [0],
+				// And facet before bin: a facet's id is its first row's.
+				facetIds: this.#options.faceted
+					? Array.from(
+							{ length: layout.facets },
+							(_, f) => p.facetData![f * layout.bins * layout.series]
+						)
+					: undefined,
 				// A stack's bands: which of them there are and over which bins,
 				// since one a topN left out keeps its rows and its id, and a share
 				// of an empty total is a gap at a band's end.

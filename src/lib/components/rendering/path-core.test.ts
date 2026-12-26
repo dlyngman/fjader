@@ -4,10 +4,10 @@ import type { RebinSource } from '$lib/gpu/bin-remap';
 import type { RowLayout } from '$lib/components/marks/lifecycle/row-layout';
 
 /** A core for `rows` alone: nothing it is asked here makes a store. */
-function core(gridAfterRunsMoved: boolean): PathCore {
+function core(gridAfterRunsMoved: boolean, faceted = false): PathCore {
 	return new PathCore({
 		chartContext: {},
-		faceted: false,
+		faceted,
 		gridAfterRunsMoved
 	} as unknown as PathCoreOptions);
 }
@@ -32,6 +32,16 @@ describe('PathCore.rows', () => {
 		const c = core(false);
 		expect(c.rows(rows(GRID))?.seriesIds).toEqual([0, 1]);
 		expect(c.rows(rows(RUNS))?.seriesIds).toEqual([-1, 0, 1]);
+	});
+
+	it("says a faceted grid's facets by id, the rows of none first, and nothing without them", () => {
+		// Two facets of two bins of two series: no known facet, then the dim's first.
+		const layout = { kind: 'grid', facets: 2, bins: 2, series: 2 } as unknown as RowLayout;
+		const facetData = new Float32Array([-1, -1, -1, -1, 0, 0, 0, 0]);
+		const c = core(false, true);
+		expect(c.rows({ ...rows(layout), facetData })?.facetIds).toEqual([-1, 0]);
+		expect(c.rows(rows(layout))).toBeNull();
+		expect(core(false).rows(rows(GRID))?.facetIds).toBeUndefined();
 	});
 
 	it('moves a grid after runs only for a driver that says so (a line)', () => {

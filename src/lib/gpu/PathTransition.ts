@@ -83,6 +83,12 @@ export interface TransitionPlan {
 	/** The series id of each series slot, both sides' series together. */
 	slotSeries: readonly number[];
 	facets: number;
+	/**
+	 * The facet id of each, in the order the rows have them: what the chart's
+	 * cells are drawn by. A padded grid's begin with -1, the rows of no known
+	 * facet, so an id is not its place. Left out: it is.
+	 */
+	facetIds?: readonly number[];
 	stride: number;
 	segCap: number;
 }
@@ -573,7 +579,8 @@ export class PathTransition implements MorphWork {
 		}
 		device.queue.writeBuffer(this.#sampleSeries!, 0, scratch, 0, samples);
 		for (let slot = 0; slot < slots; slot++) {
-			scratch.fill(Math.floor(slot / seriesSlots), slot * perSlot, (slot + 1) * perSlot);
+			const facet = Math.floor(slot / seriesSlots);
+			scratch.fill(plan.facetIds?.[facet] ?? facet, slot * perSlot, (slot + 1) * perSlot);
 		}
 		device.queue.writeBuffer(this.#sampleFacet!, 0, scratch, 0, samples);
 

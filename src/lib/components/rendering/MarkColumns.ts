@@ -101,6 +101,8 @@ export interface CommitRows {
 	 * one facet. A grid's is its layout's.
 	 */
 	facets?: number;
+	/** A faceted grid's facet ids, in the order its rows have them (TransitionPlan.facetIds). */
+	facetIds?: readonly number[];
 	/** The rows are not the rows of the result before (the rebin source's word). */
 	rowsMoved: boolean;
 	/** The result lands at once (a catch-up): nothing travels. */
@@ -177,6 +179,7 @@ interface Rows {
 	count: number;
 	layout: ExtractLayout;
 	facets: number;
+	facetIds?: readonly number[];
 	seriesIds: readonly number[];
 	extents?: Uint32Array;
 	/** The most rows a slot has, or a bound on it. */
@@ -195,6 +198,7 @@ function rowsOf(said: CommitRows | null, commit: RendererCommit): Rows | null {
 			count: said.count,
 			layout: { kind: 'grid', bins, series: layout.series },
 			facets: layout.facets,
+			facetIds: said.facetIds,
 			seriesIds: said.seriesIds,
 			extents: said.extents,
 			points: () => bins,
@@ -213,6 +217,19 @@ function rowsOf(said: CommitRows | null, commit: RendererCommit): Rows | null {
 	};
 }
 const RUNS_LAYOUT: ExtractLayout = { kind: 'runs' };
+
+/** Whether two results' rows are of the same facets in the same order: a shape travels within its own. */
+function sameFacets(
+	a: { facets: number; facetIds?: readonly number[] },
+	b: { facets: number; facetIds?: readonly number[] }
+): boolean {
+	if (a.facets !== b.facets) return false;
+	if (a.facetIds === b.facetIds) return true;
+	for (let f = 0; f < a.facets; f++) {
+		if ((a.facetIds?.[f] ?? f) !== (b.facetIds?.[f] ?? f)) return false;
+	}
+	return true;
+}
 
 /** Whether two commits carry the same rows: the same arrays, column for column. */
 function sameRows(a: RendererCommit, b: RendererCommit): boolean {
@@ -406,7 +423,7 @@ export class MarkColumns {
 			}
 			// Any other rows: the shape on screen travels on to them, from where
 			// it is. In the flush, where this frame's kernels are set up.
-			if (eligible && last && rows!.facets === last.facets) {
+			if (eligible && last && sameFacets(rows!, last)) {
 				this.#keep(commit, rows!);
 				return;
 			}
@@ -421,7 +438,7 @@ export class MarkColumns {
 		// that correspond fold, as they always have, in the renderer.
 		// And not the rows already on screen: the rebin source answers per data
 		// version, so a style changed after a rebin comes with "moved" still.
-		if (eligible && reshaped && rows!.facets === last!.facets) {
+		if (eligible && reshaped && sameFacets(rows!, last!)) {
 			if (this.#transition.armed && !this.#fits(last, rows!)) {
 				// The old side was extracted for a smaller plan. Its rows are
 				// still untouched: it is extracted again.
@@ -516,7 +533,8 @@ export class MarkColumns {
 		const stride = planStride(this.#options.curve, slots, next.points(), {
 			points: last.points()
 		});
-		return stride ? { slotSeries, facets: next.facets, ...stride } : null;
+		const { facets, facetIds } = next;
+		return stride ? { slotSeries, facets, facetIds, ...stride } : null;
 	}
 
 	/** Whether the plan an old side was extracted with still serves `next`. */
@@ -526,7 +544,7 @@ export class MarkColumns {
 		if (!armed || !wanted) return false;
 		return (
 			wanted.stride <= armed.stride &&
-			wanted.facets === armed.facets &&
+			sameFacets(wanted, armed) &&
 			wanted.slotSeries.every((id) => armed.slotSeries.includes(id))
 		);
 	}
@@ -646,7 +664,7 @@ export class MarkColumns {
 			const slotSeries = slotsOf(drawn ? drawn.slotSeries : [], pending.rows.seriesIds);
 			const slots = slotSeries.length * pending.rows.facets;
 			const stride =
-				drawn && drawn.facets === pending.rows.facets
+				drawn && sameFacets(drawn, pending.rows)
 					? planStride(this.#options.curve, slots, pending.rows.points(), {
 							running: { stride: drawn.stride }
 						})
@@ -656,7 +674,8 @@ export class MarkColumns {
 				this.#now(renderer, pending.commit, pending.rows);
 				return;
 			}
-			const plan: TransitionPlan = { slotSeries, facets: pending.rows.facets, ...stride };
+			const { facets, facetIds } = pending.rows;
+			const plan: TransitionPlan = { slotSeries, facets, facetIds, ...stride };
 			// Each new slot's slot in the transition running: its series' place
 			// there, in the same facet, or none for a series that is new.
 			const slotMap: number[] = [];

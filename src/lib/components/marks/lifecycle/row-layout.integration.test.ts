@@ -273,6 +273,8 @@ describe('a path mark over a binned axis', () => {
 		expect(grid.bins).toBe(BINS);
 		expect(grid.series).toBe(SERIES_IDS.length);
 		const facetIds = [...new Set(rows.map((row) => row.__facet))];
+		// The rows of no known facet first: a facet's place in the grid is not its id.
+		expect(facetIds).toEqual([-1, 0, 1, 2]);
 		expect(grid.facets).toBe(facetIds.length);
 		expectGridOrder(rows, grid, SERIES_IDS, facetIds);
 	});
