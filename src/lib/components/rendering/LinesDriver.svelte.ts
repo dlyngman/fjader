@@ -266,7 +266,9 @@ export function linesDriver(context: LinesContext, inputs: LinesInputs): LinesDr
 	 * so a grid never goes through one: not even one still alive in the frames
 	 * a mark's results cross from runs to a grid.
 	 */
-	const decimator = $derived(rowLayout.kind === 'runs' ? m4Decimator : null);
+	const decimator = $derived(
+		rowLayout.kind === 'runs' && !m4Decimator?.refused ? m4Decimator : null
+	);
 
 	const faceted = !!chartContext.fx;
 	/** The band axis a violin's outline is spread across: the axis its path does not run along. */

@@ -42,9 +42,12 @@
  * where they do, a NaN point is taken for a real one.
  */
 
+import { rowOfWGSL } from '../device-limits';
 import { NAN_WGSL } from '../NanShaderLib';
 
 const WORKGROUP_SIZE = 256;
+/** The row of a thread, in the kernels over rows (dispatchLines): past 16.7M they take more than one line. */
+const ROW_OF = rowOfWGSL(WORKGROUP_SIZE);
 
 /**
  * The config every kernel reads (32 bytes, written by M4Decimator), and what
@@ -209,6 +212,7 @@ const NO_BIN = 0xffffffff;
  * agree on every row's bin.
  */
 const BIN_KEY_OF = /* wgsl */ `
+${ROW_OF}
 const NO_BIN = ${NO_BIN}u;
 
 fn binKeyOf(xb: u32, yb: u32, seriesB: u32) -> u32 {
@@ -265,7 +269,7 @@ ${BIN_KEY_OF}
 fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 	if (!binning()) { return; }
 
-	let idx = gid.x;
+	let idx = rowOf(gid);
 	if (idx >= config.pointCount) { return; }
 
 	let yb = yBits[idx];
@@ -311,7 +315,7 @@ ${BIN_KEY_OF}
 fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 	if (!binning()) { return; }
 
-	let idx = gid.x;
+	let idx = rowOf(gid);
 	var binKey = NO_BIN;
 	var ySortable = 0u;
 	if (idx < config.pointCount) {
@@ -377,7 +381,7 @@ fn main(
 	if (config.decimationMode == 2u) { return; }
 	if (!decimating(local)) { return; }
 
-	let idx = gid.x;
+	let idx = rowOf(gid);
 	if (idx >= config.pointCount) { return; }
 
 	let yb = yBits[idx];
@@ -909,6 +913,7 @@ fn main(@builtin(local_invocation_id) lid: vec3<u32>) {
  * NO_ROW past the windows' total: that row is NaN.
  */
 const WINDOW_SOURCE = /* wgsl */ `
+${ROW_OF}
 const NO_ROW = 0xFFFFFFFFu;
 
 fn windowSource(idx: u32) -> u32 {
@@ -970,7 +975,7 @@ fn main(
 	if (config.decimationMode == 1u) { return; }
 	if (decimating(local)) { return; }
 
-	let idx = gid.x;
+	let idx = rowOf(gid);
 	if (!windowing() && idx == 0u) {
 		atomicStore(&control[1], config.pointCount);
 	}
@@ -1025,7 +1030,7 @@ fn main(
 	if (config.decimationMode == 1u) { return; }
 	if (decimating(local)) { return; }
 
-	let idx = gid.x;
+	let idx = rowOf(gid);
 	if (idx >= config.pointCount) { return; }
 
 	var src = idx;

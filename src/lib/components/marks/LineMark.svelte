@@ -402,7 +402,8 @@
 	}
 
 	function ownDiagnostics(): Partial<MarkLODDiagnostics> {
-		const decimation = m4Decimator ? (lodDecimate === true ? 'decimate' : 'auto') : 'off';
+		const decimation =
+			m4Decimator && !m4Decimator.refused ? (lodDecimate === true ? 'decimate' : 'auto') : 'off';
 		return dotsRung && !dotsRung.destroyed
 			? { decimation, dotRadius: dotsRung.dotRadius }
 			: { decimation };

@@ -464,3 +464,52 @@ describe('M4Decimator.encode', () => {
 		expect(log).toEqual(['pass', 'pass']);
 	});
 });
+
+describe('more series than the device’s limits hold', () => {
+	// 24 bytes a bin of each series, in 128 MiB: 2,793 series at 2,002 bins.
+	it('is refused: no buffers, no passes, and its line draws its rows', () => {
+		const { m4, frame, gpu } = setup();
+		frame();
+		gpu.length = 0;
+		m4.configure(2000, 2793, 'x');
+		expect([m4.refused, m4.configured]).toEqual([false, true]);
+		m4.configure(2000, 2794, 'x');
+		expect([m4.refused, m4.configured]).toEqual([true, false]);
+		expect(m4.renderBindGroup).toBeNull();
+		expect(m4.outputFor(5000)).toBeNull();
+		expect(frame()).toEqual([]);
+		expect(gpu).toEqual([]);
+	});
+
+	it('gives its buffers up once, and makes them again when fewer are asked for', () => {
+		const { m4, frame, retired, gpu } = setup();
+		m4.bindForRender({} as never, { label: 'constants' } as never);
+		frame();
+		expect(m4.renderBindGroup).not.toBeNull();
+		m4.configure(800, 70_000, 'x');
+		m4.configure(900, 70_000, 'x');
+		const labels = retired.map((b) => b.label).sort();
+		expect(labels).toEqual([
+			'm4-bins',
+			'm4-output-color',
+			'm4-output-series',
+			'm4-output-x',
+			'm4-output-y',
+			'm4-plan',
+			'm4-windows'
+		]);
+		gpu.length = 0;
+		m4.configure(800, 3, 'x');
+		expect([m4.refused, m4.configured]).toEqual([false, true]);
+		expect(frame().filter((c) => c === 'dispatch')).toHaveLength(10);
+		expect(gpu.filter((c) => c === 'create m4-bins')).toHaveLength(1);
+		expect(m4.renderBindGroup).not.toBeNull();
+		expect(retired).toHaveLength(7);
+	});
+
+	it('encodes no more rows than a column holds', () => {
+		const { m4, frame } = setup();
+		expect(frame(33_554_433)).toEqual([]);
+		expect(m4.outputFor(33_554_433)).toBeNull();
+	});
+});
