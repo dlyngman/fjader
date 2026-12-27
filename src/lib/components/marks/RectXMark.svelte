@@ -1,7 +1,20 @@
+<!--
+	@component
+	Horizontal bars over bins or extents on `y`. With a category on `x` and `bin()` on `y`
+	it is a histogram-violin, a histogram for each category across its band:
+
+	```svelte
+	<RectXMark table="penguins" x="species" y={bin('body_mass')} fill="species" />
+	```
+
+	One half with `side="right"`; two groups back to back with `fill="sex" side="split"`;
+	side by side with `fill="sex" group`.
+-->
 <script lang="ts">
 	import { MarkHost } from './lifecycle/mark-host.svelte';
 	import { axisRectMark } from './axis-rect-mark.svelte';
 	import { generateMarkId } from './utils';
+	import type { SideOnX } from './utils/band-spread';
 	import type { FitDomainProp } from './utils/fit-domain';
 	import type { MarkParamSurface } from '$lib/lod/param-types';
 	import type { BinStat } from '$lib/transforms';
@@ -22,19 +35,19 @@
 		 */
 		stack?: boolean;
 		/**
-		 * With a category on `x` and `bin()` on `y`: a histogram-violin, a
-		 * histogram for each category across its band. How wide it is at each bin: a
-		 * count unless this names another measure. The widest fills its band. Its
-		 * tooltip says how much of the shape lies below the bin, as AreaMarkX's.
+		 * How wide a histogram-violin is at each bin: a count unless this names another
+		 * measure. The widest fills its band. Its tooltip says how
+		 * much of the shape lies below the bin: `percentile`, or `share below` for a
+		 * `sum()`; `tip` can ask for the `density` (or `rate`) drawn too.
 		 */
 		spread?: FieldRef;
 		/**
-		 * Drawn both ways from the middle of its band (its default; not with `side`),
-		 * or `'split'`: two groups back to back, by `group`'s field, else the fill's.
+		 * Where it is drawn in its band: `'both'` ways from the middle (the
+		 * default), one half (`'left'`, `'right'`), or `'split'`: two groups back to
+		 * back, by `group`'s field, else the fill's. More than two are refused, NULL
+		 * counted (`nulls="drop"`).
 		 */
-		mirror?: boolean | 'split';
-		/** One half of it: on this side of the middle of its band. */
-		side?: 'left' | 'right';
+		side?: SideOnX;
 		/** Side by side in the band, by the fill's field (`true`) or another. */
 		group?: boolean | FieldRef;
 		/** Default 1; 0.5 where a histogram-violin's series overlap. */
@@ -70,7 +83,6 @@
 		fill = null,
 		stack = undefined,
 		spread = undefined,
-		mirror = undefined,
 		side = undefined,
 		group = undefined,
 		scheme,
@@ -109,7 +121,6 @@
 			fill: () => fill,
 			stack: () => stack,
 			spread: () => spread,
-			mirror: () => mirror,
 			side: () => side,
 			group: () => group,
 			scheme: () => scheme,

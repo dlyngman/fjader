@@ -442,8 +442,7 @@ def area_y(
     fill: ColorChannel | None = None,
     stack: bool | None = None,
     spread: FieldSpec | None = None,
-    mirror: bool | Literal["split"] | None = None,
-    side: Literal["top", "bottom"] | None = None,
+    side: Literal["both", "split", "top", "bottom"] | None = None,
     group: bool | FieldSpec | None = None,
     by: FieldSpec | None = None,
     fill_opacity: float | None = None,
@@ -490,11 +489,10 @@ def area_y(
             measure, such as ``"sum(weight)"``. The widest fills its band.
             Its tooltip says how much of the shape lies below the bin (``percentile``, or
             ``share below`` for a sum); ``tip`` can ask for the ``density`` drawn too.
-        mirror: Whether a violin is drawn both ways from the middle of its band (the
-            default). Not with ``side``. ``"split"`` draws two groups back to back, by the
-            field of ``group``, else of ``fill``. More than two are refused; NULL counts as
-            one unless ``nulls="drop"``.
-        side: One half of a violin, on this side of the middle of its band: ``'top'`` or ``'bottom'``.
+        side: Where a violin is drawn in its band: ``'both'`` ways from the middle (the default),
+            one half (``'top'``, ``'bottom'``), or ``'split'``: two groups back to back, by the field
+            of ``group``, else of ``fill``. More than two are refused; NULL counts as one unless
+            ``nulls="drop"``.
         group: A violin's curves side by side in their band, as grouped bars: ``True`` by the
             field of ``fill``, or another field. Series of another ``fill`` overlay within each.
         by: One path per value of this column or expression (overrides the implicit grouping by ``fill``).
@@ -540,7 +538,7 @@ def area_y(
     """
     return AreaYMark(
         data=data, table=table, x=x, y=y, y1=y1, y2=y2, fill=fill, stack=stack,
-        spread=spread, mirror=mirror, side=side, group=group, by=by,
+        spread=spread, side=side, group=group, by=by,
         fill_opacity=fill_opacity, stroke=stroke, stroke_width=stroke_width,
         dot_radius=dot_radius, auto_dots=auto_dots, curve=curve,
         preferred_x_scale_type=preferred_x_scale_type,
@@ -564,8 +562,7 @@ def area_x(
     fill: ColorChannel | None = None,
     stack: bool | None = None,
     spread: FieldSpec | None = None,
-    mirror: bool | Literal["split"] | None = None,
-    side: Literal["left", "right"] | None = None,
+    side: Literal["both", "split", "left", "right"] | None = None,
     group: bool | FieldSpec | None = None,
     by: FieldSpec | None = None,
     fill_opacity: float | None = None,
@@ -612,11 +609,10 @@ def area_x(
             measure, such as ``"sum(weight)"``. The widest fills its band.
             Its tooltip says how much of the shape lies below the bin (``percentile``, or
             ``share below`` for a sum); ``tip`` can ask for the ``density`` drawn too.
-        mirror: Whether a violin is drawn both ways from the middle of its band (the
-            default). Not with ``side``. ``"split"`` draws two groups back to back, by the
-            field of ``group``, else of ``fill``. More than two are refused; NULL counts as
-            one unless ``nulls="drop"``.
-        side: One half of a violin, on this side of the middle of its band: ``'left'`` or ``'right'``.
+        side: Where a violin is drawn in its band: ``'both'`` ways from the middle (the default),
+            one half (``'left'``, ``'right'``), or ``'split'``: two groups back to back, by the field
+            of ``group``, else of ``fill``. More than two are refused; NULL counts as one unless
+            ``nulls="drop"``.
         group: A violin's curves side by side in their band, as grouped bars: ``True`` by the
             field of ``fill``, or another field. Series of another ``fill`` overlay within each.
         by: One path per value of this column or expression (overrides the implicit grouping by ``fill``).
@@ -662,7 +658,7 @@ def area_x(
     """
     return AreaXMark(
         data=data, table=table, y=y, x=x, x1=x1, x2=x2, fill=fill, stack=stack,
-        spread=spread, mirror=mirror, side=side, group=group, by=by,
+        spread=spread, side=side, group=group, by=by,
         fill_opacity=fill_opacity, stroke=stroke, stroke_width=stroke_width,
         dot_radius=dot_radius, auto_dots=auto_dots, curve=curve,
         preferred_x_scale_type=preferred_x_scale_type,
@@ -789,8 +785,7 @@ def rect_x(
     fill: ColorChannel | None = None,
     stack: bool | None = None,
     spread: FieldSpec | None = None,
-    mirror: bool | Literal["split"] | None = None,
-    side: Literal["left", "right"] | None = None,
+    side: Literal["both", "split", "left", "right"] | None = None,
     group: bool | FieldSpec | None = None,
     opacity: float | None = None,
     inset: float | None = None,
@@ -835,11 +830,10 @@ def rect_x(
             measure, such as ``"sum(weight)"``. The widest fills its band.
             Its tooltip says how much of the shape lies below the bin (``percentile``, or
             ``share below`` for a sum); ``tip`` can ask for the ``density`` drawn too.
-        mirror: Whether it is drawn both ways from the middle of its band (the default). Not
-            with ``side``. ``"split"`` draws two groups back to back, by the field of
-            ``group``, else of ``fill``. More than two are refused; NULL counts as one unless
+        side: Where it is drawn in its band: ``'both'`` ways from the middle (the default),
+            one half (``'left'``, ``'right'``), or ``'split'``: two groups back to back, by the field
+            of ``group``, else of ``fill``. More than two are refused; NULL counts as one unless
             ``nulls="drop"``.
-        side: One half of it, on this side of the middle of its band: ``'left'`` or ``'right'``.
         group: Its histograms side by side in their band, as grouped bars: ``True`` by the
             field of ``fill``, or another field.
         opacity: Constant opacity (0–1): 1 by default, 0.5 where a histogram-violin's series
@@ -889,7 +883,7 @@ def rect_x(
     return RectXMark(
         data=data, table=table, x=x, x1=x1, x2=x2, y=y, y1=y1, y2=y2,
         fill=fill, stack=stack,
-        spread=spread, mirror=mirror, side=side, group=group, opacity=opacity, inset=inset, dx=dx, dy=dy,
+        spread=spread, side=side, group=group, opacity=opacity, inset=inset, dx=dx, dy=dy,
         preferred_y_scale_type=preferred_y_scale_type,
         selection=selection, selection_response=selection_response, nulls=nulls, holds_entrance=holds_entrance, scheme=scheme, limit=limit,
         transforms=transforms,
@@ -913,8 +907,7 @@ def rect_y(
     fill: ColorChannel | None = None,
     stack: bool | None = None,
     spread: FieldSpec | None = None,
-    mirror: bool | Literal["split"] | None = None,
-    side: Literal["top", "bottom"] | None = None,
+    side: Literal["both", "split", "top", "bottom"] | None = None,
     group: bool | FieldSpec | None = None,
     opacity: float | None = None,
     inset: float | None = None,
@@ -959,11 +952,10 @@ def rect_y(
             measure, such as ``"sum(weight)"``. The widest fills its band.
             Its tooltip says how much of the shape lies below the bin (``percentile``, or
             ``share below`` for a sum); ``tip`` can ask for the ``density`` drawn too.
-        mirror: Whether it is drawn both ways from the middle of its band (the default). Not
-            with ``side``. ``"split"`` draws two groups back to back, by the field of
-            ``group``, else of ``fill``. More than two are refused; NULL counts as one unless
+        side: Where it is drawn in its band: ``'both'`` ways from the middle (the default),
+            one half (``'top'``, ``'bottom'``), or ``'split'``: two groups back to back, by the field
+            of ``group``, else of ``fill``. More than two are refused; NULL counts as one unless
             ``nulls="drop"``.
-        side: One half of it, on this side of the middle of its band: ``'top'`` or ``'bottom'``.
         group: Its histograms side by side in their band, as grouped bars: ``True`` by the
             field of ``fill``, or another field.
         opacity: Constant opacity (0–1): 1 by default, 0.5 where a histogram-violin's series
@@ -1013,7 +1005,7 @@ def rect_y(
     return RectYMark(
         data=data, table=table, x=x, x1=x1, x2=x2, y=y, y1=y1, y2=y2,
         fill=fill, stack=stack,
-        spread=spread, mirror=mirror, side=side, group=group, opacity=opacity, inset=inset, dx=dx, dy=dy,
+        spread=spread, side=side, group=group, opacity=opacity, inset=inset, dx=dx, dy=dy,
         preferred_x_scale_type=preferred_x_scale_type,
         selection=selection, selection_response=selection_response, nulls=nulls, holds_entrance=holds_entrance, scheme=scheme, limit=limit,
         transforms=transforms,

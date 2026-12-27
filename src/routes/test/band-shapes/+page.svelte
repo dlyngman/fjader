@@ -192,9 +192,9 @@
 	/** Chart 19: how the two sexes share a band. */
 	const SHARED = {
 		'side by side': { fill: 'sex', group: true },
-		split: { fill: 'sex', mirror: 'split' },
+		split: { fill: 'sex', side: 'split' },
 		'side by side, coloured by species': { fill: 'species', group: 'sex' },
-		'split, coloured by species': { fill: 'species', group: 'sex', mirror: 'split' },
+		'split, coloured by species': { fill: 'species', group: 'sex', side: 'split' },
 		'a half each, side by side': { fill: 'sex', group: true, side: 'right' },
 		overlaid: { fill: 'sex' }
 	};
@@ -203,8 +203,8 @@
 	const BARS = {
 		whole: { fill: 'species' },
 		'side by side': { fill: 'sex', group: true },
-		split: { fill: 'sex', mirror: 'split' },
-		'split, coloured by species': { fill: 'species', group: 'sex', mirror: 'split' },
+		split: { fill: 'sex', side: 'split' },
+		'split, coloured by species': { fill: 'species', group: 'sex', side: 'split' },
 		'one half': { fill: 'species', side: 'right' },
 		'overlapping (0.5)': { fill: 'sex' }
 	};
@@ -222,7 +222,7 @@
 				x: 'species',
 				y: { bin: 'body_mass' },
 				fill: 'sex',
-				mirror: 'split',
+				side: 'split',
 				nulls: 'drop',
 				stat: 'density',
 				selection: 'flipper20'
@@ -234,7 +234,7 @@
 		{},
 		{ side: 'left' },
 		{ spread: 'sum(flipper_length)' },
-		{ fill: 'sex', mirror: 'split', nulls: 'drop' }
+		{ fill: 'sex', side: 'split', nulls: 'drop' }
 	].map((props) => ({
 		xLabel: 'species',
 		yLabel: 'body mass (g)',
@@ -1092,7 +1092,7 @@
 					x={bin('body_mass', { steps: 60 })}
 					y="species"
 					fill="sex"
-					mirror="split"
+					side="split"
 					nulls="drop"
 					transforms={VIOLINS[violins]}
 					selection="flipper19"
@@ -1107,7 +1107,7 @@
 					x="species"
 					y={bin('body_mass', { steps: 60 })}
 					fill="sex"
-					mirror="split"
+					side="split"
 					nulls="drop"
 					transforms={VIOLINS[violins]}
 					selection="flipper19"
@@ -1210,7 +1210,7 @@
 					x="species"
 					y={bin('body_mass')}
 					fill="sex"
-					mirror="split"
+					side="split"
 					nulls="drop"
 					stat={barStat}
 					selection="flipper20"
@@ -1239,10 +1239,11 @@
 
 		<h3>22. Violins that cannot be drawn as asked</h3>
 		<p>
-			Each chart says why: a stack, mirror off with no side, no bins, no category; split with a NULL
-			sex, by three species, and with no group; and a group of another field than fill beside by.
+			Each chart says why: a stack, a side of the other axis, no bins, no category; split with a
+			NULL sex, by three species, and with no group; and a group of another field than fill beside
+			by.
 		</p>
-		{#each [{ x: 'species', y: bin('body_mass'), stack: true }, { x: 'species', y: bin('body_mass'), mirror: false }, { x: 'species', y: 'body_mass' }, { x: 'flipper_length', y: 'body_mass', side: 'right' }, { x: 'species', y: bin('body_mass'), fill: 'sex', mirror: 'split' }, { x: 'island', y: bin('body_mass'), fill: 'species', mirror: 'split' }, { x: 'species', y: bin('body_mass'), mirror: 'split' }, { x: 'species', y: bin('body_mass'), by: 'island', group: 'sex' }] as props, i (i)}
+		{#each [{ x: 'species', y: bin('body_mass'), stack: true }, { x: 'species', y: bin('body_mass'), side: 'top' }, { x: 'species', y: 'body_mass' }, { x: 'flipper_length', y: 'body_mass', side: 'right' }, { x: 'species', y: bin('body_mass'), fill: 'sex', side: 'split' }, { x: 'island', y: bin('body_mass'), fill: 'species', side: 'split' }, { x: 'species', y: bin('body_mass'), side: 'split' }, { x: 'species', y: bin('body_mass'), by: 'island', group: 'sex' }] as props, i (i)}
 			<div class="panel short">
 				<ChartContainer xLabel="" yLabel="">
 					<Frame />
