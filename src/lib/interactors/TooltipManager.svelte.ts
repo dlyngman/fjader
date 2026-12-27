@@ -124,12 +124,15 @@ interface TooltipMarkRegistration {
 		/** The colour by identity id, where the scale has identity: an Other bucket's, a NULL's. */
 		getColorById?: (id: number) => string;
 		readonly identity?: unknown;
+		/** The field its categories are of. */
+		readonly identityKey?: string | null;
 	};
 	/** A `by` channel separate from colour, decoded through its own scale. */
 	seriesColumn?: string;
 	seriesScaleState?: {
 		categoryAt?(id: number): unknown;
 		readonly categoryType?: string | null;
+		readonly identityKey?: string | null;
 	} | null;
 	sizeScaleState?: { getRenderedRadius: (value: number) => number };
 	constantRadius?: number;
@@ -620,6 +623,30 @@ export class TooltipManager {
 		return best;
 	}
 
+	/**
+	 * The colours of the categories a mark is grouped by (`group`, a line's `by`),
+	 * as another mark of the chart draws them; null where none is coloured by that
+	 * field, and they would be on no mark.
+	 */
+	#groupColors({
+		seriesColumn,
+		seriesScaleState
+	}: TooltipMarkRegistration): TooltipColorScale | null {
+		if (!seriesColumn || !seriesScaleState) return null;
+		const field = seriesScaleState.identityKey;
+		for (const { colorColumn, colorDomain, colorScaleState } of this.#marks.values()) {
+			// A domain: by category, and not on a ramp.
+			if (!colorColumn || !colorDomain || !colorScaleState) continue;
+			if (
+				colorScaleState === seriesScaleState ||
+				(field && colorScaleState.identityKey === field)
+			) {
+				return colorScaleState;
+			}
+		}
+		return null;
+	}
+
 	#order(markId: string): number {
 		return this.#chartConfig?.orderFor(markId) ?? 0;
 	}
@@ -718,7 +745,11 @@ export class TooltipManager {
 			const xScale = this.#scaleProvider.xScale;
 			const yScale = this.#scaleProvider.yScale;
 			const cols = config.columns;
-			const colorCol = config.colorColumn;
+			// Coloured by no field, a row is told apart by its group's colour, where
+			// the chart has it.
+			const groupColors = config.colorColumn ? null : this.#groupColors(config);
+			const colorCol = groupColors ? config.seriesColumn : config.colorColumn;
+			const colorScale = groupColors ?? config.colorScaleState ?? null;
 
 			// Resolve all matched rows
 			const resolvedPoints: DataRow[] = [];
@@ -733,7 +764,7 @@ export class TooltipManager {
 				const screenY = place?.y ?? this.#resolveScreenPos('y', row, config, yScale, cols);
 
 				const color = tooltipRowColor({
-					scale: config.colorScaleState ?? null,
+					scale: colorScale,
 					colorId: colorCol ? row[colorCol] : undefined,
 					colorValue: colorFieldName ? resolved[colorFieldName] : undefined,
 					raw: !!raw,

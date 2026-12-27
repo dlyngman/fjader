@@ -227,6 +227,70 @@ describe('a hover on a picked mark', () => {
 		expect(tm.matchedPoints[0]).toMatchObject({ screenX: 31, screenY: 41 });
 	});
 
+	describe('of a mark in one colour, grouped by a field', () => {
+		const colors = (identityKey: string) => ({
+			identity: {},
+			identityKey,
+			categoryAt: (id: number) => ['female', 'male'][id],
+			getColor: () => null,
+			getColorById: (id: number) => ['teal', 'orange'][id]
+		});
+		const sex = colors('sex');
+		/** A median grouped by sex, over a box as given; what the median's tooltip has. */
+		const median = async (box: Record<string, unknown> | null, own = {}) => {
+			const tm = manager();
+			const base = { tempTable: 't', scaleTypes: { x: 'linear', y: 'linear' } };
+			const pick = (rows: Record<string, unknown>[]) => ({
+				reach: 4,
+				source: () => ({ rows, version: 0 }) as never,
+				row: async () => ({ row: { ...rows[0] }, types: {} })
+			});
+			tm.registerMark('median', {
+				...base,
+				markType: 'tick',
+				channelFields: { group: 'sex', stroke: 'species' },
+				seriesColumn: 'group',
+				seriesScaleState: sex,
+				constantColor: 'black',
+				pick: pick([{ group: 1, stroke: 0 }]),
+				...own
+			});
+			if (box) {
+				tm.registerMark('box', { ...base, markType: 'bary', pick: pick([]), ...box } as never);
+			}
+			tm.updatePosition(1, 2, 30, 40);
+			tm.beforeFrame();
+			await asked[0].answer({ row: 0 });
+			if (box) await asked[1].answer({ row: null });
+			return [tm.currentColorField, tm.matchedPoints[0].color];
+		};
+		const bySex = { colorColumn: 'fill', colorDomain: ['female', 'male'], colorScaleState: sex };
+
+		it('has its group’s colour, as another mark draws it', async () => {
+			expect(await median(bySex)).toEqual(['sex', 'orange']);
+			// On a scale of its own, by the field.
+			asked = [];
+			expect(await median({ ...bySex, colorScaleState: colors('sex') })).toEqual(['sex', 'orange']);
+		});
+
+		it('has none where no mark is coloured by the field, or on a ramp only', async () => {
+			expect(await median(null)).toEqual([null, 'black']);
+			for (const box of [
+				{ ...bySex, colorScaleState: colors('island') },
+				{ ...bySex, colorDomain: null },
+				{ ...bySex, colorColumn: undefined }
+			]) {
+				asked = [];
+				expect(await median(box)).toEqual([null, 'black']);
+			}
+		});
+
+		it('keeps a colour of its own by another field', async () => {
+			const own = { colorColumn: 'stroke', colorDomain: ['a'], colorScaleState: colors('species') };
+			expect(await median(bySex, own)).toEqual(['species', 'teal']);
+		});
+	});
+
 	it('is given up when the pointer leaves', async () => {
 		const tm = manager();
 		register(tm, 'bars', { rows: [{ kind: 'a' }] });
