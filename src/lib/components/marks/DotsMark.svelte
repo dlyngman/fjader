@@ -16,7 +16,6 @@
 		computeInstanceCount,
 		GROUP_CHANNEL,
 		MarkGroup,
-		rowPick,
 		DOT_REACH,
 		buildTooltipConfig,
 		MarkColor,
@@ -26,7 +25,7 @@
 		resolveTip
 	} from './utils';
 	import { jitterPart } from './utils/jitter';
-	import { groupedConfig } from './utils/MarkGroup.svelte';
+	import { groupedConfig, groupedTooltip } from './utils/MarkGroup.svelte';
 	import { reportPropProblem } from './utils/prop-problem';
 	import { buildReactiveConfig } from './utils/reactive-config';
 	import { ENTITY_CHANNEL } from '$lib/query-engine/query-builder';
@@ -513,17 +512,13 @@
 			offScaleAxes: setup!.offScaleAxes,
 			colorColumn: 'fill',
 			bandAxes: { x: true, y: true },
-			...(found === 'picked' && {
-				pick: rowPick(
-					DOT_REACH,
-					() => driver.current,
-					() => setup
-				)
-			}),
-			...(grouping.ownField && {
-				seriesColumn: GROUP_CHANNEL,
-				markSeries: { scaleState: grouping.scale }
-			}),
+			...groupedTooltip(
+				grouping,
+				DOT_REACH,
+				() => driver.current,
+				() => setup,
+				found === 'picked'
+			),
 			markColor,
 			proximityAxis: entry.tooltipProximity,
 			constantRadius: typeof entry.r === 'number' ? entry.r : undefined,

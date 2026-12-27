@@ -52,6 +52,10 @@ function fakes(
 			if (fail?.(types)) throw new Error(`no pipeline for ${types.x},${types.y}`);
 			return { pipeline: { id: `${types.x}-${types.y}` }, dataLayout: {} };
 		},
+		async acquireComputePipeline(_name: string, types: { x: string; y: string }) {
+			if (types.x === 'linear') throw new Error('does not compile');
+			return { pipeline: {}, dataLayout: {} };
+		},
 		rebuildRenderPlan: (chartId: string) => plansRebuilt.push(chartId),
 		registerLayer: () => ({ remove: () => {} }),
 		invalidateChart: () => {}
@@ -316,5 +320,22 @@ describe('whether the pipeline is stale (scaleTypesStale: the chart waits to dra
 		} finally {
 			warn.mockRestore();
 		}
+	});
+});
+
+describe('a kernel compiled after its mark can draw', () => {
+	it('is said to have failed, until the types it is compiled for change', async () => {
+		const said = vi.spyOn(console, 'error').mockImplementation(() => {});
+		const { renderer, chartContext, init } = fakes({ x: 'linear' });
+		const kernel = { name: 'pick', code: '', bindings: [], later: true };
+		await renderer.initialize({ ...init, kernels: [kernel] } as never);
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect([renderer.kernel('pick'), renderer.kernelFailed('pick')]).toEqual([null, true]);
+		chartContext.scaleTypes.x = 'band';
+		await renderer.syncScaleTypes();
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		expect(renderer.kernel('pick')).not.toBeNull();
+		expect(renderer.kernelFailed('pick')).toBe(false);
+		said.mockRestore();
 	});
 });

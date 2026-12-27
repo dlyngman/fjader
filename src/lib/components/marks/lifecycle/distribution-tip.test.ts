@@ -7,8 +7,8 @@ import { bin, binEdgeAlias } from '$lib/sql/bin';
 import { exactAlias } from '$lib/sql/double-column';
 import { binStat, kde, normalize, stackY } from '$lib/transforms';
 import { LANE_COLUMN } from '$lib/transforms/lane-code';
-import type { RowLayout } from '../lifecycle/row-layout';
-import { resolveTip } from './channel-field-map';
+import type { RowLayout } from './row-layout';
+import { resolveTip } from '../utils/channel-field-map';
 import {
 	curveTip,
 	curveTipNames,

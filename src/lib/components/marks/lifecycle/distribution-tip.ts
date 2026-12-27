@@ -13,9 +13,9 @@ import { exactAlias } from '$lib/sql/double-column';
 import type { DataAccessor } from '$lib/data/DataAccessor';
 import type { Transform } from '$lib/types';
 import { isBinStatTransform } from '$lib/transforms';
-import { binnedValueAxis, dividedBy, massOf } from '../lifecycle/distribution-axis';
-import type { ResultRows } from '../lifecycle/picked-row';
-import { buildExpressionLabel, type TipNames } from './channel-field-map';
+import { binnedValueAxis, dividedBy, massOf } from './distribution-axis';
+import type { ResultRows } from './picked-row';
+import { buildExpressionLabel, type TipNames } from '../utils/channel-field-map';
 
 /** The rows of a count; or of a sum, whose share is of what it adds up. */
 export type ShareKey = 'percentile' | 'share below';

@@ -124,12 +124,15 @@ interface TooltipMarkRegistration {
 		/** The colour by identity id, where the scale has identity: an Other bucket's, a NULL's. */
 		getColorById?: (id: number) => string;
 		readonly identity?: unknown;
+		/** The field its categories are of. */
+		readonly identityKey?: string | null;
 	};
 	/** A `by` channel separate from colour, decoded through its own scale. */
 	seriesColumn?: string;
 	seriesScaleState?: {
 		categoryAt?(id: number): unknown;
 		readonly categoryType?: string | null;
+		readonly identityKey?: string | null;
 	} | null;
 	sizeScaleState?: { getRenderedRadius: (value: number) => number };
 	constantRadius?: number;
@@ -173,6 +176,9 @@ interface Lookup {
 	sql: string;
 	raw: boolean;
 }
+
+/** How far the pointer may move from a hover to a click, CSS px, for what was found there to be under both. */
+const CLICK_DRIFT = 3;
 
 /** What a tooltip's swatch is coloured by: a colour scale, as TooltipMarkRegistration holds one. */
 type TooltipColorScale = NonNullable<TooltipMarkRegistration['colorScaleState']>;
@@ -246,6 +252,12 @@ export class TooltipManager {
 	 */
 	#lastHover = 0;
 	#shownHover = 0;
+	/** What the last hover found of the marks that are looked up, and where it was asked: for a click (pickAt). */
+	#lookedUp: { results: readonly (QueryResult | null | undefined)[]; x: number; y: number } = {
+		results: [],
+		x: 0,
+		y: 0
+	};
 	/** By mark, the newest hover the GPU has answered: an older one's row is not fetched. */
 	#answeredHover = new Map<string, number>();
 	/** By mark, what the last hover was asked of: other rows on screen, and it is asked again. */
@@ -404,6 +416,8 @@ export class TooltipManager {
 		this.#askedRows.delete(markId);
 		this.#answeredHover.delete(markId);
 		this.#marks.delete(markId);
+		const { results, x, y } = this.#lookedUp;
+		this.#lookedUp = { results: results.filter((r) => r?.markId !== markId), x, y };
 		if (this.currentMarkId === markId) {
 			this.visible = false;
 			this.currentPoints = [];
@@ -502,17 +516,18 @@ export class TooltipManager {
 		this.#hasPending = false;
 		for (const pick of this.#hoverPicks) if (!pick.sent) pick.cancel();
 		const hover = ++this.#lastHover;
+		const [x, y] = [this.#pendingInnerX, this.#pendingInnerY];
 		const rows: Promise<QueryResult | null | undefined>[] = [];
 		for (const [markId, config] of this.#marks) {
 			if (!config.enabled) continue;
-			rows.push(this.#pickRow(markId, config, this.#pendingInnerX, this.#pendingInnerY, hover));
+			rows.push(this.#pickRow(markId, config, x, y, hover));
 		}
 		void Promise.all(rows).then((results) => {
 			// Given up, or passed by a newer one.
 			if (hover <= this.#shownHover || results.includes(undefined)) return;
 			this.#shownHover = hover;
 			try {
-				this.#show(results);
+				this.#show(results, x, y);
 			} catch (error) {
 				console.error('Tooltip failed:', error);
 				this.visible = false;
@@ -562,9 +577,11 @@ export class TooltipManager {
 
 	/**
 	 * The row under a click at (x, y), CSS px in the plot, as the tooltip names
-	 * it: found by a pick of its own, in the next frame whatever moves, so it is
-	 * the shape clicked and never an older hover's. null: no mark of this chart
-	 * is picked. Its answer null: none is there; undefined: given up.
+	 * it. A picked mark's by a pick of its own, in the next frame whatever moves,
+	 * so it is the shape clicked and never an older hover's; a mark looked up, by
+	 * what the last hover found of it. The nearest of them, as a hover's. null: no
+	 * mark of this chart is picked. Its answer null: none is there; undefined:
+	 * given up.
 	 */
 	pickAt(x: number, y: number): Promise<DataRow | null | undefined> | null {
 		if (this.#picked === 0 || !this.#picks) return null;
@@ -572,19 +589,22 @@ export class TooltipManager {
 		for (const [markId, config] of this.#marks) {
 			if (config.enabled && config.pick) picks.push(this.#pickRow(markId, config, x, y, null));
 		}
+		const { results: lookedUp, x: atX, y: atY } = this.#lookedUp;
+		const here = Math.hypot(x - atX, y - atY) <= CLICK_DRIFT;
 		return Promise.all(picks).then((results) => {
-			const best = this.#nearest(results);
-			if (best) return this.#resolveLabels(best.rows[0], best.config, best.raw);
-			return results.includes(undefined) ? undefined : null;
+			// Looked up somewhere else, it is what there is only where nothing is picked.
+			const best = here
+				? this.#nearest([...results, ...lookedUp])
+				: (this.#nearest(results) ?? this.#nearest(lookedUp));
+			// A pick given up may have been of the shape clicked.
+			if (results.includes(undefined) && !best?.config.pick) return undefined;
+			if (!best) return null;
+			const { rows, config, raw } = best;
+			return this.#resolveLabels(config.complete?.(rows[0]) ?? rows[0], config, raw);
 		});
 	}
 
-	/** Whether the hovered mark is a picked one. */
-	get currentIsPicked(): boolean {
-		return !!(this.currentMarkId && this.#marks.get(this.currentMarkId)?.pick);
-	}
-
-	/** The nearest result; of two picked rows as near, the mark drawn on top. */
+	/** The nearest result; of two as near, the mark drawn on top. */
 	#nearest(results: readonly (QueryResult | null | undefined)[]): QueryResult | null {
 		let best: QueryResult | null = null;
 		let bestDistance = Infinity;
@@ -593,8 +613,7 @@ export class TooltipManager {
 			const distance = (result.rows[0]._distance as number) ?? 0;
 			const above =
 				distance === bestDistance &&
-				!!best?.config.pick &&
-				!!result.config.pick &&
+				best !== null &&
 				this.#order(result.markId) > this.#order(best.markId);
 			if (distance < bestDistance || above) {
 				bestDistance = distance;
@@ -602,6 +621,30 @@ export class TooltipManager {
 			}
 		}
 		return best;
+	}
+
+	/**
+	 * The colours of the categories a mark is grouped by (`group`, a line's `by`),
+	 * as another mark of the chart draws them; null where none is coloured by that
+	 * field, and they would be on no mark.
+	 */
+	#groupColors({
+		seriesColumn,
+		seriesScaleState
+	}: TooltipMarkRegistration): TooltipColorScale | null {
+		if (!seriesColumn || !seriesScaleState) return null;
+		const field = seriesScaleState.identityKey;
+		for (const { colorColumn, colorDomain, colorScaleState } of this.#marks.values()) {
+			// A domain: by category, and not on a ramp.
+			if (!colorColumn || !colorDomain || !colorScaleState) continue;
+			if (
+				colorScaleState === seriesScaleState ||
+				(field && colorScaleState.identityKey === field)
+			) {
+				return colorScaleState;
+			}
+		}
+		return null;
 	}
 
 	#order(markId: string): number {
@@ -663,7 +706,11 @@ export class TooltipManager {
 
 			const results = await Promise.allSettled(queryPromises);
 
-			this.#show(results.map((r) => (r.status === 'fulfilled' ? r.value : null)));
+			this.#show(
+				results.map((r) => (r.status === 'fulfilled' ? r.value : null)),
+				innerX,
+				innerY
+			);
 		} catch (error) {
 			console.error('Tooltip query failed:', error);
 			this.visible = false;
@@ -679,7 +726,7 @@ export class TooltipManager {
 	}
 
 	/** Show the nearest of a hover's results, or nothing. */
-	#show(results: readonly (QueryResult | null | undefined)[]): void {
+	#show(results: readonly (QueryResult | null | undefined)[], x: number, y: number): void {
 		// Only discard if cursor left the chart entirely
 		if (!this.#cursorActive) return;
 
@@ -690,6 +737,7 @@ export class TooltipManager {
 			return;
 		}
 
+		this.#lookedUp = { results: results.filter((r) => !!r && !r.config.pick), x, y };
 		const bestResult = this.#nearest(results);
 
 		if (bestResult && this.#marks.has(bestResult.markId)) {
@@ -697,7 +745,11 @@ export class TooltipManager {
 			const xScale = this.#scaleProvider.xScale;
 			const yScale = this.#scaleProvider.yScale;
 			const cols = config.columns;
-			const colorCol = config.colorColumn;
+			// Coloured by no field, a row is told apart by its group's colour, where
+			// the chart has it.
+			const groupColors = config.colorColumn ? null : this.#groupColors(config);
+			const colorCol = groupColors ? config.seriesColumn : config.colorColumn;
+			const colorScale = groupColors ?? config.colorScaleState ?? null;
 
 			// Resolve all matched rows
 			const resolvedPoints: DataRow[] = [];
@@ -712,7 +764,7 @@ export class TooltipManager {
 				const screenY = place?.y ?? this.#resolveScreenPos('y', row, config, yScale, cols);
 
 				const color = tooltipRowColor({
-					scale: config.colorScaleState ?? null,
+					scale: colorScale,
 					colorId: colorCol ? row[colorCol] : undefined,
 					colorValue: colorFieldName ? resolved[colorFieldName] : undefined,
 					raw: !!raw,

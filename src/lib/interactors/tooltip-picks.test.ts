@@ -16,6 +16,8 @@ let atRest: boolean;
 let asked: Asked[];
 let now: number;
 const queries: string[] = [];
+/** What a lookup in a table finds. */
+let looked: Record<string, unknown>[] = [];
 
 const settle = async () => {
 	for (let i = 0; i < 10; i++) await Promise.resolve();
@@ -82,7 +84,7 @@ function manager(order: string[] = []) {
 		{
 			query: async (sql: string) => {
 				queries.push(sql);
-				return Object.assign([], { schema: { fields: [] } });
+				return Object.assign([...looked], { schema: { fields: [] } });
 			}
 		} as never,
 		{ xScale: scale, yScale: scale, xScaleState: null, yScaleState: null } as never,
@@ -95,6 +97,7 @@ beforeEach(() => {
 	atRest = true;
 	asked = [];
 	queries.length = 0;
+	looked = [];
 	now = 1000;
 	vi.spyOn(performance, 'now').mockImplementation(() => now);
 });
@@ -222,6 +225,70 @@ describe('a hover on a picked mark', () => {
 		expect({ species, sex, count }).toEqual({ species: 'Gentoo', sex: 'male', count: 0.25 });
 		expect(mass).toMatch(/^3500\D+3600$/);
 		expect(tm.matchedPoints[0]).toMatchObject({ screenX: 31, screenY: 41 });
+	});
+
+	describe('of a mark in one colour, grouped by a field', () => {
+		const colors = (identityKey: string) => ({
+			identity: {},
+			identityKey,
+			categoryAt: (id: number) => ['female', 'male'][id],
+			getColor: () => null,
+			getColorById: (id: number) => ['teal', 'orange'][id]
+		});
+		const sex = colors('sex');
+		/** A median grouped by sex, over a box as given; what the median's tooltip has. */
+		const median = async (box: Record<string, unknown> | null, own = {}) => {
+			const tm = manager();
+			const base = { tempTable: 't', scaleTypes: { x: 'linear', y: 'linear' } };
+			const pick = (rows: Record<string, unknown>[]) => ({
+				reach: 4,
+				source: () => ({ rows, version: 0 }) as never,
+				row: async () => ({ row: { ...rows[0] }, types: {} })
+			});
+			tm.registerMark('median', {
+				...base,
+				markType: 'tick',
+				channelFields: { group: 'sex', stroke: 'species' },
+				seriesColumn: 'group',
+				seriesScaleState: sex,
+				constantColor: 'black',
+				pick: pick([{ group: 1, stroke: 0 }]),
+				...own
+			});
+			if (box) {
+				tm.registerMark('box', { ...base, markType: 'bary', pick: pick([]), ...box } as never);
+			}
+			tm.updatePosition(1, 2, 30, 40);
+			tm.beforeFrame();
+			await asked[0].answer({ row: 0 });
+			if (box) await asked[1].answer({ row: null });
+			return [tm.currentColorField, tm.matchedPoints[0].color];
+		};
+		const bySex = { colorColumn: 'fill', colorDomain: ['female', 'male'], colorScaleState: sex };
+
+		it('has its group’s colour, as another mark draws it', async () => {
+			expect(await median(bySex)).toEqual(['sex', 'orange']);
+			// On a scale of its own, by the field.
+			asked = [];
+			expect(await median({ ...bySex, colorScaleState: colors('sex') })).toEqual(['sex', 'orange']);
+		});
+
+		it('has none where no mark is coloured by the field, or on a ramp only', async () => {
+			expect(await median(null)).toEqual([null, 'black']);
+			for (const box of [
+				{ ...bySex, colorScaleState: colors('island') },
+				{ ...bySex, colorDomain: null },
+				{ ...bySex, colorColumn: undefined }
+			]) {
+				asked = [];
+				expect(await median(box)).toEqual([null, 'black']);
+			}
+		});
+
+		it('keeps a colour of its own by another field', async () => {
+			const own = { colorColumn: 'stroke', colorDomain: ['a'], colorScaleState: colors('species') };
+			expect(await median(bySex, own)).toEqual(['species', 'teal']);
+		});
 	});
 
 	it('is given up when the pointer leaves', async () => {
@@ -391,6 +458,72 @@ describe('a click on a picked mark', () => {
 		await asked[2].answer({ row: 0, distance: 3 });
 		await asked[3].answer({ row: 0, distance: 1 });
 		expect(await near).toMatchObject({ of: 'under' });
+	});
+
+	describe('beside a mark that is looked up', () => {
+		/** A box looked up, dots picked; the pointer at (30, 40), where the box is hit `away` px off. */
+		const mixed = async (order: string[], away: number) => {
+			const tm = manager(order);
+			looked = [{ of: 'box', _distance: away * away }];
+			register(tm, 'dots', { rows: [{ of: 'dot' }] });
+			tm.registerMark('box', {
+				tempTable: '_tt_box',
+				markType: 'line',
+				scaleTypes: { x: 'linear', y: 'linear' }
+			});
+			return tm;
+		};
+		/** A hover at (30, 40), its dot `dot` px off, and what a click at `x` then hits. */
+		const clicked = async (tm: TooltipManager, dot: number | null, x = 30) => {
+			tm.updatePosition(1, 2, 30, 40);
+			tm.beforeFrame();
+			const of = (i: number) =>
+				asked[i].answer(dot === null ? { row: null } : { row: 0, distance: dot });
+			await of(0);
+			await settle();
+			const hit = tm.pickAt(x, 40)!;
+			await of(1);
+			return { hovered: tm.currentPoint?.of, hit: (await hit)?.of };
+		};
+
+		it('hits what the hover shows: the box it is in, not a dot 20 px off', async () => {
+			const tm = await mixed(['box', 'dots'], 0);
+			expect(await clicked(tm, 20)).toEqual({ hovered: 'box', hit: 'box' });
+		});
+
+		it('hits the dot nearer than it, and the box where no dot is', async () => {
+			expect(await clicked(await mixed(['box', 'dots'], 5), 1)).toMatchObject({ hit: 'dot' });
+			asked = [];
+			expect(await clicked(await mixed(['box', 'dots'], 5), null)).toMatchObject({ hit: 'box' });
+		});
+
+		it('takes the one drawn on top of two hit, whichever way it was found', async () => {
+			expect(await clicked(await mixed(['box', 'dots'], 0), 0)).toEqual({
+				hovered: 'dot',
+				hit: 'dot'
+			});
+			asked = [];
+			expect(await clicked(await mixed(['dots', 'box'], 0), 0)).toEqual({
+				hovered: 'box',
+				hit: 'box'
+			});
+		});
+
+		it('does not set a lookup made elsewhere against the dot clicked', async () => {
+			expect(await clicked(await mixed(['box', 'dots'], 0), 5, 50)).toMatchObject({ hit: 'dot' });
+		});
+
+		it('does not take the box for a pick given up, nor once it is gone', async () => {
+			const tm = await mixed(['box', 'dots'], 0);
+			await clicked(tm, 20);
+			const lost = tm.pickAt(30, 40)!;
+			await asked[2].answer(null);
+			expect(await lost).toBeUndefined();
+			tm.unregisterMark('box');
+			const empty = tm.pickAt(30, 40)!;
+			await asked[3].answer({ row: null });
+			expect(await empty).toBeNull();
+		});
 	});
 
 	it('is no pick on a chart of other marks', () => {

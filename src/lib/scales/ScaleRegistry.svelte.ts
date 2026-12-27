@@ -309,6 +309,11 @@ export class ScaleRegistry {
 		}
 	}
 
+	/** Whether there is a size slot left to allocate. */
+	get hasSizeSlot(): boolean {
+		return this.#freeSizeSlots.length > 0 || this.#nextSizeSlot < this.#maxSizeSlots;
+	}
+
 	allocateSizeSlot(): number {
 		if (this.#freeSizeSlots.length > 0) {
 			return this.#freeSizeSlots.pop()!;

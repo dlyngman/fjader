@@ -3,7 +3,7 @@
 	import { distributionFit } from './utils/distribution-fit';
 	import type { FitDomainProp } from './utils/fit-domain';
 	import { pathDimChannels, pathDimTooltipColumns } from './utils/path-dim';
-	import { curveTipNames } from './utils/distribution-tip';
+	import { curveTipNames } from './lifecycle/distribution-tip';
 	import { isBinExpression } from '$lib/sql/bin';
 	import { READS_RUNS_AND_GRIDS } from './lifecycle/row-layout';
 	import { untrack } from 'svelte';

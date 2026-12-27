@@ -136,7 +136,7 @@ import { combinesSeries, isKdeTransform, kdeCommon } from '$lib/transforms/kde';
 import { withLaneCode } from '$lib/transforms/lane-code';
 import { exactMeasures } from './exact-measures';
 import { pickedRow, type DrawnRows, type ResultRows } from './picked-row';
-import { curveTip, resultRowOf, shareBelow, withShare } from '../utils/distribution-tip';
+import { curveTip, resultRowOf, shareBelow, withShare } from './distribution-tip';
 import { temporalColumns, type FieldTypes } from '$lib/interactors/temporal-columns';
 import { kdeSpillOf, kdeSpillSelect, kdeSquaresOf, type KdeSpill } from './kde-spill';
 import { kdeAxisTitle, rebinChangesUnit, withDistributionAxis } from './distribution-axis';

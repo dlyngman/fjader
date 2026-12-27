@@ -14,7 +14,6 @@ import {
 	resolveChannelData,
 	computeInstanceCount,
 	BOX_REACH,
-	rowPick,
 	buildTooltipConfig,
 	GROUP_CHANNEL,
 	MarkColor,
@@ -26,7 +25,7 @@ import {
 import { barValueAxis } from './utils/extent-axes';
 import { buildReactiveConfig } from './utils/reactive-config';
 import { resolveFitDomain } from './utils/fit-domain';
-import { groupedConfig } from './utils/MarkGroup.svelte';
+import { groupedConfig, groupedTooltip } from './utils/MarkGroup.svelte';
 import { withImplicitStack } from '$lib/transforms';
 import type { FieldRef } from '$lib/types';
 
@@ -303,18 +302,12 @@ export function barMark(host: MarkHost, bar: BarChannels): void {
 				offScaleAxes: setup!.offScaleAxes,
 				colorColumn: 'fill',
 				bandAxes: { [B]: true },
-				// Which bar of its band is under the pointer, only the GPU knows.
-				...(grouping.active && {
-					pick: rowPick(
-						BOX_REACH,
-						() => driver.current,
-						() => setup
-					)
-				}),
-				...(grouping.ownField && {
-					seriesColumn: GROUP_CHANNEL,
-					markSeries: { scaleState: grouping.scale }
-				}),
+				...groupedTooltip(
+					grouping,
+					BOX_REACH,
+					() => driver.current,
+					() => setup
+				),
 				markColor,
 				displayFields: resolvedTip.displayFields,
 				displayLabels: resolvedTip.displayLabels,

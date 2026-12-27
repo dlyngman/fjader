@@ -933,6 +933,7 @@ export class BaseGPURenderer {
 
 			this.#pipeline = result.pipeline;
 			this.#computeKernels = computeKernels;
+			this.#failedKernels.clear();
 			// Those for other sample counts were of the scale types before.
 			this.#otherPipelines.clear();
 			this.#perDataLayout = result.dataLayout;
@@ -954,8 +955,9 @@ export class BaseGPURenderer {
 					({ pipeline, dataLayout }) =>
 						computeKernels.set(kernel.name, { pipeline, layout: dataLayout }),
 					(error) => {
-						if (!this.#isDestroyed)
-							console.error(`[fjader] ${kernel.name} did not compile:`, error);
+						if (this.#isDestroyed) return;
+						if (this.#computeKernels === computeKernels) this.#failedKernels.add(kernel.name);
+						console.error(`[fjader] ${kernel.name} did not compile:`, error);
 					}
 				);
 			}
@@ -2181,6 +2183,12 @@ export class BaseGPURenderer {
 	kernel(name: string): CompiledKernel | null {
 		return this.#computeKernels.get(name) ?? null;
 	}
+
+	/** Whether that kernel did not compile for these types: `kernel` is null, and will stay so. */
+	kernelFailed(name: string): boolean {
+		return this.#failedKernels.has(name);
+	}
+	#failedKernels = new Set<string>();
 
 	// ===== PLACEMENT =====
 

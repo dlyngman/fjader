@@ -12,8 +12,8 @@ import { ArrowDataAccessor } from '$lib/data/DataAccessor';
 import { bin, binEdgeAlias } from '$lib/sql/bin';
 import { binStat, kde, stackY, TransformCompiler } from '$lib/transforms';
 import type { MarkConfig, Transform } from '$lib/types';
-import type { RowLayout } from '../lifecycle/row-layout';
-import { copyFromQuery, copyFromRows } from '../lifecycle/tooltip-copy';
+import type { RowLayout } from './row-layout';
+import { copyFromQuery, copyFromRows } from './tooltip-copy';
 import { curveTip, resultRowOf, shareBelow } from './distribution-tip';
 
 const db = new duckdb.Database(':memory:');

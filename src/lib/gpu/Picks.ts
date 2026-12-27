@@ -41,8 +41,11 @@ export interface PickFrame {
 	chart(owner: unknown): Float32Array<ArrayBuffer> | null;
 }
 
-/** A mark's own search: it encodes the first pass. False: it cannot be yet (its kernel is compiling). */
-export type PickSearch = (frame: PickFrame) => boolean;
+/**
+ * A mark's own search: it encodes the first pass. False: it cannot be yet (its
+ * kernel is compiling); 'failed': it never will.
+ */
+export type PickSearch = (frame: PickFrame) => boolean | 'failed';
 
 /** What a renderer has drawn, for a pick to search. */
 export interface PickSource {
@@ -143,6 +146,12 @@ interface Readback {
 interface Pipelines {
 	boxes: GPUComputePipeline;
 	reduce: GPUComputePipeline;
+}
+
+/** The answer of a pick with nothing to find: nothing drawn, or no way to search it. */
+function nothing(source: PickSource | null = null): PickAnswer {
+	const { rows = null, version = 0 } = source ?? {};
+	return { row: null, rows, version, distance: Infinity, x: 0, y: 0 };
 }
 
 export class Picks {
@@ -260,7 +269,11 @@ export class Picks {
 		const readback = this.#free();
 		if (!readback) return;
 		const pipelines = this.#pipelines;
-		if (pipelines === 'failed') return this.#giveUp();
+		if (pipelines === 'failed') {
+			for (const pick of this.#queue) settle(pick, nothing());
+			this.#queue.length = 0;
+			return;
+		}
 		if (pipelines === null || pipelines === 'compiling') return this.prepare();
 		let pass: GPUComputePassEncoder | null = null;
 		let sent = 0;
@@ -274,14 +287,20 @@ export class Picks {
 			const ratio = this.#host.pixelRatio(pick.chartId);
 			if (!source || source.count === 0 || !(ratio > 0)) {
 				this.#queue.splice(i, 1);
-				const { rows = null, version = 0 } = source ?? {};
-				settle(pick, { row: null, rows, version, distance: Infinity, x: 0, y: 0 });
+				settle(pick, nothing(source));
 				continue;
 			}
 			const { rowsALane, groups } = pickPlan(source.count);
 			this.#reserveFound(groups);
 			pass ??= encoder.beginComputePass({ label: 'pick' });
-			if (!this.#search(pass, pipelines, pick, source, sent * PARAMS_STRIDE, groups)) {
+			const searched = this.#search(pass, pipelines, pick, source, sent * PARAMS_STRIDE, groups);
+			if (searched === 'failed') {
+				// Not left in the queue, which would keep the loop awake for it.
+				this.#queue.splice(i, 1);
+				settle(pick, nothing(source));
+				continue;
+			}
+			if (!searched) {
 				i++;
 				continue;
 			}
@@ -316,7 +335,7 @@ export class Picks {
 		encoder.copyBufferToBuffer(this.#answers!, 0, readback.buffer, 0, bytes);
 	}
 
-	/** The first pass of one pick: the boxes', or the mark's own. False: it cannot be yet. */
+	/** The first pass of one pick: the boxes', or the mark's own (PickSearch). */
 	#search(
 		pass: GPUComputePassEncoder,
 		pipelines: Pipelines,
@@ -324,7 +343,7 @@ export class Picks {
 		{ search }: PickSource,
 		offset: number,
 		groups: number
-	): boolean {
+	): boolean | 'failed' {
 		this.#offset[0] = offset;
 		if (typeof search === 'function') {
 			return search({
