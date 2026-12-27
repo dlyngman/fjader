@@ -103,14 +103,12 @@
 		// Path 1: Inner area click — use tooltip hit data (don't require visible —
 		// pointer micro-movement during click hides tooltip but data stays valid)
 		if (xInBounds && yInBounds && tm) {
-			// A mark picked on the GPU: the row under this click, not the hover's.
+			// With a mark picked on the GPU: the row under this click, not the hover's.
 			const picked = tm.pickAt(innerPoint.x, innerPoint.y);
 			if (picked) {
-				const hovered = tm.currentIsPicked ? null : tm.currentPoint;
 				void picked.then((row) => {
 					if (row === undefined || gone) return;
-					const hit = row ?? hovered;
-					if (hit) togglePoint(hit, isMulti);
+					if (row) togglePoint(row, isMulti);
 					else clearAll();
 				});
 				return;

@@ -586,6 +586,7 @@
 					group="sex"
 					selection="flipper"
 				/>
+				<Toggle selection="flipper" field="sex" />
 				<Legend color="sex" selection="flipper" />
 			</ChartContainer>
 		</div>
@@ -1064,6 +1065,7 @@
 						selection="flipper19"
 					/>
 				{/if}
+				<Toggle selection="flipper19" field="sex" />
 				{#key SHARED[shared].fill}
 					<Legend color={SHARED[shared].fill} selection="flipper19" />
 				{/key}

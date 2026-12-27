@@ -4,6 +4,9 @@ import type { SpreadScaleState } from '$lib/scales/SpreadScaleState.svelte';
 import type { ChartContext } from '$lib/types';
 import { widestOf } from './band-spread';
 
+/** The component's own problem (props:), which a lifecycle's setup leaves standing. */
+const NO_SLOT = 'props:width';
+
 export interface BandSpreadOptions {
 	markId: string;
 	/** Whether the mark is spread across bands, and on the chart. */
@@ -44,6 +47,19 @@ export class BandSpread {
 			if (!scales) return;
 			return untrack(() => {
 				const hold = scales.join(markId, name);
+				if (!hold) {
+					// Its place is not known without one, and nothing is drawn (Violin.place).
+					const { config } = chartContext;
+					config?.report?.({
+						markId,
+						kind: NO_SLOT,
+						severity: 'fatal',
+						message:
+							'draws nothing: the page has no size scale left for its width. Violins of one ' +
+							'unit in a chart share one; every other, and every mark sized by a field, takes its own.'
+					});
+					return () => config?.resolve?.(markId, NO_SLOT);
+				}
 				this.#hold = hold;
 				return () => {
 					hold.leave();

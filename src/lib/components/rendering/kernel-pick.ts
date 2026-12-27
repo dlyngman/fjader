@@ -4,7 +4,7 @@
  * reads now, through the chart's scales.
  */
 import type { BaseGPURenderer, ComputeKernelConfig } from './BaseGPURenderer.svelte';
-import type { PickFrame } from '$lib/gpu/Picks';
+import type { PickSearch } from '$lib/gpu/Picks';
 import { PICK_PARAMS_BYTES } from '$lib/gpu/pick-kernel';
 
 const COMPUTE = 4; // GPUShaderStage.COMPUTE, without the global (absent in Node).
@@ -58,10 +58,11 @@ export class KernelPick {
 	}
 
 	/** PickSource.search. False: a buffer is not there, or the kernel is still compiling. */
-	search = (frame: PickFrame): boolean => {
+	search: PickSearch = (frame) => {
 		const { params, found } = this.#o;
 		const device = this.#o.device();
 		const renderer = this.#o.renderer();
+		if (renderer?.kernelFailed(this.#o.kernel.name)) return 'failed';
 		const kernel = renderer?.kernel(this.#o.kernel.name);
 		if (!device || !renderer || !kernel) return false;
 		const next: GPUBuffer[] = [];

@@ -16,6 +16,8 @@ let atRest: boolean;
 let asked: Asked[];
 let now: number;
 const queries: string[] = [];
+/** What a lookup in a table finds. */
+let looked: Record<string, unknown>[] = [];
 
 const settle = async () => {
 	for (let i = 0; i < 10; i++) await Promise.resolve();
@@ -82,7 +84,7 @@ function manager(order: string[] = []) {
 		{
 			query: async (sql: string) => {
 				queries.push(sql);
-				return Object.assign([], { schema: { fields: [] } });
+				return Object.assign([...looked], { schema: { fields: [] } });
 			}
 		} as never,
 		{ xScale: scale, yScale: scale, xScaleState: null, yScaleState: null } as never,
@@ -95,6 +97,7 @@ beforeEach(() => {
 	atRest = true;
 	asked = [];
 	queries.length = 0;
+	looked = [];
 	now = 1000;
 	vi.spyOn(performance, 'now').mockImplementation(() => now);
 });
@@ -391,6 +394,72 @@ describe('a click on a picked mark', () => {
 		await asked[2].answer({ row: 0, distance: 3 });
 		await asked[3].answer({ row: 0, distance: 1 });
 		expect(await near).toMatchObject({ of: 'under' });
+	});
+
+	describe('beside a mark that is looked up', () => {
+		/** A box looked up, dots picked; the pointer at (30, 40), where the box is hit `away` px off. */
+		const mixed = async (order: string[], away: number) => {
+			const tm = manager(order);
+			looked = [{ of: 'box', _distance: away * away }];
+			register(tm, 'dots', { rows: [{ of: 'dot' }] });
+			tm.registerMark('box', {
+				tempTable: '_tt_box',
+				markType: 'line',
+				scaleTypes: { x: 'linear', y: 'linear' }
+			});
+			return tm;
+		};
+		/** A hover at (30, 40), its dot `dot` px off, and what a click at `x` then hits. */
+		const clicked = async (tm: TooltipManager, dot: number | null, x = 30) => {
+			tm.updatePosition(1, 2, 30, 40);
+			tm.beforeFrame();
+			const of = (i: number) =>
+				asked[i].answer(dot === null ? { row: null } : { row: 0, distance: dot });
+			await of(0);
+			await settle();
+			const hit = tm.pickAt(x, 40)!;
+			await of(1);
+			return { hovered: tm.currentPoint?.of, hit: (await hit)?.of };
+		};
+
+		it('hits what the hover shows: the box it is in, not a dot 20 px off', async () => {
+			const tm = await mixed(['box', 'dots'], 0);
+			expect(await clicked(tm, 20)).toEqual({ hovered: 'box', hit: 'box' });
+		});
+
+		it('hits the dot nearer than it, and the box where no dot is', async () => {
+			expect(await clicked(await mixed(['box', 'dots'], 5), 1)).toMatchObject({ hit: 'dot' });
+			asked = [];
+			expect(await clicked(await mixed(['box', 'dots'], 5), null)).toMatchObject({ hit: 'box' });
+		});
+
+		it('takes the one drawn on top of two hit, whichever way it was found', async () => {
+			expect(await clicked(await mixed(['box', 'dots'], 0), 0)).toEqual({
+				hovered: 'dot',
+				hit: 'dot'
+			});
+			asked = [];
+			expect(await clicked(await mixed(['dots', 'box'], 0), 0)).toEqual({
+				hovered: 'box',
+				hit: 'box'
+			});
+		});
+
+		it('does not set a lookup made elsewhere against the dot clicked', async () => {
+			expect(await clicked(await mixed(['box', 'dots'], 0), 5, 50)).toMatchObject({ hit: 'dot' });
+		});
+
+		it('does not take the box for a pick given up, nor once it is gone', async () => {
+			const tm = await mixed(['box', 'dots'], 0);
+			await clicked(tm, 20);
+			const lost = tm.pickAt(30, 40)!;
+			await asked[2].answer(null);
+			expect(await lost).toBeUndefined();
+			tm.unregisterMark('box');
+			const empty = tm.pickAt(30, 40)!;
+			await asked[3].answer({ row: null });
+			expect(await empty).toBeNull();
+		});
 	});
 
 	it('is no pick on a chart of other marks', () => {

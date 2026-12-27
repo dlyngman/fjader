@@ -27,8 +27,8 @@ export interface SpreadHold {
 interface Held {
 	scale: SpreadScaleState;
 	slot: number;
-	/** Each mark's widest value, by mark; 0 before its first. */
-	widest: Map<string, number>;
+	/** Each mark's widest value now, by mark: 0 for one with nothing in it; null before its first. */
+	widest: Map<string, number | null>;
 	settle: ReturnType<typeof setTimeout> | null;
 }
 
@@ -45,7 +45,7 @@ interface Held {
  * mark joins, its size slot given back when the last one leaves.
  */
 export class SpreadScales {
-	#registry: Pick<ScaleRegistry, 'allocateSizeSlot' | 'releaseSizeSlot'>;
+	#registry: Pick<ScaleRegistry, 'hasSizeSlot' | 'allocateSizeSlot' | 'releaseSizeSlot'>;
 	#gpu: GPUCoordinator | null;
 	#chartIds: () => string[];
 	#held = new Map<string, Held>();
@@ -53,7 +53,7 @@ export class SpreadScales {
 	#charts: string[] = [];
 
 	constructor(options: {
-		registry: Pick<ScaleRegistry, 'allocateSizeSlot' | 'releaseSizeSlot'>;
+		registry: Pick<ScaleRegistry, 'hasSizeSlot' | 'allocateSizeSlot' | 'releaseSizeSlot'>;
 		gpu: GPUCoordinator | null;
 		/** The chart's cells, or itself. */
 		chartIds: () => string[];
@@ -63,11 +63,15 @@ export class SpreadScales {
 		this.#chartIds = options.chartIds;
 	}
 
-	/** `markId` is measured on the scale of `key`, or on its own (null). */
-	join(markId: string, key: string | null): SpreadHold {
+	/**
+	 * `markId` is measured on the scale of `key`, or on its own (null). Null where
+	 * that takes a size slot and the page has none left.
+	 */
+	join(markId: string, key: string | null): SpreadHold | null {
 		const name = key === null ? `mark:${markId}` : `shared:${key}`;
+		if (!this.#held.has(name) && !this.#registry.hasSizeSlot) return null;
 		const held = this.#held.get(name) ?? this.#make(name);
-		held.widest.set(markId, 0);
+		held.widest.set(markId, null);
 		return {
 			scale: held.scale,
 			slot: held.slot,
@@ -95,9 +99,10 @@ export class SpreadScales {
 	#report(held: Held, markId: string, widest: number, how: SpreadReport): void {
 		if (!held.widest.has(markId)) return;
 		// One more mark in view: made room for now, not after a rest nothing waits for.
-		const joins = held.widest.get(markId) === 0;
-		// A result with nothing in it keeps the width it had (SpreadScaleState.show).
-		if (widest > 0) held.widest.set(markId, widest);
+		const joins = held.widest.get(markId) === null;
+		// 0 for a result with nothing in it: the others are then fitted without it. Of
+		// marks all empty, the width stays as it was (SpreadScaleState.show).
+		held.widest.set(markId, widest);
 		if (!held.scale.known || how === 'once') this.#show(held, 'once');
 		else if (how === 'unit') this.#show(held, 'unit');
 		else if (joins) this.#show(held, 'eased');
@@ -110,7 +115,7 @@ export class SpreadScales {
 	#show(held: Held, how: 'eased' | 'once' | 'unit'): void {
 		this.#cancel(held);
 		let widest = 0;
-		for (const w of held.widest.values()) if (w > widest) widest = w;
+		for (const w of held.widest.values()) if (w !== null && w > widest) widest = w;
 		held.scale.show(widest, how);
 		// At once, it writes its slot with no frame of its own.
 		if (how !== 'eased') for (const id of this.#chartIds()) this.#gpu?.invalidateChart(id);
