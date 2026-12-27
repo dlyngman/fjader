@@ -16,10 +16,7 @@ import { PATH_WGSL } from '$lib/gpu/PathShaderLib';
 import { pickSearchWgsl } from '$lib/gpu/pick-kernel';
 import { bandSpreadWGSL, SPREAD_SIDE } from '$lib/gpu/sub-band';
 import type { ComputeKernelConfig } from './BaseGPURenderer.svelte';
-import { pickKernel } from './kernel-pick';
-
-/** Device px: a curve thinner than this at a bin shows nothing to point at. */
-const SEEN = 0.5;
+import { pickKernel, SEEN } from './kernel-pick';
 
 /** Group 1: the fill's own bindings (AREA_BINDINGS), then the pick's. */
 export interface ViolinBindings {

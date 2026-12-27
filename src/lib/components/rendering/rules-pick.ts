@@ -9,7 +9,7 @@
 import { isNanExpr } from '$lib/gpu/NanShaderLib';
 import { pickSearchWgsl } from '$lib/gpu/pick-kernel';
 import type { ComputeKernelConfig } from './BaseGPURenderer.svelte';
-import { pickKernel } from './kernel-pick';
+import { pickKernel, SEEN } from './kernel-pick';
 
 /** CSS px either side of a line that count as on it. */
 export const LINE_HIT = 4;
@@ -59,8 +59,9 @@ export function rulesPickKernel(o: {
 					: `let middle = frameUniforms.resolution.${Q} * 0.5;
       let reach = middle;`
 			}
-      // No value, or no length: not drawn.
-      if (${isNanExpr(`at${PU}`)} || ${isNanExpr('reach')} || reach <= 0.0) { return vec3f(-1.0); }
+      // No value, or no length to see. Not a test for 0: two equal ends can come
+      // out a rounding error apart.
+      if (${isNanExpr(`at${PU}`)} || ${isNanExpr('reach')} || reach < ${SEEN / 2}) { return vec3f(-1.0); }
       let along = clamp(pick.pointer.${Q}, middle - reach, middle + reach);
       let place = ${point(`at${PU}`, 'along')};
       let hit = max(markConstants.strokeWidth * 0.5, ${LINE_HIT.toFixed(1)}) * frameUniforms.devicePixelRatio;
