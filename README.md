@@ -93,6 +93,65 @@ Themes set data colours and font, for the session or one chart: `fj.set_theme(co
 
 A DataFrame goes to the browser once per page: a chart shown again over the same rows (a re-run cell, another chart) uses the copy the page already has. So a notebook saved from a live session, with marimo's _Download as HTML_ or Jupyter's _Save Widget State_, can lack the data of charts shown again; without a kernel they show an error. To share a notebook with its charts, export it with `marimo export html notebook.py` or `jupyter nbconvert --to html --execute notebook.ipynb`: they run it afresh, and each chart carries its data.
 
+## Violins, box plots and jittered dots
+
+A distribution for each category of an axis is a mark like any other: it takes a selection, a tooltip and a legend, and overlays with other marks. The violin and box marks are short for marks you can also write yourself.
+
+```svelte
+<!-- A violin a species -->
+<ViolinMarkY table="penguins" x="species" y="body_mass" fill="species" />
+
+<!-- Split: two groups back to back. nulls="drop": some penguins have no sex, and a split takes two -->
+<ViolinMarkY table="penguins" x="species" y="body_mass" fill="sex" side="split" nulls="drop" />
+
+<!-- Every penguin, with half a violin over them -->
+<DotsMark table="penguins" x="species" y="body_mass" fill="species" r={1.5} jitter={0.3} />
+<ViolinMarkY table="penguins" x="species" y="body_mass" fill="species" side="right" />
+
+<!-- A box plot, a box a sex side by side -->
+<BoxMarkY table="penguins" x="species" y="body_mass" fill="sex" group />
+```
+
+```python
+fj.violin_y(data=df, x="species", y="body_mass", fill="species")
+fj.violin_y(data=df, x="species", y="body_mass", fill="sex", side="split", nulls="drop")
+(
+    fj.dot(data=df, x="species", y="body_mass", fill="species", r=1.5, jitter=0.3)
+    * fj.violin_y(data=df, x="species", y="body_mass", fill="species", side="right")
+)
+fj.box_y(data=df, x="species", y="body_mass", fill="sex", group=True)
+```
+
+`ViolinMarkX` and `BoxMarkX` (`fj.violin_x`, `fj.box_x`) lie down, with the category on `y`. `side` is `"both"` (the default), `"split"`, or one half: `"left"` or `"right"`, lying down `"top"` or `"bottom"`. `group` puts them side by side in their band.
+
+Underneath, a violin is an area over bins, and a box plot is whiskers, a box and a median. Write those for what the short forms do not do, such as bars in place of a curve or whiskers at other quantiles:
+
+```svelte
+<!-- The first violin -->
+<AreaMarkX table="penguins" x="species" y={bin('body_mass')} fill="species" transforms={[kde()]} />
+
+<!-- As a histogram -->
+<RectXMark table="penguins" x="species" y={bin('body_mass')} fill="species" />
+
+<!-- A box plot with whiskers from the 5th percentile to the 95th -->
+<RuleMarkX
+	table="penguins"
+	x="species"
+	y1={quantile('body_mass', 0.05)}
+	y2={quantile('body_mass', 0.95)}
+/>
+<BarMarkY
+	table="penguins"
+	x="species"
+	y1={quantile('body_mass', 0.25)}
+	y2={quantile('body_mass', 0.75)}
+	fill="species"
+/>
+<TickMarkY table="penguins" x="species" y={median('body_mass')} stroke="black" />
+```
+
+`bin`, `kde` and `quantile` come from `@fjader/svelte`, `median` from `@uwdata/mosaic-sql`. In a component, keep `transforms` in a constant (`const smooth = [kde()]`): a new array rebuilds the mark.
+
 ## How it works
 
 **Queries.** Aggregation, binning, filtering, top-N, stacking and normalization compile to SQL and run in DuckDB-WASM in the browser. What reaches JavaScript is sized by the chart, not by the data.

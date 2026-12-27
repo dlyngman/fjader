@@ -12,4 +12,8 @@ export { default as RuleMarkX } from './RuleMarkX.svelte';
 export { default as RuleMarkY } from './RuleMarkY.svelte';
 export { default as TickMarkX } from './TickMarkX.svelte';
 export { default as TickMarkY } from './TickMarkY.svelte';
+export { default as ViolinMarkX } from './recipes/ViolinMarkX.svelte';
+export { default as ViolinMarkY } from './recipes/ViolinMarkY.svelte';
+export { default as BoxMarkX } from './recipes/BoxMarkX.svelte';
+export { default as BoxMarkY } from './recipes/BoxMarkY.svelte';
 export { default as ParallelCoordinatesMark } from './ParallelCoordinatesMark.svelte';

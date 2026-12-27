@@ -12,6 +12,7 @@ from .area import AreaXMark, AreaYMark
 from .bar import BarXMark, BarYMark
 from .dot import DotMark
 from .line import LineMark
+from .recipes import box_x, box_y, violin_x, violin_y
 from .rect import RectMark, RectXMark, RectYMark
 from .rule import RuleXMark, RuleYMark, TickXMark, TickYMark
 from .text import TextMark

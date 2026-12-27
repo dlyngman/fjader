@@ -95,6 +95,22 @@ class FjaderAccessor:
         """Horizontal ticks across a category's band. See ``fj.tick_y()`` for parameters."""
         return self._call(_marks.tick_y, **kwargs)
 
+    def violin_x(self, **kwargs: Any) -> Any:
+        """Horizontal violins. See ``fj.violin_x()`` for parameters."""
+        return self._call(_marks.violin_x, **kwargs)
+
+    def violin_y(self, **kwargs: Any) -> Any:
+        """Vertical violins. See ``fj.violin_y()`` for parameters."""
+        return self._call(_marks.violin_y, **kwargs)
+
+    def box_x(self, **kwargs: Any) -> Any:
+        """Horizontal box plots. See ``fj.box_x()`` for parameters."""
+        return self._call(_marks.box_x, **kwargs)
+
+    def box_y(self, **kwargs: Any) -> Any:
+        """Vertical box plots. See ``fj.box_y()`` for parameters."""
+        return self._call(_marks.box_y, **kwargs)
+
     def text(self, **kwargs: Any) -> Any:
         """Text mark. See ``fj.text()`` for parameters."""
         return self._call(_marks.text, **kwargs)
