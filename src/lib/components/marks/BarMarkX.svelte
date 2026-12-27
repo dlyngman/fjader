@@ -6,7 +6,8 @@
 	import type { FieldRef, BaseMarkProps, BandScaleProps, RectOffsetProps } from '$lib/types';
 
 	interface Props extends BaseMarkProps, BandScaleProps, RectOffsetProps {
-		x: FieldRef;
+		/** The bar's length, from zero; not with `x1` and `x2`. */
+		x?: FieldRef;
 		/**
 		 * The bar's start; with x2, explicit ends instead of a length from zero.
 		 * Both date columns draw a timeline on a time axis; a date at one end only

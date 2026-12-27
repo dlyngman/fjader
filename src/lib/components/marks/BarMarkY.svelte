@@ -7,7 +7,8 @@
 
 	interface Props extends BaseMarkProps, BandScaleProps, RectOffsetProps {
 		x: FieldRef;
-		y: FieldRef;
+		/** The bar's length, from zero; not with `y1` and `y2`. */
+		y?: FieldRef;
 		/**
 		 * The bar's start; with y2, explicit ends instead of a length from zero.
 		 * Both date columns draw a timeline on a time axis; a date at one end only

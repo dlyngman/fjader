@@ -22,7 +22,7 @@ Usage:
 from ._version import __version__
 
 # Mark factory functions
-from .marks import dot, bar_x, bar_y, line, area_y, area_x, rect, rect_x, rect_y, rule_x, rule_y, text, tick_x, tick_y
+from .marks import dot, bar_x, bar_y, line, area_y, area_x, rect, rect_x, rect_y, rule_x, rule_y, text, tick_x, tick_y, violin_x, violin_y, box_x, box_y
 
 # Chart container
 from .plot import plot
@@ -78,6 +78,7 @@ __all__ = [
     # Marks
     "dot", "bar_x", "bar_y", "line", "area_y", "area_x",
     "rect", "rect_x", "rect_y", "rule_x", "rule_y", "text", "tick_x", "tick_y",
+    "violin_x", "violin_y", "box_x", "box_y",
     # Chart
     "plot",
     # Interactors

@@ -43,6 +43,7 @@
 	 *    density, lying down, in facets and from a spec.
 	 * 21. An area whose fill and by are one field, as one coloured by it alone.
 	 * 22. Violins that cannot be drawn as asked.
+	 * 23. The violin and box marks, the README's recipes, and the marks they stand for.
 	 *
 	 * Record, brush chart 4 by hand, Stop, Save log: box-morph.json, with every
 	 * frame, statement and transition between, to tell a dropped frame from
@@ -63,6 +64,8 @@
 		Frame,
 		Legend,
 		BarMarkX,
+		BoxMarkX,
+		BoxMarkY,
 		IntervalX,
 		RectXMark,
 		RectYMark,
@@ -70,7 +73,9 @@
 		RuleMarkY,
 		TickMarkX,
 		TickMarkY,
-		Toggle
+		Toggle,
+		ViolinMarkX,
+		ViolinMarkY
 	} from '$lib/components';
 
 	import { attachQueryLog } from '$lib/query-engine/debug/query-log';
@@ -1260,6 +1265,185 @@
 				</ChartContainer>
 			</div>
 		{/each}
+
+		<h3>23. The violin and box marks, and the README's recipes</h3>
+		<p>
+			The first four are the recipes as the README has them. Then the same violin written both ways,
+			and the same box plot: each pair is one picture, and moves alike under the brush.
+		</p>
+		{#snippet axes()}<Frame /><AxisLeft /><AxisBottom />{/snippet}
+		{#snippet recipe(marks)}
+			<div class="panel">
+				<ChartContainer xLabel="species" yLabel="body mass (g)">
+					{@render axes()}
+					{@render marks()}
+				</ChartContainer>
+			</div>
+		{/snippet}
+		{#snippet violin()}
+			<ViolinMarkY
+				table="shapes_penguins"
+				x="species"
+				y="body_mass"
+				fill="species"
+				selection="flipper23"
+			/>
+			<Toggle selection="flipper23" field="species" />
+		{/snippet}
+		{#snippet split()}
+			<ViolinMarkY
+				table="shapes_penguins"
+				x="species"
+				y="body_mass"
+				fill="sex"
+				side="split"
+				nulls="drop"
+				selection="flipper23"
+			/>
+			<Legend color="sex" selection="flipper23" />
+		{/snippet}
+		{#snippet half()}
+			<DotsMark
+				table="shapes_penguins"
+				x="species"
+				y="body_mass"
+				fill="species"
+				r={1.5}
+				jitter={0.3}
+				selection="flipper23"
+			/>
+			<ViolinMarkY
+				table="shapes_penguins"
+				x="species"
+				y="body_mass"
+				fill="species"
+				side="right"
+				selection="flipper23"
+			/>
+		{/snippet}
+		{#snippet box()}
+			<BoxMarkY
+				table="shapes_penguins"
+				x="species"
+				y="body_mass"
+				fill="sex"
+				group
+				selection="flipper23"
+			/>
+			<Legend color="sex" selection="flipper23" />
+			<Toggle selection="flipper23" field="sex" />
+		{/snippet}
+		{#snippet area()}
+			<AreaMarkX
+				table="shapes_penguins"
+				x="species"
+				y={bin('body_mass')}
+				fill="species"
+				transforms={VIOLINS['area 1 each']}
+				selection="flipper23"
+			/>
+		{/snippet}
+		{#snippet histogram()}
+			<RectXMark
+				table="shapes_penguins"
+				x="species"
+				y={bin('body_mass')}
+				fill="species"
+				selection="flipper23"
+			/>
+		{/snippet}
+		{#snippet parts()}
+			<RuleMarkX
+				table="shapes_penguins"
+				x="species"
+				y1={min('body_mass')}
+				y2={max('body_mass')}
+				stroke="sex"
+				group
+				selection="flipper23"
+			/>
+			<BarMarkY
+				table="shapes_penguins"
+				x="species"
+				y1={quantile('body_mass', 0.25)}
+				y2={quantile('body_mass', 0.75)}
+				fill="sex"
+				group
+				selection="flipper23"
+			/>
+			<TickMarkY
+				table="shapes_penguins"
+				x="species"
+				y={median('body_mass')}
+				stroke={MEDIAN}
+				group="sex"
+				selection="flipper23"
+			/>
+		{/snippet}
+		{#snippet percentiles()}
+			<RuleMarkX
+				table="shapes_penguins"
+				x="species"
+				y1={quantile('body_mass', 0.05)}
+				y2={quantile('body_mass', 0.95)}
+				selection="flipper23"
+			/>
+			<BarMarkY
+				table="shapes_penguins"
+				x="species"
+				y1={quantile('body_mass', 0.25)}
+				y2={quantile('body_mass', 0.75)}
+				fill="species"
+				selection="flipper23"
+			/>
+			<TickMarkY
+				table="shapes_penguins"
+				x="species"
+				y={median('body_mass')}
+				stroke="black"
+				selection="flipper23"
+			/>
+		{/snippet}
+		{#each [violin, split, half, box] as marks, i (i)}
+			{@render recipe(marks)}
+		{/each}
+		<div class="panel short">
+			<ChartContainer xLabel="flipper length (mm)" yLabel="penguins">
+				<Frame /><AxisLeft ticksNumber={3} /><AxisBottom />
+				<RectYMark
+					table="shapes_penguins"
+					x={bin('flipper_length', { steps: 60 })}
+					y={count()}
+					selection="flipper23"
+				/>
+				<IntervalX selection="flipper23" />
+			</ChartContainer>
+		</div>
+		<p>The first violin as an area, then as a histogram; the box plot as its three marks.</p>
+		{#each [area, histogram, parts] as marks, i (i)}
+			{@render recipe(marks)}
+		{/each}
+		<p>Whiskers from the 5th percentile to the 95th. And both marks lying down.</p>
+		{@render recipe(percentiles)}
+		<div class="panel">
+			<ChartContainer xLabel="body mass (g)" yLabel="species">
+				{@render axes()}
+				<ViolinMarkX
+					table="shapes_penguins"
+					x="body_mass"
+					y="species"
+					fill="sex"
+					side="split"
+					nulls="drop"
+				/>
+			</ChartContainer>
+		</div>
+		<div class="panel">
+			<ChartContainer xLabel="body mass (g)" yLabel="species">
+				{@render axes()}
+				<BoxMarkX table="shapes_penguins" x="body_mass" y="species" fill="sex" group nulls="drop" />
+			</ChartContainer>
+		</div>
 	</div>
 {/if}
 
