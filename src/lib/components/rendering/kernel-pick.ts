@@ -9,6 +9,9 @@ import { PICK_PARAMS_BYTES } from '$lib/gpu/pick-kernel';
 
 const COMPUTE = 4; // GPUShaderStage.COMPUTE, without the global (absent in Node).
 
+/** Device px: a line or a curve shorter than this shows nothing to point at. */
+export const SEEN = 0.5;
+
 /** A search kernel: its data's bindings in group 1 (`uniform`s named), and the pick's own two after them. */
 export function pickKernel(o: {
 	code: string;
