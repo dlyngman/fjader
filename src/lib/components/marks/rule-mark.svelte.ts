@@ -22,10 +22,9 @@ import {
 	MarkColor,
 	MarkGroup,
 	resolveTip,
-	rowPick,
 	LINE_REACH
 } from './utils';
-import { groupedConfig } from './utils/MarkGroup.svelte';
+import { groupedConfig, groupedTooltip } from './utils/MarkGroup.svelte';
 import { reportPropProblem } from './utils/prop-problem';
 import { buildReactiveConfig } from './utils/reactive-config';
 import type { GroupProp } from './utils/group-plan';
@@ -412,18 +411,12 @@ export function ruleMark(rule: RuleChannels, props: RuleProps): RuleView {
 				offScaleAxes: setup!.offScaleAxes,
 				colorColumn: 'stroke',
 				bandAxes: { [P]: true },
-				// Which line of its band is under the pointer, only the GPU knows.
-				...(grouping.active && {
-					pick: rowPick(
-						LINE_REACH,
-						() => driver.current,
-						() => setup
-					)
-				}),
-				...(grouping.ownField && {
-					seriesColumn: GROUP_CHANNEL,
-					markSeries: { scaleState: grouping.scale }
-				}),
+				...groupedTooltip(
+					grouping,
+					LINE_REACH,
+					() => driver.current,
+					() => setup
+				),
 				markColor,
 				displayFields: resolvedTip.displayFields,
 				displayLabels: resolvedTip.displayLabels

@@ -12,7 +12,7 @@ import { bandSpreadPlan, noBandProblem, splitGroups } from './band-spread';
 import { BandSpread } from './BandSpread.svelte';
 import { toFloat32 } from './channel-resolution';
 import type { MarkColor } from './MarkColor.svelte';
-import { GROUP_CHANNEL, MarkGroup } from './MarkGroup.svelte';
+import { GROUP_CHANNEL, groupSeries, MarkGroup } from './MarkGroup.svelte';
 import type { PickSource } from '$lib/gpu/Picks';
 import { resolveTip, type ResolvedTip } from './channel-field-map';
 import { BOX_REACH, rowPick } from './tooltip-helpers';
@@ -22,7 +22,7 @@ import {
 	violinTip,
 	violinTipNames,
 	withViolinShare
-} from './distribution-tip';
+} from '../lifecycle/distribution-tip';
 
 /** What a violin's width counts when it is given no `spread`. */
 const ROWS = count();
@@ -237,10 +237,7 @@ export class Violin {
 					return withViolinShare(found, share, tip, asked.displayFields);
 				}
 			),
-			...(grouping.ownField && {
-				seriesColumn: GROUP_CHANNEL,
-				markSeries: { scaleState: grouping.scale }
-			})
+			...groupSeries(grouping)
 		};
 	}
 

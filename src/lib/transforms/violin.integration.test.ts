@@ -26,7 +26,7 @@ import type { BinPadding, ChannelIdentity, MarkConfig } from '$lib/types';
 import { TransformCompiler, withDenseCategories } from './index';
 import { kde, KDE_SQUARES, type KdeOptions } from './kde';
 import { LANE_COLUMN, withLaneCode } from './lane-code';
-import { shareBelow } from '$lib/components/marks/utils/distribution-tip';
+import { shareBelow } from '$lib/components/marks/lifecycle/distribution-tip';
 
 const db = new duckdb.Database(':memory:');
 const all = (text: string) =>

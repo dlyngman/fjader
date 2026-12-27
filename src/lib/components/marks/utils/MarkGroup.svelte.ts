@@ -7,6 +7,7 @@ import type { SubBands } from '$lib/gpu/sub-band';
 import type { MarkSetupState } from './mark-types';
 import type { MarkColor } from './MarkColor.svelte';
 import { MarkSeries } from './MarkSeries.svelte';
+import { rowPick } from './tooltip-helpers';
 import { groupPlan, subBandProblem, type GroupProp } from './group-plan';
 
 /** The channel a grouping field of its own is selected on. */
@@ -186,6 +187,31 @@ export class MarkGroup implements BandGroup {
 
 	/** Whether the mark may draw: not grouped, or its rows' ids and their scale are there. */
 	ready: boolean = $derived(!this.active || (this.subBands !== null && !this.#tooMany));
+}
+
+/**
+ * What a grouped mark's tooltip takes: its row picked, since which of a band's
+ * sub-bands is under the pointer only the GPU knows, and a grouping field of its
+ * own named from its scale. `picked`: whether it is, where more than a group
+ * decides that (dots).
+ */
+export function groupedTooltip(
+	grouping: MarkGroup,
+	reach: number,
+	driver: Parameters<typeof rowPick>[1],
+	lifecycle: Parameters<typeof rowPick>[2],
+	picked = grouping.active
+) {
+	return {
+		...(picked && { pick: rowPick(reach, driver, lifecycle) }),
+		...groupSeries(grouping)
+	};
+}
+
+/** A grouping field of its own, as a tooltip decodes a series. */
+export function groupSeries(grouping: MarkGroup) {
+	if (!grouping.ownField) return {};
+	return { seriesColumn: GROUP_CHANNEL, markSeries: { scaleState: grouping.scale } };
 }
 
 /**

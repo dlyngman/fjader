@@ -1,4 +1,4 @@
-import { groupedConfig } from './utils/MarkGroup.svelte';
+import { groupedConfig, groupedTooltip } from './utils/MarkGroup.svelte';
 import { MarkHost } from './lifecycle/mark-host.svelte';
 import type { MarkEntry } from '$lib/config/ChartConfig.svelte';
 import { rulesDriver, type RulesInputs } from '../rendering/RulesDriver.svelte';
@@ -14,7 +14,6 @@ import {
 	MarkGroup,
 	resolveChannelData,
 	resolveTip,
-	rowPick,
 	LINE_REACH
 } from './utils';
 import { reportPropProblem } from './utils/prop-problem';
@@ -186,18 +185,12 @@ export function tickMark(host: MarkHost<MarkEntry>, tick: TickChannels): void {
 				offScaleAxes: setup!.offScaleAxes,
 				colorColumn: 'stroke',
 				bandAxes: { [B]: true },
-				// Which line of its band is under the pointer, only the GPU knows.
-				...(grouping.active && {
-					pick: rowPick(
-						LINE_REACH,
-						() => driver.current,
-						() => setup
-					)
-				}),
-				...(grouping.ownField && {
-					seriesColumn: GROUP_CHANNEL,
-					markSeries: { scaleState: grouping.scale }
-				}),
+				...groupedTooltip(
+					grouping,
+					LINE_REACH,
+					() => driver.current,
+					() => setup
+				),
 				markColor,
 				proximityAxis: entry.tooltipProximity,
 				displayFields: resolvedTip.displayFields,
