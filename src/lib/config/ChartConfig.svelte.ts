@@ -27,6 +27,7 @@ import {
 } from './same-chart';
 import { binStatProblem } from '$lib/components/marks/lifecycle/distribution-axis';
 import type { FitDomainProp } from '$lib/components/marks/utils/fit-domain';
+import type { SideOnX, SideOnY } from '$lib/components/marks/utils/band-spread';
 import { untrack } from 'svelte';
 import { SvelteMap } from 'svelte/reactivity';
 import { EntranceGate } from '$lib/animation/EntranceGate';
@@ -116,9 +117,8 @@ export interface MarkEntry {
 	group?: boolean | FieldRef | null;
 	/** How wide a violin is at each point (AreaMarkX, AreaMarkY over a category): default a count. */
 	spread?: FieldRef | null;
-	/** Drawn both ways from the middle of its band, a violin's default; two groups back to back; or on one `side`. */
-	mirror?: boolean | 'split';
-	side?: 'left' | 'right' | 'top' | 'bottom';
+	/** Where a violin is drawn in its band: both ways from the middle (the default), one half, or two groups back to back. */
+	side?: SideOnX | SideOnY;
 	/** Whether series stack: unset, the mark decides (withImplicitStack). */
 	stack?: boolean;
 	opacity?: number;

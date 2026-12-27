@@ -52,7 +52,7 @@ export const GROUPED_BAND_WGSL = /* wgsl */ `
 /** Which way a violin's curves go from the middle of their band (SpreadPlace.side), as the shader has it. */
 export const SPREAD_SIDE = {
 	/** Both ways: its bottom edge towards the band's start (left, top), its top towards its end. */
-	mirror: 0,
+	both: 0,
 	/** One way, the other edge on the middle. */
 	start: 1,
 	end: 2,
@@ -142,7 +142,7 @@ export function bandSpreadWGSL(
       let toStart = bandSpread.side == ${SPREAD_SIDE.start}u ||
         (split && laneGroup(lane) == f32(bandSpread.group));
       var way = select(1.0, -1.0, toStart);
-      if (!top) { way = select(0.0, -1.0, bandSpread.side == ${SPREAD_SIDE.mirror}u); }
+      if (!top) { way = select(0.0, -1.0, bandSpread.side == ${SPREAD_SIDE.both}u); }
       var across = 0.0;
       if (widest > 0.0) { across = way * half * spread / widest; }
       if (markConstants.entranceAxis != 0u) { across *= chartScales.entrance.x; }

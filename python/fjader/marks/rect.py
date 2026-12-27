@@ -46,8 +46,7 @@ class RectXMark(Mark):
     stack: bool | None = None
     # A histogram-violin's: with a category on the value axis and bins on the other.
     spread: FieldSpec | None = None
-    mirror: bool | Literal["split"] | None = None
-    side: Literal["left", "right"] | None = None
+    side: Literal["both", "split", "left", "right"] | None = None
     group: bool | FieldSpec | None = None
     opacity: float | None = None
     inset: float | None = None
@@ -72,8 +71,7 @@ class RectYMark(Mark):
     stack: bool | None = None
     # A histogram-violin's: with a category on the value axis and bins on the other.
     spread: FieldSpec | None = None
-    mirror: bool | Literal["split"] | None = None
-    side: Literal["top", "bottom"] | None = None
+    side: Literal["both", "split", "top", "bottom"] | None = None
     group: bool | FieldSpec | None = None
     opacity: float | None = None
     inset: float | None = None

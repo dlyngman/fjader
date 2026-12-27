@@ -396,15 +396,13 @@ export interface AreaYMarkSpec extends BaseMarkSpec, ContinuousScaleTypeSpec {
 	 * each bin (default a count); see AreaMarkY.
 	 */
 	spread?: FieldSpec;
-	/**
-	 * Drawn both ways from the middle of its band: a violin's default; not with
-	 * `side`. `'split'`: two groups back to back, by `group`'s field, else the fill's.
-	 */
-	mirror?: boolean | 'split';
 	/** A violin's curves side by side in the band, by the fill's field (`true`) or another. */
 	group?: boolean | FieldSpec;
-	/** One half of a violin: on this side of the middle of its band. */
-	side?: 'top' | 'bottom';
+	/**
+	 * Where a violin is drawn in its band: both ways from the middle (default), one
+	 * half, or two groups back to back, by `group`'s field, else the fill's.
+	 */
+	side?: 'both' | 'split' | 'top' | 'bottom';
 	by?: FieldSpec | null;
 	fillOpacity?: number;
 	stroke?: string | null; // CSS constant
@@ -428,15 +426,13 @@ export interface AreaXMarkSpec extends BaseMarkSpec, ContinuousScaleTypeSpec {
 	 * each bin (default a count); see AreaMarkX.
 	 */
 	spread?: FieldSpec;
-	/**
-	 * Drawn both ways from the middle of its band: a violin's default; not with
-	 * `side`. `'split'`: two groups back to back, by `group`'s field, else the fill's.
-	 */
-	mirror?: boolean | 'split';
 	/** A violin's curves side by side in the band, by the fill's field (`true`) or another. */
 	group?: boolean | FieldSpec;
-	/** One half of a violin: on this side of the middle of its band. */
-	side?: 'left' | 'right';
+	/**
+	 * Where a violin is drawn in its band: both ways from the middle (default), one
+	 * half, or two groups back to back, by `group`'s field, else the fill's.
+	 */
+	side?: 'both' | 'split' | 'left' | 'right';
 	by?: FieldSpec | null;
 	fillOpacity?: number;
 	stroke?: string | null; // CSS constant
@@ -480,10 +476,11 @@ export interface RectXMarkSpec extends BaseMarkSpec {
 	 * it is at each bin (default a count); see RectXMark.
 	 */
 	spread?: FieldSpec;
-	/** Both ways from the middle of its band (its default), or two groups back to back. */
-	mirror?: boolean | 'split';
-	/** One half of it: on this side of the middle of its band. */
-	side?: 'left' | 'right';
+	/**
+	 * Where it is drawn in its band: both ways from the middle (default), one
+	 * half, or two groups back to back, by `group`'s field, else the fill's.
+	 */
+	side?: 'both' | 'split' | 'left' | 'right';
 	/** Side by side in the band, by the fill's field (`true`) or another. */
 	group?: boolean | FieldSpec;
 	opacity?: number;
@@ -514,10 +511,11 @@ export interface RectYMarkSpec extends BaseMarkSpec {
 	 * it is at each bin (default a count); see RectYMark.
 	 */
 	spread?: FieldSpec;
-	/** Both ways from the middle of its band (its default), or two groups back to back. */
-	mirror?: boolean | 'split';
-	/** One half of it: on this side of the middle of its band. */
-	side?: 'top' | 'bottom';
+	/**
+	 * Where it is drawn in its band: both ways from the middle (default), one
+	 * half, or two groups back to back, by `group`'s field, else the fill's.
+	 */
+	side?: 'both' | 'split' | 'top' | 'bottom';
 	/** Side by side in the band, by the fill's field (`true`) or another. */
 	group?: boolean | FieldSpec;
 	opacity?: number;

@@ -128,14 +128,13 @@ export class Violin {
 	#plan = $derived.by(() => {
 		if (!this.spreads) return null;
 		const { name, axis, dim, lo, hi, host } = this.#o;
-		const { mirror, side, stack, order, transforms } = host.entry;
+		const { side, stack, order, transforms } = host.entry;
 		return bandSpreadPlan({
 			name,
 			axis,
 			dim: dim(),
 			lo: lo(),
 			hi: hi(),
-			mirror,
 			side,
 			stack,
 			order,
@@ -156,7 +155,7 @@ export class Violin {
 		const { group, by } = host.entry;
 		// First: what it says of a group nobody asked for would only puzzle.
 		if (this.splits && !grouping.active && (group == null || !grouping.refusal)) {
-			return `${name}: mirror="split" draws two groups back to back, and it has none. Name them: fill="sex", or group="sex".`;
+			return `${name}: side="split" draws two groups back to back, and it has none. Name them: fill="sex", or group="sex".`;
 		}
 		if (grouping.refusal) return grouping.refusal;
 		if (by != null && grouping.ownField) {
@@ -172,8 +171,8 @@ export class Violin {
 	problem: string | null = $derived.by(() => {
 		if (this.#plan) return this.#plan.problem ?? this.#groupProblem;
 		const { name, axis, valueType, host } = this.#o;
-		const { spread, mirror, side, group } = host.entry;
-		return valueType() ? noBandProblem({ name, axis, spread, mirror, side, group }) : null;
+		const { spread, side, group } = host.entry;
+		return valueType() ? noBandProblem({ name, axis, spread, side, group }) : null;
 	});
 
 	/** How wide it is at each bin, as given or by default. */

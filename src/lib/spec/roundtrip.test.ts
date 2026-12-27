@@ -225,7 +225,7 @@ describe('rules and ticks through export and back', () => {
 		['areay', 'top'],
 		['rectx', 'left'],
 		['recty', 'bottom']
-	])('a violin on %s: its spread the same SQL, its side and mirror as given', (markType, side) => {
+	])('a violin on %s: its spread the same SQL, its side as given', (markType, side) => {
 		const through = (props: Record<string, unknown>) => {
 			const config = new ChartConfig();
 			const getters = Object.entries({ table: 't', x: 'a', y: 'b', ...props });
@@ -237,17 +237,24 @@ describe('rules and ticks through export and back', () => {
 			const [spec] = exported(config);
 			return { spec, props: resolveMarkEntry(spec).props };
 		};
-		const half = through({ spread: sum('w'), mirror: false, side });
-		expect(half.spec).toMatchObject({ spread: 'sum(w)', mirror: false, side });
-		expect(half.props).toMatchObject({ mirror: false, side });
+		const half = through({ spread: sum('w'), side });
+		expect(half.spec).toMatchObject({ spread: 'sum(w)', side });
+		expect(half.props).toMatchObject({ side });
 		expect(String(half.props.spread)).toBe(String(sum('w')));
 		expect(through({ spread: 'w' }).props.spread).toBe('w');
-		expect(through({ mirror: 'split' }).props.mirror).toBe('split');
+		expect(through({ side: 'split', group: 'sex' }).props).toMatchObject({
+			side: 'split',
+			group: 'sex'
+		});
+		// The default is left out of a spec, and taken from one.
+		expect(through({ side: 'both' }).spec).not.toHaveProperty('side');
+		const writtenOut = { mark: 'areaX', table: 't', x: 'a', y: 'b', side: 'both' } as never;
+		expect(resolveMarkEntry(writtenOut).props.side).toBe('both');
 		const written = through({ spread: sql`sum("w") / 2` });
 		expect(written.spec).toMatchObject({ spread: { sql: 'sum("w") / 2' } });
 		expect(String(written.props.spread)).toBe('sum("w") / 2');
-		const plain = through({ spread: undefined, mirror: undefined, side: undefined });
-		for (const prop of ['spread', 'mirror', 'side']) expect(plain.spec).not.toHaveProperty(prop);
+		const plain = through({ spread: undefined, side: undefined });
+		for (const prop of ['spread', 'side']) expect(plain.spec).not.toHaveProperty(prop);
 	});
 
 	it.each(['bary', 'dot', 'areax', 'areay', 'rectx', 'recty'])(

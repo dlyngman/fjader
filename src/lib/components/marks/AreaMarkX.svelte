@@ -1,7 +1,20 @@
+<!--
+	@component
+	An area whose value is on `x`. With a category on `x` and `bin()` on `y` it is
+	a violin, a curve for each category across its band:
+
+	```svelte
+	<AreaMarkX table="penguins" x="species" y={bin('body_mass')} fill="species" transforms={[kde()]} />
+	```
+
+	One half with `side="right"`; two groups back to back with `fill="sex" side="split"`;
+	side by side with `fill="sex" group`.
+-->
 <script lang="ts">
 	import { MarkHost } from './lifecycle/mark-host.svelte';
 	import { areaMark } from './area-mark.svelte';
 	import { generateMarkId } from './utils';
+	import type { SideOnX } from './utils/band-spread';
 	import type {
 		FieldRef,
 		BaseMarkProps,
@@ -22,22 +35,19 @@
 		 */
 		stack?: boolean;
 		/**
-		 * With a category on `x` and `bin()` on `y`: a violin, a curve for each
-		 * category across its band, usually with `transforms={[kde()]}`. How wide
-		 * it is at each bin: a count unless this names another measure. The widest
-		 * fills its band, and settles after a filter. Its tooltip says how much of
-		 * the curve lies below the bin: `percentile`, or `share below` for a `sum()`;
-		 * `tip` can ask for the `density` (or `rate`) drawn too.
+		 * How wide a violin is at each bin: a count unless this names another
+		 * measure. The widest fills its band, and settles after a filter. Its tooltip says how
+		 * much of the curve lies below the bin: `percentile`, or `share below` for a
+		 * `sum()`; `tip` can ask for the `density` (or `rate`) drawn too.
 		 */
 		spread?: FieldRef;
 		/**
-		 * Drawn both ways from the middle of its band: the default for a violin; not
-		 * with `side`. `'split'`: two groups back to back, by `group`'s field, else
-		 * the fill's. More than two are refused, NULL counted (`nulls="drop"`).
+		 * Where it is drawn in its band: `'both'` ways from the middle (the
+		 * default), one half (`'left'`, `'right'`), or `'split'`: two groups back to
+		 * back, by `group`'s field, else the fill's. More than two are refused, NULL
+		 * counted (`nulls="drop"`).
 		 */
-		mirror?: boolean | 'split';
-		/** One half of a violin: on this side of the middle of its band. */
-		side?: 'left' | 'right';
+		side?: SideOnX;
 		/**
 		 * A violin's curves side by side in their band, by the fill's field (`true`)
 		 * or another, where grouped bars and boxes have theirs. Series of another
@@ -66,7 +76,6 @@
 		fill = null,
 		stack = undefined,
 		spread = undefined,
-		mirror = undefined,
 		side = undefined,
 		group = undefined,
 		by = null,
@@ -106,7 +115,6 @@
 			fill: () => fill,
 			stack: () => stack,
 			spread: () => spread,
-			mirror: () => mirror,
 			side: () => side,
 			group: () => group,
 			by: () => by,

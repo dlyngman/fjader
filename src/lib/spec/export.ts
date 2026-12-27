@@ -150,6 +150,8 @@ export function entryToMarkSpec(entry: MarkEntry, config: ChartConfig): MarkSpec
 		if (prop in spec) continue; // already set above
 		const val = (entry as Record<string, unknown>)[prop];
 		if (val == null || typeof val === 'function') continue;
+		// A violin's default, written out.
+		if (prop === 'side' && val === 'both') continue;
 		spec[prop] = val;
 	}
 

@@ -22,7 +22,6 @@ const plan = (over: Partial<Parameters<typeof bandSpreadPlan>[0]> = {}) =>
 		dim: bin('mass'),
 		lo: undefined,
 		hi: undefined,
-		mirror: undefined,
 		side: undefined,
 		stack: undefined,
 		order: undefined,
@@ -32,9 +31,9 @@ const plan = (over: Partial<Parameters<typeof bandSpreadPlan>[0]> = {}) =>
 
 describe('what a violin draws', () => {
 	it('both ways from the middle of its band, unless it says a side', () => {
-		const both = { side: SPREAD_SIDE.mirror, mirrored: true, problem: null };
+		const both = { side: SPREAD_SIDE.both, mirrored: true, problem: null };
 		expect(plan()).toEqual(both);
-		expect(plan({ mirror: true })).toEqual(both);
+		expect(plan({ side: 'both' })).toEqual(both);
 	});
 
 	it('one side: its base on the middle, its curve that way on screen', () => {
@@ -49,16 +48,15 @@ describe('what a violin draws', () => {
 	});
 
 	it('refuses what it cannot draw, saying what to write', () => {
-		expect(plan({ mirror: false }).problem).toContain('side="right"');
-		expect(plan({ mirror: true, side: 'left' }).problem).toContain('one of them');
-		expect(plan({ side: 'top' }).problem).toContain('"left" or "right"');
+		// A half across the other axis, and no word for one at all.
+		expect(plan({ side: 'top' }).problem).toContain('one half, "left" or "right"');
+		expect(plan({ axis: 'y', side: 'right' }).problem).toContain('one half, "top" or "bottom"');
+		expect(plan({ side: 'mirror' }).problem).toContain('side="mirror" is not a way');
 		expect(plan({ stack: true }).problem).toContain('stack');
 		expect(plan({ transforms: [kde(), stackX()] }).problem).toContain('stack');
 		expect(plan({ hi: 'mass' }).problem).toContain('x2');
 		expect(plan({ order: 'year' }).problem).toContain('order');
 		expect(plan({ dim: 'mass' }).problem).toContain('y={bin(');
-		// One half is a mirror off that says which.
-		expect(plan({ mirror: false, side: 'left' }).problem).toBeNull();
 	});
 
 	it('its props are refused with no category on the axis', () => {
@@ -67,26 +65,25 @@ describe('what a violin draws', () => {
 				name: 'AreaMarkX',
 				axis: 'x',
 				spread: undefined,
-				mirror: undefined,
 				side: undefined,
 				group: undefined,
 				...props
 			});
 		expect(of({})).toBeNull();
 		expect(of({ side: 'left' })).toContain('side is for a category on x');
-		expect(of({ spread: count(), mirror: true })).toContain('spread and mirror are');
+		expect(of({ spread: count(), side: 'split' })).toContain('spread and side are');
+		// Its default says nothing.
+		expect(of({ side: 'both' })).toBeNull();
 		expect(of({ group: 'sex' })).toContain('group is for a category on x');
 		expect(of({ group: false })).toBeNull();
 	});
 
-	it('split: one outline a half, and neither a side nor any other word with it', () => {
-		expect(plan({ mirror: 'split' })).toEqual({
+	it('split: one outline a half', () => {
+		expect(plan({ side: 'split' })).toEqual({
 			side: SPREAD_SIDE.split,
 			mirrored: false,
 			problem: null
 		});
-		expect(plan({ mirror: 'split', side: 'left' }).problem).toContain('Leave out side');
-		expect(plan({ mirror: 'both' as never }).problem).toContain('mirror="both" is not a way');
 	});
 
 	describe('the two groups of a split one', () => {

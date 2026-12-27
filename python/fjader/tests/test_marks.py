@@ -225,15 +225,14 @@ class TestAreaMarks:
     @pytest.mark.parametrize("mark, side", [(fj.area_x, "right"), (fj.area_y, "top"), (fj.rect_x, "left"), (fj.rect_y, "bottom")])
     def test_violin(self, mark, side):
         plain = mark(table="t", x="a", y="b").to_mark_dict()
-        assert not {"spread", "mirror", "side"} & plain.keys()
+        assert not {"spread", "side"} & plain.keys()
         d = mark(
-            table="t", x="a", y="b", spread=fj.sum("w"), mirror=False, side=side,
+            table="t", x="a", y="b", spread=fj.sum("w"), side=side,
         ).to_mark_dict()
         assert d["spread"] == {"aggregate": "sum", "field": "w"}
-        assert d["mirror"] is False
         assert d["side"] == side
-        split = mark(table="t", x="a", y="b", mirror="split", group="sex").to_mark_dict()
-        assert (split["mirror"], split["group"]) == ("split", "sex")
+        split = mark(table="t", x="a", y="b", side="split", group="sex").to_mark_dict()
+        assert (split["side"], split["group"]) == ("split", "sex")
 
 
 class TestRectMarks:

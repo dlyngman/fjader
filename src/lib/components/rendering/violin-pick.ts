@@ -97,7 +97,7 @@ export function violinPickKernel(
         d2 = select(min(d2, part), part, d2 < 0.0);
       }
       // The outer edge at this bin; of two, the one nearer the pointer.
-      let mirrored = bandSpread.side == ${SPREAD_SIDE.mirror}u;
+      let mirrored = bandSpread.side == ${SPREAD_SIDE.both}u;
       let p = pick.pointer.${band};
       let across = select(own.y, own.z, mirrored && abs(p - own.z) < abs(p - own.y));
       let along = own.x;

@@ -21,12 +21,16 @@ const SIDES: Record<'x' | 'y', Partial<Record<SpreadSide, number>>> = {
 	y: { top: SPREAD_SIDE.start, bottom: SPREAD_SIDE.end }
 };
 
-/** The `mirror` prop: both ways (a violin's default), or two groups back to back. */
-export type MirrorProp = boolean | 'split' | undefined;
+/**
+ * The `side` prop of a mark whose bands are on x, and on y: both ways from the
+ * middle (a violin's default), two groups back to back, or one half.
+ */
+export type SideOnX = 'both' | 'split' | 'left' | 'right';
+export type SideOnY = 'both' | 'split' | 'top' | 'bottom';
 
 /**
  * What an area with a category on its value axis `axis` draws: a violin, a
- * curve for each category, mirrored about the middle of its band, or on one
+ * curve for each category, both ways from the middle of its band, or on one
  * `side` of it; or, split, one of two groups on each side. `lo` and `hi` are
  * the explicit edges, `dim` the other axis.
  */
@@ -36,35 +40,22 @@ export function bandSpreadPlan(args: {
 	dim: unknown;
 	lo: unknown;
 	hi: unknown;
-	mirror: MirrorProp;
 	side: string | undefined;
 	stack: boolean | undefined;
 	order: unknown;
 	transforms: readonly Transform[];
 }): BandSpreadPlan {
-	const { name, axis, dim, mirror, side, stack, transforms } = args;
+	const { name, axis, dim, side = 'both', stack, transforms } = args;
 	const d = axis === 'x' ? 'y' : 'x';
 	const [first, second] = Object.keys(SIDES[axis]);
-	const oneWay = side === undefined ? undefined : SIDES[axis][side as SpreadSide];
-	const split = mirror === 'split';
+	const oneWay = SIDES[axis][side as SpreadSide];
+	const split = side === 'split';
 	const problem = (() => {
 		if (args.lo !== undefined || args.hi !== undefined) {
 			return `${name}: ${axis}1 and ${axis}2 are two edges on a value axis, and ${axis} is a category. Leave them out: spread="…" says how wide it is.`;
 		}
-		if (side !== undefined && oneWay === undefined) {
-			return `${name}: side="${side}" is not a side of a band on ${axis}. It is "${first}" or "${second}".`;
-		}
-		if (mirror !== undefined && typeof mirror !== 'boolean' && !split) {
-			return `${name}: mirror="${mirror}" is not a way to draw a violin. It is true, false with a side, or "split" for two groups back to back.`;
-		}
-		if (side !== undefined && split) {
-			return `${name}: mirror="split" draws a group on each side, and side is one of them. Leave out side.`;
-		}
-		if (side !== undefined && mirror) {
-			return `${name}: side draws one half and mirror both. Give one of them.`;
-		}
-		if (mirror === false && side === undefined) {
-			return `${name}: mirror={false} does not say which half to draw. Give side="${first}" or side="${second}".`;
+		if (side !== 'both' && !split && oneWay === undefined) {
+			return `${name}: side="${side}" is not a way to draw a violin across ${axis}. It is "both" (the default), one half, "${first}" or "${second}", or "split" for two groups back to back.`;
 		}
 		if (stack === true || transforms.some((t) => t.type === 'stack')) {
 			return `${name}: a stack within a category's band is not drawn yet. Leave out the stack: the series overlay.`;
@@ -78,7 +69,7 @@ export function bandSpreadPlan(args: {
 		return null;
 	})();
 	return {
-		side: split ? SPREAD_SIDE.split : (oneWay ?? SPREAD_SIDE.mirror),
+		side: split ? SPREAD_SIDE.split : (oneWay ?? SPREAD_SIDE.both),
 		mirrored: !split && oneWay === undefined,
 		problem
 	};
@@ -89,13 +80,13 @@ export function noBandProblem(args: {
 	name: string;
 	axis: 'x' | 'y';
 	spread: unknown;
-	mirror: unknown;
 	side: unknown;
 	group: unknown;
 }): string | null {
 	const { name, axis } = args;
-	const given = (['spread', 'mirror', 'side', 'group'] as const).filter(
-		(prop) => args[prop] != null && !(prop === 'group' && args.group === false)
+	const given = (['spread', 'side', 'group'] as const).filter(
+		// What they are left out: no group, and both sides.
+		(prop) => args[prop] != null && args[prop] !== (prop === 'group' ? false : 'both')
 	);
 	if (given.length === 0) return null;
 	return `${name}: ${given.join(' and ')} ${given.length > 1 ? 'are' : 'is'} for a category on ${axis}, and ${axis} is none.`;
@@ -125,10 +116,10 @@ export function splitGroups(args: {
 	const ids = dropsNull ? args.ids.filter((id) => id !== nullId) : args.ids;
 	const problem = (() => {
 		if (ids.length <= 2) return null;
-		const said = `${name}: mirror="split" draws two groups back to back, and there are ${ids.length}`;
+		const said = `${name}: side="split" draws two groups back to back, and there are ${ids.length}`;
 		return nullId !== null && ids.length === 3 && ids.includes(nullId)
 			? `${said}, one of them the rows with none (NULL). Leave those out: nulls="drop".`
-			: `${said}. Draw them side by side: group, without mirror="split".`;
+			: `${said}. Draw them side by side: group, without side="split".`;
 	})();
 	return { ids: problem ? [] : ids, problem };
 }
