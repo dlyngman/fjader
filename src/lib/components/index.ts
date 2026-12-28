@@ -1,6 +1,7 @@
 // Re-export everything from subdirectories
 export * from './axes';
 export * from './charts';
+export * from './figure';
 export * from './marks';
 export * from './labels';
 export * from './rendering';

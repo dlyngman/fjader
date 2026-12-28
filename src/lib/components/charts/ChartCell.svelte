@@ -66,6 +66,10 @@
 		extraBottom?: number;
 		/** Px added to the left margin, for a second column of labels beside the y axis (ChartContainer). */
 		extraLeft?: number;
+		/** Px added to the right margin, to line up with a figure's other charts (ChartContainer). */
+		extraRight?: number;
+		/** The cell's size when a figure gives it (ChartContainer); else it is measured. */
+		size?: { width: number; height: number } | null;
 		margin?: Margin;
 		height?: number;
 		clipPadding?: number;
@@ -112,6 +116,8 @@
 		extraTop = 0,
 		extraBottom = 0,
 		extraLeft = 0,
+		extraRight = 0,
+		size = null,
 		margin = { top: 30, right: 50, bottom: 35, left: 75 },
 		height = 250,
 		clipPadding = 0,
@@ -161,17 +167,21 @@
 	let paletteOpen = $state(false);
 
 	$effect(() => {
-		if (containerWidth > 0) layout.updateWidth(containerWidth);
+		// Measured, 0 is a cell not laid out (display: none), which keeps its size;
+		// from a figure it is a chart with no room.
+		const width = size?.width ?? containerWidth;
+		if (size || width > 0) layout.updateWidth(width);
 	});
 	$effect(() => {
-		if (containerHeight > 0) layout.updateHeight(containerHeight);
+		const height = size?.height ?? containerHeight;
+		if (size || height > 0) layout.updateHeight(height);
 	});
 	// Sync layout margins from chart-level palette overrides
 	$effect(() => {
 		const cp = chartConfig.chartProps;
 		layout.updateMargin({
 			top: (cp?.marginTop ?? margin.top) + extraTop,
-			right: cp?.marginRight ?? margin.right,
+			right: (cp?.marginRight ?? margin.right) + extraRight,
 			bottom: (cp?.marginBottom ?? margin.bottom) + extraBottom,
 			left: (cp?.marginLeft ?? margin.left) + extraLeft
 		});
@@ -1369,6 +1379,11 @@
 	// Layout readiness — marks must render before scales become ready (they register scale types).
 	// Don't gate on scalesReady here — that creates a chicken-and-egg deadlock in non-faceted mode.
 	const cellReady = $derived(layout.isReady);
+
+	/** Whether there is room for a plot: without it nothing of the chart is mounted, its declarations included. */
+	export function hasRoom(): boolean {
+		return cellReady;
+	}
 </script>
 
 <svelte:window onscrollcapture={markOriginStale} onresize={markOriginStale} />
