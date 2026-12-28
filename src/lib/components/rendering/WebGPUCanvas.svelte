@@ -73,9 +73,14 @@
 	const declarations = getContext<DeclarationRegistry | undefined>(DECLARATION_REGISTRY);
 	setContext('text-atlas', textAtlas);
 
+	/** Whether the canvas took a new size since its last paint: that alone fires one. */
+	let resizedSincePaint = false;
+
 	function handlePaint() {
+		const resized = resizedSincePaint;
+		resizedSincePaint = false;
 		if (canvas && atlasContainer && atlasSurface)
-			textAtlas.paint(canvas, atlasContainer, atlasSurface);
+			textAtlas.paint(canvas, atlasContainer, atlasSurface, resized);
 	}
 	let context: GPUCanvasContext | null = null;
 	// The pass-through has its coordinator at once; a canvas takes it in initWebGPU.
@@ -263,6 +268,7 @@
 				canvas.height = canvasHeight;
 				canvas.style.width = cellWidth + 'px';
 				canvas.style.height = cellHeight + 'px';
+				resizedSincePaint = true;
 				chartControl?.resized();
 			}
 

@@ -195,13 +195,22 @@ describe('TextAtlas surfaces (one per canvas: a facet grid paints one per cell)'
 			COPY_DST: 0x2,
 			RENDER_ATTACHMENT: 0x10
 		});
+		vi.stubGlobal('devicePixelRatio', 2);
+		vi.stubGlobal('getComputedStyle', () => ({
+			fontFamily: page.font,
+			getPropertyValue: () => page.fjaderFont
+		}));
 	});
+	/** What the page's CSS says of the container. */
+	const page = { font: 'Inter', fjaderFont: '' };
 	afterAll(() => vi.unstubAllGlobals());
 
 	/** Just what attach and paint touch: buffers, textures, uploads, rebinding. */
 	function fakeGpu() {
 		const writes: Array<{ buffer: unknown; offset: number }> = [];
 		const bound: Record<string, unknown> = {};
+		/** Times the strings were drawn, and the chart asked to draw. */
+		const count = { drawn: 0, asked: 0 };
 		const device = {
 			limits: { maxTextureDimension2D: 8192 },
 			createBuffer: (d: { label: string }) => ({ label: d.label, destroy() {} }),
@@ -213,14 +222,14 @@ describe('TextAtlas surfaces (one per canvas: a facet grid paints one per cell)'
 			}),
 			queue: {
 				writeBuffer: (buffer: unknown, offset: number) => writes.push({ buffer, offset }),
-				drawElementImageToTexture: () => {}
+				drawElementImageToTexture: () => void count.drawn++
 			}
 		} as unknown as GPUDevice;
 		const coordinator = {
 			setChartTextAtlas: (id: string, binding: unknown) => (bound[id] = binding),
-			invalidateChart: () => {}
+			invalidateChart: () => void count.asked++
 		} as unknown as GPUCoordinator;
-		return { device, coordinator, writes, bound };
+		return { device, coordinator, writes, bound, count };
 	}
 
 	/** A canvas and an atlas container holding spans for `slots` (their strings as acquired). */
@@ -228,7 +237,8 @@ describe('TextAtlas surfaces (one per canvas: a facet grid paints one per cell)'
 		atlas: TextAtlas,
 		surface: AtlasSurface,
 		spans: Array<[number, string]>,
-		height = 40
+		height = 40,
+		{ resized = false, step = 40 } = {}
 	): void {
 		const canvas = {
 			getElementImageDefaultSize: () => ({ width: 200, height })
@@ -238,12 +248,122 @@ describe('TextAtlas surfaces (one per canvas: a facet grid paints one per cell)'
 			children: spans.map(([slot, text], i) => ({
 				dataset: { slot: String(slot) },
 				textContent: text,
-				getBoundingClientRect: () => ({ left: i * 40, top: 0, right: i * 40 + 30, bottom: 12 })
+				getBoundingClientRect: () => ({
+					left: i * step,
+					top: 0,
+					right: i * step + 30,
+					bottom: 12
+				})
 			})),
 			getBoundingClientRect: () => box
 		} as unknown as HTMLElement;
-		atlas.paint(canvas, container, surface);
+		atlas.paint(canvas, container, surface, resized);
 	}
+
+	describe('a paint a resize fired', () => {
+		const resized = { resized: true };
+		function painted() {
+			const gpu = fakeGpu();
+			const atlas = new TextAtlas();
+			const slot = atlas.acquire('42', style);
+			const surface = atlas.attach(gpu.device, gpu.coordinator, 'c');
+			paintWith(atlas, surface, [[slot, '42']]);
+			expect(gpu.count).toEqual({ drawn: 1, asked: 1 });
+			return { ...gpu, atlas, slot, surface };
+		}
+
+		it('draws nothing when the strings are as they were, nor asks the chart to', () => {
+			const { atlas, surface, slot, count } = painted();
+			paintWith(atlas, surface, [[slot, '42']], 40, resized);
+			paintWith(atlas, surface, [[slot, '42']], 40, resized);
+			expect(count).toEqual({ drawn: 1, asked: 1 });
+			expect(atlas.isRasterized(slot)).toBe(true);
+		});
+
+		it('draws when it was not a resize that fired it', () => {
+			const { atlas, surface, slot, count } = painted();
+			paintWith(atlas, surface, [[slot, '42']]);
+			expect(count).toEqual({ drawn: 2, asked: 2 });
+		});
+
+		it('draws a string that is new, or in a slot that had another', () => {
+			const { atlas, surface, slot, count } = painted();
+			const more = atlas.acquire('43', style);
+			paintWith(atlas, surface, [[slot, '42'], [more, '43']], 40, resized); // prettier-ignore
+			expect(count.drawn).toBe(2);
+			expect(atlas.isRasterized(more)).toBe(true);
+			atlas.release(slot);
+			expect(atlas.acquire('99', style)).toBe(slot);
+			// The slot's span still shows its old string: drawn, and again once it does not.
+			paintWith(atlas, surface, [[slot, '42'], [more, '43']], 40, resized); // prettier-ignore
+			expect(atlas.isRasterized(slot)).toBe(false);
+			paintWith(atlas, surface, [[slot, '99'], [more, '43']], 40, resized); // prettier-ignore
+			expect(atlas.isRasterized(slot)).toBe(true);
+			expect(count.drawn).toBe(4);
+		});
+
+		it('draws when the strings are laid out elsewhere, or the container is another size', () => {
+			const { atlas, surface, slot, count } = painted();
+			const more = atlas.acquire('43', style);
+			const both: Array<[number, string]> = [
+				[slot, '42'],
+				[more, '43']
+			];
+			paintWith(atlas, surface, both, 40, resized);
+			paintWith(atlas, surface, both, 40, { ...resized, step: 41 });
+			expect(count.drawn).toBe(3);
+			paintWith(atlas, surface, both, 80, { ...resized, step: 41 });
+			expect(count.drawn).toBe(4);
+		});
+
+		it('draws at another device pixel ratio, and in another font', () => {
+			const { atlas, surface, slot, count } = painted();
+			const again = () => paintWith(atlas, surface, [[slot, '42']], 40, resized);
+			vi.stubGlobal('devicePixelRatio', 1);
+			again();
+			expect(count.drawn).toBe(2);
+			vi.stubGlobal('devicePixelRatio', 2);
+			page.font = 'Georgia';
+			again();
+			expect(count.drawn).toBe(3);
+			page.fjaderFont = 'Menlo';
+			again();
+			expect(count.drawn).toBe(4);
+			again();
+			expect(count.drawn).toBe(4);
+			page.font = 'Inter';
+			page.fjaderFont = '';
+		});
+
+		it('draws when a theme colour changed, whose swatch is no string, and not when it stays', () => {
+			const { atlas, surface, slot, count } = painted();
+			const color = atlas.watchColor('currentColor', [0, 0, 0, 1]);
+			const container = {
+				children: [
+					{ dataset: { swatch: 'currentColor' }, getBoundingClientRect: () => ({}) },
+					{
+						dataset: { slot: String(slot) },
+						textContent: '42',
+						getBoundingClientRect: () => ({ left: 0, top: 0, right: 30, bottom: 12 })
+					}
+				],
+				getBoundingClientRect: () => ({ left: 0, top: 0, width: 200, height: 40 })
+			} as unknown as HTMLElement;
+			const canvas = {
+				getElementImageDefaultSize: () => ({ width: 200, height: 40 })
+			} as unknown as HTMLCanvasElement;
+			vi.stubGlobal('getComputedStyle', () => ({
+				backgroundColor: 'rgb(255, 0, 0)',
+				fontFamily: page.font,
+				getPropertyValue: () => page.fjaderFont
+			}));
+			atlas.paint(canvas, container, surface, true);
+			expect(color.rgba).toEqual([1, 0, 0, 1]);
+			expect(count).toEqual({ drawn: 2, asked: 2 });
+			atlas.paint(canvas, container, surface, true);
+			expect(count).toEqual({ drawn: 2, asked: 2 });
+		});
+	});
 
 	it('a string is drawable once every canvas that paints has it; one not painted yet holds nothing back', () => {
 		const { device, coordinator } = fakeGpu();

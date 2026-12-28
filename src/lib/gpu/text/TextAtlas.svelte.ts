@@ -197,6 +197,8 @@ export interface AtlasSurface {
 	rasterized: Uint8Array;
 	/** Painted at least once: a surface that never paints holds no label back. */
 	painted: boolean;
+	/** What the last paint was drawn at, when it drew every string; else null (`paint`'s `resized`). */
+	drawnAt: string | null;
 	/**
 	 * Whether its canvas is laid out (has a size). One that is not (display:
 	 * none, zero size) gets no paint events, so it holds no label back either.
@@ -421,6 +423,7 @@ export class TextAtlas {
 			table: new Float32Array(ATLAS_TABLE_BYTES / 4),
 			rasterized: new Uint8Array(ATLAS_MAX_ENTRIES),
 			painted: false,
+			drawnAt: null,
 			laidOut: true
 		};
 		this.#surfaces.add(surface);
@@ -431,9 +434,20 @@ export class TextAtlas {
 	 * Draw `container` into `surface`'s texture and rebuild its entry table.
 	 * Runs in that canvas's `paint` handler, which fires after layout whenever
 	 * the container would be drawn differently.
+	 *
+	 * `resized`: the canvas was given a new size since its last paint, which
+	 * fires one though no string changed. If none did (the same strings, in the
+	 * same places, in the same font, at the same device pixel ratio), and no
+	 * colour followed did, the texture holds them already: it is not drawn
+	 * again, nor is the chart asked to, on every frame of a resize. Any other paint draws, whatever it finds.
 	 */
-	paint(canvas: HTMLCanvasElement, container: HTMLElement, surface: AtlasSurface): void {
-		this.#readSwatches(container);
+	paint(
+		canvas: HTMLCanvasElement,
+		container: HTMLElement,
+		surface: AtlasSurface,
+		resized = false
+	): void {
+		const recoloured = this.#readSwatches(container);
 		const device = this.#device;
 		if (!device || !this.#coordinator || !this.#surfaces.has(surface)) return;
 		const size = (canvas as DrawableCanvas).getElementImageDefaultSize(container);
@@ -443,10 +457,13 @@ export class TextAtlas {
 
 		this.#ensureResources(device, surface, width, height);
 		const texture = surface.texture!;
-		(device.queue as DrawableQueue).drawElementImageToTexture(
-			{ source: container },
-			{ texture, size: [Math.min(texture.width, width), Math.min(texture.height, height)] }
-		);
+		const style = getComputedStyle(container);
+		const at =
+			`${width}x${height}@${globalThis.devicePixelRatio} ` +
+			`${style.fontFamily}|${style.getPropertyValue('--fjader-font')}`;
+		/** Whether a string is new or elsewhere; whether every string's span is here to draw. */
+		let moved = false;
+		let whole = true;
 
 		// Layout to texels: the canvas rasterizes at its own scale (its backing
 		// store over its CSS size, the device pixel ratio).
@@ -459,7 +476,11 @@ export class TextAtlas {
 			const entry = slot >= 0 ? this.#entries[slot] : null;
 			// A span still showing a slot's previous string (a reuse the DOM has
 			// not caught up with) is not this entry's: it is painted next time.
-			if (!entry || child.textContent !== entry.item.text) continue;
+			if (!entry) continue;
+			if (child.textContent !== entry.item.text) {
+				whole = false;
+				continue;
+			}
 			const r = child.getBoundingClientRect();
 			// Outward to whole texels: quads snap to device pixels, so a whole-texel
 			// rectangle maps texels to pixels one to one. The container's gap keeps
@@ -468,14 +489,25 @@ export class TextAtlas {
 			const y0 = Math.floor((r.top - box.top) * scale);
 			const x1 = Math.ceil((r.right - box.left) * scale);
 			const y1 = Math.ceil((r.bottom - box.top) * scale);
+			const w = Math.min(x1, texture.width) - x0;
+			const h = Math.min(y1, texture.height) - y0;
 			const o = slot * 4;
-			table[o] = x0;
-			table[o + 1] = y0;
-			table[o + 2] = Math.min(x1, texture.width) - x0;
-			table[o + 3] = Math.min(y1, texture.height) - y0;
+			if (table[o] !== x0 || table[o + 1] !== y0 || table[o + 2] !== w || table[o + 3] !== h) {
+				moved = true;
+				table[o] = x0;
+				table[o + 1] = y0;
+				table[o + 2] = w;
+				table[o + 3] = h;
+			}
 			surface.rasterized[slot] = 1;
 			if (slot > maxSlot) maxSlot = slot;
 		}
+		if (resized && whole && !moved && !recoloured && surface.drawnAt === at) return;
+		surface.drawnAt = whole ? at : null;
+		(device.queue as DrawableQueue).drawElementImageToTexture(
+			{ source: container },
+			{ texture, size: [Math.min(texture.width, width), Math.min(texture.height, height)] }
+		);
 		if (maxSlot >= 0) {
 			device.queue.writeBuffer(surface.entries!, 0, table, 0, (maxSlot + 1) * 4);
 		}
@@ -484,9 +516,10 @@ export class TextAtlas {
 		this.#coordinator.invalidateChart(surface.chartId);
 	}
 
-	/** Each swatch's colour as the page computes it now, where it changed. */
-	#readSwatches(container: HTMLElement): void {
-		if (this.swatches.length === 0) return;
+	/** Each swatch's colour as the page computes it now, where it changed; whether any did. */
+	#readSwatches(container: HTMLElement): boolean {
+		if (this.swatches.length === 0) return false;
+		let changed = false;
 		for (const child of container.children) {
 			const css = (child as HTMLElement).dataset.swatch;
 			if (css === undefined) continue;
@@ -494,8 +527,12 @@ export class TextAtlas {
 			if (!color) continue;
 			const [r, g, b, a] = parseColorToRGBA(getComputedStyle(child).backgroundColor);
 			const now = color.rgba;
-			if (now[0] !== r || now[1] !== g || now[2] !== b || now[3] !== a) color.rgba = [r, g, b, a];
+			if (now[0] !== r || now[1] !== g || now[2] !== b || now[3] !== a) {
+				color.rgba = [r, g, b, a];
+				changed = true;
+			}
 		}
+		return changed;
 	}
 
 	/**
