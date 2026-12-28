@@ -246,12 +246,13 @@ export class ChartScales {
 
 			if (xScale?.id && yScale?.id && this.gpuCoordinator) {
 				const mapping = { xScaleId: xScale.id, yScaleId: yScale.id };
-				// A chart the coordinator has not registered yet is queued there
-				// (setChartScaleMapping): no retry needed.
-				this.gpuCoordinator.setChartScaleMapping(this.chartId, mapping);
-				for (const cellId of this.#getFacetChartIds?.() ?? []) {
-					this.gpuCoordinator.setChartScaleMapping(cellId, mapping);
-				}
+				// Kept there for a chart whose canvas is not registered yet, or is
+				// taken away and comes back (setChartScaleMapping).
+				const chartIds = [this.chartId, ...(this.#getFacetChartIds?.() ?? [])];
+				for (const id of chartIds) this.gpuCoordinator.setChartScaleMapping(id, mapping);
+				return () => {
+					for (const id of chartIds) this.gpuCoordinator.forgetChartScaleMapping(id);
+				};
 			}
 		});
 
