@@ -197,8 +197,14 @@ export interface AtlasSurface {
 	rasterized: Uint8Array;
 	/** Painted at least once: a surface that never paints holds no label back. */
 	painted: boolean;
-	/** What the last paint was drawn at, when it drew every string; else null (`paint`'s `resized`). */
+	/**
+	 * What the last paint was drawn at (size, pixel ratio, font), and the
+	 * strings it drew (TextAtlas `#revision`): what a paint fired by a resize
+	 * is compared with. null when it did not draw every string, or drew while
+	 * the page's fonts were loading.
+	 */
 	drawnAt: string | null;
+	drawnRevision: number;
 	/**
 	 * Whether its canvas is laid out (has a size). One that is not (display:
 	 * none, zero size) gets no paint events, so it holds no label back either.
@@ -242,6 +248,8 @@ export class TextAtlas {
 	readonly #entries: (Entry | null)[] = [];
 	/** Live and warm entries' slots. */
 	readonly #byKey = new Map<string, number>();
+	/** Counts the changes to which string is in which slot. */
+	#revision = 0;
 	/**
 	 * Slots to take, oldest first from `#freeHead`: warm and cold ones, and
 	 * stale ones revived since (skipped when reached).
@@ -292,6 +300,7 @@ export class TextAtlas {
 		this.#clear(slot);
 		this.#entries[slot] = { key, refs: 1, item: { slot, text, css: styleCss(style), free: false } };
 		this.#byKey.set(key, slot);
+		this.#revision++;
 		this.#scheduleItems();
 		return slot;
 	}
@@ -341,6 +350,7 @@ export class TextAtlas {
 		if (!entry) return;
 		this.#entries[slot] = null;
 		this.#byKey.delete(entry.key);
+		this.#revision++;
 		for (const surface of this.#surfaces) {
 			surface.rasterized[slot] = 0;
 			surface.table.fill(0, slot * 4, slot * 4 + 4);
@@ -424,6 +434,7 @@ export class TextAtlas {
 			rasterized: new Uint8Array(ATLAS_MAX_ENTRIES),
 			painted: false,
 			drawnAt: null,
+			drawnRevision: -1,
 			laidOut: true
 		};
 		this.#surfaces.add(surface);
@@ -436,10 +447,11 @@ export class TextAtlas {
 	 * the container would be drawn differently.
 	 *
 	 * `resized`: the canvas was given a new size since its last paint, which
-	 * fires one though no string changed. If none did (the same strings, in the
-	 * same places, in the same font, at the same device pixel ratio), and no
-	 * colour followed did, the texture holds them already: it is not drawn
-	 * again, nor is the chart asked to, on every frame of a resize. Any other paint draws, whatever it finds.
+	 * fires one though no string changed. If none did, and neither did the
+	 * container's size in texels, the device pixel ratio, the font or a colour
+	 * followed, the texture holds the strings already: none is
+	 * measured or drawn, nor is the chart asked to draw, on every frame of a
+	 * resize. Any other paint draws, whatever it finds.
 	 */
 	paint(
 		canvas: HTMLCanvasElement,
@@ -455,15 +467,27 @@ export class TextAtlas {
 		const height = Math.ceil(size.height);
 		if (width === 0 || height === 0) return;
 
-		this.#ensureResources(device, surface, width, height);
-		const texture = surface.texture!;
 		const style = getComputedStyle(container);
 		const at =
-			`${width}x${height}@${globalThis.devicePixelRatio} ` +
+			`${width}x${height}@${globalThis.devicePixelRatio} ${style.letterSpacing} ` +
 			`${style.fontFamily}|${style.getPropertyValue('--fjader-font')}`;
-		/** Whether a string is new or elsewhere; whether every string's span is here to draw. */
-		let moved = false;
-		let whole = true;
+		// A font that arrives lays the strings out anew under the same name.
+		const fontsLoading = globalThis.document?.fonts?.status === 'loading';
+		if (
+			resized &&
+			!recoloured &&
+			!fontsLoading &&
+			surface.drawnAt === at &&
+			surface.drawnRevision === this.#revision
+		)
+			return;
+
+		this.#ensureResources(device, surface, width, height);
+		const texture = surface.texture!;
+		(device.queue as DrawableQueue).drawElementImageToTexture(
+			{ source: container },
+			{ texture, size: [Math.min(texture.width, width), Math.min(texture.height, height)] }
+		);
 
 		// Layout to texels: the canvas rasterizes at its own scale (its backing
 		// store over its CSS size, the device pixel ratio).
@@ -476,11 +500,7 @@ export class TextAtlas {
 			const entry = slot >= 0 ? this.#entries[slot] : null;
 			// A span still showing a slot's previous string (a reuse the DOM has
 			// not caught up with) is not this entry's: it is painted next time.
-			if (!entry) continue;
-			if (child.textContent !== entry.item.text) {
-				whole = false;
-				continue;
-			}
+			if (!entry || child.textContent !== entry.item.text) continue;
 			const r = child.getBoundingClientRect();
 			// Outward to whole texels: quads snap to device pixels, so a whole-texel
 			// rectangle maps texels to pixels one to one. The container's gap keeps
@@ -489,28 +509,22 @@ export class TextAtlas {
 			const y0 = Math.floor((r.top - box.top) * scale);
 			const x1 = Math.ceil((r.right - box.left) * scale);
 			const y1 = Math.ceil((r.bottom - box.top) * scale);
-			const w = Math.min(x1, texture.width) - x0;
-			const h = Math.min(y1, texture.height) - y0;
 			const o = slot * 4;
-			if (table[o] !== x0 || table[o + 1] !== y0 || table[o + 2] !== w || table[o + 3] !== h) {
-				moved = true;
-				table[o] = x0;
-				table[o + 1] = y0;
-				table[o + 2] = w;
-				table[o + 3] = h;
-			}
+			table[o] = x0;
+			table[o + 1] = y0;
+			table[o + 2] = Math.min(x1, texture.width) - x0;
+			table[o + 3] = Math.min(y1, texture.height) - y0;
 			surface.rasterized[slot] = 1;
 			if (slot > maxSlot) maxSlot = slot;
 		}
-		if (resized && whole && !moved && !recoloured && surface.drawnAt === at) return;
-		surface.drawnAt = whole ? at : null;
-		(device.queue as DrawableQueue).drawElementImageToTexture(
-			{ source: container },
-			{ texture, size: [Math.min(texture.width, width), Math.min(texture.height, height)] }
-		);
 		if (maxSlot >= 0) {
 			device.queue.writeBuffer(surface.entries!, 0, table, 0, (maxSlot + 1) * 4);
 		}
+		// Not whole while a string waits for its span: one new since the DOM was
+		// last written, or in a span that still shows another.
+		const whole = this.#entries.every((entry, slot) => !entry || surface.rasterized[slot] === 1);
+		surface.drawnAt = whole && !fontsLoading ? at : null;
+		surface.drawnRevision = this.#revision;
 		surface.painted = true;
 		this.paintVersion++;
 		this.#coordinator.invalidateChart(surface.chartId);

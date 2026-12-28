@@ -196,13 +196,20 @@ describe('TextAtlas surfaces (one per canvas: a facet grid paints one per cell)'
 			RENDER_ATTACHMENT: 0x10
 		});
 		vi.stubGlobal('devicePixelRatio', 2);
+		vi.stubGlobal('document', { fonts: page.fonts });
 		vi.stubGlobal('getComputedStyle', () => ({
+			letterSpacing: page.spacing,
 			fontFamily: page.font,
 			getPropertyValue: () => page.fjaderFont
 		}));
 	});
 	/** What the page's CSS says of the container. */
-	const page = { font: 'Inter', fjaderFont: '' };
+	const page = {
+		font: 'Inter',
+		fjaderFont: '',
+		spacing: 'normal',
+		fonts: { status: 'loaded' }
+	};
 	afterAll(() => vi.unstubAllGlobals());
 
 	/** Just what attach and paint touch: buffers, textures, uploads, rebinding. */
@@ -238,7 +245,7 @@ describe('TextAtlas surfaces (one per canvas: a facet grid paints one per cell)'
 		surface: AtlasSurface,
 		spans: Array<[number, string]>,
 		height = 40,
-		{ resized = false, step = 40 } = {}
+		{ resized = false, measured = { n: 0 } } = {}
 	): void {
 		const canvas = {
 			getElementImageDefaultSize: () => ({ width: 200, height })
@@ -248,12 +255,10 @@ describe('TextAtlas surfaces (one per canvas: a facet grid paints one per cell)'
 			children: spans.map(([slot, text], i) => ({
 				dataset: { slot: String(slot) },
 				textContent: text,
-				getBoundingClientRect: () => ({
-					left: i * step,
-					top: 0,
-					right: i * step + 30,
-					bottom: 12
-				})
+				getBoundingClientRect: () => (
+					measured.n++,
+					{ left: i * 40, top: 0, right: i * 40 + 30, bottom: 12 }
+				)
 			})),
 			getBoundingClientRect: () => box
 		} as unknown as HTMLElement;
@@ -274,9 +279,12 @@ describe('TextAtlas surfaces (one per canvas: a facet grid paints one per cell)'
 
 		it('draws nothing when the strings are as they were, nor asks the chart to', () => {
 			const { atlas, surface, slot, count } = painted();
-			paintWith(atlas, surface, [[slot, '42']], 40, resized);
-			paintWith(atlas, surface, [[slot, '42']], 40, resized);
+			const measured = { n: 0 };
+			paintWith(atlas, surface, [[slot, '42']], 40, { ...resized, measured });
+			paintWith(atlas, surface, [[slot, '42']], 40, { ...resized, measured });
 			expect(count).toEqual({ drawn: 1, asked: 1 });
+			// Nor is a span measured.
+			expect(measured.n).toBe(0);
 			expect(atlas.isRasterized(slot)).toBe(true);
 		});
 
@@ -302,18 +310,47 @@ describe('TextAtlas surfaces (one per canvas: a facet grid paints one per cell)'
 			expect(count.drawn).toBe(4);
 		});
 
-		it('draws when the strings are laid out elsewhere, or the container is another size', () => {
+		it('draws a string whose span came after a paint that lacked it', () => {
 			const { atlas, surface, slot, count } = painted();
 			const more = atlas.acquire('43', style);
-			const both: Array<[number, string]> = [
-				[slot, '42'],
-				[more, '43']
-			];
-			paintWith(atlas, surface, both, 40, resized);
-			paintWith(atlas, surface, both, 40, { ...resized, step: 41 });
+			// Acquired, and its span not in the page yet.
+			paintWith(atlas, surface, [[slot, '42']], 40, resized);
+			expect(atlas.isRasterized(more)).toBe(false);
+			paintWith(atlas, surface, [[slot, '42'], [more, '43']], 40, resized); // prettier-ignore
+			expect(atlas.isRasterized(more)).toBe(true);
 			expect(count.drawn).toBe(3);
-			paintWith(atlas, surface, both, 80, { ...resized, step: 41 });
-			expect(count.drawn).toBe(4);
+		});
+
+		it('draws nothing for a string released, or found again, as its span stays', () => {
+			const { atlas, surface, slot, count } = painted();
+			atlas.release(slot);
+			paintWith(atlas, surface, [[slot, '42']], 40, resized);
+			expect(atlas.acquire('42', style)).toBe(slot);
+			paintWith(atlas, surface, [[slot, '42']], 40, resized);
+			expect(count.drawn).toBe(1);
+		});
+
+		it('draws when the container is another size, or its letters are spaced otherwise', () => {
+			const { atlas, surface, slot, count } = painted();
+			paintWith(atlas, surface, [[slot, '42']], 80, resized);
+			expect(count.drawn).toBe(2);
+			page.spacing = '1px';
+			paintWith(atlas, surface, [[slot, '42']], 80, resized);
+			expect(count.drawn).toBe(3);
+			page.spacing = 'normal';
+		});
+
+		it('draws while the page’s fonts load, and once after', () => {
+			const { atlas, surface, slot, count } = painted();
+			const again = () => paintWith(atlas, surface, [[slot, '42']], 40, resized);
+			page.fonts.status = 'loading';
+			again();
+			expect(count.drawn).toBe(2);
+			page.fonts.status = 'loaded';
+			again();
+			expect(count.drawn).toBe(3);
+			again();
+			expect(count.drawn).toBe(3);
 		});
 
 		it('draws at another device pixel ratio, and in another font', () => {
