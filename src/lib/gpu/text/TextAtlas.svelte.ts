@@ -198,6 +198,14 @@ export interface AtlasSurface {
 	/** Painted at least once: a surface that never paints holds no label back. */
 	painted: boolean;
 	/**
+	 * What the last paint was drawn at (size, pixel ratio, font), and the
+	 * strings it drew (TextAtlas `#revision`): what a paint fired by a resize
+	 * is compared with. null when it did not draw every string, or drew while
+	 * the page's fonts were loading.
+	 */
+	drawnAt: string | null;
+	drawnRevision: number;
+	/**
 	 * Whether its canvas is laid out (has a size). One that is not (display:
 	 * none, zero size) gets no paint events, so it holds no label back either.
 	 * A canvas scrolled out of view is laid out, and does get them (measured on
@@ -240,6 +248,8 @@ export class TextAtlas {
 	readonly #entries: (Entry | null)[] = [];
 	/** Live and warm entries' slots. */
 	readonly #byKey = new Map<string, number>();
+	/** Counts the changes to which string is in which slot. */
+	#revision = 0;
 	/**
 	 * Slots to take, oldest first from `#freeHead`: warm and cold ones, and
 	 * stale ones revived since (skipped when reached).
@@ -290,6 +300,7 @@ export class TextAtlas {
 		this.#clear(slot);
 		this.#entries[slot] = { key, refs: 1, item: { slot, text, css: styleCss(style), free: false } };
 		this.#byKey.set(key, slot);
+		this.#revision++;
 		this.#scheduleItems();
 		return slot;
 	}
@@ -339,6 +350,7 @@ export class TextAtlas {
 		if (!entry) return;
 		this.#entries[slot] = null;
 		this.#byKey.delete(entry.key);
+		this.#revision++;
 		for (const surface of this.#surfaces) {
 			surface.rasterized[slot] = 0;
 			surface.table.fill(0, slot * 4, slot * 4 + 4);
@@ -421,6 +433,8 @@ export class TextAtlas {
 			table: new Float32Array(ATLAS_TABLE_BYTES / 4),
 			rasterized: new Uint8Array(ATLAS_MAX_ENTRIES),
 			painted: false,
+			drawnAt: null,
+			drawnRevision: -1,
 			laidOut: true
 		};
 		this.#surfaces.add(surface);
@@ -431,15 +445,42 @@ export class TextAtlas {
 	 * Draw `container` into `surface`'s texture and rebuild its entry table.
 	 * Runs in that canvas's `paint` handler, which fires after layout whenever
 	 * the container would be drawn differently.
+	 *
+	 * `resized`: the canvas was given a new size since its last paint, which
+	 * fires one though no string changed. If none did, and neither did the
+	 * container's size in texels, the device pixel ratio, the font or a colour
+	 * followed, the texture holds the strings already: none is
+	 * measured or drawn, nor is the chart asked to draw, on every frame of a
+	 * resize. Any other paint draws, whatever it finds.
 	 */
-	paint(canvas: HTMLCanvasElement, container: HTMLElement, surface: AtlasSurface): void {
-		this.#readSwatches(container);
+	paint(
+		canvas: HTMLCanvasElement,
+		container: HTMLElement,
+		surface: AtlasSurface,
+		resized = false
+	): void {
+		const recoloured = this.#readSwatches(container);
 		const device = this.#device;
 		if (!device || !this.#coordinator || !this.#surfaces.has(surface)) return;
 		const size = (canvas as DrawableCanvas).getElementImageDefaultSize(container);
 		const width = Math.ceil(size.width);
 		const height = Math.ceil(size.height);
 		if (width === 0 || height === 0) return;
+
+		const style = getComputedStyle(container);
+		const at =
+			`${width}x${height}@${globalThis.devicePixelRatio} ${style.letterSpacing} ` +
+			`${style.fontFamily}|${style.getPropertyValue('--fjader-font')}`;
+		// A font that arrives lays the strings out anew under the same name.
+		const fontsLoading = globalThis.document?.fonts?.status === 'loading';
+		if (
+			resized &&
+			!recoloured &&
+			!fontsLoading &&
+			surface.drawnAt === at &&
+			surface.drawnRevision === this.#revision
+		)
+			return;
 
 		this.#ensureResources(device, surface, width, height);
 		const texture = surface.texture!;
@@ -479,14 +520,20 @@ export class TextAtlas {
 		if (maxSlot >= 0) {
 			device.queue.writeBuffer(surface.entries!, 0, table, 0, (maxSlot + 1) * 4);
 		}
+		// Not whole while a string waits for its span: one new since the DOM was
+		// last written, or in a span that still shows another.
+		const whole = this.#entries.every((entry, slot) => !entry || surface.rasterized[slot] === 1);
+		surface.drawnAt = whole && !fontsLoading ? at : null;
+		surface.drawnRevision = this.#revision;
 		surface.painted = true;
 		this.paintVersion++;
 		this.#coordinator.invalidateChart(surface.chartId);
 	}
 
-	/** Each swatch's colour as the page computes it now, where it changed. */
-	#readSwatches(container: HTMLElement): void {
-		if (this.swatches.length === 0) return;
+	/** Each swatch's colour as the page computes it now, where it changed; whether any did. */
+	#readSwatches(container: HTMLElement): boolean {
+		if (this.swatches.length === 0) return false;
+		let changed = false;
 		for (const child of container.children) {
 			const css = (child as HTMLElement).dataset.swatch;
 			if (css === undefined) continue;
@@ -494,8 +541,12 @@ export class TextAtlas {
 			if (!color) continue;
 			const [r, g, b, a] = parseColorToRGBA(getComputedStyle(child).backgroundColor);
 			const now = color.rgba;
-			if (now[0] !== r || now[1] !== g || now[2] !== b || now[3] !== a) color.rgba = [r, g, b, a];
+			if (now[0] !== r || now[1] !== g || now[2] !== b || now[3] !== a) {
+				color.rgba = [r, g, b, a];
+				changed = true;
+			}
 		}
+		return changed;
 	}
 
 	/**

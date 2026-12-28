@@ -542,6 +542,8 @@ export interface ChartRegistrationResult {
 	setPlotRect: (rect: PlotRect) => void;
 	setVisible: (visible: boolean) => void;
 	invalidate: () => void;
+	/** The canvas was given a new size, and is empty: drawn before the next paint. */
+	resized: () => void;
 	remove: () => void;
 }
 
@@ -1317,20 +1319,7 @@ export class GPUCoordinator {
 			}
 		}
 
-		// Add dirty charts (from resize, data updates, etc.)
-		const dirtyLen = this.#dirtyChartsArray.length;
-		for (let i = 0; i < dirtyLen; i++) {
-			const chart = this.#dirtyChartsArray[i];
-
-			if (!chart._isDirty) continue; // Removed or already processed
-
-			this.#gather(chart);
-			chart._isDirty = false;
-		}
-		this.#dirtyChartsArray.length = 0;
-		// Left out while a layer rebuilds: drawn in the first frame they can be,
-		// so dirty again (and the loop stays awake meanwhile).
-		this.#redirty(this.#waitingChartsArray);
+		this.#gatherDirty();
 
 		// 3. Remove scales that are at rest (backwards for safe removal)
 		for (let i = this.#animatedSourcesArray.length - 1; i >= 0; i--) {
@@ -1391,6 +1380,53 @@ export class GPUCoordinator {
 			if (callbacks[i] !== fn) i--;
 		}
 	}
+
+	/** Add the dirty charts (from resize, data updates, etc.) to the frame. */
+	#gatherDirty(): void {
+		const dirtyLen = this.#dirtyChartsArray.length;
+		for (let i = 0; i < dirtyLen; i++) {
+			const chart = this.#dirtyChartsArray[i];
+
+			if (!chart._isDirty) continue; // Removed or already processed
+
+			this.#gather(chart);
+			chart._isDirty = false;
+		}
+		this.#dirtyChartsArray.length = 0;
+		// Left out while a layer rebuilds: drawn in the first frame they can be,
+		// so dirty again (and the loop stays awake meanwhile).
+		this.#redirty(this.#waitingChartsArray);
+	}
+
+	#resizeDrawQueued = false;
+
+	/**
+	 * The dirty charts, drawn after the frame's callbacks and before its paint,
+	 * for canvases given a new size. The browser reports a size after the
+	 * frame's callbacks have run, and a canvas whose size is set is empty: left
+	 * to the next frame, it is painted empty once a resize, and a chart resized
+	 * on every frame (a dragged divider) shows nothing until it stops.
+	 *
+	 * Not held back when the GPU is behind (`#maxFramesInFlight`), as a frame of
+	 * the loop is: a canvas left out here is painted empty. The scales are at
+	 * this frame's render state, and nothing is stepped.
+	 */
+	#drawResized = (): void => {
+		this.#resizeDrawQueued = false;
+		if (!this.#device || this.lost !== null) return;
+		const frameId = this.#frameId;
+		try {
+			const charts = this.#chartsToRenderArray;
+			charts.length = 0;
+			this.#gatherDirty();
+			if (charts.length > 0) this.#coordinatedRender(charts);
+			// Those that threw in the render, for their second try.
+			this.#redirty(this.#waitingChartsArray);
+		} catch (error) {
+			this.#abandonFrame(frameId);
+			throw error;
+		}
+	};
 
 	/** Add a chart to the frame, or to those that wait for a pipeline or a domain. */
 	#gather(chart: ChartConfig): void {
@@ -2462,11 +2498,21 @@ export class GPUCoordinator {
 					this.invalidateChart(chartId);
 				}
 			},
-			// The canvas's owner, on a resize: of the chart's own.
+			// The canvas's owner: of the chart's own.
 			invalidate: () => {
 				const cfg = this.#registeredCharts.get(chartId);
 				if (cfg) this.#retry(cfg, false);
 				this.invalidateChart(chartId);
+			},
+			resized: () => {
+				const cfg = this.#registeredCharts.get(chartId);
+				if (!cfg) return;
+				this.#retry(cfg, false);
+				this.invalidateChart(chartId);
+				// Once for every chart resized in this flush, after their sizes are set.
+				if (this.#resizeDrawQueued) return;
+				this.#resizeDrawQueued = true;
+				queueMicrotask(this.#drawResized);
 			},
 			remove: () => this.unregisterChart(chartId)
 		};
