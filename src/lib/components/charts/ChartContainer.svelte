@@ -7,6 +7,7 @@
 	import { setContext, getContext, onDestroy, untrack } from 'svelte';
 	import type { Snippet } from 'svelte';
 	import { ChartLayout } from '$lib/layout/ChartLayout.svelte';
+	import { FIGURE_GROUP, type FigureGroup } from '../figure/figure-state.svelte';
 	import type { AxisDomain, Margin } from '$lib/types';
 	import { ChartScales } from '$lib/scales/ChartScales.svelte';
 	import { MarkContributions } from './MarkContributions';
@@ -646,6 +647,57 @@
 		binStepMultiplier: () => clampBinMultiplier(binStepMultiplier)
 	});
 
+	// The legends declared in the chart, by where it places them.
+	const topLegends = $derived(declarationRegistry.legends('top'));
+	const rightLegends = $derived(declarationRegistry.legends('right'));
+
+	// --- In a <Figure> ---
+	// The figure places the chart and gives it its size, and margins that line
+	// its plot up with the others'. What the chart tells it is the margins it
+	// needs by itself: what the figure adds to them is never in there.
+	let legendHeight = $state(0);
+	/** What a top legend takes above the cell. */
+	const headerHeight = $derived(
+		topLegends.length > 0 ? Math.max(0, legendHeight - topLegendOverlap) : 0
+	);
+	const ownMargin = $derived.by(() => {
+		const cp = chartConfig.chartProps;
+		return {
+			top: headerHeight + (cp?.marginTop ?? cellMargin.top),
+			right: cp?.marginRight ?? cellMargin.right,
+			bottom: (cp?.marginBottom ?? cellMargin.bottom) + labelRowRoom,
+			left: (cp?.marginLeft ?? cellMargin.left) + groupColumnRoom
+		};
+	});
+	const figure = getContext<FigureGroup | undefined>(FIGURE_GROUP);
+	// A facet grid lines up with nothing: its plots are its cells'.
+	const slot = figure?.addChart(() => (fx ? null : ownMargin));
+	onDestroy(() => slot?.remove());
+	const placed = $derived(slot?.placed ?? null);
+	/** What the figure adds to each margin. */
+	const extra = $derived.by(() => {
+		const aligned = placed?.margin;
+		if (!aligned) return { top: 0, right: 0, bottom: 0, left: 0 };
+		return {
+			top: aligned.top - ownMargin.top,
+			right: aligned.right - ownMargin.right,
+			bottom: aligned.bottom - ownMargin.bottom,
+			left: aligned.left - ownMargin.left
+		};
+	});
+	/** A problem's strip is in the chart's flow, above the cell: the cell is measured while it is there. */
+	const showsStrip = $derived(
+		!status && !!problems && !problems.panel && problemsKey !== dismissedProblems
+	);
+	const cellSize = $derived(
+		placed && !showsStrip
+			? { width: placed.rect.width, height: placed.rect.height - headerHeight }
+			: null
+	);
+	$effect(() => {
+		if (placed) layout.width = placed.rect.width;
+	});
+
 	// --- Marks-only context for hidden container (faceted mode) ---
 	// In non-faceted mode, ChartCell overrides this with a full context.
 	// In faceted mode, marks in the hidden container use this minimal context.
@@ -727,9 +779,6 @@
 	);
 
 	setContext('chart', marksContext);
-	// The legends declared in the chart, by where it places them.
-	const topLegends = $derived(declarationRegistry.legends('top'));
-	const rightLegends = $derived(declarationRegistry.legends('right'));
 	// What a declaration may read of the chart: what every cell shares.
 	const declarationChart: DeclarationChart = {
 		chartId: layout.chartId,
@@ -813,7 +862,19 @@
 <div
 	class="figure-container"
 	data-fjader-chart
-	bind:clientWidth={layout.width}
+	class:in-figure={slot}
+	bind:clientWidth={
+		null,
+		(width) => {
+			// In a figure the size is known, not measured.
+			if (!slot) layout.width = width ?? 0;
+		}
+	}
+	style:left={slot && `${placed?.rect.x ?? 0}px`}
+	style:top={slot && `${placed?.rect.y ?? 0}px`}
+	style:width={slot && `${placed?.rect.width ?? 0}px`}
+	style:height={slot && `${placed?.rect.height ?? 0}px`}
+	{@attach slot?.attach}
 	data-fjader-tooltip={tooltipScheme}
 	style:--fjader-font={scaleRegistry.themeColors?.font}
 >
@@ -828,8 +889,9 @@
 		<div
 			class="legend-container legend-top"
 			class:legend-top-reserved={topLegends.some((l) => l.inferred)}
-			style:padding-left="{cellMargin.left + groupColumnRoom}px"
-			style:padding-right="{cellMargin.right}px"
+			bind:clientHeight={legendHeight}
+			style:padding-left="{cellMargin.left + groupColumnRoom + extra.left}px"
+			style:padding-right="{cellMargin.right + extra.right}px"
 			style:margin-bottom="-{topLegendOverlap}px"
 		>
 			{#each topLegends as declared (declared)}
@@ -838,7 +900,7 @@
 		</div>
 	{/if}
 
-	{#if !status && problems && !problems.panel && problemsKey !== dismissedProblems}
+	{#if showsStrip && problems}
 		<!-- A strip, in the layout: some mark still draws, and the plot stays.
 		     Its reader can put it away; it comes back when what it says changes. -->
 		<ProblemBox {...said(problems)} place="strip" ondismiss={dismissProblems} />
@@ -922,8 +984,11 @@
 		<ChartCell
 			cellChartId={layout.chartId}
 			margin={cellMargin}
-			extraBottom={labelRowRoom}
-			extraLeft={groupColumnRoom}
+			extraTop={extra.top}
+			extraRight={extra.right}
+			extraBottom={labelRowRoom + extra.bottom}
+			extraLeft={groupColumnRoom + extra.left}
+			size={cellSize}
 			{clipPadding}
 			{scales}
 			{registerScaleType}
@@ -952,8 +1017,8 @@
 	{#if rightLegends.length > 0}
 		<div
 			class="legend-container legend-right"
-			style:top="{cellMargin.top + facetTitleRoom}px"
-			style:left="{cellMargin.left + layout.innerWidth + 8}px"
+			style:top="{cellMargin.top + facetTitleRoom + extra.top}px"
+			style:left="{cellMargin.left + layout.innerWidth - extra.right + 8}px"
 		>
 			{#each rightLegends as declared (declared)}
 				{@render declared.snippet()}
@@ -992,6 +1057,11 @@
 		height: 100%;
 		position: relative;
 		overflow: visible;
+	}
+
+	/* Placed by its <Figure>, in the figure's box: rows and columns have none. */
+	.figure-container.in-figure {
+		position: absolute;
 	}
 
 	.legend-container {
