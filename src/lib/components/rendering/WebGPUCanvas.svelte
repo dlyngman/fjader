@@ -263,7 +263,7 @@
 				canvas.height = canvasHeight;
 				canvas.style.width = cellWidth + 'px';
 				canvas.style.height = cellHeight + 'px';
-				chartControl?.invalidate();
+				chartControl?.resized();
 			}
 
 			// A margin change moves the plot without resizing the canvas. Its own

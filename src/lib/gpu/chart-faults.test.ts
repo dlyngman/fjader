@@ -311,3 +311,54 @@ describe('a chart whose drawing throws', () => {
 		expect(told).toEqual(['bad morph dispatch', null]);
 	});
 });
+
+describe('a chart whose canvas was given a new size', () => {
+	/** The page above, nothing throwing, with its last frame's marks cleared. */
+	async function resting() {
+		const p = await page('draw', () => false);
+		await frames(2);
+		p.gpu.marks.length = 0;
+		p.gpu.submits = 0;
+		return p;
+	}
+
+	it('is drawn before the next frame is asked for, and only it', async () => {
+		const { gpu, chart, count } = await resting();
+		chart.resized();
+		expect(gpu.submits).toBe(0);
+		await Promise.resolve();
+		expect(gpu.submits).toBe(1);
+		expect([count('draw a'), count('draw bad'), count('draw c')]).toEqual([0, 1, 0]);
+	});
+
+	it('is drawn once for all the sizes set at a time, and not again without a reason', async () => {
+		const { gpu, chart } = await resting();
+		chart.resized();
+		chart.resized();
+		await Promise.resolve();
+		await Promise.resolve();
+		expect([gpu.submits, gpu.refused]).toEqual([1, 0]);
+	});
+
+	it('is drawn though the GPU is behind: its canvas is empty', async () => {
+		const { gpu, chart } = await resting();
+		// Frames the GPU is never done with: the loop stops drawing after two.
+		(gpu.device as { queue: Any }).queue = anything({
+			submit: () => void gpu.submits++,
+			onSubmittedWorkDone: () => new Promise(() => {})
+		});
+		await frames(5);
+		expect(gpu.submits).toBe(2);
+		chart.resized();
+		await Promise.resolve();
+		expect(gpu.submits).toBe(3);
+	});
+
+	it('that has gone since is not drawn', async () => {
+		const { gpu, chart } = await resting();
+		chart.resized();
+		chart.remove();
+		await Promise.resolve();
+		expect(gpu.submits).toBe(0);
+	});
+});
