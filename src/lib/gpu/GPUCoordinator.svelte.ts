@@ -690,7 +690,13 @@ export class GPUCoordinator {
 	// =========================================================================
 	// PENDING OPERATIONS
 	// =========================================================================
-	#pendingScaleMappings = new Map<string, { xScaleId: string; yScaleId: string }>(); // chartId -> { xScaleId, yScaleId }
+	/**
+	 * Each chart's scales, by chart id, for as long as the chart has them, not as
+	 * long as its canvas is registered: a chart too small for its margins takes
+	 * its canvas away, and registers a new one when there is room again. Its
+	 * scales have not changed then, and nothing else would say them.
+	 */
+	#scaleMappings = new Map<string, { xScaleId: string; yScaleId: string }>();
 	#pendingFrameUpdates = new Map<string, { timestamp: number }>(); // chartId -> update params
 	#pendingLayers = new Map<string, LayerConfig[]>(); // chartId -> [{ layerConfig, layerId }]
 	#topologyUpdateScheduled = false;
@@ -2449,11 +2455,10 @@ export class GPUCoordinator {
 			this.#chartIOVisible.set(chartId, true); // assume visible until IO fires
 		}
 
-		const pendingMapping = this.#pendingScaleMappings.get(chartId);
-		if (pendingMapping) {
-			this.setChartScaleMapping(chartId, pendingMapping);
-			this.#pendingScaleMappings.delete(chartId);
-		}
+		const mapping = this.#scaleMappings.get(chartId);
+		if (mapping) this.setChartScaleMapping(chartId, mapping);
+		// Registered as visible: said to a cell that heard otherwise of its last canvas.
+		this.#visibilityCallbacks.get(chartId)?.(true);
 
 		const pendingLayerList = this.#pendingLayers.get(chartId);
 		if (pendingLayerList) {
@@ -2555,9 +2560,6 @@ export class GPUCoordinator {
 			}
 			this.#observedElements.delete(chartId);
 			this.#chartIOVisible.delete(chartId);
-			this.#visibilityCallbacks.delete(chartId);
-
-			this.#pendingScaleMappings.delete(chartId);
 		}
 	}
 
@@ -2583,14 +2585,19 @@ export class GPUCoordinator {
 	/**
 	 * Register a callback invoked when a chart's effective visibility changes.
 	 * Effective visibility = IntersectionObserver visible AND page visible.
-	 * Used by ChartCell to report into the chart's ChartVisibility.
+	 * Used by ChartCell to report into the chart's ChartVisibility. Kept until
+	 * its owner takes it back: a cell can outlive its canvas and get another.
 	 */
 	setVisibilityCallback(chartId: string, callback: (visible: boolean) => void): () => void {
 		this.#visibilityCallbacks.set(chartId, callback);
 		// Callbacks hear changes only. One set after the chart was already found
 		// off screen would otherwise go on assuming it visible.
 		if (this.#registeredCharts.get(chartId)?.visible === false) callback(false);
-		return () => this.#visibilityCallbacks.delete(chartId);
+		return () => {
+			// Not one set since by another cell under the same id.
+			if (this.#visibilityCallbacks.get(chartId) === callback)
+				this.#visibilityCallbacks.delete(chartId);
+		};
 	}
 
 	#handleVisibilityChange(chartId: string, ioVisible: boolean): void {
@@ -2664,15 +2671,19 @@ export class GPUCoordinator {
 		}
 	}
 
+	/** The chart is done with its scales: a canvas registered under its id later starts with none. */
+	forgetChartScaleMapping(chartId: string): void {
+		this.#scaleMappings.delete(chartId);
+	}
+
+	/** The scales a chart draws through: now, and on any canvas it registers later. */
 	setChartScaleMapping(
 		chartId: string,
 		{ xScaleId, yScaleId }: { xScaleId: string; yScaleId: string }
 	): void {
+		this.#scaleMappings.set(chartId, { xScaleId, yScaleId });
 		const chartConfig = this.#registeredCharts.get(chartId);
-		if (!chartConfig) {
-			this.#pendingScaleMappings.set(chartId, { xScaleId, yScaleId });
-			return;
-		}
+		if (!chartConfig) return;
 
 		const changed = chartConfig.xScaleId !== xScaleId || chartConfig.yScaleId !== yScaleId;
 
@@ -4210,7 +4221,7 @@ fn fragmentMain(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32
 		// Cleanup layouts
 		this.#dataLayouts.clear();
 		this.#frameLayout = null;
-		this.#pendingScaleMappings.clear();
+		this.#scaleMappings.clear();
 		this.#scaleBlocks.clear();
 		this.#pendingLayers.clear();
 		this.#morphWork.clear();
