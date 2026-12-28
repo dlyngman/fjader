@@ -178,3 +178,78 @@ export function alignedMargins<Id>(
 	align('bottom', (r) => r.y + r.height);
 	return out;
 }
+
+/** An axis a chart declares: hidden or not, it is what a neighbour's is compared with. */
+export interface FigureAxis {
+	/** What it is on: charts with the same one share the axis. */
+	scale: unknown;
+	/** Its tickFormat: the same scale written otherwise is another axis. */
+	format: unknown;
+}
+
+/** A chart's bottom (x) and left (y) axes; null: it declares none there. */
+export interface FigureAxes {
+	x: FigureAxis | null;
+	y: FigureAxis | null;
+}
+
+/** Which of its axes a chart leaves to a neighbour. */
+export interface CoveredAxes {
+	x: boolean;
+	y: boolean;
+}
+
+const near = (a: number, b: number) => Math.abs(a - b) <= SAME_EDGE;
+
+/**
+ * The axes a neighbour says already: a chart's x axis by the chart right under
+ * it, its y axis by the one right to its left, where the two plots span the
+ * same and declare the same axis. Right under: no other chart comes between.
+ *
+ * Declared is enough, drawn or not: a neighbour's axis that is not drawn is
+ * itself left to a chart further on, so a whole stack is said by its last.
+ *
+ * A chart not in `axes` (a facet grid) leaves nothing and covers nothing, but
+ * is still in between.
+ */
+export function coveredAxes<Id>(
+	rects: ReadonlyMap<Id, FigureRect>,
+	axes: ReadonlyMap<Id, FigureAxes>
+): Map<Id, CoveredAxes> {
+	const placed = [...rects].filter(([, r]) => r.width > 0 && r.height > 0);
+	const same = (a: FigureAxis | null | undefined, b: FigureAxis | null | undefined) =>
+		!!a && !!b && a.scale === b.scale && a.format === b.format;
+	const out = new Map<Id, CoveredAxes>();
+	for (const [id, r] of placed) {
+		const own = axes.get(id);
+		if (!own) continue;
+		let below: [Id, FigureRect] | null = null;
+		let left: [Id, FigureRect] | null = null;
+		for (const other of placed) {
+			const [otherId, o] = other;
+			if (otherId === id) continue;
+			const overX = o.x < r.x + r.width - SAME_EDGE && o.x + o.width > r.x + SAME_EDGE;
+			const overY = o.y < r.y + r.height - SAME_EDGE && o.y + o.height > r.y + SAME_EDGE;
+			if (overX && o.y >= r.y + r.height - SAME_EDGE && (!below || o.y < below[1].y)) below = other;
+			if (
+				overY &&
+				o.x + o.width <= r.x + SAME_EDGE &&
+				(!left || o.x + o.width > left[1].x + left[1].width)
+			)
+				left = other;
+		}
+		out.set(id, {
+			x:
+				!!below &&
+				near(below[1].x, r.x) &&
+				near(below[1].width, r.width) &&
+				same(own.x, axes.get(below[0])?.x),
+			y:
+				!!left &&
+				near(left[1].y, r.y) &&
+				near(left[1].height, r.height) &&
+				same(own.y, axes.get(left[0])?.y)
+		});
+	}
+	return out;
+}

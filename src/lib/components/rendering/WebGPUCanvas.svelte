@@ -477,7 +477,7 @@
 		{#if (declarations?.frames.length ?? 0) > 0}
 			<PlotBorderRenderer />
 		{/if}
-		{#each declarations?.axes ?? [] as spec (spec.id)}
+		{#each declarations?.drawnAxes ?? [] as spec (spec.id)}
 			<GpuAxis {spec} />
 		{/each}
 		{#each declarations?.parallel ?? [] as spec (spec.id)}

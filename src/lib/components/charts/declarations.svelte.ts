@@ -191,6 +191,14 @@ export class DeclarationRegistry {
 		return this.of('axis');
 	}
 
+	/** Whether the chart leaves an axis out though it is declared (a figure's neighbour says it). Set by the chart. */
+	leavesOut: (axis: 'x' | 'y') => boolean = () => false;
+
+	/** The axes to draw, and to keep room for. One left out still formats its scale's values (`axisFormat`). */
+	get drawnAxes(): AxisSpec[] {
+		return this.axes.filter((a) => !this.leavesOut(a.side === 'bottom' ? 'x' : 'y'));
+	}
+
 	/**
 	 * The chart's tickFormat for an axis (its AxisBottom's for x, its
 	 * AxisLeft's for y), or null: what its margin label and tooltip format that

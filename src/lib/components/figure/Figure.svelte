@@ -23,6 +23,12 @@
 		height?: number | string | null;
 		/** Between charts, px. Default 8. */
 		gap?: number;
+		/**
+		 * `'outer'` (default): an axis is drawn once where charts on one scale, in one
+		 * format, are on top of each other (x, under the last) or side by side (y, at
+		 * the first). `'all'`: every chart draws its own.
+		 */
+		axes?: 'outer' | 'all';
 		title?: string | null;
 		caption?: string | null;
 		children?: Snippet;
@@ -33,17 +39,21 @@
 		heights = undefined,
 		height = null,
 		gap = undefined,
+		axes = 'outer',
 		title = null,
 		caption = null,
 		children = undefined
 	}: Props = $props();
 
-	const figure = new FigureState({
-		columns: () => columns,
-		widths: () => widths,
-		heights: () => heights,
-		gap: () => gap
-	});
+	const figure = new FigureState(
+		{
+			columns: () => columns,
+			widths: () => widths,
+			heights: () => heights,
+			gap: () => gap
+		},
+		() => axes
+	);
 	setContext(FIGURE_GROUP, figure.root);
 </script>
 

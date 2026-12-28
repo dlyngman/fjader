@@ -242,14 +242,14 @@
 	 * at the right starts where the plots do, so it moves down with them.
 	 */
 	const facetTitleRoom = $derived(
-		fx && marginOverride.top === undefined && hasTopYTitle(declarationRegistry.axes)
+		fx && marginOverride.top === undefined && hasTopYTitle(declarationRegistry.drawnAxes)
 			? FACET_LABEL_HEIGHT
 			: 0
 	);
 
 	/** How far a top legend reaches down over the cells: not onto a y title or facet labels there. */
 	const topLegendOverlap = $derived(
-		legendOverlap(cellMargin.top, hasTopYTitle(declarationRegistry.axes), !!fx)
+		legendOverlap(cellMargin.top, hasTopYTitle(declarationRegistry.drawnAxes), !!fx)
 	);
 
 	// Layout — used for chartId (stable UUID) and legend positioning
@@ -576,7 +576,7 @@
 	 */
 	const askedRowRoom = $derived.by(() => {
 		if (marginOverride.bottom !== undefined || !scales?.xTitle) return 0;
-		const bottom = declarationRegistry.axes.find((a) => a.side === 'bottom');
+		const bottom = declarationRegistry.drawnAxes.find((a) => a.side === 'bottom');
 		if (!bottom?.title) return 0;
 		const x = scales.xScaleState;
 		const two =
@@ -599,7 +599,7 @@
 	 */
 	const askedColumnRoom = $derived.by(() => {
 		if (marginOverride.left !== undefined) return 0;
-		const left = declarationRegistry.axes.find((a) => a.side === 'left');
+		const left = declarationRegistry.drawnAxes.find((a) => a.side === 'left');
 		if (!left) return 0;
 		return groupToName(chartConfig, 'y', left.rows, !!fx) ? GROUP_COLUMN_WIDTH : 0;
 	});
@@ -692,8 +692,23 @@
 	});
 	const figure = getContext<FigureGroup | undefined>(FIGURE_GROUP);
 	// A facet grid lines up with nothing: its plots are its cells'.
-	const slot = figure?.addChart(() => (fx ? null : ownMargin));
+	const slot = figure?.addChart({
+		margin: () => (fx ? null : ownMargin),
+		axes: () => {
+			if (fx || !scales) return null;
+			const declared = (axis: 'x' | 'y') => {
+				const spec = declarationRegistry.axes.find(
+					(a) => (a.side === 'bottom' ? 'x' : 'y') === axis
+				);
+				const scale = axis === 'x' ? scales?.xScaleState : scales?.yScaleState;
+				if (!spec || !scale || scales?.axisWithoutMarks(axis)) return null;
+				return { scale, format: spec.tickFormat };
+			};
+			return { x: declared('x'), y: declared('y') };
+		}
+	});
 	onDestroy(() => slot?.remove());
+	if (slot) declarationRegistry.leavesOut = (axis) => slot.leavesOut(axis);
 	const placed = $derived(slot?.placed ?? null);
 	/** What the figure adds to each margin. */
 	const extra = $derived.by(() => {
