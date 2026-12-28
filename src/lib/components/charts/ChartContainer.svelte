@@ -547,6 +547,25 @@
 	const NO_FACET_PROBLEMS: readonly ChartProblem[] = [];
 	const chartConfig = new ChartConfig();
 
+	/** The unfaceted chart's cell. */
+	let cell = $state.raw<{ hasRoom(): boolean } | null>(null);
+	/**
+	 * Room the chart's children ask for around the plot (a legend, a second row
+	 * of labels), kept while there is none for the plot itself. The children are
+	 * not mounted then, and ask for nothing; given back, their room would let the
+	 * plot in, they would come and take it again, without end.
+	 */
+	class KeptRoom {
+		#last = 0;
+		of(asked: number): number {
+			this.#last = (cell?.hasRoom() ?? true) ? asked : Math.max(this.#last, asked);
+			return this.#last;
+		}
+	}
+	const keptHeader = new KeptRoom();
+	const keptRow = new KeptRoom();
+	const keptColumn = new KeptRoom();
+
 	/**
 	 * Room a cell adds below its plot for a second row of labels, a grouped
 	 * mark's groups or a time axis's periods (GpuAxis): the title moves down past it. With no title the two rows fit the
@@ -555,7 +574,7 @@
 	 * it fits: a resize or a zoom does not move it. The type is known when the
 	 * scale is made, and nothing is drawn before that.
 	 */
-	const labelRowRoom = $derived.by(() => {
+	const askedRowRoom = $derived.by(() => {
 		if (marginOverride.bottom !== undefined || !scales?.xTitle) return 0;
 		const bottom = declarationRegistry.axes.find((a) => a.side === 'bottom');
 		if (!bottom?.title) return 0;
@@ -578,12 +597,14 @@
 	 * widths come with the data, and the plot's border is drawn before it, so a
 	 * margin that waited for them would be seen to move.
 	 */
-	const groupColumnRoom = $derived.by(() => {
+	const askedColumnRoom = $derived.by(() => {
 		if (marginOverride.left !== undefined) return 0;
 		const left = declarationRegistry.axes.find((a) => a.side === 'left');
 		if (!left) return 0;
 		return groupToName(chartConfig, 'y', left.rows, !!fx) ? GROUP_COLUMN_WIDTH : 0;
 	});
+	const labelRowRoom = $derived(keptRow.of(askedRowRoom));
+	const groupColumnRoom = $derived(keptColumn.of(askedColumnRoom));
 	// What the chart says of its problems, or null: none. The marks are read
 	// only when there is one.
 	const problems = $derived.by(() => {
@@ -658,7 +679,7 @@
 	let legendHeight = $state(0);
 	/** What a top legend takes above the cell. */
 	const headerHeight = $derived(
-		topLegends.length > 0 ? Math.max(0, legendHeight - topLegendOverlap) : 0
+		keptHeader.of(topLegends.length > 0 ? Math.max(0, legendHeight - topLegendOverlap) : 0)
 	);
 	const ownMargin = $derived.by(() => {
 		const cp = chartConfig.chartProps;
@@ -989,6 +1010,7 @@
 			extraBottom={labelRowRoom + extra.bottom}
 			extraLeft={groupColumnRoom + extra.left}
 			size={cellSize}
+			bind:this={cell}
 			{clipPadding}
 			{scales}
 			{registerScaleType}

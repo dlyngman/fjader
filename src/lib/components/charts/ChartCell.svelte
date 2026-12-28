@@ -1377,6 +1377,11 @@
 	// Layout readiness — marks must render before scales become ready (they register scale types).
 	// Don't gate on scalesReady here — that creates a chicken-and-egg deadlock in non-faceted mode.
 	const cellReady = $derived(layout.isReady);
+
+	/** Whether there is room for a plot: without it nothing of the chart is mounted, its declarations included. */
+	export function hasRoom(): boolean {
+		return cellReady;
+	}
 </script>
 
 <svelte:window onscrollcapture={markOriginStale} onresize={markOriginStale} />
