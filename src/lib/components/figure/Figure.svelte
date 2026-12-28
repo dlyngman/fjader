@@ -47,8 +47,12 @@
 	setContext(FIGURE_GROUP, figure.root);
 </script>
 
-<figure
+<!-- Not a <figure>: pages style that element (open-props centres what is in it,
+     which left the charts' box no width). -->
+<div
 	class="fjader-figure"
+	role="figure"
+	aria-label={title}
 	style:height={typeof height === 'number' ? `${height}px` : height}
 	data-fjader-figure
 >
@@ -62,8 +66,8 @@
 	>
 		{@render children?.()}
 	</div>
-	{#if caption}<figcaption>{caption}</figcaption>{/if}
-</figure>
+	{#if caption}<div class="caption">{caption}</div>{/if}
+</div>
 
 <style>
 	.fjader-figure {
@@ -79,6 +83,7 @@
 	/* What the charts are placed in, absolutely. */
 	.charts {
 		position: relative;
+		width: 100%;
 		flex: 1 1 auto;
 		min-height: 0;
 	}
@@ -89,7 +94,7 @@
 		font-weight: 600;
 	}
 
-	figcaption {
+	.caption {
 		padding: 4px 0;
 		font-size: 12px;
 		color: var(--fjader-text-secondary, #6b7280);
