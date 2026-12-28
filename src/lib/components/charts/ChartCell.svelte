@@ -167,12 +167,14 @@
 	let paletteOpen = $state(false);
 
 	$effect(() => {
+		// Measured, 0 is a cell not laid out (display: none), which keeps its size;
+		// from a figure it is a chart with no room.
 		const width = size?.width ?? containerWidth;
-		if (width > 0) layout.updateWidth(width);
+		if (size || width > 0) layout.updateWidth(width);
 	});
 	$effect(() => {
 		const height = size?.height ?? containerHeight;
-		if (height > 0) layout.updateHeight(height);
+		if (size || height > 0) layout.updateHeight(height);
 	});
 	// Sync layout margins from chart-level palette overrides
 	$effect(() => {

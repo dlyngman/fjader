@@ -712,7 +712,7 @@
 	);
 	const cellSize = $derived(
 		placed && !showsStrip
-			? { width: placed.rect.width, height: placed.rect.height - headerHeight }
+			? { width: placed.rect.width, height: Math.max(0, placed.rect.height - headerHeight) }
 			: null
 	);
 	$effect(() => {
