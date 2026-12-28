@@ -8,6 +8,7 @@
 	import type { Snippet } from 'svelte';
 	import { ChartLayout } from '$lib/layout/ChartLayout.svelte';
 	import { FIGURE_GROUP, type FigureGroup } from '../figure/figure-state.svelte';
+	import { DEFAULT_MARGIN, figureMargin } from '../figure/figure-margin';
 	import type { AxisDomain, Margin } from '$lib/types';
 	import { ChartScales } from '$lib/scales/ChartScales.svelte';
 	import { MarkContributions } from './MarkContributions';
@@ -223,15 +224,66 @@
 		tooltipScheme = undefined
 	}: Props = $props();
 
-	const defaultMargin = { top: 30, right: 50, bottom: 35, left: 75 };
-	// Derived: a margin prop changed after mount moves the plot (ChartCell syncs
-	// it into its layout; a palette override still wins there).
-	const cellMargin = $derived({ ...defaultMargin, ...marginOverride });
-
 	// The chart's declarations (axes, parallel axes, the plot border), read by
 	// every cell (charts/declarations).
 	const declarationRegistry = new DeclarationRegistry();
 	setContext(DECLARATION_REGISTRY, declarationRegistry);
+
+	// The legends declared in the chart, by where it places them.
+	const topLegends = $derived(declarationRegistry.legends('top'));
+	const rightLegends = $derived(declarationRegistry.legends('right'));
+
+	/** The unfaceted chart's cell. */
+	let cell = $state.raw<{ hasRoom(): boolean } | null>(null);
+	/**
+	 * Room the chart's children ask for around the plot (a legend, a second row
+	 * of labels), kept while there is none for the plot itself. The children are
+	 * not mounted then, and ask for nothing; given back, their room would let the
+	 * plot in, they would come and take it again, without end.
+	 */
+	class KeptRoom {
+		#last = 0;
+		of(asked: number): number {
+			this.#last = (cell?.hasRoom() ?? true) ? asked : Math.max(this.#last, asked);
+			return this.#last;
+		}
+	}
+
+	/** The figure, row or column the chart is a child of. */
+	const figure = getContext<FigureGroup | undefined>(FIGURE_GROUP);
+	const keptSides = {
+		top: new KeptRoom(),
+		right: new KeptRoom(),
+		bottom: new KeptRoom(),
+		left: new KeptRoom()
+	};
+	/**
+	 * The margins nobody gave: in a figure, by what the chart draws around its
+	 * plot. Not a facet grid's, whose cells have their own, nor a parallel
+	 * chart's, whose axes stand in the plot.
+	 */
+	const defaultMargin = $derived.by((): Margin => {
+		if (!figure || fx || declarationRegistry.parallel.length > 0) return DEFAULT_MARGIN;
+		const axes = declarationRegistry.drawnAxes;
+		const asked = figureMargin({
+			bottomAxis: axes.some((a) => a.side === 'bottom'),
+			leftAxis: axes.some((a) => a.side === 'left'),
+			topTitle: hasTopYTitle(axes),
+			topLegend: topLegends.length > 0,
+			rightLegend: rightLegends.length > 0,
+			xLabel: declarationRegistry.has('margin-label', 'x'),
+			yLabel: declarationRegistry.has('margin-label', 'y')
+		});
+		return {
+			top: keptSides.top.of(asked.top),
+			right: keptSides.right.of(asked.right),
+			bottom: keptSides.bottom.of(asked.bottom),
+			left: keptSides.left.of(asked.left)
+		};
+	});
+	// Derived: a margin prop changed after mount moves the plot (ChartCell syncs
+	// it into its layout; a palette override still wins there).
+	const cellMargin = $derived({ ...defaultMargin, ...marginOverride });
 
 	/**
 	 * Room a facet cell adds above its plot. A y title on top needs two rows
@@ -547,21 +599,6 @@
 	const NO_FACET_PROBLEMS: readonly ChartProblem[] = [];
 	const chartConfig = new ChartConfig();
 
-	/** The unfaceted chart's cell. */
-	let cell = $state.raw<{ hasRoom(): boolean } | null>(null);
-	/**
-	 * Room the chart's children ask for around the plot (a legend, a second row
-	 * of labels), kept while there is none for the plot itself. The children are
-	 * not mounted then, and ask for nothing; given back, their room would let the
-	 * plot in, they would come and take it again, without end.
-	 */
-	class KeptRoom {
-		#last = 0;
-		of(asked: number): number {
-			this.#last = (cell?.hasRoom() ?? true) ? asked : Math.max(this.#last, asked);
-			return this.#last;
-		}
-	}
 	const keptHeader = new KeptRoom();
 	const keptRow = new KeptRoom();
 	const keptColumn = new KeptRoom();
@@ -658,6 +695,7 @@
 	onDestroy(() => chartHover.destroy());
 	onDestroy(() => chartReadout.destroy());
 
+	chartConfig.defaultMargin = () => defaultMargin;
 	// Register chart-level props for palette overrides
 	chartConfig.registerChart({
 		entrance: () => entrance,
@@ -667,10 +705,6 @@
 		marginLeft: () => cellMargin.left,
 		binStepMultiplier: () => clampBinMultiplier(binStepMultiplier)
 	});
-
-	// The legends declared in the chart, by where it places them.
-	const topLegends = $derived(declarationRegistry.legends('top'));
-	const rightLegends = $derived(declarationRegistry.legends('right'));
 
 	// --- In a <Figure> ---
 	// The figure places the chart and gives it its size, and margins that line
@@ -690,7 +724,6 @@
 			left: (cp?.marginLeft ?? cellMargin.left) + groupColumnRoom
 		};
 	});
-	const figure = getContext<FigureGroup | undefined>(FIGURE_GROUP);
 	// A facet grid lines up with nothing: its plots are its cells'.
 	const slot = figure?.addChart({
 		margin: () => (fx ? null : ownMargin),

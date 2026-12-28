@@ -35,6 +35,8 @@ import { EntityClocks } from '$lib/animation/EntityClock';
 import { CrossfadeHandoff } from '$lib/lod/MarkHandoff.svelte';
 import { createOverridable, type Overridable, type Override } from './overridable.svelte';
 import type { BandGroup } from '$lib/components/axes/group-row';
+import { DEFAULT_MARGIN } from '$lib/components/figure/figure-margin';
+import type { Margin } from '$lib/types';
 import type { SelectionResponse } from '$lib/components/rendering/activity-reads';
 import type {
 	FieldRef,
@@ -652,6 +654,9 @@ export class ChartConfig {
 	}
 
 	// ---- Chart-level props ----
+
+	/** The chart's margins where nobody gave any (a chart in a figure has its own): what an export leaves out. */
+	defaultMargin: () => Readonly<Margin> = () => DEFAULT_MARGIN;
 
 	/**
 	 * Register chart-level props (margins, etc.) with overridable getters.

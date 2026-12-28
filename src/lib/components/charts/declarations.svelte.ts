@@ -43,6 +43,9 @@ export interface FrameSpec {
  */
 export type OverlaySlot = 'clipped' | 'interactors' | 'margins';
 
+/** An overlay a chart asks about: the `Crosshair` or the `MarginLabel`. */
+export type OverlayKind = 'crosshair' | 'margin-label';
+
 /**
  * An SVG overlay (`declareOverlay`): a snippet each cell renders in its
  * foreground SVG, with the cell's chart context. Defined where the overlay is
@@ -55,6 +58,10 @@ export interface OverlaySpec {
 	readonly slot: OverlaySlot;
 	/** Draw order within the slot, lower first. Registration order breaks ties only. */
 	readonly zIndex: number;
+	/** What it is, for a chart that asks (`has`): the pointer's lines, or its values in the margins. */
+	readonly what?: OverlayKind;
+	/** For those, the pointer's axes it shows. */
+	readonly show?: 'both' | 'x' | 'y';
 }
 
 /** Where a chart places a legend: above the plot, or to its right. */
@@ -219,6 +226,13 @@ export class DeclarationRegistry {
 		return this.of('frame');
 	}
 
+	/** Whether the chart declares an overlay of this kind (for `axis`, when given). */
+	has(what: OverlayKind, axis?: 'x' | 'y'): boolean {
+		return this.of('overlay').some(
+			(o) => o.what === what && (!axis || !o.show || o.show === 'both' || o.show === axis)
+		);
+	}
+
 	/** The overlays each cell draws in `slot`, in draw order (orderOverlays). */
 	overlays(slot: OverlaySlot): OverlaySpec[] {
 		return orderOverlays(this.of('overlay').filter((o) => o.slot === slot));
@@ -258,7 +272,10 @@ export function orderOverlays(overlays: readonly OverlaySpec[]): OverlaySpec[] {
  */
 export function declareOverlay(
 	snippet: Snippet<[ChartContext]>,
-	options: { readonly slot: OverlaySlot; readonly zIndex?: number }
+	options: { readonly slot: OverlaySlot; readonly zIndex?: number } & Pick<
+		OverlaySpec,
+		'what' | 'show'
+	>
 ): void {
 	// Read through the options on every use, so options given as getters over
 	// props (SvgLayer's clip and zIndex) move and reorder the overlay live.
@@ -269,6 +286,10 @@ export function declareOverlay(
 		},
 		get zIndex() {
 			return options.zIndex ?? 0;
+		},
+		what: options.what,
+		get show() {
+			return options.show;
 		}
 	});
 }

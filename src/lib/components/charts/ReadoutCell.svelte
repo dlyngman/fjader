@@ -2,18 +2,22 @@
 	/**
 	 * A gesture's readout (ChartReadout) in one cell's margins: in the spot
 	 * MarginLabel draws the pointer's value in, x above the plot and y to its
-	 * right, in the same type. Drawn by the cell itself, so a chart without
+	 * right, in the same type; y inside the plot's edge where its margin has no
+	 * room (a chart in a figure). Drawn by the cell itself, so a chart without
 	 * MarginLabel says it too: it is the gesture's feedback, not the cursor's.
 	 * Nothing is drawn while no readout holds a spot.
 	 */
 	import { getContext } from 'svelte';
 	import type { ChartContext } from '$lib/types';
+	import { textWidth } from '../axes/axis-title';
 
 	const c = getContext<ChartContext>('chart');
 
 	const isValid = (v: unknown): v is number =>
 		v !== null && v !== undefined && !Number.isNaN(v as number);
 
+	/** Between the plot's edge and a text beside it, px. */
+	const GAP = 5;
 	/** Within this much of an edge, the text runs inward from it rather than centred where it is placed. */
 	const EDGE = 0.15;
 
@@ -51,6 +55,8 @@
 		const anchor = at < w * EDGE ? 'start' : at > w * (1 - EDGE) ? 'end' : 'middle';
 		return { at, anchor };
 	});
+	/** Beside the plot, or within its right edge where the margin is too narrow for it. */
+	const beside = $derived(!!y && textWidth(y.text) + 2 * GAP <= c.margin.right);
 	const yPos = $derived.by(() => {
 		const h = c.innerHeight;
 		const py = place(y, c.currentYScreenPoint, h);
@@ -67,9 +73,9 @@
 	<text
 		class="readout"
 		class:fading={y.fading}
-		text-anchor="start"
+		text-anchor={beside ? 'start' : 'end'}
 		dominant-baseline="middle"
-		x={c.innerWidth + 5}
+		x={c.innerWidth + (beside ? GAP : -GAP)}
 		y={yPos}>{y.text}</text
 	>
 {/if}
