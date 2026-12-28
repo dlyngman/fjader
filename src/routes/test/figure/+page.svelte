@@ -10,6 +10,8 @@
 	 *      count beside the buttons), and a chart can go and come.
 	 *   4. A legend above one plot of a row, a facet grid in a figure, and rows
 	 *      nested in a column.
+	 *   5. Dates down a stack of three and values across a row: one x axis under
+	 *      the stack, one y axis at the row's start, the pointer's line in all.
 	 */
 	import { onMount } from 'svelte';
 	import { avg, count } from '@uwdata/mosaic-sql';
@@ -22,6 +24,8 @@
 		BarMarkY,
 		ChartContainer,
 		Col,
+		Crosshair,
+		MarginLabel,
 		Figure,
 		Frame,
 		IntervalX,
@@ -45,11 +49,18 @@
 	let panels = $state(['delay', 'distance', 'time', 'carrier', 'day']);
 	let mounts = $state(0);
 
+	let axesMode = $state('outer');
+	let crosshair = $state(true);
+	let ownFormat = $state(false);
+	let ownCrosshair = $state(false);
+	let label = $state(false);
+
 	onMount(async () => {
 		try {
 			await queryEngine.exec(`
 				CREATE TABLE fig AS
 				SELECT delay, distance, "time",
+					TIMESTAMP '2024-01-01' + to_seconds(("time" * 1314000)::BIGINT) AS at,
 					['AA', 'DL', 'UA', 'WN', 'B6'][1 + (hash(rid) % 5)::INT] AS carrier,
 					['Mon', 'Tue', 'Wed', 'Thu', 'Fri'][1 + (hash(rid, 2) % 5)::INT] AS day
 				FROM (SELECT *, row_number() OVER () AS rid
@@ -172,6 +183,55 @@
 				{@render axes()}
 				<RectYMark table="fig" x={bin('time')} y={count()} fill="steelblue" inset={0.5} />
 			</ChartContainer>
+		</Figure>
+
+		<h2>5. A stack over dates, and a row on one y scale</h2>
+		<p>
+			<button onclick={() => (axesMode = axesMode === 'outer' ? 'all' : 'outer')}>
+				Axes: {axesMode}
+			</button>
+			<button onclick={() => (crosshair = !crosshair)}>
+				Figure's crosshair: {crosshair ? 'on' : 'off'}
+			</button>
+			<button onclick={() => (ownFormat = !ownFormat)}>
+				Middle chart's own date format: {ownFormat ? 'yes' : 'no'}
+			</button>
+			<button onclick={() => (ownCrosshair = !ownCrosshair)}>
+				Top chart's own crosshair: {ownCrosshair ? 'yes' : 'no'}
+			</button>
+			<button onclick={() => (label = !label)}>
+				Top chart's margin label: {label ? 'yes' : 'no'}
+			</button>
+		</p>
+		<Figure axes={axesMode} {crosshair}>
+			<ChartContainer yLabel="mean delay">
+				{@render axes()}
+				<LineMark table="fig" x={bin('at')} y={avg('delay')} />
+				{#if ownCrosshair}<Crosshair />{/if}
+				{#if label}<MarginLabel />{/if}
+			</ChartContainer>
+			<ChartContainer yLabel="mean distance">
+				<Frame />
+				<AxisLeft ticksNumber={4} />
+				<AxisBottom tickFormat={ownFormat ? '%Y-%m-%d' : null} />
+				<LineMark table="fig" x={bin('at')} y={avg('distance')} />
+			</ChartContainer>
+			<ChartContainer yLabel="flights">
+				{@render axes()}
+				<RectYMark table="fig" x={bin('at')} y={count()} fill="steelblue" inset={0.5} />
+			</ChartContainer>
+			<Row>
+				{#each ['time', 'distance', 'day'] as field (field)}
+					<ChartContainer xLabel={field} yLabel="mean delay" yScale="figure-delay">
+						{@render axes()}
+						{#if field === 'day'}
+							<BarMarkY table="fig" x="day" y={avg('delay')} fill="indianred" />
+						{:else}
+							<LineMark table="fig" x={bin(field)} y={avg('delay')} />
+						{/if}
+					</ChartContainer>
+				{/each}
+			</Row>
 		</Figure>
 	{:else}
 		<p>Loading 200k rows…</p>
