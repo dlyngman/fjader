@@ -36,6 +36,7 @@
 		type DeclarationChart
 	} from './declarations.svelte';
 	import WebGPUCanvas from '../rendering/WebGPUCanvas.svelte';
+	import CrosshairCell from '../foreground/CrosshairCell.svelte';
 	import { CHART_TEXT_ATLAS, TextAtlas } from '$lib/gpu/text/TextAtlas.svelte';
 	import { clampBinMultiplier } from '$lib/lod/bin-multiplier';
 	import { createDynamicLayerResolver, MARK_REGISTRY } from '$lib/spec/MarkRegistry';
@@ -738,11 +739,23 @@
 				return { scale, format: spec.tickFormat };
 			};
 			return { x: declared('x'), y: declared('y') };
-		}
+		},
+		scales: () => ({ x: scales?.xScaleState ?? null, y: scales?.yScaleState ?? null })
 	});
 	onDestroy(() => slot?.remove());
 	if (slot) declarationRegistry.leavesOut = (axis) => slot.leavesOut(axis);
 	const placed = $derived(slot?.placed ?? null);
+	/** The figure's crosshair here: through the axes another of its charts shares, unless the chart has its own. */
+	const sharedLines = $derived.by(() => {
+		if (!slot || declarationRegistry.has('crosshair')) return null;
+		const [x, y] = [slot.shares('x'), slot.shares('y')];
+		return x && y ? 'both' : x ? 'x' : y ? 'y' : null;
+	});
+	if (slot)
+		declarationRegistry.register({
+			kind: 'overlay',
+			spec: { snippet: figureCrosshair, slot: 'clipped', zIndex: 0 }
+		});
 	/** What the figure adds to each margin. */
 	const extra = $derived.by(() => {
 		const aligned = placed?.margin;
@@ -897,6 +910,10 @@
 	// cell renders it, or a facet grid renders it once, in the hidden marks
 	// container (the pass-through), whose marks every cell's canvas draws.
 </script>
+
+{#snippet figureCrosshair()}
+	{#if sharedLines}<CrosshairCell show={sharedLines} />{/if}
+{/snippet}
 
 {#snippet chartMarks()}
 	{@render children?.()}

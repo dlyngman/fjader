@@ -29,6 +29,11 @@
 		 * the first). `'all'`: every chart draws its own.
 		 */
 		axes?: 'outer' | 'all';
+		/**
+		 * A line at the pointer in every chart sharing the axis it is on (default),
+		 * continuous axes only. A chart's own `<Crosshair>` is drawn instead of it.
+		 */
+		crosshair?: boolean;
 		title?: string | null;
 		caption?: string | null;
 		children?: Snippet;
@@ -40,6 +45,7 @@
 		height = null,
 		gap = undefined,
 		axes = 'outer',
+		crosshair = true,
 		title = null,
 		caption = null,
 		children = undefined
@@ -52,7 +58,7 @@
 			heights: () => heights,
 			gap: () => gap
 		},
-		() => axes
+		{ axes: () => axes, crosshair: () => crosshair }
 	);
 	setContext(FIGURE_GROUP, figure.root);
 </script>
