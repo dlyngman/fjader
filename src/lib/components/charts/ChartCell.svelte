@@ -545,6 +545,8 @@
 	onMount(() => {
 		const originCallback = () => {
 			if (pointerInside) checkSvgOrigin();
+			if (currentInnerX !== null && currentInnerY !== null)
+				scales?.followPointer(currentInnerX, currentInnerY, layout.innerWidth, layout.innerHeight);
 		};
 		gpuCoordinator.addFrameCallback(originCallback);
 		return () => gpuCoordinator.removeFrameCallback(originCallback);

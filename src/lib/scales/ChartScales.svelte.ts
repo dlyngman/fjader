@@ -1,4 +1,5 @@
 // src/lib/scales/ChartScales.svelte.ts
+import { valueUnderPointer } from './HoverPoint.svelte';
 import { PARALLEL_MAX_AXES } from '$lib/components/rendering/uniform-sizes';
 import { clampBinMultiplier } from '$lib/lod/bin-multiplier';
 import { untrack } from 'svelte';
@@ -957,6 +958,26 @@ export class ChartScales {
 			on.x = x;
 		}
 	};
+
+	/**
+	 * The view may have moved under a pointer that did not (a reset, a zoom out
+	 * against the pan limit, another chart's gesture): the value there now, for
+	 * the charts that draw this one's pointer on their own axes. Only that: no
+	 * tooltip and no pick follows from it. For the cell the pointer is over.
+	 */
+	followPointer = (x: number, y: number, innerWidth: number, innerHeight: number): void => {
+		this.#followOn('x', x, innerWidth);
+		this.#followOn('y', y, innerHeight);
+	};
+
+	#followOn(axis: 'x' | 'y', at: number, size: number): void {
+		const scale = axis === 'x' ? this.#xScaleInstance : this.#yScaleInstance;
+		if (!(scale instanceof LinearScaleState) || this.#hoveredOn[axis] !== scale) return;
+		const value = scale.hover.value;
+		if (value === null) return;
+		const now = valueUnderPointer(scale, value, at, size, axis === 'y');
+		if (now !== null) scale.hover.set(this.chartId, now);
+	}
 
 	/** The scales this chart last wrote the pointer's place on. */
 	#hoveredOn: { x: ScaleStateInstance | null; y: ScaleStateInstance | null } = { x: null, y: null };

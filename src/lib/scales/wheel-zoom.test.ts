@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { wheelZoomFactor } from '$lib/interactors/wheel';
+import { valueUnderPointer } from './HoverPoint.svelte';
 import { LinearScaleState } from './LinearScaleState.svelte';
 import { LogScaleState } from './LogScaleState.svelte';
 import { SymlogScaleState } from './SymlogScaleState.svelte';
@@ -161,6 +162,33 @@ for (const [name, make] of SCALES) {
 			s.accumulateZoom(0.8, 0.5);
 			settle(s);
 			expect(zoomedIn(s)).toBeCloseTo(20, 6);
+		});
+	});
+
+	describe(`the value under a pointer that stands still (${name})`, () => {
+		const SIZE = 800;
+		it('is kept through a zoom around it, and is another once the view has moved', () => {
+			const s = onScreen(make());
+			const value = s.invertScreenToData(200, SIZE);
+			for (let i = 0; i < 30; i++) {
+				s.accumulateZoom(200 / SIZE, 1.1);
+				frames(s, 400);
+				expect(valueUnderPointer(s, value, 200, SIZE, false)).toBeNull();
+			}
+			s.resetZoom(true);
+			s.accumulateZoom(0.9, 4);
+			frames(s, 400);
+			const now = valueUnderPointer(s, value, 200, SIZE, false);
+			expect(now).not.toBeNull();
+			expect(s.scaleDataToScreen(now!, SIZE)).toBeCloseTo(200, 6);
+		});
+
+		it('is asked for the other way up on a y axis, and not of a plot with no size', () => {
+			const s = onScreen(make());
+			const value = s.invertScreenToData(200, SIZE, true);
+			expect(valueUnderPointer(s, value, 200, SIZE, true)).toBeNull();
+			expect(valueUnderPointer(s, value, 200, SIZE, false)).not.toBeNull();
+			expect(valueUnderPointer(s, value, 0, 0, true)).toBeNull();
 		});
 	});
 }
