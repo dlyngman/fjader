@@ -26,3 +26,31 @@ export class HoverPoint {
 		this.#value = null;
 	}
 }
+
+/** What it takes of a continuous scale to say where a value is on screen, and what is at a place. */
+interface Projection {
+	scaleDataToScreen(value: number, size: number, isYAxis?: boolean): number;
+	invertScreenToData(at: number, size: number, isYAxis?: boolean): number;
+}
+
+/** As far, in px, as a value may be from the pointer and still be what is under it. */
+const UNDER_POINTER = 0.5;
+
+/**
+ * The value under a pointer that has not moved, `at` px along an axis `size` px
+ * long, where the view moved and `value` is no longer it; else null. A zoom
+ * around the pointer keeps its value, to rounding, and gives none: not a new
+ * number on every frame of it.
+ */
+export function valueUnderPointer(
+	scale: Projection,
+	value: number,
+	at: number,
+	size: number,
+	isYAxis: boolean
+): number | null {
+	if (!(size > 0)) return null;
+	if (Math.abs(scale.scaleDataToScreen(value, size, isYAxis) - at) <= UNDER_POINTER) return null;
+	const now = scale.invertScreenToData(at, size, isYAxis);
+	return Number.isFinite(now) ? now : null;
+}
