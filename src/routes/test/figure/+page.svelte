@@ -11,7 +11,8 @@
 	 *   4. A legend above one plot of a row, a facet grid in a figure, and rows
 	 *      nested in a column.
 	 *   5. Dates down a stack of three and values across a row: one x axis under
-	 *      the stack, one y axis at the row's start, the pointer's line in all.
+	 *      the stack, one y axis at the row's start, the pointer's line in all, and
+	 *      its value once: above the stack, and at the row's end.
 	 */
 	import { onMount } from 'svelte';
 	import { avg, count } from '@uwdata/mosaic-sql';
@@ -191,7 +192,7 @@
 				Axes: {axesMode}
 			</button>
 			<button onclick={() => (crosshair = !crosshair)}>
-				Figure's crosshair: {crosshair ? 'on' : 'off'}
+				Figure's crosshair and values: {crosshair ? 'on' : 'off'}
 			</button>
 			<button onclick={() => (ownFormat = !ownFormat)}>
 				Middle chart's own date format: {ownFormat ? 'yes' : 'no'}
