@@ -50,9 +50,6 @@ const SKIP_PROPS = new Set([
 	...FIELD_CHANNELS
 ]);
 
-// Default margin values (same as ChartContainer.svelte)
-const DEFAULT_MARGIN = { top: 30, right: 50, bottom: 35, left: 75 };
-
 /**
  * Export the full chart as a PlotSpec.
  * Reads all mark entries and chart-level props from ChartConfig.
@@ -80,10 +77,11 @@ export function exportSpec(config: ChartConfig): PlotSpec {
 	const cp = config.chartProps;
 	if (cp) {
 		const margin: Record<string, number> = {};
-		if (cp.marginTop !== DEFAULT_MARGIN.top) margin.top = cp.marginTop;
-		if (cp.marginRight !== DEFAULT_MARGIN.right) margin.right = cp.marginRight;
-		if (cp.marginBottom !== DEFAULT_MARGIN.bottom) margin.bottom = cp.marginBottom;
-		if (cp.marginLeft !== DEFAULT_MARGIN.left) margin.left = cp.marginLeft;
+		const unset = config.defaultMargin();
+		if (cp.marginTop !== unset.top) margin.top = cp.marginTop;
+		if (cp.marginRight !== unset.right) margin.right = cp.marginRight;
+		if (cp.marginBottom !== unset.bottom) margin.bottom = cp.marginBottom;
+		if (cp.marginLeft !== unset.left) margin.left = cp.marginLeft;
 		if (Object.keys(margin).length > 0) spec.margin = margin;
 		if (typeof cp.binStepMultiplier === 'number') {
 			const mult = clampBinMultiplier(cp.binStepMultiplier);

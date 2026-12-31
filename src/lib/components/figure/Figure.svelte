@@ -23,6 +23,17 @@
 		height?: number | string | null;
 		/** Between charts, px. Default 8. */
 		gap?: number;
+		/**
+		 * `'outer'` (default): an axis is drawn once where charts on one scale, in one
+		 * format, are on top of each other (x, under the last) or side by side (y, at
+		 * the first). `'all'`: every chart draws its own.
+		 */
+		axes?: 'outer' | 'all';
+		/**
+		 * A line at the pointer in every chart sharing the axis it is on (default),
+		 * continuous axes only. A chart's own `<Crosshair>` is drawn instead of it.
+		 */
+		crosshair?: boolean;
 		title?: string | null;
 		caption?: string | null;
 		children?: Snippet;
@@ -33,17 +44,22 @@
 		heights = undefined,
 		height = null,
 		gap = undefined,
+		axes = 'outer',
+		crosshair = true,
 		title = null,
 		caption = null,
 		children = undefined
 	}: Props = $props();
 
-	const figure = new FigureState({
-		columns: () => columns,
-		widths: () => widths,
-		heights: () => heights,
-		gap: () => gap
-	});
+	const figure = new FigureState(
+		{
+			columns: () => columns,
+			widths: () => widths,
+			heights: () => heights,
+			gap: () => gap
+		},
+		{ axes: () => axes, crosshair: () => crosshair }
+	);
 	setContext(FIGURE_GROUP, figure.root);
 </script>
 

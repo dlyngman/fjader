@@ -2,8 +2,11 @@ import { onDestroy, getContext, setContext } from 'svelte';
 import type { Attachment } from 'svelte/attachments';
 import {
 	alignedMargins,
+	coveredAxes,
 	figureRects,
 	naturalHeight,
+	type CoveredAxes,
+	type FigureAxes,
 	type FigureNode,
 	type FigureRect,
 	type Track
@@ -22,6 +25,26 @@ export interface PlacedChart {
 	margin: Margin | null;
 }
 
+/** What a chart tells its figure. Neither may read where the figure put it (`placed`). */
+export interface FigureChart {
+	/** The margins it needs by itself, or null: it lines up with none (a facet grid). */
+	margin: () => Margin | null;
+	/** The axes it declares, or null: they are not its own to leave out (a facet grid's cells'). */
+	axes: () => FigureAxes | null;
+	/** The scales it draws on: what its axes are, declared or not. */
+	scales: () => { x: object | null; y: object | null };
+}
+
+/** A figure's own settings. */
+export interface FigureOptions {
+	/** Whether an axis a neighbour says is left out. */
+	axes: () => 'outer' | 'all';
+	/** Whether the pointer's place on a shared axis is drawn in every chart on it. */
+	crosshair: () => boolean;
+}
+
+const NOTHING_COVERED: CoveredAxes = { x: false, y: false };
+
 /** A child of a group: a chart, or a group. It is laid out once its element is on the page. */
 abstract class FigureChild {
 	/** Where it is on the page: its place among its group's children. */
@@ -33,13 +56,22 @@ abstract class FigureChild {
 export class ChartSlot extends FigureChild {
 	readonly node: FigureNode<ChartSlot> = { kind: 'chart', id: this };
 	readonly #group: FigureGroup;
-	/** The margins the chart needs by itself, or null: it lines up with none. */
-	readonly asked: () => Margin | null;
+	readonly chart: FigureChart;
 
-	constructor(group: FigureGroup, asked: () => Margin | null) {
+	constructor(group: FigureGroup, chart: FigureChart) {
 		super();
 		this.#group = group;
-		this.asked = asked;
+		this.chart = chart;
+	}
+
+	/** Whether the chart's axis is said by a neighbour, and so not drawn. The margins it asks for may read it. */
+	leavesOut(axis: 'x' | 'y'): boolean {
+		return this.#group.figure.coveredOf(this)[axis];
+	}
+
+	/** Whether the figure's crosshair draws on this axis: another chart of the figure is on its scale. */
+	shares(axis: 'x' | 'y'): boolean {
+		return this.#group.figure.sharesOn(this, axis);
 	}
 
 	/** Null until the figure has a size. */
@@ -112,8 +144,8 @@ export class FigureGroup extends FigureChild {
 		};
 	});
 
-	addChart(asked: () => Margin | null): ChartSlot {
-		const slot = new ChartSlot(this, asked);
+	addChart(chart: FigureChart): ChartSlot {
+		const slot = new ChartSlot(this, chart);
 		this.add(slot);
 		return slot;
 	}
@@ -154,26 +186,73 @@ export class FigureState {
 	height = $state(0);
 	readonly root: FigureGroup;
 
-	constructor(props: GroupProps) {
+	readonly #options: FigureOptions;
+
+	constructor(
+		props: GroupProps,
+		options: FigureOptions = { axes: () => 'outer', crosshair: () => true }
+	) {
+		this.#options = options;
 		this.root = new FigureGroup(this, null, props);
 	}
 
 	/** Its height when it is given none. */
 	readonly naturalHeight = $derived.by(() => naturalHeight(this.root.node));
 
+	// In this order, each from the ones before: the rectangles, the axes left out,
+	// the margins (smaller where an axis is), and those lined up.
+	readonly #rects: ReadonlyMap<ChartSlot, FigureRect> = $derived.by(() =>
+		this.width > 0 && this.height > 0
+			? figureRects(this.root.node, this.width, this.height)
+			: new Map()
+	);
+
+	readonly #covered: ReadonlyMap<ChartSlot, CoveredAxes> = $derived.by(() => {
+		if (this.#options.axes() === 'all') return new Map();
+		const axes = new Map<ChartSlot, FigureAxes>();
+		for (const slot of this.#rects.keys()) {
+			const declared = slot.chart.axes();
+			if (declared) axes.set(slot, declared);
+		}
+		return coveredAxes(this.#rects, axes);
+	});
+
 	readonly #placed: ReadonlyMap<ChartSlot, PlacedChart> = $derived.by(() => {
 		const placed = new Map<ChartSlot, PlacedChart>();
-		if (!(this.width > 0 && this.height > 0)) return placed;
-		const rects = figureRects(this.root.node, this.width, this.height);
+		const rects = this.#rects;
 		const asked = new Map<ChartSlot, Margin>();
 		for (const slot of rects.keys()) {
-			const margin = slot.asked();
+			const margin = slot.chart.margin();
 			if (margin) asked.set(slot, margin);
 		}
 		const margins = alignedMargins(rects, asked);
 		for (const [slot, rect] of rects) placed.set(slot, { rect, margin: margins.get(slot) ?? null });
 		return placed;
 	});
+
+	/** The scales two or more of the figure's charts are on, by axis. */
+	readonly #shared = $derived.by(() => {
+		const seen = { x: new Set<object>(), y: new Set<object>() };
+		const shared = { x: new Set<object>(), y: new Set<object>() };
+		if (!this.#options.crosshair()) return shared;
+		for (const slot of this.#rects.keys()) {
+			const scales = slot.chart.scales();
+			for (const axis of ['x', 'y'] as const) {
+				const scale = scales[axis];
+				if (scale) (seen[axis].has(scale) ? shared : seen)[axis].add(scale);
+			}
+		}
+		return shared;
+	});
+
+	sharesOn(slot: ChartSlot, axis: 'x' | 'y'): boolean {
+		const scale = slot.chart.scales()[axis];
+		return scale !== null && this.#shared[axis].has(scale);
+	}
+
+	coveredOf(slot: ChartSlot): CoveredAxes {
+		return this.#covered.get(slot) ?? NOTHING_COVERED;
+	}
 
 	placedOf(slot: ChartSlot): PlacedChart | null {
 		return this.#placed.get(slot) ?? null;

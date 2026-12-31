@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
 	alignedMargins,
+	coveredAxes,
 	figureRects,
 	naturalHeight,
 	parseTrack,
+	type FigureAxes,
 	type FigureNode,
 	type Track
 } from './figure-layout';
@@ -163,5 +165,64 @@ describe('the margins', () => {
 			])
 		);
 		expect([...out]).toEqual([['a', m(40)]]);
+	});
+});
+
+describe('the axes a neighbour says', () => {
+	const on = (x: string | null, y: string | null = null, format: unknown = null): FigureAxes => ({
+		x: x === null ? null : { scale: x, format },
+		y: y === null ? null : { scale: y, format }
+	});
+	const left = (node: FigureNode<string>, axes: Record<string, FigureAxes>) => {
+		const out = coveredAxes(figureRects(node, 1000, 1000), new Map(Object.entries(axes)));
+		return Object.fromEntries(
+			[...out].map(([id, c]) => [id, `${c.x ? 'x' : ''}${c.y ? 'y' : ''}`]).filter(([, c]) => c)
+		);
+	};
+	const stack = col(['a', 'b', 'c'].map(chart));
+
+	it('are the x axes of a whole stack but its last', () => {
+		expect(left(stack, { a: on('t'), b: on('t'), c: on('t') })).toEqual({ a: 'x', b: 'x' });
+	});
+
+	it('are the y axes of a whole row but its first', () => {
+		const node = row(['a', 'b', 'c'].map(chart));
+		expect(left(node, { a: on('t', 'v'), b: on('t', 'v'), c: on('t', 'v') })).toEqual({
+			b: 'y',
+			c: 'y'
+		});
+	});
+
+	it('are both in a grid, but for its outer ones, and the bottom one of each column in a short last row', () => {
+		const node = grid(2, ['a', 'b', 'c'].map(chart));
+		expect(left(node, { a: on('t', 'v'), b: on('t', 'v'), c: on('t', 'v') })).toEqual({
+			a: 'x',
+			b: 'y'
+		});
+	});
+
+	it('stop at another scale, another format, and a chart that declares none', () => {
+		expect(left(stack, { a: on('t'), b: on('u'), c: on('u') })).toEqual({ b: 'x' });
+		expect(left(stack, { a: on('t'), b: on('t', null, '%b'), c: on('t', null, '%b') })).toEqual({
+			b: 'x'
+		});
+		expect(left(stack, { a: on('t', null, '%b'), b: on('t'), c: on(null) })).toEqual({});
+		// Not past the one between: its plot is in the way.
+		expect(left(stack, { a: on('t'), b: on(null), c: on('t') })).toEqual({});
+	});
+
+	it('leave a facet grid out, both ways', () => {
+		expect(left(stack, { a: on('t'), c: on('t') })).toEqual({});
+	});
+
+	it('need plots that span the same', () => {
+		const node = col([chart('o'), row([chart('l'), chart('r')]), chart('u')]);
+		const t = on('t');
+		expect(left(node, { o: t, l: t, r: t, u: t })).toEqual({});
+	});
+
+	it('are drawn over a chart with no room', () => {
+		const node = col([chart('a'), chart('b')], { heights: [1, '0px'] });
+		expect(left(node, { a: on('t'), b: on('t') })).toEqual({});
 	});
 });

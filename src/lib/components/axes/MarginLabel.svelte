@@ -18,7 +18,13 @@
 
 	let { show = 'both', bands = false }: Props = $props();
 
-	declareOverlay(cell, { slot: 'margins' });
+	declareOverlay(cell, {
+		slot: 'margins',
+		what: 'margin-label',
+		get show() {
+			return show;
+		}
+	});
 </script>
 
 {#snippet cell()}

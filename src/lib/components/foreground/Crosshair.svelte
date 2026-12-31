@@ -13,7 +13,13 @@
 
 	let { show = 'both' }: Props = $props();
 
-	declareOverlay(cell, { slot: 'clipped' });
+	declareOverlay(cell, {
+		slot: 'clipped',
+		what: 'crosshair',
+		get show() {
+			return show;
+		}
+	});
 </script>
 
 {#snippet cell()}
