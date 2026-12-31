@@ -17,21 +17,21 @@ export interface Surroundings {
 	yLabel: boolean;
 }
 
-/** Clear of the next plot: a gesture's readout above the plot, half a tick label at a side's end. */
-const CLEAR = 14;
-/** At a side with no axis over one that has: half of a label centred on the first or last tick (`100,000`, `12:00 PM`). */
-const HALF_LABEL = 24;
+/**
+ * At a side where it draws nothing. An axis keeps its end labels whole there
+ * (axis-shader's withinCell), and a gesture's readout goes inside the plot.
+ */
+const CLEAR = { x: 8, y: 6 };
 
 /**
  * A chart's margins in a figure, by what it draws there. By what it declares,
  * never by its data, so a plot does not move as data comes.
  */
 export function figureMargin(has: Surroundings): Margin {
-	const side = has.bottomAxis ? HALF_LABEL : CLEAR;
 	return {
-		top: has.topTitle || has.topLegend || has.xLabel ? DEFAULT_MARGIN.top : CLEAR,
-		right: has.rightLegend || has.yLabel ? DEFAULT_MARGIN.right : side,
-		bottom: has.bottomAxis ? DEFAULT_MARGIN.bottom : CLEAR,
-		left: has.leftAxis ? DEFAULT_MARGIN.left : side
+		top: has.topTitle || has.topLegend || has.xLabel ? DEFAULT_MARGIN.top : CLEAR.y,
+		right: has.rightLegend || has.yLabel ? DEFAULT_MARGIN.right : CLEAR.x,
+		bottom: has.bottomAxis ? DEFAULT_MARGIN.bottom : CLEAR.y,
+		left: has.leftAxis ? DEFAULT_MARGIN.left : CLEAR.x
 	};
 }

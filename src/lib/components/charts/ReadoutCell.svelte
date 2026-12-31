@@ -2,8 +2,8 @@
 	/**
 	 * A gesture's readout (ChartReadout) in one cell's margins: in the spot
 	 * MarginLabel draws the pointer's value in, x above the plot and y to its
-	 * right, in the same type; y inside the plot's edge where its margin has no
-	 * room (a chart in a figure). Drawn by the cell itself, so a chart without
+	 * right, in the same type; inside the plot's edge where the margin there has
+	 * no room (a chart in a figure). Drawn by the cell itself, so a chart without
 	 * MarginLabel says it too: it is the gesture's feedback, not the cursor's.
 	 * Nothing is drawn while no readout holds a spot.
 	 */
@@ -18,6 +18,8 @@
 
 	/** Between the plot's edge and a text beside it, px. */
 	const GAP = 5;
+	/** A line of this text above the plot, with its distance to it, px. */
+	const LINE = 14;
 	/** Within this much of an edge, the text runs inward from it rather than centred where it is placed. */
 	const EDGE = 0.15;
 
@@ -55,6 +57,8 @@
 		const anchor = at < w * EDGE ? 'start' : at > w * (1 - EDGE) ? 'end' : 'middle';
 		return { at, anchor };
 	});
+	/** Above the plot, or within its top edge where the margin is too low for a line of text. */
+	const above = $derived(c.margin.top >= LINE);
 	/** Beside the plot, or within its right edge where the margin is too narrow for it. */
 	const beside = $derived(!!y && textWidth(y.text) + 2 * GAP <= c.margin.right);
 	const yPos = $derived.by(() => {
@@ -65,8 +69,12 @@
 </script>
 
 {#if x}
-	<text class="readout" class:fading={x.fading} text-anchor={xPos.anchor} x={xPos.at} y={-5}
-		>{x.text}</text
+	<text
+		class="readout"
+		class:fading={x.fading}
+		text-anchor={xPos.anchor}
+		x={xPos.at}
+		y={above ? -GAP : LINE - 2}>{x.text}</text
 	>
 {/if}
 {#if y}
