@@ -2198,6 +2198,21 @@ export class LinearScaleState {
 		const min = this.fromSpringSpace(this.#springOutputScratch[0]);
 		const max = this.fromSpringSpace(this.#springOutputScratch[1]);
 
+		// In no further than the zoom limit, a width on screen (every scale type)
+		// against the extent the limits were set from, pins included. The step is
+		// what is cut short, so that the one that gets there still holds what is
+		// under the pointer, and one at the limit moves nothing: widened again
+		// afterwards, around its middle, the view slid toward the pointer.
+		if (scaleFactor > 1) {
+			const extMin = this.#resolved[0];
+			const extMax = this.#resolved[1];
+			const width =
+				this.normalizeValue(max, extMin, extMax) - this.normalizeValue(min, extMin, extMax);
+			const most = width * this.zoomLimits.min;
+			if (!(most > 1)) return;
+			scaleFactor = Math.min(scaleFactor, most);
+		}
+
 		// tCenter is already a visual [0,1] fraction from screen position —
 		// no normalizeValue needed, so the cursor stays perfectly anchored
 		// regardless of render-vs-target spring lag.
@@ -2208,22 +2223,8 @@ export class LinearScaleState {
 		const newTMax = newTMin + newVisualWidth;
 
 		// Convert back to data space
-		let newMin = this.denormalizeValue(newTMin, min, max);
-		let newMax = this.denormalizeValue(newTMax, min, max);
-
-		// Enforce minimum zoom level in visual space (works for all scale types),
-		// against the extent the limits were set from (pins included)
-		const extMin = this.#resolved[0];
-		const extMax = this.#resolved[1];
-		const minVisualWidth = 1.0 / this.zoomLimits.min;
-		const visNewMin = this.normalizeValue(newMin, extMin, extMax);
-		const visNewMax = this.normalizeValue(newMax, extMin, extMax);
-
-		if (visNewMax - visNewMin < minVisualWidth) {
-			const visMid = (visNewMin + visNewMax) / 2;
-			newMin = this.denormalizeValue(visMid - minVisualWidth / 2, extMin, extMax);
-			newMax = this.denormalizeValue(visMid + minVisualWidth / 2, extMin, extMax);
-		}
+		const newMin = this.denormalizeValue(newTMin, min, max);
+		const newMax = this.denormalizeValue(newTMax, min, max);
 
 		const clamped = this.#clampDomain(this.toSpringSpace(newMin), this.toSpringSpace(newMax));
 		this.#setTarget(clamped.min, clamped.max);

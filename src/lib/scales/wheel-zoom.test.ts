@@ -101,3 +101,66 @@ for (const [name, make] of SCALES) {
 		});
 	});
 }
+
+for (const [name, make] of SCALES) {
+	describe(`a zoom in to its limit (${name})`, () => {
+		const SIZE = 1000;
+		const settle = (s: LinearScaleState) => frames(s, 400);
+		/** How many times nearer than the whole extent the view is, on screen. */
+		const zoomedIn = (s: LinearScaleState) => {
+			const whole = onScreen(make());
+			const [a, b] = s.domain.target;
+			return SIZE / (whole.scaleDataToScreen(b, SIZE) - whole.scaleDataToScreen(a, SIZE));
+		};
+
+		for (const at of [0, 0.2, 0.5, 0.83, 1]) {
+			it(`holds what is under the pointer, ${at} along, and stops there`, () => {
+				const s = onScreen(make());
+				s.setZoomLimit(50);
+				const value = s.invertScreenToData(at * SIZE, SIZE);
+				for (let i = 0; i < 12; i++) {
+					s.accumulateZoom(at, 1.7);
+					settle(s);
+					expect(s.scaleDataToScreen(value, SIZE)).toBeCloseTo(at * SIZE, 3);
+				}
+				expect(zoomedIn(s)).toBeCloseTo(50, 6);
+				const [lo, hi] = s.domain.target;
+				for (let i = 0; i < 20; i++) {
+					s.accumulateZoom(at, 1.7);
+					frames(s, 1);
+				}
+				settle(s);
+				expect(s.domain.target[0]).toBeCloseTo(lo, 9);
+				expect(s.domain.target[1]).toBeCloseTo(hi, 9);
+			});
+		}
+
+		it('goes out again from there', () => {
+			const s = onScreen(make());
+			s.setZoomLimit(50);
+			for (let i = 0; i < 20; i++) {
+				s.accumulateZoom(0.3, 1.7);
+				frames(s, 1);
+			}
+			settle(s);
+			s.accumulateZoom(0.3, 0.5);
+			settle(s);
+			expect(zoomedIn(s)).toBeCloseTo(25, 6);
+		});
+
+		it('moves nothing from a view already nearer, but out', () => {
+			const s = onScreen(make());
+			s.setZoomLimit(50);
+			s.accumulateZoom(0.3, 40);
+			settle(s);
+			s.setZoomLimit(10);
+			const near = [...s.domain.target];
+			s.accumulateZoom(0.8, 1.2);
+			settle(s);
+			expect([...s.domain.target]).toEqual(near);
+			s.accumulateZoom(0.8, 0.5);
+			settle(s);
+			expect(zoomedIn(s)).toBeCloseTo(20, 6);
+		});
+	});
+}
