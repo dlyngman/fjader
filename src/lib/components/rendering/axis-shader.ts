@@ -10,10 +10,11 @@ const SECOND_ROW_GAP = 8;
 
 /**
  * A label of the second row, centred: under its tick, or, for a period that
- * began before the plot, on the plot's left edge, as on a tick there. The next
- * label pushes that one out, cut off where it stood; one under a tick with no
- * room before the next is not drawn, as the later says what begins. Asked here,
- * since a pan, a zoom and a resize move them with no tick written.
+ * began before the plot, on the plot's left edge, as on a tick there; either as
+ * near as the canvas lets a whole label be (withinCell). The next label pushes
+ * that one out, cut off where it stood; one under a tick with no room before the
+ * next is not drawn, as the later says what begins. Asked here, since a pan, a
+ * zoom and a resize move them with no tick written.
  */
 const SECOND_ROW = `
         if (second) {
@@ -24,12 +25,16 @@ const SECOND_ROW = `
             let nextPlot = frameUniforms.rangeMin.x + next.x * (frameUniforms.rangeMax.x - frameUniforms.rangeMin.x);
             let nextAt = select(scaleX(next.x), nextPlot, axisConstants.plotSpace != 0u);
             let nextWidth = textAtlasEntries.rects[u32(max(next.z, 0.0))].z;
-            last = nextAt - (size.x + nextWidth) * 0.5 - ${SECOND_ROW_GAP.toFixed(1)} * dpr;
+            // Where it is drawn: one past the plot is not, and is as far off as it is.
+            let nextDrawn = select(nextAt, withinCell(nextAt, nextWidth, 0u), nextAt <= extent + 0.5);
+            last = nextDrawn - (size.x + nextWidth) * 0.5 - ${SECOND_ROW_GAP.toFixed(1)} * dpr;
           }
           if (t.w < -2.5) {
-            at = min(0.0, last);
-            edge = -size.x * 0.5;
-          } else if (at > last) {
+            // Its place, and what is left of it cut off: pushed out, it goes past.
+            let rest = withinCell(0.0, size.x, 0u);
+            at = min(rest, last);
+            edge = rest - size.x * 0.5;
+          } else if (withinCell(at, size.x, 0u) > last) {
             return nothing();
           }
         }`;
@@ -120,6 +125,17 @@ export function axisShader(axis: 'x' | 'y'): string {
       return out;
     }
 
+    /**
+     * Where the middle of a label \`size\` long goes for one meant at \`at\`, both
+     * along the axis (0: x, 1: y): there, or as near as leaves it whole on the
+     * canvas, at the ends of an axis whose margin is under half a label.
+     */
+    fn withinCell(at: f32, size: f32, axis: u32) -> f32 {
+      let least = size * 0.5 - frameUniforms.plotOrigin[axis];
+      let most = frameUniforms.cellSize[axis] - frameUniforms.plotOrigin[axis] - size * 0.5;
+      return max(least, min(at, most));
+    }
+
     /** textQuad, cut off left of \`edge\` (plot px). */
     fn cutTextQuad(slot: f32, origin: vec2<f32>, corner: vec2<f32>, alpha: f32, edge: f32) -> VertexOutput {
       let size = textAtlasEntries.rects[u32(slot)].zw;
@@ -185,8 +201,10 @@ export function axisShader(axis: 'x' | 'y'): string {
         ${axis === 'x' ? SECOND_ROW : ''}
         ${
 					axis === 'x'
-						? 'let origin = vec2<f32>(at - size.x * 0.5, plotH + gap);'
-						: 'let origin = vec2<f32>(-gap - size.x, at - size.y * 0.5);'
+						? `// Not a period being pushed out, which SECOND_ROW placed.
+        if (t.w > -2.5) { at = withinCell(at, size.x, 0u); }
+        let origin = vec2<f32>(at - size.x * 0.5, plotH + gap);`
+						: 'let origin = vec2<f32>(-gap - size.x, withinCell(at, size.y, 1u) - size.y * 0.5);'
 				}
         return cutTextQuad(slot, origin, corner, t.y, edge);
       }
