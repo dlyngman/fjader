@@ -934,8 +934,7 @@
 
 {#snippet figureCrosshair()}
 	{#if figureLines}
-		<CrosshairCell show={figureLines.shared} />
-		{#if figureLines.own}<CrosshairCell show={figureLines.own} hoveredOnly />{/if}
+		<CrosshairCell show={figureLines.shared} own={figureLines.own} />
 	{/if}
 {/snippet}
 

@@ -9,7 +9,7 @@
 	 */
 	import { getContext } from 'svelte';
 	import type { ChartContext } from '$lib/types';
-	import { textWidth } from '../axes/axis-title';
+	import { fitsIn } from '../axes/axis-title';
 
 	const c = getContext<ChartContext>('chart');
 
@@ -60,7 +60,7 @@
 	/** Above the plot, or within its top edge where the margin is too low for a line of text. */
 	const above = $derived(c.margin.top >= LINE);
 	/** Beside the plot, or within its right edge where the margin is too narrow for it. */
-	const beside = $derived(!!y && textWidth(y.text) + 2 * GAP <= c.margin.right);
+	const beside = $derived(!!y && fitsIn(y.text, c.margin.right - 2 * GAP));
 	const yPos = $derived.by(() => {
 		const h = c.innerHeight;
 		const py = place(y, c.currentYScreenPoint, h);

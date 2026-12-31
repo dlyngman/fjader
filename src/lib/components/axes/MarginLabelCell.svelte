@@ -11,7 +11,7 @@
 		DECLARATION_REGISTRY,
 		type DeclarationRegistry
 	} from '$lib/components/charts/declarations.svelte';
-	import { textWidth } from './axis-title';
+	import { centredWithin, fitsIn } from './axis-title';
 
 	interface Props {
 		show?: 'both' | 'x' | 'y';
@@ -89,14 +89,18 @@
 	/** Between the plot's edge and a text beside it, px. */
 	const GAP = 5;
 	/** Beside the plot, or within its right edge where the margin is too narrow for it (a date). */
-	const yBeside = $derived(yText === null || textWidth(yText) + GAP + 2 <= c.margin.right);
+	const yBeside = $derived(yText === null || fitsIn(yText, c.margin.right - GAP - 2));
 	/** Over the pointer, or as near as leaves it whole on the canvas, where a margin is under half of it. */
-	const xAt = $derived.by(() => {
-		if (xText === null) return 0;
-		const half = textWidth(xText) / 2 + 2;
-		const least = half - c.margin.left;
-		return Math.max(least, Math.min(c.currentXScreenPoint!, c.innerWidth + c.margin.right - half));
-	});
+	const xAt = $derived(
+		xText === null
+			? 0
+			: centredWithin(
+					xText,
+					c.currentXScreenPoint!,
+					2 - c.margin.left,
+					c.innerWidth + c.margin.right - 2
+				)
+	);
 </script>
 
 <!-- The hovered cell only, but for a figure's: another cell tracks its own hover, not the pointer. -->

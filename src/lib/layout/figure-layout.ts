@@ -205,10 +205,9 @@ type Side = 'above' | 'below' | 'left' | 'right';
  */
 function neighbour<Id>(
 	placed: readonly (readonly [Id, FigureRect])[],
-	id: Id,
+	[id, r]: readonly [Id, FigureRect],
 	side: Side
 ): Id | null {
-	const r = placed.find(([other]) => other === id)![1];
 	const stacked = side === 'above' || side === 'below';
 	// Along the way there (at, size), and across it.
 	const at = (o: FigureRect) => (stacked ? [o.y, o.height] : [o.x, o.width]);
@@ -254,11 +253,12 @@ export function coveredAxes<Id>(
 ): Map<Id, PerAxis<boolean>> {
 	const placed = withRoom(rects);
 	const out = new Map<Id, PerAxis<boolean>>();
-	for (const [id] of placed) {
+	for (const chart of placed) {
+		const [id] = chart;
 		const own = axes.get(id);
 		if (!own) continue;
 		const says = (axis: 'x' | 'y', side: Side) => {
-			const next = neighbour(placed, id, side);
+			const next = neighbour(placed, chart, side);
 			const a = own[axis];
 			const b = next === null ? null : axes.get(next)?.[axis];
 			return !!a && !!b && a.scale === b.scale && a.format === b.format;
@@ -280,12 +280,13 @@ export function valueEnds<Id>(
 ): Map<Id, PerAxis<boolean>> {
 	const placed = withRoom(rects);
 	const out = new Map<Id, PerAxis<boolean>>();
-	for (const [id] of placed) {
+	for (const chart of placed) {
+		const [id] = chart;
 		const own = shared.get(id);
 		if (!own) continue;
 		const ends = (axis: 'x' | 'y', side: Side) => {
 			if (!own[axis]) return false;
-			const next = neighbour(placed, id, side);
+			const next = neighbour(placed, chart, side);
 			return next === null || shared.get(next)?.[axis] !== own[axis];
 		};
 		out.set(id, { x: ends('x', 'above'), y: ends('y', 'right') });

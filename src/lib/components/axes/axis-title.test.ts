@@ -1,5 +1,6 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import {
+	centredWithin,
 	clearTitleOffset,
 	defaultTitleOffset,
 	sameTicks,
@@ -54,5 +55,33 @@ describe('defaultTitleOffset', () => {
 		expect(defaultTitleOffset(48, 123)).toBe(DEFAULT_TITLE_OFFSET + 48);
 		expect(defaultTitleOffset(48, 75)).toBe(65);
 		expect(defaultTitleOffset(48, 20)).toBe(DEFAULT_TITLE_OFFSET);
+	});
+});
+
+describe('a text that follows the pointer', () => {
+	it('is centred on it, and stops where it is whole at either end', () => {
+		// 6px a character where nothing measures: 60 wide.
+		const text = '0123456789';
+		expect(centredWithin(text, 300, -6, 1006)).toBe(300);
+		expect(centredWithin(text, 40, -6, 1006)).toBe(40);
+		expect(centredWithin(text, 0, -6, 1006)).toBe(24);
+		expect(centredWithin(text, 1000, -6, 1006)).toBe(976);
+	});
+
+	it('is measured only near an end, and leaves the tick labels’ widths kept', async () => {
+		let measured = 0;
+		const context = { font: '', measureText: (t: string) => (measured++, { width: t.length * 6 }) };
+		vi.stubGlobal('document', { createElement: () => ({ getContext: () => context }) });
+		vi.resetModules();
+		const title = await import('./axis-title');
+		title.textWidth('1,000');
+		expect(measured).toBe(1);
+		for (let i = 0; i < 5000; i++) title.centredWithin(`v${i}`, 500, 0, 1000);
+		expect(measured).toBe(1);
+		for (let i = 0; i < 5000; i++) title.centredWithin(`v${i}`, 1, 0, 1000);
+		const before = measured;
+		title.textWidth('1,000');
+		expect(measured).toBe(before);
+		vi.unstubAllGlobals();
 	});
 });
