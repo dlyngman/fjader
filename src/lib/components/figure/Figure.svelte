@@ -31,7 +31,9 @@
 		axes?: 'outer' | 'all';
 		/**
 		 * A line at the pointer in every chart sharing the axis it is on (default),
-		 * continuous axes only. A chart's own `<Crosshair>` is drawn instead of it.
+		 * continuous axes only, and its value once, opposite the axis: above a stack,
+		 * at the right of a row. A chart's own `<Crosshair>` is drawn instead of the
+		 * line; its `<MarginLabel>` says only what the figure does not.
 		 */
 		crosshair?: boolean;
 		title?: string | null;

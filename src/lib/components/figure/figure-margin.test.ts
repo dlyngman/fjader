@@ -7,8 +7,8 @@ const nothing: Surroundings = {
 	topTitle: false,
 	topLegend: false,
 	rightLegend: false,
-	xLabel: false,
-	yLabel: false
+	xValue: false,
+	yValue: false
 };
 const of = (has: Partial<Surroundings>) => figureMargin({ ...nothing, ...has });
 
@@ -21,9 +21,13 @@ describe('a chart’s margins in a figure', () => {
 		expect(of({ leftAxis: true })).toEqual({ ...of({}), left: DEFAULT_MARGIN.left });
 	});
 	it('are the usual ones on the side of a legend, a title or the pointer’s value', () => {
-		for (const above of ['topTitle', 'topLegend', 'xLabel'] as const)
+		for (const above of ['topTitle', 'topLegend'] as const)
 			expect(of({ [above]: true })).toEqual({ ...of({}), top: DEFAULT_MARGIN.top });
-		for (const beside of ['rightLegend', 'yLabel'] as const)
+		for (const beside of ['rightLegend', 'yValue'] as const)
 			expect(of({ [beside]: true })).toEqual({ ...of({}), right: DEFAULT_MARGIN.right });
+	});
+	it('are a line of text over the plot for the pointer’s x', () => {
+		expect(of({ xValue: true })).toEqual({ ...of({}), top: 16 });
+		expect(of({ xValue: true, topLegend: true }).top).toBe(DEFAULT_MARGIN.top);
 	});
 });

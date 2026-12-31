@@ -193,18 +193,54 @@ export interface FigureAxes {
 	y: FigureAxis | null;
 }
 
-/** Which of its axes a chart leaves to a neighbour. */
-export interface CoveredAxes {
-	x: boolean;
-	y: boolean;
+/** Whether something is so of a chart's x and of its y axis. */
+export type PerAxis<T> = { x: T; y: T };
+
+type Side = 'above' | 'below' | 'left' | 'right';
+
+/**
+ * The chart right beside another, when the two plots span the same: the same
+ * left and right edges above or below it, the same top and bottom at its left
+ * or right. Null where another chart comes between, or none does.
+ */
+function neighbour<Id>(
+	placed: readonly (readonly [Id, FigureRect])[],
+	id: Id,
+	side: Side
+): Id | null {
+	const r = placed.find(([other]) => other === id)![1];
+	const stacked = side === 'above' || side === 'below';
+	// Along the way there (at, size), and across it.
+	const at = (o: FigureRect) => (stacked ? [o.y, o.height] : [o.x, o.width]);
+	const across = (o: FigureRect) => (stacked ? [o.x, o.width] : [o.y, o.height]);
+	const [from, size] = at(r);
+	const [edge, span] = across(r);
+	const ahead = side === 'below' || side === 'right';
+	let best: Id | null = null;
+	let bestGap = Infinity;
+	let same = false;
+	for (const [otherId, o] of placed) {
+		if (otherId === id) continue;
+		const [start, length] = across(o);
+		if (start >= edge + span - SAME_EDGE || start + length <= edge + SAME_EDGE) continue;
+		const [oFrom, oSize] = at(o);
+		const gap = ahead ? oFrom - (from + size) : from - (oFrom + oSize);
+		if (gap < -SAME_EDGE || gap >= bestGap) continue;
+		best = otherId;
+		bestGap = gap;
+		same = Math.abs(start - edge) <= SAME_EDGE && Math.abs(length - span) <= SAME_EDGE;
+	}
+	return same ? best : null;
 }
 
-const near = (a: number, b: number) => Math.abs(a - b) <= SAME_EDGE;
+/** The charts there is room for: one with none is in nobody's way and says nothing. */
+const withRoom = <Id>(rects: ReadonlyMap<Id, FigureRect>) =>
+	[...rects].filter(([, r]) => r.width > 0 && r.height > 0);
 
 /**
  * The axes a neighbour says already: a chart's x axis by the chart right under
  * it, its y axis by the one right to its left, where the two plots span the
- * same and declare the same axis. Right under: no other chart comes between.
+ * same and declare the same axis.
  *
  * Declared is enough, drawn or not: a neighbour's axis that is not drawn is
  * itself left to a chart further on, so a whole stack is said by its last.
@@ -215,41 +251,44 @@ const near = (a: number, b: number) => Math.abs(a - b) <= SAME_EDGE;
 export function coveredAxes<Id>(
 	rects: ReadonlyMap<Id, FigureRect>,
 	axes: ReadonlyMap<Id, FigureAxes>
-): Map<Id, CoveredAxes> {
-	const placed = [...rects].filter(([, r]) => r.width > 0 && r.height > 0);
-	const same = (a: FigureAxis | null | undefined, b: FigureAxis | null | undefined) =>
-		!!a && !!b && a.scale === b.scale && a.format === b.format;
-	const out = new Map<Id, CoveredAxes>();
-	for (const [id, r] of placed) {
+): Map<Id, PerAxis<boolean>> {
+	const placed = withRoom(rects);
+	const out = new Map<Id, PerAxis<boolean>>();
+	for (const [id] of placed) {
 		const own = axes.get(id);
 		if (!own) continue;
-		let below: [Id, FigureRect] | null = null;
-		let left: [Id, FigureRect] | null = null;
-		for (const other of placed) {
-			const [otherId, o] = other;
-			if (otherId === id) continue;
-			const overX = o.x < r.x + r.width - SAME_EDGE && o.x + o.width > r.x + SAME_EDGE;
-			const overY = o.y < r.y + r.height - SAME_EDGE && o.y + o.height > r.y + SAME_EDGE;
-			if (overX && o.y >= r.y + r.height - SAME_EDGE && (!below || o.y < below[1].y)) below = other;
-			if (
-				overY &&
-				o.x + o.width <= r.x + SAME_EDGE &&
-				(!left || o.x + o.width > left[1].x + left[1].width)
-			)
-				left = other;
-		}
-		out.set(id, {
-			x:
-				!!below &&
-				near(below[1].x, r.x) &&
-				near(below[1].width, r.width) &&
-				same(own.x, axes.get(below[0])?.x),
-			y:
-				!!left &&
-				near(left[1].y, r.y) &&
-				near(left[1].height, r.height) &&
-				same(own.y, axes.get(left[0])?.y)
-		});
+		const says = (axis: 'x' | 'y', side: Side) => {
+			const next = neighbour(placed, id, side);
+			const a = own[axis];
+			const b = next === null ? null : axes.get(next)?.[axis];
+			return !!a && !!b && a.scale === b.scale && a.format === b.format;
+		};
+		out.set(id, { x: says('x', 'below'), y: says('y', 'left') });
+	}
+	return out;
+}
+
+/**
+ * Where the pointer's value on a shared axis is said, once, opposite the axis:
+ * its x above the first of a stack on one scale, its y to the right of the last
+ * of a row. `shared`: the scale each chart shares with another of the figure, or
+ * null. Two stacks side by side on one scale each say it, over their own line.
+ */
+export function valueEnds<Id>(
+	rects: ReadonlyMap<Id, FigureRect>,
+	shared: ReadonlyMap<Id, PerAxis<unknown>>
+): Map<Id, PerAxis<boolean>> {
+	const placed = withRoom(rects);
+	const out = new Map<Id, PerAxis<boolean>>();
+	for (const [id] of placed) {
+		const own = shared.get(id);
+		if (!own) continue;
+		const ends = (axis: 'x' | 'y', side: Side) => {
+			if (!own[axis]) return false;
+			const next = neighbour(placed, id, side);
+			return next === null || shared.get(next)?.[axis] !== own[axis];
+		};
+		out.set(id, { x: ends('x', 'above'), y: ends('y', 'right') });
 	}
 	return out;
 }

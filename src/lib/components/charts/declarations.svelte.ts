@@ -201,6 +201,19 @@ export class DeclarationRegistry {
 	/** Whether the chart leaves an axis out though it is declared (a figure's neighbour says it). Set by the chart. */
 	leavesOut: (axis: 'x' | 'y') => boolean = () => false;
 
+	/** Whether the figure says the pointer's value on this axis, once for its charts. Set by the chart. */
+	figureSaysValue: (axis: 'x' | 'y') => boolean = () => false;
+
+	/** Whether this chart is the one that says it. Set by the chart. */
+	saysFigureValue: (axis: 'x' | 'y') => boolean = () => false;
+
+	/** Whether the pointer's value is said in this chart's margin: the figure's, or its own `MarginLabel`'s where the figure says none. */
+	hasValue(axis: 'x' | 'y'): boolean {
+		return (
+			this.saysFigureValue(axis) || (this.has('margin-label', axis) && !this.figureSaysValue(axis))
+		);
+	}
+
 	/** The axes to draw, and to keep room for. One left out still formats its scale's values (`axisFormat`). */
 	get drawnAxes(): AxisSpec[] {
 		return this.axes.filter((a) => !this.leavesOut(a.side === 'bottom' ? 'x' : 'y'));

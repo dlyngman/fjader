@@ -15,7 +15,7 @@
 	import { ChartConfig, type ChartProblem, type ChartStatus } from '$lib/config';
 	import { getGPUContext } from '$lib/gpu';
 	import type { ScaleRegistry, AnyScaleState } from '$lib/scales/ScaleRegistry.svelte';
-	import type { ChartContext, EntranceMode, FieldRef } from '$lib/types';
+	import type { ChartContext, EntranceMode, FieldRef, ScaleStateInstance } from '$lib/types';
 	import type { ScaleRequirementFacts } from '$lib/scales/ScalePriorities';
 	import type { BandScaleState } from '$lib/scales/BandScaleState.svelte';
 	import type { DimValue } from '$lib/query-engine/categorical-identity';
@@ -37,6 +37,7 @@
 	} from './declarations.svelte';
 	import WebGPUCanvas from '../rendering/WebGPUCanvas.svelte';
 	import CrosshairCell from '../foreground/CrosshairCell.svelte';
+	import MarginLabelCell from '../axes/MarginLabelCell.svelte';
 	import { CHART_TEXT_ATLAS, TextAtlas } from '$lib/gpu/text/TextAtlas.svelte';
 	import { clampBinMultiplier } from '$lib/lod/bin-multiplier';
 	import { createDynamicLayerResolver, MARK_REGISTRY } from '$lib/spec/MarkRegistry';
@@ -272,8 +273,8 @@
 			topTitle: hasTopYTitle(axes),
 			topLegend: topLegends.length > 0,
 			rightLegend: rightLegends.length > 0,
-			xLabel: declarationRegistry.has('margin-label', 'x'),
-			yLabel: declarationRegistry.has('margin-label', 'y')
+			xValue: declarationRegistry.hasValue('x'),
+			yValue: declarationRegistry.hasValue('y')
 		});
 		return {
 			top: keptSides.top.of(asked.top),
@@ -726,6 +727,8 @@
 		};
 	});
 	// A facet grid lines up with nothing: its plots are its cells'.
+	const continuous = (scale: ScaleStateInstance | null | undefined) =>
+		scale && scale.scaleType !== 'band' ? scale : null;
 	const slot = figure?.addChart({
 		margin: () => (fx ? null : ownMargin),
 		axes: () => {
@@ -740,10 +743,16 @@
 			};
 			return { x: declared('x'), y: declared('y') };
 		},
-		scales: () => ({ x: scales?.xScaleState ?? null, y: scales?.yScaleState ?? null })
+		scales: () => ({ x: continuous(scales?.xScaleState), y: continuous(scales?.yScaleState) }),
+		saysValue: () => !fx
 	});
 	onDestroy(() => slot?.remove());
-	if (slot) declarationRegistry.leavesOut = (axis) => slot.leavesOut(axis);
+	if (slot) {
+		declarationRegistry.leavesOut = (axis) => slot.leavesOut(axis);
+		// Shared in the figure: one of its charts says it, this one or another.
+		declarationRegistry.figureSaysValue = (axis) => !fx && slot.shares(axis);
+		declarationRegistry.saysFigureValue = (axis) => slot.saysValue(axis);
+	}
 	const placed = $derived(slot?.placed ?? null);
 	/** The figure's crosshair here: through the axes another of its charts shares, unless the chart has its own. */
 	const sharedLines = $derived.by(() => {
@@ -751,11 +760,16 @@
 		const [x, y] = [slot.shares('x'), slot.shares('y')];
 		return x && y ? 'both' : x ? 'x' : y ? 'y' : null;
 	});
-	if (slot)
+	if (slot) {
 		declarationRegistry.register({
 			kind: 'overlay',
 			spec: { snippet: figureCrosshair, slot: 'clipped', zIndex: 0 }
 		});
+		declarationRegistry.register({
+			kind: 'overlay',
+			spec: { snippet: figureValues, slot: 'margins', zIndex: 0 }
+		});
+	}
 	/** What the figure adds to each margin. */
 	const extra = $derived.by(() => {
 		const aligned = placed?.margin;
@@ -913,6 +927,11 @@
 
 {#snippet figureCrosshair()}
 	{#if sharedLines}<CrosshairCell show={sharedLines} />{/if}
+{/snippet}
+
+{#snippet figureValues()}
+	{#if declarationRegistry.saysFigureValue('x')}<MarginLabelCell show="x" shared />{/if}
+	{#if declarationRegistry.saysFigureValue('y')}<MarginLabelCell show="y" shared />{/if}
 {/snippet}
 
 {#snippet chartMarks()}

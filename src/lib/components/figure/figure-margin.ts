@@ -12,9 +12,9 @@ export interface Surroundings {
 	topTitle: boolean;
 	topLegend: boolean;
 	rightLegend: boolean;
-	/** The pointer's values, above the plot (x) and to its right (y). */
-	xLabel: boolean;
-	yLabel: boolean;
+	/** The pointer's value said above the plot (x) and to its right (y), its own or the figure's. */
+	xValue: boolean;
+	yValue: boolean;
 }
 
 /**
@@ -23,14 +23,18 @@ export interface Surroundings {
  */
 const CLEAR = { x: 8, y: 6 };
 
+/** Above the plot: one line of text, the pointer's value or a gesture's readout. */
+const VALUE_LINE = 16;
+
 /**
  * A chart's margins in a figure, by what it draws there. By what it declares,
  * never by its data, so a plot does not move as data comes.
  */
 export function figureMargin(has: Surroundings): Margin {
 	return {
-		top: has.topTitle || has.topLegend || has.xLabel ? DEFAULT_MARGIN.top : CLEAR.y,
-		right: has.rightLegend || has.yLabel ? DEFAULT_MARGIN.right : CLEAR.x,
+		top: has.topTitle || has.topLegend ? DEFAULT_MARGIN.top : has.xValue ? VALUE_LINE : CLEAR.y,
+		// A value is as wide as a chart's right margin has always held (`120,000`).
+		right: has.rightLegend || has.yValue ? DEFAULT_MARGIN.right : CLEAR.x,
 		bottom: has.bottomAxis ? DEFAULT_MARGIN.bottom : CLEAR.y,
 		left: has.leftAxis ? DEFAULT_MARGIN.left : CLEAR.x
 	};
