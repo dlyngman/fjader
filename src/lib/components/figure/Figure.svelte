@@ -30,10 +30,12 @@
 		 */
 		axes?: 'outer' | 'all';
 		/**
-		 * A line at the pointer in every chart sharing the axis it is on (default),
-		 * continuous axes only, and its value once, opposite the axis: above a stack,
-		 * at the right of a row. A chart's own `<Crosshair>` is drawn instead of the
-		 * line; its `<MarginLabel>` says only what the figure does not.
+		 * The pointer's lines in charts that share an axis (default), continuous axes
+		 * only: the shared axis's in every chart on it, the chart's other one in the
+		 * chart the pointer is in. And the shared axis's value once, opposite the
+		 * axis: above a stack, at the right of a row. A chart's own `<Crosshair>` is
+		 * drawn instead of the lines; its `<MarginLabel>` says only what the figure
+		 * does not.
 		 */
 		crosshair?: boolean;
 		title?: string | null;

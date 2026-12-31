@@ -11,9 +11,11 @@
 
 	interface Props {
 		show?: 'both' | 'x' | 'y';
+		/** Only in the cell the pointer is in, not in those sharing its scale. */
+		hoveredOnly?: boolean;
 	}
 
-	let { show = 'both' }: Props = $props();
+	let { show = 'both', hoveredOnly = false }: Props = $props();
 
 	const c = getContext<ChartContext>('chart');
 
@@ -24,7 +26,7 @@
 		val !== null && val !== undefined && !isNaN(val as number);
 </script>
 
-{#if c.xScaleState && c.yScaleState && c.innerHeight && c.innerWidth}
+{#if (!hoveredOnly || c.pointerInCell) && c.xScaleState && c.yScaleState && c.innerHeight && c.innerWidth}
 	<g class="crosshair">
 		{#if showX && isValid(c.currentXScreenPoint)}
 			<line x1={c.currentXScreenPoint} y1={c.innerHeight} x2={c.currentXScreenPoint} y2={0} />

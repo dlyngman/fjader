@@ -754,12 +754,19 @@
 		declarationRegistry.saysFigureValue = (axis) => slot.saysValue(axis);
 	}
 	const placed = $derived(slot?.placed ?? null);
-	/** The figure's crosshair here: through the axes another of its charts shares, unless the chart has its own. */
-	const sharedLines = $derived.by(() => {
-		if (!slot || declarationRegistry.has('crosshair')) return null;
-		const [x, y] = [slot.shares('x'), slot.shares('y')];
-		return x && y ? 'both' : x ? 'x' : y ? 'y' : null;
-	});
+	/**
+	 * The figure's crosshair here, unless the chart has its own. An axis another
+	 * of its charts shares has its line in all of them; the other axis, this
+	 * chart's own, only while the pointer is in it. None in a chart sharing none.
+	 */
+	const figureLines = $derived.by(
+		(): { shared: 'both' | 'x' | 'y'; own: 'x' | 'y' | null } | null => {
+			if (!slot || declarationRegistry.has('crosshair')) return null;
+			const [x, y] = [slot.shares('x'), slot.shares('y')];
+			if (x && y) return { shared: 'both', own: null };
+			return x ? { shared: 'x', own: 'y' } : y ? { shared: 'y', own: 'x' } : null;
+		}
+	);
 	if (slot) {
 		declarationRegistry.register({
 			kind: 'overlay',
@@ -926,7 +933,10 @@
 </script>
 
 {#snippet figureCrosshair()}
-	{#if sharedLines}<CrosshairCell show={sharedLines} />{/if}
+	{#if figureLines}
+		<CrosshairCell show={figureLines.shared} />
+		{#if figureLines.own}<CrosshairCell show={figureLines.own} hoveredOnly />{/if}
+	{/if}
 {/snippet}
 
 {#snippet figureValues()}
