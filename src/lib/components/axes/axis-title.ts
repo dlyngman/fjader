@@ -32,15 +32,42 @@ const widths = new Map<string, number>();
 export function textWidth(text: string): number {
 	const known = widths.get(text);
 	if (known !== undefined) return known;
+	const width = measureText(text);
+	if (widths.size >= CACHE_LIMIT) widths.clear();
+	widths.set(text, width);
+	return width;
+}
+
+/** As `textWidth`, and kept nowhere: for text that is another with every move of the pointer. */
+function measureText(text: string): number {
 	if (context === undefined) {
 		context =
 			typeof document === 'undefined' ? null : document.createElement('canvas').getContext('2d');
 		if (context) context.font = FONT;
 	}
-	const width = context ? context.measureText(text).width : text.length * FALLBACK_CHAR_WIDTH;
-	if (widths.size >= CACHE_LIMIT) widths.clear();
-	widths.set(text, width);
-	return width;
+	return context ? context.measureText(text).width : text.length * FALLBACK_CHAR_WIDTH;
+}
+
+/** No character of a label is wider than its 10px type. */
+const WIDEST_CHAR = 10;
+
+/**
+ * Whether a text that follows the pointer (its value, a gesture's readout) is at
+ * most `room` px wide. Measured only where counting its characters does not
+ * settle it, and never into the tick labels' cache, which it would flush.
+ */
+export function fitsIn(text: string, room: number): boolean {
+	return text.length * WIDEST_CHAR <= room || measureText(text) <= room;
+}
+
+/**
+ * Where the middle of such a text goes for one meant at `at`, on a line from
+ * `from` to `to`: there, or as near as leaves it whole.
+ */
+export function centredWithin(text: string, at: number, from: number, to: number): number {
+	if (fitsIn(text, 2 * Math.min(at - from, to - at))) return at;
+	const half = measureText(text) / 2;
+	return Math.max(from + half, Math.min(at, to - half));
 }
 
 /**

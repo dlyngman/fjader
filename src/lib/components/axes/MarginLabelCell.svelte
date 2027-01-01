@@ -1,20 +1,31 @@
 <script lang="ts">
 	/**
 	 * MarginLabel's drawing in one cell: rendered by each cell from the overlay MarginLabel
-	 * declares (charts/declarations), so it reads that cell's chart context.
+	 * declares (charts/declarations), so it reads that cell's chart context. And by a
+	 * figure (`shared`) in the one chart that says an axis's value for all sharing it.
 	 */
 	import { getContext } from 'svelte';
 	import type { ChartContext, ContinuousScaleState, ScaleStateInstance } from '$lib/types';
 	import type { BandScaleState } from '$lib/scales/BandScaleState.svelte';
+	import {
+		DECLARATION_REGISTRY,
+		type DeclarationRegistry
+	} from '$lib/components/charts/declarations.svelte';
+	import { centredWithin, fitsIn } from './axis-title';
 
 	interface Props {
 		show?: 'both' | 'x' | 'y';
 		bands?: boolean;
+		/** The figure's: drawn wherever the pointer is on the axis, in this chart or another. */
+		shared?: boolean;
 	}
 
-	let { show = 'both', bands = false }: Props = $props();
+	let { show = 'both', bands = false, shared = false }: Props = $props();
 
 	const c = getContext<ChartContext>('chart');
+	const registry = getContext<DeclarationRegistry | undefined>(DECLARATION_REGISTRY);
+	/** The figure says it, above or beside another chart: not a second time here. */
+	const elsewhere = (axis: 'x' | 'y') => !shared && !!registry?.figureSaysValue(axis);
 
 	// A value or a screen position of 0 is valid: only null and NaN are not.
 	const isValid = (v: unknown): v is number =>
@@ -49,34 +60,65 @@
 	// A gesture's readout takes the spot while it is up (ReadoutCell).
 	const showX = $derived(
 		(show === 'both' || show === 'x') &&
+			!elsewhere('x') &&
 			(bands || c.xScaleState?.scaleType !== 'band') &&
 			!c.readout?.shows(c.chartId, 'x', () => c.xScale?.domain()) &&
 			!c.readout?.hushed(c.chartId, 'x')
 	);
 	const showY = $derived(
 		(show === 'both' || show === 'y') &&
+			!elsewhere('y') &&
 			(bands || c.yScaleState?.scaleType !== 'band') &&
 			!c.readout?.shows(c.chartId, 'y', () => c.yScale?.domain()) &&
 			!c.readout?.hushed(c.chartId, 'y')
 	);
+
+	/** On the plot: a value shared with a chart that shows more of the axis may be off this one's. */
+	const onPlot = (at: number, size: number) => at >= 0 && at <= size;
+
+	const xText = $derived(
+		showX && isValid(c.currentXScreenPoint) && isValid(c.currentXDataPoint)
+			? xFormatter(c.currentXDataPoint)
+			: null
+	);
+	const yText = $derived(
+		showY && isValid(c.currentYScreenPoint) && isValid(c.currentYDataPoint)
+			? yFormatter(c.currentYDataPoint)
+			: null
+	);
+	/** Between the plot's edge and a text beside it, px. */
+	const GAP = 5;
+	/** Beside the plot, or within its right edge where the margin is too narrow for it (a date). */
+	const yBeside = $derived(yText === null || fitsIn(yText, c.margin.right - GAP - 2));
+	/** Over the pointer, or as near as leaves it whole on the canvas, where a margin is under half of it. */
+	const xAt = $derived(
+		xText === null
+			? 0
+			: centredWithin(
+					xText,
+					c.currentXScreenPoint!,
+					2 - c.margin.left,
+					c.innerWidth + c.margin.right - 2
+				)
+	);
 </script>
 
-<!-- The hovered cell only: another cell tracks its own hover, not the pointer. -->
-{#if c.pointerInCell && c.xScaleState && c.yScaleState && c.innerHeight && c.innerWidth}
+<!-- The hovered cell only, but for a figure's: another cell tracks its own hover, not the pointer. -->
+{#if (shared || c.pointerInCell) && c.xScaleState && c.yScaleState && c.innerHeight && c.innerWidth}
 	<g class="margin-label">
-		{#if isValid(c.currentXScreenPoint) && isValid(c.currentXDataPoint) && showX}
-			<text text-anchor="middle" x={c.currentXScreenPoint} y={-5}>
-				{xFormatter(c.currentXDataPoint)}
+		{#if xText !== null && onPlot(c.currentXScreenPoint!, c.innerWidth)}
+			<text text-anchor="middle" x={xAt} y={-5}>
+				{xText}
 			</text>
 		{/if}
-		{#if isValid(c.currentYScreenPoint) && isValid(c.currentYDataPoint) && showY}
+		{#if yText !== null && onPlot(c.currentYScreenPoint!, c.innerHeight)}
 			<text
-				text-anchor="start"
+				text-anchor={yBeside ? 'start' : 'end'}
 				dominant-baseline="middle"
-				x={c.innerWidth + 5}
+				x={c.innerWidth + (yBeside ? GAP : -GAP)}
 				y={c.currentYScreenPoint}
 			>
-				{yFormatter(c.currentYDataPoint)}
+				{yText}
 			</text>
 		{/if}
 	</g>

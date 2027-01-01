@@ -5,10 +5,11 @@ import {
 	coveredAxes,
 	figureRects,
 	naturalHeight,
-	type CoveredAxes,
+	valueEnds,
 	type FigureAxes,
 	type FigureNode,
 	type FigureRect,
+	type PerAxis,
 	type Track
 } from '$lib/layout/figure-layout';
 import type { Margin } from '$lib/types';
@@ -31,19 +32,21 @@ export interface FigureChart {
 	margin: () => Margin | null;
 	/** The axes it declares, or null: they are not its own to leave out (a facet grid's cells'). */
 	axes: () => FigureAxes | null;
-	/** The scales it draws on: what its axes are, declared or not. */
-	scales: () => { x: object | null; y: object | null };
+	/** The continuous scales it draws on, its axes declared or not: what the pointer's line and value are of. */
+	scales: () => PerAxis<object | null>;
+	/** Whether it can say the pointer's value in its margins (not a facet grid, whose cells have their own). */
+	saysValue: () => boolean;
 }
 
 /** A figure's own settings. */
 export interface FigureOptions {
 	/** Whether an axis a neighbour says is left out. */
 	axes: () => 'outer' | 'all';
-	/** Whether the pointer's place on a shared axis is drawn in every chart on it. */
+	/** Whether the pointer's place on a shared axis is drawn in every chart on it, and its value said once. */
 	crosshair: () => boolean;
 }
 
-const NOTHING_COVERED: CoveredAxes = { x: false, y: false };
+const NEITHER: PerAxis<boolean> = { x: false, y: false };
 
 /** A child of a group: a chart, or a group. It is laid out once its element is on the page. */
 abstract class FigureChild {
@@ -72,6 +75,11 @@ export class ChartSlot extends FigureChild {
 	/** Whether the figure's crosshair draws on this axis: another chart of the figure is on its scale. */
 	shares(axis: 'x' | 'y'): boolean {
 		return this.#group.figure.sharesOn(this, axis);
+	}
+
+	/** Whether the pointer's value on this axis is said here, for every chart sharing it. */
+	saysValue(axis: 'x' | 'y'): boolean {
+		return this.#group.figure.saysValueOf(this)[axis];
 	}
 
 	/** Null until the figure has a size. */
@@ -207,7 +215,7 @@ export class FigureState {
 			: new Map()
 	);
 
-	readonly #covered: ReadonlyMap<ChartSlot, CoveredAxes> = $derived.by(() => {
+	readonly #covered: ReadonlyMap<ChartSlot, PerAxis<boolean>> = $derived.by(() => {
 		if (this.#options.axes() === 'all') return new Map();
 		const axes = new Map<ChartSlot, FigureAxes>();
 		for (const slot of this.#rects.keys()) {
@@ -250,8 +258,25 @@ export class FigureState {
 		return scale !== null && this.#shared[axis].has(scale);
 	}
 
-	coveredOf(slot: ChartSlot): CoveredAxes {
-		return this.#covered.get(slot) ?? NOTHING_COVERED;
+	readonly #values: ReadonlyMap<ChartSlot, PerAxis<boolean>> = $derived.by(() => {
+		const shared = new Map<ChartSlot, PerAxis<object | null>>();
+		for (const slot of this.#rects.keys()) {
+			if (!slot.chart.saysValue()) continue;
+			const { x, y } = slot.chart.scales();
+			shared.set(slot, {
+				x: this.sharesOn(slot, 'x') ? x : null,
+				y: this.sharesOn(slot, 'y') ? y : null
+			});
+		}
+		return valueEnds(this.#rects, shared);
+	});
+
+	saysValueOf(slot: ChartSlot): PerAxis<boolean> {
+		return this.#values.get(slot) ?? NEITHER;
+	}
+
+	coveredOf(slot: ChartSlot): PerAxis<boolean> {
+		return this.#covered.get(slot) ?? NEITHER;
 	}
 
 	placedOf(slot: ChartSlot): PlacedChart | null {

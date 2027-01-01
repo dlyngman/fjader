@@ -5,6 +5,7 @@ import {
 	figureRects,
 	naturalHeight,
 	parseTrack,
+	valueEnds,
 	type FigureAxes,
 	type FigureNode,
 	type Track
@@ -224,5 +225,53 @@ describe('the axes a neighbour says', () => {
 	it('are drawn over a chart with no room', () => {
 		const node = col([chart('a'), chart('b')], { heights: [1, '0px'] });
 		expect(left(node, { a: on('t'), b: on('t') })).toEqual({});
+	});
+});
+
+describe('where the pointer’s value on a shared axis is said', () => {
+	const ends = (node: FigureNode<string>, shared: Record<string, [unknown, unknown]>) =>
+		Object.fromEntries(
+			[
+				...valueEnds(
+					figureRects(node, 1000, 1000),
+					new Map(Object.entries(shared).map(([id, [x, y]]) => [id, { x, y }]))
+				)
+			]
+				.map(([id, e]) => [id, `${e.x ? 'x' : ''}${e.y ? 'y' : ''}`])
+				.filter(([, e]) => e)
+		);
+	const abc = ['a', 'b', 'c'].map(chart);
+
+	it('is above a stack and right of a row, opposite the axis', () => {
+		expect(ends(col(abc), { a: ['t', null], b: ['t', null], c: ['t', null] })).toEqual({ a: 'x' });
+		expect(ends(row(abc), { a: [null, 'v'], b: [null, 'v'], c: [null, 'v'] })).toEqual({ c: 'y' });
+	});
+
+	it('is over each column and beside each row of a grid', () => {
+		const node = grid(2, ['a', 'b', 'c', 'd'].map(chart));
+		const all: [unknown, unknown] = ['t', 'v'];
+		expect(ends(node, { a: all, b: all, c: all, d: all })).toEqual({ a: 'x', b: 'xy', d: 'y' });
+	});
+
+	it('is over each of two charts side by side on one x', () => {
+		expect(ends(row([chart('a'), chart('b')]), { a: ['t', null], b: ['t', null] })).toEqual({
+			a: 'x',
+			b: 'x'
+		});
+	});
+
+	it('is over both parts of a stack another scale comes between, and nowhere for an axis not shared', () => {
+		const stack = col(abc);
+		expect(ends(stack, { a: ['t', null], b: [null, null], c: ['t', null] })).toEqual({
+			a: 'x',
+			c: 'x'
+		});
+		expect(ends(stack, { a: [null, null], b: [null, null], c: [null, null] })).toEqual({});
+	});
+
+	it('is not said by a facet grid, nor by a chart with no room', () => {
+		expect(ends(col(abc), { b: ['t', null], c: ['t', null] })).toEqual({ b: 'x' });
+		const node = col([chart('a'), chart('b')], { heights: ['0px', 1] });
+		expect(ends(node, { a: ['t', null], b: ['t', null] })).toEqual({ b: 'x' });
 	});
 });

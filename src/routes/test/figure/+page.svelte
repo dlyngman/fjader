@@ -11,7 +11,9 @@
 	 *   4. A legend above one plot of a row, a facet grid in a figure, and rows
 	 *      nested in a column.
 	 *   5. Dates down a stack of three and values across a row: one x axis under
-	 *      the stack, one y axis at the row's start, the pointer's line in all.
+	 *      the stack, one y axis at the row's start, the pointer's line in all, and
+	 *      its value once: above the stack, and at the row's end. Beside them, what each
+	 *      chart's own margin label adds.
 	 */
 	import { onMount } from 'svelte';
 	import { avg, count } from '@uwdata/mosaic-sql';
@@ -53,7 +55,7 @@
 	let crosshair = $state(true);
 	let ownFormat = $state(false);
 	let ownCrosshair = $state(false);
-	let label = $state(false);
+	let labels = $state(true);
 
 	onMount(async () => {
 		try {
@@ -191,7 +193,7 @@
 				Axes: {axesMode}
 			</button>
 			<button onclick={() => (crosshair = !crosshair)}>
-				Figure's crosshair: {crosshair ? 'on' : 'off'}
+				Figure's crosshair and values: {crosshair ? 'on' : 'off'}
 			</button>
 			<button onclick={() => (ownFormat = !ownFormat)}>
 				Middle chart's own date format: {ownFormat ? 'yes' : 'no'}
@@ -199,8 +201,8 @@
 			<button onclick={() => (ownCrosshair = !ownCrosshair)}>
 				Top chart's own crosshair: {ownCrosshair ? 'yes' : 'no'}
 			</button>
-			<button onclick={() => (label = !label)}>
-				Top chart's margin label: {label ? 'yes' : 'no'}
+			<button onclick={() => (labels = !labels)}>
+				Every chart's own margin label: {labels ? 'yes' : 'no'}
 			</button>
 		</p>
 		<Figure axes={axesMode} {crosshair}>
@@ -208,17 +210,19 @@
 				{@render axes()}
 				<LineMark table="fig" x={bin('at')} y={avg('delay')} />
 				{#if ownCrosshair}<Crosshair />{/if}
-				{#if label}<MarginLabel />{/if}
+				{#if labels}<MarginLabel />{/if}
 			</ChartContainer>
 			<ChartContainer yLabel="mean distance">
 				<Frame />
 				<AxisLeft ticksNumber={4} />
 				<AxisBottom tickFormat={ownFormat ? '%Y-%m-%d' : null} />
 				<LineMark table="fig" x={bin('at')} y={avg('distance')} />
+				{#if labels}<MarginLabel />{/if}
 			</ChartContainer>
 			<ChartContainer yLabel="flights">
 				{@render axes()}
 				<RectYMark table="fig" x={bin('at')} y={count()} fill="steelblue" inset={0.5} />
+				{#if labels}<MarginLabel />{/if}
 			</ChartContainer>
 			<Row>
 				{#each ['time', 'distance', 'day'] as field (field)}
@@ -229,6 +233,7 @@
 						{:else}
 							<LineMark table="fig" x={bin(field)} y={avg('delay')} />
 						{/if}
+						{#if labels}<MarginLabel />{/if}
 					</ChartContainer>
 				{/each}
 			</Row>

@@ -11,14 +11,18 @@
 
 	interface Props {
 		show?: 'both' | 'x' | 'y';
+		/** An axis whose line is drawn too, only in the cell the pointer is in and not in those sharing its scale. */
+		own?: 'x' | 'y' | null;
 	}
 
-	let { show = 'both' }: Props = $props();
+	let { show = 'both', own = null }: Props = $props();
 
 	const c = getContext<ChartContext>('chart');
 
-	const showX = $derived((show === 'both' || show === 'x') && c.xScaleState?.scaleType !== 'band');
-	const showY = $derived((show === 'both' || show === 'y') && c.yScaleState?.scaleType !== 'band');
+	const shows = (axis: 'x' | 'y') =>
+		show === 'both' || show === axis || (own === axis && !!c.pointerInCell);
+	const showX = $derived(shows('x') && c.xScaleState?.scaleType !== 'band');
+	const showY = $derived(shows('y') && c.yScaleState?.scaleType !== 'band');
 
 	const isValid = (val: unknown): val is number =>
 		val !== null && val !== undefined && !isNaN(val as number);

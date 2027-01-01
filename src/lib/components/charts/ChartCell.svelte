@@ -597,6 +597,14 @@
 		gpuCoordinator.setChartUnhovered(layout.chartId);
 		wheelControl.handlePointerLeave();
 		tooltipManager?.updatePosition(null, null);
+		// The hover point too: a fast pointer is out without a move in the margin,
+		// which is where a move past the plot clears it. Not under a press, which
+		// goes on outside the chart and ends by itself.
+		if (currentInnerX !== null && pressPointerId === null) {
+			currentInnerX = null;
+			currentInnerY = null;
+			scales?.clearCurrentDataPoints();
+		}
 	}
 
 	/** Pointer x relative to SVG root. */
