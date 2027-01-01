@@ -26,6 +26,7 @@ import type { AxisSpec, ParallelAxesSpec, TickFormat } from '../axes/axis-spec';
 import type { ChartContext, ScaleStateInstance } from '$lib/types';
 import type { ChartConfig } from '$lib/config';
 import type { ColorUse } from '$lib/scales/ScaleRegistry.svelte';
+import type { ColorScaleState } from '$lib/scales/ColorScaleState.svelte';
 import type { BrushWindow } from '$lib/scales/BrushWindow.svelte';
 
 /** A plot border around the inner plot area (`<Frame/>`). */
@@ -77,6 +78,25 @@ export interface LegendDeclaration {
 	readonly position: LegendPosition;
 	/** True when `<Legend>` infers its scale dynamically (no fixed `color` prop). */
 	readonly inferred?: boolean;
+	/** The scale it shows, or null: not known yet, or none. */
+	readonly scale: ColorScaleState | null;
+	/** Whether it lists what a band axis of its chart shows, and so speaks for that chart alone. */
+	readonly followsAxis: boolean;
+	/** What it draws, as plain values read now. */
+	readonly view: () => LegendProps;
+}
+
+/** A legend as drawn (LegendView): plain values, none of its chart's. */
+export interface LegendProps {
+	scaleState: ColorScaleState | null;
+	selection?: string;
+	field: string | null;
+	title?: string | null;
+	columns?: number | null;
+	swatchSize?: number;
+	swatchRadius?: number;
+	className?: string;
+	orientation?: 'horizontal' | 'vertical';
 }
 
 interface Specs {
@@ -201,6 +221,9 @@ export class DeclarationRegistry {
 	/** Whether the chart leaves an axis out though it is declared (a figure's neighbour says it). Set by the chart. */
 	leavesOut: (axis: 'x' | 'y') => boolean = () => false;
 
+	/** Whether a legend is not this chart's to draw: its figure's, or one whose scale the figure waits for. Set by the chart. */
+	figureDraws: (legend: LegendDeclaration) => boolean = () => false;
+
 	/** Whether the figure says the pointer's value on this axis, once for its charts. Set by the chart. */
 	figureSaysValue: (axis: 'x' | 'y') => boolean = () => false;
 
@@ -252,13 +275,14 @@ export class DeclarationRegistry {
 	}
 
 	/**
-	 * The chart's legends at `position`, in registration order. A legend is the
+	 * The legends the chart draws at `position`, in registration order. A legend is the
 	 * chart's, not a cell's: the chart renders each one once.
 	 */
 	legends(position: LegendPosition): LegendDeclaration[] {
+		const drawn = (l: LegendDeclaration) => l.position === position && !this.figureDraws(l);
 		const out: LegendDeclaration[] = [];
 		for (const d of this.declarations) {
-			if (d.kind === 'legend' && d.spec.position === position) out.push(d.spec);
+			if (d.kind === 'legend' && drawn(d.spec)) out.push(d.spec);
 		}
 		return out;
 	}
@@ -312,10 +336,7 @@ export function declareOverlay(
  * `snippet` once, at `options.position` (read on every use, so it may be a
  * getter over a prop). Call during component initialisation.
  */
-export function declareLegend(
-	snippet: Snippet,
-	options: { readonly position: LegendPosition; readonly inferred?: boolean }
-): void {
+export function declareLegend(snippet: Snippet, options: Omit<LegendDeclaration, 'snippet'>): void {
 	declareInChart('legend', {
 		snippet,
 		get position() {
@@ -323,7 +344,14 @@ export function declareLegend(
 		},
 		get inferred() {
 			return options.inferred;
-		}
+		},
+		get scale() {
+			return options.scale;
+		},
+		get followsAxis() {
+			return options.followsAxis;
+		},
+		view: options.view
 	});
 }
 

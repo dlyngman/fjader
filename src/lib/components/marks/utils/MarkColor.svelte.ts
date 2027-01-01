@@ -156,7 +156,12 @@ export class MarkColor {
 			const scale = this.scaleState;
 			const field = this.#field;
 			void this.#chartContext.scaleGeneration;
-			if (!scale || !field || !this.#scaleRegistry) return;
+			if (!field || !this.#scaleRegistry) return;
+			// By a field, and its scale not made yet: the table's schema is on its way.
+			if (!scale) {
+				if (this.#mode !== 'field' || this.#isHidden()) return;
+				return this.#scaleRegistry.awaitColor(this.#chartContext.chartId);
+			}
 			return untrack(() =>
 				this.#scaleRegistry.useAsColor(scale, this.#chartContext.chartId, isNode(field), () =>
 					this.#isInteractive()

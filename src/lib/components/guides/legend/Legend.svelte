@@ -1,16 +1,17 @@
 <script lang="ts">
 	import { getContext } from 'svelte';
-	import OrdinalColorLegend from './OrdinalColorLegend.svelte';
-	import ContinuousColorLegend from './ContinuousColorLegend.svelte';
+	import LegendView from './LegendView.svelte';
 	import { inferLegendScale } from './infer-legend-scale';
 	import type { ScaleRegistry } from '$lib/scales/ScaleRegistry.svelte';
 	import type { ColorScaleState } from '$lib/scales/ColorScaleState.svelte';
+	import type { BandScaleState } from '$lib/scales/BandScaleState.svelte';
 	import {
 		DECLARATION_CHART,
 		DECLARATION_REGISTRY,
 		declareLegend,
 		type DeclarationChart,
 		type DeclarationRegistry,
+		type LegendProps,
 		type LegendPosition
 	} from '$lib/components/charts/declarations.svelte';
 
@@ -61,7 +62,14 @@
 			},
 			get inferred() {
 				return !color;
-			}
+			},
+			get scale() {
+				return colorScaleState ?? null;
+			},
+			get followsAxis() {
+				return followsAxis;
+			},
+			view
 		});
 
 	const effectiveOrientation = $derived(
@@ -84,11 +92,43 @@
 	const colorScaleState = $derived.by(() => {
 		if (!color) return inferredScale;
 		if (!scaleRegistry) return null;
-		return scaleRegistry.getScaleByField(color, 'color');
+		return scaleRegistry.getScaleByField(color, 'color') as ColorScaleState | null;
 	});
 	const field = $derived(color ?? inferredScale?.field ?? null);
 
-	const effectiveTitle = $derived(title ?? field ?? '');
+	/**
+	 * Whether the chart has the legend's field on a band axis: the legend then lists
+	 * what that axis shows (a top N and its Other: OrdinalColorLegend), which is
+	 * this chart's alone.
+	 */
+	const followsAxis = $derived.by(() => {
+		const scale = colorScaleState;
+		if (!chart || !scale) return false;
+		// The keys are no state: the signals that change with them are read.
+		void scale.ranksRevision;
+		if (!scale.identityKey) return false;
+		return [chart.xScaleState, chart.yScaleState].some((s) => {
+			if (s?.scaleType !== 'band') return false;
+			const band = s as BandScaleState;
+			void band._version;
+			return band.identityKey === scale.identityKey;
+		});
+	});
+
+	/** What is drawn, as plain values: a figure draws it too, without this component. */
+	function view(): LegendProps {
+		return {
+			scaleState: colorScaleState ?? null,
+			selection: selectionName,
+			field,
+			title,
+			columns,
+			swatchSize,
+			swatchRadius,
+			className,
+			orientation: effectiveOrientation
+		};
+	}
 </script>
 
 {#if !inChart}
@@ -100,30 +140,6 @@
 	     init, so an inferred field that changes (the chart's marks now color by
 	     another) needs a new one, or clicks would still toggle the old field. -->
 	{#key field}
-		{@render byScale()}
+		<LegendView {...view()} />
 	{/key}
-{/snippet}
-
-{#snippet byScale()}
-	{#if colorScaleState?.ready && (colorScaleState as ColorScaleState).isOrdinal}
-		<OrdinalColorLegend
-			scaleState={colorScaleState as ColorScaleState}
-			selection={selectionName}
-			{field}
-			{title}
-			{columns}
-			{swatchSize}
-			{swatchRadius}
-			{className}
-			orientation={effectiveOrientation}
-		/>
-	{:else if colorScaleState?.ready && (colorScaleState as ColorScaleState).isContinuous}
-		<ContinuousColorLegend
-			scaleState={colorScaleState as ColorScaleState}
-			selection={selectionName}
-			title={effectiveTitle}
-			orientation={effectiveOrientation}
-			{className}
-		/>
-	{/if}
 {/snippet}

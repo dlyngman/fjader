@@ -14,6 +14,10 @@
 	 *      the stack, one y axis at the row's start, the pointer's line in all, and
 	 *      its value once: above the stack, and at the row's end. Beside them, what each
 	 *      chart's own margin label adds.
+	 *   6. Three charts coloured by carrier and one by day: carrier's legend once,
+	 *      for the figure, day's at its chart. A click on a carrier dims the three
+	 *      and filters the other two. Drag the figure's corner until charts have no
+	 *      room, and back: the legend stays.
 	 */
 	import { onMount } from 'svelte';
 	import { avg, count } from '@uwdata/mosaic-sql';
@@ -56,6 +60,9 @@
 	let ownFormat = $state(false);
 	let ownCrosshair = $state(false);
 	let labels = $state(true);
+
+	let oneLegend = $state(true);
+	let legendAt = $state('top');
 
 	onMount(async () => {
 		try {
@@ -238,6 +245,44 @@
 				{/each}
 			</Row>
 		</Figure>
+
+		<h2>6. One legend for a scale several charts colour by</h2>
+		<p>
+			<button onclick={() => (oneLegend = !oneLegend)}>
+				Legend: {oneLegend ? 'one for the figure' : 'each at its chart'}
+			</button>
+			<button onclick={() => (legendAt = legendAt === 'top' ? 'right' : 'top')}>
+				Carrier's legend: {legendAt}
+			</button>
+			Drag the lower right corner to resize.
+		</p>
+		<div class="resizable">
+			<Figure height="100%" columns={2} legend={oneLegend} title="Flights by carrier">
+				<ChartContainer yLabel="flights">
+					{@render axes()}
+					<BarMarkY table="fig" x="day" y={count()} fill="carrier" />
+					{#key legendAt}<Legend position={legendAt} title="Carrier" />{/key}
+				</ChartContainer>
+				<ChartContainer yLabel="mean delay">
+					{@render axes()}
+					<LineMark table="fig" x={bin('time')} y={avg('delay')} stroke="carrier" />
+				</ChartContainer>
+				<ChartContainer yLabel="flights">
+					{@render axes()}
+					<RectYMark table="fig" x={bin('distance')} y={count()} fill="carrier" inset={0.5} />
+					<Legend position={legendAt} />
+				</ChartContainer>
+				<ChartContainer yLabel="flights">
+					{@render axes()}
+					<RectYMark table="fig" x={bin('time')} y={count()} fill="day" inset={0.5} />
+					<Legend title="Day" />
+				</ChartContainer>
+				<ChartContainer xLabel="delay" yLabel="flights">
+					{@render axes()}
+					<RectYMark table="fig" x={bin('delay')} y={count()} fill="steelblue" inset={0.5} />
+				</ChartContainer>
+			</Figure>
+		</div>
 	{:else}
 		<p>Loading 200k rows…</p>
 	{/if}
@@ -252,6 +297,13 @@
 	}
 	.narrow {
 		max-width: 700px;
+	}
+	.resizable {
+		height: 760px;
+		overflow: hidden;
+		resize: both;
+		padding: 4px;
+		border: 1px dashed #ccc;
 	}
 	h2 {
 		margin: 24px 0 4px;
