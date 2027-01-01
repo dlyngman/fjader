@@ -9,6 +9,7 @@
 	import { ChartLayout } from '$lib/layout/ChartLayout.svelte';
 	import { FIGURE_GROUP, type FigureGroup } from '../figure/figure-state.svelte';
 	import { DEFAULT_MARGIN, figureMargin } from '../figure/figure-margin';
+	import { plainLegend, scaleKey } from '../figure/figure-legends';
 	import type { AxisDomain, Margin } from '$lib/types';
 	import { ChartScales } from '$lib/scales/ChartScales.svelte';
 	import { MarkContributions } from './MarkContributions';
@@ -727,6 +728,16 @@
 		};
 	});
 	// A facet grid lines up with nothing: its plots are its cells'.
+	/**
+	 * Whether the chart's children are mounted and have run: what they declare and
+	 * colour by is then known, or known to be awaited. Not while there is no room
+	 * for a plot, nor in the moment between their mounting and their effects.
+	 */
+	let marksStarted = $state(false);
+	const started = () => {
+		marksStarted = true;
+		return () => (marksStarted = false);
+	};
 	const continuous = (scale: ScaleStateInstance | null | undefined) =>
 		scale && scale.scaleType !== 'band' ? scale : null;
 	const slot = figure?.addChart({
@@ -744,11 +755,22 @@
 			return { x: declared('x'), y: declared('y') };
 		},
 		scales: () => ({ x: continuous(scales?.xScaleState), y: continuous(scales?.yScaleState) }),
-		saysValue: () => !fx
+		saysValue: () => !fx,
+		colors: () => ({
+			legends: declarationRegistry
+				.of('legend')
+				.filter((l) => !l.followsAxis)
+				.flatMap((l) => plainLegend(l) ?? []),
+			scales: new Set(
+				scaleRegistry.colorScalesOf(layout.chartId).map((use) => scaleKey(use.scale))
+			),
+			settled: marksStarted && !scaleRegistry.awaitsColor(layout.chartId)
+		})
 	});
 	onDestroy(() => slot?.remove());
 	if (slot) {
 		declarationRegistry.leavesOut = (axis) => slot.leavesOut(axis);
+		declarationRegistry.figureDraws = (legend) => slot.givesAway(legend);
 		// Shared in the figure: one of its charts says it, this one or another.
 		declarationRegistry.figureSaysValue = (axis) => !fx && slot.shares(axis);
 		declarationRegistry.saysFigureValue = (axis) => slot.saysValue(axis);
@@ -955,6 +977,8 @@
 			<MarkComponent _markId={layer.id} {...layer.props()} />
 		{/if}
 	{/each}
+	<!-- Last, so that it runs after every child's effects. -->
+	{#if slot}<span hidden {@attach started}></span>{/if}
 {/snippet}
 
 {#snippet chartCanvas()}

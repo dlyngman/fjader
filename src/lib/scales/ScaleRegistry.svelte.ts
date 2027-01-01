@@ -104,7 +104,7 @@ export class ScaleRegistry {
 	/** Bumped when `#brushTargets` changes: what the lookups below track. */
 	#brushTargetsVersion = $state(0);
 
-	/** Bumped when `#colorCharts` changes: what `colorScalesOf` tracks. */
+	/** Bumped when `#colorCharts` or `#awaitingColor` changes: what `colorScalesOf` and `awaitsColor` track. */
 	#colorChartsVersion = $state(0);
 
 	/**
@@ -851,6 +851,31 @@ export class ScaleRegistry {
 			if (active) out.push({ scale, expression: use.expression });
 		}
 		return out;
+	}
+
+	/**
+	 * Charts with marks that colour by a field whose scale is not made yet, and how
+	 * many. Plain, as `#colorCharts`: a mark being destroyed reads state as it was
+	 * before the update, and would count from that.
+	 */
+	#awaitingColor = new Map<string, number>();
+
+	/** A mark of `chartId` colours by a field and has no scale yet. Returns the release. */
+	awaitColor(chartId: string): () => void {
+		const add = (n: number) => {
+			const now = (this.#awaitingColor.get(chartId) ?? 0) + n;
+			if (now > 0) this.#awaitingColor.set(chartId, now);
+			else this.#awaitingColor.delete(chartId);
+			untrack(() => this.#colorChartsVersion++);
+		};
+		add(1);
+		return () => add(-1);
+	}
+
+	/** Whether a mark of the chart is still to get its colour scale: `colorScalesOf` has not all. Reactive. */
+	awaitsColor(chartId: string): boolean {
+		void this.#colorChartsVersion;
+		return this.#awaitingColor.has(chartId);
 	}
 
 	/** Drop a destroyed scale's color use: its marks' releases then find nothing. */

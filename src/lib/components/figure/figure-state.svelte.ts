@@ -13,6 +13,8 @@ import {
 	type Track
 } from '$lib/layout/figure-layout';
 import type { Margin } from '$lib/types';
+import type { LegendDeclaration } from '$lib/components/charts/declarations.svelte';
+import { figureLegends, plainLegend, type ChartColors, type FigureLegend } from './figure-legends';
 
 /** Context key: the figure, row or column a chart is a child of. */
 export const FIGURE_GROUP = 'fjader-figure-group';
@@ -36,6 +38,8 @@ export interface FigureChart {
 	scales: () => PerAxis<object | null>;
 	/** Whether it can say the pointer's value in its margins (not a facet grid, whose cells have their own). */
 	saysValue: () => boolean;
+	/** Its legends and the colours they may speak for, and whether its marks are all there to say so (`settled`). */
+	colors: () => ChartColors & { settled: boolean };
 }
 
 /** A figure's own settings. */
@@ -44,6 +48,8 @@ export interface FigureOptions {
 	axes: () => 'outer' | 'all';
 	/** Whether the pointer's place on a shared axis is drawn in every chart on it, and its value said once. */
 	crosshair: () => boolean;
+	/** Whether the legend of a scale several charts colour by is the figure's. */
+	legend: () => boolean;
 }
 
 const NEITHER: PerAxis<boolean> = { x: false, y: false };
@@ -81,6 +87,38 @@ export class ChartSlot extends FigureChild {
 	saysValue(axis: 'x' | 'y'): boolean {
 		return this.#group.figure.saysValueOf(this)[axis];
 	}
+
+	/**
+	 * Whether a legend of the chart is not its to draw: the figure's, or one whose
+	 * scale is not known yet. Nobody draws that one (it would show nothing), and no
+	 * room is kept for it, which would be given back if the figure takes it. One
+	 * whose scale is gone for a moment (its marks colour by another, or unmount with
+	 * the chart) stays whose it was.
+	 */
+	givesAway(legend: LegendDeclaration): boolean {
+		const figure = this.#group.figure;
+		if (!figure.takesLegends) return false;
+		if (legend.scale === null) return this.#given.get(legend) ?? true;
+		const given = figure.hasLegend(legend);
+		this.#given.set(legend, given);
+		return given;
+	}
+
+	readonly #given = new WeakMap<LegendDeclaration, boolean>();
+
+	#lastColors: ChartColors | null = null;
+
+	/**
+	 * What the chart says of its colours, or said last. One with no room for a plot
+	 * has nothing mounted, and says none; taken at its word, the figure's legend
+	 * would go with it, give back its height, and come again with the chart. So
+	 * what it said stands until its marks are back and know their colours.
+	 */
+	readonly colors: ChartColors = $derived.by(() => {
+		const now = this.chart.colors();
+		if (now.settled) this.#lastColors = now;
+		return this.#lastColors ?? now;
+	});
 
 	/** Null until the figure has a size. */
 	get placed(): PlacedChart | null {
@@ -138,6 +176,13 @@ export class FigureGroup extends FigureChild {
 
 	get gap(): number {
 		return this.#props.gap() ?? this.#parent?.gap ?? FIGURE_GAP;
+	}
+
+	/** Every chart in it, its rows' and columns' too, in page order. */
+	get charts(): ChartSlot[] {
+		return this.#ordered.flatMap((c) =>
+			c instanceof FigureGroup ? c.charts : c instanceof ChartSlot ? [c] : []
+		);
 	}
 
 	readonly node: FigureNode<ChartSlot> = $derived.by(() => {
@@ -198,10 +243,26 @@ export class FigureState {
 
 	constructor(
 		props: GroupProps,
-		options: FigureOptions = { axes: () => 'outer', crosshair: () => true }
+		options: FigureOptions = { axes: () => 'outer', crosshair: () => true, legend: () => true }
 	) {
 		this.#options = options;
 		this.root = new FigureGroup(this, null, props);
+	}
+
+	/** The legends the figure draws, in the order their charts are on the page. */
+	readonly legends: readonly FigureLegend[] = $derived.by(() =>
+		this.takesLegends ? figureLegends(this.root.charts.map((slot) => slot.colors)) : []
+	);
+
+	get takesLegends(): boolean {
+		return this.#options.legend();
+	}
+
+	/** Whether the figure draws this one, or another that is the same. */
+	hasLegend(legend: LegendDeclaration): boolean {
+		if (legend.followsAxis) return false;
+		const key = plainLegend(legend)?.key;
+		return this.legends.some((l) => l.key === key);
 	}
 
 	/** Its height when it is given none. */

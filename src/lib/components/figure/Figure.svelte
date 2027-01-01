@@ -1,7 +1,9 @@
 <script lang="ts">
 	import { setContext, type Snippet } from 'svelte';
 	import type { Track } from '$lib/layout/figure-layout';
+	import LegendView from '../guides/legend/LegendView.svelte';
 	import { FIGURE_GROUP, FigureState } from './figure-state.svelte';
+	import type { FigureLegend } from './figure-legends';
 
 	/**
 	 * Several charts laid out as one, their plots lined up: on top of each other,
@@ -38,6 +40,13 @@
 		 * does not.
 		 */
 		crosshair?: boolean;
+		/**
+		 * One legend for the charts that colour by one scale (default), where any of
+		 * them has a `<Legend>`: under the title, or at the right where that legend
+		 * says so. A scale one chart colours by keeps its legend at that chart.
+		 * `false`: every chart draws its own.
+		 */
+		legend?: boolean;
 		title?: string | null;
 		caption?: string | null;
 		children?: Snippet;
@@ -50,6 +59,7 @@
 		gap = undefined,
 		axes = 'outer',
 		crosshair = true,
+		legend = true,
 		title = null,
 		caption = null,
 		children = undefined
@@ -62,10 +72,22 @@
 			heights: () => heights,
 			gap: () => gap
 		},
-		{ axes: () => axes, crosshair: () => crosshair }
+		{ axes: () => axes, crosshair: () => crosshair, legend: () => legend }
 	);
 	setContext(FIGURE_GROUP, figure.root);
+
+	const topLegends = $derived(figure.legends.filter((l) => l.position === 'top'));
+	const rightLegends = $derived(figure.legends.filter((l) => l.position === 'right'));
 </script>
+
+<!-- From plain values, not a chart's own <Legend>: that one goes with its chart
+     when there is no room for it, and is drawn in a chart's context. Keyed: a
+     legend registers its toggle once, for its field and selection. -->
+{#snippet drawn(legends: readonly FigureLegend[])}
+	{#each legends as { key, view } (key)}
+		<LegendView {...view} />
+	{/each}
+{/snippet}
 
 <!-- Not a <figure>: pages style that element (open-props centres what is in it,
      which left the charts' box no width). -->
@@ -77,14 +99,21 @@
 	data-fjader-figure
 >
 	{#if title}<div class="title">{title}</div>{/if}
-	<div
-		class="charts"
-		style:height={height === null ? `${figure.naturalHeight}px` : null}
-		bind:clientWidth={figure.width}
-		bind:clientHeight={figure.height}
-		{@attach figure.root.attach}
-	>
-		{@render children?.()}
+	{#if topLegends.length > 0}
+		<div class="legends top">{@render drawn(topLegends)}</div>
+	{/if}
+	<div class="body" style:height={height === null ? `${figure.naturalHeight}px` : null}>
+		<div
+			class="charts"
+			bind:clientWidth={figure.width}
+			bind:clientHeight={figure.height}
+			{@attach figure.root.attach}
+		>
+			{@render children?.()}
+		</div>
+		{#if rightLegends.length > 0}
+			<div class="legends right">{@render drawn(rightLegends)}</div>
+		{/if}
 	</div>
 	{#if caption}<div class="caption">{caption}</div>{/if}
 </div>
@@ -100,12 +129,43 @@
 		font-family: var(--fjader-font, inherit);
 	}
 
+	.body {
+		display: flex;
+		flex: 1 1 auto;
+		min-height: 0;
+	}
+
 	/* What the charts are placed in, absolutely. */
 	.charts {
 		position: relative;
-		width: 100%;
-		flex: 1 1 auto;
+		flex: 1 1 0;
+		min-width: 0;
 		min-height: 0;
+	}
+
+	.legends {
+		display: flex;
+		flex: 0 0 auto;
+		gap: 8px 24px;
+		min-width: 0;
+	}
+
+	/* A title's line and a row of swatches: its height as its scale gets ready. */
+	.legends.top {
+		flex-wrap: wrap;
+		min-height: 36px;
+		padding-bottom: 6px;
+		box-sizing: border-box;
+	}
+
+	/* A long list scrolls beside the charts, and makes the figure no taller. */
+	.legends.right {
+		flex-direction: column;
+		max-width: 30%;
+		max-height: 100%;
+		padding-left: 12px;
+		overflow-y: auto;
+		box-sizing: border-box;
 	}
 
 	.title {
